@@ -50,7 +50,13 @@ Web manifest icons:
 README header:
 
 ```html
-<p align="center"><img src="docs/brand/logo/svg/milestones-icon.svg" alt="Milestones" height="96"></p>
+<div align="center">
+
+<img src="docs/brand/logo/svg/milestones-icon.svg" width="88" height="88" alt="" />
+
+# Milestones
+
+</div>
 ```
 
 ### Rules
