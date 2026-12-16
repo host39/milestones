@@ -61,6 +61,36 @@ pub struct PatchLabelRequest {
     pub description: Option<String>,
 }
 
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AssignLabelRequest {
+    #[schema(format = "uuid")]
+    pub label_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LabelAssignmentDto {
+    #[schema(format = "uuid")]
+    pub id: String,
+    #[schema(format = "uuid")]
+    pub label_id: String,
+    #[schema(format = "uuid")]
+    pub project_id: String,
+    #[schema(format = "uuid")]
+    pub task_id: String,
+    #[schema(required, format = "uuid")]
+    pub subtask_id: Option<String>,
+    #[schema(pattern = "^[1-9][0-9]{0,18}$")]
+    pub revision: String,
+    #[schema(format = DateTime)]
+    pub created_at: String,
+    #[schema(format = DateTime)]
+    pub updated_at: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

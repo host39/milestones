@@ -5,7 +5,7 @@ use axum::http::{HeaderMap, StatusCode};
 use jiff::{Timestamp, civil::Date};
 use milestones_core::{
     DEFAULT_PAGE_OFFSET, DEFAULT_PAGE_SIZE, DomainError, DomainResult, Edit, PaginationOptions,
-    WorkParent,
+    WorkParent, WorkScope,
 };
 use milestones_middleware::HttpError;
 use serde::Deserialize;
@@ -106,6 +106,13 @@ impl TaskIds {
         })
     }
 
+    pub fn scope(self) -> WorkScope {
+        WorkScope {
+            parent: WorkParent::Project(self.project_id),
+            item_id: self.task_id,
+        }
+    }
+
     pub fn into_parent(self) -> WorkParent {
         WorkParent::Task {
             project_id: self.project_id,
@@ -137,6 +144,26 @@ impl<S: Send + Sync> FromRequestParts<S> for SubtaskIds {
             parent: TaskIds::parse(&params)?.into_parent(),
             subtask_id: named_id(&params, "subtaskId")?,
         })
+    }
+}
+
+impl SubtaskIds {
+    pub fn scope(self) -> WorkScope {
+        WorkScope {
+            parent: self.parent,
+            item_id: self.subtask_id,
+        }
+    }
+}
+
+pub struct AssignmentId(pub Uuid);
+
+impl<S: Send + Sync> FromRequestParts<S> for AssignmentId {
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
+        let params = path_params(parts, state).await?;
+        Ok(Self(named_id(&params, "assignmentId")?))
     }
 }
 
