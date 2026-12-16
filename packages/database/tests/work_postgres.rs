@@ -1,5 +1,7 @@
 //! SQLx creates one private database per test on the disposable PostgreSQL service.
 
+mod common;
+
 use std::sync::Arc;
 
 use jiff::{Timestamp, civil::date};
@@ -12,9 +14,7 @@ use milestones_database::repositories::{PgProjectRepository, PgWorkRepository};
 use sqlx::{PgPool, query_as};
 use uuid::Uuid;
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-const OWNER: Uuid = Uuid::from_u128(1);
-const OTHER: Uuid = Uuid::from_u128(2);
+use crate::common::{TestResult, owners};
 
 fn at(micros: i64) -> Timestamp {
     Timestamp::from_microsecond(micros).expect("valid fixture clock")
@@ -43,10 +43,10 @@ fn services(pool: &PgPool) -> (ProjectService, WorkService) {
     )
 }
 
-async fn project(projects: &ProjectService) -> DomainResult<ProjectHeader> {
+async fn project(projects: &ProjectService, owner: Uuid) -> DomainResult<ProjectHeader> {
     projects
         .create(
-            OWNER,
+            owner,
             None,
             at(0),
             None,
@@ -58,15 +58,16 @@ async fn project(projects: &ProjectService) -> DomainResult<ProjectHeader> {
         .await
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn creation_checks_the_exact_parent_clock_revision_and_identity(pool: PgPool) -> TestResult {
+    let (owner, other_owner) = owners(&pool).await?;
     let (projects, work) = services(&pool);
     let repo = PgWorkRepository::new(pool);
-    let project = project(&projects).await?;
+    let project = project(&projects, owner).await?;
     let parent = WorkParent::Project(project.id());
     let add = edit(project.record(), 1);
-    let task = WorkHeader::new(Record::new(OWNER, None, add.at)?, fields("Run"))?;
+    let task = WorkHeader::new(Record::new(owner, None, add.at)?, fields("Run"))?;
     for invalid in [
         Edit {
             id: task.id(),
@@ -78,18 +79,18 @@ async fn creation_checks_the_exact_parent_clock_revision_and_identity(pool: PgPo
             ..add
         },
         Edit {
-            owner: OTHER,
+            owner: other_owner,
             ..add
         },
     ] {
         assert!(repo.create(parent, invalid, &task).await.is_err());
     }
-    assert_eq!(work.progress(OWNER, parent).await?, Progress::default());
-    assert_eq!(projects.get(OWNER, project.id()).await?, project);
+    assert_eq!(work.progress(owner, parent).await?, Progress::default());
+    assert_eq!(projects.get(owner, project.id()).await?, project);
     repo.create(parent, add, &task).await?;
     let stale = work.create(parent, add, None, fields("Late")).await;
     assert_eq!(stale.unwrap_err().code(), "STALE_REVISION");
-    let latest = projects.get(OWNER, project.id()).await?;
+    let latest = projects.get(owner, project.id()).await?;
     let duplicate = work
         .create(
             parent,
@@ -99,17 +100,18 @@ async fn creation_checks_the_exact_parent_clock_revision_and_identity(pool: PgPo
         )
         .await;
     assert_eq!(duplicate.unwrap_err().code(), "DUPLICATE_ID");
-    assert_eq!(projects.get(OWNER, project.id()).await?, latest);
-    assert_eq!(work.get(OWNER, parent, task.id()).await?, task);
+    assert_eq!(projects.get(owner, project.id()).await?, latest);
+    assert_eq!(work.get(owner, parent, task.id()).await?, task);
     Ok(())
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn round_trips_planning_fields_and_scopes_manual_order(pool: PgPool) -> TestResult {
+    let (owner, other_owner) = owners(&pool).await?;
     let (projects, work) = services(&pool);
-    let first = project(&projects).await?;
-    let other = project(&projects).await?;
+    let first = project(&projects, owner).await?;
+    let other = project(&projects, owner).await?;
     let parent = WorkParent::Project(first.id());
     let id = Uuid::now_v7();
     let metadata = WorkFields {
@@ -127,18 +129,18 @@ async fn round_trips_planning_fields_and_scopes_manual_order(pool: PgPool) -> Te
         .create(parent, edit(first.record(), 1), Some(id), metadata.clone())
         .await?;
     assert_eq!(item.id(), id);
-    assert_eq!(work.get(OWNER, parent, id).await?, item);
+    assert_eq!(work.get(owner, parent, id).await?, item);
     let unchanged = work
         .update(parent, edit(item.record(), 2), metadata, TaskStatus::Todo)
         .await?;
     assert_eq!(unchanged, item);
-    let latest = projects.get(OWNER, first.id()).await?;
+    let latest = projects.get(owner, first.id()).await?;
     let earlier = work
         .create(parent, edit(latest.record(), 2), None, fields("Warm up"))
         .await?;
     let page = work
         .list(
-            OWNER,
+            owner,
             parent,
             PaginationOptions {
                 limit: 1,
@@ -149,12 +151,12 @@ async fn round_trips_planning_fields_and_scopes_manual_order(pool: PgPool) -> Te
     assert_eq!(page.total, 2);
     assert_eq!(page.items, [earlier]);
     assert_eq!(
-        work.get(OTHER, parent, id).await.unwrap_err().code(),
+        work.get(other_owner, parent, id).await.unwrap_err().code(),
         "ENTITY_NOT_FOUND"
     );
     let wrong = WorkParent::Project(other.id());
     assert_eq!(
-        work.get(OWNER, wrong, id).await.unwrap_err().code(),
+        work.get(owner, wrong, id).await.unwrap_err().code(),
         "ENTITY_NOT_FOUND"
     );
     let misplaced = WorkParent::Task {
@@ -166,13 +168,13 @@ async fn round_trips_planning_fields_and_scopes_manual_order(pool: PgPool) -> Te
             .await
             .is_err()
     );
-    assert!(work.progress(OWNER, misplaced).await.is_err());
+    assert!(work.progress(owner, misplaced).await.is_err());
     assert!(
-        work.list(OTHER, parent, PaginationOptions::default())
+        work.list(other_owner, parent, PaginationOptions::default())
             .await
             .is_err()
     );
-    let before = projects.get(OWNER, first.id()).await?;
+    let before = projects.get(owner, first.id()).await?;
     let task = work
         .update(
             parent,
@@ -181,16 +183,17 @@ async fn round_trips_planning_fields_and_scopes_manual_order(pool: PgPool) -> Te
             TaskStatus::InProgress,
         )
         .await?;
-    assert_eq!(work.get(OWNER, parent, id).await?, task);
-    assert_eq!(projects.get(OWNER, first.id()).await?, before);
+    assert_eq!(work.get(owner, parent, id).await?, task);
+    assert_eq!(projects.get(owner, first.id()).await?, before);
     Ok(())
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn competing_edits_serialize_project_completion_and_reopening(pool: PgPool) -> TestResult {
+    let (owner, _) = owners(&pool).await?;
     let (projects, work) = services(&pool);
-    let project = project(&projects).await?;
+    let project = project(&projects, owner).await?;
     let parent = WorkParent::Project(project.id());
     let add = edit(project.record(), 1);
     let (left, right) = tokio::join!(
@@ -204,7 +207,7 @@ async fn competing_edits_serialize_project_completion_and_reopening(pool: PgPool
         }
         result => panic!("expected one creator, got {result:?}"),
     };
-    let latest = projects.get(OWNER, project.id()).await?;
+    let latest = projects.get(owner, project.id()).await?;
     let second = work
         .create(parent, edit(latest.record(), 2), None, fields("Other"))
         .await?;
@@ -222,11 +225,11 @@ async fn competing_edits_serialize_project_completion_and_reopening(pool: PgPool
             TaskStatus::Done
         ),
     )?;
-    let complete = projects.get(OWNER, project.id()).await?;
+    let complete = projects.get(owner, project.id()).await?;
     assert_eq!(complete.status(), ProjectStatus::Completed);
     assert_eq!(complete.record().revision(), 5);
     assert_eq!(
-        work.progress(OWNER, parent).await?,
+        work.progress(owner, parent).await?,
         Progress { done: 2, total: 2 }
     );
     let reopen = edit(first.record(), 4);
@@ -238,17 +241,17 @@ async fn competing_edits_serialize_project_completion_and_reopening(pool: PgPool
         "STALE_REVISION"
     );
     assert_eq!(
-        projects.get(OWNER, project.id()).await?.status(),
+        projects.get(owner, project.id()).await?.status(),
         ProjectStatus::InProgress
     );
     work.delete(parent, edit(reopened.record(), 5)).await?;
     assert_eq!(
-        projects.get(OWNER, project.id()).await?.status(),
+        projects.get(owner, project.id()).await?.status(),
         ProjectStatus::Completed
     );
     work.delete(parent, edit(second.record(), 6)).await?;
     assert_eq!(
-        projects.get(OWNER, project.id()).await?.status(),
+        projects.get(owner, project.id()).await?.status(),
         ProjectStatus::Open
     );
     Ok(())
@@ -261,16 +264,17 @@ async fn state(pool: &PgPool, id: Uuid) -> sqlx::Result<(i64, Option<i64>)> {
         .await
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn leaves_bump_only_the_task_and_delete_atomically(pool: PgPool) -> TestResult {
+    let (owner, _) = owners(&pool).await?;
     let (projects, work) = services(&pool);
-    let project = project(&projects).await?;
+    let project = project(&projects, owner).await?;
     let tasks = WorkParent::Project(project.id());
     let task = work
         .create(tasks, edit(project.record(), 1), None, fields("Run"))
         .await?;
-    let before = projects.get(OWNER, project.id()).await?;
+    let before = projects.get(owner, project.id()).await?;
     let leaves = WorkParent::Task {
         project_id: project.id(),
         task_id: task.id(),
@@ -296,14 +300,14 @@ async fn leaves_bump_only_the_task_and_delete_atomically(pool: PgPool) -> TestRe
         )
         .await?;
     assert_eq!(
-        work.progress(OWNER, leaves).await?,
+        work.progress(owner, leaves).await?,
         Progress { done: 1, total: 1 }
     );
     assert_eq!(
-        work.progress(OWNER, tasks).await?,
+        work.progress(owner, tasks).await?,
         Progress { done: 0, total: 1 }
     );
-    let task = work.get(OWNER, tasks, task.id()).await?;
+    let task = work.get(owner, tasks, task.id()).await?;
     assert_eq!(task.record().revision(), 3);
     assert_eq!(task.status(), TaskStatus::Todo);
     let renamed = work
@@ -314,17 +318,17 @@ async fn leaves_bump_only_the_task_and_delete_atomically(pool: PgPool) -> TestRe
             TaskStatus::Done,
         )
         .await?;
-    assert_eq!(work.get(OWNER, tasks, task.id()).await?, task);
-    assert_eq!(projects.get(OWNER, project.id()).await?, before);
+    assert_eq!(work.get(owner, tasks, task.id()).await?, task);
+    assert_eq!(projects.get(owner, project.id()).await?, before);
     assert!(work.delete(tasks, edit(task.record(), 4)).await.is_err());
-    assert_eq!(work.get(OWNER, tasks, task.id()).await?, task);
-    assert_eq!(work.get(OWNER, leaves, leaf.id()).await?, renamed);
-    assert_eq!(projects.get(OWNER, project.id()).await?, before);
+    assert_eq!(work.get(owner, tasks, task.id()).await?, task);
+    assert_eq!(work.get(owner, leaves, leaf.id()).await?, renamed);
+    assert_eq!(projects.get(owner, project.id()).await?, before);
     work.delete(tasks, edit(task.record(), 9)).await?;
     assert_eq!(state(&pool, task.id()).await?, (4, Some(9)));
     assert_eq!(state(&pool, leaf.id()).await?, (4, Some(9)));
-    assert!(work.progress(OWNER, leaves).await.is_err());
-    assert_eq!(work.progress(OWNER, tasks).await?, Progress::default());
+    assert!(work.progress(owner, leaves).await.is_err());
+    assert_eq!(work.progress(owner, tasks).await?, Progress::default());
     Ok(())
 }
 
@@ -347,16 +351,17 @@ async fn waiting_writer(connection: &mut sqlx::PgConnection, blocker: i32) -> i3
     }).await.expect("writer should wait for the held row lock")
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn waiting_writer_observes_completion_before_reopening(pool: PgPool) -> TestResult {
+    let (owner, _) = owners(&pool).await?;
     let (projects, work) = services(&pool);
-    let project = project(&projects).await?;
+    let project = project(&projects, owner).await?;
     let parent = WorkParent::Project(project.id());
     let first = work
         .create(parent, edit(project.record(), 1), None, fields("First"))
         .await?;
-    let latest = projects.get(OWNER, project.id()).await?;
+    let latest = projects.get(owner, project.id()).await?;
     let second = work
         .create(parent, edit(latest.record(), 2), None, fields("Second"))
         .await?;
@@ -403,11 +408,11 @@ async fn waiting_writer_observes_completion_before_reopening(pool: PgPool) -> Te
     released?;
     completed?;
     reopened?;
-    let result = projects.get(OWNER, project.id()).await?;
+    let result = projects.get(owner, project.id()).await?;
     assert_eq!(result.status(), ProjectStatus::InProgress);
     assert_eq!(result.record().revision(), 6);
     assert_eq!(
-        work.progress(OWNER, parent).await?,
+        work.progress(owner, parent).await?,
         Progress { done: 1, total: 2 }
     );
     Ok(())

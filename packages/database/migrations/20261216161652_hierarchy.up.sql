@@ -1,5 +1,5 @@
 -- Reserve each UUIDv7 once for the lifetime of the installation, including tombstones.
--- owner_id is an opaque account UUID until the rsauth migrations precede this baseline.
+-- Both live records and tombstones retain their RSAuth owner.
 -- All three instants are signed Unix microseconds.
 CREATE TABLE records (
   created_at bigint NOT NULL,
@@ -12,7 +12,9 @@ CREATE TABLE records (
   CHECK ((get_byte(uuid_send(id), 6) >> 4) = 7 AND (get_byte(uuid_send(id), 8) & 192) = 128),
   CHECK (created_at <= updated_at),
   CHECK (deleted_at IS NULL OR deleted_at = updated_at),
-  UNIQUE (owner_id, id, kind)
+  UNIQUE (owner_id, id, kind),
+  -- This immediate constraint returns the foreign key violation mapped by RSAuth.
+  FOREIGN KEY (owner_id) REFERENCES auth.users (id) ON DELETE NO ACTION NOT DEFERRABLE
 );
 
 CREATE TABLE goals (

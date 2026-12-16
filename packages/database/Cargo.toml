@@ -28,5 +28,8 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 
+[dev-dependencies]
+rsauth = { workspace = true, features = ["password", "postgres"] }
+
 [lints]
 workspace = true

@@ -1,5 +1,7 @@
 //! SQLx migrates a disposable database per test. Attachments here contain metadata only.
 
+mod common;
+
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -13,9 +15,7 @@ use milestones_database::repositories::{
 use sqlx::{PgPool, query, query_as};
 use uuid::Uuid;
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-const OWNER: Uuid = Uuid::from_u128(1);
-const OTHER: Uuid = Uuid::from_u128(2);
+use crate::common::{TestResult, owners};
 
 fn at(micros: i64) -> Timestamp {
     Timestamp::from_microsecond(micros).expect("valid fixture clock")
@@ -46,13 +46,13 @@ struct Fixture {
     leaf: WorkScope,
 }
 
-async fn fixture(pool: &PgPool) -> DomainResult<Fixture> {
+async fn fixture(pool: &PgPool, owner: Uuid) -> DomainResult<Fixture> {
     let projects = ProjectService::new(Arc::new(PgProjectRepository::new(pool.clone())));
     let work = WorkService::new(Arc::new(PgWorkRepository::new(pool.clone())));
     let files = AttachmentService::new(Arc::new(PgAttachmentRepository::new(pool.clone())));
     let project = projects
         .create(
-            OWNER,
+            owner,
             None,
             at(0),
             None,
@@ -111,12 +111,13 @@ async fn state(pool: &PgPool, id: Uuid) -> sqlx::Result<(i64, Option<i64>)> {
         .await
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn metadata_round_trips_with_live_typed_owner_scope(pool: PgPool) -> TestResult {
+    let (owner, other_owner) = owners(&pool).await?;
     let Fixture {
         files, task, leaf, ..
-    } = fixture(&pool).await?;
+    } = fixture(&pool, owner).await?;
     let id = Uuid::now_v7();
     let max = AttachmentFields {
         file_name: "Plan 🌱.pdf".into(),
@@ -124,16 +125,16 @@ async fn metadata_round_trips_with_live_typed_owner_scope(pool: PgPool) -> TestR
         byte_size: i64::MAX as u64,
     };
     let file = files
-        .create(OWNER, leaf, Some(id), at(3), max.clone())
+        .create(owner, leaf, Some(id), at(3), max.clone())
         .await?;
     assert_eq!(file.target(), AttachmentTarget::Subtask(leaf.item_id));
     assert_eq!(file.media_type(), "application/pdf");
-    assert_eq!(files.get(OWNER, leaf, id).await?, file);
+    assert_eq!(files.get(owner, leaf, id).await?, file);
     assert_eq!(files.update(leaf, edit(file.record(), 4), max).await?, file);
     let page = PaginationOptions::default();
-    assert_eq!(files.list(OWNER, task, page).await?.total, 0);
+    assert_eq!(files.list(owner, task, page).await?.total, 0);
     assert_eq!(
-        files.list(OWNER, leaf, page).await?.items,
+        files.list(owner, leaf, page).await?.items,
         std::slice::from_ref(&file)
     );
     let wrong_kind = WorkScope {
@@ -147,7 +148,11 @@ async fn metadata_round_trips_with_live_typed_owner_scope(pool: PgPool) -> TestR
         },
         ..leaf
     };
-    for (owner, scope) in [(OTHER, leaf), (OWNER, wrong_kind), (OWNER, wrong_parent)] {
+    for (owner, scope) in [
+        (other_owner, leaf),
+        (owner, wrong_kind),
+        (owner, wrong_parent),
+    ] {
         assert_eq!(
             files.get(owner, scope, id).await.unwrap_err().code(),
             "ENTITY_NOT_FOUND"
@@ -174,7 +179,7 @@ async fn metadata_round_trips_with_live_typed_owner_scope(pool: PgPool) -> TestR
         .update(leaf, edit(file.record(), 4), fields("notes.txt"))
         .await?;
     assert_eq!(changed.record().revision(), 2);
-    assert_eq!(files.get(OWNER, leaf, id).await?, changed);
+    assert_eq!(files.get(owner, leaf, id).await?, changed);
     assert_eq!(
         files
             .delete(leaf, edit(file.record(), 5))
@@ -185,10 +190,10 @@ async fn metadata_round_trips_with_live_typed_owner_scope(pool: PgPool) -> TestR
     );
     files.delete(leaf, edit(changed.record(), 5)).await?;
     assert_eq!(state(&pool, id).await?, (3, Some(5)));
-    assert_eq!(files.list(OWNER, leaf, page).await?.total, 0);
+    assert_eq!(files.list(owner, leaf, page).await?.total, 0);
     assert_eq!(
         files
-            .create(OWNER, task, Some(id), at(6), fields("reuse"))
+            .create(owner, task, Some(id), at(6), fields("reuse"))
             .await
             .unwrap_err()
             .code(),
@@ -199,87 +204,90 @@ async fn metadata_round_trips_with_live_typed_owner_scope(pool: PgPool) -> TestR
     Ok(())
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn task_cascade_rolls_back_on_a_newer_leaf_attachment(pool: PgPool) -> TestResult {
+    let (owner, _) = owners(&pool).await?;
     let Fixture {
         files,
         work,
         task,
         leaf,
         ..
-    } = fixture(&pool).await?;
-    let parent = work.get(OWNER, task.parent, task.item_id).await?;
+    } = fixture(&pool, owner).await?;
+    let parent = work.get(owner, task.parent, task.item_id).await?;
     let a = files
-        .create(OWNER, task, None, at(3), fields("training"))
+        .create(owner, task, None, at(3), fields("training"))
         .await?;
     let b = files
-        .create(OWNER, leaf, None, at(6), fields("warmup"))
+        .create(owner, leaf, None, at(6), fields("warmup"))
         .await?;
     let failed = work.delete(task.parent, edit(parent.record(), 5)).await;
     assert_eq!(failed.unwrap_err().code(), "STALE_REVISION");
-    assert_eq!(work.get(OWNER, task.parent, task.item_id).await?, parent);
-    assert_eq!(files.get(OWNER, task, a.id()).await?, a);
-    assert_eq!(files.get(OWNER, leaf, b.id()).await?, b);
+    assert_eq!(work.get(owner, task.parent, task.item_id).await?, parent);
+    assert_eq!(files.get(owner, task, a.id()).await?, a);
+    assert_eq!(files.get(owner, leaf, b.id()).await?, b);
     work.delete(task.parent, edit(parent.record(), 7)).await?;
     for id in [a.id(), b.id(), leaf.item_id] {
         assert_eq!(state(&pool, id).await?, (2, Some(7)));
     }
     assert!(
         files
-            .create(OWNER, task, None, at(8), fields("late"))
+            .create(owner, task, None, at(8), fields("late"))
             .await
             .is_err()
     );
     Ok(())
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn deleting_a_leaf_then_project_preserves_tombstones_and_unrelated_files(
     pool: PgPool,
 ) -> TestResult {
+    let (owner, _) = owners(&pool).await?;
     let Fixture {
         projects,
         work,
         files,
         task,
         leaf,
-    } = fixture(&pool).await?;
-    let other = fixture(&pool).await?;
+    } = fixture(&pool, owner).await?;
+    let other = fixture(&pool, owner).await?;
     let a = files
-        .create(OWNER, task, None, at(3), fields("training"))
+        .create(owner, task, None, at(3), fields("training"))
         .await?;
     let b = files
-        .create(OWNER, leaf, None, at(3), fields("warmup"))
+        .create(owner, leaf, None, at(3), fields("warmup"))
         .await?;
     let c = files
-        .create(OWNER, other.task, None, at(3), fields("elsewhere"))
+        .create(owner, other.task, None, at(3), fields("elsewhere"))
         .await?;
-    let step = work.get(OWNER, leaf.parent, leaf.item_id).await?;
+    let step = work.get(owner, leaf.parent, leaf.item_id).await?;
     work.delete(leaf.parent, edit(step.record(), 4)).await?;
     assert_eq!(state(&pool, b.id()).await?, (2, Some(4)));
-    assert_eq!(files.get(OWNER, task, a.id()).await?, a);
-    let project = projects.get(OWNER, task.parent.project_id()).await?;
+    assert_eq!(files.get(owner, task, a.id()).await?, a);
+    let project = projects.get(owner, task.parent.project_id()).await?;
     projects.delete(edit(project.record(), 5)).await?;
     assert_eq!(state(&pool, a.id()).await?, (2, Some(5)));
     assert_eq!(state(&pool, b.id()).await?, (2, Some(4)));
-    assert_eq!(files.get(OWNER, other.task, c.id()).await?, c);
+    assert_eq!(files.get(owner, other.task, c.id()).await?, c);
     Ok(())
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn concurrent_updates_and_project_deletion_never_leave_orphans(pool: PgPool) -> TestResult {
+    let (owner, _) = owners(&pool).await?;
     let Fixture {
         projects,
         files,
         task,
         leaf,
         ..
-    } = fixture(&pool).await?;
+    } = fixture(&pool, owner).await?;
     let file = files
-        .create(OWNER, task, None, at(3), fields("initial"))
+        .create(owner, task, None, at(3), fields("initial"))
         .await?;
     let change = edit(file.record(), 4);
     let results = tokio::join!(
@@ -291,11 +299,11 @@ async fn concurrent_updates_and_project_deletion_never_leave_orphans(pool: PgPoo
         other => panic!("expected exactly one winner: {other:?}"),
     };
     assert_eq!(stale.code(), "STALE_REVISION");
-    assert_eq!(files.get(OWNER, task, file.id()).await?, saved);
-    let project = projects.get(OWNER, task.parent.project_id()).await?;
+    assert_eq!(files.get(owner, task, file.id()).await?, saved);
+    let project = projects.get(owner, task.parent.project_id()).await?;
     let (deleted, created) = tokio::join!(
         projects.delete(edit(project.record(), 6)),
-        files.create(OWNER, leaf, None, at(5), fields("late"))
+        files.create(owner, leaf, None, at(5), fields("late"))
     );
     deleted?;
     assert_eq!(state(&pool, file.id()).await?, (3, Some(6)));
