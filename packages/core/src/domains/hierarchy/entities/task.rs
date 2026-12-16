@@ -1,7 +1,7 @@
 use uuid::Uuid;
 
 use crate::domains::hierarchy::entities::title;
-use crate::{DomainError, DomainResult};
+use crate::{DomainError, DomainResult, TaskDetails};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TaskStatus {
@@ -32,7 +32,7 @@ pub struct Task {
     id: Uuid,
     title: String,
     status: TaskStatus,
-    tracked_minutes: Option<u32>,
+    details: TaskDetails,
     subtasks: Vec<Subtask>,
 }
 
@@ -42,6 +42,7 @@ pub struct Subtask {
     id: Uuid,
     title: String,
     status: TaskStatus,
+    details: TaskDetails,
 }
 
 impl Task {
@@ -50,7 +51,7 @@ impl Task {
             id: Uuid::now_v7(),
             title: title(name)?,
             status: TaskStatus::Todo,
-            tracked_minutes: None,
+            details: TaskDetails::default(),
             subtasks: Vec::new(),
         })
     }
@@ -71,12 +72,12 @@ impl Task {
         self.status = status;
     }
 
-    pub fn tracked_minutes(&self) -> Option<u32> {
-        self.tracked_minutes
+    pub fn details(&self) -> &TaskDetails {
+        &self.details
     }
 
-    pub(crate) fn set_tracked_minutes(&mut self, minutes: Option<u32>) {
-        self.tracked_minutes = minutes;
+    pub(crate) fn set_details(&mut self, details: TaskDetails) {
+        self.details = details;
     }
 
     pub fn subtasks(&self) -> &[Subtask] {
@@ -93,18 +94,16 @@ impl Task {
             id,
             title: title(name)?,
             status: TaskStatus::Todo,
+            details: TaskDetails::default(),
         });
         Ok(id)
     }
 
-    pub(crate) fn set_subtask_status(&mut self, id: Uuid, status: TaskStatus) -> DomainResult<()> {
-        let subtask = self
-            .subtasks
+    pub(crate) fn subtask_mut(&mut self, id: Uuid) -> DomainResult<&mut Subtask> {
+        self.subtasks
             .iter_mut()
             .find(|item| item.id == id)
-            .ok_or_else(|| DomainError::not_found("Subtask", id.to_string()))?;
-        subtask.status = status;
-        Ok(())
+            .ok_or_else(|| DomainError::not_found("Subtask", id.to_string()))
     }
 }
 
@@ -119,5 +118,17 @@ impl Subtask {
 
     pub fn status(&self) -> TaskStatus {
         self.status
+    }
+
+    pub(crate) fn set_status(&mut self, status: TaskStatus) {
+        self.status = status;
+    }
+
+    pub fn details(&self) -> &TaskDetails {
+        &self.details
+    }
+
+    pub(crate) fn set_details(&mut self, details: TaskDetails) {
+        self.details = details;
     }
 }
