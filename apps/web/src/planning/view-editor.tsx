@@ -4,14 +4,14 @@ import { createView, deleteView, PlanningProjectArchivedError, patchView } from 
 import { unauthorized, type usePlanning } from "@web/planning/data";
 import { ViewLayoutField } from "@web/planning/view-layout";
 import { Modal } from "@web/workspace/controls";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 type Props = {
   project: ProjectDto;
   initial?: ViewDto;
   canDelete: boolean;
   close: () => void;
-  saved: (id?: string) => void;
+  saved: (id?: string, filterChanged?: boolean) => void;
   refresh: ReturnType<typeof usePlanning>["refresh"];
   expire: () => void;
 };
@@ -32,11 +32,17 @@ function failureMessage(error: unknown) {
 function useViewEditor({ project, initial, canDelete, close, saved, refresh, expire }: Props) {
   const [view, setView] = useState(initial);
   const [title, setTitle] = useState(initial?.title ?? "");
+  const [filter, setFilter] = useState(initial?.filter ?? "");
   const [layout, setLayout] = useState(initial?.layout ?? "table");
   const [state, setState] = useState<State>("editing");
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef<AbortController | null>(null);
+  // Browser history can change the active filter while the editor is saving.
+  const onSaved = useRef(saved);
+  useLayoutEffect(() => {
+    onSaved.current = saved;
+  }, [saved]);
   useEffect(() => () => pending.current?.abort(), []);
 
   const busy = state === "saving" || state === "refreshing";
@@ -45,6 +51,7 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
   const patch = {
     ...(trimmed !== view?.title && { title: trimmed }),
     ...(layout !== view?.layout && { layout }),
+    ...(filter.trim() !== (view?.filter ?? "") && { filter }),
   };
   const changed = Object.keys(patch).length > 0;
   let notice = "";
@@ -55,8 +62,8 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
     if (unauthorized(error)) return expire();
     setConfirm(false);
     if (error instanceof ApiError && error.status === 400) {
-      setError("Check the view name and layout.");
-      setState("editing");
+      setError(error.field === "filter" ? error.message : "Check the view name and layout.");
+      setState(state === "review" ? "review" : "editing");
       return;
     }
     setError(failureMessage(error));
@@ -82,10 +89,14 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
     setView(latest);
     setTitle(patch.title ?? latest.title);
     setLayout(patch.layout ?? latest.layout);
+    setFilter(patch.filter ?? latest.filter);
     setState("review");
   }
 
-  async function mutate(operation: (signal: AbortSignal) => Promise<string | undefined>) {
+  async function mutate(
+    operation: (signal: AbortSignal) => Promise<string | undefined>,
+    filterChanged = false
+  ) {
     if (!editable || pending.current) return;
     const request = new AbortController();
     pending.current = request;
@@ -93,7 +104,7 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
     setError("");
     try {
       const id = await operation(request.signal);
-      if (!request.signal.aborted) saved(id);
+      if (!request.signal.aborted) onSaved.current(id, filterChanged);
     } catch (error) {
       if (!request.signal.aborted) failed(error);
     } finally {
@@ -104,14 +115,23 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!changed) return;
-    const input = createViewRequestSchema.safeParse({ title: trimmed, layout });
-    if (!input.success) return setError("Enter a valid view name and layout.");
+    const input = createViewRequestSchema.safeParse({
+      title: trimmed,
+      layout,
+      filter: patch.filter,
+    });
+    if (!input.success)
+      return setError(
+        input.error.issues[0]?.path[0] === "filter"
+          ? "Enter a default task filter with at most 2048 characters."
+          : "Enter a valid view name and layout."
+      );
     return mutate(async (signal) => {
       const result = view
         ? await patchView(view, patch, signal)
         : await createView(project.id, input.data, signal);
       return result.id;
-    });
+    }, patch.filter !== undefined);
   }
 
   function remove() {
@@ -128,6 +148,8 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
     setTitle,
     layout,
     setLayout,
+    filter,
+    setFilter,
     state,
     confirm,
     setConfirm,
@@ -150,6 +172,8 @@ export function ViewEditor(props: Props) {
     setTitle,
     layout,
     setLayout,
+    filter,
+    setFilter,
     state,
     confirm,
     setConfirm,
@@ -201,6 +225,16 @@ export function ViewEditor(props: Props) {
             />
           </label>
           <ViewLayoutField value={layout} onChange={setLayout} disabled={!editable} />
+          <label>
+            Default Task Filter
+            <input
+              type="search"
+              value={filter}
+              disabled={!editable}
+              placeholder='status:"In Progress"'
+              onChange={(event) => setFilter(event.currentTarget.value)}
+            />
+          </label>
           {notice && <p role="status">{notice}</p>}
           {error && <p role="alert">{error}</p>}
           <div className="form-actions">

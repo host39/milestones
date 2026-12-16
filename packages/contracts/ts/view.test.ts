@@ -36,19 +36,37 @@ test("saved views accept only live layouts and the writable fields", () => {
   );
 });
 
+test("view filters can be omitted, set, or explicitly cleared", () => {
+  const input = { title: "Plan", layout: "table" };
+  for (const filter of ["", " priority:high ", "😀".repeat(2048)]) {
+    assert.deepEqual(createViewRequestSchema.parse({ ...input, filter }), { ...input, filter });
+    assert.deepEqual(patchViewRequestSchema.parse({ filter }), { filter });
+  }
+  for (const filter of [null, 1, "😀".repeat(2049)]) {
+    assert.equal(createViewRequestSchema.safeParse({ ...input, filter }).success, false);
+    assert.equal(patchViewRequestSchema.safeParse({ filter }).success, false);
+  }
+});
+
 test("view identities and revisions retain their precision", () => {
   const view = {
     id: "018d0000-0000-7000-8000-000000000001",
     projectId: "018d0000-0000-7000-8000-000000000002",
     title: "Board",
     layout: "board",
+    filter: "",
     order: 4294967295,
     revision: "9223372036854775807",
     createdAt: "2025-01-01T00:00:00Z",
     updatedAt: "2025-01-01T00:00:00Z",
   };
   assert.deepEqual(viewSchema.parse(view), view);
-  for (const invalid of [{ revision: 1 }, { revision: "9223372036854775808" }, { projectId: "x" }])
+  for (const invalid of [
+    { revision: 1 },
+    { revision: "9223372036854775808" },
+    { projectId: "x" },
+    { filter: undefined },
+  ])
     assert.equal(viewSchema.safeParse({ ...view, ...invalid }).success, false);
 });
 

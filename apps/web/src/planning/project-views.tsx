@@ -22,6 +22,7 @@ type Props = {
   filter: string;
   filterError?: ApiError;
   applyFilter: (query: string) => void;
+  restoreFilter: () => void;
   saving: boolean;
   edit: (draft: TaskEdit) => void;
   changeTask: ReturnType<typeof usePlanning>["changeTask"];
@@ -52,6 +53,7 @@ export function ProjectViews({
   filter,
   filterError,
   applyFilter,
+  restoreFilter,
   saving,
   edit,
   changeTask,
@@ -67,9 +69,10 @@ export function ProjectViews({
   if (!viewId && views[0])
     return <Navigate to={planningViewUrl(project.id, views[0].id)} replace />;
 
-  function saved(id?: string) {
+  function saved(id?: string, filterChanged?: boolean) {
     setEditing(undefined);
-    if (id === viewId) void refresh();
+    if (id === viewId && filterChanged) restoreFilter();
+    else if (id === viewId) void refresh();
     else if (id) navigate(planningViewUrl(project.id, id));
     else navigate(planningProjectUrl(project.id), { replace: true });
   }
