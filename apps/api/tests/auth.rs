@@ -24,6 +24,8 @@ mod projects;
 mod resources;
 #[path = "auth/search.rs"]
 mod search;
+#[path = "auth/stream.rs"]
+mod stream;
 #[path = "auth/subtasks.rs"]
 mod subtasks;
 #[path = "auth/tasks.rs"]
@@ -93,6 +95,7 @@ fn app_with_storage(
         .layer(middleware::from_fn(request_id));
 
     create_app(AppDependencies {
+        stream_shutdown: Some(Default::default()),
         config,
         db,
         auth: auth.clone(),
@@ -174,8 +177,9 @@ async fn mounts_public_and_guarded_provider_routes() {
         .opaque_setup(Fakes::SETUP)
         .build()
         .expect("fake configuration");
+    let fakes = Fakes::new();
     let auth = RsAuth::builder()
-        .ports(Fakes::new().ports())
+        .ports(fakes.ports())
         .config(config)
         .build()
         .await
@@ -222,6 +226,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     ordering::anonymous(&router, &openapi.body).await;
     projects::anonymous(&router, &openapi.body).await;
     search::anonymous(&router, &openapi.body).await;
+    stream::anonymous(&router, &openapi.body).await;
     tasks::anonymous(&router, &openapi.body).await;
     views::anonymous(&router, &openapi.body).await;
     subtasks::anonymous(&router, &openapi.body).await;
@@ -261,6 +266,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     let probe = read(&router, PROBE, Some(token)).await;
     assert_eq!(probe.status, StatusCode::OK);
     assert_eq!(probe.body, registered["data"]["user"]["id"]);
+    stream::identity(&auth, &fakes, token).await;
 }
 
 async fn register(router: &Router, username: &str, setup: Option<&str>) -> Value {

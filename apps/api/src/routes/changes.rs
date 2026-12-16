@@ -32,15 +32,20 @@ async fn get(
     caller: Caller,
     RawQuery(query): RawQuery,
 ) -> Result<Json<DetailsResponse<ChangesDto>>, HttpError> {
-    if query.is_some_and(|query| !query.is_empty()) {
-        return Err(
-            DomainError::validation("Remove query parameters from the cursor request.").into(),
-        );
-    }
+    validate(query)?;
     let cursor = state.changes.cursor(caller.user_id).await?;
     Ok(Json(DetailsResponse {
         data: ChangesDto {
             cursor: cursor.to_string(),
         },
     }))
+}
+
+pub(super) fn validate(query: Option<String>) -> Result<(), HttpError> {
+    if query.is_some_and(|query| !query.is_empty()) {
+        return Err(
+            DomainError::validation("Remove query parameters from the cursor request.").into(),
+        );
+    }
+    Ok(())
 }

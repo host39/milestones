@@ -13,6 +13,7 @@ mod ordering;
 mod progress;
 mod projects;
 mod search;
+mod stream;
 mod tasks;
 mod views;
 
@@ -20,7 +21,9 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::header::{CACHE_CONTROL, HeaderValue};
 use axum::middleware::map_response;
 use axum::response::Response;
+use milestones_middleware::StreamVerifier;
 use rsauth::RsAuth;
+use tokio::sync::watch;
 use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
 
@@ -28,7 +31,15 @@ use crate::config::AppState;
 use crate::routes::docs::ApiDoc;
 
 /// Every documented route, collected into one router plus the OpenAPI document.
-pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
+pub fn router(
+    auth: &RsAuth,
+    stream_shutdown: Option<watch::Sender<bool>>,
+) -> OpenApiRouter<AppState> {
+    let mut changes = changes::router();
+    if let Some(shutdown) = stream_shutdown {
+        changes = changes.merge(stream::router(StreamVerifier::new(auth), shutdown));
+    }
+
     // utoipa fills `info.license` from the workspace `license` in Cargo.toml.
     OpenApiRouter::with_openapi(ApiDoc::openapi())
         .merge(health::router())
@@ -37,7 +48,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
                 .merge(labels::router())
                 .merge(assignments::router())
                 .merge(attachments::router())
-                .merge(changes::router())
+                .merge(changes)
                 .merge(dependencies::router())
                 .merge(progress::router())
                 .merge(projects::router())

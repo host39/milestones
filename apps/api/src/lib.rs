@@ -27,10 +27,13 @@ use milestones_middleware::{
     CorsOptions, browser_session, cors, not_found, request_id, request_logger,
 };
 use rsauth::RsAuth;
+use tokio::sync::watch;
 
 pub use crate::config::{AppConfig, AppState};
 
 pub struct AppDependencies {
+    /// Only long-running servers can stream responses.
+    pub stream_shutdown: Option<watch::Sender<bool>>,
     pub config: AppConfig,
     pub db: DbPool,
     pub auth: RsAuth,
@@ -39,6 +42,7 @@ pub struct AppDependencies {
 
 pub fn create_app(dependencies: AppDependencies) -> Router {
     let AppDependencies {
+        stream_shutdown,
         config,
         db,
         auth,
@@ -84,7 +88,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         db,
     };
 
-    let (router, openapi) = routes::router(&auth).split_for_parts();
+    let (router, openapi) = routes::router(&auth, stream_shutdown).split_for_parts();
 
     // Share the provider, rate limits and guarded handlers. Only native routes use CORS.
     let web = state.config.web_origin.clone().map(|origin| {
