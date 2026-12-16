@@ -20,6 +20,7 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `PORT` | No | `3000` | HTTP port |
 | `LOG_LEVEL` | No | `info` | `debug`, `info`, `warn`, or `error` |
 | `CORS_ALLOWED_ORIGINS` | No | none | Comma-separated hostnames (`app.example.com`) or suffixes (`.example.com`) browsers may call from. Localhost is always allowed in `local` |
+| `WEB_ORIGIN` | No | unset | Exact HTTPS origin for the browser API, for example `https://app.example.com` |
 | `DB_HOST` | Yes | none | Postgres host |
 | `DB_PORT` | Yes | none | Postgres port |
 | `DB_NAME` | Yes | none | Postgres database name |
@@ -72,6 +73,8 @@ Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every envi
 Inject deployment secrets from your secret store. Keep the OPAQUE setup and name key identical across API instances and include them in your secure backups. Losing them can prevent password sign-in or make stored display names unreadable. Give the setup token only to the operator who creates the first administrator.
 
 `GET /api/auth/setup` reports whether first-run setup is needed. Create the first administrator with the [rsauth OPAQUE registration flow](https://github.com/host39/rsauth/blob/9b3a8e187cadc9b148e68a0ab4687b00a2aead47/docs/integration.md#16-opaque-password-authentication), supplying `AUTH_SETUP_TOKEN` at registration finish. Use a bearer session with `GET /api/auth/me` to read the current account or `POST /api/auth/logout` to revoke the session. Health and documentation routes remain public at `/`, `/health`, `/health/ready`, `/doc`, and `/ui`.
+
+Set `WEB_ORIGIN` and forward `/web/api` to the API from the HTTPS origin that serves the web app. Preserve the route prefix and the `Origin` header. Browser sign-in sets a Secure, HttpOnly, SameSite=Lax session cookie. Browser writes require the configured origin and the `X-Milestones-CSRF: 1` header. Leave `WEB_ORIGIN` unset to disable the browser API.
 
 ## Web (`apps/web/.env.local`)
 
