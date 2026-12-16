@@ -19,6 +19,7 @@ pub mod object;
 pub mod progress;
 pub mod project;
 pub mod task;
+pub mod view;
 
 pub use crate::attachment::{AttachmentDto, PatchAttachmentRequest};
 pub use crate::dependency::{
@@ -34,3 +35,4 @@ pub use crate::label::{
 pub use crate::progress::{ProgressDto, ProjectCountsDto, WeightedProgressDto};
 pub use crate::project::{CreateProjectRequest, PatchProjectRequest, ProjectDto, ProjectStatusDto};
 pub use crate::task::{CreateTaskRequest, PatchTaskRequest, PriorityDto, TaskDto, TaskStatusDto};
+pub use crate::view::{CreateViewRequest, PatchViewRequest, ViewDto, ViewLayoutDto};

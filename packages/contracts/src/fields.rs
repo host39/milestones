@@ -44,7 +44,13 @@ pub mod present_enum {
     pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
         deserializer: D,
     ) -> Result<Option<T>, D::Error> {
+        required(deserializer).map(Some)
+    }
+
+    pub fn required<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+        deserializer: D,
+    ) -> Result<T, D::Error> {
         let value = String::deserialize(deserializer)?;
-        T::deserialize(value.into_deserializer()).map(Some)
+        T::deserialize(value.into_deserializer())
     }
 }

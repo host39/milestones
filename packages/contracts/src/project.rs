@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::ViewLayoutDto;
 use crate::fields::{color, present, present_enum};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -45,6 +46,14 @@ pub struct ProjectDto {
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, optional_fields))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateProjectRequest {
+    #[serde(
+        default,
+        with = "present_enum",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false)]
+    pub initial_layout: Option<ViewLayoutDto>,
     #[cfg_attr(test, ts(optional = nullable))]
     #[schema(format = "uuid")]
     pub goal_id: Option<String>,

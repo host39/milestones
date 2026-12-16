@@ -8,6 +8,7 @@ import type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 import type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
 import type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
 import type { CreateTaskRequest } from "@contracts/generated/CreateTaskRequest";
+import type { CreateViewRequest } from "@contracts/generated/CreateViewRequest";
 import type { DependencyDto } from "@contracts/generated/DependencyDto";
 import type { DependencyEndpoint } from "@contracts/generated/DependencyEndpoint";
 import type { DependencyPath } from "@contracts/generated/DependencyPath";
@@ -22,12 +23,14 @@ import type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 import type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
 import type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
 import type { PatchTaskRequest } from "@contracts/generated/PatchTaskRequest";
+import type { PatchViewRequest } from "@contracts/generated/PatchViewRequest";
 import type { ProgressDto } from "@contracts/generated/ProgressDto";
 import type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 import type { ProjectDto } from "@contracts/generated/ProjectDto";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 import type { RootResponse } from "@contracts/generated/RootResponse";
 import type { TaskDto } from "@contracts/generated/TaskDto";
+import type { ViewDto } from "@contracts/generated/ViewDto";
 import type { WeightedProgressDto } from "@contracts/generated/WeightedProgressDto";
 import { z } from "zod";
 
@@ -37,6 +40,7 @@ export type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 export type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
 export type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
 export type { CreateTaskRequest } from "@contracts/generated/CreateTaskRequest";
+export type { CreateViewRequest } from "@contracts/generated/CreateViewRequest";
 export type { DependencyDto } from "@contracts/generated/DependencyDto";
 export type { DependencyEndpoint } from "@contracts/generated/DependencyEndpoint";
 export type { DependencyKind } from "@contracts/generated/DependencyKind";
@@ -54,6 +58,7 @@ export type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 export type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
 export type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
 export type { PatchTaskRequest } from "@contracts/generated/PatchTaskRequest";
+export type { PatchViewRequest } from "@contracts/generated/PatchViewRequest";
 export type { PriorityDto } from "@contracts/generated/PriorityDto";
 export type { ProgressDto } from "@contracts/generated/ProgressDto";
 export type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
@@ -63,6 +68,8 @@ export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 export type { RootResponse } from "@contracts/generated/RootResponse";
 export type { TaskDto } from "@contracts/generated/TaskDto";
 export type { TaskStatusDto } from "@contracts/generated/TaskStatusDto";
+export type { ViewDto } from "@contracts/generated/ViewDto";
+export type { ViewLayoutDto } from "@contracts/generated/ViewLayoutDto";
 export type { WeightedProgressDto } from "@contracts/generated/WeightedProgressDto";
 
 export const REQUEST_ID_HEADER = "X-Request-Id";
@@ -239,6 +246,22 @@ function orderedDates({ start, end }: { start?: string | null; end?: string | nu
   return !start || !end || start <= end;
 }
 
+const layout = z.enum(["table", "board", "roadmap"]);
+const viewFields = presentation.pick({ title: true }).extend({ layout, order: z.uint32() });
+
+export const viewSchema = viewFields.extend({
+  ...record,
+  projectId: z.uuidv7(),
+}) satisfies z.ZodType<ViewDto>;
+
+export const createViewRequestSchema = viewFields.partial({
+  order: true,
+}) satisfies z.ZodType<CreateViewRequest>;
+
+export const patchViewRequestSchema = viewFields
+  .partial()
+  .refine(hasChanges) satisfies z.ZodType<PatchViewRequest>;
+
 const projectFields = presentation.extend({
   goalId: z.guid().nullable(),
   readme: text,
@@ -255,6 +278,7 @@ export const projectSchema = projectFields
   .refine(orderedDates) satisfies z.ZodType<ProjectDto>;
 
 export const createProjectRequestSchema = projectFields
+  .extend({ initialLayout: layout.optional() })
   .partial({
     goalId: true,
     description: true,
