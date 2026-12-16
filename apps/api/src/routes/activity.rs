@@ -7,12 +7,14 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
-use crate::routes::input::{Page, ResourceId};
+use crate::routes::input::{Page, ResourceId, SubtaskIds, TaskIds};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(goals))
         .routes(routes!(projects))
+        .routes(routes!(tasks))
+        .routes(routes!(subtasks))
 }
 
 fn response(page: PaginatedResult<Activity>) -> Json<ListResponse<ActivityDto>> {
@@ -95,6 +97,64 @@ async fn projects(
     let page = state
         .projects
         .activity(caller.user_id, id, page.options()?)
+        .await?;
+    Ok(response(page))
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/projects/{projectId}/tasks/{taskId}/activity", tag = "tasks",
+    operation_id = "listTaskActivity",
+    security(("bearerAuth" = [])),
+    params(("projectId" = String, Path, format = "uuid"), ("taskId" = String, Path, format = "uuid"), Page),
+    responses(
+        (status = 200, description = "Task changes in ascending revision order, including deletion", body = ListResponse<ActivityDto>),
+        (status = 400, description = "Invalid ID or pagination", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Task not found", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn tasks(
+    State(state): State<AppState>,
+    caller: Caller,
+    ids: TaskIds,
+    query: Result<Query<Page>, QueryRejection>,
+) -> Result<Json<ListResponse<ActivityDto>>, HttpError> {
+    let Query(page) =
+        query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
+    let page = state
+        .work
+        .activity(caller.user_id, ids.scope(), page.options()?)
+        .await?;
+    Ok(response(page))
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/projects/{projectId}/tasks/{taskId}/subtasks/{subtaskId}/activity", tag = "subtasks",
+    operation_id = "listSubtaskActivity",
+    security(("bearerAuth" = [])),
+    params(("projectId" = String, Path, format = "uuid"), ("taskId" = String, Path, format = "uuid"), ("subtaskId" = String, Path, format = "uuid"), Page),
+    responses(
+        (status = 200, description = "Subtask changes in ascending revision order, including deletion", body = ListResponse<ActivityDto>),
+        (status = 400, description = "Invalid ID or pagination", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Subtask not found", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn subtasks(
+    State(state): State<AppState>,
+    caller: Caller,
+    ids: SubtaskIds,
+    query: Result<Query<Page>, QueryRejection>,
+) -> Result<Json<ListResponse<ActivityDto>>, HttpError> {
+    let Query(page) =
+        query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
+    let page = state
+        .work
+        .activity(caller.user_id, ids.scope(), page.options()?)
         .await?;
     Ok(response(page))
 }

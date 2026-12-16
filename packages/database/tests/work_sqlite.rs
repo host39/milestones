@@ -5,7 +5,7 @@ use jiff::{Timestamp, civil::date};
 use milestones_core::{
     DomainResult, Edit, Estimate, GoalService, PaginationOptions, Priority, Progress,
     ProjectFields, ProjectHeader, ProjectService, ProjectStatus, Record, Schedule, TaskDetails,
-    TaskStatus, WorkFields, WorkHeader, WorkParent, WorkPatch, WorkService,
+    TaskStatus, WorkFields, WorkHeader, WorkParent, WorkPatch, WorkScope, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -495,14 +495,14 @@ async fn sqlite_work_deletion_cascades_only_to_live_children() -> TestResult {
     let live = add(&work, leaf_parent, task.record(), 3, "Warm up").await?;
     let current = work.get(OWNER, parent, task.id()).await?;
     let old = add(&work, leaf_parent, current.record(), 4, "Old step").await?;
-    work.delete(leaf_parent, edit(old.record(), 5)).await?;
+    work.delete(leaf_parent, edit(old.record(), 6)).await?;
     let old_tombstone = lifecycle(&pool, old.id()).await?;
     assert_eq!(
         old_tombstone,
         Lifecycle {
             revision: 2,
-            updated_at: 5,
-            deleted_at: Some(5)
+            updated_at: 6,
+            deleted_at: Some(6)
         }
     );
     assert_eq!(
@@ -530,6 +530,19 @@ async fn sqlite_work_deletion_cascades_only_to_live_children() -> TestResult {
         }
     );
     assert_eq!(lifecycle(&pool, old.id()).await?, old_tombstone);
+    // Both deletions have the same timestamp. The old tombstone must not be recorded twice.
+    for item_id in [live.id(), old.id()] {
+        let scope = WorkScope {
+            parent: leaf_parent,
+            item_id,
+        };
+        let history = work
+            .activity(OWNER, scope, PaginationOptions::default())
+            .await?;
+        assert_eq!(history.total, 2);
+        assert_eq!(history.items[1].changed_fields, ["deletedAt"]);
+        assert_eq!(history.items[1].occurred_at, at(6));
+    }
     assert_eq!(work.get(OWNER, parent, sibling.id()).await?, sibling);
     assert!(work.get(OWNER, leaf_parent, live.id()).await.is_err());
     assert!(work.progress(OWNER, leaf_parent).await.is_err());
@@ -581,6 +594,16 @@ async fn sqlite_work_failures_roll_back_parent_and_descendant_writes() -> TestRe
         );
         assert_eq!(work.get(OWNER, parent, task.id()).await?, current_task);
         assert_eq!(work.get(OWNER, leaf_parent, safe.id()).await?, safe);
+        let scope = WorkScope {
+            parent: leaf_parent,
+            item_id: safe.id(),
+        };
+        assert_eq!(
+            work.activity(OWNER, scope, PaginationOptions::default())
+                .await?
+                .total,
+            1
+        );
         assert_eq!(lifecycle(&pool, unsafe_leaf.id()).await?, before);
         assert_eq!(projects.get(OWNER, project.id()).await?, current);
     }

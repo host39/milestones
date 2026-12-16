@@ -8,7 +8,8 @@ use jiff::{Timestamp, civil::date};
 use milestones_core::{
     DomainResult, Edit, Estimate, GoalService, PaginationOptions, Priority, Progress,
     ProjectFields, ProjectHeader, ProjectService, ProjectStatus, Record, Schedule, TaskDetails,
-    TaskStatus, WorkFields, WorkHeader, WorkParent, WorkPatch, WorkRepository, WorkService,
+    TaskStatus, WorkFields, WorkHeader, WorkParent, WorkPatch, WorkRepository, WorkScope,
+    WorkService,
 };
 use milestones_database::repositories::{PgGoalRepository, PgProjectRepository, PgWorkRepository};
 use sqlx::{PgPool, query_as};
@@ -356,7 +357,31 @@ async fn leaves_bump_only_the_task_and_delete_atomically(pool: PgPool) -> TestRe
     assert_eq!(work.get(owner, tasks, task.id()).await?, task);
     assert_eq!(work.get(owner, leaves, leaf.id()).await?, renamed);
     assert_eq!(projects.get(owner, project.id()).await?, before);
+    let scope = WorkScope {
+        parent: leaves,
+        item_id: leaf.id(),
+    };
+    assert_eq!(
+        work.activity(owner, scope, PaginationOptions::default())
+            .await?
+            .total,
+        3
+    );
     work.delete(tasks, edit(task.record(), 9)).await?;
+    let history = work
+        .activity(
+            owner,
+            scope,
+            PaginationOptions {
+                limit: 2,
+                offset: 2,
+            },
+        )
+        .await?;
+    assert_eq!(history.total, 4);
+    assert_eq!(history.items[0].changed_fields, ["title"]);
+    assert_eq!(history.items[1].changed_fields, ["deletedAt"]);
+    assert_eq!(history.items[1].occurred_at, at(9));
     assert_eq!(state(&pool, task.id()).await?, (4, Some(9)));
     assert_eq!(state(&pool, leaf.id()).await?, (4, Some(9)));
     assert!(work.progress(owner, leaves).await.is_err());

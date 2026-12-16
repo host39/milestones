@@ -12,7 +12,7 @@ use jiff::{Timestamp, civil::date};
 use milestones_core::{
     DomainResult, Edit, GoalService, LabelService, PaginationOptions, ProjectFields, ProjectPatch,
     ProjectService, ProjectStatus, TaskMove, TaskStatus, ViewFilter, ViewService, WorkFields,
-    WorkParent, WorkService,
+    WorkParent, WorkScope, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -169,6 +169,14 @@ impl Store {
         let task = self.work.get(self.owner, parent, c).await?;
         assert_eq!(task.record().revision(), 1);
         assert_eq!(task.fields().order, 30);
+        let scope = WorkScope { parent, item_id: c };
+        assert_eq!(
+            self.work
+                .activity(self.owner, scope, PaginationOptions::default())
+                .await?
+                .total,
+            1
+        );
         assert_eq!(self.projects.get(self.owner, project).await?, before);
         Ok(())
     }
@@ -252,6 +260,16 @@ impl Store {
         assert_eq!(completed.status(), ProjectStatus::Completed);
         assert_eq!(completed.record().revision(), 7);
         assert_eq!(self.ordered(project, board, 5).await?, [c, a, b]);
+        let scope = WorkScope {
+            parent: WorkParent::Project(project),
+            item_id: a,
+        };
+        let history = self
+            .work
+            .activity(self.owner, scope, PaginationOptions::default())
+            .await?;
+        assert_eq!(history.total, 2);
+        assert_eq!(history.items[1].changed_fields, ["status"]);
         self.reopen(project, board, c).await
     }
 

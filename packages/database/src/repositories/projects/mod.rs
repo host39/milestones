@@ -15,7 +15,7 @@ use milestones_core::{
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
 
-use crate::repositories::activity::{ActivityReader, activity_error};
+use crate::repositories::activity::{ActivityReader, CASCADE, activity_error};
 use crate::repositories::attachments::AttachmentCascade;
 use crate::repositories::dependencies::DependencyCascade;
 use crate::repositories::labels::LabelCascade;
@@ -102,6 +102,14 @@ macro_rules! project_repository {
                     .fetch_one(&mut **tx)
                     .await
                     .map_err(write_error)?;
+                sqlx::query(CASCADE)
+                    .bind(edit.owner)
+                    .bind(edit.id)
+                    .bind(None::<Uuid>)
+                    .bind(edit.at.as_microsecond())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(activity_error)?;
                 let deleted = sqlx::query(sql::DELETE_CHILDREN)
                     .bind(edit.owner)
                     .bind(edit.id)
@@ -172,7 +180,7 @@ macro_rules! project_repository {
                 id: Uuid,
                 page: PaginationOptions,
             ) -> DomainResult<PaginatedResult<Activity>> {
-                self.pool.history(owner, id, "project", page).await
+                self.pool.history(owner, id, "project", None, page).await
             }
 
             async fn list(

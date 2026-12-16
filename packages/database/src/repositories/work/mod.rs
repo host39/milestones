@@ -7,13 +7,13 @@ mod sql;
 
 use async_trait::async_trait;
 use milestones_core::{
-    DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, Progress, Record,
-    TaskBatch, TaskStatus, WorkHeader, WorkParent, WorkRepository, title_key,
+    Activity, DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, Progress,
+    Record, TaskBatch, TaskStatus, WorkHeader, WorkParent, WorkRepository, WorkScope, title_key,
 };
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
 
-use crate::repositories::activity::activity_error;
+use crate::repositories::activity::{ActivityReader, CASCADE, activity_error};
 use crate::repositories::attachments::AttachmentCascade;
 use crate::repositories::dependencies::DependencyCascade;
 use crate::repositories::labels::LabelCascade;
@@ -70,7 +70,6 @@ macro_rules! bind_item {
             .bind(i64::from(fields.order))
             .bind(details.schedule.start().map(|date| date.to_string()))
             .bind(details.schedule.end().map(|date| date.to_string()))
-            .bind(title_key(&fields.title))
     }};
 }
 
@@ -146,6 +145,14 @@ macro_rules! work_repository {
                 if changed.rows_affected() != 1 {
                     return Err(stale());
                 }
+                sqlx::query(sql::LANE_ACTIVITY)
+                    .bind(edit.owner)
+                    .bind(edit.id)
+                    .bind(edit.expected_revision + 1)
+                    .bind(edit.at.as_microsecond())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(activity_error)?;
                 if previous.changes_progress(next) {
                     let parent = WorkParent::Project(project.id());
                     Self::advance(tx, parent, parent.advance(*project, edit)?, edit.owner).await?;
@@ -170,7 +177,7 @@ macro_rules! work_repository {
                 if changed.rows_affected() != 1 {
                     return Err(stale());
                 }
-                if let WorkParent::Project(id) = parent {
+                let (record_kind,status_changed) = if let WorkParent::Project(id) = parent {
                     let progress = scope!(
                         sqlx::query_as::<_, ProjectProgress>(sql::PROJECT_PROGRESS),
                         next.owner(),
@@ -181,16 +188,6 @@ macro_rules! work_repository {
                     .map_err(write_error)?;
                     let current = projects::parse_status(&progress.status)?;
                     let derived = current.after_progress(Progress::try_from(progress.totals)?);
-                    sqlx::query(sql::PROGRESS_ACTIVITY)
-                        .bind(next.owner())
-                        .bind(id)
-                        .bind(actor)
-                        .bind(next.revision())
-                        .bind(next.updated_at().as_microsecond())
-                        .bind(current != derived)
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(activity_error)?;
                     if current != derived {
                         sqlx::query(sql::SET_STATUS)
                             .bind(projects::status(derived))
@@ -200,7 +197,21 @@ macro_rules! work_repository {
                             .await
                             .map_err(write_error)?;
                     }
-                }
+                    ("project",current != derived)
+                } else {
+                    ("task",false)
+                };
+                sqlx::query(sql::PROGRESS_ACTIVITY)
+                    .bind(next.owner())
+                    .bind(next.id())
+                    .bind(record_kind)
+                    .bind(actor)
+                    .bind(next.revision())
+                    .bind(next.updated_at().as_microsecond())
+                    .bind(status_changed)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(activity_error)?;
                 Ok(())
             }
 
@@ -226,6 +237,15 @@ macro_rules! work_repository {
                     return Err(stale());
                 }
                 if record.is_deleted() {
+                    sqlx::query(sql::DELETED)
+                        .bind(edit.owner)
+                        .bind(edit.id)
+                        .bind(kind(parent))
+                        .bind(record.revision())
+                        .bind(edit.at.as_microsecond())
+                        .execute(&mut **tx)
+                        .await
+                        .map_err(activity_error)?;
                     if let WorkParent::Project(project_id) = parent {
                         Self::cascade(tx, project_id, edit).await?;
                         sqlx::query("DELETE FROM view_task_order WHERE owner_id = $1 AND project_id = $2 AND task_id = $3")
@@ -236,7 +256,17 @@ macro_rules! work_repository {
                     tx.delete_work_labels(edit, parent.project_id()).await?;
                     tx.delete_dependencies(edit, parent.project_id()).await?;
                 } else {
+                    let entry = bind_item!(sqlx::query(Self::CHANGED), parent, item)
+                        .bind(record.revision())
+                        .bind(edit.at.as_microsecond())
+                        .execute(&mut **tx)
+                        .await
+                        .map_err(activity_error)?;
+                    if entry.rows_affected() != 1 {
+                        return Err(stale());
+                    }
                     let fields = bind_item!(sqlx::query(Self::UPDATE), parent, item)
+                        .bind(title_key(&item.fields().title))
                         .execute(&mut **tx)
                         .await
                         .map_err(write_error)?;
@@ -264,6 +294,11 @@ macro_rules! work_repository {
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(write_error)?;
+                scope!(sqlx::query(CASCADE), edit.owner, parent)
+                    .bind(edit.at.as_microsecond())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(activity_error)?;
                 let deleted = scope!(sqlx::query(sql::DELETE_LEAVES), edit.owner, parent)
                     .bind(edit.at.as_microsecond())
                     .execute(&mut **tx)
@@ -307,9 +342,18 @@ macro_rules! work_repository {
                     .await
                     .map_err(write_error)?;
                 bind_item!(sqlx::query(Self::INSERT), parent, item)
+                    .bind(title_key(&item.fields().title))
                     .execute(&mut *tx)
                     .await
                     .map_err(write_error)?;
+                sqlx::query(sql::CREATED)
+                    .bind(owner)
+                    .bind(item.id())
+                    .bind(kind(parent))
+                    .bind(parent_edit.at.as_microsecond())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(activity_error)?;
                 Self::advance(&mut tx, parent, next, owner).await?;
                 tx.index_work(parent, item).await?;
                 tx.commit().await.map_err(write_error)
@@ -327,6 +371,17 @@ macro_rules! work_repository {
                     .await
                     .map_err(|err| DomainError::internal("database.work.get.failed", err))?;
                 row.map(WorkHeader::try_from).transpose()
+            }
+
+            async fn activity(
+                &self,
+                owner: Uuid,
+                scope: WorkScope,
+                page: PaginationOptions,
+            ) -> DomainResult<PaginatedResult<Activity>> {
+                self.pool
+                    .history(owner, scope.item_id, kind(scope.parent), Some(scope.parent), page)
+                    .await
             }
 
             async fn list(

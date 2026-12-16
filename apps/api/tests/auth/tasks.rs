@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::resources::{Client, FIRST, failure, guarded, hidden, sessions};
-use crate::{data, projects, request, send, unauthorized};
+use crate::{data, projects, read, request, send, unauthorized};
 
 pub const COLLECTION: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks";
 const ITEM: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks/018d0000-0000-7000-8000-000000000002";
@@ -17,6 +17,11 @@ pub const THIRD: &str = "\"3\"";
 pub const FOURTH: &str = "\"4\"";
 
 pub async fn anonymous(router: &Router, openapi: &Value) {
+    unauthorized(&read(router, &format!("{ITEM}/activity"), None).await);
+    assert_eq!(
+        openapi["paths"][format!("{TEMPLATE}/activity")]["get"]["security"],
+        json!([{"bearerAuth":[]}])
+    );
     guarded(router, openapi, COLLECTION, ITEM, TEMPLATE).await;
     let req = request("PATCH", COLLECTION)
         .body(Body::empty())
@@ -422,6 +427,22 @@ async fn batch(owner: &Client<'_>, other: &Client<'_>) {
     assert_eq!(reply.body["items"][1]["priority"], "urgent");
     assert_eq!(owner.get(&first).await.headers[ETAG], SECOND);
     assert_eq!(owner.get(&parent).await.headers[ETAG], FOURTH);
+    let history = owner
+        .get(&format!("{first}/activity?offset=1&limit=1"))
+        .await;
+    assert_eq!(history.body["total"], 2);
+    assert_eq!(
+        history.body["items"][0]["changedFields"],
+        json!(["status", "priority"])
+    );
+    for reply in [
+        other.get(&format!("{first}/activity")).await,
+        owner
+            .get(&format!("{wrong}/{}/activity", data(&a, "id")))
+            .await,
+    ] {
+        failure(&reply, StatusCode::NOT_FOUND, "ENTITY_NOT_FOUND");
+    }
     let stale = owner.write("PATCH", &collection, None, patch).await;
     failure(&stale, StatusCode::PRECONDITION_FAILED, "STALE_REVISION");
 }
