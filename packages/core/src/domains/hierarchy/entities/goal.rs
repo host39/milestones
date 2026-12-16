@@ -1,9 +1,9 @@
 use uuid::Uuid;
 
 use crate::domains::hierarchy::entities::title;
-use crate::{DomainResult, Edit, Presentation, Project, ProjectStatus, Record};
+use crate::{DomainError, DomainResult, Edit, Presentation, Project, ProjectStatus, Record};
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Goal {
     record: Record,
     title: String,
@@ -20,12 +20,38 @@ pub struct ProjectCounts {
 
 impl Goal {
     pub fn new(record: Record, name: &str) -> DomainResult<Self> {
+        Self::restore(record, name, Presentation::default(), 0)
+    }
+
+    /// Rebuild all fields without replaying edits or changing the stored revision.
+    pub fn restore(
+        record: Record,
+        name: &str,
+        presentation: Presentation,
+        order: u32,
+    ) -> DomainResult<Self> {
+        validate_text("title", name)?;
+        validate_presentation(&presentation)?;
         Ok(Self {
             record,
             title: title(name)?,
-            presentation: Presentation::default(),
-            order: 0,
+            presentation,
+            order,
         })
+    }
+
+    /// Applying a complete edit produces at most one new revision.
+    pub fn update(
+        &mut self,
+        edit: Edit,
+        name: &str,
+        presentation: Presentation,
+        order: u32,
+    ) -> DomainResult<()> {
+        let mut next = Self::restore(self.record, name, presentation, order)?;
+        next.record = self.record.checked(edit, *self != next)?;
+        *self = next;
+        Ok(())
     }
 
     pub fn id(&self) -> Uuid {
@@ -50,6 +76,7 @@ impl Goal {
     }
 
     pub fn set_presentation(&mut self, edit: Edit, presentation: Presentation) -> DomainResult<()> {
+        validate_presentation(&presentation)?;
         self.record
             .replace(edit, &mut self.presentation, presentation)
     }
@@ -83,6 +110,20 @@ impl Goal {
     }
 }
 
+fn validate_text(field: &str, text: &str) -> DomainResult<()> {
+    if text.contains('\0') {
+        return Err(
+            DomainError::validation("Remove null characters from the text.").with_field(field),
+        );
+    }
+    Ok(())
+}
+
+fn validate_presentation(presentation: &Presentation) -> DomainResult<()> {
+    validate_text("description", &presentation.description)?;
+    validate_text("icon", &presentation.icon)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +131,29 @@ mod tests {
     use jiff::Timestamp;
 
     use crate::{Progress, TaskStatus};
+
+    #[test]
+    fn full_edits_validate_all_text_before_changing_any_field() -> DomainResult<()> {
+        let mut goal = Goal::new(Record::sample(), "Health")?;
+        let original = goal.clone();
+        for (name, description, icon) in
+            [("No\0", "", ""), ("Work", "No\0", ""), ("Work", "", "No\0")]
+        {
+            let fields = Presentation {
+                description: description.into(),
+                icon: icon.into(),
+                color: None,
+            };
+            assert!(goal.update(goal.record().edit(), name, fields, 5).is_err());
+            assert_eq!(goal, original);
+        }
+        goal.update(goal.record().edit(), " Work ", Presentation::default(), 5)?;
+        assert_eq!(goal.record().revision(), 2);
+        assert_eq!(goal.title(), "Work");
+        goal.update(goal.record().edit(), "Work", Presentation::default(), 5)?;
+        assert_eq!(goal.record().revision(), 2);
+        Ok(())
+    }
 
     #[test]
     fn links_require_a_live_goal_with_the_same_owner() -> DomainResult<()> {

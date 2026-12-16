@@ -1060,12 +1060,15 @@ dependencies = [
 name = "milestones-database"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
+ "jiff",
  "milestones-core",
  "milestones-logger",
  "sqlx",
  "thiserror",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
