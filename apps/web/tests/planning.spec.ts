@@ -509,6 +509,10 @@ test("the authenticated Roadmap saves moves and both edges and reloads the table
   await page.mouse.up();
   await expect(bar).toHaveAccessibleName(/14 Dec to 19 Dec/);
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  await dragBar(page, bar, 2);
+  await bar.dispatchEvent("pointercancel", { pointerId: 1 });
+  await page.mouse.up();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await dragBar(page, bar, 0);
   await page.mouse.move((await bounds(bar)).x, (await bounds(bar)).y + 10);
   await page.mouse.up();

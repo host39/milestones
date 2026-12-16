@@ -38,10 +38,14 @@ export function usePointerDrag<T>({
     };
   }
 
-  function cancel() {
-    if (!active.current) return;
+  function finish(preventClick: boolean) {
+    suppressClick.current = preventClick;
     active.current = null;
     clear();
+  }
+
+  function cancel(event: PointerEvent<HTMLElement>) {
+    if (active.current?.id === event.pointerId) finish(true);
   }
 
   return function handlers(item: T, allowTouch = true): DragHandlers {
@@ -70,17 +74,13 @@ export function usePointerDrag<T>({
       onPointerUp(event) {
         const sample = position(event);
         if (!sample) return;
-        suppressClick.current = sample.drag.moved;
-        cancel();
+        finish(sample.drag.moved);
         if (sample.drag.moved) drop(sample.drag.item, sample.point);
       },
       onPointerCancel: cancel,
       onLostPointerCapture: cancel,
       onKeyDownCapture(event) {
-        if (event.key === "Escape" && active.current) {
-          suppressClick.current = true;
-          cancel();
-        }
+        if (event.key === "Escape" && active.current) finish(true);
       },
       onClickCapture(event) {
         if (event.detail && suppressClick.current) {
