@@ -11,7 +11,7 @@ const statuses = {
 } satisfies Record<Status, TaskDto["status"]>;
 
 export function ProjectBoard(props: OrderProps) {
-  const { view, tasks, edit, archived, disabled } = props;
+  const { view, tasks, edit, archived, disabled, filtered } = props;
   const { busy, move, notice } = useTaskOrder(props);
   const items = tasks.map((task) => ({
     id: task.id,
@@ -28,7 +28,11 @@ export function ProjectBoard(props: OrderProps) {
       <Board
         items={items}
         busy={busy}
-        move={archived ? undefined : (item, lane, { before }) => move(item, before, statuses[lane])}
+        move={
+          archived || filtered
+            ? undefined
+            : (item, lane, { before }) => move(item, before, statuses[lane])
+        }
         card={({ task }, drag) => {
           const details = (
             <>

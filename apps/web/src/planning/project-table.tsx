@@ -25,12 +25,12 @@ function targetAt(
 }
 
 export function ProjectTable(props: OrderProps) {
-  const { tasks, view, edit, disabled, archived } = props;
+  const { tasks, view, edit, disabled, archived, filtered } = props;
   const { busy, move, notice } = useTaskOrder(props);
   const table = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<Preview>();
   const [menu, setMenu] = useState<string>();
-  const movable = !archived && tasks.length > 1;
+  const movable = !archived && !filtered && tasks.length > 1;
   const target = !busy && movable ? preview?.target : undefined;
   const drag = usePointerDrag<MoveSource>({
     preview(item, point) {
