@@ -5,7 +5,7 @@ use uuid::Uuid;
 use crate::domains::hierarchy::services::instant;
 use crate::{
     DomainError, DomainResult, Edit, NewView, PaginatedResult, PaginationOptions, ProjectView,
-    TaskMove, ViewChange, ViewRepository, WorkHeader,
+    TaskFilter, TaskMove, ViewChange, ViewRepository, WorkHeader,
 };
 
 pub struct ViewService {
@@ -22,9 +22,10 @@ impl ViewService {
         owner: Uuid,
         project: Uuid,
         view: Uuid,
+        filter: &TaskFilter,
         page: PaginationOptions,
     ) -> DomainResult<(i64, PaginatedResult<WorkHeader>)> {
-        self.views.tasks(owner, project, view, page).await
+        self.views.tasks(owner, project, view, filter, page).await
     }
 
     pub async fn move_task(

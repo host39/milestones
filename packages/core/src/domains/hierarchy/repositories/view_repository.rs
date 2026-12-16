@@ -2,8 +2,8 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::{
-    DomainResult, Edit, NewView, PaginatedResult, PaginationOptions, ProjectView, TaskMove,
-    ViewChange, WorkHeader,
+    DomainResult, Edit, NewView, PaginatedResult, PaginationOptions, ProjectView, TaskFilter,
+    TaskMove, ViewChange, WorkHeader,
 };
 
 #[async_trait]
@@ -13,6 +13,7 @@ pub trait ViewRepository: Send + Sync {
         owner: Uuid,
         project: Uuid,
         view: Uuid,
+        filter: &TaskFilter,
         page: PaginationOptions,
     ) -> DomainResult<(i64, PaginatedResult<WorkHeader>)>;
     async fn move_task(

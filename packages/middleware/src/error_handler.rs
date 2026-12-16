@@ -93,6 +93,7 @@ pub fn format_error(error: &DomainError) -> ErrorResponse {
             error: message.clone(),
             code: Some(error.code().to_owned()),
             field: field.clone(),
+            details: Some(error.context()).filter(|context| !context.is_empty()),
             ..ErrorResponse::default()
         },
         DomainError::Domain { message, .. } | DomainError::BusinessRule { message, .. } => {
@@ -160,6 +161,15 @@ mod tests {
             json_body(&error),
             json!({ "error": "Invalid email", "code": "VALIDATION_ERROR", "field": "email" })
         );
+    }
+
+    #[test]
+    fn includes_validation_offsets_in_details() {
+        let error = DomainError::validation("Unknown status.")
+            .with_field("filter")
+            .with_context("start", 7)
+            .with_context("end", 11);
+        assert_eq!(json_body(&error)["details"], json!({"start": 7, "end": 11}));
     }
 
     #[test]

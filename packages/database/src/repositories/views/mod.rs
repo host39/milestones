@@ -8,7 +8,7 @@ mod sql;
 use async_trait::async_trait;
 use milestones_core::{
     DomainError, DomainResult, Edit, NewView, PaginatedResult, PaginationOptions, ProjectHeader,
-    ProjectView, TaskMove, ViewChange, ViewRepository, WorkHeader,
+    ProjectView, TaskFilter, TaskMove, ViewChange, ViewRepository, WorkHeader,
 };
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
@@ -169,8 +169,8 @@ macro_rules! view_repository {
 
         #[async_trait]
         impl ViewRepository for $name {
-            async fn tasks(&self, owner: Uuid, project: Uuid, view: Uuid, page: PaginationOptions) -> DomainResult<(i64, PaginatedResult<WorkHeader>)> {
-                self.ordered_tasks(owner, project, view, page).await
+            async fn tasks(&self, owner: Uuid, project: Uuid, view: Uuid, filter: &TaskFilter, page: PaginationOptions) -> DomainResult<(i64, PaginatedResult<WorkHeader>)> {
+                self.ordered_tasks(owner, project, view, filter, page).await
             }
 
             async fn move_task(&self, project: Uuid, edit: Edit, movement: TaskMove) -> DomainResult<ProjectView> {

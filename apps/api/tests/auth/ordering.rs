@@ -31,6 +31,13 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
     }
     let get = &openapi["paths"][LIST]["get"];
     assert!(get["responses"]["200"]["headers"]["X-View-Revision"].is_object());
+    assert!(
+        get["parameters"]
+            .as_array()
+            .expect("parameters")
+            .iter()
+            .any(|param| param["name"] == "filter" && param["in"] == "query")
+    );
     let post = &openapi["paths"][MOVE]["post"];
     assert_eq!(post["parameters"][3]["name"], "If-Match");
     assert!(post["responses"]["200"]["headers"]["ETag"].is_object());
@@ -53,6 +60,7 @@ pub async fn invalid(router: &Router, token: &str) {
         StatusCode::BAD_REQUEST,
         "VALIDATION_ERROR",
     );
+    invalid_filters(&client).await;
     let missing = client.write("POST", &path, None, json!({})).await;
     failure(
         &missing,
@@ -70,6 +78,25 @@ pub async fn invalid(router: &Router, token: &str) {
         json!({"taskRevision":"1","previousId":null,"nextId":null,"rank":1}),
     ] {
         let reply = client.write("POST", &path, Some(FIRST), body).await;
+        failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    }
+}
+
+async fn invalid_filters(client: &Client<'_>) {
+    let invalid = client
+        .get(&format!("{PATH}?filter=status%3A%22%C3%A9%F0%9F%98%80%22"))
+        .await;
+    failure(&invalid, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    assert_eq!(invalid.body["field"], "filter");
+    assert_eq!(invalid.body["error"], "Choose Todo, In Progress or Done.");
+    assert_eq!(invalid.body["details"], json!({"start":7,"end":11}));
+    for query in [
+        "filter=priority%3Aunknown",
+        "filter=due%3A2027-02-29",
+        "filter=is%3Aopen&filter=is%3Adone",
+        "filter=status%3Adone&ownerId=other",
+    ] {
+        let reply = client.get(&format!("{PATH}?{query}")).await;
         failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
     }
 }
@@ -134,6 +161,31 @@ async fn change_lane(owner: &Client<'_>, board: &str, first: &str, second: &str)
     assert_eq!(page.body["items"][0]["status"], "done");
 }
 
+async fn filtered(owner: &Client<'_>, other: &Client<'_>, table: &str, first: &str, second: &str) {
+    for (query, expected) in [
+        ("priority%3Ahigh%20is%3Aopen", first),
+        ("-due%3A%3C2028-03-01", second),
+        ("status%3Atodo%2Cdone%20no%3Adue", second),
+    ] {
+        let page = owner
+            .get(&format!("{table}?limit=1&offset=0&filter={query}"))
+            .await;
+        assert_eq!(page.status, StatusCode::OK);
+        assert_eq!(page.headers[VIEW_REVISION_HEADER], "2");
+        assert_eq!(page.body["total"], 1);
+        assert_eq!(page.body["items"][0]["id"], expected);
+    }
+    let path = format!("{table}?filter=priority%3Ahigh%2Clow&limit=1&offset=1");
+    let page = owner.get(&path).await;
+    assert_eq!(page.body["total"], 2);
+    assert_eq!(page.body["items"][0]["id"], first);
+    failure(
+        &other.get(&path).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+}
+
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn authenticated_moves_use_view_and_task_preconditions(pool: DbPool) {
@@ -148,8 +200,20 @@ async fn authenticated_moves_use_view_and_task_preconditions(pool: DbPool) {
     };
     let parent = project(&owner).await;
     let tasks = format!("{parent}/tasks");
-    let (_, a) = create_item(&owner, &tasks, FIRST, json!({"title":"A","order":10})).await;
-    let (_, b) = create_item(&owner, &tasks, SECOND, json!({"title":"B","order":20})).await;
+    let (_, a) = create_item(
+        &owner,
+        &tasks,
+        FIRST,
+        json!({"title":"A","order":10,"priority":"high","end":"2028-02-29"}),
+    )
+    .await;
+    let (_, b) = create_item(
+        &owner,
+        &tasks,
+        SECOND,
+        json!({"title":"B","order":20,"priority":"low"}),
+    )
+    .await;
     let (first, second) = (data(&a, "id"), data(&b, "id"));
     let views = owner.get(&format!("{parent}/views")).await;
     let list = |index: usize| {
@@ -160,6 +224,7 @@ async fn authenticated_moves_use_view_and_task_preconditions(pool: DbPool) {
     };
     reorder(&owner, &other, &list(0), first, second).await;
     change_lane(&owner, &list(1), first, second).await;
+    filtered(&owner, &other, &list(0), first, second).await;
     let global = owner.get(&tasks).await;
     assert_eq!(global.body["items"][0]["id"], first);
     assert_eq!(global.body["items"][1]["status"], "done");

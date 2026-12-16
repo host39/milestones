@@ -1,12 +1,14 @@
 mod common;
+#[path = "view_order/filters.rs"]
+mod filters;
 
 use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
     DomainResult, Edit, GoalService, PaginationOptions, ProjectFields, ProjectPatch,
-    ProjectService, ProjectStatus, TaskMove, TaskStatus, ViewService, WorkFields, WorkParent,
-    WorkService,
+    ProjectService, ProjectStatus, TaskFilter, TaskMove, TaskStatus, ViewService, WorkFields,
+    WorkParent, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -116,7 +118,13 @@ impl Store {
     async fn ordered(&self, project: Uuid, view: Uuid, revision: i64) -> DomainResult<Vec<Uuid>> {
         let (observed, page) = self
             .views
-            .tasks(self.owner, project, view, PaginationOptions::default())
+            .tasks(
+                self.owner,
+                project,
+                view,
+                &TaskFilter::default(),
+                PaginationOptions::default(),
+            )
             .await?;
         assert_eq!(observed, revision);
         assert_eq!(page.total, page.items.len() as u64);
@@ -177,6 +185,7 @@ impl Store {
                 self.owner,
                 project,
                 table,
+                &TaskFilter::default(),
                 PaginationOptions {
                     limit: 1,
                     offset: 1,
@@ -314,7 +323,13 @@ impl Store {
         }
         assert_eq!(
             self.views
-                .tasks(self.other, project, board, PaginationOptions::default())
+                .tasks(
+                    self.other,
+                    project,
+                    board,
+                    &TaskFilter::default(),
+                    PaginationOptions::default()
+                )
                 .await
                 .unwrap_err()
                 .code(),
@@ -452,6 +467,7 @@ macro_rules! verify {
         $store.scope().await?;
         $store.leaves().await?;
         $store.race().await?;
+        $store.filters().await?;
         let failed = $store.plan().await?;
         query("UPDATE records SET revision = $1 WHERE id = $2")
             .bind(i64::MAX).bind(failed.project).execute(&$pool).await?;
