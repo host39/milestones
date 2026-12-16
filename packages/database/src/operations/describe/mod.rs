@@ -17,7 +17,7 @@ pub struct TableDoc {
     pub omitted_columns: &'static [OmittedColumn],
 }
 
-pub const SCHEMA_OVERVIEW: &str = "Planning items, attachments, labels and assignments have globally unique records and a single owner.";
+pub const SCHEMA_OVERVIEW: &str = "Planning items, attachments, labels, assignments and dependencies have globally unique records and a single owner.";
 
 pub const SCHEMA_TABLES: &[TableDoc] = &[
     TableDoc {
@@ -53,6 +53,11 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
     TableDoc {
         name: "label_assignments",
         summary: "Label links to tasks and subtasks, including removed links",
+        omitted_columns: &[],
+    },
+    TableDoc {
+        name: "dependencies",
+        summary: "Directed dependencies between projects, tasks and subtasks",
         omitted_columns: &[],
     },
 ];

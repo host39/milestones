@@ -8,7 +8,7 @@ CREATE TABLE records (
   revision   bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
   id         uuid   PRIMARY KEY,
   owner_id   uuid   NOT NULL CHECK (owner_id <> '00000000-0000-0000-0000-000000000000'),
-  kind       text   NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask', 'attachment', 'label', 'label_assignment')),
+  kind       text   NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask', 'attachment', 'label', 'label_assignment', 'dependency')),
   CHECK ((get_byte(uuid_send(id), 6) >> 4) = 7 AND (get_byte(uuid_send(id), 8) & 192) = 128),
   CHECK (created_at <= updated_at),
   CHECK (deleted_at IS NULL OR deleted_at = updated_at),
@@ -147,3 +147,33 @@ CREATE TRIGGER deactivate_label_assignment
 AFTER UPDATE OF deleted_at ON records
 FOR EACH ROW WHEN (NEW.kind = 'label_assignment' AND OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL)
 EXECUTE FUNCTION deactivate_label_assignment();
+
+CREATE TABLE dependencies (
+  id           uuid    PRIMARY KEY,
+  owner_id     uuid    NOT NULL,
+  blocker_id   uuid    NOT NULL,
+  blocked_id   uuid    NOT NULL,
+  active       boolean NOT NULL DEFAULT true,
+  kind         text    NOT NULL DEFAULT 'dependency' CHECK (kind = 'dependency'),
+  blocker_kind text    NOT NULL CHECK (blocker_kind IN ('project', 'task', 'subtask')),
+  blocked_kind text    NOT NULL CHECK (blocked_kind IN ('project', 'task', 'subtask')),
+  CHECK (blocker_id <> blocked_id),
+  FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+  FOREIGN KEY (owner_id, blocker_id, blocker_kind) REFERENCES records (owner_id, id, kind),
+  FOREIGN KEY (owner_id, blocked_id, blocked_kind) REFERENCES records (owner_id, id, kind)
+);
+
+CREATE UNIQUE INDEX dependencies_live_idx ON dependencies (owner_id, blocker_id, blocked_id) WHERE active;
+CREATE INDEX dependencies_blocked_idx ON dependencies (owner_id, blocked_id) WHERE active;
+
+CREATE FUNCTION deactivate_dependency() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE dependencies SET active = false WHERE owner_id = NEW.owner_id AND id = NEW.id;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER deactivate_dependency
+AFTER UPDATE OF deleted_at ON records
+FOR EACH ROW WHEN (NEW.kind = 'dependency' AND OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL)
+EXECUTE FUNCTION deactivate_dependency();

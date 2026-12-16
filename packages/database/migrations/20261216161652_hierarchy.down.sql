@@ -1,3 +1,6 @@
+DROP TRIGGER deactivate_dependency ON records;
+DROP FUNCTION deactivate_dependency();
+DROP TABLE dependencies;
 DROP TRIGGER deactivate_label_assignment ON records;
 DROP FUNCTION deactivate_label_assignment();
 DROP TABLE label_assignments;

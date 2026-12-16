@@ -15,6 +15,7 @@ use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::attachments::AttachmentCascade;
+use crate::repositories::dependencies::DependencyCascade;
 use crate::repositories::labels::LabelCascade;
 use crate::repositories::projects::row::{Counts, ProjectRow};
 pub(crate) use crate::repositories::projects::row::{parse_status, status};
@@ -232,6 +233,7 @@ macro_rules! project_repository {
                     Self::cascade(&mut tx, edit).await?;
                     tx.delete_attachments(edit, edit.id, None).await?;
                     tx.delete_project_labels(edit).await?;
+                    tx.delete_dependencies(edit, edit.id).await?;
                 }
                 tx.commit().await.map_err(write_error)
             }

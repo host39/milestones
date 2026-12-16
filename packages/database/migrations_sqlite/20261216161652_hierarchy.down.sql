@@ -1,3 +1,5 @@
+DROP TRIGGER deactivate_dependency;
+DROP TABLE dependencies;
 DROP TRIGGER deactivate_label_assignment;
 DROP TABLE label_assignments;
 DROP TABLE labels;
