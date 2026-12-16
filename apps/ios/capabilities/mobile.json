@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "mobile",
-  "description": "iOS: the shared commands and the core window and event permissions.",
+  "description": "Read app information from the iOS window.",
   "windows": ["main"],
-  "permissions": ["core:default"],
+  "permissions": ["allow-app-info"],
   "platforms": ["iOS"]
 }
