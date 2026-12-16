@@ -158,6 +158,7 @@ test("creates, changes, discards and deletes saved views by ID", async ({ page }
   const add = page.getByRole("dialog", { name: "New View" });
   await add.getByLabel("View Name").fill("Upcoming");
   await add.getByLabel("Layout").selectOption("roadmap");
+  await add.getByRole("combobox", { name: "Sort By", exact: true }).selectOption("due");
   await add.getByRole("button", { name: "Create View" }).click();
   await expect(page).toHaveURL(new RegExp(`${viewUrl(newViewId)}$`));
   await expect(page.getByRole("group", { name: "Roadmap scale" })).toBeVisible();
@@ -165,6 +166,7 @@ test("creates, changes, discards and deletes saved views by ID", async ({ page }
   const edit = page.getByRole("dialog", { name: "Edit View" });
   await page.getByRole("button", { name: "Edit View" }).click();
   await edit.getByLabel("View Name").fill("Unsaved");
+  await edit.getByRole("combobox", { name: "Sort By", exact: true }).selectOption("");
   await expect(edit.getByRole("status")).toHaveText("Unsaved changes");
   await edit.getByRole("button", { name: "Discard" }).click();
   expect(server.writes).toHaveLength(1);
@@ -174,6 +176,7 @@ test("creates, changes, discards and deletes saved views by ID", async ({ page }
   );
 
   await page.getByRole("button", { name: "Edit View" }).click();
+  await expect(edit.getByRole("combobox", { name: "Sort By", exact: true })).toHaveValue("due");
   await edit.getByLabel("View Name").fill("Confirmed");
   await edit.getByLabel("Layout").selectOption("board");
   await edit.getByRole("button", { name: "Save Changes" }).click();
@@ -194,7 +197,11 @@ test("creates, changes, discards and deletes saved views by ID", async ({ page }
   await expect(page).toHaveURL(new RegExp(`${viewUrl(viewIds.table)}$`));
   await expect(page.getByRole("link", { name: "Confirmed" })).toHaveCount(0);
   expect(server.writes).toEqual([
-    { method: "POST", revision: '"12"', body: { title: "Upcoming", layout: "roadmap" } },
+    {
+      method: "POST",
+      revision: '"12"',
+      body: { title: "Upcoming", layout: "roadmap", sort: [{ field: "due", direction: "asc" }] },
+    },
     { method: "PATCH", revision: '"1"', body: { title: "Confirmed", layout: "board" } },
     { method: "DELETE", revision: '"2"', body: null },
   ]);
@@ -210,12 +217,23 @@ test("requires review on stale views and removes editing controls for archives",
   const edit = page.getByRole("dialog", { name: "Edit View" });
   await expect(edit.getByRole("button", { name: "Delete View" })).toHaveCount(0);
   await edit.getByLabel("Layout").selectOption("board");
-  server.views[0] = { ...server.views[0], title: "New title on server", revision: "2" };
+  await edit.getByRole("combobox", { name: "Sort By", exact: true }).selectOption("title");
+  await edit.getByRole("combobox", { name: "Sort Direction", exact: true }).selectOption("desc");
+  server.views[0] = {
+    ...server.views[0],
+    title: "New title on server",
+    sort: [{ field: "status", direction: "asc" }],
+    revision: "2",
+  };
   await edit.getByRole("button", { name: "Save Changes" }).click();
   await expect(edit.getByRole("alert")).toContainText("The view changed");
   await edit.getByRole("button", { name: "Refresh" }).click();
   await expect(edit.getByLabel("View Name")).toHaveValue("New title on server");
   await expect(edit.getByLabel("Layout")).toHaveValue("board");
+  await expect(edit.getByRole("combobox", { name: "Sort By", exact: true })).toHaveValue("title");
+  await expect(edit.getByRole("combobox", { name: "Sort Direction", exact: true })).toHaveValue(
+    "desc"
+  );
   expect(server.writes).toHaveLength(1);
   await edit.getByRole("button", { name: "Save Changes" }).click();
   await expect(page.getByRole("link", { name: "New title on server" })).toHaveAttribute(
@@ -223,8 +241,8 @@ test("requires review on stale views and removes editing controls for archives",
     "page"
   );
   expect(server.writes.map((write) => write.body)).toEqual([
-    { layout: "board" },
-    { layout: "board" },
+    { layout: "board", sort: [{ field: "title", direction: "desc" }] },
+    { layout: "board", sort: [{ field: "title", direction: "desc" }] },
   ]);
 
   server.project.archived = true;

@@ -194,3 +194,65 @@ test.describe("phone Board", () => {
     await expect(page.getByRole("button", { name: task.title, exact: true })).toHaveCount(0);
   });
 });
+
+test("sorted Board moves only across lanes using the task revision", async ({ page }) => {
+  const server = await setup(page);
+  server.sort = [{ field: "title", direction: "asc" }];
+  await page.goto(url);
+  const progress = lane(page, "In Progress");
+  const todoGrip = lane(page, "Todo").getByRole("button", { name: `Move ${task.title}` });
+  await todoGrip.press("ArrowRight");
+  const grip = progress.getByRole("button", { name: `Move ${task.title}` });
+  await expect(grip).toBeFocused();
+  await grip.press("ArrowDown");
+  await expect(progress.locator("[data-board-card]").first()).toHaveAttribute(
+    "data-board-card",
+    task.id
+  );
+  const card = progress.getByRole("button", { name: task.title, exact: true });
+  const source = await center(card);
+  const sameLane = await center(
+    progress.getByRole("button", { name: companion.title, exact: true })
+  );
+  await page.mouse.move(source.x, source.y);
+  await page.mouse.down();
+  await page.mouse.move(sameLane.x, sameLane.y, { steps: 6 });
+  await expect(progress).toHaveAttribute("data-drop", "false");
+  await page.mouse.up();
+
+  const done = lane(page, "Done");
+  const target = await center(done.getByRole("heading"));
+  await page.mouse.move(source.x, source.y);
+  await page.mouse.down();
+  await page.mouse.move(target.x, target.y, { steps: 6 });
+  await expect(done).toHaveAttribute("data-drop", "true");
+  await page.mouse.up();
+  await expect(done.getByRole("button", { name: task.title, exact: true })).toBeVisible();
+  expect(server.writes).toEqual([]);
+  expect(server.statusWrites).toEqual([
+    { ifMatch: '"12"', input: { status: "inProgress" } },
+    { ifMatch: '"13"', input: { status: "done" } },
+  ]);
+
+  await page.goto(`${url}?filter=status%3Adone`);
+  await expect(done.getByRole("button", { name: task.title, exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
+});
+
+test("a stale sorted lane change retains the intended status for review", async ({ page }) => {
+  const server = await setup(page);
+  server.sort = [{ field: "title", direction: "asc" }];
+  await page.goto(url);
+  const grip = lane(page, "Todo").getByRole("button", { name: `Move ${task.title}` });
+  await expect(grip).toBeEnabled();
+  server.task = { ...server.task, revision: "13" };
+  await grip.press("ArrowRight");
+  const editor = page.getByRole("dialog", { name: "Task Details" });
+  await expect(editor.getByRole("alert")).toHaveText(
+    "The task changed. Refresh to review your edits."
+  );
+  await editor.getByRole("button", { name: "Refresh" }).click();
+  await expect(editor.getByLabel("Status")).toHaveValue("inProgress");
+  expect(server.writes).toEqual([]);
+  expect(server.statusWrites).toEqual([{ ifMatch: '"12"', input: { status: "inProgress" } }]);
+});

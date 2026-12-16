@@ -3,6 +3,7 @@ import { ApiError } from "@web/api/errors";
 import { createView, deleteView, PlanningProjectArchivedError, patchView } from "@web/api/planning";
 import { unauthorized, type usePlanning } from "@web/planning/data";
 import { ViewLayoutField } from "@web/planning/view-layout";
+import { ViewSortFields } from "@web/planning/view-sort";
 import { Modal } from "@web/workspace/controls";
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 
@@ -29,11 +30,22 @@ function failureMessage(error: unknown) {
   return "Couldn’t confirm the change. Refresh to check the saved views.";
 }
 
+function sameSort(left: ViewDto["sort"], right: ViewDto["sort"]) {
+  return (
+    left.length === right.length &&
+    left.every(
+      ({ field, direction }, index) =>
+        field === right[index].field && direction === right[index].direction
+    )
+  );
+}
+
 function useViewEditor({ project, initial, canDelete, close, saved, refresh, expire }: Props) {
   const [view, setView] = useState(initial);
   const [title, setTitle] = useState(initial?.title ?? "");
   const [filter, setFilter] = useState(initial?.filter ?? "");
   const [layout, setLayout] = useState(initial?.layout ?? "table");
+  const [sort, setSort] = useState<ViewDto["sort"]>(initial?.sort ?? []);
   const [state, setState] = useState<State>("editing");
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState("");
@@ -51,6 +63,7 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
   const patch = {
     ...(trimmed !== view?.title && { title: trimmed }),
     ...(layout !== view?.layout && { layout }),
+    ...(!sameSort(sort, view?.sort ?? []) && { sort }),
     ...(filter.trim() !== (view?.filter ?? "") && { filter }),
   };
   const changed = Object.keys(patch).length > 0;
@@ -62,7 +75,7 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
     if (unauthorized(error)) return expire();
     setConfirm(false);
     if (error instanceof ApiError && error.status === 400) {
-      setError(error.field === "filter" ? error.message : "Check the view name and layout.");
+      setError(error.field ? error.message : "Check the view settings.");
       setState(state === "review" ? "review" : "editing");
       return;
     }
@@ -89,6 +102,7 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
     setView(latest);
     setTitle(patch.title ?? latest.title);
     setLayout(patch.layout ?? latest.layout);
+    setSort(patch.sort ?? latest.sort);
     setFilter(patch.filter ?? latest.filter);
     setState("review");
   }
@@ -119,12 +133,13 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
       title: trimmed,
       layout,
       filter: patch.filter,
+      sort: patch.sort,
     });
     if (!input.success)
       return setError(
         input.error.issues[0]?.path[0] === "filter"
           ? "Enter a default task filter with at most 2048 characters."
-          : "Enter a valid view name and layout."
+          : "Check the view settings."
       );
     return mutate(async (signal) => {
       const result = view
@@ -148,6 +163,8 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
     setTitle,
     layout,
     setLayout,
+    sort,
+    setSort,
     filter,
     setFilter,
     state,
@@ -172,6 +189,8 @@ export function ViewEditor(props: Props) {
     setTitle,
     layout,
     setLayout,
+    sort,
+    setSort,
     filter,
     setFilter,
     state,
@@ -225,6 +244,7 @@ export function ViewEditor(props: Props) {
             />
           </label>
           <ViewLayoutField value={layout} onChange={setLayout} disabled={!editable} />
+          <ViewSortFields value={sort} onChange={setSort} disabled={!editable} />
           <label>
             Default Task Filter
             <input

@@ -68,7 +68,10 @@ export type { ProjectDto } from "@contracts/generated/ProjectDto";
 export type { ProjectStatusDto } from "@contracts/generated/ProjectStatusDto";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 export type { RootResponse } from "@contracts/generated/RootResponse";
+export type { SortDirectionDto } from "@contracts/generated/SortDirectionDto";
 export type { TaskDto } from "@contracts/generated/TaskDto";
+export type { TaskSortDto } from "@contracts/generated/TaskSortDto";
+export type { TaskSortFieldDto } from "@contracts/generated/TaskSortFieldDto";
 export type { TaskStatusDto } from "@contracts/generated/TaskStatusDto";
 export type { ViewDto } from "@contracts/generated/ViewDto";
 export type { ViewLayoutDto } from "@contracts/generated/ViewLayoutDto";
@@ -249,9 +252,19 @@ function orderedDates({ start, end }: { start?: string | null; end?: string | nu
 }
 
 const layout = z.enum(["table", "board", "roadmap"]);
+const taskSort = z
+  .array(
+    z.strictObject({
+      field: z.enum(["title", "status", "priority", "start", "due"]),
+      direction: z.enum(["asc", "desc"]),
+    })
+  )
+  .max(2)
+  .refine((levels) => new Set(levels.map(({ field }) => field)).size === levels.length);
 const viewFields = presentation.pick({ title: true }).extend({
   layout,
   filter: z.string().refine((value) => Array.from(value).length <= 2048),
+  sort: taskSort,
   order: z.uint32(),
 });
 
@@ -262,6 +275,7 @@ export const viewSchema = viewFields.extend({
 
 export const createViewRequestSchema = viewFields.partial({
   filter: true,
+  sort: true,
   order: true,
 }) satisfies z.ZodType<CreateViewRequest>;
 
