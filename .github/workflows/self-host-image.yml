@@ -1,0 +1,43 @@
+name: Self-host API image
+
+on:
+  pull_request:
+    paths:
+      - compose.self-host.postgres.yml
+      - apps/api/Dockerfile
+      - .github/workflows/self-host-image.yml
+  push:
+    branches: [main]
+    paths:
+      - compose.self-host.postgres.yml
+      - apps/api/Dockerfile
+      - .github/workflows/self-host-image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check Compose and build the API image
+        env:
+          DB_PASSWORD: ci-fake-db-password
+          AUTH_NAME_KEY: ci-fake-name-key
+          AUTH_OPAQUE_SETUP: ci-fake-opaque-setup
+          AUTH_SETUP_TOKEN: ci-fake-setup-token
+        run: |
+          docker compose --env-file /dev/null -f compose.self-host.postgres.yml config --quiet
+          docker compose --env-file /dev/null -f compose.self-host.postgres.yml build api
+
+      - name: Check the image entry points and default user
+        run: |
+          docker run --rm --network none --entrypoint sh milestones-api:self-host -ec '
+            test "$(id -u)" = 10001
+            test -x /usr/local/bin/server
+            test -x /usr/local/bin/migrate
+          '
