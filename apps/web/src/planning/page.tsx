@@ -23,9 +23,11 @@ type Props = {
 
 export default function Planning(props: Props) {
   const { pathname } = useLocation();
-  const roadmap = useMatch("/projects/:projectId/roadmap");
+  const projectRoute = useMatch("/projects/:projectId/:view")?.params;
   const projectId =
-    useMatch("/projects/:projectId/plan")?.params.projectId ?? roadmap?.params.projectId;
+    projectRoute?.view && ["plan", "board", "roadmap"].includes(projectRoute.view)
+      ? projectRoute.projectId
+      : undefined;
   const goalId = useMatch("/goals/:goalId")?.params.goalId;
   const [appearance, setAppearance] = useState<AppearanceSettings>({
     theme: "System",
