@@ -1,0 +1,198 @@
+{
+"v": 3,
+"createdOnFiles": {
+"v": 1,
+"at": "2026-12-14T15:05:00Z"
+},
+"title": "Milestones UI designs",
+"launch": {
+"view": "canvas"
+},
+"pages": [],
+"boards": {
+"Main.dc.html": {
+"x": 0,
+"y": 0,
+"w": 1440,
+"h": 960,
+"title": "Desktop · Home",
+"expand": "fill"
+},
+"Goal.dc.html": {
+"x": 1520,
+"y": 0,
+"w": 1440,
+"h": 960,
+"title": "Desktop · Goal Board",
+"expand": "fill"
+},
+"Table.dc.html": {
+"x": 3040,
+"y": 0,
+"w": 1440,
+"h": 960,
+"title": "Desktop · Project Table + Side Panel",
+"expand": "fill"
+},
+"Board.dc.html": {
+"x": 4560,
+"y": 0,
+"w": 1440,
+"h": 960,
+"title": "Desktop · Project Board",
+"expand": "fill"
+},
+"Roadmap.dc.html": {
+"x": 6080,
+"y": 0,
+"w": 1440,
+"h": 960,
+"title": "Desktop · Roadmap + AI Assistant",
+"expand": "fill"
+},
+"MHome.dc.html": {
+"x": 0,
+"y": 1420,
+"w": 390,
+"h": 844,
+"title": "Mobile · Home"
+},
+"MProject.dc.html": {
+"x": 470,
+"y": 1420,
+"w": 390,
+"h": 844,
+"title": "Mobile · Project List"
+},
+"MBoard.dc.html": {
+"x": 940,
+"y": 1420,
+"w": 390,
+"h": 844,
+"title": "Mobile · Board, One Column"
+},
+"MRoadmap.dc.html": {
+"x": 1410,
+"y": 1420,
+"w": 390,
+"h": 844,
+"title": "Mobile · Roadmap + Date Sheet"
+},
+"MTask.dc.html": {
+"x": 1880,
+"y": 1420,
+"w": 390,
+"h": 844,
+"title": "Mobile · Task Sheet"
+},
+"Multi.dc.html": {
+"x": 7600,
+"y": 0,
+"w": 1440,
+"h": 960,
+"title": "Desktop · Several Projects at Once",
+"expand": "fill"
+},
+"MPicker.dc.html": {
+"x": 2350,
+"y": 1420,
+"w": 390,
+"h": 844,
+"title": "Mobile · Goal and Project Picker"
+},
+"Search.dc.html": {
+"x": 9120,
+"y": 0,
+"w": 1440,
+"h": 960,
+"title": "Desktop · Search",
+"expand": "fill"
+},
+"SearchAI.dc.html": {
+"x": 10640,
+"y": 0,
+"w": 1440,
+"h": 960,
+"title": "Desktop · Search, Ask AI Tab",
+"expand": "fill"
+},
+"Help.dc.html": {
+"x": 12160,
+"y": 0,
+"w": 1440,
+"h": 960,
+"title": "Desktop · Keyboard Shortcuts (Shift ?)",
+"expand": "fill"
+},
+"MSearch.dc.html": {
+"x": 2820,
+"y": 1420,
+"w": 390,
+"h": 844,
+"title": "Mobile · Search"
+}
+},
+"order": [
+"Main.dc.html",
+"Goal.dc.html",
+"Table.dc.html",
+"Board.dc.html",
+"Roadmap.dc.html",
+"Multi.dc.html",
+"Search.dc.html",
+"SearchAI.dc.html",
+"Help.dc.html",
+"MHome.dc.html",
+"MProject.dc.html",
+"MBoard.dc.html",
+"MRoadmap.dc.html",
+"MTask.dc.html",
+"MPicker.dc.html",
+"MSearch.dc.html"
+],
+"notes": {
+"t1": {
+"x": 0,
+"y": -300,
+"text": "Milestones · Desktop Web App",
+"kind": "title1",
+"maxW": 13600
+},
+"t2": {
+"x": 0,
+"y": 1120,
+"text": "Milestones · Mobile (Android and PWA)",
+"kind": "title1",
+"maxW": 3210
+},
+"n1": {
+"x": 3370,
+"y": 1420,
+"w": 520,
+"fill": "orange",
+"text": "Recommended Direction\n\nA calm, dense planning tool. Light Cloud canvas, white surfaces, Slate text and one orange accent for actions. Tangerine appears only where work is finished: done bars, reached milestones, completed counts.\n\nOne shape across both sizes: the goal and project tree on desktop becomes a full-screen picker on mobile; the item side panel becomes a bottom sheet; board columns become one swipeable column; the table becomes cards.\n\nGoals never show dates or a progress bar, only open, in-progress and completed project counts. Projects and parent tasks get progress bars."
+},
+"n2": {
+"x": 3920,
+"y": 1420,
+"w": 520,
+"fill": "blue",
+"text": "Assumptions Where the Repo Was Unclear\n\n1. Sample goals, projects and tasks are invented.\n2. Filter syntax uses project: as well as goal:, since #9 still has examples from the old hierarchy.\n3. Project states use Icebox, In Progress and Done (#4, #11); counts say open, in progress, completed.\n4. Offline: shown as read-only with a banner (decision open in #8).\n5. Custom field types shown are only the five decided ones (#10).\n6. Sharing, comments and insights (#19, #20) are later, so they are left out.\n7. The Android app is drawn as a native-feeling layout; native or wrapped is still open (#15).\n8. Dark and high-contrast themes are not drawn; the brand tokens already define dark values."
+},
+"n3": {
+"x": 4470,
+"y": 1420,
+"w": 520,
+"fill": "green",
+"text": "How the Sidebar Works (Revised)\n\nThe sidebar is a tree: every goal stays visible, and the goal you are in opens to show its projects. Tick boxes to combine several goals or projects.\n\nTicking goals shows their projects in the main area. Ticking projects, even from different goals, drops the main area to their tasks, grouped by project. A goal with some projects ticked shows a dash.\n\nThe sidebar holds only Search, Home, the tree, Help and Settings. The right side stays free for task details and the Ask AI panel."
+},
+"n4": {
+"x": 5020,
+"y": 1420,
+"w": 520,
+"fill": "orange",
+"text": "Changes From the Screen Review\n\nMy Work is gone from the sidebar and the mobile bar, since every task is yours.\n\nAsk AI has no buttons of its own any more. It is a tab inside search (Ctrl K, then Ctrl J, or Search then Ask AI on mobile), and its answers continue in the right-hand panel, which can read and change anything with your approval.\n\nFilters are chips you can click, type into, or ask AI to write with the AI button at the right end of every filter bar.\n\nHome sections pick their own range (This Week, This Month and so on) and can be rearranged with Customize Home.\n\nHelp text is off the screens. Shift ? opens Keyboard Shortcuts, which links to help docs later."
+}
+},
+"designSystems": []
+}
