@@ -1,0 +1,34 @@
+use async_trait::async_trait;
+use uuid::Uuid;
+
+use crate::{DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts, ProjectHeader};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProjectScope {
+    All,
+    Unassigned,
+    Goal(Uuid),
+}
+
+#[async_trait]
+pub trait ProjectRepository: Send + Sync {
+    async fn create(&self, owner: Uuid, project: &ProjectHeader) -> DomainResult<()>;
+    async fn get(&self, owner: Uuid, id: Uuid) -> DomainResult<Option<ProjectHeader>>;
+    async fn list(
+        &self,
+        owner: Uuid,
+        scope: ProjectScope,
+        archived: bool,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<ProjectHeader>>;
+    async fn counts(&self, owner: Uuid, goal_id: Uuid) -> DomainResult<ProjectCounts>;
+
+    /// Verify both parents and the old revision under lock. On deletion, tombstone the
+    /// project's live tasks and subtasks before committing any of these changes.
+    async fn save(
+        &self,
+        edit: Edit,
+        previous_goal_id: Option<Uuid>,
+        project: &ProjectHeader,
+    ) -> DomainResult<()>;
+}

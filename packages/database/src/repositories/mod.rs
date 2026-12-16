@@ -5,5 +5,8 @@
 //! `DomainError::internal("database.<area>.<operation>.failed", error)`.
 
 mod goals;
+mod projects;
+mod record;
 
 pub use crate::repositories::goals::{PgGoalRepository, SqliteGoalRepository};
+pub use crate::repositories::projects::{PgProjectRepository, SqliteProjectRepository};

@@ -13,7 +13,8 @@ use milestones_core::{
 use sqlx::{PgPool, SqlitePool};
 use uuid::Uuid;
 
-use crate::repositories::goals::row::{GoalRow, color, validate_create, validate_save};
+use crate::repositories::goals::row::GoalRow;
+use crate::repositories::record::{color, validate_create, validate_save};
 
 const INSERT_RECORD: &str = "INSERT INTO records (id, owner_id, kind, created_at, updated_at)
     VALUES ($1, $2, 'goal', $3, $3)";
@@ -91,7 +92,7 @@ macro_rules! goal_repository {
         #[async_trait]
         impl GoalRepository for $name {
             async fn create(&self, owner: Uuid, goal: &Goal) -> DomainResult<()> {
-                validate_create(owner, goal.record())?;
+                validate_create(owner, goal.record(), "goal")?;
                 let mut transaction = self.pool.begin().await.map_err(write_error)?;
                 sqlx::query(INSERT_RECORD)
                     .bind(goal.id())
@@ -151,7 +152,7 @@ macro_rules! goal_repository {
 
             async fn save(&self, edit: Edit, goal: &Goal) -> DomainResult<()> {
                 let record = goal.record();
-                validate_save(edit, record)?;
+                validate_save(edit, record, "goal")?;
                 let mut transaction = self.pool.begin().await.map_err(write_error)?;
                 let updated = sqlx::query(UPDATE_RECORD)
                     .bind(edit.at.as_microsecond())

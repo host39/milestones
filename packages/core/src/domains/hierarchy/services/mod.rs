@@ -1,3 +1,32 @@
+use jiff::Timestamp;
+
+use crate::{DomainError, DomainResult};
+
 mod goal_service;
+mod project_service;
 
 pub use crate::domains::hierarchy::services::goal_service::GoalService;
+pub use crate::domains::hierarchy::services::project_service::ProjectService;
+
+/// Keep returned entities and subsequent reads identical at the stores' microsecond precision.
+fn instant(at: Timestamp) -> DomainResult<Timestamp> {
+    Timestamp::from_microsecond(at.as_microsecond())
+        .map_err(|error| DomainError::internal("hierarchy.timestamp.invalid", error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamps_round_trip_before_and_after_the_epoch() -> DomainResult<()> {
+        for at in [Timestamp::MIN, Timestamp::UNIX_EPOCH, Timestamp::MAX] {
+            let normalized = instant(at)?;
+            assert_eq!(normalized.as_microsecond(), at.as_microsecond());
+            assert_eq!(instant(normalized)?, normalized);
+        }
+        let before = Timestamp::from_nanosecond(-1_234_567).expect("valid timestamp");
+        assert_eq!(instant(before)?.as_nanosecond(), -1_234_000);
+        Ok(())
+    }
+}

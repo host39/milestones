@@ -8,7 +8,9 @@ pub use crate::domains::hierarchy::entities::goal::{Goal, ProjectCounts};
 pub use crate::domains::hierarchy::entities::planning::{
     Estimate, Presentation, Priority, Schedule, TaskDetails,
 };
-pub use crate::domains::hierarchy::entities::project::{Project, ProjectStatus};
+pub use crate::domains::hierarchy::entities::project::{
+    Project, ProjectFields, ProjectHeader, ProjectStatus,
+};
 pub use crate::domains::hierarchy::entities::record::{Edit, Record};
 pub use crate::domains::hierarchy::entities::task::{Progress, Subtask, Task, TaskStatus};
 use crate::{DomainError, DomainResult};
@@ -21,4 +23,18 @@ fn title(value: &str) -> DomainResult<String> {
         );
     }
     Ok(value.to_owned())
+}
+
+fn validate_text(field: &str, text: &str) -> DomainResult<()> {
+    if text.contains('\0') {
+        return Err(
+            DomainError::validation("Remove null characters from the text.").with_field(field),
+        );
+    }
+    Ok(())
+}
+
+fn validate_presentation(presentation: &Presentation) -> DomainResult<()> {
+    validate_text("description", &presentation.description)?;
+    validate_text("icon", &presentation.icon)
 }
