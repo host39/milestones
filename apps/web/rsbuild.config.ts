@@ -1,8 +1,28 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
-import { defineConfig } from "@rsbuild/core";
+import { defineConfig, type RsbuildConfig } from "@rsbuild/core";
 import { pluginReact } from "@rsbuild/plugin-react";
 
-export default defineConfig({
+function httpsServer(): RsbuildConfig["server"] {
+  const pem = readFileSync(path.join(import.meta.dirname, ".run/localhost.pem"));
+  return {
+    host: "127.0.0.1",
+    https: { key: pem, cert: pem },
+    strictPort: true,
+    allowedHosts: [],
+    cors: false,
+    printUrls: ({ port }) => [`https://localhost:${port}`],
+    proxy: [
+      {
+        pathFilter: (pathname) => pathname === "/web/api" || pathname.startsWith("/web/api/"),
+        target: "http://127.0.0.1:3000",
+        changeOrigin: false,
+      },
+    ],
+  };
+}
+
+export default defineConfig(({ command }) => ({
   plugins: [pluginReact()],
   html: {
     title: "Milestones",
@@ -47,6 +67,7 @@ export default defineConfig({
   },
   server: {
     port: 4000,
+    ...(command === "dev" && process.env.MILESTONES_WEB_HTTPS === "1" ? httpsServer() : {}),
   },
   resolve: {
     alias: {
@@ -54,4 +75,4 @@ export default defineConfig({
       "@contracts": path.join(import.meta.dirname, "../../packages/contracts/ts"),
     },
   },
-});
+}));
