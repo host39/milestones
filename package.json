@@ -9,6 +9,7 @@
     "prepare": "husky",
     "check": "biome check --changed",
     "check:all": "biome check .",
+    "check:egress": "node scripts/check-egress.mjs",
     "check:fix": "biome check --changed --write",
     "check:fix:all": "biome check --write .",
     "check:markdown": "markdownlint \"**/*.md\"",

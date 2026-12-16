@@ -12,6 +12,7 @@ milestones-core = { workspace = true }
 milestones-logger = { workspace = true }
 async-trait = { workspace = true }
 jiff = { workspace = true }
+rsauth = { workspace = true, features = ["migrate"] }
 sqlx = { workspace = true, features = [
   "json",
   "macros",

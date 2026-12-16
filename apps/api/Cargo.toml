@@ -21,6 +21,10 @@ name = "lambda"
 path = "src/bin/lambda.rs"
 required-features = ["lambda"]
 
+[[example]]
+name = "init_env"
+test = true
+
 [dependencies]
 axum = { workspace = true }
 lambda_http = { workspace = true, optional = true }
@@ -29,15 +33,20 @@ milestones-core = { workspace = true }
 milestones-database = { workspace = true }
 milestones-logger = { workspace = true }
 milestones-middleware = { workspace = true }
+rsauth = { workspace = true, features = ["axum", "password", "postgres"] }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 utoipa = { workspace = true }
 utoipa-axum = { workspace = true }
+utoipa-swagger-ui = { version = "=10.0.2", default-features = false, features = ["vendored"] }
 
 [dev-dependencies]
 http-body-util = { workspace = true }
+rsauth = { workspace = true, features = ["testing"] }
+sqlx = { workspace = true, features = ["macros", "migrate", "postgres", "runtime-tokio"] }
 tower = { workspace = true, features = ["util"] }
+uuid = { workspace = true, features = ["v4"] }
 
 [lints]
 workspace = true

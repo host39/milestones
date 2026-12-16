@@ -1,6 +1,6 @@
 # Environment Variables
 
-`make setup` copies the samples when the targets are missing:
+`make setup` creates the local environment files when they are missing. Run `make api-env` to create just the API file with fresh authentication secrets.
 
 | App | Sample | Target |
 | --- | --- | --- |
@@ -19,7 +19,6 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `HOST` | No | `127.0.0.1` | Bind address (`0.0.0.0` in containers) |
 | `PORT` | No | `3000` | HTTP port |
 | `LOG_LEVEL` | No | `info` | `debug`, `info`, `warn`, or `error` |
-| `AUTH_DISABLED` | No | `true` for `local`, else `false` | `true` accepts every request (`NoopTokenVerifier`); `false` uses the configured `TokenVerifier`. Refused in `production` |
 | `CORS_ALLOWED_ORIGINS` | No | none | Comma-separated hostnames (`app.example.com`) or suffixes (`.example.com`) browsers may call from. Localhost is always allowed in `local` |
 | `DB_HOST` | Yes | none | Postgres host |
 | `DB_PORT` | Yes | none | Postgres port |
@@ -47,14 +46,22 @@ Both read the `DB_*` variables above, plus:
 
 ## Authentication
 
-| `AUTH_DISABLED` | Behavior |
-| --- | --- |
-| `true` (default for `local`) | `NoopTokenVerifier`: every route passes; the caller is `dev-user` |
-| `false` | `RejectingTokenVerifier` placeholder: returns `401` until you wire a real provider |
+Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every environment. The `migrate` binary applies the provider's `auth` schema before the Milestones migrations. The API checks the provider schema on startup.
 
-Implement the `TokenVerifier` trait from `milestones-core` and pass it to `create_app` (`AppDependencies::token_verifier`) when enabling auth.
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `AUTH_METHODS` | No | `password` | The API build supports `password` |
+| `AUTH_REGISTRATION` | No | `off` | Self-registration after first-run setup. `pending` requires administrator approval and `open` permits immediate sign-in |
+| `AUTH_OPAQUE_SETUP` | Yes | none | rsauth's OPAQUE server setup, beginning with `opaque-v1:`. Keep it stable across deployments |
+| `AUTH_NAME_KEY` | Yes | none | 32 random bytes encoded as unpadded base64url. rsauth uses this key to encrypt account display names at rest |
+| `AUTH_SETUP_TOKEN` | Yes | none | Private token for first-administrator registration. Use a random value with at least 16 characters and no whitespace |
+| `AUTH_TRUSTED_PROXIES` | No | empty | Comma-separated IP addresses or CIDR ranges of proxies trusted to supply `X-Forwarded-For` |
 
-Public routes (no token required): `/`, `/health`, `/health/ready`, `/doc`, `/ui`.
+`make api-env` creates `apps/api/.env.local` with owner-only permissions on Unix and leaves an existing file intact. If the file predates rsauth, add the three required secrets from your secret store or securely transfer fresh values generated on a clean development checkout. Use development secrets for local work.
+
+Inject deployment secrets from your secret store. Keep the OPAQUE setup and name key identical across API instances and include them in your secure backups. Losing them can prevent password sign-in or make stored display names unreadable. Give the setup token only to the operator who creates the first administrator.
+
+`GET /api/auth/setup` reports whether first-run setup is needed. Create the first administrator with the [rsauth OPAQUE registration flow](https://github.com/host39/rsauth/blob/9b3a8e187cadc9b148e68a0ab4687b00a2aead47/docs/integration.md#16-opaque-password-authentication), supplying `AUTH_SETUP_TOKEN` at registration finish. Use a bearer session with `GET /api/auth/me` to read the current account or `POST /api/auth/logout` to revoke the session. Health and documentation routes remain public at `/`, `/health`, `/health/ready`, `/doc`, and `/ui`.
 
 ## Web (`apps/web/.env.local`)
 

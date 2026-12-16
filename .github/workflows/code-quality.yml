@@ -42,6 +42,9 @@ jobs:
       - name: Run Biome
         run: pnpm biome ci .
 
+      - name: Check for third-party egress
+        run: pnpm check:egress
+
       - name: Run markdownlint
         run: pnpm check:markdown
 
@@ -117,7 +120,7 @@ jobs:
           cargo fetch --locked
 
       - name: Prepare API env for CI
-        run: cp apps/api/.env.sample apps/api/.env.local
+        run: make api-env
 
       - name: Run migrations
         run: make migrate
@@ -135,7 +138,7 @@ jobs:
         run: make boundaries
 
       - name: Run unit tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --all-features --locked
 
       - name: Run database tests
         env:

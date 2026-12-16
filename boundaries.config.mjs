@@ -32,6 +32,7 @@ export default {
         "axum",
         "hyper",
         "lambda_http",
+        "rsauth",
         "sqlx",
         "tower",
         "tower-http",
@@ -65,7 +66,7 @@ export default {
       severity: "error",
       comment: "packages/contracts must stay transport-agnostic (no database, apps, axum, or sqlx)",
       from: "milestones-contracts",
-      to: ["milestones-api", "milestones-database", "axum", "sqlx"],
+      to: ["milestones-api", "milestones-database", "axum", "rsauth", "sqlx"],
     },
   ],
 };

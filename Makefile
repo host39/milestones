@@ -1,4 +1,4 @@
-.PHONY: help install update update-latest setup dev dev-api dev-web run-api migrate seed migrations contracts test test-db test-bruno lint format type-check boundaries check ci build clean
+.PHONY: help install update update-latest api-env setup dev dev-api dev-web run-api migrate seed migrations contracts test test-db test-bruno lint format type-check boundaries check ci build clean
 
 .DEFAULT_GOAL := help
 
@@ -11,7 +11,8 @@ help:
 	@echo "  install        Install pnpm and Cargo dependencies"
 	@echo "  update         Update dependencies within semver ranges"
 	@echo "  update-latest  Update pnpm dependencies to latest stable (Cargo: see README)"
-	@echo "  setup          Install, copy env, start Postgres, migrate, seed"
+	@echo "  api-env        Create the local API env with fresh authentication secrets"
+	@echo "  setup          Install, create env, start Postgres, migrate, seed"
 	@echo "  dev            Start Postgres, then run API (:3000) + web (:4000)"
 	@echo "  dev-api        Start Postgres, then run the API only"
 	@echo "  dev-web        Run the web dev server only"
@@ -49,8 +50,10 @@ update-latest:
 	pnpm update-latest
 	cargo update
 
-setup: install
-	cp -n apps/api/.env.sample apps/api/.env.local 2>/dev/null || true
+api-env:
+	@cargo run --locked -q -p milestones-api --example init_env
+
+setup: install api-env
 	cp -n apps/web/.env.example apps/web/.env.local 2>/dev/null || true
 	pnpm db:start
 	$(MAKE) --no-print-directory migrate
@@ -97,6 +100,7 @@ lint:
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
 	bash scripts/lint-rust-imports.sh
+	pnpm check:egress
 	pnpm check:all
 	pnpm check:markdown
 

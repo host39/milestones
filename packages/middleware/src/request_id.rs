@@ -25,15 +25,18 @@ pub async fn request_id(mut request: Request, next: Next) -> Response {
         .headers()
         .get(&REQUEST_ID_HEADER)
         .and_then(|value| value.to_str().ok())
+        .map(str::trim)
         .filter(|value| !value.is_empty() && value.len() <= MAX_LENGTH)
         .map_or_else(|| Uuid::new_v4().to_string(), str::to_owned);
 
+    // The provider's guard and router read the request header for their error bodies.
+    let value = HeaderValue::from_str(&id).expect("validated header or UUID");
+    request
+        .headers_mut()
+        .insert(REQUEST_ID_HEADER, value.clone());
     request.extensions_mut().insert(RequestId(id.clone()));
-    let mut response = CURRENT.scope(id.clone(), next.run(request)).await;
-
-    if let Ok(value) = HeaderValue::from_str(&id) {
-        response.headers_mut().insert(REQUEST_ID_HEADER, value);
-    }
+    let mut response = CURRENT.scope(id, next.run(request)).await;
+    response.headers_mut().insert(REQUEST_ID_HEADER, value);
     response
 }
 

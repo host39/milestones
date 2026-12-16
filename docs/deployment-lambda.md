@@ -13,7 +13,7 @@ If you will never deploy to Lambda, delete `apps/api/src/bin/lambda.rs`, the `la
 
 ## Handler
 
-[`apps/api/src/bin/lambda.rs`](../apps/api/src/bin/lambda.rs) builds the same app as the server through `ApiContext::create()` once per cold start; warm invocations reuse the app and the connection pool.
+[`apps/api/src/bin/lambda.rs`](../apps/api/src/bin/lambda.rs) builds the same app as the server through `ApiContext::create()` once per cold start. Each cold start requires a PostgreSQL connection to verify the RSAuth schema. Warm invocations reuse the app and the connection pool.
 
 Build it with [cargo-lambda](https://www.cargo-lambda.info/):
 
@@ -29,11 +29,12 @@ Use the same variables as the local API. See [env.md](./env.md).
 
 | Variable | Lambda note |
 | --- | --- |
-| `ENVIRONMENT=production` | Turns database SSL on and requires `AUTH_DISABLED=false` |
+| `ENVIRONMENT=production` | Enables database TLS by default |
+| `AUTH_NAME_KEY`, `AUTH_OPAQUE_SETUP`, `AUTH_SETUP_TOKEN` | Required. Use the same values on all instances for this deployment |
 | `DB_*` | Point at your RDS / Aurora / external Postgres; set `DB_SSL_ROOT_CERT` to the provider's CA bundle when it is not in the Mozilla roots |
 | `LOG_LEVEL` | Use `info` or `warn` in production; logs are JSON |
 
-Inject `DB_PASSWORD` from Secrets Manager or SSM through your deploy tooling; the template does not read AWS secret stores itself.
+Inject `DB_PASSWORD` and the required `AUTH_*` secrets from Secrets Manager or SSM through your deploy tooling.
 
 ## Connection Pooling
 
@@ -42,9 +43,13 @@ A warm Lambda container reuses the pool created in `ApiContext::create()` (`DB_P
 - Use **RDS Proxy** between Lambda and Postgres for connection multiplexing.
 - Keep the pool small when connecting directly without a proxy.
 
+## Session Cleanup
+
+Schedule a separate job to call rsauth's `auth.service().purge()` for expired sessions and sign-in failures. The Lambda handler builds the auth provider at cold start and reuses it during warm invocations.
+
 ## Migrations
 
-Run the `migrate` binary as a separate step before deploying new code (a CI job with network access to the database, a one-off container task, or a small Lambda that wraps `milestones_database::operations::migrate::run`). See [ADR-002](./adr/002-database-migrations-and-seed.md).
+Run the `migrate` binary as a separate step before deploying new code (a CI job with network access to the database, a one-off container task, or a small Lambda that wraps `milestones_database::operations::migrate::run`). The binary applies rsauth migrations before the Milestones schema. See [ADR-002](./adr/002-database-migrations-and-seed.md).
 
 ## API Gateway
 
@@ -55,4 +60,4 @@ Expose the function through an HTTP API or REST API:
 | `GET /health` | Liveness probe |
 | `GET /health/ready` | Readiness probe (checks Postgres) |
 
-Map stage paths to the integration. No path prefix is required unless API Gateway adds one.
+Map stage paths to the integration and route `/api/auth/*` and `/api/admin/*` to the same handler. The handler supplies API Gateway's request-context source IP to rsauth for per-client limits. For REST API events (v1) it uses `identity.sourceIp`. For HTTP API events (v2) it uses `http.sourceIp`. Per-IP limits require request metadata with a valid source IP.

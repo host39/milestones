@@ -4,12 +4,14 @@ The API uses [`utoipa`](https://docs.rs/utoipa) and [`utoipa-axum`](https://docs
 
 ## Viewing the Spec
 
-With the API running locally:
+Open these endpoints while the API is running locally.
 
-- **OpenAPI JSON**: <http://localhost:3000/doc>
-- **Swagger UI**: <http://localhost:3000/ui> (assets load from the jsDelivr CDN)
+- [OpenAPI JSON](http://localhost:3000/doc)
+- [Swagger UI](http://localhost:3000/ui)
 
-Both endpoints are public (no token required).
+Both endpoints are public. The specification includes the RSAuth routes under `/api/auth` and `/api/admin`. Signed-in routes use the `bearerAuth` security scheme.
+
+The API serves the bundled Swagger UI assets locally. The explorer disables the remote validator and uses a Content Security Policy that restricts scripts and network connections to the API origin. A Chromium smoke test rendered the RSAuth routes with requests only to that origin.
 
 ## Adding a Documented Route
 

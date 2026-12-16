@@ -3,15 +3,17 @@
 
 pub mod seed;
 
-use sqlx::migrate::{MigrateError, Migrator};
+use milestones_core::BoxError;
+use sqlx::migrate::Migrator;
 
 use crate::types::DbPool;
 
 pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 pub static SQLITE_MIGRATOR: Migrator = sqlx::migrate!("./migrations_sqlite");
 
-/// Applies pending migrations and returns how many the binary embeds in total.
-pub async fn run(pool: &DbPool) -> Result<usize, MigrateError> {
+/// Apply the provider schema first. The count includes only application migrations.
+pub async fn run(pool: &DbPool) -> Result<usize, BoxError> {
+    rsauth::migrate(pool).await?;
     MIGRATOR.run(pool).await?;
     Ok(MIGRATOR.iter().count())
 }

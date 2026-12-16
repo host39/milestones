@@ -1,6 +1,6 @@
 # Milestones Threat Model
 
-The current web app and Tauri shells store sample workspace edits locally. Anyone with access to that browser or app profile can read those edits. Use sample data only. The Rust API provides health checks and documentation. Account sign-in, project storage and integrations are planned.
+The current web app and Tauri shells store sample workspace edits locally. Anyone with access to that browser or app profile can read those edits. Use sample data only. The Rust API provides RSAuth account sign-in and administration on PostgreSQL, health checks and documentation. Client sign-in, workspace API routes and integrations are planned.
 
 Use the [security policy](../../SECURITY.md) to report concerns privately. Update this model when a change introduces an entry point, changes who can read or write data, or implements a control. The [security baseline][6] tracks verification against OWASP ASVS Level 2.
 
@@ -16,9 +16,9 @@ Use the [security policy](../../SECURITY.md) to report concerns privately. Updat
 | Entry point | Where trust changes |
 | --- | --- |
 | Web app and native clients | Browser and Tauri webviews handle local data. The native bridge crosses into OS permissions and storage. A future account cache must also isolate servers and users on the same device. |
-| HTTP API | Clients reach the server directly or through an operator's proxy or gateway. Public routes include `/`, `/health`, `/health/ready`, `/doc` and `/ui`. Future account requests, live updates, sync and uploads require the API to verify identity and access. |
-| API documentation | [Swagger UI](../openapi.md) loads scripts and styles from jsDelivr. The browser trusts this external provider when rendering the API documentation. |
-| Database and files | The API connects to PostgreSQL with verified TLS by default outside local development. Operators run migrations separately. SQLite, file storage and backup jobs will also hold private data outside the request lifecycle. |
+| HTTP API | Clients reach the server directly or through an operator's proxy or gateway. Public routes include `/`, `/health`, `/health/ready`, `/doc` and `/ui`. RSAuth handles setup and OPAQUE sign-in under `/api/auth`, verifies bearer sessions for protected account requests and enforces administrator access under `/api/admin`. |
+| API documentation | The API serves the OpenAPI document and bundled Swagger UI assets from the same origin. Chromium loaded the explorer and rendered the RSAuth routes using only that origin. [OpenAPI documentation](../openapi.md) |
+| Database and files | The API connects to PostgreSQL with verified TLS by default outside local development. Operators run migrations separately. Startup requires a reachable database with the RSAuth schema in place. SQLite, file storage and backup jobs will also hold private data outside the request lifecycle. |
 | Backups | An account export leaves server control. Every imported archive crosses back into trusted storage, even when produced by Milestones. Operators also manage separate database and file backups. |
 | Sign-in and integrations | OIDC responses, proxy identity headers, linked records and provider responses cross administrative boundaries. Taskies devices will run sync. Milestones clients will read Habits summaries. |
 | MCP server and assistant | External tools and model proposals will enter the same service layer as the REST API. A model's output cannot grant permission. |
@@ -32,14 +32,14 @@ Use the [security policy](../../SECURITY.md) to report concerns privately. Updat
 
 | Threat | Mitigation | Status and tracking |
 | --- | --- | --- |
-| Development settings expose account data | [Production configuration](../env.md) rejects disabled authentication. The current verifier is a placeholder. Mount the [rsauth](../adr/005-authentication-with-rsauth.md) router and guard before exposing private routes. | Partial [#5][5] |
-| SQLite deployments lack equivalent account protection | The current rsauth database adapter targets PostgreSQL. Require SQLite support in rsauth and verify sign-in, revocation and account isolation on both databases before offering SQLite. Keep all credential handling in rsauth. | Planned [#5][5] |
-| Repeated sign-in, reset or token requests disrupt access | Use rsauth with database-backed account and address limits, temporary lockouts, generic responses and audit events. | Planned [#32][32], [#34][34] |
-| Stolen sessions or credentials retain access | Use expiring, revocable sessions. Hash stored session and personal access tokens. Scope personal tokens and display them only at creation. Use Secure, HttpOnly, SameSite cookies with CSRF protection for cookie-authenticated requests. | Planned [#5][5], [#6][6] |
+| Development settings expose account data | [API configuration](../env.md) requires RSAuth in every environment. The PostgreSQL API mounts the provider's guarded account routes. Workspace routes will need the same guard and owner checks. | Partial [#5][5] |
+| SQLite deployments lack equivalent account protection | The current RSAuth database adapter targets PostgreSQL. Require SQLite support in RSAuth and verify sign-in, revocation and account isolation on both databases before offering SQLite. Keep all credential handling in RSAuth. | Planned [#5][5] |
+| Repeated sign-in, reset or token requests disrupt access | RSAuth limits failed sign-in attempts by account and IP address. Verify coverage for recovery and token requests and add security audit events. | Partial [#32][32], [#34][34] |
+| Stolen sessions or credentials retain access | RSAuth sessions expire and can be revoked. The provider stores only hashes of bearer tokens. Hash and scope personal access tokens and display them only at creation. Use Secure, HttpOnly, SameSite cookies with CSRF protection for cookie-authenticated requests. | Partial [#5][5], [#6][6] |
 | External sign-in associates the wrong account | Use OIDC authorization code flow with PKCE. Verify issuer, audience, state, nonce and redirect URI. Bind identity to issuer and subject. Accept forward-auth headers only from configured web proxies, disabled by default. | Planned [#18][18] |
 | One account sees or changes another's work | Check owner, membership and scope on each object, including bulk operations, downloads and live streams. Test isolation on both databases and through delegated clients. | Planned [#5][5], [#19][19] |
 | Web content or an old cache exposes private data | The API supports configured CORS origins. Restrict origins, enforce security headers, sanitise Markdown and isolate cached data by server and account. Clear private caches on sign-out. | Partial [#6][6], [#8][8] |
-| Untrusted documentation assets affect visitors | Bundle Swagger UI assets locally and apply a restrictive Content Security Policy (CSP) to the documentation. | Planned [#6][6] |
+| Untrusted documentation assets affect visitors | The API serves bundled Swagger UI assets, disables remote validation and sets a Content Security Policy (CSP) that restricts scripts and network connections to the API origin. | Implemented [#6][6] |
 | Device access exposes credentials or privileged commands | Tauri shells already restrict capabilities and set a CSP. Use Android Keystore and equivalent platform secret stores, validate bridge inputs and app links, and use the system browser for sign-in. | Partial [#6][6], [#15][15], [#18][18] |
 
 ### Storage and Recovery
@@ -50,7 +50,7 @@ Use the [security policy](../../SECURITY.md) to report concerns privately. Updat
 | Integration secrets leak through storage or output | Encrypt provider keys and OIDC secrets with a separately configured key. Exclude secrets from logs, exports, tool results and API responses. Keep linked-app sessions on devices. | Planned [#6][6], [#14][14], [#17][17] |
 | Malformed requests or uploads damage data or exhaust resources | Validate input, bind SQL parameters and bound requests, query sizes and uploads. Check file types and quotas, authorise each download and serve untrusted content as attachments. | Planned [#5][5], [#6][6] |
 | Exports disclose data or restores corrupt existing work | Restrict downloads to the owner. Offer authenticated encryption and warn about plaintext archives. Validate format, paths, expanded size and checksums before atomic restore. Confirm replacement and roll back on failure or cancellation. | Planned [#13][13] |
-| Changes go unattributed or logs expose personal data | Keep item history separate from an append-only security audit log. Record actor, time and outcome for sign-in, session, access and backup events. Restrict audit access to administrators, redact sensitive fields and enforce retention. | Planned [#31][31], [#34][34] |
+| Changes go unattributed or logs expose personal data | The request logger records route templates or `unmatched` and omits query strings. Keep item history separate from an append-only security audit log. Record actor, time and outcome for sign-in, session, access and backup events. Restrict audit access to administrators, redact sensitive fields and enforce retention. | Partial [#31][31], [#34][34] |
 
 ### Integrations and Distribution
 
