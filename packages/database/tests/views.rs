@@ -5,8 +5,8 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use milestones_core::{
     DomainResult, Edit, GoalService, NewView, PaginationOptions, ProjectFields, ProjectHeader,
-    ProjectPatch, ProjectService, ProjectStatus, Record, ViewChange, ViewLayout, ViewPatch,
-    ViewService,
+    ProjectPatch, ProjectService, ProjectStatus, ProjectView, Record, ViewChange, ViewLayout,
+    ViewPatch, ViewService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -68,6 +68,20 @@ async fn lifecycle(
 ) -> DomainResult<Uuid> {
     let parent = project(projects, owner).await?;
     let id = parent.id();
+    check_defaults(views, owner, other, id).await?;
+    let (current, view) = check_creation(projects, views, parent).await?;
+    let changed = check_revisions(projects, views, current, view).await?;
+    let (current, moved) = check_order(projects, views, changed).await?;
+    check_archive(projects, views, current, moved).await?;
+    Ok(id)
+}
+
+async fn check_defaults(
+    views: &ViewService,
+    owner: Uuid,
+    other: Uuid,
+    id: Uuid,
+) -> DomainResult<()> {
     let defaults = views.list(owner, id, PaginationOptions::default()).await?;
     assert_eq!(defaults.total, 3);
     assert_eq!(defaults.items[0].layout(), ViewLayout::Board);
@@ -81,6 +95,16 @@ async fn lifecycle(
             .code(),
         "ENTITY_NOT_FOUND"
     );
+    Ok(())
+}
+
+async fn check_creation(
+    projects: &ProjectService,
+    views: &ViewService,
+    parent: ProjectHeader,
+) -> DomainResult<(ProjectHeader, ProjectView)> {
+    let owner = parent.record().owner();
+    let id = parent.id();
     let link = Uuid::now_v7();
     let create = edit(parent.record(), 1);
     let view = views.create(create, Some(link), input()).await?;
@@ -119,6 +143,17 @@ async fn lifecycle(
             .code(),
         "ENTITY_NOT_FOUND"
     );
+    Ok((current, view))
+}
+
+async fn check_revisions(
+    projects: &ProjectService,
+    views: &ViewService,
+    current: ProjectHeader,
+    view: ProjectView,
+) -> DomainResult<ProjectView> {
+    let owner = current.record().owner();
+    let id = current.id();
     let changed = views
         .change(id, edit(view.record(), 2), update(None))
         .await?;
@@ -140,6 +175,16 @@ async fn lifecycle(
         changed
     );
     assert_eq!(projects.get(owner, id).await?, current);
+    Ok(changed)
+}
+
+async fn check_order(
+    projects: &ProjectService,
+    views: &ViewService,
+    changed: ProjectView,
+) -> DomainResult<(ProjectHeader, ProjectView)> {
+    let owner = changed.record().owner();
+    let id = changed.project_id();
     let moved = views
         .change(id, edit(changed.record(), 4), update(Some(0)))
         .await?;
@@ -161,6 +206,18 @@ async fn lifecycle(
     let current = projects.get(owner, id).await?;
     assert_eq!(current.record().revision(), 3);
     assert_eq!(current.status(), ProjectStatus::Open);
+    Ok((current, moved))
+}
+
+async fn check_archive(
+    projects: &ProjectService,
+    views: &ViewService,
+    current: ProjectHeader,
+    moved: ProjectView,
+) -> DomainResult<()> {
+    let owner = current.record().owner();
+    let id = current.id();
+    let link = moved.id();
     let archived = projects
         .update(
             edit(current.record(), 5),
@@ -203,7 +260,7 @@ async fn lifecycle(
             .code(),
         "ENTITY_NOT_FOUND"
     );
-    Ok(id)
+    Ok(())
 }
 
 async fn competing_deletes(
