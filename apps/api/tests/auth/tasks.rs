@@ -272,7 +272,7 @@ async fn plan(client: &Client<'_>, path: &str) {
     assert_eq!(client.get(path).await.body, changed.body);
 }
 
-async fn completion(client: &Client<'_>, project: &str, path: &str) {
+async fn completion(client: &Client<'_>, project: &str, collection: &str, path: &str) {
     let cleared =
         json!({"start":null,"end":null,"estimate":null,"trackedMinutes":null,"status":"done"});
     let done = client.write("PATCH", path, Some(SECOND), cleared).await;
@@ -286,23 +286,25 @@ async fn completion(client: &Client<'_>, project: &str, path: &str) {
     let completed = client.get(project).await;
     assert_eq!(completed.headers[ETAG], THIRD);
     assert_eq!(completed.body["data"]["status"], "completed");
+    paging(client, collection, path).await;
+    let reopened = client.get(project).await;
+    assert_eq!(reopened.headers[ETAG], FOURTH);
+    assert_eq!(reopened.body["data"]["status"], "inProgress");
     let todo = client
         .write("PATCH", path, Some(THIRD), json!({"status":"todo"}))
         .await;
     assert_eq!(todo.headers[ETAG], FOURTH);
-    let reopened = client.get(project).await;
-    assert_eq!(reopened.headers[ETAG], FOURTH);
-    assert_eq!(reopened.body["data"]["status"], "inProgress");
 }
 
 async fn paging(client: &Client<'_>, collection: &str, path: &str) {
     let input =
         json!({"title":"Dig","estimate":0,"trackedMinutes":0,"priority":"low","end":"2028-03-01"});
-    let first = client.write("POST", collection, Some(FOURTH), input).await;
+    let first = client.write("POST", collection, Some(THIRD), input).await;
     assert_eq!(first.status, StatusCode::CREATED);
     assert_eq!(first.body["data"]["estimate"], 0.0);
     assert_eq!(first.body["data"]["trackedMinutes"], 0);
     let second = client.get(path).await;
+    assert_eq!(second.body["data"]["status"], "done");
     for (offset, item) in [first.body, second.body].iter().enumerate() {
         let page = client
             .get(&format!("{collection}?limit=1&offset={offset}"))
@@ -349,8 +351,7 @@ async fn scopes_tasks_and_updates_project_progress(pool: DbPool) {
     assert_eq!(owner.get(&parent).await.headers[ETAG], SECOND);
     plan(&owner, &path).await;
     assert_eq!(owner.get(&parent).await.headers[ETAG], SECOND);
-    completion(&owner, &parent, &path).await;
-    paging(&owner, &collection, &path).await;
+    completion(&owner, &parent, &collection, &path).await;
     let deleted = owner
         .write("DELETE", &path, Some(FOURTH), Value::Null)
         .await;
