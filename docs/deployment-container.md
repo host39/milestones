@@ -12,7 +12,7 @@ docker build -f apps/api/Dockerfile -t milestones-api .
 
 ## Run
 
-Apply migrations first, as a one-off task, then start the API:
+Run the migrate binary as a one-off task before starting the API. It applies the RSAuth schema before the Milestones migrations. The API must connect to PostgreSQL and verify the RSAuth schema before it can listen for requests.
 
 ```bash
 docker run --rm --env-file api.env milestones-api migrate
@@ -22,16 +22,16 @@ docker run --rm --env-file api.env milestones-api migrate
 docker run -d --env-file api.env -p 3000:3000 milestones-api
 ```
 
-The image sets `HOST=0.0.0.0` and `PORT=3000`. Provide the remaining variables from [env.md](./env.md); in production set `ENVIRONMENT=production`, keep `AUTH_DISABLED=false`, and inject `DB_PASSWORD` from your secret store.
+The image sets `HOST=0.0.0.0` and `PORT=3000`. In production set `ENVIRONMENT=production` and inject `DB_PASSWORD`, `AUTH_NAME_KEY`, `AUTH_OPAQUE_SETUP`, and `AUTH_SETUP_TOKEN` from your secret store. See [Environment Variables](./env.md) for first-administrator setup and proxy configuration.
 
 Health checks:
 
 | Probe | Path |
 | --- | --- |
 | Liveness | `GET /health` |
-| Readiness | `GET /health/ready` (`503` while Postgres is unreachable) |
+| Readiness | `GET /health/ready` (`503` if PostgreSQL becomes unreachable after startup) |
 
-The server stops accepting connections on `SIGTERM`, finishes in-flight requests, then closes the pool.
+The server purges expired sessions and sign-in failure records hourly. On `SIGTERM` it stops accepting connections, finishes in-flight requests, stops the purge task and then closes the pool.
 
 ## Web App
 

@@ -1,0 +1,295 @@
+//! The Milestones router with the provider's in-memory and disposable Postgres adapters.
+
+use std::net::SocketAddr;
+
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE};
+use axum::http::{HeaderMap, Request, StatusCode};
+use axum::routing::get;
+use axum::{Json, Router, middleware};
+use http_body_util::BodyExt;
+use milestones_api::{AppConfig, AppDependencies, create_app};
+use milestones_database::{DbPool, Env, operations::migrate};
+use milestones_middleware::{Caller, REQUEST_ID_HEADER, request_id};
+use rsauth::opaque::{Login, Registration, generate_setup};
+use rsauth::ports::{RandomTokens, TokenIssuer};
+use rsauth::testing::{FakeOpaque, Fakes};
+use rsauth::{AuthConfig, BuildError, NamesConfig, RsAuth, base64url};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+const ME: &str = "/api/auth/me";
+const PROBE: &str = "/api/test/caller";
+const REGISTER_START: &str = "/api/auth/opaque/register/start";
+const REGISTER_FINISH: &str = "/api/auth/opaque/register/finish";
+const PASSWORD: &str = "a disposable test password";
+
+fn app(db: DbPool, auth: &RsAuth) -> Router {
+    let config = AppConfig::parse(&Env::from([
+        ("ENVIRONMENT", "local"),
+        ("DB_HOST", "127.0.0.1"),
+        ("DB_PORT", "1"),
+        ("DB_NAME", "test"),
+        ("DB_USER", "postgres"),
+        ("DB_PASSWORD", "test"),
+    ]))
+    .expect("test config");
+
+    let probe = Router::new()
+        .route(
+            PROBE,
+            get(|caller: Caller| async move { Json(caller.user_id.to_string()) }),
+        )
+        .layer(auth.guard())
+        .layer(middleware::from_fn(request_id));
+
+    create_app(AppDependencies {
+        config,
+        db,
+        auth: auth.clone(),
+    })
+    .merge(probe)
+}
+
+struct Reply {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Value,
+}
+
+fn request(method: &str, path: &str) -> axum::http::request::Builder {
+    Request::builder()
+        .method(method)
+        .uri(path)
+        .extension(ConnectInfo(SocketAddr::from(([192, 0, 2, 1], 3000))))
+}
+
+async fn send(router: &Router, request: Request<Body>) -> Reply {
+    let response = router
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("valid request");
+    let (parts, body) = response.into_parts();
+    let bytes = body.collect().await.expect("response body").to_bytes();
+    Reply {
+        status: parts.status,
+        headers: parts.headers,
+        body: if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).expect("JSON response")
+        },
+    }
+}
+
+async fn read(router: &Router, path: &str, token: Option<&str>) -> Reply {
+    let mut request = request("GET", path);
+    if let Some(token) = token {
+        request = request.header(AUTHORIZATION, format!("Bearer {token}"));
+    }
+    send(router, request.body(Body::empty()).expect("GET request")).await
+}
+
+async fn post(router: &Router, path: &str, body: Value, status: StatusCode) -> Value {
+    let request = request("POST", path)
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("POST request");
+    let response = send(router, request).await;
+    assert_eq!(response.status, status, "{path}");
+    response.body
+}
+
+fn data<'a>(response: &'a Value, field: &str) -> &'a str {
+    response["data"][field].as_str().expect(field)
+}
+
+fn unauthorized(response: &Reply) {
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(response.headers[WWW_AUTHENTICATE], "Bearer");
+    assert_eq!(response.body["code"], "UNAUTHORIZED");
+    let request_id = response.headers[REQUEST_ID_HEADER]
+        .to_str()
+        .expect("request id header");
+    assert!(!request_id.is_empty());
+    assert_eq!(response.body["requestId"], request_id);
+}
+
+#[tokio::test]
+async fn mounts_public_and_guarded_provider_routes() {
+    let setup = RandomTokens.issue().0;
+    let config = AuthConfig::builder()
+        .setup_token(setup.expose())
+        .opaque_setup(Fakes::SETUP)
+        .build()
+        .expect("fake configuration");
+    let auth = RsAuth::builder()
+        .ports(Fakes::new().ports())
+        .config(config)
+        .build()
+        .await
+        .expect("fake provider");
+    let db = DbPool::connect_lazy("postgres://postgres:test@127.0.0.1:1/test").expect("test pool");
+    let router = app(db, &auth);
+
+    assert_eq!(read(&router, "/health", None).await.status, StatusCode::OK);
+    let setup_status = read(&router, "/api/auth/setup", None).await;
+    assert_eq!(setup_status.status, StatusCode::OK);
+    assert_eq!(setup_status.body["data"]["needsSetup"], true);
+
+    let openapi = read(&router, "/doc", None).await;
+    assert_eq!(openapi.status, StatusCode::OK);
+    assert_eq!(
+        openapi.body["paths"][ME]["get"]["security"],
+        json!([{ "bearerAuth": [] }])
+    );
+    assert_eq!(
+        openapi.body["components"]["securitySchemes"]["bearerAuth"]["scheme"],
+        "bearer"
+    );
+
+    let request = request("GET", ME)
+        .header(REQUEST_ID_HEADER, "anonymous-me")
+        .body(Body::empty())
+        .expect("GET request");
+    let anonymous = send(&router, request).await;
+    unauthorized(&anonymous);
+    assert_eq!(anonymous.headers[REQUEST_ID_HEADER], "anonymous-me");
+    unauthorized(&read(&router, "/api/admin/users", None).await);
+    unauthorized(&read(&router, PROBE, None).await);
+
+    let started = post(
+        &router,
+        REGISTER_START,
+        json!({ "username": "root", "registrationRequest": base64url::encode(&FakeOpaque::request()) }),
+        StatusCode::OK,
+    )
+    .await;
+    let registered = post(
+        &router,
+        REGISTER_FINISH,
+        json!({
+            "registration": data(&started, "registration"),
+            "displayName": "Root",
+            "setupToken": setup.expose(),
+            "registrationRecord": base64url::encode(&FakeOpaque::upload(PASSWORD)),
+        }),
+        StatusCode::CREATED,
+    )
+    .await;
+    let token = data(&registered, "token");
+    let probe = read(&router, PROBE, Some(token)).await;
+    assert_eq!(probe.status, StatusCode::OK);
+    assert_eq!(probe.body, registered["data"]["user"]["id"]);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
+    let setup = RandomTokens.issue().0;
+    let name_key = RandomTokens.issue().0;
+    let config = AuthConfig::builder()
+        .setup_token(setup.expose())
+        .opaque_setup(generate_setup())
+        .names(NamesConfig::new(name_key.expose()).expect("name key"))
+        .build()
+        .expect("provider configuration");
+    let unmigrated = RsAuth::builder()
+        .pool(pool.clone())
+        .config(config.clone())
+        .build()
+        .await;
+    assert!(matches!(unmigrated, Err(BuildError::SchemaOutdated { .. })));
+    migrate::run(&pool).await.expect("migrate database");
+    let auth = RsAuth::builder()
+        .pool(pool.clone())
+        .config(config)
+        .build()
+        .await
+        .expect("Postgres provider");
+    let router = app(pool, &auth);
+
+    let (registration, registration_request) =
+        Registration::start(PASSWORD).expect("start registration");
+    let started = post(
+        &router,
+        REGISTER_START,
+        json!({ "username": "root", "registrationRequest": base64url::encode(&registration_request) }),
+        StatusCode::OK,
+    )
+    .await;
+    let response =
+        base64url::decode(data(&started, "registrationResponse")).expect("registration response");
+    let upload = registration
+        .finish(PASSWORD, &response)
+        .expect("finish registration");
+    let registered = post(
+        &router,
+        REGISTER_FINISH,
+        json!({
+            "registration": data(&started, "registration"),
+            "displayName": "Root",
+            "setupToken": setup.expose(),
+            "registrationRecord": base64url::encode(&upload.upload),
+        }),
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(registered["data"]["user"]["role"], "administrator");
+
+    let closed = post(
+        &router,
+        REGISTER_START,
+        json!({ "username": "other", "registrationRequest": base64url::encode(&registration_request) }),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_eq!(closed["code"], "REGISTRATION_CLOSED");
+
+    let (login, login_request) = Login::start(PASSWORD).expect("start login");
+    let started = post(
+        &router,
+        "/api/auth/opaque/login/start",
+        json!({ "username": "root", "credentialRequest": base64url::encode(&login_request) }),
+        StatusCode::OK,
+    )
+    .await;
+    let response =
+        base64url::decode(data(&started, "credentialResponse")).expect("credential response");
+    let proof = login.finish(PASSWORD, &response).expect("finish login");
+    let signed_in = post(
+        &router,
+        "/api/auth/opaque/login/finish",
+        json!({
+            "login": data(&started, "login"),
+            "credentialFinalization": base64url::encode(&proof.finalization),
+        }),
+        StatusCode::OK,
+    )
+    .await;
+    let token = data(&signed_in, "token");
+    let principal = auth
+        .service()
+        .verify(token)
+        .await
+        .expect("session principal");
+    let owner = principal.user_id.as_uuid().to_string();
+
+    let profile = read(&router, ME, Some(token)).await;
+    assert_eq!(profile.status, StatusCode::OK);
+    assert_eq!(profile.body["data"]["id"], owner);
+    assert_eq!(profile.body["data"]["id"], registered["data"]["user"]["id"]);
+    let probe = read(&router, PROBE, Some(token)).await;
+    assert_eq!(probe.status, StatusCode::OK);
+    assert_eq!(probe.body, owner);
+
+    let request = request("POST", "/api/auth/logout")
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("logout request");
+    assert_eq!(send(&router, request).await.status, StatusCode::NO_CONTENT);
+    unauthorized(&read(&router, ME, Some(token)).await);
+    unauthorized(&read(&router, PROBE, Some(token)).await);
+}

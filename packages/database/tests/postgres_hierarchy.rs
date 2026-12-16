@@ -1,16 +1,17 @@
 //! SQLx creates a private database for each test using the CI service's DATABASE_URL.
 //! Never roll back a schema on the application's configured database.
 
+use milestones_core::BoxError;
 use milestones_database::operations::describe::SCHEMA_TABLES;
-use milestones_database::operations::migrate::MIGRATOR;
+use milestones_database::operations::migrate;
 use sqlx::PgPool;
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn baseline_is_repeatable_and_reversible(pool: PgPool) -> sqlx::Result<()> {
-    MIGRATOR.run(&pool).await?;
+async fn baseline_is_repeatable_and_reversible(pool: PgPool) -> Result<(), BoxError> {
+    migrate::run(&pool).await?;
     fixture(&pool).await?;
-    MIGRATOR.run(&pool).await?;
+    migrate::run(&pool).await?;
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM records")
         .fetch_one(&pool)
         .await?;
@@ -18,11 +19,11 @@ async fn baseline_is_repeatable_and_reversible(pool: PgPool) -> sqlx::Result<()>
     for table in SCHEMA_TABLES {
         assert!(exists(&pool, table.name).await?, "missing {}", table.name);
     }
-    MIGRATOR.undo(&pool, 0).await?;
+    migrate::MIGRATOR.undo(&pool, 0).await?;
     for table in SCHEMA_TABLES {
         assert!(!exists(&pool, table.name).await?, "left {}", table.name);
     }
-    MIGRATOR.run(&pool).await?;
+    migrate::run(&pool).await?;
     assert!(exists(&pool, "work_items").await?);
     fixture(&pool).await?;
     Ok(())

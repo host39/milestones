@@ -1,0 +1,29 @@
+meta {
+  name: 02-00 Anonymous Profile
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/auth/me
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-profile
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["x-request-id"]: eq bruno-anonymous-profile
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-profile
+}
+
+docs {
+  **Endpoint:** GET /api/auth/me
+
+  **This test verifies:** rsauth requires a bearer session and echoes the request id in the error.
+}

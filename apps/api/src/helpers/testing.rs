@@ -1,14 +1,15 @@
 //! Helpers for colocated route tests.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use http_body_util::BodyExt;
-use milestones_core::{Environment, LogLevel, TokenVerifier};
+use milestones_core::{Environment, LogLevel};
 use milestones_database::{DbConfig, DbSsl};
+use rsauth::testing::Fakes;
+use rsauth::{AuthConfig, RsAuth};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -22,7 +23,6 @@ pub fn config() -> AppConfig {
         host: "127.0.0.1".to_owned(),
         port: 3000,
         log_level: LogLevel::Error,
-        auth_disabled: true,
         cors_allowed_origins: Vec::new(),
         db: DbConfig {
             host: "127.0.0.1".to_owned(),
@@ -37,17 +37,24 @@ pub fn config() -> AppConfig {
     }
 }
 
-pub fn app_with(config: AppConfig, token_verifier: Option<Arc<dyn TokenVerifier>>) -> Router {
+pub async fn app_with(config: AppConfig) -> Router {
+    let auth_config = AuthConfig::builder()
+        .opaque_setup(Fakes::SETUP)
+        .setup_token("test-only-setup-token")
+        .build()
+        .expect("auth config");
+    let auth = RsAuth::builder()
+        .ports(Fakes::new().ports())
+        .config(auth_config)
+        .build()
+        .await
+        .expect("in-memory auth");
     let db = milestones_database::create_pool(&config.db);
-    create_app(AppDependencies {
-        config,
-        db,
-        token_verifier,
-    })
+    create_app(AppDependencies { config, db, auth })
 }
 
-pub fn app() -> Router {
-    app_with(config(), None)
+pub async fn app() -> Router {
+    app_with(config()).await
 }
 
 pub struct TestResponse {

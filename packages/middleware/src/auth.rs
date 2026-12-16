@@ -1,120 +1,57 @@
-//! Authentication guard backed by the core `TokenVerifier` port.
-//!
-//! Wire it with `axum::middleware::from_fn_with_state(verifier, auth)`. Paths in [`PUBLIC_PATHS`]
-//! skip verification; every other request must pass the verifier or gets a `401`.
-//!
-//! Projects that need real authentication use rsauth's router and guard in place of this module,
-//! with one adapter here for the caller and error mapping (`docs/adr/005-authentication-with-rsauth.md`).
+//! Application identity and errors at the rsauth boundary.
 
-use std::sync::Arc;
+use axum::extract::FromRequestParts;
+use axum::http::request::Parts;
+pub use rsauth::HttpError as AuthRejection;
+use rsauth::{AuthError, AuthUser};
+use uuid::Uuid;
 
-use axum::Json;
-use axum::extract::{Request, State};
-use axum::http::StatusCode;
-use axum::http::header::AUTHORIZATION;
-use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
-use milestones_contracts::ErrorResponse;
-use milestones_core::TokenVerifier;
+use crate::error_handler::HttpError;
 
-use crate::request_id;
+/// The account loaded by the guard for this request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Caller {
+    pub user_id: Uuid,
+}
 
-/// Routes that never require a token.
-pub const PUBLIC_PATHS: [&str; 5] = ["/", "/health", "/health/ready", "/doc", "/ui"];
+impl<S: Send + Sync> FromRequestParts<S> for Caller {
+    type Rejection = HttpError;
 
-/// The verified caller, available to handlers as `Extension<UserId>`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct UserId(pub String);
-
-pub async fn auth(
-    State(verifier): State<Arc<dyn TokenVerifier>>,
-    mut request: Request,
-    next: Next,
-) -> Response {
-    if PUBLIC_PATHS.contains(&request.uri().path()) {
-        return next.run(request).await;
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let user = AuthUser::from_request_parts(parts, state)
+            .await
+            .map_err(HttpError::Auth)?;
+        Ok(Self {
+            user_id: user.user_id.as_uuid(),
+        })
     }
+}
 
-    let header = request
-        .headers()
-        .get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-
-    match verifier.verify(header.as_deref()).await {
-        Ok(principal) => {
-            request.extensions_mut().insert(UserId(principal.user_id));
-            next.run(request).await
-        }
-        Err(error) => {
-            tracing::warn!(
-                path = request.uri().path(),
-                reason = %error,
-                request_id = request_id::current().as_deref(),
-                "middleware.auth.rejected"
-            );
-            let body = ErrorResponse {
-                request_id: request_id::current(),
-                ..ErrorResponse::new("Unauthorized", "UNAUTHORIZED")
-            };
-            (StatusCode::UNAUTHORIZED, Json(body)).into_response()
-        }
+impl From<AuthError> for HttpError {
+    fn from(error: AuthError) -> Self {
+        Self::Auth(error.into())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use axum::Router;
-    use axum::body::Body;
-    use axum::routing::get;
-    use milestones_core::{NoopTokenVerifier, RejectingTokenVerifier};
-    use tower::ServiceExt;
+    use axum::http::StatusCode;
+    use axum::http::header::{RETRY_AFTER, WWW_AUTHENTICATE};
+    use axum::response::IntoResponse;
 
     use super::*;
 
-    fn app(verifier: Arc<dyn TokenVerifier>) -> Router {
-        Router::new()
-            .route("/health", get(|| async { "ok" }))
-            .route(
-                "/private",
-                get(|axum::Extension(user): axum::Extension<UserId>| async move { user.0 }),
-            )
-            .layer(axum::middleware::from_fn_with_state(verifier, auth))
-    }
+    #[test]
+    fn preserves_provider_rejection_headers() {
+        let unauthorized = HttpError::from(AuthError::Unauthorized).into_response();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(unauthorized.headers()[WWW_AUTHENTICATE], "Bearer");
 
-    async fn status(verifier: Arc<dyn TokenVerifier>, uri: &str) -> StatusCode {
-        let request = Request::builder()
-            .uri(uri)
-            .body(Body::empty())
-            .expect("request");
-        app(verifier)
-            .oneshot(request)
-            .await
-            .expect("response")
-            .status()
-    }
-
-    #[tokio::test]
-    async fn public_paths_skip_the_verifier() {
-        assert_eq!(
-            status(Arc::new(RejectingTokenVerifier), "/health").await,
-            StatusCode::OK
-        );
-    }
-
-    #[tokio::test]
-    async fn rejects_when_the_verifier_fails() {
-        assert_eq!(
-            status(Arc::new(RejectingTokenVerifier), "/private").await,
-            StatusCode::UNAUTHORIZED
-        );
-    }
-
-    #[tokio::test]
-    async fn passes_the_user_to_handlers() {
-        assert_eq!(
-            status(Arc::new(NoopTokenVerifier), "/private").await,
-            StatusCode::OK
-        );
+        let limited = HttpError::from(AuthError::RateLimited {
+            retry_after_secs: 12,
+        })
+        .into_response();
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(limited.headers()[RETRY_AFTER], "12");
     }
 }

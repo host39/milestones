@@ -52,7 +52,7 @@ Logos, icons, colours and social images are in [`docs/brand`](docs/brand/README.
 ## Quick Start
 
 ```bash
-make setup          # install, copy .env.local files, start Postgres, migrate + seed
+make setup          # install, create local env files, start Postgres, migrate + seed
 make dev            # Postgres, API on :3000 + web on :4000
 ```
 
@@ -74,7 +74,8 @@ make dev-web        # web only on :4000
 | `make install` | Install pnpm and Cargo dependencies |
 | `make update` | Update dependencies within semver ranges |
 | `make update-latest` | Update pnpm dependencies to latest stable; bump Cargo versions in `Cargo.toml` by hand |
-| `make setup` | Install, copy env, start DB, migrate, seed |
+| `make setup` | Install, create local env files, start DB, migrate, seed |
+| `make api-env` | Create the local API env file with fresh authentication secrets |
 | `make dev` | Start Postgres, then run API + web in parallel |
 | `make dev-api` | Start Postgres, then run the API only |
 | `make dev-web` | Run the web dev server only |
@@ -123,7 +124,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 
 ## Environment Variables
 
-See [docs/env.md](./docs/env.md) for the full reference. `make setup` copies `apps/api/.env.sample` to `apps/api/.env.local` and `apps/web/.env.example` to `apps/web/.env.local`.
+`make setup` creates `apps/api/.env.local` with authentication secrets and copies the web sample to `apps/web/.env.local` when those files are missing. See [Environment Variables](./docs/env.md) for deployment secrets and first-administrator setup.
 
 ---
 
