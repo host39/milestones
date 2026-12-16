@@ -150,12 +150,7 @@ impl Store {
         let plan = self.plan().await?;
         self.prepare_filters(plan).await?;
         let Plan {
-            project,
-            table,
-            a,
-            b,
-            c,
-            ..
+            project, table, a, ..
         } = plan;
         let edit = self.edit(table, 1);
         let before = self.projects.get(self.owner, project).await?;
@@ -165,25 +160,7 @@ impl Store {
         assert_eq!(view.filter(), source);
         assert_eq!(self.views.get(self.owner, project, table).await?, view);
         assert_eq!(self.ordered(project, table, 2).await?, [a]);
-        assert_eq!(self.ordered(project, plan.board, 1).await?, [a, b, c]);
-        let (revision, tomorrow) = self
-            .views
-            .tasks(
-                self.owner,
-                project,
-                table,
-                ViewFilter::Saved(date(2028, 3, 1)),
-                PaginationOptions {
-                    limit: 1,
-                    offset: 1,
-                },
-            )
-            .await?;
-        assert_eq!(revision, 2);
-        assert_eq!(tomorrow.total, 2);
-        assert_eq!(tomorrow.items[0].id(), c);
-        assert_eq!(self.filtered(plan, "is:done", 100, 0).await?, (1, vec![b]));
-        assert_eq!(self.filtered(plan, "", 100, 0).await?, (3, vec![a, b, c]));
+        self.check_saved_filter_overrides(plan).await?;
         let current = self.edit(table, 2);
         for (attempt, query, code) in [
             (edit, "", "STALE_REVISION"),
@@ -205,6 +182,38 @@ impl Store {
             view
         );
         self.move_filtered(plan, current, source).await
+    }
+
+    async fn check_saved_filter_overrides(&self, plan: Plan) -> TestResult {
+        let Plan {
+            project,
+            table,
+            board,
+            a,
+            b,
+            c,
+            ..
+        } = plan;
+        assert_eq!(self.ordered(project, board, 1).await?, [a, b, c]);
+        let (revision, tomorrow) = self
+            .views
+            .tasks(
+                self.owner,
+                project,
+                table,
+                ViewFilter::Saved(date(2028, 3, 1)),
+                PaginationOptions {
+                    limit: 1,
+                    offset: 1,
+                },
+            )
+            .await?;
+        assert_eq!(revision, 2);
+        assert_eq!(tomorrow.total, 2);
+        assert_eq!(tomorrow.items[0].id(), c);
+        assert_eq!(self.filtered(plan, "is:done", 100, 0).await?, (1, vec![b]));
+        assert_eq!(self.filtered(plan, "", 100, 0).await?, (3, vec![a, b, c]));
+        Ok(())
     }
 
     async fn move_filtered(&self, plan: Plan, current: Edit, source: &str) -> TestResult {
