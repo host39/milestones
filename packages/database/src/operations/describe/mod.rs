@@ -18,6 +18,27 @@ pub struct TableDoc {
 }
 
 pub const SCHEMA_OVERVIEW: &str =
-    "Register tables in SCHEMA_TABLES as domains are added so readonly grants stay in sync.";
+    "Each goal, project, task and subtask has a globally unique record and a single owner.";
 
-pub const SCHEMA_TABLES: &[TableDoc] = &[];
+pub const SCHEMA_TABLES: &[TableDoc] = &[
+    TableDoc {
+        name: "records",
+        summary: "Planning identities, owners, revisions and deletion markers",
+        omitted_columns: &[],
+    },
+    TableDoc {
+        name: "goals",
+        summary: "Ongoing goals in manual order",
+        omitted_columns: &[],
+    },
+    TableDoc {
+        name: "projects",
+        summary: "Project plans, optional goals and archive state",
+        omitted_columns: &[],
+    },
+    TableDoc {
+        name: "work_items",
+        summary: "Project tasks and their single level of subtasks",
+        omitted_columns: &[],
+    },
+];

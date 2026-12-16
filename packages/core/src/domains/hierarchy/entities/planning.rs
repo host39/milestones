@@ -11,7 +11,8 @@ pub struct Presentation {
     pub color: Option<[u8; 3]>,
 }
 
-/// Inclusive calendar dates. Either date may be unknown.
+/// Inclusive calendar dates, restricted to years 0001–9999 across both stores.
+/// Either date may be unknown.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Schedule {
     start: Option<Date>,
@@ -20,6 +21,14 @@ pub struct Schedule {
 
 impl Schedule {
     pub fn new(start: Option<Date>, end: Option<Date>) -> DomainResult<Self> {
+        for (field, date) in [("start", start), ("end", end)] {
+            if date.is_some_and(|date| !(1..=9999).contains(&date.year())) {
+                return Err(
+                    DomainError::validation("Enter a year between 0001 and 9999.")
+                        .with_field(field),
+                );
+            }
+        }
         if let (Some(start), Some(end)) = (start, end)
             && start > end
         {
@@ -101,6 +110,14 @@ mod tests {
         }
         assert!(Date::new(2027, 2, 29).is_err());
         assert!(Schedule::new(Some(next), Some(leap_day)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn schedule_dates_fit_both_storage_formats() -> DomainResult<()> {
+        Schedule::new(Some(date(1, 1, 1)), Some(date(9999, 12, 31)))?;
+        assert!(Schedule::new(Some(date(0, 1, 1)), None).is_err());
+        assert!(Schedule::new(None, Some(date(-1, 12, 31))).is_err());
         Ok(())
     }
 
