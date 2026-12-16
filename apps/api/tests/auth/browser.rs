@@ -1,0 +1,521 @@
+use std::io::{self, Write};
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::StatusCode;
+use axum::http::header::{
+    ACCESS_CONTROL_ALLOW_ORIGIN, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, COOKIE, ORIGIN,
+    SET_COOKIE,
+};
+use axum::http::request::Builder;
+use milestones_api::{AppDependencies, create_app};
+use milestones_database::DbPool;
+use milestones_middleware::REQUEST_ID_HEADER;
+use rsauth::ports::{RandomTokens, TokenIssuer};
+use rsauth::testing::{FakeKeys, FakeOpaque, Fakes, MemoryStore};
+use rsauth::{AuthConfig, MfaConfig, Role, RsAuth, WebAuthnConfig, base64url};
+use serde_json::{Value, json};
+
+use crate::{ME, PASSWORD, Reply, config, data, read, request, send, unauthorized};
+
+const SITE: &str = "https://app.example.org:8443";
+const CSRF: &str = "x-milestones-csrf";
+const PROFILE: &str = "/web/api/auth/me";
+const LOGOUT: &str = "/web/api/auth/logout";
+const LOGIN: &str = "/web/api/auth/opaque/login/start";
+const PROJECTS: &str = "/web/api/v1/projects?limit=0";
+
+async fn browser(mfa: bool) -> (Router, String, Arc<MemoryStore>) {
+    let mut config = config();
+    config.web_origin = Some(SITE.parse().expect("origin"));
+    config.cors_allowed_origins.push(".example.org".to_owned());
+    let setup = RandomTokens.issue().0;
+    let mut builder = AuthConfig::builder()
+        .setup_token(setup.expose())
+        .opaque_setup(Fakes::SETUP);
+    if mfa {
+        let key = RandomTokens.issue().0;
+        let relying_party = WebAuthnConfig::builder("app.example.org", vec![SITE.to_owned()])
+            .build()
+            .expect("test relying party");
+        builder = builder.mfa(
+            MfaConfig::builder(key.expose())
+                .required_roles(vec![Role::Administrator])
+                .webauthn(relying_party)
+                .build()
+                .expect("MFA"),
+        );
+    }
+    let fakes = Fakes::new();
+    let mut ports = fakes.ports();
+    ports.tokens = Arc::new(RandomTokens);
+    let auth = RsAuth::builder()
+        .ports(ports)
+        .config(builder.build().expect("test config"))
+        .build()
+        .await
+        .expect("provider");
+    let db = DbPool::connect_lazy("postgres://postgres:test@127.0.0.1:1/test").expect("test pool");
+    (
+        create_app(AppDependencies {
+            config,
+            db,
+            auth,
+            attachments: None,
+        }),
+        setup.expose().to_owned(),
+        fakes.store,
+    )
+}
+
+fn post(path: &str) -> Builder {
+    request("POST", path).header(ORIGIN, SITE).header(CSRF, "1")
+}
+
+async fn empty(router: &Router, builder: Builder) -> Reply {
+    send(router, builder.body(Body::empty()).expect("request")).await
+}
+
+async fn submit(router: &Router, builder: Builder, body: Value) -> Reply {
+    send(
+        router,
+        builder
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request"),
+    )
+    .await
+}
+
+async fn register(router: &Router, setup: &str) -> Reply {
+    let start = submit(
+        router,
+        post("/web/api/auth/opaque/register/start"),
+        json!({
+            "username": "root", "registrationRequest": base64url::encode(&FakeOpaque::request())
+        }),
+    )
+    .await;
+    assert_eq!(start.status, StatusCode::OK);
+    submit(
+        router,
+        post("/web/api/auth/opaque/register/finish"),
+        json!({
+            "registration": data(&start.body, "registration"),
+            "displayName": "Root", "setupToken": setup,
+            "registrationRecord": base64url::encode(&FakeOpaque::upload(PASSWORD))
+        }),
+    )
+    .await
+}
+
+async fn login(router: &Router, password: &str) -> Reply {
+    opaque(
+        router,
+        password,
+        post(LOGIN),
+        post("/web/api/auth/opaque/login/finish"),
+    )
+    .await
+}
+
+async fn opaque(router: &Router, password: &str, start: Builder, finish: Builder) -> Reply {
+    let start = submit(
+        router,
+        start,
+        json!({
+            "username": "root", "credentialRequest": base64url::encode(&FakeOpaque::request())
+        }),
+    )
+    .await;
+    assert_eq!(start.status, StatusCode::OK);
+    assert!(!data(&start.body, "credentialResponse").is_empty());
+    assert!(!start.headers.contains_key(SET_COOKIE));
+    submit(
+        router,
+        finish,
+        json!({
+            "login": data(&start.body, "login"),
+            "credentialFinalization": base64url::encode(&FakeOpaque::finalization(password))
+        }),
+    )
+    .await
+}
+
+fn session(reply: &Reply) -> (&str, &str) {
+    assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
+    assert_eq!(reply.headers.get_all(SET_COOKIE).iter().count(), 1);
+    let header = &reply.headers[SET_COOKIE];
+    assert!(header.is_sensitive());
+    let (pair, flags) = header
+        .to_str()
+        .expect("cookie")
+        .split_once("; ")
+        .expect("attributes");
+    assert_eq!(flags, "Path=/; Secure; HttpOnly; SameSite=Lax");
+    let token = pair
+        .strip_prefix("__Host-milestones=")
+        .expect("host-only cookie");
+    assert!(!token.is_empty());
+    assert!(!reply.body.to_string().contains(token));
+    assert!(reply.body["data"].get("token").is_none());
+    assert!(reply.body["data"]["expiresAt"].is_string());
+    assert!(reply.body["data"]["user"]["id"].is_string());
+    (pair, token)
+}
+
+#[derive(Default)]
+struct Logs(Mutex<Vec<u8>>);
+
+impl Write for &Logs {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().expect("logs").write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn provider_issues_and_revokes_browser_sessions() {
+    let logs = Arc::new(Logs::default());
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(Arc::clone(&logs))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let (router, setup, store) = browser(false).await;
+    let registration = register(&router, &setup).await;
+    assert_eq!(registration.status, StatusCode::CREATED);
+    let (first, first_token) = session(&registration);
+
+    let failed = login(&router, "incorrect").await;
+    assert_eq!(failed.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(failed.body["code"], "INVALID_CREDENTIALS");
+    assert!(!failed.headers.contains_key(SET_COOKIE));
+
+    let signed = login(&router, PASSWORD).await;
+    assert_eq!(signed.status, StatusCode::OK);
+    let (cookie, token) = session(&signed);
+    assert!(first != cookie);
+    let sessions = store.all_sessions();
+    assert_eq!(sessions.len(), 2);
+    for raw in [first_token, token] {
+        assert!(
+            sessions
+                .iter()
+                .any(|entry| entry.token_hash == RandomTokens.hash(raw))
+        );
+    }
+    let profile = empty(
+        &router,
+        request("GET", PROFILE).header(COOKIE, format!("theme=dark; {cookie}")),
+    )
+    .await;
+    assert_eq!(profile.status, StatusCode::OK);
+    assert_eq!(
+        profile.body["data"]["id"],
+        signed.body["data"]["user"]["id"]
+    );
+    assert!(!profile.body.to_string().contains(token));
+    let projects = empty(&router, request("GET", PROJECTS).header(COOKIE, cookie)).await;
+    assert_eq!(projects.status, StatusCode::BAD_REQUEST);
+    assert_eq!(projects.body["code"], "VALIDATION_ERROR");
+
+    unauthorized(&empty(&router, request("GET", ME).header(COOKIE, cookie)).await);
+    assert_eq!(read(&router, ME, Some(token)).await.status, StatusCode::OK);
+    let logout = empty(&router, post(LOGOUT).header(COOKIE, cookie)).await;
+    assert_eq!(logout.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        logout.headers[SET_COOKIE],
+        "__Host-milestones=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"
+    );
+    assert_eq!(store.all_sessions().len(), 1);
+    unauthorized(&read(&router, ME, Some(token)).await);
+    unauthorized(&empty(&router, request("GET", PROJECTS).header(COOKIE, cookie)).await);
+    let expired = empty(&router, post(LOGOUT).header(COOKIE, cookie)).await;
+    unauthorized(&expired);
+    assert_eq!(expired.headers[SET_COOKIE], logout.headers[SET_COOKIE]);
+    assert_eq!(
+        empty(&router, request("GET", PROFILE).header(COOKIE, first))
+            .await
+            .status,
+        StatusCode::OK
+    );
+
+    let bytes = logs.0.lock().expect("logs");
+    let output = std::str::from_utf8(&bytes).expect("UTF-8 logs");
+    assert!(output.contains("/web/api/auth/opaque/login/finish"));
+    for secret in [token, first_token, &setup, PASSWORD] {
+        assert!(!output.contains(secret));
+    }
+}
+
+#[tokio::test]
+async fn preserves_mfa_challenges_without_a_cookie() {
+    let (router, setup, _) = browser(true).await;
+    assert_eq!(register(&router, &setup).await.status, StatusCode::CREATED);
+    let reply = login(&router, PASSWORD).await;
+    assert_eq!(reply.status, StatusCode::ACCEPTED);
+    assert_eq!(reply.body["data"]["status"], "mfa_enrollment_required");
+    assert!(!reply.headers.contains_key(SET_COOKIE));
+    let challenge = data(&reply.body, "challenge");
+    let begin = submit(
+        &router,
+        post("/web/api/auth/mfa/totp/begin"),
+        json!({"challenge":challenge}),
+    )
+    .await;
+    assert_eq!(begin.status, StatusCode::OK);
+    assert!(!data(&begin.body, "secret").is_empty());
+    assert!(!begin.headers.contains_key(SET_COOKIE));
+}
+
+async fn key_options(router: &Router, builder: Builder, body: Value) -> Vec<u8> {
+    let reply = submit(router, builder, body).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(!reply.headers.contains_key(SET_COOKIE));
+    base64url::decode(data(&reply.body, "challenge")).expect("WebAuthn challenge")
+}
+
+async fn register_key(router: &Router, cookie: &str, id: &[u8], mut body: Value) -> Reply {
+    let options = key_options(
+        router,
+        post("/web/api/auth/mfa/webauthn/register/begin").header(COOKIE, cookie),
+        body.clone(),
+    )
+    .await;
+    let key = FakeKeys::attestation(id, b"test public key", &options);
+    let credential = base64url::encode(&key.credential_id);
+    body["credential"] = json!({
+        "id": credential, "rawId": credential, "type": "public-key",
+        "response": {
+            "clientDataJSON": base64url::encode(&key.client_data),
+            "attestationObject": base64url::encode(&key.attestation_object),
+            "transports": key.transports,
+        },
+    });
+    submit(
+        router,
+        post("/web/api/auth/mfa/webauthn/register/finish").header(COOKIE, cookie),
+        body,
+    )
+    .await
+}
+
+async fn verify_key(
+    router: &Router,
+    challenge: &str,
+    count: u32,
+    begin: Builder,
+    finish: Builder,
+) -> Reply {
+    let options = key_options(router, begin, json!({"challenge":challenge})).await;
+    let key = FakeKeys::assertion(b"desk", b"test public key", &options, count);
+    let credential = base64url::encode(&key.credential_id);
+    submit(
+        router,
+        finish,
+        json!({
+            "challenge": challenge,
+            "credential": {
+                "id": credential, "rawId": credential, "type": "public-key",
+                "response": {
+                    "clientDataJSON": base64url::encode(&key.client_data),
+                    "authenticatorData": base64url::encode(&key.authenticator_data),
+                    "signature": base64url::encode(&key.signature),
+                },
+            },
+        }),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn replaces_cookies_only_when_mfa_issues_a_session() {
+    let (router, setup, _) = browser(true).await;
+    let registered = register(&router, &setup).await;
+    let (initial, _) = session(&registered);
+    let first = login(&router, PASSWORD).await;
+    assert_eq!(first.status, StatusCode::ACCEPTED);
+    assert_eq!(first.body["data"]["status"], "mfa_enrollment_required");
+    let enrolled = register_key(
+        &router,
+        initial,
+        b"desk",
+        json!({"challenge": data(&first.body, "challenge")}),
+    )
+    .await;
+    assert_eq!(enrolled.status, StatusCode::OK);
+    let (current, _) = session(&enrolled);
+    assert!(current != initial);
+    unauthorized(&empty(&router, request("GET", PROFILE).header(COOKIE, initial)).await);
+
+    let second = login(&router, PASSWORD).await;
+    assert_eq!(second.status, StatusCode::ACCEPTED);
+    assert_eq!(second.body["data"]["status"], "mfa_required");
+    assert!(!second.headers.contains_key(SET_COOKIE));
+    let challenge = data(&second.body, "challenge");
+    let verified = verify_key(
+        &router,
+        challenge,
+        1,
+        post("/web/api/auth/mfa/webauthn/begin").header(COOKIE, current),
+        post("/web/api/auth/mfa/webauthn/finish").header(COOKIE, current),
+    )
+    .await;
+    assert_eq!(verified.status, StatusCode::OK);
+    let (replacement, _) = session(&verified);
+    assert!(replacement != current);
+
+    let added = register_key(&router, replacement, b"backup", json!({})).await;
+    assert_eq!(added.status, StatusCode::CREATED);
+    assert_eq!(
+        added.body["data"]["credentialId"],
+        base64url::encode(b"backup")
+    );
+    assert!(!added.headers.contains_key(SET_COOKIE));
+    let profile = empty(&router, request("GET", PROFILE).header(COOKIE, replacement)).await;
+    assert_eq!(profile.status, StatusCode::OK);
+    assert_eq!(
+        profile.body["data"]["id"],
+        registered.body["data"]["user"]["id"]
+    );
+
+    let native = opaque(
+        &router,
+        PASSWORD,
+        request("POST", "/api/auth/opaque/login/start"),
+        request("POST", "/api/auth/opaque/login/finish"),
+    )
+    .await;
+    assert_eq!(native.status, StatusCode::ACCEPTED);
+    let signed = verify_key(
+        &router,
+        data(&native.body, "challenge"),
+        2,
+        request("POST", "/api/auth/mfa/webauthn/begin"),
+        request("POST", "/api/auth/mfa/webauthn/finish"),
+    )
+    .await;
+    assert_eq!(signed.status, StatusCode::OK);
+    assert!(!signed.headers.contains_key(SET_COOKIE));
+    assert_eq!(
+        read(&router, ME, Some(data(&signed.body, "token")))
+            .await
+            .status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn unknown_browser_routes_stay_private() {
+    let (router, setup, store) = browser(false).await;
+    let registered = register(&router, &setup).await;
+    let (cookie, _) = session(&registered);
+    for builder in [
+        request("GET", "/web/api/auth/me/"),
+        request("GET", "/web/api/auth/sessions"),
+        request("GET", "/web/api/v1/unknown"),
+        post("/web/api/auth/unknown"),
+        post("/web/api/auth/opaque/login/finish/"),
+        post("/web/api/auth/logout/"),
+    ] {
+        let response = empty(&router, builder.header(COOKIE, cookie)).await;
+        assert_eq!(response.status, StatusCode::NOT_FOUND);
+        assert_eq!(response.body["code"], "NOT_FOUND");
+        assert_eq!(response.headers[CACHE_CONTROL], "private, no-store");
+        assert!(!response.headers.contains_key(ACCESS_CONTROL_ALLOW_ORIGIN));
+        assert!(!response.headers.contains_key(SET_COOKIE));
+    }
+    assert_eq!(store.all_sessions().len(), 1);
+}
+
+#[tokio::test]
+async fn requires_same_origin_and_intent_for_browser_writes() {
+    let (router, setup, _) = browser(false).await;
+    let registration = register(&router, &setup).await;
+    let (cookie, _) = session(&registration);
+    let other = "https://other.example.org";
+    for builder in [
+        request("POST", LOGIN).header(CSRF, "1"),
+        request("POST", LOGIN).header(ORIGIN, SITE),
+        request("POST", LOGOUT)
+            .header(ORIGIN, SITE)
+            .header(CSRF, "0"),
+        request("POST", LOGOUT)
+            .header(ORIGIN, other)
+            .header(CSRF, "1"),
+        request("PATCH", PROFILE)
+            .header(ORIGIN, "https://app.example.org")
+            .header(CSRF, "1"),
+        request("DELETE", "/web/api/v1/projects/invalid").header(ORIGIN, SITE),
+        post(LOGOUT).header(ORIGIN, SITE),
+        post(LOGOUT).header(CSRF, "1"),
+        request("GET", PROFILE).header(ORIGIN, other),
+        request("GET", PROFILE).header("sec-fetch-site", "same-site"),
+        request("OPTIONS", LOGOUT)
+            .header(ORIGIN, other)
+            .header("access-control-request-method", "POST"),
+    ] {
+        let denied = empty(&router, builder.header(COOKIE, cookie)).await;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN);
+        assert_eq!(denied.headers[CACHE_CONTROL], "private, no-store");
+        assert!(!denied.headers.contains_key(SET_COOKIE));
+        assert!(!denied.headers.contains_key(ACCESS_CONTROL_ALLOW_ORIGIN));
+        assert_eq!(
+            denied.body["requestId"],
+            denied.headers[REQUEST_ID_HEADER]
+                .to_str()
+                .expect("request id")
+        );
+    }
+    let profile = empty(
+        &router,
+        request("GET", PROFILE)
+            .header(COOKIE, cookie)
+            .header(ORIGIN, SITE),
+    )
+    .await;
+    assert_eq!(profile.status, StatusCode::OK);
+    assert!(!profile.headers.contains_key(ACCESS_CONTROL_ALLOW_ORIGIN));
+    let native = empty(&router, request("GET", ME).header(ORIGIN, other)).await;
+    assert_eq!(native.headers[ACCESS_CONTROL_ALLOW_ORIGIN], other);
+}
+
+#[tokio::test]
+async fn rejects_ambiguous_or_malformed_credentials() {
+    let (router, setup, _) = browser(false).await;
+    let registration = register(&router, &setup).await;
+    let (cookie, token) = session(&registration);
+    for builder in [
+        request("GET", PROFILE).header(COOKIE, format!("{cookie}; {cookie}")),
+        request("GET", PROFILE)
+            .header(COOKIE, cookie)
+            .header(COOKIE, cookie),
+        request("GET", PROFILE)
+            .header(COOKIE, cookie)
+            .header(AUTHORIZATION, format!("Bearer {token}")),
+        request("GET", PROFILE).header(AUTHORIZATION, format!("Bearer {token}")),
+        post(LOGIN).header(COOKIE, "__Host-milestones="),
+        post(LOGIN).header(COOKIE, "__Host-milestones=invalid"),
+        post(LOGIN).header(COOKIE, format!("{cookie}=")),
+    ] {
+        let denied = empty(&router, builder).await;
+        unauthorized(&denied);
+        assert!(!denied.headers.contains_key(SET_COOKIE));
+    }
+    let clear = empty(
+        &router,
+        post(LOGOUT).header(COOKIE, "__Host-milestones=invalid"),
+    )
+    .await;
+    unauthorized(&clear);
+    assert!(
+        clear.headers[SET_COOKIE]
+            .to_str()
+            .expect("cookie")
+            .contains("Max-Age=0")
+    );
+}

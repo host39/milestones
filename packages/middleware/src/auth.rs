@@ -1,5 +1,7 @@
 //! Application identity and errors at the rsauth boundary.
 
+pub mod browser;
+
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 pub use rsauth::HttpError as AuthRejection;

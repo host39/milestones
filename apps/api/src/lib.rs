@@ -13,14 +13,16 @@ pub use crate::storage::LocalAttachments;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::middleware::from_fn;
+use axum::middleware::{from_fn, from_fn_with_state};
 use milestones_core::{DependencyService, GoalService, LabelService, ProjectService, WorkService};
 use milestones_database::DbPool;
 use milestones_database::repositories::{
     PgDependencyRepository, PgGoalRepository, PgLabelRepository, PgProjectRepository,
     PgWorkRepository,
 };
-use milestones_middleware::{CorsOptions, cors, not_found, request_id, request_logger};
+use milestones_middleware::{
+    CorsOptions, browser_session, cors, not_found, request_id, request_logger,
+};
 use rsauth::RsAuth;
 
 pub use crate::config::{AppConfig, AppState};
@@ -72,12 +74,27 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
 
     let (router, openapi) = routes::router(&auth).split_for_parts();
 
-    // `layer` wraps everything added before it, so the last layer is the outermost.
+    // Share the provider, rate limits and guarded handlers. Only native routes use CORS.
+    let web = state.config.web_origin.clone().map(|origin| {
+        router
+            .clone()
+            .fallback(not_found)
+            .layer(from_fn_with_state(origin, browser_session))
+    });
+    let mut app = logged(
+        router
+            .merge(routes::docs::router(openapi))
+            .fallback(not_found),
+    )
+    .layer(cors(cors_options));
+    if let Some(web) = web {
+        app = app.nest("/web", logged(web));
+    }
+    app.with_state(state)
+}
+
+fn logged(router: Router<AppState>) -> Router<AppState> {
     router
-        .merge(routes::docs::router(openapi))
-        .fallback(not_found)
         .layer(from_fn(request_logger))
         .layer(from_fn(request_id))
-        .layer(cors(cors_options))
-        .with_state(state)
 }

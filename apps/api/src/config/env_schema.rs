@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use milestones_core::{Environment, LogLevel};
 use milestones_database::{DbConfig, Env, EnvError, EnvParser};
+use milestones_middleware::WebOrigin;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AppConfig {
@@ -15,6 +16,7 @@ pub struct AppConfig {
     pub cors_allowed_origins: Vec<String>,
     pub attachment_storage_root: Option<PathBuf>,
     pub attachment_max_bytes: u64,
+    pub web_origin: Option<WebOrigin>,
     pub db: DbConfig,
 }
 
@@ -47,6 +49,7 @@ impl AppConfig {
         if !(1..=MAX_SAFE_INTEGER).contains(&attachment_max_bytes) {
             parser.reject("ATTACHMENT_MAX_BYTES");
         }
+        let web_origin = parser.optional_parse("WEB_ORIGIN");
         if port == 0 {
             parser.reject("PORT");
         }
@@ -60,6 +63,7 @@ impl AppConfig {
             cors_allowed_origins,
             attachment_storage_root,
             attachment_max_bytes,
+            web_origin,
             db: DbConfig::parse(env)?,
         })
     }
@@ -102,6 +106,7 @@ mod tests {
         assert!(config.cors_allowed_origins.is_empty());
         assert_eq!(config.attachment_storage_root, None);
         assert_eq!(config.attachment_max_bytes, 25 * 1024 * 1024);
+        assert_eq!(config.web_origin, None);
     }
 
     #[test]
@@ -119,6 +124,31 @@ mod tests {
     }
 
     #[test]
+    fn requires_exact_https_origin() {
+        let parse =
+            |value| AppConfig::parse(&env(&[("ENVIRONMENT", "local"), ("WEB_ORIGIN", value)]));
+        assert!(
+            parse("https://app.example.com:8443")
+                .expect("valid")
+                .web_origin
+                .is_some()
+        );
+        for origin in [
+            "null",
+            "http://app.example.com",
+            "https://*.example.com",
+            "https://name.example.com@app.example.com",
+            "https://app.example.com/path",
+            "https://app.example.com?query",
+            "https://app.example.com#hash",
+            "https://app.example.com:65536",
+            "https://app.example.com,https://other.example.com",
+        ] {
+            assert_eq!(parse(origin).expect_err("invalid").fields, ["WEB_ORIGIN"]);
+        }
+    }
+
+    #[test]
     fn reports_invalid_values() {
         let error = AppConfig::parse(&env(&[
             ("ENVIRONMENT", "qa"),
@@ -133,12 +163,12 @@ mod tests {
     fn splits_cors_origins() {
         let config = AppConfig::parse(&env(&[
             ("ENVIRONMENT", "local"),
-            ("CORS_ALLOWED_ORIGINS", "app.example.com, .example.org,"),
+            ("CORS_ALLOWED_ORIGINS", "app.example.com, .example.com,"),
         ]))
         .expect("valid");
         assert_eq!(
             config.cors_allowed_origins,
-            vec!["app.example.com", ".example.org"]
+            vec!["app.example.com", ".example.com"]
         );
     }
 }

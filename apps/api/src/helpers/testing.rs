@@ -26,6 +26,7 @@ pub fn config() -> AppConfig {
         cors_allowed_origins: Vec::new(),
         attachment_storage_root: None,
         attachment_max_bytes: 25 * 1024 * 1024,
+        web_origin: None,
         db: DbConfig {
             host: "127.0.0.1".to_owned(),
             port: 1,
