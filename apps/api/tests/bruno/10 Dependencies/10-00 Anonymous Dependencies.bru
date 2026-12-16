@@ -1,0 +1,29 @@
+meta {
+  name: 10-00 Anonymous Dependencies
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/dependencies
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-dependencies
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-dependencies
+}
+
+docs {
+  **Endpoint:** GET /api/v1/dependencies
+
+  **This test verifies:** Only authenticated callers can list dependencies. The response cannot be cached.
+}

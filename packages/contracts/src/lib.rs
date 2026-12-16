@@ -7,16 +7,21 @@
 //! JSON fields are camelCase on the wire. This crate must not depend on core, database, or
 //! HTTP framework crates.
 
+pub mod dependency;
 pub mod envelopes;
 pub mod error;
 mod fields;
 pub mod goal;
 pub mod health;
 pub mod label;
+pub mod object;
 pub mod progress;
 pub mod project;
 pub mod task;
 
+pub use crate::dependency::{
+    DependencyDto, DependencyEndpoint, DependencyKind, DependencyPath, DependencyRequest,
+};
 pub use crate::envelopes::{DetailsResponse, ListResponse};
 pub use crate::error::ErrorResponse;
 pub use crate::goal::{CreateGoalRequest, GoalDto, PatchGoalRequest};

@@ -7,6 +7,10 @@ import type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 import type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
 import type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
 import type { CreateTaskRequest } from "@contracts/generated/CreateTaskRequest";
+import type { DependencyDto } from "@contracts/generated/DependencyDto";
+import type { DependencyEndpoint } from "@contracts/generated/DependencyEndpoint";
+import type { DependencyPath } from "@contracts/generated/DependencyPath";
+import type { DependencyRequest } from "@contracts/generated/DependencyRequest";
 import type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 import type { GoalDto } from "@contracts/generated/GoalDto";
 import type { HealthResponse } from "@contracts/generated/HealthResponse";
@@ -30,6 +34,11 @@ export type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 export type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
 export type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
 export type { CreateTaskRequest } from "@contracts/generated/CreateTaskRequest";
+export type { DependencyDto } from "@contracts/generated/DependencyDto";
+export type { DependencyEndpoint } from "@contracts/generated/DependencyEndpoint";
+export type { DependencyKind } from "@contracts/generated/DependencyKind";
+export type { DependencyPath } from "@contracts/generated/DependencyPath";
+export type { DependencyRequest } from "@contracts/generated/DependencyRequest";
 export type { DetailsResponse } from "@contracts/generated/DetailsResponse";
 export type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 export type { GoalDto } from "@contracts/generated/GoalDto";
@@ -164,6 +173,33 @@ export const labelAssignmentSchema = z.strictObject({
   taskId: z.uuidv7(),
   subtaskId: z.uuidv7().nullable(),
 }) satisfies z.ZodType<LabelAssignmentDto>;
+
+const dependencyPath = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("project"), projectId: z.guid() }),
+  z.strictObject({ kind: z.literal("task"), projectId: z.guid(), taskId: z.guid() }),
+  z.strictObject({
+    kind: z.literal("subtask"),
+    projectId: z.guid(),
+    taskId: z.guid(),
+    subtaskId: z.guid(),
+  }),
+]) satisfies z.ZodType<DependencyPath>;
+
+export const dependencyRequestSchema = z.strictObject({
+  blocker: dependencyPath,
+  blocked: dependencyPath,
+}) satisfies z.ZodType<DependencyRequest>;
+
+const dependencyEndpoint = z.strictObject({
+  kind: z.enum(["project", "task", "subtask"]),
+  id: z.uuidv7(),
+}) satisfies z.ZodType<DependencyEndpoint>;
+
+export const dependencySchema = z.strictObject({
+  ...record,
+  blocker: dependencyEndpoint,
+  blocked: dependencyEndpoint,
+}) satisfies z.ZodType<DependencyDto>;
 
 const civilDate = z.iso
   .date()
