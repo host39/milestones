@@ -161,6 +161,8 @@ const tasks = [
   task("shelf", "rack", "Mount New Shelf", 4, { start: "2026-12-01", status: "Done" }),
   task("cables", "rack", "Run Cables", 16, { start: "2026-12-07", estimate: 2 }),
   task("ports", "rack", "Label Ports", 28, { priority: "Low" }),
+  task("verify-tls", "proxy", "Verify TLS Renewal", 3, { status: "Done" }),
+  task("test-shutdown", "ups", "Test Automatic Shutdown", 5, { status: "Done" }),
   task("long-run", "marathon", "Long Run, 18 km", 16),
   task("follow-up", "knee", "Book Physio Follow-Up", 16, { priority: "High" }),
   task("mobility", "knee", "Daily Mobility Routine", 28, { estimate: 2, labels: ["Habit"] }),

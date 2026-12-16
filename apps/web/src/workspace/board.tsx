@@ -14,6 +14,8 @@ type Props<T extends Card> = {
   addLabel: string;
   sorted?: boolean;
   limit?: number;
+  canAdd?: (status: Status) => boolean;
+  canMove?: (item: T, status: Status) => boolean;
   add: (status: Status) => void;
   move: (item: T, status: Status, place: Placement) => void;
   card: (item: T, drag: DragHandlers) => ReactNode;
@@ -65,6 +67,8 @@ export function Board<T extends Card>({
   addLabel,
   sorted = false,
   limit,
+  canAdd,
+  canMove,
   add,
   move,
   card,
@@ -73,6 +77,12 @@ export function Board<T extends Card>({
   const [preview, setPreview] = useState<Preview>();
   const [moveMenu, setMoveMenu] = useState<string>();
   const lastShift = useRef(0);
+
+  function dropTarget(item: T, point: DragPosition) {
+    const target = targetAt(board.current, item, point, sorted);
+    if (target && canMove?.(item, target.status) !== false) return target;
+  }
+
   const drag = usePointerDrag<T>({
     preview(item, point) {
       const scroller = board.current;
@@ -84,10 +94,10 @@ export function Board<T extends Card>({
           scroller.scrollBy({ left: direction * scroller.clientWidth });
         }
       }
-      setPreview({ item, point, target: targetAt(scroller, item, point, sorted) });
+      setPreview({ item, point, target: dropTarget(item, point) });
     },
     drop(item, point) {
-      const target = targetAt(board.current, item, point, sorted);
+      const target = dropTarget(item, point);
       if (target) move(item, target.status, { before: target.before });
     },
     clear: () => setPreview(undefined),
@@ -168,7 +178,7 @@ export function Board<T extends Card>({
                       onKeyDown={(event) => {
                         if (event.key === "Escape") setMoveMenu(undefined);
                         const target = keyboardTarget(event.key, item, items, sorted);
-                        if (!target) return;
+                        if (!target || canMove?.(item, target.status) === false) return;
                         event.preventDefault();
                         applyMove(item, target);
                       }}
@@ -189,7 +199,11 @@ export function Board<T extends Card>({
                             }
                           >
                             {statuses.map((option) => (
-                              <option key={option} value={option}>
+                              <option
+                                key={option}
+                                value={option}
+                                disabled={canMove?.(item, option) === false}
+                              >
                                 {label?.(option) ?? option}
                               </option>
                             ))}
@@ -215,9 +229,11 @@ export function Board<T extends Card>({
                   </div>
                 ))}
                 {highlighted && !preview?.target?.before && <span className="board-insert" />}
-                <button type="button" className="add-row" onClick={() => add(status)}>
-                  <Plus size={14} /> {addLabel}
-                </button>
+                {canAdd?.(status) !== false && (
+                  <button type="button" className="add-row" onClick={() => add(status)}>
+                    <Plus size={14} /> {addLabel}
+                  </button>
+                )}
               </div>
             </section>
           );

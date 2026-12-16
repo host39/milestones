@@ -17,6 +17,12 @@ The [UI guide in issue #7](https://github.com/host39/milestones/issues/7) and th
 | Mobile | Goal picker, one board column per swipe, task cards, detail and date sheets |
 | Keyboard | Ctrl or Cmd K for search, Ctrl or Cmd J for its Ask AI tab, Shift ? for shortcuts |
 
+## Hierarchy and Completion
+
+Goals show separate counts of open, in-progress, and completed projects. A project completes automatically when it has tasks and all of them are done. Adding work or reopening a task resumes a completed project in In Progress. An empty project is open by default. The project board supports manual moves between Icebox and In Progress, and the task board controls task status.
+
+A task can have one level of subtasks. Subtask checkboxes update their own progress. The parent task has its own status, optional dates, and optional tracked minutes.
+
 ## Verification
 
 Run `make check` for the repository gate. Build the web app and run the Playwright suite to exercise the production bundle.

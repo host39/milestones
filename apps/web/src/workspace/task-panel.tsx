@@ -92,7 +92,16 @@ export function TaskPanel({ task, data, close, edit, remove }: Props) {
         </h1>
       </form>
       <dl className="detail-fields">
-        {["Status", "Priority", "Start", "Due", "Estimate", "Iteration", "Labels"].map((field) => (
+        {[
+          "Status",
+          "Priority",
+          "Start",
+          "Due",
+          "Estimate",
+          "Time Tracked (Minutes)",
+          "Iteration",
+          "Labels",
+        ].map((field) => (
           <div key={field}>
             <dt>{field}</dt>
             <dd>

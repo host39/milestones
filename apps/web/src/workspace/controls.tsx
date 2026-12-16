@@ -1,4 +1,11 @@
-import { formatDate, priorities, type Status, statuses, type Task } from "@web/workspace/model";
+import {
+  formatDate,
+  maxTrackedMinutes,
+  priorities,
+  type Status,
+  statuses,
+  type Task,
+} from "@web/workspace/model";
 import { Circle, CircleCheck, CircleDot, X } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useId, useRef } from "react";
 
@@ -129,6 +136,29 @@ export function TaskField({
           onChange={(event) => {
             const value = event.currentTarget.valueAsNumber || 0;
             if (value >= 0 && value <= 100000) edit({ ...task, estimate: value });
+          }}
+        />
+      );
+    case "Time Tracked (Minutes)":
+      return (
+        <input
+          key={task.trackedMinutes}
+          aria-label={label}
+          type="number"
+          min="0"
+          max={maxTrackedMinutes}
+          step="1"
+          defaultValue={task.trackedMinutes}
+          onBlur={(event) => {
+            const input = event.currentTarget;
+            if (!input.validity.valid) {
+              input.value = task.trackedMinutes?.toString() ?? "";
+              return;
+            }
+            edit({ ...task, trackedMinutes: input.value ? input.valueAsNumber : undefined });
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") event.currentTarget.blur();
           }}
         />
       );

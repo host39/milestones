@@ -5,6 +5,7 @@ export const priorities = ["Low", "Medium", "High", "Urgent"] as const;
 export const layouts = ["Table", "Board", "Roadmap"] as const;
 export const colors = ["#0f766e", "#4338ca", "#a21caf", "#b45309"] as const;
 export const fields = ["Priority", "Due", "Estimate", "Iteration", "Labels"] as const;
+export const maxTrackedMinutes = 0xffff_ffff;
 
 const title = z.string().trim().min(1).max(160);
 const date = z.iso.date();
@@ -37,6 +38,7 @@ const task = z.object({
   start: date.or(z.literal("")),
   due: date.or(z.literal("")),
   estimate: z.number().min(0),
+  trackedMinutes: z.number().int().min(0).max(maxTrackedMinutes).optional(),
   iteration: z.string(),
   labels: z.array(z.string()),
   description: z.string(),
@@ -71,6 +73,25 @@ export type Task = z.infer<typeof task>;
 export type View = z.infer<typeof view>;
 export type Status = Task["status"];
 export type Layout = View["layout"];
+
+export function canMoveProject(project: Project, status: Status) {
+  return status === project.status || (status !== "Done" && project.status !== "Done");
+}
+
+export function updateProjectStatuses(data: Workspace): Workspace {
+  const completion = new Map<string, boolean>();
+  for (const task of data.tasks) {
+    completion.set(task.project, task.status === "Done" && completion.get(task.project) !== false);
+  }
+  const projects = data.projects.map((project): Project => {
+    const complete = completion.get(project.id);
+    if (complete === true)
+      return project.status === "Done" ? project : { ...project, status: "Done" };
+    if (project.status !== "Done") return project;
+    return { ...project, status: complete === undefined ? "Todo" : "In Progress" };
+  });
+  return { ...data, projects };
+}
 
 export function makeView(layout: Layout, id: string = crypto.randomUUID(), name?: string): View {
   return {

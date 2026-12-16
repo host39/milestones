@@ -10,12 +10,14 @@ import {
 } from "@web/workspace/dialogs";
 import { GoalCards, Home } from "@web/workspace/home";
 import {
+  canMoveProject,
   colors,
   layouts,
   makeTask,
   makeView,
   type Project,
   type Task,
+  updateProjectStatuses,
   type Workspace,
 } from "@web/workspace/model";
 import { goalUrl, projectUrl, Sidebar } from "@web/workspace/navigation";
@@ -155,9 +157,10 @@ export function WorkspacePage() {
 
   function commit(next: Workspace, message?: string) {
     try {
-      saveWorkspace(next);
+      const updated = updateProjectStatuses(next);
+      saveWorkspace(updated);
       setPrevious(message ? data : undefined);
-      setData(next);
+      setData(updated);
       setNotice(message ?? "");
     } catch {
       setNotice("The change could not be saved. Free storage space and try again.");
@@ -187,6 +190,8 @@ export function WorkspacePage() {
   }
 
   function editProject(next: Project, place?: Placement) {
+    const prior = data.projects.find((item) => item.id === next.id);
+    if (!prior || !canMoveProject(prior, next.status)) return;
     const projects = place
       ? placeCard(data.projects, next, place)
       : data.projects.map((item) => (item.id === next.id ? next : item));
@@ -243,7 +248,7 @@ export function WorkspacePage() {
           title: name,
           goal: parent,
           description: "",
-          status: "Todo",
+          status: create.status ?? "Todo",
           views: ordered,
         };
         commit({ ...data, projects: [...data.projects, item] });
