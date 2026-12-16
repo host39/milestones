@@ -1,0 +1,29 @@
+meta {
+  name: 12-00 Anonymous Views
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/projects/018d0000-0000-7000-8000-000000000003/views
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-views
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-views
+}
+
+docs {
+  **Endpoint:** GET /api/v1/projects/{projectId}/views
+
+  **This test verifies:** Listing saved views requires authentication. The response cannot be cached.
+}
