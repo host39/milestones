@@ -1,13 +1,11 @@
 //! Request extractors that fail with the shared error body instead of axum's plain text.
 
-use std::fmt;
-use std::marker::PhantomData;
-
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, Request};
 use axum::http::StatusCode;
+use milestones_contracts::object;
 use milestones_core::DomainError;
-use serde::de::{DeserializeOwned, MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 
 use crate::error_handler::HttpError;
@@ -17,25 +15,9 @@ use crate::error_handler::HttpError;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct JsonBody<T>(pub T);
 
-// Serde also accepts a positional array for named structs. Require an object and
-// forward the map directly so the DTO can reject duplicate keys.
-struct Object<T>(PhantomData<T>);
-
-impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
-    type Value = JsonBody<T>;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a JSON object")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-        T::deserialize(MapAccessDeserializer::new(map)).map(JsonBody)
-    }
-}
-
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for JsonBody<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_map(Object(PhantomData))
+        object::deserialize(deserializer).map(JsonBody)
     }
 }
 
