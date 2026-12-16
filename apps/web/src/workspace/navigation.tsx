@@ -69,7 +69,7 @@ export function Sidebar({
       ) : (
         <>
           <Link to="/" className="wordmark">
-            <img alt="" src={logo} /> milestones
+            <img alt="" src={logo} /> Milestones
           </Link>
           <button type="button" className="sidebar-search" onClick={search}>
             <Search size={14} /> Search <kbd>Ctrl K</kbd>
