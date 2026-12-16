@@ -18,8 +18,8 @@ use crate::repositories::dependencies::DependencyCascade;
 use crate::repositories::labels::LabelCascade;
 use crate::repositories::projects;
 use crate::repositories::record::{HeaderRow, stale, validate_create, validate_save};
-use crate::repositories::work::row::{ProjectProgress, Totals, priority};
-pub(crate) use crate::repositories::work::row::{WorkRow, parse_status, status};
+use crate::repositories::work::row::{ProjectProgress, Totals};
+pub(crate) use crate::repositories::work::row::{WorkRow, parse_status, priority, status};
 
 fn write_error(error: sqlx::Error) -> DomainError {
     if error

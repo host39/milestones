@@ -1,11 +1,14 @@
 use axum::Json;
 use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::response::IntoResponse;
+use jiff::{Timestamp, civil::Date, tz::Offset};
 use milestones_contracts::{
     DetailsResponse, ErrorResponse, ListResponse, MoveTaskRequest, TaskDto, ViewDto,
 };
-use milestones_core::{DomainError, DomainResult, TaskMove, WorkParent};
+use milestones_core::{DomainError, DomainResult, TaskFilter, TaskMove, WorkParent};
 use milestones_middleware::{Caller, HttpError, JsonBody, VIEW_REVISION_HEADER};
+use serde::Deserialize;
+use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::{Uuid, Variant, Version, fmt::Hyphenated};
@@ -54,16 +57,42 @@ fn movement(task_id: Uuid, input: MoveTaskRequest) -> DomainResult<TaskMove> {
     })
 }
 
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+struct Filters {
+    #[param(ignore)]
+    limit: Option<u32>,
+    #[param(ignore)]
+    offset: Option<u32>,
+    /// Built-in task filters. Use spaces for AND, commas for OR within a field,
+    /// and a leading minus for NOT. Relative dates use the UTC calendar day.
+    #[param(
+        max_length = 2048,
+        example = "is:open priority:high,urgent -due:<@today"
+    )]
+    filter: Option<String>,
+}
+
+fn parse_filter(query: Option<&str>, today: Date) -> DomainResult<TaskFilter> {
+    TaskFilter::parse(query.unwrap_or_default(), today).map_err(|error| {
+        DomainError::validation(error.message)
+            .with_field("filter")
+            .with_context("start", error.start)
+            .with_context("end", error.end)
+    })
+}
+
 #[utoipa::path(
     get, path = "/api/v1/projects/{projectId}/views/{viewId}/tasks", tag = "views",
     operation_id = "listViewTasks",
     security(("bearerAuth" = [])),
     params(("projectId" = String, Path, format = "uuid"),
-        ("viewId" = String, Path, format = "uuid"), Page),
+        ("viewId" = String, Path, format = "uuid"), Page, Filters),
     responses(
         (status = 200, description = "Live top-level tasks in view order. The order field retains the project fallback.", body = ListResponse<TaskDto>,
             headers(("X-View-Revision" = String, description = "Decimal saved-view revision read with this page"))),
-        (status = 400, description = "Invalid ID or pagination", body = ErrorResponse),
+        (status = 400, description = "Invalid ID, pagination or filter. Filter errors include zero-based character offsets start and end (exclusive) in details.", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
         (status = 403, description = "Account pending approval", body = ErrorResponse),
         (status = 404, description = "View not found", body = ErrorResponse),
@@ -74,13 +103,20 @@ async fn list(
     State(state): State<AppState>,
     caller: Caller,
     ids: ViewIds,
-    query: Result<Query<Page>, QueryRejection>,
+    query: Result<Query<Filters>, QueryRejection>,
 ) -> Result<impl IntoResponse, HttpError> {
-    let Query(page) =
-        query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
+    let Query(filters) =
+        query.map_err(|_| DomainError::validation("Enter valid task filters and pagination."))?;
+    let page = Page {
+        limit: filters.limit,
+        offset: filters.offset,
+    }
+    .options()?;
+    let today = Offset::UTC.to_datetime(Timestamp::now()).date();
+    let filter = parse_filter(filters.filter.as_deref(), today)?;
     let (revision, page) = state
         .views
-        .tasks(caller.user_id, ids.project_id, ids.view_id, page.options()?)
+        .tasks(caller.user_id, ids.project_id, ids.view_id, &filter, page)
         .await?;
     let parent = WorkParent::Project(ids.project_id);
     Ok((
@@ -135,4 +171,22 @@ async fn move_task(
         .move_task(ids.project_id, edit, movement(task_id, input)?)
         .await?;
     Ok(views::details(&view))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use jiff::civil::date;
+
+    #[test]
+    fn relative_filters_share_the_supplied_calendar_day() -> DomainResult<()> {
+        let today = date(2028, 2, 29);
+        assert_eq!(
+            parse_filter(Some("start:>=@today-1d due:<@today+1d"), today)?,
+            parse_filter(Some("start:>=2028-02-28 due:<2028-03-01"), today)?
+        );
+        assert_eq!(parse_filter(None, today)?, TaskFilter::default());
+        Ok(())
+    }
 }

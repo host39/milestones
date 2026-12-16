@@ -2,13 +2,14 @@
 //! then the moving task and supplied anchors in ID order. SQLite reserves its
 //! writer before the first read. A single transaction covers rank and progress.
 
+mod filter;
 mod sql;
 
 use milestones_core::{
     DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectView, Record,
-    TaskMove, TaskPositions, TaskStatus, WorkHeader,
+    TaskFilter, TaskMove, TaskPositions, TaskStatus, WorkHeader,
 };
-use sqlx::{Postgres, Sqlite, Transaction};
+use sqlx::{Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::record::HeaderRow;
@@ -42,23 +43,33 @@ macro_rules! ordering {
                 owner: Uuid,
                 project: Uuid,
                 view: Uuid,
+                filter: &TaskFilter,
                 page: PaginationOptions,
             ) -> DomainResult<(i64, PaginatedResult<WorkHeader>)> {
                 let mut tx = self.pool.begin_with($read).await.map_err(read_error)?;
-                let (revision, total) = sqlx::query_as::<_, (i64, i64)>(sql::PAGE)
-                    .bind(owner)
-                    .bind(project)
-                    .bind(view)
+                let cache = filter.clauses().is_empty();
+                let mut count = QueryBuilder::<$db>::new(sql::COUNT);
+                filter::apply(&mut count, filter, Self::DATE_CAST);
+                count.push(sql::VIEW).push_bind(owner)
+                    .push(" AND v.project_id = ").push_bind(project)
+                    .push(" AND v.id = ").push_bind(view);
+                let (revision, total) = count.build_query_as::<(i64, i64)>()
+                    .persistent(cache)
                     .fetch_optional(&mut *tx)
                     .await
                     .map_err(read_error)?
                     .ok_or_else(|| missing(view))?;
-                let rows = sqlx::query_as::<_, WorkRow>(Self::ORDERED)
-                    .bind(owner)
-                    .bind(project)
-                    .bind(view)
-                    .bind(i64::from(page.limit))
-                    .bind(i64::from(page.offset))
+
+                let mut tasks = QueryBuilder::<$db>::new(Self::ORDERED);
+                tasks.push_bind(view)
+                    .push(" AND o.task_id = w.id WHERE w.kind = 'task' AND r.deleted_at IS NULL AND w.owner_id = ")
+                    .push_bind(owner).push(" AND w.project_id = ").push_bind(project);
+                filter::apply(&mut tasks, filter, Self::DATE_CAST);
+                tasks.push(sql::ORDER)
+                    .push(" LIMIT ").push_bind(i64::from(page.limit))
+                    .push(" OFFSET ").push_bind(i64::from(page.offset));
+                let rows = tasks.build_query_as::<WorkRow>()
+                    .persistent(cache)
                     .fetch_all(&mut *tx)
                     .await
                     .map_err(read_error)?;
