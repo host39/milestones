@@ -29,6 +29,8 @@ Projects can be shown as a table, a Kanban board or a Gantt chart. Tasks are pla
 
 The starter apps and API are in place. Project management features are still in planning. The roadmap and order of work are in [#2](https://github.com/host39/milestones/issues/2).
 
+To report a vulnerability privately, follow the [security policy](./SECURITY.md).
+
 ---
 
 ## Brand
@@ -126,6 +128,8 @@ See [docs/env.md](./docs/env.md) for the full reference. `make setup` copies `ap
 ---
 
 ## Documentation
+
+- [Security policy and supported versions](./SECURITY.md) and [threat model](./docs/security/threat-model.md)
 
 - [Product idea](./docs/product/idea.md), [requirements](./docs/product/requirements.md), [coverage](./docs/product/coverage.md), and [delivery plan](./docs/delivery-plan.md)
 
