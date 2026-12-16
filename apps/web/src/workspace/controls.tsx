@@ -7,7 +7,7 @@ import {
   type Task,
 } from "@web/workspace/model";
 import { Circle, CircleCheck, CircleDot, X } from "lucide-react";
-import { type FormEvent, type ReactNode, useEffect, useId, useRef } from "react";
+import { type FormEvent, type ReactNode, useId, useLayoutEffect, useRef } from "react";
 
 export function StatusPill({ status, blocked }: { status: Status | "Icebox"; blocked?: boolean }) {
   const Icon =
@@ -48,8 +48,10 @@ export function Modal({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
-  useEffect(() => {
-    dialog.current?.showModal();
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
   }, []);
   return (
     <dialog

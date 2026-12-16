@@ -43,6 +43,8 @@ async function load(projectId: string | undefined, signal: AbortSignal) {
   const tasks = project
     ? await collect((page, signal) => listTasks(project.id, page, signal), signal)
     : [];
+  if (tasks.some((task) => task.projectId !== projectId || task.parentTaskId !== null))
+    throw new PlanningDataError();
   return { goals, projects, project, tasks };
 }
 
@@ -74,6 +76,7 @@ export function usePlanning(projectId: string | undefined, recheck: () => void) 
       if (request.signal.aborted) return;
       setData(next);
       setStatus("ready");
+      return next;
     } catch (error) {
       if (request.signal.aborted) return;
       request.abort();

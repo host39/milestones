@@ -7,7 +7,7 @@ import { ChevronDown, ChevronRight, Folder, House } from "lucide-react";
 import { Link } from "react-router-dom";
 
 const projectStatus = { open: "Todo", inProgress: "In Progress", completed: "Done" } as const;
-const taskStatus = { todo: "Todo", inProgress: "In Progress", done: "Done" } as const;
+export const taskStatus = { todo: "Todo", inProgress: "In Progress", done: "Done" } as const;
 
 type Props = {
   goals: GoalDto[];
@@ -92,7 +92,13 @@ export function Projects({ goals, projects, goal }: Props) {
   );
 }
 
-export function Tasks({ tasks }: { tasks: TaskDto[] }) {
+type TaskListProps = {
+  tasks: TaskDto[];
+  edit?: (task: TaskDto) => void;
+  disabled: boolean;
+};
+
+export function Tasks({ tasks, edit, disabled }: TaskListProps) {
   if (!tasks.length) return <p className="empty">No tasks yet</p>;
   return (
     <>
@@ -112,7 +118,19 @@ export function Tasks({ tasks }: { tasks: TaskDto[] }) {
         </div>
         {tasks.map((task) => (
           <div className="dashboard-row" key={task.id}>
-            <strong className="task-cell">{task.title}</strong>
+            {edit ? (
+              <button
+                type="button"
+                className="task-cell task-name"
+                aria-haspopup="dialog"
+                disabled={disabled}
+                onClick={() => edit(task)}
+              >
+                {task.title}
+              </button>
+            ) : (
+              <strong className="task-cell">{task.title}</strong>
+            )}
             <small className="capitalize">{task.priority}</small>
             <StatusPill status={taskStatus[task.status]} />
             <small>{formatDate(task.end ?? "")}</small>

@@ -362,6 +362,15 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .auth code { border-radius: 0.5rem; background: var(--pill); padding: 0.65rem; }
 
 .planning .content { overflow-wrap: anywhere; }
+.task-editor { inset: 0 0 0 auto; margin: 0; width: 23rem; height: 100dvh; max-height: none; max-width: none; border-radius: 0; overflow-wrap: anywhere; }
+.task-editor fieldset { display: grid; gap: 0.35rem; min-width: 0; }
+.task-editor .task-title { font: 600 1.25rem/1.3 "Outfit Variable", sans-serif; margin-bottom: 0.45rem; }
+.task-editor label { grid-template-columns: minmax(0, 1fr) 9.5rem; align-items: center; color: var(--ms-muted); font-size: 0.81rem; }
+.task-editor input[type="date"] { width: 100%; }
+.task-editor [role="status"] { border-radius: 8px; padding: 0.75rem; background: var(--pill); font-size: 0.81rem; }
+.task-editor [role="status"] p { margin-top: 0.35rem; }
+.task-editor .form-actions { margin-top: 0.4rem; }
+
 .planning section + section { margin-top: 1.25rem; }
 .planning .tree-row { padding-left: 0.55rem; }
 .planning .project-card { padding-block: var(--row-padding); }
@@ -375,6 +384,8 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .planning .mobile-header .sidebar-footer { min-width: 0; padding: 0; margin: 0; }
 .planning .mobile-header .account-menu { inset: calc(3rem + var(--safe-top)) 0.8rem auto auto; }
 @media (max-width: 840px) {
+  .task-editor { inset: auto 0 0; width: 100%; height: auto; max-height: 88dvh; border-radius: 16px 16px 0 0; padding-bottom: var(--safe-bottom); }
+  .task-editor input, .planning .task-name { min-height: 2.75rem; }
   .planning .tree { padding: 0.6rem; }
   .planning .tree-link, .planning .tree-row a { min-height: 2.75rem; }
   .planning .tree-row a { padding-block: 0.75rem; }
