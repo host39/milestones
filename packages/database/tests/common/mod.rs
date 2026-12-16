@@ -1,0 +1,56 @@
+//! Test users for SQLx's disposable PostgreSQL databases.
+
+use milestones_core::BoxError;
+use milestones_database::operations::migrate;
+use rsauth::opaque::{Registration, generate_setup};
+use rsauth::ports::{RandomTokens, TokenIssuer};
+use rsauth::{AuthConfig, ClientInfo, Invitee, NamesConfig, Principal, Role, RsAuth, UserId};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+pub type TestResult = Result<(), BoxError>;
+
+pub async fn administrator(pool: &PgPool) -> Result<(RsAuth, Principal), BoxError> {
+    migrate::run(pool).await?;
+    let setup = RandomTokens.issue().0;
+    let name_key = RandomTokens.issue().0;
+    let config = AuthConfig::builder()
+        .setup_token(setup.expose())
+        .opaque_setup(generate_setup())
+        .names(NamesConfig::new(name_key.expose())?)
+        .build()?;
+    let auth = RsAuth::builder()
+        .pool(pool.clone())
+        .config(config)
+        .build()
+        .await?;
+
+    let password = RandomTokens.issue().0;
+    let opaque = auth.opaque().expect("password sign-in enabled");
+    let (registration, request) = Registration::start(password.expose())?;
+    let step = opaque.register_start("root", &request).await?;
+    let upload = registration.finish(password.expose(), &step.response)?;
+    let signed = opaque
+        .register_finish(
+            step.token.expose(),
+            "Root",
+            Some(setup.expose()),
+            &upload.upload,
+            &ClientInfo::new(None, "database tests"),
+        )
+        .await?;
+    let actor = auth.service().verify(signed.token.expose()).await?;
+    Ok((auth, actor))
+}
+
+pub async fn invite(auth: &RsAuth, actor: &Principal, name: &str) -> Result<UserId, BoxError> {
+    let invitee = Invitee::new(name, name, Role::User)?;
+    Ok(auth.admin().invite(actor, invitee).await?.user.id)
+}
+
+pub async fn owners(pool: &PgPool) -> Result<(Uuid, Uuid), BoxError> {
+    let (auth, actor) = administrator(pool).await?;
+    let owner = invite(&auth, &actor, "owner").await?;
+    let other = invite(&auth, &actor, "other").await?;
+    Ok((owner.as_uuid(), other.as_uuid()))
+}

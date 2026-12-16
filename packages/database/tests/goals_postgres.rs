@@ -1,5 +1,7 @@
 //! SQLx creates a disposable database for each test on the PostgreSQL test service.
 
+mod common;
+
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -8,10 +10,7 @@ use milestones_database::repositories::PgGoalRepository;
 use sqlx::{PgPool, query, query_as};
 use uuid::Uuid;
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-const OWNER: Uuid = Uuid::from_u128(1);
-const OTHER: Uuid = Uuid::from_u128(2);
+use crate::common::{TestResult, owners};
 
 fn at(microseconds: i64) -> Timestamp {
     Timestamp::from_microsecond(microseconds).expect("valid fixture timestamp")
@@ -26,9 +25,10 @@ fn edit(goal: &Goal, microseconds: i64) -> Edit {
     }
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn round_trips_complete_goals_and_scopes_pages_by_owner(pool: PgPool) -> TestResult {
+    let (owner, other_owner) = owners(&pool).await?;
     let service = GoalService::new(Arc::new(PgGoalRepository::new(pool)));
     let fields = Presentation {
         description: "Keep the whole text\nincluding line breaks.".into(),
@@ -38,7 +38,7 @@ async fn round_trips_complete_goals_and_scopes_pages_by_owner(pool: PgPool) -> T
     let id = Uuid::now_v7();
     let goal = service
         .create(
-            OWNER,
+            owner,
             Some(id),
             at(-123),
             "Garden",
@@ -47,7 +47,7 @@ async fn round_trips_complete_goals_and_scopes_pages_by_owner(pool: PgPool) -> T
         )
         .await?;
     assert_eq!(goal.id(), id);
-    assert_eq!(service.get(OWNER, id).await?, goal);
+    assert_eq!(service.get(owner, id).await?, goal);
     let unchanged = service
         .update(edit(&goal, 1), "Garden", fields, u32::MAX)
         .await?;
@@ -56,17 +56,24 @@ async fn round_trips_complete_goals_and_scopes_pages_by_owner(pool: PgPool) -> T
         .update(edit(&goal, 2), "Plant", Presentation::default(), 9)
         .await?;
     assert_eq!(updated.record().revision(), 2);
-    assert_eq!(service.get(OWNER, id).await?, updated);
+    assert_eq!(service.get(owner, id).await?, updated);
 
     service
-        .create(OTHER, None, at(0), "Private", Presentation::default(), 0)
+        .create(
+            other_owner,
+            None,
+            at(0),
+            "Private",
+            Presentation::default(),
+            0,
+        )
         .await?;
     assert_eq!(
-        service.get(OTHER, id).await.unwrap_err().code(),
+        service.get(other_owner, id).await.unwrap_err().code(),
         "ENTITY_NOT_FOUND"
     );
     let wrong_owner = Edit {
-        owner: OTHER,
+        owner: other_owner,
         ..edit(&updated, 3)
     };
     assert_eq!(
@@ -75,16 +82,16 @@ async fn round_trips_complete_goals_and_scopes_pages_by_owner(pool: PgPool) -> T
     );
 
     let sibling = service
-        .create(OWNER, None, at(0), "Sibling", Presentation::default(), 9)
+        .create(owner, None, at(0), "Sibling", Presentation::default(), 9)
         .await?;
     let first = service
-        .create(OWNER, None, at(0), "First", Presentation::default(), 0)
+        .create(owner, None, at(0), "First", Presentation::default(), 0)
         .await?;
     let mut tied = [sibling, updated];
     tied.sort_by_key(Goal::id);
     let page = service
         .list(
-            OWNER,
+            owner,
             PaginationOptions {
                 limit: 2,
                 offset: 0,
@@ -95,7 +102,7 @@ async fn round_trips_complete_goals_and_scopes_pages_by_owner(pool: PgPool) -> T
     assert_eq!(page.items, [first, tied[0].clone()]);
     let page = service
         .list(
-            OWNER,
+            owner,
             PaginationOptions {
                 limit: 2,
                 offset: 2,
@@ -106,13 +113,14 @@ async fn round_trips_complete_goals_and_scopes_pages_by_owner(pool: PgPool) -> T
     Ok(())
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn concurrent_writers_cannot_overwrite_the_winner(pool: PgPool) -> TestResult {
+    let (owner, _) = owners(&pool).await?;
     let repo = Arc::new(PgGoalRepository::new(pool));
     let service = GoalService::new(repo.clone());
     let goal = service
-        .create(OWNER, None, at(0), "Start", Presentation::default(), 0)
+        .create(owner, None, at(0), "Start", Presentation::default(), 0)
         .await?;
     let edit = edit(&goal, 1);
     let mut left = goal.clone();
@@ -126,7 +134,7 @@ async fn concurrent_writers_cannot_overwrite_the_winner(pool: PgPool) -> TestRes
         other => panic!("expected exactly one winner, got {other:?}"),
     };
     assert_eq!(conflict.code(), "STALE_REVISION");
-    assert_eq!(service.get(OWNER, goal.id()).await?, winner);
+    assert_eq!(service.get(owner, goal.id()).await?, winner);
     assert_eq!(
         service.delete(edit).await.unwrap_err().code(),
         "STALE_REVISION"
@@ -171,15 +179,16 @@ async fn link(pool: &PgPool, id: Uuid) -> sqlx::Result<(Option<Uuid>, i64, i64)>
     .await
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn deletion_and_detachment_commit_or_roll_back_together(pool: PgPool) -> TestResult {
+    let (owner, other_owner) = owners(&pool).await?;
     let service = GoalService::new(Arc::new(PgGoalRepository::new(pool.clone())));
     let goal = service
-        .create(OWNER, None, at(0), "Goal", Presentation::default(), 0)
+        .create(owner, None, at(0), "Goal", Presentation::default(), 0)
         .await?;
     let other = service
-        .create(OWNER, None, at(0), "Other", Presentation::default(), 0)
+        .create(owner, None, at(0), "Other", Presentation::default(), 0)
         .await?;
     let active = project(&pool, &goal, 1, false, false).await?;
     let archived = project(&pool, &goal, 3, true, false).await?;
@@ -191,13 +200,13 @@ async fn deletion_and_detachment_commit_or_roll_back_together(pool: PgPool) -> T
         service.delete(edit(&goal, 2)).await.unwrap_err().code(),
         "STALE_REVISION"
     );
-    assert_eq!(service.get(OWNER, goal.id()).await?, goal);
+    assert_eq!(service.get(owner, goal.id()).await?, goal);
     assert_eq!(link(&pool, active).await?, (Some(goal.id()), 1, 1));
     assert_eq!(link(&pool, archived).await?, (Some(goal.id()), 1, 3));
 
     service.delete(edit(&goal, 4)).await?;
     assert_eq!(
-        service.get(OWNER, goal.id()).await.unwrap_err().code(),
+        service.get(owner, goal.id()).await.unwrap_err().code(),
         "ENTITY_NOT_FOUND"
     );
     let tombstone: (i64, i64, i64) =
@@ -214,7 +223,7 @@ async fn deletion_and_detachment_commit_or_roll_back_together(pool: PgPool) -> T
     for taken in [goal.id(), active] {
         let collision = service
             .create(
-                OTHER,
+                other_owner,
                 Some(taken),
                 at(5),
                 "Collision",

@@ -1,5 +1,7 @@
 //! SQLx creates a disposable database per test on the local PostgreSQL test service.
 
+mod common;
+
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -11,9 +13,7 @@ use milestones_database::repositories::{PgLabelRepository, PgProjectRepository, 
 use sqlx::{PgPool, query_as, query_scalar};
 use uuid::Uuid;
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-const OWNER: Uuid = Uuid::from_u128(1);
-const OTHER: Uuid = Uuid::from_u128(2);
+use crate::common::{TestResult, owners};
 
 fn at(micros: i64) -> Timestamp {
     Timestamp::from_microsecond(micros).expect("valid fixture clock")
@@ -45,13 +45,13 @@ struct Fixture {
     leaf: WorkScope,
 }
 
-async fn fixture(pool: &PgPool) -> DomainResult<Fixture> {
+async fn fixture(pool: &PgPool, owner: Uuid) -> DomainResult<Fixture> {
     let projects = ProjectService::new(Arc::new(PgProjectRepository::new(pool.clone())));
     let work = WorkService::new(Arc::new(PgWorkRepository::new(pool.clone())));
     let labels = LabelService::new(Arc::new(PgLabelRepository::new(pool.clone())));
     let project = projects
         .create(
-            OWNER,
+            owner,
             None,
             at(0),
             None,
@@ -110,86 +110,98 @@ async fn link(pool: &PgPool, id: Uuid) -> sqlx::Result<(i64, Option<i64>, bool)>
         .bind(id).fetch_one(pool).await
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn visibility_and_assignment_follow_owner_and_project_scope(pool: PgPool) -> TestResult {
-    let f = fixture(&pool).await?;
-    let other = fixture(&pool).await?;
+    let (owner, other_owner) = owners(&pool).await?;
+    let f = fixture(&pool, owner).await?;
+    let other = fixture(&pool, owner).await?;
     let labels = &f.labels;
     let page = PaginationOptions::default();
     let local = LabelScope::Project(f.project_id);
     let shared = labels
-        .create(OWNER, LabelScope::Shared, None, at(3), fields("Shared"))
+        .create(owner, LabelScope::Shared, None, at(3), fields("Shared"))
         .await?;
     let id = Uuid::now_v7();
     let label = labels
-        .create(OWNER, local, Some(id), at(3), fields(" Local "))
+        .create(owner, local, Some(id), at(3), fields(" Local "))
         .await?;
     assert_eq!(label.id(), id);
-    assert_eq!(labels.get(OWNER, id).await?, label);
+    assert_eq!(labels.get(owner, id).await?, label);
     assert_eq!(
-        labels.get(OTHER, id).await.unwrap_err().code(),
+        labels.get(other_owner, id).await.unwrap_err().code(),
         "ENTITY_NOT_FOUND"
     );
-    assert!(labels.available(OTHER, f.project_id, page).await.is_err());
+    assert!(
+        labels
+            .available(other_owner, f.project_id, page)
+            .await
+            .is_err()
+    );
     assert_eq!(
-        labels.list(OWNER, local, page).await?.items,
+        labels.list(owner, local, page).await?.items,
         std::slice::from_ref(&label)
     );
     assert_eq!(
-        labels.available(OWNER, other.project_id, page).await?.items,
+        labels.available(owner, other.project_id, page).await?.items,
         [shared]
     );
-    assert_eq!(labels.available(OWNER, f.project_id, page).await?.total, 2);
+    assert_eq!(labels.available(owner, f.project_id, page).await?.total, 2);
     let change = edit(label.record(), 4);
     assert_eq!(labels.update(change, fields("Local")).await?, label);
     let renamed = labels.update(change, fields("New")).await?;
     assert_eq!(renamed.scope(), local);
-    assert_eq!(labels.get(OWNER, id).await?, renamed);
+    assert_eq!(labels.get(owner, id).await?, renamed);
     assert_eq!(
         labels.delete(change).await.unwrap_err().code(),
         "STALE_REVISION"
     );
     assert_eq!(
         labels
-            .assign(OWNER, other.task, id, None, at(5))
+            .assign(owner, other.task, id, None, at(5))
             .await
             .unwrap_err()
             .code(),
         "LABEL_SCOPE"
     );
-    assert!(labels.assign(OTHER, f.task, id, None, at(5)).await.is_err());
+    assert!(
+        labels
+            .assign(other_owner, f.task, id, None, at(5))
+            .await
+            .is_err()
+    );
     let wrong = WorkScope {
         parent: f.task.parent,
         item_id: f.leaf.item_id,
     };
-    assert!(labels.assign(OWNER, wrong, id, None, at(5)).await.is_err());
-    let assigned = labels.assign(OWNER, f.leaf, id, None, at(5)).await?;
+    assert!(labels.assign(owner, wrong, id, None, at(5)).await.is_err());
+    let assigned = labels.assign(owner, f.leaf, id, None, at(5)).await?;
     assert_eq!(
-        labels.assignments(OWNER, f.leaf, page).await?.items,
+        labels.assignments(owner, f.leaf, page).await?.items,
         [assigned]
     );
-    assert_eq!(labels.assignments(OWNER, f.task, page).await?.total, 0);
+    assert_eq!(labels.assignments(owner, f.task, page).await?.total, 0);
     Ok(())
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn duplicate_links_and_reserved_ids_are_distinct_and_tombstones_release_the_pair(
     pool: PgPool,
 ) -> TestResult {
+    let (owner, _) = owners(&pool).await?;
     let Fixture {
         labels, work, task, ..
-    } = fixture(&pool).await?;
-    let before = work.get(OWNER, task.parent, task.item_id).await?;
+    } = fixture(&pool, owner).await?;
+    let before = work.get(owner, task.parent, task.item_id).await?;
     let label = labels
-        .create(OWNER, LabelScope::Shared, None, at(3), fields("Shared"))
+        .create(owner, LabelScope::Shared, None, at(3), fields("Shared"))
         .await?;
     let left = Uuid::now_v7();
     let right = Uuid::now_v7();
     let results = tokio::join!(
-        labels.assign(OWNER, task, label.id(), Some(left), at(4)),
-        labels.assign(OWNER, task, label.id(), Some(right), at(4))
+        labels.assign(owner, task, label.id(), Some(left), at(4)),
+        labels.assign(owner, task, label.id(), Some(right), at(4))
     );
     let (saved, rejected, unused) = match results {
         (Ok(saved), Err(err)) => (saved, err, right),
@@ -215,20 +227,21 @@ async fn duplicate_links_and_reserved_ids_are_distinct_and_tombstones_release_th
     labels.unassign(task, remove).await?;
     assert_eq!(link(&pool, saved.id()).await?, (2, Some(5), false));
     let duplicate = labels
-        .assign(OWNER, task, label.id(), Some(saved.id()), at(6))
+        .assign(owner, task, label.id(), Some(saved.id()), at(6))
         .await;
     assert_eq!(duplicate.unwrap_err().code(), "DUPLICATE_ID");
     let assigned = labels
-        .assign(OWNER, task, label.id(), Some(unused), at(6))
+        .assign(owner, task, label.id(), Some(unused), at(6))
         .await?;
     assert_eq!(link(&pool, assigned.id()).await?, (1, None, true));
-    assert_eq!(work.get(OWNER, task.parent, task.item_id).await?, before);
+    assert_eq!(work.get(owner, task.parent, task.item_id).await?, before);
     Ok(())
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn newer_links_force_rollback_of_each_affected_cascade(pool: PgPool) -> TestResult {
+    let (owner, _) = owners(&pool).await?;
     let Fixture {
         labels,
         projects,
@@ -236,21 +249,21 @@ async fn newer_links_force_rollback_of_each_affected_cascade(pool: PgPool) -> Te
         project_id,
         task,
         leaf,
-    } = fixture(&pool).await?;
+    } = fixture(&pool, owner).await?;
     let label = labels
         .create(
-            OWNER,
+            owner,
             LabelScope::Project(project_id),
             None,
             at(3),
             fields("Local"),
         )
         .await?;
-    let a = labels.assign(OWNER, task, label.id(), None, at(4)).await?;
-    let b = labels.assign(OWNER, leaf, label.id(), None, at(8)).await?;
-    let project = projects.get(OWNER, project_id).await?;
-    let parent = work.get(OWNER, task.parent, task.item_id).await?;
-    let step = work.get(OWNER, leaf.parent, leaf.item_id).await?;
+    let a = labels.assign(owner, task, label.id(), None, at(4)).await?;
+    let b = labels.assign(owner, leaf, label.id(), None, at(8)).await?;
+    let project = projects.get(owner, project_id).await?;
+    let parent = work.get(owner, task.parent, task.item_id).await?;
+    let step = work.get(owner, leaf.parent, leaf.item_id).await?;
     for failed in [
         labels.delete(edit(label.record(), 5)).await,
         work.delete(leaf.parent, edit(step.record(), 5)).await,
@@ -261,21 +274,22 @@ async fn newer_links_force_rollback_of_each_affected_cascade(pool: PgPool) -> Te
         assert_eq!(link(&pool, a.id()).await?, (1, None, true));
         assert_eq!(link(&pool, b.id()).await?, (1, None, true));
     }
-    assert_eq!(projects.get(OWNER, project_id).await?, project);
-    assert_eq!(labels.get(OWNER, label.id()).await?, label);
+    assert_eq!(projects.get(owner, project_id).await?, project);
+    assert_eq!(labels.get(owner, label.id()).await?, label);
     work.delete(task.parent, edit(parent.record(), 9)).await?;
     for id in [a.id(), b.id()] {
         assert_eq!(link(&pool, id).await?, (2, Some(9), false));
     }
-    assert_eq!(labels.get(OWNER, label.id()).await?, label);
+    assert_eq!(labels.get(owner, label.id()).await?, label);
     Ok(())
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn overlapping_project_and_shared_label_removals_do_not_double_bump(
     pool: PgPool,
 ) -> TestResult {
+    let (owner, _) = owners(&pool).await?;
     let Fixture {
         labels,
         projects,
@@ -283,14 +297,14 @@ async fn overlapping_project_and_shared_label_removals_do_not_double_bump(
         task,
         leaf,
         ..
-    } = fixture(&pool).await?;
-    let other = fixture(&pool).await?;
+    } = fixture(&pool, owner).await?;
+    let other = fixture(&pool, owner).await?;
     let shared = labels
-        .create(OWNER, LabelScope::Shared, None, at(3), fields("Shared"))
+        .create(owner, LabelScope::Shared, None, at(3), fields("Shared"))
         .await?;
     let local = labels
         .create(
-            OWNER,
+            owner,
             LabelScope::Project(project_id),
             None,
             at(3),
@@ -298,21 +312,21 @@ async fn overlapping_project_and_shared_label_removals_do_not_double_bump(
         )
         .await?;
     let survivor = labels
-        .create(OWNER, LabelScope::Shared, None, at(3), fields("Other"))
+        .create(owner, LabelScope::Shared, None, at(3), fields("Other"))
         .await?;
     let mut removed = Vec::new();
     for scope in [task, leaf, other.task] {
         removed.push(
             labels
-                .assign(OWNER, scope, shared.id(), None, at(4))
+                .assign(owner, scope, shared.id(), None, at(4))
                 .await?,
         );
     }
-    removed.push(labels.assign(OWNER, leaf, local.id(), None, at(4)).await?);
+    removed.push(labels.assign(owner, leaf, local.id(), None, at(4)).await?);
     let kept = labels
-        .assign(OWNER, other.task, survivor.id(), None, at(4))
+        .assign(owner, other.task, survivor.id(), None, at(4))
         .await?;
-    let project = projects.get(OWNER, project_id).await?;
+    let project = projects.get(owner, project_id).await?;
     tokio::try_join!(
         projects.delete(edit(project.record(), 5)),
         labels.delete(edit(shared.record(), 5)),
@@ -320,23 +334,24 @@ async fn overlapping_project_and_shared_label_removals_do_not_double_bump(
     for assignment in removed {
         assert_eq!(link(&pool, assignment.id()).await?, (2, Some(5), false));
     }
-    assert!(labels.get(OWNER, local.id()).await.is_err());
+    assert!(labels.get(owner, local.id()).await.is_err());
     assert_eq!(link(&pool, kept.id()).await?, (1, None, true));
-    assert_eq!(labels.get(OWNER, survivor.id()).await?, survivor);
+    assert_eq!(labels.get(owner, survivor.id()).await?, survivor);
     Ok(())
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn assignment_cannot_outlive_concurrent_label_or_work_removal(pool: PgPool) -> TestResult {
+    let (owner, _) = owners(&pool).await?;
     for delete_label in [true, false] {
         let Fixture {
             labels, work, leaf, ..
-        } = fixture(&pool).await?;
+        } = fixture(&pool, owner).await?;
         let label = labels
-            .create(OWNER, LabelScope::Shared, None, at(3), fields("Shared"))
+            .create(owner, LabelScope::Shared, None, at(3), fields("Shared"))
             .await?;
-        let item = work.get(OWNER, leaf.parent, leaf.item_id).await?;
+        let item = work.get(owner, leaf.parent, leaf.item_id).await?;
         let remove = async {
             if delete_label {
                 labels.delete(edit(label.record(), 5)).await
@@ -345,7 +360,7 @@ async fn assignment_cannot_outlive_concurrent_label_or_work_removal(pool: PgPool
             }
         };
         let (deleted, assigned) =
-            tokio::join!(remove, labels.assign(OWNER, leaf, label.id(), None, at(4)));
+            tokio::join!(remove, labels.assign(owner, leaf, label.id(), None, at(4)));
         deleted?;
         match assigned {
             Ok(saved) => assert_eq!(link(&pool, saved.id()).await?, (2, Some(5), false)),

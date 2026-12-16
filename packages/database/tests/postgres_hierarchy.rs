@@ -1,16 +1,21 @@
 //! SQLx creates a private database for each test using the CI service's DATABASE_URL.
 //! Never roll back a schema on the application's configured database.
 
-use milestones_core::BoxError;
+mod common;
+
 use milestones_database::operations::describe::SCHEMA_TABLES;
 use milestones_database::operations::migrate;
+use rsauth::AuthError;
 use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::common::{TestResult, administrator, invite, owners};
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn baseline_is_repeatable_and_reversible(pool: PgPool) -> Result<(), BoxError> {
-    migrate::run(&pool).await?;
-    fixture(&pool).await?;
+async fn baseline_is_repeatable_and_reversible(pool: PgPool) -> TestResult {
+    let accounts = owners(&pool).await?;
+    fixture(&pool, accounts).await?;
     migrate::run(&pool).await?;
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM records")
         .fetch_one(&pool)
@@ -23,9 +28,10 @@ async fn baseline_is_repeatable_and_reversible(pool: PgPool) -> Result<(), BoxEr
     for table in SCHEMA_TABLES {
         assert!(!exists(&pool, table.name).await?, "left {}", table.name);
     }
+    assert!(exists(&pool, "auth.users").await?);
     migrate::run(&pool).await?;
     assert!(exists(&pool, "work_items").await?);
-    fixture(&pool).await?;
+    fixture(&pool, accounts).await?;
     Ok(())
 }
 
@@ -42,16 +48,20 @@ async fn rejects(pool: &PgPool, sql: &'static str, state: &str) {
     assert_eq!(database.code().as_deref(), Some(state), "{sql}: {error}");
 }
 
-// Each account has the same hierarchy, with distinct entity IDs. A second unassigned
-// project in the first account lets us test parent scope within that account.
-async fn fixture(pool: &PgPool) -> sqlx::Result<()> {
-    sqlx::raw_sql(
+// A second unassigned project in one account tests parent scope within that account.
+async fn fixture(pool: &PgPool, (owner, other): (Uuid, Uuid)) -> sqlx::Result<()> {
+    sqlx::query(
         "INSERT INTO records (id, owner_id, kind, created_at, updated_at)
          SELECT uuidv7(), owner_id, kind, -1, 0
-         FROM (VALUES (gen_random_uuid()), (gen_random_uuid())) AS accounts(owner_id)
-         CROSS JOIN (VALUES ('goal'), ('project'), ('task'), ('subtask')) AS types(kind);
-
-         INSERT INTO goals (id, owner_id, title, color)
+         FROM (VALUES ($1::uuid), ($2::uuid)) AS accounts(owner_id)
+         CROSS JOIN (VALUES ('goal'), ('project'), ('task'), ('subtask')) AS types(kind)",
+    )
+    .bind(owner)
+    .bind(other)
+    .execute(pool)
+    .await?;
+    sqlx::raw_sql(
+        "INSERT INTO goals (id, owner_id, title, color)
          SELECT id, owner_id, 'Health', 16777215 FROM records WHERE kind = 'goal';
 
          INSERT INTO projects (id, owner_id, goal_id, title, start_date, end_date)
@@ -76,10 +86,10 @@ async fn fixture(pool: &PgPool) -> sqlx::Result<()> {
     Ok(())
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn hierarchy_enforces_owner_kind_and_depth(pool: PgPool) -> sqlx::Result<()> {
-    fixture(&pool).await?;
+async fn hierarchy_enforces_owner_kind_and_depth(pool: PgPool) -> TestResult {
+    fixture(&pool, owners(&pool).await?).await?;
     let leaves: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM work_items WHERE kind = 'subtask' AND estimate_points = 0.5 AND tracked_minutes = 4294967295",
     ).fetch_one(&pool).await?;
@@ -104,18 +114,18 @@ async fn hierarchy_enforces_owner_kind_and_depth(pool: PgPool) -> sqlx::Result<(
     Ok(())
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn records_reserve_ids_and_validate_lifecycle(pool: PgPool) -> sqlx::Result<()> {
-    fixture(&pool).await?;
+async fn records_reserve_ids_and_validate_lifecycle(pool: PgPool) -> TestResult {
+    fixture(&pool, owners(&pool).await?).await?;
     for sql in [
         "UPDATE records SET created_at = 1",
         "UPDATE records SET revision = 0",
         "UPDATE records SET deleted_at = -1",
-        "INSERT INTO records (id, owner_id, kind, created_at, updated_at) VALUES (gen_random_uuid(), gen_random_uuid(), 'goal', 0, 0)",
-        "INSERT INTO records (id, owner_id, kind, created_at, updated_at) VALUES ('00000000-0000-7000-0000-000000000000', gen_random_uuid(), 'goal', 0, 0)",
+        "INSERT INTO records (id, owner_id, kind, created_at, updated_at) SELECT gen_random_uuid(), owner_id, 'goal', 0, 0 FROM goals",
+        "INSERT INTO records (id, owner_id, kind, created_at, updated_at) SELECT '00000000-0000-7000-0000-000000000000', owner_id, 'goal', 0, 0 FROM goals",
         "INSERT INTO records (id, owner_id, kind, created_at, updated_at) VALUES (uuidv7(), '00000000-0000-0000-0000-000000000000', 'goal', 0, 0)",
-        "INSERT INTO records (id, owner_id, kind, created_at, updated_at) VALUES (uuidv7(), gen_random_uuid(), 'unknown', 0, 0)",
+        "INSERT INTO records (id, owner_id, kind, created_at, updated_at) SELECT uuidv7(), owner_id, 'unknown', 0, 0 FROM goals",
     ] {
         rejects(&pool, sql, "23514").await;
     }
@@ -127,17 +137,18 @@ async fn records_reserve_ids_and_validate_lifecycle(pool: PgPool) -> sqlx::Resul
     rejects(
         &pool,
         "INSERT INTO records (id, owner_id, kind, created_at, updated_at)
-         SELECT id, gen_random_uuid(), 'goal', 0, 0 FROM records WHERE deleted_at IS NOT NULL",
+         SELECT r.id, g.owner_id, 'goal', 0, 0 FROM records r
+         JOIN goals g ON g.owner_id <> r.owner_id WHERE r.deleted_at IS NOT NULL",
         "23505",
     )
     .await;
     Ok(())
 }
 
-#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn planning_fields_match_domain_bounds(pool: PgPool) -> sqlx::Result<()> {
-    fixture(&pool).await?;
+async fn planning_fields_match_domain_bounds(pool: PgPool) -> TestResult {
+    fixture(&pool, owners(&pool).await?).await?;
     for sql in [
         "UPDATE goals SET title = '  '",
         "UPDATE goals SET sort_order = 4294967296",
@@ -166,5 +177,68 @@ async fn planning_fields_match_domain_bounds(pool: PgPool) -> sqlx::Result<()> {
     .fetch_one(&pool)
     .await?;
     assert_eq!(detached, 1);
+    Ok(())
+}
+
+async fn insert_record(pool: &PgPool, owner: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO records (id, owner_id, kind, created_at, updated_at)
+         VALUES (uuidv7(), $1, 'goal', 0, 0)",
+    )
+    .bind(owner)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn records_require_existing_owners(pool: PgPool) -> TestResult {
+    let (auth, actor) = administrator(&pool).await?;
+    let unused = invite(&auth, &actor, "unused").await?;
+    auth.admin().delete(&actor, unused).await?;
+
+    let error = insert_record(&pool, unused.as_uuid())
+        .await
+        .expect_err("deleted owner");
+    let database = error.as_database_error().expect("foreign key violation");
+    assert_eq!(database.code().as_deref(), Some("23503"));
+
+    let checks_immediately: bool = sqlx::query_scalar(
+        "SELECT confdeltype = 'a' AND NOT condeferrable FROM pg_constraint
+         WHERE conrelid = 'records'::regclass AND confrelid = 'auth.users'::regclass
+           AND conname = $1 AND contype = 'f'",
+    )
+    .bind(database.constraint().expect("owner constraint"))
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        checks_immediately,
+        "the owner foreign key must check ownership at the end of the statement"
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn tombstones_retain_owners(pool: PgPool) -> TestResult {
+    let (auth, actor) = administrator(&pool).await?;
+    let owner = invite(&auth, &actor, "owner").await?;
+    insert_record(&pool, owner.as_uuid()).await?;
+    let live = auth.admin().delete(&actor, owner).await;
+    assert!(matches!(live, Err(AuthError::UserInUse)), "{live:?}");
+
+    let deleted = sqlx::query(
+        "UPDATE records SET revision = 2, updated_at = 1, deleted_at = 1 WHERE owner_id = $1",
+    )
+    .bind(owner.as_uuid())
+    .execute(&pool)
+    .await?;
+    assert_eq!(deleted.rows_affected(), 1);
+    let tombstoned = auth.admin().delete(&actor, owner).await;
+    assert!(
+        matches!(tombstoned, Err(AuthError::UserInUse)),
+        "{tombstoned:?}"
+    );
     Ok(())
 }
