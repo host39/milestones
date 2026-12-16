@@ -19,19 +19,19 @@ macro_rules! tasks {
     };
 }
 
-macro_rules! ordering {
+macro_rules! manual {
     () => {
-        " ORDER BY o.rank ASC NULLS LAST, w.sort_order, w.id "
+        "o.rank ASC NULLS LAST, w.sort_order, w.id "
     };
 }
 
-pub(super) const ORDER: &str = ordering!();
+pub(super) const MANUAL: &str = manual!();
 
 macro_rules! lane {
     () => {
         concat!(
-            "SELECT w.id, o.rank, ROW_NUMBER() OVER (",
-            ordering!(),
+            "SELECT w.id, o.rank, ROW_NUMBER() OVER (ORDER BY ",
+            manual!(),
             ") AS slot",
             tasks!(),
             "AND (CAST($4 AS TEXT) IS NULL OR w.status = $4) "
@@ -80,7 +80,8 @@ macro_rules! queries {
         impl $name {
             pub(super) const LOCK_VIEW: &'static str = concat!(
                 "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision,
-                        v.project_id, v.title, v.layout, v.task_filter, v.sort_order
+                        v.project_id, v.title, v.layout, v.task_filter, v.sort_order,
+                        v.sort_field, v.sort_direction, v.then_field, v.then_direction
                  FROM project_views v JOIN records r USING (owner_id, id, kind)
                  WHERE v.owner_id = $1 AND v.project_id = $2 AND v.id = $3 AND r.deleted_at IS NULL ", $lock
             );

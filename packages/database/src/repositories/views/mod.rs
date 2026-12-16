@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::repositories::projects::ProjectRow;
 use crate::repositories::record::{stale, validate_create, validate_save};
-use crate::repositories::views::row::{ViewRow, layout, order};
+use crate::repositories::views::row::{ViewRow, direction, field, layout, order};
 use crate::repositories::{PgProjectRepository, SqliteProjectRepository};
 
 fn write_error(error: sqlx::Error) -> DomainError {
@@ -50,6 +50,10 @@ macro_rules! fields {
             .bind(layout($view.layout()))
             .bind(i64::from($view.order()))
             .bind($view.filter())
+            .bind($view.sort().levels().first().map(field))
+            .bind($view.sort().levels().first().map(direction))
+            .bind($view.sort().levels().get(1).map(field))
+            .bind($view.sort().levels().get(1).map(direction))
     };
 }
 

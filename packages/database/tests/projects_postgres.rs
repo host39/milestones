@@ -278,8 +278,8 @@ async fn child(
            INSERT INTO records (id, owner_id, kind, created_at, updated_at, deleted_at)
            VALUES ($1,$2,$3,0,$4,$5) RETURNING id,owner_id,kind
          )
-         INSERT INTO work_items (id, owner_id, kind, project_id, parent_id, title)
-         SELECT id, owner_id, kind, $6, $7, 'Work' FROM child",
+         INSERT INTO work_items (id, owner_id, kind, project_id, parent_id, title, title_key)
+         SELECT id, owner_id, kind, $6, $7, 'Work', 'work' FROM child",
     )
     .bind(id)
     .bind(project.record().owner())

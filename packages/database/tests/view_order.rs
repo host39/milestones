@@ -1,6 +1,8 @@
 mod common;
 #[path = "view_order/filters.rs"]
 mod filters;
+#[path = "view_order/sort.rs"]
+mod sort;
 
 use std::sync::Arc;
 
@@ -469,6 +471,7 @@ macro_rules! verify {
         $store.race().await?;
         $store.filters().await?;
         $store.saved_filter().await?;
+        $store.sorts().await?;
         let failed = $store.plan().await?;
         query("UPDATE records SET revision = $1 WHERE id = $2")
             .bind(i64::MAX).bind(failed.project).execute(&$pool).await?;

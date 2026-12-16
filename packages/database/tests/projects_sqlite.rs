@@ -140,8 +140,8 @@ async fn insert_work(
     let kind = if parent.is_some() { "subtask" } else { "task" };
     let id = insert_record(pool, OWNER, kind, lifecycle).await?;
     query(
-        "INSERT INTO work_items (id, owner_id, kind, project_id, parent_id, title, status)
-         VALUES (?, ?, ?, ?, ?, 'Exercise', ?)",
+        "INSERT INTO work_items (id, owner_id, kind, project_id, parent_id, title, title_key, status)
+         VALUES (?, ?, ?, ?, ?, 'Exercise', 'exercise', ?)",
     )
     .bind(id)
     .bind(OWNER)

@@ -20,7 +20,7 @@ fn setting(source: &str) -> ViewChange {
 }
 
 impl Store {
-    async fn prepare_filters(&self, plan: Plan) -> DomainResult<()> {
+    pub(super) async fn prepare_filters(&self, plan: Plan) -> DomainResult<()> {
         let parent = WorkParent::Project(plan.project);
         let deleted = self.add(plan.project, 4, 40).await?;
         self.work.delete(parent, self.edit(deleted, 1)).await?;

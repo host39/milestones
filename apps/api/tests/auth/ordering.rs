@@ -227,6 +227,58 @@ async fn saved_filter(owner: &Client<'_>, table: &str, first: &str, second: &str
     assert_eq!(owner.get(table).await.body["total"], 2);
 }
 
+async fn saved_sort(owner: &Client<'_>, table: &str, first: &str, second: &str) {
+    let view = table.strip_suffix("/tasks").expect("view path");
+    let input = json!({"sort":[{"field":"title","direction":"asc"}]});
+    let saved = owner
+        .write("PATCH", view, Some(FOURTH), input.clone())
+        .await;
+    let fifth = "\"5\"";
+    assert_eq!(saved.headers[ETAG], fifth);
+    assert_eq!(saved.body["data"]["sort"], input["sort"]);
+    assert_eq!(
+        owner.write("PATCH", view, Some(fifth), input).await.body,
+        saved.body
+    );
+    let stale = owner
+        .write("PATCH", view, Some(FOURTH), json!({"sort":[]}))
+        .await;
+    failure(&stale, StatusCode::PRECONDITION_FAILED, "STALE_REVISION");
+    for sort in [
+        json!([{"field":"due","direction":"asc"},{"field":"due","direction":"desc"}]),
+        json!([{"field":"due","direction":"desc"},{"field":"title","direction":"asc"},{"field":"status","direction":"asc"}]),
+    ] {
+        let invalid = owner
+            .write(
+                "PATCH",
+                view,
+                Some(fifth),
+                json!({"sort":sort,"title":"Bad"}),
+            )
+            .await;
+        failure(&invalid, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+        assert_eq!(invalid.body["field"], "sort");
+    }
+    let page = owner.get(&format!("{table}?limit=1")).await;
+    assert_eq!(page.headers[VIEW_REVISION_HEADER], "5");
+    assert_eq!(page.body["items"][0]["id"], first);
+    let moved = owner
+        .write(
+            "POST",
+            &format!("{table}/{first}/move"),
+            Some(fifth),
+            json!({"taskRevision":"1","previousId":null,"nextId":second}),
+        )
+        .await;
+    failure(&moved, StatusCode::UNPROCESSABLE_ENTITY, "VIEW_SORTED");
+    assert_eq!(owner.get(view).await.body, saved.body);
+    let cleared = owner
+        .write("PATCH", view, Some(fifth), json!({"sort":[]}))
+        .await;
+    assert_eq!(cleared.body["data"]["sort"], json!([]));
+    assert_eq!(owner.get(table).await.body["items"][0]["id"], second);
+}
+
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn authenticated_moves_use_view_and_task_preconditions(pool: DbPool) {
@@ -267,6 +319,7 @@ async fn authenticated_moves_use_view_and_task_preconditions(pool: DbPool) {
     change_lane(&owner, &list(1), first, second).await;
     filtered(&owner, &other, &list(0), first, second).await;
     saved_filter(&owner, &list(0), first, second).await;
+    saved_sort(&owner, &list(0), first, second).await;
     let global = owner.get(&tasks).await;
     assert_eq!(global.body["items"][0]["id"], first);
     assert_eq!(global.body["items"][1]["status"], "done");

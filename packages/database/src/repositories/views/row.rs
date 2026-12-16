@@ -1,4 +1,7 @@
-use milestones_core::{DomainError, DomainResult, ProjectView, ViewLayout};
+use milestones_core::{
+    DomainError, DomainResult, ProjectView, SortDirection, TaskSort, TaskSortField, ViewLayout,
+    ViewSort,
+};
 use uuid::Uuid;
 
 use crate::repositories::record::HeaderRow;
@@ -11,7 +14,71 @@ pub(crate) struct ViewRow {
     title: String,
     layout: String,
     task_filter: String,
+    #[sqlx(flatten)]
+    sort: SortRow,
     sort_order: i64,
+}
+
+#[derive(sqlx::FromRow)]
+pub(super) struct SortRow {
+    sort_field: Option<String>,
+    sort_direction: Option<String>,
+    then_field: Option<String>,
+    then_direction: Option<String>,
+}
+
+pub(super) fn field(level: &TaskSort) -> &'static str {
+    match level.field {
+        TaskSortField::Title => "title",
+        TaskSortField::Status => "status",
+        TaskSortField::Priority => "priority",
+        TaskSortField::Start => "start",
+        TaskSortField::Due => "due",
+    }
+}
+
+pub(super) fn direction(level: &TaskSort) -> &'static str {
+    match level.direction {
+        SortDirection::Asc => "asc",
+        SortDirection::Desc => "desc",
+    }
+}
+
+impl TryFrom<SortRow> for ViewSort {
+    type Error = DomainError;
+
+    fn try_from(row: SortRow) -> DomainResult<Self> {
+        let mut levels = Vec::new();
+        for (index, (field, direction)) in [
+            (row.sort_field, row.sort_direction),
+            (row.then_field, row.then_direction),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if field.is_none() && direction.is_none() {
+                continue;
+            }
+            if index != levels.len() {
+                return Err(invalid("missing primary sort field"));
+            }
+            let field = match field.as_deref() {
+                Some("title") => TaskSortField::Title,
+                Some("status") => TaskSortField::Status,
+                Some("priority") => TaskSortField::Priority,
+                Some("start") => TaskSortField::Start,
+                Some("due") => TaskSortField::Due,
+                _ => return Err(invalid("sort field")),
+            };
+            let direction = match direction.as_deref() {
+                Some("asc") => SortDirection::Asc,
+                Some("desc") => SortDirection::Desc,
+                _ => return Err(invalid("sort direction")),
+            };
+            levels.push(TaskSort { field, direction });
+        }
+        ViewSort::new(levels).map_err(invalid)
+    }
 }
 
 fn invalid(error: impl Into<milestones_core::BoxError>) -> DomainError {
@@ -46,6 +113,7 @@ impl TryFrom<ViewRow> for ProjectView {
             &row.title,
             layout,
             &row.task_filter,
+            ViewSort::try_from(row.sort)?,
             order(row.sort_order)?,
         )
         .map_err(invalid)

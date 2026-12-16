@@ -99,12 +99,12 @@ macro_rules! work_queries {
             pub(crate) const LIST:&'static str=concat!(columns!($dates),"ORDER BY w.sort_order, w.id LIMIT $4 OFFSET $5");
             pub(crate) const INSERT:&'static str=concat!(
                 "INSERT INTO work_items (owner_id, project_id, parent_id, id, kind, title, description,
-                 status, priority, estimate_points, tracked_minutes, sort_order, start_date, due_date)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,", $start, ",", $due, ")");
+                 status, priority, estimate_points, tracked_minutes, sort_order, start_date, due_date, title_key)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,", $start, ",", $due, ",$15)");
             pub(crate) const UPDATE:&'static str=concat!(
                 "UPDATE work_items SET title = $6, description = $7, status = $8, priority = $9,
                  estimate_points = $10, tracked_minutes = $11, sort_order = $12,
-                 start_date = ",$start,", due_date = ", $due,
+                 start_date = ",$start,", due_date = ", $due, ", title_key = $15",
                 " WHERE owner_id = $1 AND project_id = $2 AND parent_id IS NOT DISTINCT FROM $3
                     AND id = $4 AND kind = $5");
         }
