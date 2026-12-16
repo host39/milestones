@@ -15,7 +15,7 @@ import { Goal, Plus, Settings2 } from "lucide-react";
 import { type CSSProperties, useState } from "react";
 import { Link } from "react-router-dom";
 
-export function GoalCounts({ projects }: { projects: Project[] }) {
+export function GoalCounts({ projects }: { projects: Pick<Project, "status">[] }) {
   return (
     <div className="goal-counts">
       <span>
@@ -34,7 +34,20 @@ export function GoalCounts({ projects }: { projects: Project[] }) {
   );
 }
 
-export function GoalCards({ data }: { data: Workspace }) {
+export function GoalCards({
+  data,
+}: {
+  data: {
+    goals: { id: string; title: string; description: string; color?: string }[];
+    projects: Pick<Project, "status" | "goal">[];
+  };
+}) {
+  const groups = new Map<string, Pick<Project, "status">[]>();
+  for (const project of data.projects) {
+    const group = groups.get(project.goal);
+    if (group) group.push(project);
+    else groups.set(project.goal, [project]);
+  }
   return (
     <div className="goal-cards">
       {data.goals.map((goal) => (
@@ -51,7 +64,7 @@ export function GoalCards({ data }: { data: Workspace }) {
             <strong>{goal.title}</strong>
           </span>
           <small>{goal.description}</small>
-          <GoalCounts projects={data.projects.filter((project) => project.goal === goal.id)} />
+          <GoalCounts projects={groups.get(goal.id) ?? []} />
         </Link>
       ))}
     </div>

@@ -1,0 +1,125 @@
+import { createGoalRequestSchema, type GoalDto, type ProjectDto } from "@milestones/contracts";
+import { ApiError } from "@web/api/errors";
+import { createGoal, createProject, createTask } from "@web/api/planning";
+import { unauthorized } from "@web/planning/data";
+import { Modal } from "@web/workspace/controls";
+import { goalUrl, projectUrl } from "@web/workspace/navigation";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+
+export type Kind = "Goal" | "Project" | "Task";
+
+type Props = {
+  kind: Kind;
+  goals: GoalDto[];
+  goal?: GoalDto;
+  project?: ProjectDto;
+  close: () => void;
+  saved: (path?: string) => void;
+  expire: () => void;
+  refresh: () => void;
+};
+
+function failure(error: unknown) {
+  if (error instanceof ApiError) {
+    if ([404, 409, 412].includes(error.status))
+      return "The workspace changed. Refresh before trying again.";
+    if (error.status === 400) return "Check the name and try again.";
+  }
+  return "Couldn’t confirm the save. Refresh and check for the item before trying again.";
+}
+
+export function Create({ kind, goals, goal, project, close, saved, expire, refresh }: Props) {
+  const pending = useRef<AbortController | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [stale, setStale] = useState(false);
+  useEffect(() => () => pending.current?.abort(), []);
+
+  async function save(title: string, form: FormData, signal: AbortSignal) {
+    if (kind === "Goal") {
+      const created = await createGoal({ title }, signal);
+      return goalUrl(created.id);
+    }
+    if (kind === "Project") {
+      const goalId = String(form.get("goal") ?? "") || null;
+      const created = await createProject({ title, goalId }, signal);
+      return projectUrl(created.id);
+    }
+    if (!project) throw new Error("Missing project");
+    await createTask(project.id, { title }, signal);
+  }
+
+  function failed(error: unknown) {
+    if (unauthorized(error)) return expire();
+    setError(failure(error));
+    setStale(!(error instanceof ApiError && error.status === 400));
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending.current || stale) return;
+    const form = new FormData(event.currentTarget);
+    const title = String(form.get("title")).trim();
+    if (!createGoalRequestSchema.shape.title.safeParse(title).success) {
+      setError("Enter a name between 1 and 160 characters.");
+      return;
+    }
+    const request = new AbortController();
+    pending.current = request;
+    setSaving(true);
+    setError("");
+    try {
+      const path = await save(title, form, request.signal);
+      if (!request.signal.aborted) saved(path);
+    } catch (error) {
+      if (!request.signal.aborted) failed(error);
+    } finally {
+      pending.current = null;
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={`New ${kind}`}
+      variant="small-dialog"
+      close={() => {
+        if (!saving) close();
+      }}
+    >
+      <form className="dialog-form" onSubmit={submit}>
+        <label>
+          {kind} Name
+          <input name="title" required disabled={saving || stale} />
+        </label>
+        {kind === "Project" && goals.length > 0 && (
+          <label>
+            Goal
+            <select name="goal" defaultValue={goal?.id ?? ""} disabled={saving || stale}>
+              <option value="">No Goal</option>
+              {goals.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.title}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {error && <p role="alert">{error}</p>}
+        <div className="form-actions">
+          <button type="button" className="control" disabled={saving} onClick={close}>
+            Cancel
+          </button>
+          {stale && (
+            <button type="button" className="control" onClick={refresh}>
+              Refresh
+            </button>
+          )}
+          <button type="submit" className="primary" disabled={saving || stale}>
+            {saving ? "Saving…" : `Create ${kind}`}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

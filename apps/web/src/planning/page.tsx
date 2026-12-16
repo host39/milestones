@@ -1,0 +1,255 @@
+import { messages } from "@web/auth/messages";
+import { PageTitle } from "@web/components/Layout/PageTitle";
+import { Create, type Kind } from "@web/planning/create";
+import { usePlanning } from "@web/planning/data";
+import { Goals, Projects, Tasks, Tree } from "@web/planning/lists";
+import { Modal } from "@web/workspace/controls";
+import { Appearance, type AppearanceSettings, Shortcuts } from "@web/workspace/dialogs";
+import { AccountMenu, goalUrl } from "@web/workspace/navigation";
+import { Layers, Plus, RefreshCw } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Link, useLocation, useMatch, useNavigate } from "react-router-dom";
+
+const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
+
+type Props = {
+  name: string;
+  logoutFailed: boolean;
+  signOut: () => void;
+  recheck: () => void;
+};
+
+export default function Planning(props: Props) {
+  const { pathname } = useLocation();
+  const projectId = useMatch("/projects/:projectId/plan")?.params.projectId;
+  const goalId = useMatch("/goals/:goalId")?.params.goalId;
+  const [appearance, setAppearance] = useState<AppearanceSettings>({
+    theme: "System",
+    density: "Compact",
+  });
+  useEffect(() => {
+    const { dataset } = document.documentElement;
+    dataset.theme = appearance.theme;
+    dataset.density = appearance.density;
+    return () => {
+      delete dataset.theme;
+      delete dataset.density;
+    };
+  }, [appearance]);
+  return (
+    <Page
+      key={pathname}
+      {...props}
+      projectId={projectId}
+      goalId={goalId}
+      appearance={appearance}
+      setAppearance={setAppearance}
+    />
+  );
+}
+
+function Page({
+  name,
+  signOut,
+  logoutFailed,
+  recheck,
+  projectId,
+  goalId,
+  appearance,
+  setAppearance,
+}: Props & {
+  projectId?: string;
+  goalId?: string;
+  appearance: AppearanceSettings;
+  setAppearance: (settings: AppearanceSettings) => void;
+}) {
+  const navigate = useNavigate();
+  const { data, status, refresh, expire } = usePlanning(projectId, recheck);
+  const [dialog, setDialog] = useState<"settings" | "help" | "picker">();
+  const [create, setCreate] = useState<Kind>();
+  const { goals = [], projects = [], project, tasks = [] } = data ?? {};
+  const goal = goals.find((item) => item.id === (goalId ?? project?.goalId));
+  const title = project?.title ?? goal?.title ?? "Home";
+  useShortcuts(Boolean(dialog || create), setDialog);
+  const menu = {
+    name,
+    settings: () => setDialog("settings"),
+    help: () => setDialog("help"),
+    signOut,
+  };
+  const close = () => setDialog(undefined);
+  const tree = { goals, projects, goal, project };
+
+  function add(kind: Kind) {
+    return (
+      <button
+        type="button"
+        className="primary"
+        disabled={status !== "ready"}
+        onClick={() => setCreate(kind)}
+      >
+        <Plus size={16} />
+        New {kind}
+      </button>
+    );
+  }
+
+  function content() {
+    if ((projectId && !project) || (goalId && !goal))
+      return (
+        <p className="empty">
+          This item could not be found
+          <Link to="/" className="text-button">
+            Go Home
+          </Link>
+        </p>
+      );
+    if (project) return <Tasks tasks={tasks} />;
+    return (
+      <>
+        {!goal && (
+          <section>
+            <header className="section-heading">
+              <h2>Goals</h2>
+              {add("Goal")}
+            </header>
+            <Goals {...tree} />
+          </section>
+        )}
+        <section>
+          <header className="section-heading">
+            <h2>Projects</h2>
+            {add("Project")}
+          </header>
+          <Projects {...tree} />
+        </section>
+      </>
+    );
+  }
+
+  return (
+    <div className="workspace planning">
+      <PageTitle page={title} />
+      <button
+        type="button"
+        className="skip-link"
+        onClick={() => document.getElementById("workspace-content")?.focus()}
+      >
+        Skip to Content
+      </button>
+      <aside className="sidebar">
+        <Link to="/" className="wordmark">
+          <img alt="" src={logo} />
+          Milestones
+        </Link>
+        <Tree {...tree} />
+        <AccountMenu {...menu} />
+      </aside>
+      <main id="workspace-content" className="content" tabIndex={-1}>
+        <div className="mobile-header">
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Open goals and projects"
+            onClick={() => setDialog("picker")}
+          >
+            <Layers size={18} />
+          </button>
+          <AccountMenu {...menu} />
+        </div>
+        <header className="page-header">
+          <div>
+            {project && goal && (
+              <p className="eyebrow">
+                <Link to={goalUrl(goal.id)}>{goal.title}</Link>
+              </p>
+            )}
+            <h1>{title}</h1>
+            {project?.archived && <span className="status">Archived</span>}
+          </div>
+          <div className="header-actions">
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Refresh"
+              onClick={refresh}
+              disabled={status === "loading"}
+            >
+              <RefreshCw size={16} />
+            </button>
+            {project && !project.archived && add("Task")}
+          </div>
+        </header>
+        {logoutFailed && <p role="alert">{messages.logoutFailed}</p>}
+        {status === "loading" && <p role="status">Loading…</p>}
+        {status === "failed" && (
+          <div role="alert" className="empty">
+            {data
+              ? "Couldn’t refresh. These items may be out of date."
+              : "Couldn’t load your workspace."}
+            <button type="button" className="control" onClick={refresh}>
+              {messages.retry}
+            </button>
+          </div>
+        )}
+        {data && content()}
+      </main>
+      {dialog === "picker" && (
+        <Modal title="Goals and Projects" variant="palette" close={close}>
+          <Tree {...tree} close={close} />
+        </Modal>
+      )}
+      {dialog === "help" && (
+        <Shortcuts
+          entries={[
+            ["Home", "H"],
+            ["Keyboard Shortcuts", "Shift ?"],
+          ]}
+          close={close}
+        />
+      )}
+      {dialog === "settings" && (
+        <Modal title="Settings" variant="small-dialog" close={close}>
+          <div className="dialog-form">
+            <Appearance data={appearance} save={setAppearance} />
+            <button type="button" className="primary" onClick={close}>
+              Done
+            </button>
+          </div>
+        </Modal>
+      )}
+      {create && data && (
+        <Create
+          kind={create}
+          goals={goals}
+          goal={goal}
+          project={project}
+          close={() => setCreate(undefined)}
+          expire={expire}
+          saved={(path) => {
+            setCreate(undefined);
+            if (path) navigate(path);
+            else refresh();
+          }}
+          refresh={() => {
+            setCreate(undefined);
+            refresh();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function useShortcuts(blocked: boolean, setDialog: (dialog: "help") => void) {
+  const navigate = useNavigate();
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if (blocked || event.altKey || event.metaKey || event.ctrlKey) return;
+      if (event.key === "?") setDialog("help");
+      if (event.key.toLowerCase() === "h") navigate("/");
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [blocked, setDialog, navigate]);
+}

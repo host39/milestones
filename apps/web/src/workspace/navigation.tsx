@@ -1,3 +1,4 @@
+import { messages } from "@web/auth/messages";
 import type { Goal, Project, Workspace } from "@web/workspace/model";
 import {
   ChevronDown,
@@ -6,6 +7,7 @@ import {
   Ellipsis,
   House,
   Layers,
+  LogOut,
   Search,
   Settings,
   X,
@@ -50,14 +52,6 @@ export function Sidebar({
   const [expanded, setExpanded] = useState<string[]>([]);
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const count = selected.goals.length + selected.projects.length;
-  const accountMenuId = useId();
-  const accountMenu = useRef<HTMLDivElement>(null);
-
-  function openAccountAction(action: () => void) {
-    accountMenu.current?.hidePopover();
-    action();
-  }
-
   return (
     <aside className={close ? "sidebar picker" : "sidebar"} aria-label="Goals and projects">
       {close ? (
@@ -179,29 +173,60 @@ export function Sidebar({
             : "Done"}
         </button>
       ) : (
-        <footer className="sidebar-footer">
-          <span className="avatar" aria-hidden="true">
-            JD
-          </span>
-          <span>Jane Doe</span>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="Jane Doe menu"
-            popoverTarget={accountMenuId}
-          >
-            <Ellipsis size={17} />
-          </button>
-          <div id={accountMenuId} ref={accountMenu} className="account-menu" popover="auto">
-            <button type="button" className="tree-link" onClick={() => openAccountAction(settings)}>
-              <Settings size={15} /> Settings
-            </button>
-            <button type="button" className="tree-link" onClick={() => openAccountAction(help)}>
-              <CircleHelp size={15} /> Help
-            </button>
-          </div>
-        </footer>
+        <AccountMenu name="Jane Doe" settings={settings} help={help} />
       )}
     </aside>
+  );
+}
+
+export function AccountMenu({
+  name,
+  settings,
+  help,
+  signOut,
+}: Pick<Props, "settings" | "help"> & { name: string; signOut?: () => void }) {
+  const initials = name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((word) => Array.from(word)[0])
+    .join("")
+    .toUpperCase();
+  const accountMenuId = useId();
+  const accountMenu = useRef<HTMLDivElement>(null);
+
+  function openAccountAction(action: () => void) {
+    accountMenu.current?.hidePopover();
+    action();
+  }
+
+  return (
+    <footer className="sidebar-footer">
+      <span className="avatar" aria-hidden="true">
+        {initials}
+      </span>
+      <span className="truncate">{name}</span>
+      <button
+        type="button"
+        className="icon-button"
+        aria-label={`${name} menu`}
+        popoverTarget={accountMenuId}
+      >
+        <Ellipsis size={17} />
+      </button>
+      <div id={accountMenuId} ref={accountMenu} className="account-menu" popover="auto">
+        <button type="button" className="tree-link" onClick={() => openAccountAction(settings)}>
+          <Settings size={15} /> Settings
+        </button>
+        <button type="button" className="tree-link" onClick={() => openAccountAction(help)}>
+          <CircleHelp size={15} /> Help
+        </button>
+        {signOut && (
+          <button type="button" className="tree-link" onClick={() => openAccountAction(signOut)}>
+            <LogOut size={15} /> {messages.signOut}
+          </button>
+        )}
+      </div>
+    </footer>
   );
 }

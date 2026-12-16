@@ -239,7 +239,13 @@ const shortcuts = [
   ["Close Panel", "Esc"],
 ];
 
-export function Shortcuts({ close }: { close: () => void }) {
+export function Shortcuts({
+  close,
+  entries = shortcuts,
+}: {
+  close: () => void;
+  entries?: string[][];
+}) {
   const [query, setQuery] = useState("");
   return (
     <Modal title="Keyboard Shortcuts" close={close}>
@@ -253,7 +259,7 @@ export function Shortcuts({ close }: { close: () => void }) {
           />
         </label>
         <dl className="shortcuts">
-          {shortcuts
+          {entries
             .filter(([action]) => action.toLowerCase().includes(query.toLowerCase()))
             .map(([action, key]) => (
               <div key={action}>
@@ -317,41 +323,7 @@ export function Preferences({
             </div>
           ))
         ) : (
-          <>
-            <label>
-              Theme
-              <select
-                value={data.theme}
-                onChange={(event) =>
-                  save({
-                    ...data,
-                    theme: (["System", "Light", "Dark", "High Contrast"] as const)[
-                      event.currentTarget.selectedIndex
-                    ],
-                  })
-                }
-              >
-                {["System", "Light", "Dark", "High Contrast"].map((theme) => (
-                  <option key={theme}>{theme}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Density
-              <select
-                value={data.density}
-                onChange={(event) =>
-                  save({
-                    ...data,
-                    density: event.currentTarget.selectedIndex === 0 ? "Compact" : "Comfortable",
-                  })
-                }
-              >
-                <option>Compact</option>
-                <option>Comfortable</option>
-              </select>
-            </label>
-          </>
+          <Appearance data={data} save={save} />
         )}
         <button type="button" className="primary" onClick={close}>
           Done
@@ -437,5 +409,53 @@ export function ProjectOptions({
         ))}
       </select>
     </label>
+  );
+}
+
+export type AppearanceSettings = Pick<Workspace, "theme" | "density">;
+
+export function Appearance<T extends AppearanceSettings>({
+  data,
+  save,
+}: {
+  data: T;
+  save: (data: T) => void;
+}) {
+  return (
+    <>
+      <label>
+        Theme
+        <select
+          value={data.theme}
+          onChange={(event) =>
+            save({
+              ...data,
+              theme: (["System", "Light", "Dark", "High Contrast"] as const)[
+                event.currentTarget.selectedIndex
+              ],
+            })
+          }
+        >
+          {["System", "Light", "Dark", "High Contrast"].map((theme) => (
+            <option key={theme}>{theme}</option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Density
+        <select
+          value={data.density}
+          onChange={(event) =>
+            save({
+              ...data,
+              density: event.currentTarget.selectedIndex === 0 ? "Compact" : "Comfortable",
+            })
+          }
+        >
+          <option>Compact</option>
+          <option>Comfortable</option>
+        </select>
+      </label>
+    </>
   );
 }
