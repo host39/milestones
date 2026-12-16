@@ -1,5 +1,7 @@
 //! API configuration parsed from environment variables. See `docs/env.md`.
 
+use std::path::PathBuf;
+
 use milestones_core::{Environment, LogLevel};
 use milestones_database::{DbConfig, Env, EnvError, EnvParser};
 
@@ -11,6 +13,8 @@ pub struct AppConfig {
     pub log_level: LogLevel,
     /// Hostnames (or `.suffix` patterns) browsers may call the API from, besides localhost.
     pub cors_allowed_origins: Vec<String>,
+    pub attachment_storage_root: Option<PathBuf>,
+    pub attachment_max_bytes: u64,
     pub db: DbConfig,
 }
 
@@ -28,6 +32,21 @@ impl AppConfig {
             .map(|value| comma_list(&value))
             .unwrap_or_default();
 
+        let attachment_storage_root = parser
+            .optional("ATTACHMENT_STORAGE_ROOT")
+            .map(PathBuf::from);
+        let attachment_max_bytes = parser.parse_or("ATTACHMENT_MAX_BYTES", 25 * 1024 * 1024u64);
+        if attachment_storage_root
+            .as_ref()
+            .is_some_and(|root| !root.is_absolute())
+        {
+            parser.reject("ATTACHMENT_STORAGE_ROOT");
+        }
+        // byteSize is a JSON number shared with TypeScript.
+        const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+        if !(1..=MAX_SAFE_INTEGER).contains(&attachment_max_bytes) {
+            parser.reject("ATTACHMENT_MAX_BYTES");
+        }
         if port == 0 {
             parser.reject("PORT");
         }
@@ -39,6 +58,8 @@ impl AppConfig {
             port,
             log_level,
             cors_allowed_origins,
+            attachment_storage_root,
+            attachment_max_bytes,
             db: DbConfig::parse(env)?,
         })
     }
@@ -79,6 +100,22 @@ mod tests {
         assert_eq!(config.port, 3000);
         assert_eq!(config.log_level, LogLevel::Info);
         assert!(config.cors_allowed_origins.is_empty());
+        assert_eq!(config.attachment_storage_root, None);
+        assert_eq!(config.attachment_max_bytes, 25 * 1024 * 1024);
+    }
+
+    #[test]
+    fn requires_absolute_storage_and_a_positive_safe_file_limit() {
+        let error = AppConfig::parse(&env(&[
+            ("ENVIRONMENT", "local"),
+            ("ATTACHMENT_STORAGE_ROOT", "./files"),
+            ("ATTACHMENT_MAX_BYTES", "0"),
+        ]))
+        .expect_err("invalid upload settings");
+        assert_eq!(
+            error.fields,
+            vec!["ATTACHMENT_STORAGE_ROOT", "ATTACHMENT_MAX_BYTES"]
+        );
     }
 
     #[test]

@@ -13,7 +13,9 @@ mod record;
 mod work;
 mod work_scope;
 
-pub use crate::repositories::attachments::{PgAttachmentRepository, SqliteAttachmentRepository};
+pub use crate::repositories::attachments::{
+    AttachmentState, PgAttachmentRepository, SqliteAttachmentRepository,
+};
 pub use crate::repositories::dependencies::{PgDependencyRepository, SqliteDependencyRepository};
 pub use crate::repositories::goals::{PgGoalRepository, SqliteGoalRepository};
 pub use crate::repositories::labels::{PgLabelRepository, SqliteLabelRepository};

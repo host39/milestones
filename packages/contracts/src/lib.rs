@@ -7,6 +7,7 @@
 //! JSON fields are camelCase on the wire. This crate must not depend on core, database, or
 //! HTTP framework crates.
 
+pub mod attachment;
 pub mod dependency;
 pub mod envelopes;
 pub mod error;
@@ -19,6 +20,7 @@ pub mod progress;
 pub mod project;
 pub mod task;
 
+pub use crate::attachment::{AttachmentDto, PatchAttachmentRequest};
 pub use crate::dependency::{
     DependencyDto, DependencyEndpoint, DependencyKind, DependencyPath, DependencyRequest,
 };

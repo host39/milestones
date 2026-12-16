@@ -1,5 +1,6 @@
 //! Composition root shared by the long-running server and Lambda.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -10,18 +11,24 @@ use rsauth::{AuthConfig, RsAuth};
 use tokio::task::JoinHandle;
 
 use crate::config::AppConfig;
-use crate::{AppDependencies, create_app};
+use crate::{AppDependencies, LocalAttachments, create_app};
+
+pub enum Runtime {
+    Server,
+    Lambda,
+}
 
 pub struct ApiContext {
     pub config: AppConfig,
     pub app: Router,
     pub db: DbPool,
     auth: RsAuth,
+    attachments: Option<Arc<LocalAttachments>>,
 }
 
 impl ApiContext {
     /// Builds the context once. The provider checks its schema here but never migrates it.
-    pub async fn create() -> Result<Self, BoxError> {
+    pub async fn create(runtime: Runtime) -> Result<Self, BoxError> {
         let env = Env::load();
         let config = AppConfig::parse(&env)?;
         let auth_config = auth_config(&env)?;
@@ -36,13 +43,24 @@ impl ApiContext {
             .config(auth_config)
             .build()
             .await?;
+        let attachments = match (&config.attachment_storage_root, runtime) {
+            (None, _) => None,
+            (Some(_), Runtime::Lambda) => return Err("api.attachments.lambda.unsupported".into()),
+            (Some(path), Runtime::Server) => {
+                let storage = LocalAttachments::open(path, db.clone()).await?;
+                storage.reconcile().await?;
+                Some(Arc::new(storage))
+            }
+        };
         let app = create_app(AppDependencies {
+            attachments: attachments.clone(),
             config: config.clone(),
             db: db.clone(),
             auth: auth.clone(),
         });
 
         Ok(Self {
+            attachments,
             config,
             app,
             db,
@@ -62,6 +80,18 @@ impl ApiContext {
                 }
             }
         })
+    }
+
+    pub fn collect_attachments(&self) -> Option<JoinHandle<()>> {
+        let storage = self.attachments.clone()?;
+        Some(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(300)).await;
+                if storage.reconcile().await.is_err() {
+                    tracing::warn!("api.attachments.reconcile.failed");
+                }
+            }
+        }))
     }
 
     /// Releases resources. Call once the server has stopped accepting requests.

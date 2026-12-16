@@ -1,6 +1,7 @@
 //! Route modules. Each exposes `router()` with its OpenAPI-documented handlers; mount it here.
 
 mod assignments;
+mod attachments;
 mod dependencies;
 pub mod docs;
 mod goals;
@@ -31,6 +32,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
             goals::router()
                 .merge(labels::router())
                 .merge(assignments::router())
+                .merge(attachments::router())
                 .merge(dependencies::router())
                 .merge(progress::router())
                 .merge(projects::router())

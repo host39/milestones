@@ -173,6 +173,7 @@ macro_rules! attachment_repository {
             ) -> DomainResult<()> {
                 validate_create(owner, item.record(), "attachment")?;
                 let mut tx = self.begin(owner, scope, item).await?;
+                Self::reserve(&mut tx, item.id()).await?;
                 sqlx::query(sql::INSERT_RECORD)
                     .bind(item.id())
                     .bind(owner)
@@ -268,3 +269,95 @@ macro_rules! attachment_repository {
 
 attachment_repository!(PgAttachmentRepository, Postgres, "BEGIN", "FOR SHARE");
 attachment_repository!(SqliteAttachmentRepository, Sqlite, "BEGIN IMMEDIATE", "");
+
+// Dedicated namespace for attachment metadata publication and orphan collection.
+const LOCK_CLASS: i32 = i32::from_be_bytes(*b"matt");
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AttachmentState {
+    Live,
+    Deleted,
+    Missing,
+}
+
+impl PgAttachmentRepository {
+    pub async fn storage_id(&self) -> DomainResult<Uuid> {
+        sqlx::query_scalar("SELECT id FROM attachment_storage")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|error| DomainError::internal("database.attachments.identity.failed", error))
+    }
+
+    async fn reserve(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> DomainResult<()> {
+        sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))")
+            .bind(LOCK_CLASS)
+            .bind(id)
+            .execute(&mut **tx)
+            .await
+            .map_err(write_error)?;
+        Ok(())
+    }
+
+    /// The local store excludes active uploads before calling this. A cancelled request
+    /// or process can still have a COMMIT pending on the server. Skip those IDs and take
+    /// a fresh snapshot *after* acquiring each batch's locks. IDs are globally unique,
+    /// immutable and never reused, including after deletion.
+    pub async fn file_states(
+        &self,
+        storage_id: Uuid,
+        ids: &[Uuid],
+    ) -> DomainResult<Vec<(Uuid, AttachmentState)>> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+            .await
+            .map_err(write_error)?;
+        let locked = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM unnest($1::uuid[]) AS files(id)
+             WHERE pg_try_advisory_xact_lock($2, hashtext(id::text))",
+        )
+        .bind(ids)
+        .bind(LOCK_CLASS)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(write_error)?;
+        let rows = sqlx::query_as::<_, (Uuid, Option<bool>)>(
+            "SELECT files.id, CASE WHEN r.id IS NOT NULL THEN r.deleted_at IS NOT NULL END
+             FROM unnest($1::uuid[]) AS files(id)
+             LEFT JOIN records r ON r.id = files.id
+             WHERE EXISTS (SELECT 1 FROM attachment_storage WHERE id = $2)",
+        )
+        .bind(&locked)
+        .bind(storage_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(write_error)?;
+        tx.commit().await.map_err(write_error)?;
+        if rows.len() != locked.len() {
+            return Err(DomainError::internal(
+                "database.attachments.identity.changed",
+                "Storage identity mismatch",
+            ));
+        }
+        Ok(rows
+            .into_iter()
+            .map(|(id, deleted)| {
+                (
+                    id,
+                    match deleted {
+                        Some(false) => AttachmentState::Live,
+                        Some(true) => AttachmentState::Deleted,
+                        None => AttachmentState::Missing,
+                    },
+                )
+            })
+            .collect())
+    }
+}
+
+impl SqliteAttachmentRepository {
+    // BEGIN IMMEDIATE already acquired the single writer.
+    async fn reserve(_: &mut Transaction<'_, Sqlite>, _: Uuid) -> DomainResult<()> {
+        Ok(())
+    }
+}

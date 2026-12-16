@@ -2,14 +2,16 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, IF_MATCH, ORIGIN};
+use milestones_api::LocalAttachments;
 use milestones_database::{DbPool, operations::migrate};
 use milestones_middleware::REQUEST_ID_HEADER;
 use rsauth::opaque::generate_setup;
 use rsauth::ports::{RandomTokens, TokenIssuer};
 use rsauth::{AuthConfig, NamesConfig, RsAuth, Signups};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
-use crate::{Reply, app, read, register, request, send, unauthorized};
+use crate::{Reply, app_with_storage, read, register, request, send, unauthorized};
 
 pub const FIRST: &str = "\"1\"";
 
@@ -91,6 +93,13 @@ pub async fn hidden(client: &Client<'_>, path: &str) {
 }
 
 pub async fn sessions(pool: DbPool) -> (Router, Value, Value) {
+    sessions_with_storage(pool, None).await
+}
+
+pub async fn sessions_with_storage(
+    pool: DbPool,
+    files: Option<(Arc<LocalAttachments>, u64)>,
+) -> (Router, Value, Value) {
     let setup = RandomTokens.issue().0;
     let name_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
@@ -107,7 +116,7 @@ pub async fn sessions(pool: DbPool) -> (Router, Value, Value) {
         .build()
         .await
         .expect("provider");
-    let router = app(pool, &auth);
+    let router = app_with_storage(pool, &auth, files);
     let root = register(&router, "root", Some(setup.expose())).await;
     let user = register(&router, "gardener", None).await;
     (router, user, root)

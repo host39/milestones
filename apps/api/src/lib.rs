@@ -7,6 +7,8 @@
 pub mod config;
 pub mod helpers;
 pub mod routes;
+mod storage;
+pub use crate::storage::LocalAttachments;
 
 use std::sync::Arc;
 
@@ -27,10 +29,16 @@ pub struct AppDependencies {
     pub config: AppConfig,
     pub db: DbPool,
     pub auth: RsAuth,
+    pub attachments: Option<Arc<LocalAttachments>>,
 }
 
 pub fn create_app(dependencies: AppDependencies) -> Router {
-    let AppDependencies { config, db, auth } = dependencies;
+    let AppDependencies {
+        config,
+        db,
+        auth,
+        attachments,
+    } = dependencies;
     let cors_options = CorsOptions {
         allow_localhost: config.environment.is_local(),
         allowed_origins: config.cors_allowed_origins.clone(),
@@ -52,6 +60,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         db.clone(),
     ))));
     let state = AppState {
+        attachments,
         config: Arc::new(config),
         dependencies,
         goals,

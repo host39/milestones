@@ -6,11 +6,11 @@ use axum::extract::{ConnectInfo, Request};
 use axum::middleware::map_request;
 use lambda_http::RequestExt;
 use lambda_http::request::RequestContext;
-use milestones_api::helpers::bootstrap::ApiContext;
+use milestones_api::helpers::bootstrap::{ApiContext, Runtime};
 
 #[tokio::main]
 async fn main() -> Result<(), lambda_http::Error> {
-    let context = ApiContext::create().await?;
+    let context = ApiContext::create(Runtime::Lambda).await?;
     lambda_http::run(context.app.layer(map_request(peer_address))).await
 }
 

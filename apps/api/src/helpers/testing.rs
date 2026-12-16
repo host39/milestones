@@ -24,6 +24,8 @@ pub fn config() -> AppConfig {
         port: 3000,
         log_level: LogLevel::Error,
         cors_allowed_origins: Vec::new(),
+        attachment_storage_root: None,
+        attachment_max_bytes: 25 * 1024 * 1024,
         db: DbConfig {
             host: "127.0.0.1".to_owned(),
             port: 1,
@@ -50,7 +52,12 @@ pub async fn app_with(config: AppConfig) -> Router {
         .await
         .expect("in-memory auth");
     let db = milestones_database::create_pool(&config.db);
-    create_app(AppDependencies { config, db, auth })
+    create_app(AppDependencies {
+        config,
+        db,
+        auth,
+        attachments: None,
+    })
 }
 
 pub async fn app() -> Router {

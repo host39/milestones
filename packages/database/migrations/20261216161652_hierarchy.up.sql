@@ -81,6 +81,13 @@ CREATE TABLE work_items (
 CREATE INDEX work_items_parent_idx ON work_items (owner_id, project_id, parent_id);
 
 -- File references use typed owner/project keys. File contents live outside this table.
+-- Bind the local file store to this installation, including across database restores.
+CREATE TABLE attachment_storage (
+  id        uuid NOT NULL,
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton)
+);
+INSERT INTO attachment_storage (id) VALUES (uuidv7());
+
 CREATE TABLE attachments (
   byte_size  bigint NOT NULL CHECK (byte_size >= 0),
   id         uuid   PRIMARY KEY,

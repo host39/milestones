@@ -263,14 +263,7 @@ impl Attachment {
         target: AttachmentTarget,
         mut fields: AttachmentFields,
     ) -> DomainResult<Self> {
-        let file_name = &fields.file_name;
-        if matches!(file_name.trim(), "" | "." | "..")
-            || file_name.contains(['/', '\\', ':'])
-            || file_name.chars().any(char::is_control)
-        {
-            return Err(DomainError::validation("Enter a file name without a path.")
-                .with_field("file_name"));
-        }
+        Self::validate_name(&fields.file_name)?;
         if fields.media_type.trim().is_empty() || fields.media_type.chars().any(char::is_control) {
             return Err(
                 DomainError::validation("Enter a declared media type.").with_field("media_type")
@@ -311,6 +304,17 @@ impl Attachment {
 
     pub fn target(&self) -> AttachmentTarget {
         self.target
+    }
+
+    pub fn validate_name(file_name: &str) -> DomainResult<()> {
+        if matches!(file_name.trim(), "" | "." | "..")
+            || file_name.contains(['/', '\\', ':'])
+            || file_name.chars().any(char::is_control)
+        {
+            return Err(DomainError::validation("Enter a file name without a path.")
+                .with_field("file_name"));
+        }
+        Ok(())
     }
 
     /// The original display name, never a storage path.

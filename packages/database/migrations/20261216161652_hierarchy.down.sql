@@ -6,6 +6,7 @@ DROP FUNCTION deactivate_label_assignment();
 DROP TABLE label_assignments;
 DROP TABLE labels;
 DROP TABLE attachments;
+DROP TABLE attachment_storage;
 DROP TABLE work_items;
 DROP TABLE projects;
 DROP TABLE goals;

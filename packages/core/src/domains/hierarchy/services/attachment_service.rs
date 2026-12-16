@@ -54,12 +54,35 @@ impl AttachmentService {
         edit: Edit,
         fields: AttachmentFields,
     ) -> DomainResult<Attachment> {
+        self.modify(scope, edit, |_| fields).await
+    }
+
+    pub async fn rename(
+        &self,
+        scope: WorkScope,
+        edit: Edit,
+        file_name: String,
+    ) -> DomainResult<Attachment> {
+        self.modify(scope, edit, |item| AttachmentFields {
+            file_name,
+            media_type: item.media_type().to_owned(),
+            byte_size: item.byte_size(),
+        })
+        .await
+    }
+
+    async fn modify(
+        &self,
+        scope: WorkScope,
+        edit: Edit,
+        fields: impl FnOnce(&Attachment) -> AttachmentFields,
+    ) -> DomainResult<Attachment> {
         let edit = Edit {
             at: instant(edit.at)?,
             ..edit
         };
         let mut item = self.get(edit.owner, scope, edit.id).await?;
-        item.update(edit, fields)?;
+        item.update(edit, fields(&item))?;
         if item.record().revision() != edit.expected_revision {
             self.attachments.save(scope, edit, &item).await?;
         }

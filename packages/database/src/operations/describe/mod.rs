@@ -41,6 +41,11 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
+        name: "attachment_storage",
+        summary: "Installation identity for local file storage",
+        omitted_columns: &[],
+    },
+    TableDoc {
         name: "attachments",
         summary: "File metadata for individual tasks and subtasks",
         omitted_columns: &[],

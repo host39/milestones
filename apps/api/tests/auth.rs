@@ -2,6 +2,8 @@
 
 #[path = "auth/assignments.rs"]
 mod assignments;
+#[path = "auth/attachments.rs"]
+mod attachments;
 #[path = "auth/dependencies.rs"]
 mod dependencies;
 #[path = "auth/goals.rs"]
@@ -20,6 +22,7 @@ mod subtasks;
 mod tasks;
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::ConnectInfo;
@@ -28,7 +31,7 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::routing::get;
 use axum::{Json, Router, middleware};
 use http_body_util::BodyExt;
-use milestones_api::{AppConfig, AppDependencies, create_app};
+use milestones_api::{AppConfig, AppDependencies, LocalAttachments, create_app};
 use milestones_database::{DbPool, Env, operations::migrate};
 use milestones_middleware::{Caller, REQUEST_ID_HEADER, request_id};
 use rsauth::opaque::{Login, Registration, generate_setup};
@@ -45,7 +48,15 @@ const REGISTER_FINISH: &str = "/api/auth/opaque/register/finish";
 const PASSWORD: &str = "a disposable test password";
 
 fn app(db: DbPool, auth: &RsAuth) -> Router {
-    let config = AppConfig::parse(&Env::from([
+    app_with_storage(db, auth, None)
+}
+
+fn app_with_storage(
+    db: DbPool,
+    auth: &RsAuth,
+    files: Option<(Arc<LocalAttachments>, u64)>,
+) -> Router {
+    let mut config = AppConfig::parse(&Env::from([
         ("ENVIRONMENT", "local"),
         ("DB_HOST", "127.0.0.1"),
         ("DB_PORT", "1"),
@@ -54,6 +65,11 @@ fn app(db: DbPool, auth: &RsAuth) -> Router {
         ("DB_PASSWORD", "test"),
     ]))
     .expect("test config");
+
+    let attachments = files.map(|(storage, limit)| {
+        config.attachment_max_bytes = limit;
+        storage
+    });
 
     let probe = Router::new()
         .route(
@@ -67,6 +83,7 @@ fn app(db: DbPool, auth: &RsAuth) -> Router {
         config,
         db,
         auth: auth.clone(),
+        attachments,
     })
     .merge(probe)
 }
@@ -180,6 +197,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     unauthorized(&read(&router, PROBE, None).await);
 
     assignments::anonymous(&router, &openapi.body).await;
+    attachments::anonymous(&router, &openapi.body).await;
     dependencies::anonymous(&router, &openapi.body).await;
     goals::anonymous(&router, &openapi.body).await;
     labels::anonymous(&router, &openapi.body).await;
@@ -209,6 +227,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     .await;
     let token = data(&registered, "token");
     assignments::invalid(&router, token).await;
+    attachments::disabled(&router, token).await;
     dependencies::invalid(&router, token).await;
     goals::invalid(&router, token).await;
     labels::invalid(&router, token).await;
