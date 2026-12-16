@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use jiff::{Timestamp, civil::date};
 use milestones_core::{
-    DomainResult, Edit, Goal, GoalService, PaginationOptions, Presentation, ProjectCounts,
-    ProjectFields, ProjectHeader, ProjectPatch, ProjectRepository, ProjectScope, ProjectService,
-    ProjectStatus, Record, Schedule, ViewLayout,
+    ActivityAction, DomainResult, Edit, Goal, GoalService, PaginationOptions, Presentation,
+    ProjectCounts, ProjectFields, ProjectHeader, ProjectPatch, ProjectRepository, ProjectScope,
+    ProjectService, ProjectStatus, Record, Schedule, ViewLayout,
 };
 use milestones_database::repositories::{PgGoalRepository, PgProjectRepository};
 use sqlx::{PgPool, query, query_as};
@@ -111,6 +111,13 @@ async fn metadata_pages_and_counts_preserve_scope_and_calendar_days(pool: PgPool
             },
         )
         .await?;
+    let history = projects
+        .activity(owner, id, PaginationOptions::default())
+        .await?;
+    assert_eq!(history.total, 2);
+    assert_eq!(history.items[0].action, ActivityAction::Created);
+    assert_eq!(history.items[1].user_id, owner);
+    assert_eq!(history.items[1].changed_fields, ["status"]);
     let unassigned = projects
         .create(owner, None, at(0), None, fields("No goal"))
         .await?;
@@ -318,7 +325,27 @@ async fn cascade_rolls_back_newer_work_and_skips_existing_tombstones(pool: PgPoo
     assert_eq!(state(&pool, task).await?, (1, 1, None));
     assert_eq!(state(&pool, leaf).await?, (1, 3, None));
     assert_eq!(projects.counts(owner, goal.id()).await?.open, 1);
+    assert_eq!(
+        projects
+            .activity(owner, project.id(), PaginationOptions::default())
+            .await?
+            .total,
+        1
+    );
     projects.delete(edit(project.record(), 4)).await?;
+    let history = projects
+        .activity(
+            owner,
+            project.id(),
+            PaginationOptions {
+                limit: 1,
+                offset: 1,
+            },
+        )
+        .await?;
+    assert_eq!(history.total, 2);
+    assert_eq!(history.items[0].action, ActivityAction::Deleted);
+    assert_eq!(history.items[0].occurred_at, at(4));
     for id in [project.id(), task, leaf] {
         assert_eq!(state(&pool, id).await?, (2, 4, Some(4)));
     }

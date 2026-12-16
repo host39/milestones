@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::resources::{Client, FIRST, failure, guarded, hidden, sessions};
-use crate::{data, goals};
+use crate::{data, goals, read, unauthorized};
 
 pub const COLLECTION: &str = "/api/v1/projects";
 const ITEM: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001";
@@ -19,6 +19,13 @@ const SECOND: &str = "\"2\"";
 
 pub async fn anonymous(router: &Router, openapi: &Value) {
     guarded(router, openapi, COLLECTION, ITEM, TEMPLATE).await;
+    let reply = read(router, &format!("{ITEM}/activity"), None).await;
+    unauthorized(&reply);
+    assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
+    assert_eq!(
+        openapi["paths"]["/api/v1/projects/{projectId}/activity"]["get"]["security"],
+        json!([{"bearerAuth":[]}])
+    );
     let collection = &openapi["paths"][COLLECTION];
     let params = collection["get"]["parameters"].as_array().expect("filters");
     assert!(params.iter().all(|param| param["required"] != true));
@@ -94,6 +101,9 @@ pub async fn invalid(router: &Router, token: &str) {
         "/api/v1/projects?unassigned=false&unassigned=true",
         "/api/v1/projects?owner=other",
         "/api/v1/projects/invalid",
+        "/api/v1/projects/invalid/activity",
+        "/api/v1/projects/018d0000-0000-7000-8000-000000000001/activity?limit=0",
+        "/api/v1/projects/018d0000-0000-7000-8000-000000000001/activity?ownerId=other",
     ] {
         failure(
             &client.get(path).await,
@@ -236,6 +246,9 @@ async fn detach(client: &Client<'_>, other: &Client<'_>) {
         .await;
     assert_eq!(deleted.status, StatusCode::NO_CONTENT);
 
+    let history = client.get(&format!("{path}/activity")).await;
+    assert_eq!(history.body["total"], 2);
+    assert_eq!(history.body["items"][1]["changedFields"], json!(["goalId"]));
     let current = client.get(&path).await;
     assert_eq!(current.status, StatusCode::OK);
     assert_eq!(current.headers[ETAG], SECOND);
@@ -409,5 +422,29 @@ async fn scopes_projects_and_links_to_real_sessions(pool: DbPool) {
         .parse()
         .expect("ID");
     cascade(pool, &owner, id, &path).await;
+    let history = format!("{path}/activity");
+    failure(
+        &other.get(&history).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    let page = owner.get(&format!("{history}?offset=1&limit=2")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.headers[CACHE_CONTROL], "private, no-store");
+    assert_eq!(page.body["total"], 5);
+    let entries = page.body["items"].as_array().expect("activity");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["actorUserId"], user["data"]["user"]["id"]);
+    assert_eq!(entries[0]["revision"], "2");
+    assert_eq!(
+        entries[0]["changedFields"],
+        json!(["end", "archived", "status"])
+    );
+    assert_eq!(
+        entries[1]["changedFields"],
+        json!(["color", "goalId", "start", "end", "archived", "status"])
+    );
+    let last = owner.get(&format!("{history}?offset=4")).await;
+    assert_eq!(last.body["items"][0]["action"], "deleted");
     detach(&owner, &other).await;
 }

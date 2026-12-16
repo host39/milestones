@@ -29,39 +29,49 @@ CREATE TABLE goals (
     FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind)
 ) STRICT;
 
--- The user performing a goal write is currently its only authorized owner.
--- Boolean flags retain field names without copying user content into history.
-CREATE TABLE goal_activity (
+-- Current writes are user-authored in that user's own namespace.
+-- Retain only field flags, never the user's content.
+CREATE TABLE record_activity (
     revision    INTEGER NOT NULL CHECK (revision > 0),
     occurred_at INTEGER NOT NULL,
-    owner_id    BLOB    NOT NULL,
-    goal_id     BLOB    NOT NULL,
-    user_id     BLOB    NOT NULL CHECK (user_id = owner_id),
-    title       INTEGER NOT NULL CHECK (title IN (0, 1)),
-    description INTEGER NOT NULL CHECK (description IN (0, 1)),
-    icon        INTEGER NOT NULL CHECK (icon IN (0, 1)),
-    color       INTEGER NOT NULL CHECK (color IN (0, 1)),
-    sort_order  INTEGER NOT NULL CHECK (sort_order IN (0, 1)),
-    deleted     INTEGER NOT NULL CHECK (deleted IN (0, 1)),
-    CHECK (title OR description OR icon OR color OR sort_order OR deleted),
-    PRIMARY KEY (owner_id, goal_id, revision),
-    FOREIGN KEY (owner_id, goal_id) REFERENCES goals (owner_id, id)
+    owner_id    BLOB NOT NULL,
+    record_id   BLOB NOT NULL,
+    user_id     BLOB NOT NULL CHECK (user_id = owner_id),
+    title       INTEGER NOT NULL DEFAULT 0 CHECK (title IN (0, 1)),
+    description INTEGER NOT NULL DEFAULT 0 CHECK (description IN (0, 1)),
+    icon        INTEGER NOT NULL DEFAULT 0 CHECK (icon IN (0, 1)),
+    color       INTEGER NOT NULL DEFAULT 0 CHECK (color IN (0, 1)),
+    sort_order  INTEGER NOT NULL DEFAULT 0 CHECK (sort_order IN (0, 1)),
+    goal_link   INTEGER NOT NULL DEFAULT 0 CHECK (goal_link IN (0, 1)),
+    readme      INTEGER NOT NULL DEFAULT 0 CHECK (readme IN (0, 1)),
+    start_date  INTEGER NOT NULL DEFAULT 0 CHECK (start_date IN (0, 1)),
+    end_date    INTEGER NOT NULL DEFAULT 0 CHECK (end_date IN (0, 1)),
+    archived    INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+    status      INTEGER NOT NULL DEFAULT 0 CHECK (status IN (0, 1)),
+    progress    INTEGER NOT NULL DEFAULT 0 CHECK (progress IN (0, 1)),
+    views       INTEGER NOT NULL DEFAULT 0 CHECK (views IN (0, 1)),
+    deleted     INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
+    kind        TEXT NOT NULL CHECK (kind IN ('goal', 'project')),
+    CHECK (title OR description OR icon OR color OR sort_order OR goal_link OR readme
+           OR start_date OR end_date OR archived OR status OR progress OR views OR deleted),
+    PRIMARY KEY (owner_id, record_id, revision),
+    FOREIGN KEY (owner_id, record_id, kind) REFERENCES records (owner_id, id, kind)
 ) STRICT;
 
-CREATE TRIGGER immutable_goal_update BEFORE UPDATE ON goal_activity
+CREATE TRIGGER immutable_activity_update BEFORE UPDATE ON record_activity
 BEGIN
-    SELECT RAISE(ABORT, 'Goal activity is append-only');
+    SELECT RAISE(ABORT, 'Activity is append-only');
 END;
-CREATE TRIGGER immutable_goal_delete BEFORE DELETE ON goal_activity
+CREATE TRIGGER immutable_activity_delete BEFORE DELETE ON record_activity
 BEGIN
-    SELECT RAISE(ABORT, 'Goal activity is append-only');
+    SELECT RAISE(ABORT, 'Activity is append-only');
 END;
 -- SQLite REPLACE can skip DELETE triggers when recursive triggers are disabled.
-CREATE TRIGGER immutable_goal_replace BEFORE INSERT ON goal_activity
-WHEN EXISTS (SELECT 1 FROM goal_activity
-             WHERE owner_id = NEW.owner_id AND goal_id = NEW.goal_id AND revision = NEW.revision)
+CREATE TRIGGER immutable_activity_replace BEFORE INSERT ON record_activity
+WHEN EXISTS (SELECT 1 FROM record_activity
+             WHERE owner_id = NEW.owner_id AND record_id = NEW.record_id AND revision = NEW.revision)
 BEGIN
-    SELECT RAISE(ABORT, 'Goal activity already exists');
+    SELECT RAISE(ABORT, 'Activity already exists');
 END;
 
 -- Round-trip each supplied date through SQLite normalization. IS rejects even invalid

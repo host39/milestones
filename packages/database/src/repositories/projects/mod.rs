@@ -8,13 +8,14 @@ mod sql;
 
 use async_trait::async_trait;
 use milestones_core::{
-    DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts,
+    Activity, DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts,
     ProjectHeader, ProjectRepository, ProjectScope, ProjectStatus, ProjectView, ViewLayout,
     WeightedProgress,
 };
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
 
+use crate::repositories::activity::{ActivityReader, activity_error};
 use crate::repositories::attachments::AttachmentCascade;
 use crate::repositories::dependencies::DependencyCascade;
 use crate::repositories::labels::LabelCascade;
@@ -141,6 +142,13 @@ macro_rules! project_repository {
                     .execute(&mut *tx)
                     .await
                     .map_err(write_error)?;
+                sqlx::query(sql::CREATED)
+                    .bind(project.id())
+                    .bind(owner)
+                    .bind(project.record().created_at().as_microsecond())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(activity_error)?;
                 for view in ProjectView::defaults(project, first)? {
                     tx.insert_view(&view).await?;
                 }
@@ -156,6 +164,15 @@ macro_rules! project_repository {
                     .await
                     .map_err(|err| DomainError::internal("database.projects.get.failed", err))?;
                 row.map(ProjectHeader::try_from).transpose()
+            }
+
+            async fn activity(
+                &self,
+                owner: Uuid,
+                id: Uuid,
+                page: PaginationOptions,
+            ) -> DomainResult<PaginatedResult<Activity>> {
+                self.pool.history(owner, id, "project", page).await
             }
 
             async fn list(
@@ -250,6 +267,17 @@ macro_rules! project_repository {
                     .await
                     .map_err(write_error)?;
                 if updated.rows_affected() != 1 {
+                    return Err(stale());
+                }
+                let entry = bind_project!(sqlx::query(Self::CHANGED), project)
+                    .bind(previous_goal_id)
+                    .bind(record.revision())
+                    .bind(edit.at.as_microsecond())
+                    .bind(record.is_deleted())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(activity_error)?;
+                if entry.rows_affected() != 1 {
                     return Err(stale());
                 }
                 let changed = bind_project!(sqlx::query(Self::UPDATE), project)

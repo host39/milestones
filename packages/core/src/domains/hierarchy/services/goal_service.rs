@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::domains::hierarchy::services::instant;
 use crate::{
-    DomainError, DomainResult, Edit, Goal, GoalActivity, GoalRepository, PaginatedResult,
+    Activity, DomainError, DomainResult, Edit, Goal, GoalRepository, PaginatedResult,
     PaginationOptions, Presentation, Record,
 };
 
@@ -55,7 +55,7 @@ impl GoalService {
         owner: Uuid,
         id: Uuid,
         page: PaginationOptions,
-    ) -> DomainResult<PaginatedResult<GoalActivity>> {
+    ) -> DomainResult<PaginatedResult<Activity>> {
         self.goals.activity(owner, id, page).await
     }
 

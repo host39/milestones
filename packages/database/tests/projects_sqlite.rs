@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use jiff::{Timestamp, civil::date};
 use milestones_core::{
-    DomainResult, Edit, Goal, GoalService, PaginationOptions, Presentation, ProjectCounts,
-    ProjectFields, ProjectHeader, ProjectPatch, ProjectScope, ProjectService, ProjectStatus,
-    Schedule,
+    ActivityAction, DomainResult, Edit, Goal, GoalService, PaginationOptions, Presentation,
+    ProjectCounts, ProjectFields, ProjectHeader, ProjectPatch, ProjectScope, ProjectService,
+    ProjectStatus, Schedule,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{SqliteGoalRepository, SqliteProjectRepository};
@@ -270,6 +270,33 @@ async fn sqlite_projects_round_trip_metadata_and_skip_no_op_revisions() -> TestR
         "STALE_REVISION"
     );
     assert_eq!(projects.get(OWNER, id).await?.record(), current.record());
+    let page = PaginationOptions {
+        limit: 2,
+        offset: 1,
+    };
+    let history = projects.activity(OWNER, id, page).await?;
+    assert_eq!(history.total, 5);
+    assert_eq!(history.items.len(), 2);
+    let entry = &history.items[0];
+    assert_eq!(entry.action, ActivityAction::Updated);
+    assert_eq!(entry.user_id, OWNER);
+    assert_eq!(entry.revision, 2);
+    assert_eq!(entry.occurred_at, at(2));
+    assert_eq!(
+        entry.changed_fields,
+        ["goalId", "start", "end", "archived", "status"]
+    );
+    assert_eq!(history.items[1].changed_fields, ["start", "end"]);
+    for (user, item) in [(OTHER_OWNER, id), (OWNER, health.id())] {
+        assert_eq!(
+            projects
+                .activity(user, item, page)
+                .await
+                .unwrap_err()
+                .code(),
+            "ENTITY_NOT_FOUND"
+        );
+    }
     assert!(Schedule::new(Some(date(0, 12, 31)), None).is_err());
     assert!(Schedule::new(Some(date(2028, 3, 1)), Some(leap_day)).is_err());
     Ok(())
@@ -525,6 +552,13 @@ async fn sqlite_project_deletion_tombstones_live_descendants_and_leaves_other_ro
     );
     assert_eq!(lifecycle(&pool, task).await?, NEW);
     projects.delete(edit(&run, 5)).await?;
+    let history = projects
+        .activity(OWNER, run.id(), PaginationOptions::default())
+        .await?;
+    assert_eq!(history.total, 2);
+    assert_eq!(history.items[0].action, ActivityAction::Created);
+    assert_eq!(history.items[1].action, ActivityAction::Deleted);
+    assert_eq!(history.items[1].changed_fields, ["deletedAt"]);
     assert_eq!(
         projects.get(OWNER, run.id()).await.unwrap_err().code(),
         "ENTITY_NOT_FOUND"
@@ -566,6 +600,13 @@ async fn sqlite_project_deletion_rolls_back_when_a_live_descendant_cannot_advanc
         };
         let subtask = insert_work(&pool, run.id(), Some(task), "todo", unsafe_edit).await?;
         assert!(projects.delete(edit(&run, 5)).await.is_err());
+        assert_eq!(
+            projects
+                .activity(OWNER, run.id(), PaginationOptions::default())
+                .await?
+                .total,
+            1
+        );
         assert_eq!(projects.get(OWNER, run.id()).await?.record(), run.record());
         assert_eq!(lifecycle(&pool, run.id()).await?, NEW);
         assert_eq!(lifecycle(&pool, task).await?, NEW);

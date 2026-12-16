@@ -129,6 +129,12 @@ async fn check_creation(
     );
     let current = projects.get(owner, id).await?;
     assert_eq!(current.record().revision(), 2);
+    let history = projects
+        .activity(owner, id, PaginationOptions::default())
+        .await?;
+    assert_eq!(history.total, 2);
+    assert_eq!(history.items[1].changed_fields, ["views"]);
+    assert_eq!(history.items[1].user_id, owner);
     assert_eq!(
         views
             .create(edit(current.record(), 2), Some(link), input())

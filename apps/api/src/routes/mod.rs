@@ -1,5 +1,6 @@
 //! Route modules. Each exposes `router()` with its OpenAPI-documented handlers; mount it here.
 
+mod activity;
 mod assignments;
 mod attachments;
 mod changes;
@@ -45,6 +46,7 @@ pub fn router(
         .merge(health::router())
         .merge(
             goals::router()
+                .merge(activity::router())
                 .merge(labels::router())
                 .merge(assignments::router())
                 .merge(attachments::router())

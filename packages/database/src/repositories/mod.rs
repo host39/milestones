@@ -4,6 +4,7 @@
 //! `SqlxWidgetRepository`, and re-export it here. Map driver errors with
 //! `DomainError::internal("database.<area>.<operation>.failed", error)`.
 
+mod activity;
 mod attachments;
 mod changes;
 mod dependencies;

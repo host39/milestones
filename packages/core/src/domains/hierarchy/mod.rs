@@ -3,7 +3,7 @@
 mod entities;
 
 pub use crate::domains::hierarchy::entities::{
-    Edit, Estimate, Goal, GoalAction, GoalActivity, NewView, Placement, Presentation, Priority,
+    Activity, ActivityAction, Edit, Estimate, Goal, NewView, Placement, Presentation, Priority,
     Progress, Project, ProjectCounts, ProjectFields, ProjectHeader, ProjectStatus, ProjectView,
     Record, Schedule, Subtask, Task, TaskDetails, TaskMove, TaskPositions, TaskStatus, ViewChange,
     ViewLayout, ViewPatch, WeightedProgress, WorkFields, WorkHeader, WorkParent,
