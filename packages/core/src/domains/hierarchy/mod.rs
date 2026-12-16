@@ -25,6 +25,6 @@ pub use crate::domains::hierarchy::resources::{
     LabelScope, WorkScope,
 };
 pub use crate::domains::hierarchy::services::{
-    AttachmentService, DependencyService, GoalPatch, GoalService, LabelService, ProjectPatch,
-    ProjectService, WorkPatch, WorkService,
+    AttachmentService, DependencyService, GoalPatch, GoalService, LabelPatch, LabelService,
+    ProjectPatch, ProjectService, WorkPatch, WorkService,
 };

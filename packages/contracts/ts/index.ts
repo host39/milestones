@@ -3,12 +3,15 @@
 // satisfy its generated type, so drift fails `make type-check`.
 
 import type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
+import type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
 import type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
 import type { CreateTaskRequest } from "@contracts/generated/CreateTaskRequest";
 import type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 import type { GoalDto } from "@contracts/generated/GoalDto";
 import type { HealthResponse } from "@contracts/generated/HealthResponse";
+import type { LabelDto } from "@contracts/generated/LabelDto";
 import type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
+import type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
 import type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
 import type { PatchTaskRequest } from "@contracts/generated/PatchTaskRequest";
 import type { ProgressDto } from "@contracts/generated/ProgressDto";
@@ -21,14 +24,17 @@ import type { WeightedProgressDto } from "@contracts/generated/WeightedProgressD
 import { z } from "zod";
 
 export type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
+export type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
 export type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
 export type { CreateTaskRequest } from "@contracts/generated/CreateTaskRequest";
 export type { DetailsResponse } from "@contracts/generated/DetailsResponse";
 export type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 export type { GoalDto } from "@contracts/generated/GoalDto";
 export type { HealthResponse } from "@contracts/generated/HealthResponse";
+export type { LabelDto } from "@contracts/generated/LabelDto";
 export type { ListResponse } from "@contracts/generated/ListResponse";
 export type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
+export type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
 export type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
 export type { PatchTaskRequest } from "@contracts/generated/PatchTaskRequest";
 export type { PriorityDto } from "@contracts/generated/PriorityDto";
@@ -81,6 +87,7 @@ export function detailsResponseSchema<T extends z.ZodType>(data: T) {
 
 const text = z.string().refine((value) => !value.includes("\0"));
 const channel = z.int().min(0).max(255);
+const rgb = z.tuple([channel, channel, channel]);
 const presentation = z.strictObject({
   title: text.refine((value) => {
     // Count Unicode code points after Rust's White_Space trim.
@@ -91,7 +98,7 @@ const presentation = z.strictObject({
   }),
   description: text,
   icon: text,
-  color: z.tuple([channel, channel, channel]).nullable(),
+  color: rgb.nullable(),
 });
 
 const record = {
@@ -122,6 +129,25 @@ export const createGoalRequestSchema = goalFields.partial({
 export const patchGoalRequestSchema = goalFields
   .partial()
   .refine(hasChanges) satisfies z.ZodType<PatchGoalRequest>;
+
+const labelFields = z.strictObject({
+  name: z.string().refine((name) => /\P{White_Space}/u.test(name) && !/\p{Cc}/u.test(name)),
+  color: rgb,
+  description: text,
+});
+
+export const labelSchema = labelFields.extend({
+  ...record,
+  projectId: z.uuidv7().nullable(),
+}) satisfies z.ZodType<LabelDto>;
+
+export const createLabelRequestSchema = labelFields
+  .partial({ description: true })
+  .extend({ projectId: z.guid().nullish() }) satisfies z.ZodType<CreateLabelRequest>;
+
+export const patchLabelRequestSchema = labelFields
+  .partial()
+  .refine(hasChanges) satisfies z.ZodType<PatchLabelRequest>;
 
 const civilDate = z.iso
   .date()

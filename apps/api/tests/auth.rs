@@ -2,6 +2,8 @@
 
 #[path = "auth/goals.rs"]
 mod goals;
+#[path = "auth/labels.rs"]
+mod labels;
 #[path = "auth/progress.rs"]
 mod progress;
 #[path = "auth/projects.rs"]
@@ -174,6 +176,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     unauthorized(&read(&router, PROBE, None).await);
 
     goals::anonymous(&router, &openapi.body).await;
+    labels::anonymous(&router, &openapi.body).await;
     projects::anonymous(&router, &openapi.body).await;
     tasks::anonymous(&router, &openapi.body).await;
     subtasks::anonymous(&router, &openapi.body).await;
@@ -200,6 +203,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     .await;
     let token = data(&registered, "token");
     goals::invalid(&router, token).await;
+    labels::invalid(&router, token).await;
     projects::invalid(&router, token).await;
     tasks::invalid(&router, token).await;
     subtasks::invalid(&router, token).await;
@@ -321,6 +325,7 @@ async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
     unauthorized(&read(&router, ME, Some(token)).await);
     unauthorized(&read(&router, PROBE, Some(token)).await);
     unauthorized(&read(&router, goals::COLLECTION, Some(token)).await);
+    unauthorized(&read(&router, labels::COLLECTION, Some(token)).await);
     unauthorized(&read(&router, projects::COLLECTION, Some(token)).await);
     unauthorized(&read(&router, tasks::COLLECTION, Some(token)).await);
     unauthorized(&read(&router, subtasks::COLLECTION, Some(token)).await);
