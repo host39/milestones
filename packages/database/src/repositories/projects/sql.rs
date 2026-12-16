@@ -46,6 +46,17 @@ macro_rules! project_filter {
 
 pub(crate) const TOTAL: &str = concat!("SELECT COUNT(*)", project_filter!(page));
 
+pub(crate) const WEIGHTED_PROGRESS: &str = concat!(
+    "SELECT COALESCE(SUM(w.estimate_points) FILTER (WHERE w.status = 'done'), 0.0) AS done_points,
+            COALESCE(SUM(w.estimate_points), 0.0) AS total_points
+     FROM work_items w JOIN records r USING (owner_id, id, kind)
+     WHERE w.owner_id = $1 AND w.project_id = $2 AND w.parent_id IS NULL
+       AND r.deleted_at IS NULL AND w.estimate_points > 0
+     HAVING EXISTS (SELECT 1",
+    project_filter!(),
+    "AND p.id = $2)"
+);
+
 macro_rules! project_queries {
     ($name:ident, $lock:literal, $read:literal, $start:literal, $end:literal) => {
         impl $name {

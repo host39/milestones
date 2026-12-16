@@ -9,7 +9,7 @@ mod sql;
 use async_trait::async_trait;
 use milestones_core::{
     DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts,
-    ProjectHeader, ProjectRepository, ProjectScope, ProjectStatus,
+    ProjectHeader, ProjectRepository, ProjectScope, ProjectStatus, WeightedProgress,
 };
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::repositories::attachments::AttachmentCascade;
 use crate::repositories::dependencies::DependencyCascade;
 use crate::repositories::labels::LabelCascade;
-use crate::repositories::projects::row::{Counts, ProjectRow};
+use crate::repositories::projects::row::{Counts, ProjectRow, WeightedTotals};
 pub(crate) use crate::repositories::projects::row::{parse_status, status};
 use crate::repositories::record::{color, stale, validate_create, validate_save};
 
@@ -195,6 +195,25 @@ macro_rules! project_repository {
                     .map_err(|err| DomainError::internal("database.projects.counts.failed", err))?
                     .ok_or_else(|| DomainError::not_found("Goal", goal_id.to_string()))?;
                 ProjectCounts::try_from(row)
+            }
+
+            async fn weighted_progress(
+                &self,
+                owner: Uuid,
+                id: Uuid,
+            ) -> DomainResult<Option<WeightedProgress>> {
+                let totals = sqlx::query_as::<_, WeightedTotals>(sql::WEIGHTED_PROGRESS)
+                    .bind(owner)
+                    .bind(id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|err| {
+                        DomainError::internal("database.projects.weighted-progress.failed", err)
+                    })?
+                    .ok_or_else(|| DomainError::not_found("Project", id.to_string()))?;
+                WeightedProgress::new(totals.done_points, totals.total_points).map_err(|err| {
+                    DomainError::internal("database.projects.weighted-progress.invalid", err)
+                })
             }
 
             async fn save(

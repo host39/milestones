@@ -7,6 +7,7 @@ use crate::domains::hierarchy::services::instant;
 use crate::{
     DomainError, DomainResult, Edit, Goal, PaginatedResult, PaginationOptions, ProjectCounts,
     ProjectFields, ProjectHeader, ProjectRepository, ProjectScope, ProjectStatus, Record,
+    WeightedProgress,
 };
 
 pub struct ProjectService {
@@ -51,6 +52,15 @@ impl ProjectService {
 
     pub async fn counts(&self, owner: Uuid, goal_id: Uuid) -> DomainResult<ProjectCounts> {
         self.projects.counts(owner, goal_id).await
+    }
+
+    /// Returns None when the project has no live top-level tasks with positive estimates.
+    pub async fn weighted_progress(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+    ) -> DomainResult<Option<WeightedProgress>> {
+        self.projects.weighted_progress(owner, id).await
     }
 
     pub async fn update(

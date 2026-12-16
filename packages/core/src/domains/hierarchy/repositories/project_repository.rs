@@ -1,7 +1,10 @@
 use async_trait::async_trait;
 use uuid::Uuid;
 
-use crate::{DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts, ProjectHeader};
+use crate::{
+    DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts, ProjectHeader,
+    WeightedProgress,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProjectScope {
@@ -22,6 +25,13 @@ pub trait ProjectRepository: Send + Sync {
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<ProjectHeader>>;
     async fn counts(&self, owner: Uuid, goal_id: Uuid) -> DomainResult<ProjectCounts>;
+
+    /// Returns None for a live project with no positive task estimates.
+    async fn weighted_progress(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+    ) -> DomainResult<Option<WeightedProgress>>;
 
     /// Verify both parents and the old revision under lock. On deletion, tombstone the
     /// project's live tasks and subtasks before committing any of these changes.

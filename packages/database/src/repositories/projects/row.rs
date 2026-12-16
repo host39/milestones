@@ -90,6 +90,12 @@ impl TryFrom<ProjectRow> for ProjectHeader {
 }
 
 #[derive(sqlx::FromRow)]
+pub(crate) struct WeightedTotals {
+    pub(crate) done_points: f64,
+    pub(crate) total_points: f64,
+}
+
+#[derive(sqlx::FromRow)]
 pub(crate) struct Counts {
     open: i64,
     in_progress: i64,
