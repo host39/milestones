@@ -1,4 +1,4 @@
-.PHONY: help install update update-latest api-env setup dev dev-api dev-web run-api migrate seed migrations contracts test test-db test-bruno lint format type-check boundaries check ci build clean
+.PHONY: help install update update-latest api-env setup dev dev-api dev-web dev-web-https run-api run-web-api migrate seed migrations contracts test test-db test-bruno lint format type-check boundaries check ci build clean
 
 .DEFAULT_GOAL := help
 
@@ -13,9 +13,10 @@ help:
 	@echo "  update-latest  Update pnpm dependencies to latest stable (Cargo: see README)"
 	@echo "  api-env        Create the local API env with fresh authentication secrets"
 	@echo "  setup          Install, create env, start Postgres, migrate, seed"
-	@echo "  dev            Start Postgres, then run API (:3000) + web (:4000)"
+	@echo "  dev            Start Postgres, then run API (:3000) + web (https://localhost:4000)"
 	@echo "  dev-api        Start Postgres, then run the API only"
-	@echo "  dev-web        Run the web dev server only"
+	@echo "  dev-web        Run the HTTP web dev server for Tauri"
+	@echo "  dev-web-https  Run the HTTPS web dev server with the API proxy"
 	@echo "  migrate        Apply migrations + readonly grants"
 	@echo "  seed           Apply local SQL seed files"
 	@echo "  migrations     Scaffold a migration pair (name=<name>)"
@@ -61,7 +62,7 @@ setup: install api-env
 
 dev:
 	pnpm db:start
-	$(MAKE) --no-print-directory -j 2 run-api dev-web
+	$(MAKE) --no-print-directory -j 2 run-web-api dev-web-https
 
 dev-api:
 	pnpm db:start
@@ -70,8 +71,14 @@ dev-api:
 dev-web:
 	pnpm --filter @milestones/web dev
 
+dev-web-https:
+	bash scripts/dev-web-https.sh
+
 run-api:
 	bash scripts/dev-api.sh
+
+run-web-api:
+	HOST=127.0.0.1 PORT=3000 WEB_ORIGIN=https://localhost:4000 bash scripts/dev-api.sh
 
 migrate:
 	$(WITH_API_ENV) cargo run -q -p milestones-database --bin migrate
