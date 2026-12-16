@@ -1,0 +1,29 @@
+meta {
+  name: 11-01 Anonymous Download
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks/018d0000-0000-7000-8000-000000000002/subtasks/018d0000-0000-7000-8000-000000000003/attachments/018d0000-0000-7000-8000-000000000004
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-download
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-download
+}
+
+docs {
+  **Endpoint:** GET /api/v1/projects/{projectId}/tasks/{taskId}/subtasks/{subtaskId}/attachments/{attachmentId}
+
+  **This test verifies:** Anonymous users cannot download subtask files.
+}

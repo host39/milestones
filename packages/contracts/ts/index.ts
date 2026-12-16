@@ -3,6 +3,7 @@
 // satisfy its generated type, so drift fails `make type-check`.
 
 import type { AssignLabelRequest } from "@contracts/generated/AssignLabelRequest";
+import type { AttachmentDto } from "@contracts/generated/AttachmentDto";
 import type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 import type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
 import type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
@@ -16,6 +17,7 @@ import type { GoalDto } from "@contracts/generated/GoalDto";
 import type { HealthResponse } from "@contracts/generated/HealthResponse";
 import type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto";
 import type { LabelDto } from "@contracts/generated/LabelDto";
+import type { PatchAttachmentRequest } from "@contracts/generated/PatchAttachmentRequest";
 import type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 import type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
 import type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
@@ -30,6 +32,7 @@ import type { WeightedProgressDto } from "@contracts/generated/WeightedProgressD
 import { z } from "zod";
 
 export type { AssignLabelRequest } from "@contracts/generated/AssignLabelRequest";
+export type { AttachmentDto } from "@contracts/generated/AttachmentDto";
 export type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 export type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
 export type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
@@ -46,6 +49,7 @@ export type { HealthResponse } from "@contracts/generated/HealthResponse";
 export type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto";
 export type { LabelDto } from "@contracts/generated/LabelDto";
 export type { ListResponse } from "@contracts/generated/ListResponse";
+export type { PatchAttachmentRequest } from "@contracts/generated/PatchAttachmentRequest";
 export type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 export type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
 export type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
@@ -173,6 +177,31 @@ export const labelAssignmentSchema = z.strictObject({
   taskId: z.uuidv7(),
   subtaskId: z.uuidv7().nullable(),
 }) satisfies z.ZodType<LabelAssignmentDto>;
+
+const displayFileName = z
+  .string()
+  .refine(
+    (name) =>
+      /\P{White_Space}/u.test(name) &&
+      !/^\p{White_Space}*\.{1,2}\p{White_Space}*$/u.test(name) &&
+      !/[/:\\\p{Cc}]/u.test(name)
+  );
+
+export const patchAttachmentRequestSchema = z.strictObject({
+  fileName: displayFileName.refine(
+    (name) => !/\p{Bidi_Control}/u.test(name) && new TextEncoder().encode(name).length <= 255
+  ),
+}) satisfies z.ZodType<PatchAttachmentRequest>;
+
+export const attachmentSchema = z.strictObject({
+  ...record,
+  projectId: z.uuidv7(),
+  taskId: z.uuidv7(),
+  subtaskId: z.uuidv7().nullable(),
+  fileName: displayFileName,
+  mediaType: z.string().min(1),
+  byteSize: z.int().nonnegative(),
+}) satisfies z.ZodType<AttachmentDto>;
 
 const dependencyPath = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("project"), projectId: z.guid() }),

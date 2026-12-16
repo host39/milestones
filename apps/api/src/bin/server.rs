@@ -3,13 +3,13 @@
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
-use milestones_api::helpers::bootstrap::ApiContext;
+use milestones_api::helpers::bootstrap::{ApiContext, Runtime};
 use milestones_core::BoxError;
 use tokio::net::TcpListener;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let context = match ApiContext::create().await {
+    let context = match ApiContext::create(Runtime::Server).await {
         Ok(context) => context,
         Err(error) => {
             // The logger may not be installed yet, so this is the one place that writes to stderr.
@@ -44,6 +44,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
         "api.server.listening"
     );
 
+    let collector = context.collect_attachments();
     let purge = context.purge_hourly();
     let result = axum::serve(
         listener,
@@ -55,6 +56,10 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     .with_graceful_shutdown(shutdown())
     .await;
 
+    if let Some(collector) = collector {
+        collector.abort();
+        let _ = collector.await;
+    }
     purge.abort();
     if let Err(error) = purge.await
         && !error.is_cancelled()

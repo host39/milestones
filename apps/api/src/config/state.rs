@@ -8,6 +8,7 @@ use crate::config::AppConfig;
 /// Shared state handed to every handler via `State<AppState>`.
 #[derive(Clone)]
 pub struct AppState {
+    pub attachments: Option<Arc<crate::LocalAttachments>>,
     pub config: Arc<AppConfig>,
     pub db: DbPool,
     pub dependencies: Arc<DependencyService>,

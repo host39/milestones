@@ -1,0 +1,137 @@
+use std::os::unix::fs::{PermissionsExt, symlink};
+use tokio::fs;
+
+use super::*;
+use crate::helpers::testing::config;
+
+#[tokio::test]
+async fn registry_protects_active_writes_and_database_errors_preserve_bytes() {
+    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
+    let pool = milestones_database::create_pool(&config().db);
+    let repo = Arc::new(PgAttachmentRepository::new(pool.clone()));
+    let identity = Uuid::now_v7();
+    let storage = LocalAttachments::bind(&root, identity, repo.clone())
+        .await
+        .expect("lock");
+    assert!(
+        LocalAttachments::bind(&root, identity, repo.clone())
+            .await
+            .is_err()
+    );
+    let owner = Uuid::new_v4();
+    let (upload, mut file) = storage.begin(owner).await.expect("new file");
+    let name = format!("{owner}.{}.pending", upload.id);
+    let path = root.join(&name);
+    assert_eq!(
+        fs::metadata(&path)
+            .await
+            .expect("file")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    file.write_all(b"data").await.expect("write");
+    upload.sync(file).await.expect("sync");
+    assert_eq!(
+        directory::create(&storage.directory, &name)
+            .expect_err("no clobber")
+            .kind(),
+        ErrorKind::AlreadyExists
+    );
+    storage.reconcile().await.expect("active file skipped");
+    drop(upload);
+    pool.close().await;
+    assert!(storage.reconcile().await.is_err());
+    assert_eq!(fs::read(&path).await.expect("retained"), b"data");
+    drop(storage);
+    let restarted = LocalAttachments::bind(&root, identity, repo)
+        .await
+        .expect("released");
+    drop(restarted);
+    fs::remove_file(root.join(".milestones"))
+        .await
+        .expect("identity");
+    fs::remove_file(path).await.expect("test file");
+    fs::remove_dir(root).await.expect("test directory");
+}
+
+#[tokio::test]
+async fn refuses_symlinked_or_public_directories_and_preserves_existing_permissions() {
+    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
+    let alias = root.with_extension("alias");
+    let pool = milestones_database::create_pool(&config().db);
+    let repo = Arc::new(PgAttachmentRepository::new(pool.clone()));
+    let identity = Uuid::now_v7();
+    fs::create_dir(&root).await.expect("directory");
+    fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755))
+        .await
+        .expect("mode");
+    assert!(
+        LocalAttachments::bind(&root, identity, repo.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        fs::metadata(&root)
+            .await
+            .expect("root")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
+    fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
+        .await
+        .expect("mode");
+    symlink(&root, &alias).expect("alias");
+    assert!(
+        LocalAttachments::bind(&alias, identity, repo)
+            .await
+            .is_err()
+    );
+    fs::remove_file(alias).await.expect("test alias");
+    fs::remove_dir(root).await.expect("test directory");
+}
+
+#[tokio::test]
+async fn directory_replacement_cannot_redirect_uploads_or_cleanup() {
+    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
+    let original = root.with_extension("original");
+    let repo = Arc::new(PgAttachmentRepository::new(
+        milestones_database::create_pool(&config().db),
+    ));
+    let identity = Uuid::now_v7();
+    let storage = LocalAttachments::bind(&root, identity, repo.clone())
+        .await
+        .expect("lock");
+    fs::rename(&root, &original).await.expect("move directory");
+    fs::create_dir(&root).await.expect("replacement directory");
+    let owner = Uuid::new_v4();
+    let (upload, mut file) = storage.begin(owner).await.expect("new file");
+    let name = format!("{owner}.{}", upload.id);
+    file.write_all(b"data").await.expect("write");
+    upload.sync(file).await.expect("sync");
+    fs::write(root.join(&name), b"unrelated")
+        .await
+        .expect("replacement");
+    upload.publish().await.expect("promote in original");
+    assert_eq!(fs::read(original.join(&name)).await.expect("file"), b"data");
+    storage.remove(owner, upload.id).await;
+    drop(upload);
+    drop(storage);
+    assert_eq!(
+        fs::read(root.join(&name)).await.expect("other file"),
+        b"unrelated"
+    );
+    fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
+        .await
+        .expect("private");
+    assert!(LocalAttachments::bind(&root, identity, repo).await.is_err());
+    fs::remove_file(root.join(&name)).await.expect("other file");
+    fs::remove_dir(root).await.expect("replacement");
+    fs::remove_file(original.join(".milestones"))
+        .await
+        .expect("identity");
+    fs::remove_dir(original).await.expect("original");
+}

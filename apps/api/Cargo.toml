@@ -27,6 +27,7 @@ test = true
 
 [dependencies]
 axum = { workspace = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 jiff = { workspace = true }
 lambda_http = { workspace = true, optional = true }
 milestones-contracts = { workspace = true }
@@ -34,15 +35,17 @@ milestones-core = { workspace = true }
 milestones-database = { workspace = true }
 milestones-logger = { workspace = true }
 milestones-middleware = { workspace = true }
+multer = "3.1.0"
+percent-encoding = "2.3.2"
 rsauth = { workspace = true, features = ["axum", "password", "postgres"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["fs","io-util"] }
 tracing = { workspace = true }
 utoipa = { workspace = true }
 utoipa-axum = { workspace = true }
 utoipa-swagger-ui = { version = "=10.0.2", default-features = false, features = ["vendored"] }
-uuid = { workspace = true }
+uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
 http-body-util = { workspace = true }
@@ -53,3 +56,6 @@ uuid = { workspace = true, features = ["v4"] }
 
 [lints]
 workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["fs"] }
