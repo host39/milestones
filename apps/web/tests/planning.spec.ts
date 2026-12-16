@@ -51,8 +51,11 @@ const task: TaskDto = {
   status: "todo",
 };
 const projectPath = `/web/api/v1/projects/${project.id}`;
+const viewTasksPath = `${projectPath}/views/*/tasks?*`;
+const viewRevision = { "X-View-Revision": "1" };
 const view = `/#/projects/${project.id}/views/${viewIds.table}`;
 const list = (items: object[]) => ({ json: { items, total: items.length } });
+const taskList = (items: TaskDto[]) => ({ ...list(items), headers: viewRevision });
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 
 async function create(page: Page, kind: string, title: string) {
@@ -70,7 +73,7 @@ test.beforeEach(async ({ page }) => {
   await page.route(projectPath, (route) =>
     route.fulfill({ headers: { ETag: '"12"' }, json: { data: project } })
   );
-  await page.route(`${projectPath}/tasks?*`, (route) => route.fulfill(list([])));
+  await page.route(viewTasksPath, (route) => route.fulfill(taskList([])));
   await page.route(`${projectPath}/views?*`, (route) =>
     route.fulfill(list(projectViews(project.id)))
   );
@@ -99,8 +102,8 @@ test("creates linked items, reopens the project on reload and signs out on a pho
     projects.push(project);
     return route.fulfill({ status: 201, json: { data: project } });
   });
-  await page.route(`${projectPath}/tasks**`, (route) => {
-    if (route.request().method() === "GET") return route.fulfill(list(tasks));
+  await page.route(viewTasksPath, (route) => route.fulfill(taskList(tasks)));
+  await page.route(`${projectPath}/tasks`, (route) => {
     expect(route.request().postDataJSON()).toEqual({ title: task.title });
     expect(route.request().headers()["if-match"]).toBe('"12"');
     tasks.push(task);
@@ -166,10 +169,11 @@ test("keeps unassigned projects visible, pages through tasks and never replays a
       list(route.request().url().includes("archived=true") ? [] : [{ ...project, goalId: null }])
     )
   );
-  await page.route(`${projectPath}/tasks?*`, (route) => {
+  await page.route(viewTasksPath, (route) => {
     const offset = Number(new URL(route.request().url()).searchParams.get("offset"));
     offsets.push(offset);
     return route.fulfill({
+      headers: viewRevision,
       json: {
         items: [
           offset
@@ -206,7 +210,7 @@ test("keeps unassigned projects visible, pages through tasks and never replays a
 });
 
 test("a planning 401 hides private data before the account recheck completes", async ({ page }) => {
-  await page.route(`${projectPath}/tasks?*`, (route) => route.fulfill(list([task])));
+  await page.route(viewTasksPath, (route) => route.fulfill(taskList([task])));
   await page.goto(view);
   await expect(page.getByText(task.title)).toBeVisible();
   const check = Promise.withResolvers<void>();
@@ -252,7 +256,7 @@ test("edits a task by keyboard, reloads completion and clears dates on a phone",
 }) => {
   let current = task;
   const writes: object[] = [];
-  await page.route(`${projectPath}/tasks?*`, (route) => route.fulfill(list([current])));
+  await page.route(viewTasksPath, (route) => route.fulfill(taskList([current])));
   await page.route(taskPath, (route) => {
     const request = route.request();
     expect(request.method()).toBe("PATCH");
@@ -327,8 +331,8 @@ test("keeps only local edits across a conflict, failed refresh and explicit revi
   let current = task;
   let unavailable = false;
   const writes: object[] = [];
-  await page.route(`${projectPath}/tasks?*`, (route) =>
-    route.fulfill(unavailable ? { status: 503 } : list([current]))
+  await page.route(viewTasksPath, (route) =>
+    route.fulfill(unavailable ? { status: 503 } : taskList([current]))
   );
   await page.route(taskPath, (route) => {
     const request = route.request();
@@ -380,7 +384,7 @@ test("keeps only local edits across a conflict, failed refresh and explicit revi
 });
 
 test("an archived project stays read-only after refreshing a stale task", async ({ page }) => {
-  await page.route(`${projectPath}/tasks?*`, (route) => route.fulfill(list([task])));
+  await page.route(viewTasksPath, (route) => route.fulfill(taskList([task])));
   await page.route(taskPath, (route) => route.fulfill({ status: 412 }));
   await page.goto(view);
   await button(page, task.title).click();
@@ -403,7 +407,7 @@ test("an archived project stays read-only after refreshing a stale task", async 
 });
 
 test("a rejected write drops the draft before rechecking the account", async ({ page }) => {
-  await page.route(`${projectPath}/tasks?*`, (route) => route.fulfill(list([task])));
+  await page.route(viewTasksPath, (route) => route.fulfill(taskList([task])));
   await page.route(taskPath, (route) => route.fulfill({ status: 403 }));
   await page.goto(view);
   await button(page, task.title).click();
@@ -427,7 +431,7 @@ test("an unconfirmed save waits for refresh before showing the saved result", as
   let current = task;
   let writes = 0;
   const release = Promise.withResolvers<void>();
-  await page.route(`${projectPath}/tasks?*`, (route) => route.fulfill(list([current])));
+  await page.route(viewTasksPath, (route) => route.fulfill(taskList([current])));
   await page.route(taskPath, async (route) => {
     writes++;
     await release.promise;
@@ -454,14 +458,14 @@ test("rejects tasks outside the selected project and subtasks in a project respo
   page,
 }) => {
   const other = "01994860-38b2-7123-8316-78234be12234";
-  await page.route(`${projectPath}/tasks?*`, (route) =>
-    route.fulfill(list([{ ...task, projectId: other }]))
+  await page.route(viewTasksPath, (route) =>
+    route.fulfill(taskList([{ ...task, projectId: other }]))
   );
   await page.goto(view);
   await expect(page.getByRole("alert")).toContainText("Couldn’t load");
   await expect(page.getByText(task.title)).toHaveCount(0);
-  await page.route(`${projectPath}/tasks?*`, (route) =>
-    route.fulfill(list([{ ...task, parentTaskId: other }]))
+  await page.route(viewTasksPath, (route) =>
+    route.fulfill(taskList([{ ...task, parentTaskId: other }]))
   );
   await button(page, "Try Again").click();
   await expect(page.getByRole("alert")).toContainText("Couldn’t load");
@@ -474,7 +478,7 @@ const scheduled = { ...task, start: "2026-12-14", end: "2026-12-19" };
 async function schedule(page: Page, initial: TaskDto = scheduled) {
   await page.clock.setFixedTime(new Date("2026-12-14T12:00:00Z"));
   const server = { task: initial, writes: [] as object[] };
-  await page.route(`${projectPath}/tasks?*`, (route) => route.fulfill(list([server.task])));
+  await page.route(viewTasksPath, (route) => route.fulfill(taskList([server.task])));
   await page.route(taskPath, (route) => {
     const request = route.request();
     expect(request.method()).toBe("PATCH");
@@ -587,7 +591,7 @@ test("a refresh mid-drag keeps the original revision and requires review after a
   await dragBar(page, bar, 2);
   server.task = { ...scheduled, title: "Book ferry", revision: "25", end: "2026-12-18" };
   const refreshed = page.waitForResponse((response) =>
-    response.url().includes(`${projectPath}/tasks?`)
+    response.url().includes(`${projectPath}/views/${viewIds.roadmap}/tasks?`)
   );
   await button(page, "Refresh").evaluate((element: HTMLButtonElement) => element.click());
   await refreshed;
