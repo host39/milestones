@@ -1,6 +1,6 @@
 use uuid::Uuid;
 
-use crate::{DomainError, DomainResult, Project, Record, Subtask, Task};
+use crate::{DomainError, DomainResult, Edit, Project, Record, Subtask, Task, WorkParent};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LabelScope {
@@ -85,14 +85,35 @@ pub enum AttachmentTarget {
     Subtask(Uuid),
 }
 
+/// The complete owner-relative path to one task or leaf subtask.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AttachmentScope {
+    pub parent: WorkParent,
+    pub item_id: Uuid,
+}
+
+impl AttachmentScope {
+    pub fn target(self) -> AttachmentTarget {
+        match self.parent {
+            WorkParent::Project(_) => AttachmentTarget::Task(self.item_id),
+            WorkParent::Task { .. } => AttachmentTarget::Subtask(self.item_id),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttachmentFields {
+    pub file_name: String,
+    pub media_type: String,
+    pub byte_size: u64,
+}
+
 /// File metadata only. Storage addresses uploaded bytes by attachment identity.
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Attachment {
     record: Record,
     target: AttachmentTarget,
-    file_name: String,
-    media_type: String,
-    byte_size: u64,
+    fields: AttachmentFields,
 }
 
 impl Attachment {
@@ -137,6 +158,23 @@ impl Attachment {
         media_type: &str,
         byte_size: u64,
     ) -> DomainResult<Self> {
+        Self::restore(
+            record,
+            target,
+            AttachmentFields {
+                file_name: file_name.to_owned(),
+                media_type: media_type.to_owned(),
+                byte_size,
+            },
+        )
+    }
+
+    pub fn restore(
+        record: Record,
+        target: AttachmentTarget,
+        mut fields: AttachmentFields,
+    ) -> DomainResult<Self> {
+        let file_name = &fields.file_name;
         if matches!(file_name.trim(), "" | "." | "..")
             || file_name.contains(['/', '\\', ':'])
             || file_name.chars().any(char::is_control)
@@ -144,19 +182,38 @@ impl Attachment {
             return Err(DomainError::validation("Enter a file name without a path.")
                 .with_field("file_name"));
         }
-        let media_type = media_type.trim();
-        if media_type.is_empty() || media_type.chars().any(char::is_control) {
+        if fields.media_type.trim().is_empty() || fields.media_type.chars().any(char::is_control) {
             return Err(
                 DomainError::validation("Enter a declared media type.").with_field("media_type")
             );
         }
+        if i64::try_from(fields.byte_size).is_err() {
+            return Err(
+                DomainError::validation("The byte count exceeds the storage range.")
+                    .with_field("byte_size"),
+            );
+        }
+        fields.media_type = fields.media_type.trim().to_owned();
         Ok(Self {
             record,
             target,
-            file_name: file_name.to_owned(),
-            media_type: media_type.to_owned(),
-            byte_size,
+            fields,
         })
+    }
+
+    pub fn id(&self) -> Uuid {
+        self.record.id()
+    }
+
+    pub fn update(&mut self, edit: Edit, fields: AttachmentFields) -> DomainResult<()> {
+        let mut next = Self::restore(self.record, self.target, fields)?;
+        next.record = self.record.checked(edit, *self != next)?;
+        *self = next;
+        Ok(())
+    }
+
+    pub fn delete(&mut self, edit: Edit) -> DomainResult<()> {
+        self.record.delete(edit, std::iter::empty())
     }
 
     pub fn record(&self) -> &Record {
@@ -169,16 +226,16 @@ impl Attachment {
 
     /// The original display name, never a storage path.
     pub fn file_name(&self) -> &str {
-        &self.file_name
+        &self.fields.file_name
     }
 
     /// A declaration supplied with the upload. This says nothing about the contents.
     pub fn media_type(&self) -> &str {
-        &self.media_type
+        &self.fields.media_type
     }
 
     pub fn byte_size(&self) -> u64 {
-        self.byte_size
+        self.fields.byte_size
     }
 }
 
@@ -252,6 +309,55 @@ mod tests {
             .code(),
             "RECORD_DELETED"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn attachment_edits_preserve_target_and_validate_all_metadata() -> DomainResult<()> {
+        let target = AttachmentTarget::Task(Uuid::now_v7());
+        let record = Record::sample();
+        let fields = AttachmentFields {
+            file_name: "notes.txt".into(),
+            media_type: "text/plain".into(),
+            byte_size: i64::MAX as u64,
+        };
+        let mut item = Attachment::restore(record, target, fields.clone())?;
+        let before = item.clone();
+        for invalid in [
+            AttachmentFields {
+                byte_size: i64::MAX as u64 + 1,
+                ..fields.clone()
+            },
+            AttachmentFields {
+                media_type: "text/plain\r".into(),
+                ..fields.clone()
+            },
+            AttachmentFields {
+                file_name: "../notes.txt".into(),
+                ..fields.clone()
+            },
+        ] {
+            assert!(item.update(record.edit(), invalid).is_err());
+            assert_eq!(item, before);
+        }
+        item.update(
+            record.edit(),
+            AttachmentFields {
+                media_type: " text/plain ".into(),
+                ..fields.clone()
+            },
+        )?;
+        assert_eq!(item, before);
+        item.update(
+            record.edit(),
+            AttachmentFields {
+                byte_size: 0,
+                ..fields.clone()
+            },
+        )?;
+        assert_eq!(item.target(), target);
+        assert_eq!(item.record().revision(), 2);
+        assert!(item.update(record.edit(), fields).is_err());
         Ok(())
     }
 

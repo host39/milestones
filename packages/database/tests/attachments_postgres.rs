@@ -1,0 +1,307 @@
+//! SQLx migrates a disposable database per test. Attachments here contain metadata only.
+
+use std::sync::Arc;
+
+use jiff::Timestamp;
+use milestones_core::{
+    AttachmentFields, AttachmentScope, AttachmentService, AttachmentTarget, DomainResult, Edit,
+    PaginationOptions, ProjectFields, ProjectService, Record, WorkFields, WorkParent, WorkService,
+};
+use milestones_database::repositories::{
+    PgAttachmentRepository, PgProjectRepository, PgWorkRepository,
+};
+use sqlx::{PgPool, query, query_as};
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+const OWNER: Uuid = Uuid::from_u128(1);
+const OTHER: Uuid = Uuid::from_u128(2);
+
+fn at(micros: i64) -> Timestamp {
+    Timestamp::from_microsecond(micros).expect("valid fixture clock")
+}
+
+fn edit(record: &Record, micros: i64) -> Edit {
+    Edit {
+        owner: record.owner(),
+        id: record.id(),
+        expected_revision: record.revision(),
+        at: at(micros),
+    }
+}
+
+fn fields(name: &str) -> AttachmentFields {
+    AttachmentFields {
+        file_name: name.into(),
+        media_type: "text/plain".into(),
+        byte_size: 0,
+    }
+}
+
+struct Fixture {
+    projects: ProjectService,
+    work: WorkService,
+    files: AttachmentService,
+    task: AttachmentScope,
+    leaf: AttachmentScope,
+}
+
+async fn fixture(pool: &PgPool) -> DomainResult<Fixture> {
+    let projects = ProjectService::new(Arc::new(PgProjectRepository::new(pool.clone())));
+    let work = WorkService::new(Arc::new(PgWorkRepository::new(pool.clone())));
+    let files = AttachmentService::new(Arc::new(PgAttachmentRepository::new(pool.clone())));
+    let project = projects
+        .create(
+            OWNER,
+            None,
+            at(0),
+            None,
+            ProjectFields {
+                title: "Race".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let parent = WorkParent::Project(project.id());
+    let task = work
+        .create(
+            parent,
+            edit(project.record(), 1),
+            None,
+            WorkFields {
+                title: "Run".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let steps = WorkParent::Task {
+        project_id: project.id(),
+        task_id: task.id(),
+    };
+    let leaf = work
+        .create(
+            steps,
+            edit(task.record(), 2),
+            None,
+            WorkFields {
+                title: "Stretch".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    Ok(Fixture {
+        projects,
+        work,
+        files,
+        task: AttachmentScope {
+            parent,
+            item_id: task.id(),
+        },
+        leaf: AttachmentScope {
+            parent: steps,
+            item_id: leaf.id(),
+        },
+    })
+}
+
+async fn state(pool: &PgPool, id: Uuid) -> sqlx::Result<(i64, Option<i64>)> {
+    query_as("SELECT revision,deleted_at FROM records WHERE id=$1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+}
+
+#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn metadata_round_trips_with_live_typed_owner_scope(pool: PgPool) -> TestResult {
+    let Fixture {
+        files, task, leaf, ..
+    } = fixture(&pool).await?;
+    let id = Uuid::now_v7();
+    let max = AttachmentFields {
+        file_name: "Plan 🌱.pdf".into(),
+        media_type: " application/pdf ".into(),
+        byte_size: i64::MAX as u64,
+    };
+    let file = files
+        .create(OWNER, leaf, Some(id), at(3), max.clone())
+        .await?;
+    assert_eq!(file.target(), AttachmentTarget::Subtask(leaf.item_id));
+    assert_eq!(file.media_type(), "application/pdf");
+    assert_eq!(files.get(OWNER, leaf, id).await?, file);
+    assert_eq!(files.update(leaf, edit(file.record(), 4), max).await?, file);
+    let page = PaginationOptions::default();
+    assert_eq!(files.list(OWNER, task, page).await?.total, 0);
+    assert_eq!(
+        files.list(OWNER, leaf, page).await?.items,
+        std::slice::from_ref(&file)
+    );
+    let wrong_kind = AttachmentScope {
+        item_id: leaf.item_id,
+        ..task
+    };
+    let wrong_parent = AttachmentScope {
+        parent: WorkParent::Task {
+            project_id: task.parent.project_id(),
+            task_id: Uuid::now_v7(),
+        },
+        ..leaf
+    };
+    for (owner, scope) in [(OTHER, leaf), (OWNER, wrong_kind), (OWNER, wrong_parent)] {
+        assert_eq!(
+            files.get(owner, scope, id).await.unwrap_err().code(),
+            "ENTITY_NOT_FOUND"
+        );
+        assert_eq!(
+            files.list(owner, scope, page).await.unwrap_err().code(),
+            "ENTITY_NOT_FOUND"
+        );
+        let rejected = files.create(owner, scope, None, at(3), fields("bad")).await;
+        assert_eq!(rejected.unwrap_err().code(), "ENTITY_NOT_FOUND");
+    }
+    for statement in [
+        "UPDATE attachments SET byte_size=-1",
+        "UPDATE attachments SET work_kind='task'",
+        "UPDATE attachments SET project_id=uuidv7()",
+        "UPDATE attachments SET file_name='../plan.pdf'",
+    ] {
+        assert!(
+            query(statement).execute(&pool).await.is_err(),
+            "{statement}"
+        );
+    }
+    let changed = files
+        .update(leaf, edit(file.record(), 4), fields("notes.txt"))
+        .await?;
+    assert_eq!(changed.record().revision(), 2);
+    assert_eq!(files.get(OWNER, leaf, id).await?, changed);
+    assert_eq!(
+        files
+            .delete(leaf, edit(file.record(), 5))
+            .await
+            .unwrap_err()
+            .code(),
+        "STALE_REVISION"
+    );
+    files.delete(leaf, edit(changed.record(), 5)).await?;
+    assert_eq!(state(&pool, id).await?, (3, Some(5)));
+    assert_eq!(files.list(OWNER, leaf, page).await?.total, 0);
+    assert_eq!(
+        files
+            .create(OWNER, task, Some(id), at(6), fields("reuse"))
+            .await
+            .unwrap_err()
+            .code(),
+        "DUPLICATE_ID"
+    );
+    assert_eq!(state(&pool, leaf.item_id).await?, (1, None));
+    assert_eq!(state(&pool, task.item_id).await?, (2, None));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn task_cascade_rolls_back_on_a_newer_leaf_attachment(pool: PgPool) -> TestResult {
+    let Fixture {
+        files,
+        work,
+        task,
+        leaf,
+        ..
+    } = fixture(&pool).await?;
+    let parent = work.get(OWNER, task.parent, task.item_id).await?;
+    let a = files
+        .create(OWNER, task, None, at(3), fields("training"))
+        .await?;
+    let b = files
+        .create(OWNER, leaf, None, at(6), fields("warmup"))
+        .await?;
+    let failed = work.delete(task.parent, edit(parent.record(), 5)).await;
+    assert_eq!(failed.unwrap_err().code(), "STALE_REVISION");
+    assert_eq!(work.get(OWNER, task.parent, task.item_id).await?, parent);
+    assert_eq!(files.get(OWNER, task, a.id()).await?, a);
+    assert_eq!(files.get(OWNER, leaf, b.id()).await?, b);
+    work.delete(task.parent, edit(parent.record(), 7)).await?;
+    for id in [a.id(), b.id(), leaf.item_id] {
+        assert_eq!(state(&pool, id).await?, (2, Some(7)));
+    }
+    assert!(
+        files
+            .create(OWNER, task, None, at(8), fields("late"))
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn deleting_a_leaf_then_project_preserves_tombstones_and_unrelated_files(
+    pool: PgPool,
+) -> TestResult {
+    let Fixture {
+        projects,
+        work,
+        files,
+        task,
+        leaf,
+    } = fixture(&pool).await?;
+    let other = fixture(&pool).await?;
+    let a = files
+        .create(OWNER, task, None, at(3), fields("training"))
+        .await?;
+    let b = files
+        .create(OWNER, leaf, None, at(3), fields("warmup"))
+        .await?;
+    let c = files
+        .create(OWNER, other.task, None, at(3), fields("elsewhere"))
+        .await?;
+    let step = work.get(OWNER, leaf.parent, leaf.item_id).await?;
+    work.delete(leaf.parent, edit(step.record(), 4)).await?;
+    assert_eq!(state(&pool, b.id()).await?, (2, Some(4)));
+    assert_eq!(files.get(OWNER, task, a.id()).await?, a);
+    let project = projects.get(OWNER, task.parent.project_id()).await?;
+    projects.delete(edit(project.record(), 5)).await?;
+    assert_eq!(state(&pool, a.id()).await?, (2, Some(5)));
+    assert_eq!(state(&pool, b.id()).await?, (2, Some(4)));
+    assert_eq!(files.get(OWNER, other.task, c.id()).await?, c);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn concurrent_updates_and_project_deletion_never_leave_orphans(pool: PgPool) -> TestResult {
+    let Fixture {
+        projects,
+        files,
+        task,
+        leaf,
+        ..
+    } = fixture(&pool).await?;
+    let file = files
+        .create(OWNER, task, None, at(3), fields("initial"))
+        .await?;
+    let change = edit(file.record(), 4);
+    let results = tokio::join!(
+        files.update(task, change, fields("left")),
+        files.update(task, change, fields("right"))
+    );
+    let (saved, stale) = match results {
+        (Ok(saved), Err(error)) | (Err(error), Ok(saved)) => (saved, error),
+        other => panic!("expected exactly one winner: {other:?}"),
+    };
+    assert_eq!(stale.code(), "STALE_REVISION");
+    assert_eq!(files.get(OWNER, task, file.id()).await?, saved);
+    let project = projects.get(OWNER, task.parent.project_id()).await?;
+    let (deleted, created) = tokio::join!(
+        projects.delete(edit(project.record(), 6)),
+        files.create(OWNER, leaf, None, at(5), fields("late"))
+    );
+    deleted?;
+    assert_eq!(state(&pool, file.id()).await?, (3, Some(6)));
+    match created {
+        Ok(item) => assert_eq!(state(&pool, item.id()).await?, (2, Some(6))),
+        Err(error) => assert_eq!(error.code(), "ENTITY_NOT_FOUND"),
+    }
+    Ok(())
+}

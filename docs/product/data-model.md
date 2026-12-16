@@ -39,11 +39,13 @@ Labels have an account owner and can be shared within that account or scoped to 
 
 Dependency edges point from the blocker to the blocked project, task, or subtask. The core checks live endpoints, ownership, duplicate links, and cycles in the explicit graph. A deleted edge leaves its tombstone and frees the pair for a new edge. The database must validate and write within the same transaction to protect against concurrent changes.
 
-Task and subtask attachments carry a display name, declared media type, and byte size. The core validates that the display name is pathless. Upload validation, storage by attachment ID, quota and download policy belong to the API.
+Task and subtask attachment metadata contains a pathless display name, declared media type and byte size. Reads and writes require a matching owner and live project, task or subtask path. Lists order attachments on one work item by UUID. Metadata edits advance only the attachment revision. Deleting a project, task or subtask tombstones its live attachments in the same transaction and preserves existing attachment tombstones.
+
+File bytes, upload validation, quotas, download authorization and file cleanup are tracked in [#5](https://github.com/host39/milestones/issues/5). The display name is for presentation. Storage identifies the file by attachment ID.
 
 ## Database Baseline
 
-The planning schema has reversible PostgreSQL and SQLite migrations. A shared record table reserves UUIDv7 identifiers across goals, projects, tasks, subtasks and their tombstones. Owners are opaque account IDs until the auth integration. Composite foreign keys enforce ownership, matching project parents, and one level of subtasks.
+The planning schema has reversible PostgreSQL and SQLite migrations. A shared record table reserves UUIDv7 identifiers across goals, projects, tasks, subtasks, attachments and their tombstones. Owners are opaque account IDs until the auth integration. Composite foreign keys enforce ownership, matching project parents, one level of subtasks, and attachment references to typed work items.
 
 Both schemas keep positive revisions, signed UTC microsecond timestamps and the same calendar range from year 0001 through 9999. The PostgreSQL migration uses native UUID and DATE values. The SQLite migration uses strict tables, UUID bytes and canonical date strings with foreign keys enabled for the connection. The isolated integration tests exercise both schema families.
 
@@ -53,7 +55,7 @@ The project service persists metadata and manual status changes, with pages acro
 
 The work service persists tasks under live projects and subtasks under live top-level tasks. Reads and writes require the matching owner, project and immediate parent. Pages order siblings by manual order and UUID. Completion counts include only live children of that parent. Membership and completion changes update the immediate parent in the same transaction. A task deletion rolls back if a live subtask cannot advance its revision or timestamp.
 
-The application migration command still targets PostgreSQL. The SQLite migration and repositories are verified with disposable databases. Wiring the repositories through the API and integrating rsauth are tracked in [#5](https://github.com/host39/milestones/issues/5).
+The application migration command still targets PostgreSQL. Verify pre-1.0 baseline changes on fresh disposable databases for both engines. An existing database with the old baseline checksum will reject the edited migration. Wiring the repositories through the API and integrating rsauth are tracked in [#5](https://github.com/host39/milestones/issues/5).
 
 ## Model Work Remaining
 
@@ -61,9 +63,9 @@ The application migration command still targets PostgreSQL. The SQLite migration
 | --- | --- |
 | Identity, Revisions and Deletion | Verify delivery of tombstones and stale-write responses through the API. |
 | Labels, Dependencies and Progress | Persist labels and dependency edges, serialize graph writes and verify optional estimate-weighted progress. [Table #9](https://github.com/host39/milestones/issues/9) · [Kanban #11](https://github.com/host39/milestones/issues/11) · [Gantt #12](https://github.com/host39/milestones/issues/12) |
-| Attachments, Fields and Order | Persist attachment references, view-specific order and defaults for new projects. Custom field values and iterations use the types in [#10](https://github.com/host39/milestones/issues/10). View and template behavior are tracked in [#9](https://github.com/host39/milestones/issues/9) and [#7](https://github.com/host39/milestones/issues/7). |
+| Attachments, Fields and Order | Wire attachment metadata to file upload, download and cleanup in [#5](https://github.com/host39/milestones/issues/5). Persist view-specific order and defaults for new projects. Custom field values and iterations use the types in [#10](https://github.com/host39/milestones/issues/10). View and template behavior are tracked in [#9](https://github.com/host39/milestones/issues/9) and [#7](https://github.com/host39/milestones/issues/7). |
 | Recurrence and Activity | Record next occurrence, last completion and total count for recurring work through [#26](https://github.com/host39/milestones/issues/26). Record item changes with actor, time and field changes for the activity timeline through [#31](https://github.com/host39/milestones/issues/31). |
-| Persistence and API | Verify relationship and attachment persistence on PostgreSQL and SQLite, then exercise owner-scoped API CRUD for goals, projects, tasks, subtasks, labels, dependencies and attachments. rsauth currently provides a PostgreSQL adapter. SQLite repository verification can proceed ahead of authenticated SQLite deployment. [Backend #5](https://github.com/host39/milestones/issues/5) · [Authentication ADR](../adr/005-authentication-with-rsauth.md) |
+| Persistence and API | Verify label and dependency persistence on PostgreSQL and SQLite, then exercise owner-scoped API CRUD for goals, projects, tasks, subtasks, labels, dependencies and attachments. rsauth currently provides a PostgreSQL adapter. SQLite repository verification can proceed ahead of authenticated SQLite deployment. [Backend #5](https://github.com/host39/milestones/issues/5) · [Authentication ADR](../adr/005-authentication-with-rsauth.md) |
 
 ## Proposed Taskies Field Mapping
 

@@ -1,7 +1,9 @@
+mod attachment_repository;
 mod goal_repository;
 mod project_repository;
 mod work_repository;
 
+pub use crate::domains::hierarchy::repositories::attachment_repository::AttachmentRepository;
 pub use crate::domains::hierarchy::repositories::goal_repository::GoalRepository;
 pub use crate::domains::hierarchy::repositories::project_repository::{
     ProjectRepository, ProjectScope,

@@ -113,6 +113,24 @@ async fn sqlite_baseline_can_migrate_and_revert_a_populated_hierarchy_twice() ->
         SQLITE_MIGRATOR.run(&pool).await?;
         SQLITE_MIGRATOR.run(&pool).await?;
         let row = fixture(&pool, owner).await?;
+        let attachment = Uuid::now_v7();
+        query(INSERT_RECORD)
+            .bind(attachment)
+            .bind(owner)
+            .bind("attachment")
+            .execute(&pool)
+            .await?;
+        query(
+            "INSERT INTO attachments
+             (id, owner_id, project_id, work_id, work_kind, file_name, media_type, byte_size)
+             VALUES (?, ?, ?, ?, 'subtask', 'Steps.txt', 'text/plain', 0)",
+        )
+        .bind(attachment)
+        .bind(owner)
+        .bind(row.project)
+        .bind(row.subtask)
+        .execute(&pool)
+        .await?;
 
         let dates = query_as::<_, (Option<String>, Option<String>)>(
             "SELECT start_date, due_date FROM work_items WHERE id = ?",
@@ -154,8 +172,8 @@ async fn sqlite_baseline_can_migrate_and_revert_a_populated_hierarchy_twice() ->
         SQLITE_MIGRATOR.undo(&pool, 0).await?;
         let count: i64 = query_scalar(
             "SELECT count(*) FROM sqlite_schema
-             WHERE name IN ('records', 'goals', 'projects', 'work_items',
-                            'projects_goal_idx', 'work_items_parent_idx')",
+             WHERE name IN ('records', 'goals', 'projects', 'work_items', 'attachments',
+                            'projects_goal_idx', 'work_items_parent_idx', 'attachments_work_idx')",
         )
         .fetch_one(&pool)
         .await?;

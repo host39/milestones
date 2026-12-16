@@ -4,11 +4,13 @@
 //! `SqlxWidgetRepository`, and re-export it here. Map driver errors with
 //! `DomainError::internal("database.<area>.<operation>.failed", error)`.
 
+mod attachments;
 mod goals;
 mod projects;
 mod record;
 mod work;
 
+pub use crate::repositories::attachments::{PgAttachmentRepository, SqliteAttachmentRepository};
 pub use crate::repositories::goals::{PgGoalRepository, SqliteGoalRepository};
 pub use crate::repositories::projects::{PgProjectRepository, SqliteProjectRepository};
 pub use crate::repositories::work::{PgWorkRepository, SqliteWorkRepository};

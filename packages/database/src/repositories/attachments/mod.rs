@@ -1,0 +1,279 @@
+//! Attachment metadata never owns file bytes. Lock the live project before checking
+//! the work path. Project and work deletions already hold a conflicting record lock
+//! through their descendant cascades. SQLite reserves its writer before either read.
+
+mod sql;
+
+use async_trait::async_trait;
+use jiff::Timestamp;
+use milestones_core::{
+    Attachment, AttachmentFields, AttachmentRepository, AttachmentScope, AttachmentTarget,
+    DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, Record,
+};
+use sqlx::{Pool, Postgres, Sqlite, Transaction};
+use uuid::Uuid;
+
+use crate::repositories::record::{stale, validate_create, validate_save};
+
+#[derive(sqlx::FromRow)]
+struct AttachmentRow {
+    id: Uuid,
+    owner_id: Uuid,
+    created_at: i64,
+    updated_at: i64,
+    revision: i64,
+    file_name: String,
+    media_type: String,
+    byte_size: i64,
+}
+
+fn invalid(error: impl Into<milestones_core::BoxError>) -> DomainError {
+    DomainError::internal("database.attachments.row.invalid", error)
+}
+
+impl AttachmentRow {
+    fn restore(self, scope: AttachmentScope) -> DomainResult<Attachment> {
+        let record = Record::restore(
+            self.owner_id,
+            self.id,
+            Timestamp::from_microsecond(self.created_at).map_err(invalid)?,
+            Timestamp::from_microsecond(self.updated_at).map_err(invalid)?,
+            self.revision,
+            None,
+        )
+        .map_err(invalid)?;
+        let fields = AttachmentFields {
+            file_name: self.file_name,
+            media_type: self.media_type,
+            byte_size: u64::try_from(self.byte_size).map_err(invalid)?,
+        };
+        Attachment::restore(record, scope.target(), fields).map_err(invalid)
+    }
+}
+
+fn write_error(error: sqlx::Error) -> DomainError {
+    if error
+        .as_database_error()
+        .is_some_and(|err| err.is_unique_violation())
+    {
+        DomainError::business_rule("The record ID is already in use.", "DUPLICATE_ID")
+    } else {
+        DomainError::internal("database.attachments.write.failed", error)
+    }
+}
+
+fn missing(scope: AttachmentScope) -> DomainError {
+    DomainError::not_found("Work item", scope.item_id.to_string())
+}
+
+macro_rules! scoped {
+    ($query:expr,$owner:expr,$scope:ident) => {
+        $query
+            .bind($owner)
+            .bind($scope.parent.project_id())
+            .bind($scope.parent.task_id())
+            .bind($scope.item_id)
+    };
+}
+
+macro_rules! metadata {
+    ($query:expr,$scope:ident,$item:ident) => {
+        $query
+            .bind($item.id())
+            .bind($item.record().owner())
+            .bind($scope.parent.project_id())
+            .bind($scope.item_id)
+            .bind($item.file_name())
+            .bind($item.media_type())
+            .bind(i64::try_from($item.byte_size()).map_err(invalid)?)
+    };
+}
+
+/// Only call from a transaction holding the project lock. Existing tombstones stay intact.
+pub(crate) trait AttachmentCascade {
+    async fn delete_attachments(
+        &mut self,
+        edit: Edit,
+        project_id: Uuid,
+        work_id: Option<Uuid>,
+    ) -> DomainResult<()>;
+}
+
+macro_rules! attachment_repository {
+    ($name:ident,$db:ty,$begin:literal,$lock:literal) => {
+        #[derive(Clone, Debug)]
+        pub struct $name {
+            pool: Pool<$db>,
+        }
+
+        impl $name {
+            pub fn new(pool: Pool<$db>) -> Self {
+                Self { pool }
+            }
+
+            async fn begin(
+                &self,
+                owner: Uuid,
+                scope: AttachmentScope,
+                item: &Attachment,
+            ) -> DomainResult<Transaction<'static, $db>> {
+                if scope.target() != item.target() {
+                    return Err(missing(scope));
+                }
+                let mut tx = self.pool.begin_with($begin).await.map_err(write_error)?;
+                sqlx::query(concat!(
+                    "SELECT id FROM records WHERE owner_id = $1 AND id = $2
+                     AND kind = 'project' AND deleted_at IS NULL ",
+                    $lock
+                ))
+                .bind(owner)
+                .bind(scope.parent.project_id())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(write_error)?
+                .ok_or_else(|| missing(scope))?;
+                let live = scoped!(sqlx::query_scalar::<_, bool>(sql::TARGET), owner, scope)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(write_error)?;
+                if !live {
+                    return Err(missing(scope));
+                }
+                Ok(tx)
+            }
+        }
+
+        impl AttachmentCascade for Transaction<'_, $db> {
+            async fn delete_attachments(
+                &mut self,
+                edit: Edit,
+                project_id: Uuid,
+                work_id: Option<Uuid>,
+            ) -> DomainResult<()> {
+                let live = sqlx::query_scalar::<_, i64>(sql::LIVE)
+                    .bind(edit.owner)
+                    .bind(project_id)
+                    .bind(work_id)
+                    .fetch_one(&mut **self)
+                    .await
+                    .map_err(write_error)?;
+                let deleted = sqlx::query(sql::CASCADE)
+                    .bind(edit.owner)
+                    .bind(project_id)
+                    .bind(work_id)
+                    .bind(edit.at.as_microsecond())
+                    .execute(&mut **self)
+                    .await
+                    .map_err(write_error)?;
+                if u64::try_from(live).ok() != Some(deleted.rows_affected()) {
+                    return Err(stale());
+                }
+                Ok(())
+            }
+        }
+
+        #[async_trait]
+        impl AttachmentRepository for $name {
+            async fn create(
+                &self,
+                owner: Uuid,
+                scope: AttachmentScope,
+                item: &Attachment,
+            ) -> DomainResult<()> {
+                validate_create(owner, item.record(), "attachment")?;
+                let mut tx = self.begin(owner, scope, item).await?;
+                sqlx::query(sql::INSERT_RECORD)
+                    .bind(item.id())
+                    .bind(owner)
+                    .bind(item.record().created_at().as_microsecond())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(write_error)?;
+                let kind = match item.target() {
+                    AttachmentTarget::Task(_) => "task",
+                    AttachmentTarget::Subtask(_) => "subtask",
+                };
+                metadata!(sqlx::query(sql::INSERT), scope, item)
+                    .bind(kind)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(write_error)?;
+                tx.commit().await.map_err(write_error)
+            }
+
+            async fn get(
+                &self,
+                owner: Uuid,
+                scope: AttachmentScope,
+                id: Uuid,
+            ) -> DomainResult<Option<Attachment>> {
+                let row = scoped!(sqlx::query_as::<_, AttachmentRow>(sql::GET), owner, scope)
+                    .bind(id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|err| DomainError::internal("database.attachments.get.failed", err))?;
+                row.map(|row| row.restore(scope)).transpose()
+            }
+
+            async fn list(
+                &self,
+                owner: Uuid,
+                scope: AttachmentScope,
+                page: PaginationOptions,
+            ) -> DomainResult<PaginatedResult<Attachment>> {
+                let rows = scoped!(sqlx::query_as::<_, AttachmentRow>(sql::LIST), owner, scope)
+                    .bind(i64::from(page.limit))
+                    .bind(i64::from(page.offset));
+                let count = scoped!(sqlx::query_scalar::<_, i64>(sql::COUNT), owner, scope);
+                let (rows, total) =
+                    tokio::try_join!(rows.fetch_all(&self.pool), count.fetch_optional(&self.pool))
+                        .map_err(|err| {
+                            DomainError::internal("database.attachments.list.failed", err)
+                        })?;
+                let total = total.ok_or_else(|| missing(scope))?;
+                Ok(PaginatedResult {
+                    items: rows
+                        .into_iter()
+                        .map(|row| row.restore(scope))
+                        .collect::<DomainResult<_>>()?,
+                    total: u64::try_from(total).map_err(invalid)?,
+                })
+            }
+
+            async fn save(
+                &self,
+                scope: AttachmentScope,
+                edit: Edit,
+                item: &Attachment,
+            ) -> DomainResult<()> {
+                let record = item.record();
+                validate_save(edit, record, "attachment")?;
+                let mut tx = self.begin(edit.owner, scope, item).await?;
+                let changed = sqlx::query(sql::UPDATE_RECORD)
+                    .bind(edit.at.as_microsecond())
+                    .bind(record.deleted_at().map(|at| at.as_microsecond()))
+                    .bind(edit.owner)
+                    .bind(edit.id)
+                    .bind(edit.expected_revision)
+                    .bind(record.created_at().as_microsecond())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(write_error)?;
+                if changed.rows_affected() != 1 {
+                    return Err(stale());
+                }
+                let fields = metadata!(sqlx::query(sql::UPDATE), scope, item)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(write_error)?;
+                if fields.rows_affected() != 1 {
+                    return Err(stale());
+                }
+                tx.commit().await.map_err(write_error)
+            }
+        }
+    };
+}
+
+attachment_repository!(PgAttachmentRepository, Postgres, "BEGIN", "FOR SHARE");
+attachment_repository!(SqliteAttachmentRepository, Sqlite, "BEGIN IMMEDIATE", "");

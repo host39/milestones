@@ -14,6 +14,7 @@ use milestones_core::{
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
 
+use crate::repositories::attachments::AttachmentCascade;
 use crate::repositories::projects::row::{Counts, ProjectRow};
 pub(crate) use crate::repositories::projects::row::{parse_status, status};
 use crate::repositories::record::{color, stale, validate_create, validate_save};
@@ -228,6 +229,7 @@ macro_rules! project_repository {
                 }
                 if record.is_deleted() {
                     Self::cascade(&mut tx, edit).await?;
+                    tx.delete_attachments(edit, edit.id, None).await?;
                 }
                 tx.commit().await.map_err(write_error)
             }
