@@ -2,9 +2,9 @@ use axum::extract::{FromRequestParts, RawPathParams};
 use axum::http::header::IF_MATCH;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
-use jiff::Timestamp;
+use jiff::{Timestamp, civil::Date};
 use milestones_core::{
-    DEFAULT_PAGE_OFFSET, DEFAULT_PAGE_SIZE, DomainError, Edit, PaginationOptions,
+    DEFAULT_PAGE_OFFSET, DEFAULT_PAGE_SIZE, DomainError, DomainResult, Edit, PaginationOptions,
 };
 use milestones_middleware::HttpError;
 use serde::Deserialize;
@@ -42,7 +42,23 @@ impl Page {
     }
 }
 
-pub fn uuid(field: &str, value: &str) -> Result<Uuid, DomainError> {
+pub fn date(field: &str, value: Option<String>) -> DomainResult<Option<Date>> {
+    value
+        .map(|value| {
+            // Jiff accepts a datetime as a date. The wire format is exclusively YYYY-MM-DD.
+            value
+                .parse::<Date>()
+                .ok()
+                .filter(|day| day.to_string() == value)
+                .ok_or_else(|| {
+                    DomainError::validation("Enter a valid date in YYYY-MM-DD format.")
+                        .with_field(field)
+                })
+        })
+        .transpose()
+}
+
+fn uuid(field: &str, value: &str) -> Result<Uuid, DomainError> {
     Uuid::try_parse(value)
         .map_err(|_| DomainError::validation("Enter a valid ID.").with_field(field))
 }
@@ -59,6 +75,32 @@ impl<S: Send + Sync> FromRequestParts<S> for ResourceId {
             .map_err(|_| invalid())?;
         let (field, value) = params.iter().next().ok_or_else(invalid)?;
         Ok(Self(uuid(field, value)?))
+    }
+}
+
+pub struct TaskIds {
+    pub project_id: Uuid,
+    pub task_id: Uuid,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for TaskIds {
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
+        let params = RawPathParams::from_request_parts(parts, state)
+            .await
+            .map_err(|_| DomainError::validation("Enter valid IDs."))?;
+        let id = |field: &str| {
+            let (_, value) = params
+                .iter()
+                .find(|(key, _)| *key == field)
+                .ok_or_else(|| DomainError::validation("Enter a valid ID.").with_field(field))?;
+            uuid(field, value)
+        };
+        Ok(Self {
+            project_id: id("projectId")?,
+            task_id: id("taskId")?,
+        })
     }
 }
 

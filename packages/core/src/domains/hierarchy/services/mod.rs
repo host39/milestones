@@ -14,7 +14,7 @@ pub use crate::domains::hierarchy::services::dependency_service::DependencyServi
 pub use crate::domains::hierarchy::services::goal_service::{GoalPatch, GoalService};
 pub use crate::domains::hierarchy::services::label_service::LabelService;
 pub use crate::domains::hierarchy::services::project_service::{ProjectPatch, ProjectService};
-pub use crate::domains::hierarchy::services::work_service::WorkService;
+pub use crate::domains::hierarchy::services::work_service::{WorkPatch, WorkService};
 
 /// Keep returned entities and subsequent reads identical at the stores' microsecond precision.
 fn instant(at: Timestamp) -> DomainResult<Timestamp> {

@@ -27,3 +27,18 @@ pub mod present {
         T::deserialize(deserializer).map(Some)
     }
 }
+
+// Serde also accepts a single-key object for unit variants. Only strings are on the wire.
+pub mod present_enum {
+    use serde::de::IntoDeserializer;
+    use serde::{Deserialize, Deserializer};
+
+    pub use crate::fields::present::serialize;
+
+    pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+        deserializer: D,
+    ) -> Result<Option<T>, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        T::deserialize(value.into_deserializer()).map(Some)
+    }
+}

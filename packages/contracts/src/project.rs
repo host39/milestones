@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::fields::{color, present};
+use crate::fields::{color, present, present_enum};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -113,26 +113,14 @@ pub struct PatchProjectRequest {
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false)]
     pub archived: Option<bool>,
-    #[serde(default, with = "status", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        with = "present_enum",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false)]
     pub status: Option<ProjectStatusDto>,
-}
-
-// Serde also accepts a single-key object for unit variants. Only strings are on the wire.
-mod status {
-    use serde::de::IntoDeserializer;
-    use serde::{Deserialize, Deserializer};
-
-    use crate::ProjectStatusDto;
-    pub use crate::fields::present::serialize;
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<ProjectStatusDto>, D::Error> {
-        let value = String::deserialize(deserializer)?;
-        ProjectStatusDto::deserialize(value.into_deserializer()).map(Some)
-    }
 }
 
 #[cfg(test)]

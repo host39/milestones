@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use milestones_core::{
     DomainResult, Edit, Estimate, GoalService, Progress, ProjectFields, ProjectHeader,
     ProjectService, ProjectStatus, Record, TaskDetails, TaskStatus, WeightedProgress, WorkFields,
-    WorkHeader, WorkParent, WorkService,
+    WorkHeader, WorkParent, WorkPatch, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -84,8 +84,10 @@ async fn add_unweighted_tasks(
     work.update(
         steps,
         edit(step.record()),
-        step.fields().clone(),
-        TaskStatus::Done,
+        WorkPatch {
+            status: Some(TaskStatus::Done),
+            ..Default::default()
+        },
     )
     .await?;
     assert_eq!(projects.weighted_progress(owner, id).await?, None);
@@ -108,8 +110,10 @@ async fn check_progress(
     work.update(
         parent,
         edit(done.record()),
-        done.fields().clone(),
-        TaskStatus::Done,
+        WorkPatch {
+            status: Some(TaskStatus::Done),
+            ..Default::default()
+        },
     )
     .await?;
     let current = projects.get(owner, id).await?;

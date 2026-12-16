@@ -20,11 +20,11 @@ pub async fn guarded(
     item: &str,
     item_template: &str,
 ) {
-    for (path, methods) in [
-        (collection, &["get", "post"][..]),
-        (item, &["get", "patch", "delete"][..]),
+    let (collection_template, _) = item_template.rsplit_once('/').expect("item route");
+    for (path, template, methods) in [
+        (collection, collection_template, &["get", "post"][..]),
+        (item, item_template, &["get", "patch", "delete"][..]),
     ] {
-        let template = if path == item { item_template } else { path };
         for method in methods {
             assert_eq!(
                 openapi["paths"][template][method]["security"],
