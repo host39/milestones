@@ -8,6 +8,7 @@
 //! HTTP framework crates.
 
 pub mod attachment;
+pub mod changes;
 pub mod dependency;
 pub mod envelopes;
 pub mod error;
@@ -23,6 +24,7 @@ pub mod task;
 pub mod view;
 
 pub use crate::attachment::{AttachmentDto, PatchAttachmentRequest};
+pub use crate::changes::ChangesDto;
 pub use crate::dependency::{
     DependencyDto, DependencyEndpoint, DependencyKind, DependencyPath, DependencyRequest,
 };

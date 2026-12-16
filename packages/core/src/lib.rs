@@ -24,6 +24,7 @@ pub use crate::domains::hierarchy::{
     WorkParent, WorkPatch, WorkRepository, WorkScope, WorkService, search_words, title_key,
 };
 // Ports (interfaces implemented by adapters in other crates)
+pub use crate::domains::hierarchy::ChangeRepository;
 pub use crate::ports::logger::LogLevel;
 // Shared errors and types
 pub use crate::shared::constants::{DEFAULT_PAGE_OFFSET, DEFAULT_PAGE_SIZE};

@@ -26,6 +26,11 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
+        name: "owner_changes",
+        summary: "Per-owner cursor for committed planning changes",
+        omitted_columns: &[],
+    },
+    TableDoc {
         name: "search_documents",
         summary: "Normalized search terms for planning fields and label names",
         omitted_columns: &[],

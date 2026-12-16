@@ -5,6 +5,7 @@
 //! `DomainError::internal("database.<area>.<operation>.failed", error)`.
 
 mod attachments;
+mod changes;
 mod dependencies;
 mod goals;
 mod labels;
@@ -18,6 +19,7 @@ mod work_scope;
 pub use crate::repositories::attachments::{
     AttachmentState, PgAttachmentRepository, SqliteAttachmentRepository,
 };
+pub use crate::repositories::changes::{PgChangeRepository, SqliteChangeRepository};
 pub use crate::repositories::dependencies::{PgDependencyRepository, SqliteDependencyRepository};
 pub use crate::repositories::goals::{PgGoalRepository, SqliteGoalRepository};
 pub use crate::repositories::labels::{PgLabelRepository, SqliteLabelRepository};

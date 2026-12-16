@@ -226,6 +226,10 @@ async fn provider_issues_and_revokes_browser_sessions() {
     let projects = empty(&router, request("GET", PROJECTS).header(COOKIE, cookie)).await;
     assert_eq!(projects.status, StatusCode::BAD_REQUEST);
     assert_eq!(projects.body["code"], "VALIDATION_ERROR");
+    let changes = || request("GET", "/web/api/v1/changes?ownerId=other").header(COOKIE, cookie);
+    let rejected = empty(&router, changes()).await;
+    assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
+    assert_eq!(rejected.headers[CACHE_CONTROL], "private, no-store");
 
     unauthorized(&empty(&router, request("GET", ME).header(COOKIE, cookie)).await);
     assert_eq!(read(&router, ME, Some(token)).await.status, StatusCode::OK);
@@ -237,6 +241,7 @@ async fn provider_issues_and_revokes_browser_sessions() {
     );
     assert_eq!(store.all_sessions().len(), 1);
     unauthorized(&read(&router, ME, Some(token)).await);
+    unauthorized(&empty(&router, changes()).await);
     unauthorized(&empty(&router, request("GET", PROJECTS).header(COOKIE, cookie)).await);
     let expired = empty(&router, post(LOGOUT).header(COOKIE, cookie)).await;
     unauthorized(&expired);

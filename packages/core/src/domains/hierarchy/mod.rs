@@ -29,8 +29,8 @@ pub use crate::domains::hierarchy::filter::{
     TaskFilterPredicate, TaskNameTest, ViewFilter,
 };
 pub use crate::domains::hierarchy::repositories::{
-    AttachmentRepository, DependencyRepository, GoalRepository, LabelRepository, ProjectRepository,
-    ProjectScope, SearchRepository, ViewRepository, WorkRepository,
+    AttachmentRepository, ChangeRepository, DependencyRepository, GoalRepository, LabelRepository,
+    ProjectRepository, ProjectScope, SearchRepository, ViewRepository, WorkRepository,
 };
 pub use crate::domains::hierarchy::resources::{
     Attachment, AttachmentFields, AttachmentTarget, Label, LabelAssignment, LabelFields,

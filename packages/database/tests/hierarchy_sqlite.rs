@@ -173,6 +173,7 @@ async fn sqlite_baseline_can_migrate_and_revert_a_populated_hierarchy_twice() ->
         let count: i64 = query_scalar(
             "SELECT count(*) FROM sqlite_schema
              WHERE name IN ('records', 'goals', 'projects', 'work_items', 'attachments',
+                            'owner_changes', 'owner_record_inserted', 'owner_record_changed',
                             'search_documents', 'search_index', 'forget_document',
                             'index_document', 'unindex_document', 'reindex_document',
                             'project_views', 'project_views_order_idx',

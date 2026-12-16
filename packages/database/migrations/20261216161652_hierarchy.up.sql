@@ -254,3 +254,26 @@ CREATE TRIGGER forget_document
 AFTER UPDATE OF deleted_at ON records
 FOR EACH ROW WHEN (NEW.kind IN ('goal', 'project', 'task', 'label') AND OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL)
 EXECUTE FUNCTION forget_document();
+
+CREATE TABLE owner_changes (
+  revision bigint NOT NULL CHECK (revision > 0),
+  owner_id uuid   PRIMARY KEY REFERENCES auth.users (id) ON DELETE CASCADE
+);
+
+-- Acquire the owner lock after all hierarchy locks, including bulk tombstones.
+-- Concurrent commits serialize here. Bigint overflow aborts the whole commit.
+CREATE FUNCTION advance_owner_cursor() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' AND OLD.revision = NEW.revision THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO owner_changes (owner_id, revision) VALUES (NEW.owner_id, 1)
+  ON CONFLICT (owner_id) DO UPDATE SET revision = owner_changes.revision + 1;
+  RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER advance_owner_cursor
+AFTER INSERT OR UPDATE ON records
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION advance_owner_cursor();

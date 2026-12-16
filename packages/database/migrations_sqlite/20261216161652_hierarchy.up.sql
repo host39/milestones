@@ -261,3 +261,22 @@ WHEN NEW.kind IN ('goal', 'project', 'task', 'label') AND OLD.deleted_at IS NULL
 BEGIN
     DELETE FROM search_documents WHERE owner_id = NEW.owner_id AND id = NEW.id;
 END;
+
+-- The single SQLite writer already serializes changes. STRICT prevents an
+-- overflowing increment from silently turning the integer cursor into a REAL.
+CREATE TABLE owner_changes (
+    owner_id BLOB NOT NULL PRIMARY KEY CHECK (length(owner_id) = 16 AND owner_id <> zeroblob(16)),
+    revision INTEGER NOT NULL CHECK (revision > 0)
+) STRICT;
+
+CREATE TRIGGER owner_record_inserted AFTER INSERT ON records
+BEGIN
+    INSERT INTO owner_changes (owner_id, revision) VALUES (NEW.owner_id, 1)
+    ON CONFLICT (owner_id) DO UPDATE SET revision = revision + 1;
+END;
+
+CREATE TRIGGER owner_record_changed AFTER UPDATE OF revision ON records
+WHEN OLD.revision <> NEW.revision
+BEGIN
+    UPDATE owner_changes SET revision = revision + 1 WHERE owner_id = NEW.owner_id;
+END;

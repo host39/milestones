@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use milestones_core::{
-    DependencyService, GoalService, LabelService, ProjectService, SearchService, ViewService,
-    WorkService,
+    ChangeRepository, DependencyService, GoalService, LabelService, ProjectService, SearchService,
+    ViewService, WorkService,
 };
 use milestones_database::DbPool;
 
@@ -12,6 +12,7 @@ use crate::config::AppConfig;
 #[derive(Clone)]
 pub struct AppState {
     pub attachments: Option<Arc<crate::LocalAttachments>>,
+    pub changes: Arc<dyn ChangeRepository>,
     pub config: Arc<AppConfig>,
     pub db: DbPool,
     pub dependencies: Arc<DependencyService>,
