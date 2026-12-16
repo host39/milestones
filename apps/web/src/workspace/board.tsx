@@ -11,13 +11,14 @@ type Preview = { item: Card; point: DragPosition; target?: Target };
 type Props<T extends Card> = {
   items: T[];
   label?: (status: Status) => string;
-  addLabel: string;
+  addLabel?: string;
   sorted?: boolean;
+  busy?: boolean;
   limit?: number;
   canAdd?: (status: Status) => boolean;
   canMove?: (item: T, status: Status) => boolean;
-  add: (status: Status) => void;
-  move: (item: T, status: Status, place: Placement) => void;
+  add?: (status: Status) => void;
+  move?: (item: T, status: Status, place: Placement) => void | Promise<void>;
   card: (item: T, drag: DragHandlers) => ReactNode;
 };
 
@@ -66,6 +67,7 @@ export function Board<T extends Card>({
   label,
   addLabel,
   sorted = false,
+  busy = false,
   limit,
   canAdd,
   canMove,
@@ -79,6 +81,7 @@ export function Board<T extends Card>({
   const lastShift = useRef(0);
 
   function dropTarget(item: T, point: DragPosition) {
+    if (!move || busy) return;
     const target = targetAt(board.current, item, point, sorted);
     if (target && canMove?.(item, target.status) !== false) return target;
   }
@@ -98,18 +101,26 @@ export function Board<T extends Card>({
     },
     drop(item, point) {
       const target = dropTarget(item, point);
-      if (target) move(item, target.status, { before: target.before });
+      if (target) void move?.(item, target.status, { before: target.before });
     },
     clear: () => setPreview(undefined),
   });
+
+  function dragHandlers(item: T, allowTouch = true) {
+    if (!move) return {};
+    const handlers = drag(item, allowTouch);
+    return busy ? { ...handlers, onPointerDown: undefined } : handlers;
+  }
+
   function scroll(direction: number) {
     const scroller = board.current;
     if (scroller) scroller.scrollBy({ left: direction * scroller.clientWidth });
   }
 
-  function applyMove(item: T, target: Target) {
-    move(item, target.status, { before: target.before });
+  async function applyMove(item: T, target: Target) {
+    if (!move || busy) return;
     setMoveMenu(undefined);
+    await move(item, target.status, { before: target.before });
     requestAnimationFrame(() => {
       const grip = Array.from(
         board.current?.querySelectorAll<HTMLButtonElement>("[data-board-grip]") ?? []
@@ -141,7 +152,7 @@ export function Board<T extends Card>({
       <div className="board" ref={board}>
         {statuses.map((status) => {
           const column = items.filter((item) => item.status === status);
-          const highlighted = preview?.target?.status === status;
+          const highlighted = Boolean(move && !busy && preview?.target?.status === status);
           return (
             <section
               key={status}
@@ -162,30 +173,35 @@ export function Board<T extends Card>({
                     key={item.id}
                     data-board-card={item.id}
                     className="board-card"
-                    data-moving={preview?.item.id === item.id}
+                    data-moving={Boolean(move && !busy && preview?.item.id === item.id)}
                     data-before={highlighted && preview?.target?.before === item.id}
                   >
-                    {card(item, drag(item, false))}
-                    <button
-                      type="button"
-                      className="icon-button board-grip"
-                      data-board-grip={item.id}
-                      aria-label={`Move ${item.title}`}
-                      aria-expanded={moveMenu === item.id}
-                      title="Drag or use arrow keys"
-                      {...drag(item)}
-                      onClick={() => setMoveMenu(moveMenu === item.id ? undefined : item.id)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Escape") setMoveMenu(undefined);
-                        const target = keyboardTarget(event.key, item, items, sorted);
-                        if (!target || canMove?.(item, target.status) === false) return;
-                        event.preventDefault();
-                        applyMove(item, target);
-                      }}
-                    >
-                      <GripVertical size={16} />
-                    </button>
-                    {moveMenu === item.id && (
+                    {card(item, dragHandlers(item, false))}
+                    {move && (
+                      <button
+                        type="button"
+                        className="icon-button board-grip"
+                        data-board-grip={item.id}
+                        aria-label={`Move ${item.title}`}
+                        aria-expanded={moveMenu === item.id}
+                        aria-disabled={busy || undefined}
+                        title="Drag or use arrow keys"
+                        {...dragHandlers(item)}
+                        onClick={() => {
+                          if (!busy) setMoveMenu(moveMenu === item.id ? undefined : item.id);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") setMoveMenu(undefined);
+                          const target = keyboardTarget(event.key, item, items, sorted);
+                          if (!target || canMove?.(item, target.status) === false) return;
+                          event.preventDefault();
+                          void applyMove(item, target);
+                        }}
+                      >
+                        <GripVertical size={16} />
+                      </button>
+                    )}
+                    {move && !busy && moveMenu === item.id && (
                       <div className="board-move">
                         <label>
                           Move to
@@ -228,8 +244,10 @@ export function Board<T extends Card>({
                     )}
                   </div>
                 ))}
-                {highlighted && !preview?.target?.before && <span className="board-insert" />}
-                {canAdd?.(status) !== false && (
+                {!sorted && highlighted && !preview?.target?.before && (
+                  <span className="board-insert" />
+                )}
+                {add && addLabel && canAdd?.(status) !== false && (
                   <button type="button" className="add-row" onClick={() => add(status)}>
                     <Plus size={14} /> {addLabel}
                   </button>
@@ -239,7 +257,7 @@ export function Board<T extends Card>({
           );
         })}
       </div>
-      {preview && (
+      {move && !busy && preview && (
         <div
           className="drag-preview"
           aria-hidden="true"
