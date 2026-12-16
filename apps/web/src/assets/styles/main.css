@@ -210,7 +210,7 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .detail-section { border-bottom: 1px solid var(--ms-line); padding: 0.6rem 0; font-size: 0.8rem; }
 .detail-section header { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.3rem; }
 .detail-section h2 { font-size: 0.94rem; }
-.detail-section .progress { max-width: 6rem; }
+.detail-section .progress { width: 6rem; }
 .detail-section p { overflow-wrap: anywhere; }
 .detail-section ul { padding-left: 1.1rem; list-style-type: disc; }
 .detail-section :is(p, ul, ol, pre) + :is(p, ul, ol, pre) { margin-top: 0.5rem; }

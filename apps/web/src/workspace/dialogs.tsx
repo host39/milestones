@@ -1,5 +1,12 @@
 import { Modal, submitTitle } from "@web/workspace/controls";
-import { layouts, type Project, type Task, type Workspace } from "@web/workspace/model";
+import {
+  canMoveProject,
+  layouts,
+  type Project,
+  statuses,
+  type Task,
+  type Workspace,
+} from "@web/workspace/model";
 import { goalUrl, projectUrl } from "@web/workspace/navigation";
 import { ArrowDown, ArrowUp, Command, FileText, Goal, Plus, Search, Sparkles } from "lucide-react";
 import { useState } from "react";
@@ -414,16 +421,20 @@ export function ProjectOptions({
       Project Status
       <select
         value={project.status}
+        disabled={project.status === "Done"}
+        title="Completes when all tasks are done."
         onChange={(event) =>
           save({
             ...project,
-            status: (["Todo", "In Progress", "Done"] as const)[event.currentTarget.selectedIndex],
+            status: statuses[event.currentTarget.selectedIndex],
           })
         }
       >
-        <option value="Todo">Icebox</option>
-        <option>In Progress</option>
-        <option>Done</option>
+        {statuses.map((status) => (
+          <option key={status} value={status} disabled={!canMoveProject(project, status)}>
+            {status === "Todo" ? "Icebox" : status}
+          </option>
+        ))}
       </select>
     </label>
   );

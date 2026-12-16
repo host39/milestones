@@ -4,6 +4,7 @@ import { type Kind, ProjectOptions } from "@web/workspace/dialogs";
 import { FilterBar, filterProjects, filterTasks } from "@web/workspace/filters";
 import { GoalCounts } from "@web/workspace/home";
 import {
+  canMoveProject,
   fields,
   type Goal as GoalData,
   layouts,
@@ -314,7 +315,9 @@ export function ProjectScreen({
             items={projectList}
             label={(status) => (status === "Todo" ? "Icebox" : status)}
             addLabel="Add Project"
-            add={() => add("Project")}
+            canAdd={(status) => status !== "Done"}
+            canMove={canMoveProject}
+            add={(status) => add("Project", undefined, status)}
             move={(item, status, place) => editProject({ ...item, status }, place)}
             card={(item, drag) => <ProjectCard project={item} data={data} drag={drag} />}
           />

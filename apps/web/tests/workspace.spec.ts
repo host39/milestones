@@ -44,6 +44,101 @@ test("creates a goal, project, view and task and keeps edits after reload", asyn
   await expect(page.getByRole("button", { name: "Cut Timber", exact: true })).toBeVisible();
 });
 
+test("tracks goal, project, task and leaf subtask completion across views", async ({ page }) => {
+  await page.goto("/#/goals");
+  await page.getByRole("button", { name: "New Goal" }).click();
+  await page.getByLabel("Goal Name").fill("Wellbeing");
+  await page.getByRole("button", { name: "Create Goal" }).click();
+  const goalPath = page.url();
+  const counts = page.locator(".project-header .goal-counts");
+
+  await page.getByRole("button", { name: "New Project" }).click();
+  await page.getByLabel("Project Name").fill("Physical Health");
+  await page.getByRole("button", { name: "Create Project" }).click();
+  const planPath = page.url();
+  await page.goto(goalPath);
+  await expect(counts).toHaveText("1Open0In Progress0Completed");
+  await expect(page.locator(".project-header").getByRole("progressbar")).toHaveCount(0);
+  const moveProject = page.getByRole("button", { name: "Move Physical Health", exact: true });
+  await moveProject.click();
+  await expect(
+    page.getByLabel("Move Physical Health to status").getByRole("option", { name: "Done" })
+  ).toBeDisabled();
+
+  await page.goto(planPath);
+  await page.getByText("Display", { exact: true }).click();
+  const status = page.getByLabel("Project Status");
+  await expect(status).toHaveValue("Todo");
+  await expect(status.getByRole("option", { name: "Done" })).toBeDisabled();
+  await page.getByText("Display", { exact: true }).click();
+
+  await page.getByRole("button", { name: "New Task" }).click();
+  await page.getByLabel("Task Name").fill("Exercise");
+  await page.getByRole("button", { name: "Create Task" }).click();
+  const details = page.getByRole("complementary", { name: "Task details" });
+  const exercisePath = page.url();
+  await expect(details.getByLabel("Start for Exercise")).toHaveValue("");
+  await expect(details.getByLabel("Due for Exercise")).toHaveValue("");
+  const time = details.getByLabel("Time Tracked (Minutes) for Exercise");
+  await expect(time).toHaveValue("");
+  await time.fill("35");
+  await time.press("Enter");
+
+  await details.getByLabel("New subtask").fill("Take a walk");
+  await details.getByRole("button", { name: "Add subtask" }).click();
+  await expect(details.getByRole("progressbar", { name: "0 of 1 complete" })).toBeVisible();
+  await details.getByRole("checkbox", { name: "Take a walk" }).check();
+  await expect(details.getByRole("progressbar", { name: "1 of 1 complete" })).toBeVisible();
+  await expect(details.getByLabel("Status for Exercise")).toHaveValue("Todo");
+  await details.getByRole("button", { name: "Close task details" }).click();
+
+  await page.getByRole("checkbox", { name: "Mark Exercise done" }).click();
+  await expect(page.getByRole("checkbox", { name: "Mark Exercise todo" })).toBeChecked();
+  await page.goto(goalPath);
+  await expect(counts).toHaveText("0Open0In Progress1Completed");
+  const done = page.getByRole("region", { name: "Done", exact: true });
+  await expect(done.getByRole("link", { name: "Physical Health" })).toBeVisible();
+  await moveProject.press("ArrowLeft");
+  await expect(done.getByRole("link", { name: "Physical Health" })).toBeVisible();
+  await page.reload();
+  await expect(counts).toHaveText("0Open0In Progress1Completed");
+
+  await page.goto(exercisePath);
+  await expect(time).toHaveValue("35");
+  await expect(details.getByRole("checkbox", { name: "Take a walk" })).toBeChecked();
+  await details.getByRole("button", { name: "Close task details" }).click();
+  await page.getByText("Display", { exact: true }).click();
+  await expect(status).toHaveValue("Done");
+  await expect(status).toBeDisabled();
+  await page.getByText("Display", { exact: true }).click();
+
+  await page.getByRole("button", { name: "New Task" }).click();
+  await page.getByLabel("Task Name").fill("Stretch");
+  await page.getByRole("button", { name: "Create Task" }).click();
+  const goalLink = page.locator("main").getByRole("link", { name: "Wellbeing", exact: true });
+  await goalLink.click();
+  await expect(counts).toHaveText("0Open1In Progress0Completed");
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(counts).toHaveText("0Open0In Progress1Completed");
+
+  await page.goto(planPath);
+  await page.getByRole("link", { name: "Board", exact: true }).click();
+  await page.getByRole("button", { name: "Move Exercise", exact: true }).press("ArrowLeft");
+  await page.getByRole("link", { name: "Roadmap", exact: true }).click();
+  await expect(page.getByRole("progressbar", { name: "0 of 1 complete" })).toBeVisible();
+  await goalLink.click();
+  await page.reload();
+  await expect(counts).toHaveText("0Open1In Progress0Completed");
+
+  const active = page.getByRole("region", { name: "In Progress", exact: true });
+  await active.getByRole("button", { name: "Add Project" }).click();
+  await page.getByLabel("Project Name").fill("Mental Health");
+  await page.getByRole("button", { name: "Create Project" }).click();
+  await goalLink.click();
+  await expect(counts).toHaveText("0Open2In Progress0Completed");
+  await expect(done.getByRole("button", { name: "Add Project" })).toHaveCount(0);
+});
+
 test("supports the keyboard palette, selection and date editing", async ({ page }) => {
   await page.goto("/#/goals/homelab");
   const selected = page.getByRole("checkbox", { name: "Select project Offsite Backups" });
