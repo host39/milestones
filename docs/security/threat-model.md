@@ -1,0 +1,79 @@
+# Milestones Threat Model
+
+The current web app and Tauri shells store sample workspace edits locally. Anyone with access to that browser or app profile can read those edits. Use sample data only. The Rust API provides health checks and documentation. Account sign-in, project storage and integrations are planned.
+
+Use the [security policy](../../SECURITY.md) to report concerns privately. Update this model when a change introduces an entry point, changes who can read or write data, or implements a control. The [security baseline][6] tracks verification against OWASP ASVS Level 2.
+
+## Assets and Actors
+
+- **Users** own goals, projects, tasks, attachments, history, settings and backups. Future collaborators should see only the projects shared with them. Treat anonymous callers and other accounts as untrusted.
+- **Operators** control the host, network, database, storage, logs and recovery copies. They protect service availability, credentials and encryption keys. The planned API processes readable project data, so users must trust the server operator.
+- **Delegated clients** include Taskies devices, MCP clients and the assistant. Each may act only within a user's grant. External identity providers, Habits and AI providers have separate operators and data policies.
+- **Maintainers and CI** build and distribute software. Protect source integrity, release credentials and artifacts from untrusted contributions and dependencies.
+
+## Entry Points and Trust Boundaries
+
+| Entry point | Where trust changes |
+| --- | --- |
+| Web app and native clients | Browser and Tauri webviews handle local data. The native bridge crosses into OS permissions and storage. A future account cache must also isolate servers and users on the same device. |
+| HTTP API | Clients reach the server directly or through an operator's proxy or gateway. Public routes include `/`, `/health`, `/health/ready`, `/doc` and `/ui`. Future account requests, live updates, sync and uploads require the API to verify identity and access. |
+| API documentation | [Swagger UI](../openapi.md) loads scripts and styles from jsDelivr. The browser trusts this external provider when rendering the API documentation. |
+| Database and files | The API connects to PostgreSQL with verified TLS by default outside local development. Operators run migrations separately. SQLite, file storage and backup jobs will also hold private data outside the request lifecycle. |
+| Backups | An account export leaves server control. Every imported archive crosses back into trusted storage, even when produced by Milestones. Operators also manage separate database and file backups. |
+| Sign-in and integrations | OIDC responses, proxy identity headers, linked records and provider responses cross administrative boundaries. Taskies devices will run sync. Milestones clients will read Habits summaries. |
+| MCP server and assistant | External tools and model proposals will enter the same service layer as the REST API. A model's output cannot grant permission. |
+| Builds and deployment | Source and dependencies enter CI. Artifacts move to self-hosted servers and devices. The current [container](../deployment-container.md) serves the API separately from the static web bundle. [Lambda](../deployment-lambda.md) is optional. |
+
+## Threats and Mitigations
+
+**Partial** means the named control exists and work remains. **Planned** means the control is a requirement for a future feature. The linked issues track the remaining work.
+
+### Accounts and Clients
+
+| Threat | Mitigation | Status and tracking |
+| --- | --- | --- |
+| Development settings expose account data | [Production configuration](../env.md) rejects disabled authentication. The current verifier is a placeholder. Mount the [rsauth](../adr/005-authentication-with-rsauth.md) router and guard before exposing private routes. | Partial [#5][5] |
+| SQLite deployments lack equivalent account protection | The current rsauth database adapter targets PostgreSQL. Require SQLite support in rsauth and verify sign-in, revocation and account isolation on both databases before offering SQLite. Keep all credential handling in rsauth. | Planned [#5][5] |
+| Repeated sign-in, reset or token requests disrupt access | Use rsauth with database-backed account and address limits, temporary lockouts, generic responses and audit events. | Planned [#32][32], [#34][34] |
+| Stolen sessions or credentials retain access | Use expiring, revocable sessions. Hash stored session and personal access tokens. Scope personal tokens and display them only at creation. Use Secure, HttpOnly, SameSite cookies with CSRF protection for cookie-authenticated requests. | Planned [#5][5], [#6][6] |
+| External sign-in associates the wrong account | Use OIDC authorization code flow with PKCE. Verify issuer, audience, state, nonce and redirect URI. Bind identity to issuer and subject. Accept forward-auth headers only from configured web proxies, disabled by default. | Planned [#18][18] |
+| One account sees or changes another's work | Check owner, membership and scope on each object, including bulk operations, downloads and live streams. Test isolation on both databases and through delegated clients. | Planned [#5][5], [#19][19] |
+| Web content or an old cache exposes private data | The API supports configured CORS origins. Restrict origins, enforce security headers, sanitise Markdown and isolate cached data by server and account. Clear private caches on sign-out. | Partial [#6][6], [#8][8] |
+| Untrusted documentation assets affect visitors | Bundle Swagger UI assets locally and apply a restrictive Content Security Policy (CSP) to the documentation. | Planned [#6][6] |
+| Device access exposes credentials or privileged commands | Tauri shells already restrict capabilities and set a CSP. Use Android Keystore and equivalent platform secret stores, validate bridge inputs and app links, and use the system browser for sign-in. | Partial [#6][6], [#15][15], [#18][18] |
+
+### Storage and Recovery
+
+| Threat | Mitigation | Status and tracking |
+| --- | --- | --- |
+| Database or file access exposes private data at rest | Operators must restrict database roles and file access and encrypt volumes, object storage and recovery copies. Store encryption keys separately from protected data. | Planned [#6][6], [#36][36] |
+| Integration secrets leak through storage or output | Encrypt provider keys and OIDC secrets with a separately configured key. Exclude secrets from logs, exports, tool results and API responses. Keep linked-app sessions on devices. | Planned [#6][6], [#14][14], [#17][17] |
+| Malformed requests or uploads damage data or exhaust resources | Validate input, bind SQL parameters and bound requests, query sizes and uploads. Check file types and quotas, authorise each download and serve untrusted content as attachments. | Planned [#5][5], [#6][6] |
+| Exports disclose data or restores corrupt existing work | Restrict downloads to the owner. Offer authenticated encryption and warn about plaintext archives. Validate format, paths, expanded size and checksums before atomic restore. Confirm replacement and roll back on failure or cancellation. | Planned [#13][13] |
+| Changes go unattributed or logs expose personal data | Keep item history separate from an append-only security audit log. Record actor, time and outcome for sign-in, session, access and backup events. Restrict audit access to administrators, redact sensitive fields and enforce retention. | Planned [#31][31], [#34][34] |
+
+### Integrations and Distribution
+
+| Threat | Mitigation | Status and tracking |
+| --- | --- | --- |
+| Sync overwrites changes or duplicates completions | Verify link scope, revisions and replay handling. Preserve deletion markers and count each occurrence once. Leave linked habit history in Habits. | Planned [#14][14], [#26][26] |
+| Provider requests reach unintended destinations | Use a shared HTTP client with TLS verification, destination and redirect checks, timeouts and response limits. Require explicit operator approval for private network destinations. | Planned [#6][6], [#17][17], [#18][18] |
+| An MCP client exceeds the user's grant | Keep MCP off by default. Require OAuth or scoped tokens, rate-limit calls, apply service permissions to each tool and log actions. | Planned [#16][16] |
+| Model input causes unwanted edits or provider disclosure | Treat task content and attachments as untrusted data. Explain provider sharing, honour project exclusions, preview changes, require confirmation for destructive or bulk actions and support undo. | Planned [#16][16], [#17][17] |
+| A compromised build or runtime affects users | The [API image](../../apps/api/Dockerfile) runs as a non-root user and [CI](../../.github/workflows/code-quality.yml) pins actions by commit. Add dependency and static analysis gates, isolate signing credentials, generate a software bill of materials and sign releases. | Partial [#6][6], [#15][15], [#36][36] |
+
+[5]: https://github.com/host39/milestones/issues/5
+[6]: https://github.com/host39/milestones/issues/6
+[8]: https://github.com/host39/milestones/issues/8
+[13]: https://github.com/host39/milestones/issues/13
+[14]: https://github.com/host39/milestones/issues/14
+[15]: https://github.com/host39/milestones/issues/15
+[16]: https://github.com/host39/milestones/issues/16
+[17]: https://github.com/host39/milestones/issues/17
+[18]: https://github.com/host39/milestones/issues/18
+[19]: https://github.com/host39/milestones/issues/19
+[26]: https://github.com/host39/milestones/issues/26
+[31]: https://github.com/host39/milestones/issues/31
+[32]: https://github.com/host39/milestones/issues/32
+[34]: https://github.com/host39/milestones/issues/34
+[36]: https://github.com/host39/milestones/issues/36
