@@ -21,13 +21,13 @@ Milestones is a self-hosted tool for managing long-term projects, in the spirit 
 - **Tasks**: the work inside a project, with optional dates.
 - **Subtasks**: one level under a task, with no children of their own.
 
-Projects can be shown as a table, a Kanban board or a Gantt chart. Tasks are planned to sync both ways with [Taskies](https://github.com/host39/taskies), so day-to-day work happens there and the long-term plan lives here. A Rust API, a web app and an Android app are planned.
+The Tauri sample includes table, Kanban and Gantt views. Two-way task sync is planned so day-to-day work in Taskies can stay linked to the long-term plan in Milestones. [Taskies](https://github.com/host39/taskies)
 
 ---
 
 ## Status
 
-The starter apps and API are in place. Project management features are still in planning. The roadmap and order of work are in [#2](https://github.com/host39/milestones/issues/2).
+The browser workspace uses RSAuth and PostgreSQL to sign in and create goals, projects and tasks. The repository also includes Tauri 2 shells for desktop, Android and iOS. [Roadmap #2](https://github.com/host39/milestones/issues/2)
 
 To report a vulnerability privately, follow the [security policy](./SECURITY.md).
 
@@ -45,6 +45,7 @@ Logos, icons, colours and social images are in [`docs/brand`](docs/brand/README.
 - Node.js 22 (see `.nvmrc`) and pnpm 10
 - Docker (for the local Postgres database)
 - Make (optional, recommended)
+- OpenSSL (for the local HTTPS web server)
 - Optional: [`watchexec`](https://github.com/watchexec/watchexec) (`cargo install --locked watchexec-cli`) to restart the API on change
 
 ---
@@ -53,16 +54,16 @@ Logos, icons, colours and social images are in [`docs/brand`](docs/brand/README.
 
 ```bash
 make setup          # install, create local env files, start Postgres, migrate + seed
-make dev            # Postgres, API on :3000 + web on :4000
+make dev            # Postgres, API on :3000 + web at https://localhost:4000
 ```
 
-Open <http://localhost:4000> to try the sample workspace. Run `make dev-web` for the web UI or `make dev-desktop` for Tauri without starting the API. The sample workspace stores edits in the current browser or app. The OpenAPI document is at <http://localhost:3000/doc> and Swagger UI at <http://localhost:3000/ui>.
+Open <https://localhost:4000> to sign in. `make dev` generates a localhost HTTPS certificate that your browser may ask you to approve. Use `AUTH_SETUP_TOKEN` from `apps/api/.env.local` when creating the first administrator. Run `make dev-desktop` to try the local Tauri sample. The OpenAPI document is at <http://localhost:3000/doc> and Swagger UI at <http://localhost:3000/ui>.
 
 For a single app:
 
 ```bash
 make dev-api        # starts Postgres, API only on :3000
-make dev-web        # web only on :4000
+make dev-web-https  # HTTPS web only, using an API already running on :3000
 ```
 
 ---
@@ -78,7 +79,8 @@ make dev-web        # web only on :4000
 | `make api-env` | Create the local API env file with fresh authentication secrets |
 | `make dev` | Start Postgres, then run API + web in parallel |
 | `make dev-api` | Start Postgres, then run the API only |
-| `make dev-web` | Run the web dev server only |
+| `make dev-web-https` | Run the HTTPS web dev server with the loopback API proxy |
+| `make dev-web` | Run the HTTP web dev server for Tauri |
 | `make migrate` | Apply migrations + readonly grants |
 | `make seed` | Apply local SQL seed files |
 | `make migrations` | Scaffold a migration pair (`name=create_widgets`) |
@@ -109,7 +111,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | Path | Package | Responsibility |
 | --- | --- | --- |
 | `apps/api` | `milestones-api` | axum HTTP adapter; composition root, OpenAPI routes, server and Lambda entrypoints |
-| `apps/web` | `@milestones/web` | Rsbuild + React Router SPA (minimal placeholder); the UI every Tauri app loads |
+| `apps/web` | `@milestones/web` | Rsbuild and React Router UI shared by the browser and Tauri shells |
 | `apps/dap` | `milestones-dap` + `@milestones/dap` | Tauri 2 shell for Linux, Windows, macOS ([README](./apps/dap/README.md)) |
 | `apps/apk` | `milestones-apk` + `@milestones/apk` | Tauri 2 shell for Android ([README](./apps/apk/README.md)) |
 | `apps/ios` | `milestones-ios` + `@milestones/ios` | Tauri 2 shell for iOS, builds only on macOS ([README](./apps/ios/README.md)) |
