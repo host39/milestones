@@ -69,6 +69,7 @@ export async function setup(page: Page, layout: "board" | "table" = "board") {
     orderedRevision: undefined as string | undefined,
     order: [task.id, ...others.map((item) => item.id)],
     archived: false,
+    beforeTaskPage: Promise.resolve(),
     sort: [] as ViewDto["sort"],
     statusWrites: [] as { ifMatch: string; input: PatchTaskRequest }[],
     writes: [] as { ifMatch: string; input: MoveTaskRequest }[],
@@ -96,8 +97,9 @@ export async function setup(page: Page, layout: "board" | "table" = "board") {
     const items = archived === server.archived ? [{ ...project, archived }] : [];
     return route.fulfill({ json: { items, total: items.length } });
   });
-  await page.route(`${projectPath}/views/*/tasks?*`, (route) => {
+  await page.route(`${projectPath}/views/*/tasks?*`, async (route) => {
     const active = route.request().url().includes(`${path}/tasks?`);
+    if (active) await server.beforeTaskPage;
     const initial = [server.task, ...others];
     const items = active
       ? server.order.map((id) => initial.find((item) => item.id === id))

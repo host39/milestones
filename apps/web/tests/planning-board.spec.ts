@@ -201,8 +201,16 @@ test("sorted Board moves only across lanes using the task revision", async ({ pa
   await page.goto(url);
   const progress = lane(page, "In Progress");
   const todoGrip = lane(page, "Todo").getByRole("button", { name: `Move ${task.title}` });
+  await expect(todoGrip).toBeEnabled();
+  const refresh = Promise.withResolvers<void>();
+  server.beforeTaskPage = refresh.promise;
+  const loading = page.waitForRequest((request) => request.url().includes(`${boardPath}/tasks?`));
   await todoGrip.press("ArrowRight");
+  await loading;
+  await expect(todoGrip).toBeFocused();
   const grip = progress.getByRole("button", { name: `Move ${task.title}` });
+  await expect(grip).toHaveCount(0);
+  refresh.resolve();
   await expect(grip).toBeFocused();
   await grip.press("ArrowDown");
   await expect(progress.locator("[data-board-card]").first()).toHaveAttribute(
@@ -237,6 +245,33 @@ test("sorted Board moves only across lanes using the task revision", async ({ pa
   await page.goto(`${url}?filter=status%3Adone`);
   await expect(done.getByRole("button", { name: task.title, exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
+});
+
+test("a delayed Board move preserves focus when the user moves away", async ({ page }) => {
+  const server = await setup(page);
+  server.sort = [{ field: "title", direction: "asc" }];
+  await page.goto(url);
+  const grip = lane(page, "Todo").getByRole("button", { name: `Move ${task.title}` });
+  await expect(grip).toBeEnabled();
+  const refresh = Promise.withResolvers<void>();
+  server.beforeTaskPage = refresh.promise;
+  const loading = page.waitForRequest((request) => request.url().includes(`${boardPath}/tasks?`));
+
+  await grip.press("ArrowRight");
+  await loading;
+  const home = page.getByRole("link", { name: "Home", exact: true });
+  await home.focus();
+  refresh.resolve();
+
+  const moved = lane(page, "In Progress").getByRole("button", { name: `Move ${task.title}` });
+  await expect(moved).toBeEnabled();
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      })
+  );
+  await expect(home).toBeFocused();
 });
 
 test("a stale sorted lane change retains the intended status for review", async ({ page }) => {
