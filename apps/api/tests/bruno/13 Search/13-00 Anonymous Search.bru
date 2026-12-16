@@ -1,0 +1,29 @@
+meta {
+  name: 13-00 Anonymous Search
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/search?q=planning
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-search
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-search
+}
+
+docs {
+  **Endpoint:** GET /api/v1/search
+
+  **This test verifies:** Indexed planning search requires authentication.
+}
