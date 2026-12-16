@@ -1,0 +1,30 @@
+meta {
+  name: 14-01 Anonymous Change Stream
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/v1/changes/stream
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-change-stream
+  Accept: text/event-stream
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-change-stream
+}
+
+docs {
+  **Endpoint:** GET /api/v1/changes/stream
+
+  **This test verifies:** The self-hosted endpoint requires authentication before opening an event stream.
+}

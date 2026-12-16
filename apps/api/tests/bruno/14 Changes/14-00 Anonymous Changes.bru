@@ -1,0 +1,29 @@
+meta {
+  name: 14-00 Anonymous Changes
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/changes
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-changes
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-changes
+}
+
+docs {
+  **Endpoint:** GET /api/v1/changes
+
+  **This test verifies:** Reading the planning change cursor requires authentication.
+}
