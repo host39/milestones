@@ -1,13 +1,14 @@
 //! All view writes serialize on the live project record. Read archive state in
 //! a fresh statement after the lock, including when a concurrent archive just committed.
 
+mod ordering;
 mod row;
 mod sql;
 
 use async_trait::async_trait;
 use milestones_core::{
     DomainError, DomainResult, Edit, NewView, PaginatedResult, PaginationOptions, ProjectHeader,
-    ProjectView, ViewChange, ViewRepository,
+    ProjectView, TaskMove, ViewChange, ViewRepository, WorkHeader,
 };
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
@@ -131,7 +132,7 @@ macro_rules! view_repository {
                 check(result.rows_affected())
             }
 
-            async fn save(
+            async fn save_record(
                 tx: &mut Transaction<'_, $db>,
                 edit: Edit,
                 view: &ProjectView,
@@ -147,8 +148,15 @@ macro_rules! view_repository {
                     .execute(&mut **tx)
                     .await
                     .map_err(write_error)?;
-                check(result.rows_affected())?;
-                if !record.is_deleted() {
+                check(result.rows_affected())
+            }
+
+            async fn save(tx: &mut Transaction<'_, $db>, edit: Edit, view: &ProjectView) -> DomainResult<()> {
+                Self::save_record(tx, edit, view).await?;
+                if view.record().is_deleted() {
+                    sqlx::query("DELETE FROM view_task_order WHERE owner_id = $1 AND project_id = $2 AND view_id = $3")
+                        .bind(edit.owner).bind(view.project_id()).bind(edit.id).execute(&mut **tx).await.map_err(write_error)?;
+                } else {
                     let updated = fields!(sqlx::query(sql::UPDATE), view)
                         .execute(&mut **tx)
                         .await
@@ -161,6 +169,14 @@ macro_rules! view_repository {
 
         #[async_trait]
         impl ViewRepository for $name {
+            async fn tasks(&self, owner: Uuid, project: Uuid, view: Uuid, page: PaginationOptions) -> DomainResult<(i64, PaginatedResult<WorkHeader>)> {
+                self.ordered_tasks(owner, project, view, page).await
+            }
+
+            async fn move_task(&self, project: Uuid, edit: Edit, movement: TaskMove) -> DomainResult<ProjectView> {
+                self.place_task(project, edit, movement).await
+            }
+
             async fn list(
                 &self,
                 owner: Uuid,

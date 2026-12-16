@@ -46,6 +46,11 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
+        name: "view_task_order",
+        summary: "Manual task positions within a saved project view",
+        omitted_columns: &[],
+    },
+    TableDoc {
         name: "attachment_storage",
         summary: "Installation identity for local file storage",
         omitted_columns: &[],

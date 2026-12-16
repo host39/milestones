@@ -1,0 +1,256 @@
+use uuid::Uuid;
+
+use crate::{
+    DomainError, DomainResult, Edit, ProjectHeader, ProjectView, Record, TaskStatus, ViewLayout,
+};
+
+const GAP: i64 = 1 << 20;
+
+#[derive(Clone, Copy, Debug)]
+pub struct TaskMove {
+    pub task_id: Uuid,
+    pub task_revision: i64,
+    pub previous_id: Option<Uuid>,
+    pub next_id: Option<Uuid>,
+    pub status: Option<TaskStatus>,
+}
+
+/// One-based positions in the locked destination. A cross-lane move has no current position.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TaskPositions {
+    pub peers: i64,
+    pub current: Option<i64>,
+    pub previous: Option<i64>,
+    pub next: Option<i64>,
+    pub previous_rank: Option<i64>,
+    pub next_rank: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Placement {
+    pub rank: i64,
+    /// If present, re-space existing destination rows by this step before insertion.
+    pub spacing: Option<i64>,
+}
+
+fn stale() -> DomainError {
+    DomainError::business_rule(
+        "The destination has changed. Reload before moving the task.",
+        "STALE_REVISION",
+    )
+}
+
+fn limit() -> DomainError {
+    DomainError::business_rule("The task order limit was reached.", "TASK_ORDER_LIMIT")
+}
+
+impl TaskMove {
+    pub fn validate(&self) -> DomainResult<()> {
+        if self.task_revision <= 0 {
+            return Err(DomainError::validation("Enter a positive task revision.")
+                .with_field("taskRevision"));
+        }
+        if self.previous_id == Some(self.task_id)
+            || self.next_id == Some(self.task_id)
+            || (self.previous_id.is_some() && self.previous_id == self.next_id)
+        {
+            return Err(DomainError::validation(
+                "Choose distinct neighboring tasks.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn task_edit(self, edit: Edit) -> Edit {
+        Edit {
+            id: self.task_id,
+            expected_revision: self.task_revision,
+            ..edit
+        }
+    }
+
+    pub fn destination(
+        self,
+        project: &ProjectHeader,
+        view: &ProjectView,
+        edit: Edit,
+        task: Record,
+        status: TaskStatus,
+    ) -> DomainResult<Option<TaskStatus>> {
+        self.validate()?;
+        if project.id() != view.project_id() {
+            return Err(DomainError::not_found("View", edit.id.to_string()));
+        }
+        project.require_view_edit(edit.owner)?;
+        view.record().checked(edit, false)?;
+        task.checked(self.task_edit(edit), false)?;
+        match view.layout() {
+            ViewLayout::Table if self.status.is_none() => Ok(None),
+            ViewLayout::Table => {
+                Err(DomainError::validation("Only a Board move can set status.")
+                    .with_field("status"))
+            }
+            ViewLayout::Board => {
+                let next = self.status.unwrap_or(status);
+                if next != status {
+                    task.checked(self.task_edit(edit), true)?;
+                }
+                Ok(Some(next))
+            }
+            ViewLayout::Roadmap => Err(DomainError::business_rule(
+                "Move tasks in Table or Board views.",
+                "VIEW_LAYOUT",
+            )),
+        }
+    }
+
+    /// Check the requested gap after removing the moving row. Missing supplied
+    /// anchors are stale, including when they left this lane through another view.
+    pub fn placement(self, positions: TaskPositions) -> DomainResult<Option<Placement>> {
+        let position = |slot: i64| {
+            if positions.current.is_some_and(|current| current < slot) {
+                slot - 1
+            } else {
+                slot
+            }
+        };
+        let previous = match self.previous_id {
+            Some(_) => position(positions.previous.ok_or_else(stale)?),
+            None => 0,
+        };
+        let next = match self.next_id {
+            Some(_) => position(positions.next.ok_or_else(stale)?),
+            None => positions.peers.checked_add(1).ok_or_else(limit)?,
+        };
+        if previous.checked_add(1) != Some(next) {
+            return Err(stale());
+        }
+        if positions.current == Some(next) {
+            return Ok(None);
+        }
+        let rank = match (positions.previous_rank, positions.next_rank) {
+            (None, _) if self.previous_id.is_some() => None,
+            (None, None) => Some(0),
+            (None, Some(right)) => right.checked_sub(GAP),
+            (Some(left), None) => left.checked_add(GAP),
+            (Some(left), Some(right)) => {
+                let middle = left.midpoint(right);
+                (left < middle && middle < right).then_some(middle)
+            }
+        };
+        if let Some(rank) = rank {
+            return Ok(Some(Placement {
+                rank,
+                spacing: None,
+            }));
+        }
+        // Missing predecessor rank, exhausted gap or signed boundary. Re-space
+        // only this destination, then use the midpoint of the requested gap.
+        if positions.peers >= i64::MAX / GAP {
+            return Err(limit());
+        }
+        let rank = previous
+            .checked_mul(GAP)
+            .and_then(|left| left.checked_add(GAP / 2))
+            .ok_or_else(limit)?;
+        Ok(Some(Placement {
+            rank,
+            spacing: Some(GAP),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn movement() -> TaskMove {
+        TaskMove {
+            task_id: Uuid::now_v7(),
+            task_revision: 1,
+            previous_id: Some(Uuid::now_v7()),
+            next_id: Some(Uuid::now_v7()),
+            status: None,
+        }
+    }
+
+    fn positions(left: i64, right: i64) -> TaskPositions {
+        TaskPositions {
+            peers: 2,
+            current: None,
+            previous: Some(1),
+            next: Some(2),
+            previous_rank: Some(left),
+            next_rank: Some(right),
+        }
+    }
+
+    #[test]
+    fn signed_ranks_handle_ties_exhaustion_and_boundaries() -> DomainResult<()> {
+        let movement = movement();
+        let signed = movement
+            .placement(positions(i64::MIN, i64::MAX))?
+            .expect("gap");
+        assert!(signed.spacing.is_none());
+        assert!(signed.rank.abs() <= 1);
+        for (left, right) in [(1, 1), (-1, 0), (i64::MAX - 1, i64::MAX)] {
+            let plan = movement.placement(positions(left, right))?.expect("gap");
+            assert_eq!(plan.spacing, Some(GAP));
+            assert_eq!(plan.rank, GAP + GAP / 2);
+        }
+        let head = TaskMove {
+            previous_id: None,
+            ..movement
+        };
+        let first = TaskPositions {
+            peers: 1,
+            next: Some(1),
+            next_rank: Some(i64::MIN),
+            ..TaskPositions::default()
+        };
+        assert_eq!(head.placement(first)?.expect("head").spacing, Some(GAP));
+        let tail = TaskMove {
+            next_id: None,
+            ..movement
+        };
+        let last = TaskPositions {
+            peers: 1,
+            previous: Some(1),
+            previous_rank: Some(i64::MAX),
+            ..TaskPositions::default()
+        };
+        assert_eq!(tail.placement(last)?.expect("tail").spacing, Some(GAP));
+        Ok(())
+    }
+
+    #[test]
+    fn stale_and_duplicate_neighbors_are_rejected_before_planning() -> DomainResult<()> {
+        let movement = movement();
+        let mut current = positions(1, 2);
+        current.current = Some(2);
+        current.next = Some(3);
+        assert_eq!(movement.placement(current)?, None);
+        current.peers = 3;
+        current.next = Some(4);
+        assert_eq!(
+            movement.placement(current).unwrap_err().code(),
+            "STALE_REVISION"
+        );
+        current.next = None;
+        assert_eq!(
+            movement.placement(current).unwrap_err().code(),
+            "STALE_REVISION"
+        );
+        for next_id in [movement.previous_id, Some(movement.task_id)] {
+            assert!(
+                TaskMove {
+                    next_id,
+                    ..movement
+                }
+                .validate()
+                .is_err()
+            );
+        }
+        Ok(())
+    }
+}

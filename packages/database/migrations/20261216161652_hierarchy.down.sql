@@ -7,6 +7,7 @@ DROP TABLE label_assignments;
 DROP TABLE labels;
 DROP TABLE attachments;
 DROP TABLE attachment_storage;
+DROP TABLE view_task_order;
 DROP TABLE work_items;
 DROP TABLE project_views;
 DROP TABLE projects;

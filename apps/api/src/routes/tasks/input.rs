@@ -15,6 +15,14 @@ fn priority(value: PriorityDto) -> Priority {
     }
 }
 
+pub fn status(status: TaskStatusDto) -> TaskStatus {
+    match status {
+        TaskStatusDto::Todo => TaskStatus::Todo,
+        TaskStatusDto::InProgress => TaskStatus::InProgress,
+        TaskStatusDto::Done => TaskStatus::Done,
+    }
+}
+
 fn estimate(points: Option<f64>) -> DomainResult<Option<Estimate>> {
     points.map(Estimate::new).transpose()
 }
@@ -48,10 +56,6 @@ pub fn changes(input: PatchTaskRequest) -> DomainResult<WorkPatch> {
         tracked_minutes: input.tracked_minutes,
         start: input.start.map(|value| date("start", value)).transpose()?,
         end: input.end.map(|value| date("end", value)).transpose()?,
-        status: input.status.map(|status| match status {
-            TaskStatusDto::Todo => TaskStatus::Todo,
-            TaskStatusDto::InProgress => TaskStatus::InProgress,
-            TaskStatusDto::Done => TaskStatus::Done,
-        }),
+        status: input.status.map(status),
     })
 }
