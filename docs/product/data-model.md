@@ -1,0 +1,55 @@
+# Milestones Data Model
+
+Milestones organizes personal planning as Goal → Project → Task → Subtask. The [product requirements](./requirements.md) describe how people use the hierarchy. This document records the core model and the proposed integration mapping. [Core model #4](https://github.com/host39/milestones/issues/4) · [Delivery plan](../delivery-plan.md#core-model-slices)
+
+## Hierarchy and Progress
+
+| Entity | Role and Rules |
+| --- | --- |
+| Goal | An ongoing aim, such as Health. Count open, in-progress and completed projects separately. Goals have no dates, completion state or progress bar. The production model has one owner per goal. Membership is later work in [#19](https://github.com/host39/milestones/issues/19). |
+| Project | A finishable outcome, such as Physical Health. A project can belong to one goal or appear under No Goal. A new empty project is open by default. Users can move unfinished projects between Icebox and In Progress. A nonempty project completes when all its top-level tasks are done. New unfinished work or a reopened task moves a completed project to In Progress. Removing its final task returns a completed project to open. Project progress counts done and total top-level tasks. |
+| Task | Planned work in exactly one project, such as Exercise. Dates and tracked minutes are optional. A task's status is independent of the completion of its subtasks. |
+| Subtask | A leaf step in exactly one task, such as Warm Up. A task reports done and total subtasks separately from project progress. Attempts to create a child under a subtask are rejected. |
+
+The Rust core and the local web workspace implement the hierarchy and completion rules from [#24](https://github.com/host39/milestones/issues/24). The core supports projects without a goal. The web workspace displays plan, board and timeline views with local dates and tracked minutes. API persistence and account isolation land through [#5](https://github.com/host39/milestones/issues/5).
+
+## Planning Fields
+
+The #4 metadata and schedule slice adds the following fields and validation to the Rust core. [Hierarchy source](../../packages/core/src/domains/hierarchy/)
+
+| Entity | Fields in This Slice |
+| --- | --- |
+| Goal | Markdown description, icon, color and manual order. |
+| Project | Short description, Markdown README, icon, color, optional start and end dates, and reversible archive state. Archived projects are excluded from goal counts. |
+| Task and Subtask | Shared description, priority, optional start and due dates, optional estimate in points and optional tracked minutes. |
+
+Schedules use inclusive calendar dates. Either bound can be blank and the two dates can be the same. An end or due date earlier than its start is invalid. Priority is Low, Medium, High or Urgent, with Medium as the default. Estimates express planned effort in points and accept fractional values from 0 through 100,000. Tracked minutes record elapsed work in nonnegative whole minutes. Unset and zero are distinct for both fields. The planned Taskies time-entry sync is a separate record mapping.
+
+## Model Work Remaining
+
+| Area | Remaining Model and Verification |
+| --- | --- |
+| Identity, Revisions and Deletion | Core constructors already generate UUIDv7 IDs. Persist client-created IDs, `created_at`, `updated_at`, revision numbers and soft-delete markers. Verify stale revisions and delivery of tombstones. Archive is reversible and remains distinct from deletion. |
+| Labels, Dependencies and Progress | Model label name, color, description and scope, including shared labels. Model task and project dependency edges and reject self-links and cycles. Verify unweighted task-count progress and optional estimate-weighted progress. [Table #9](https://github.com/host39/milestones/issues/9) · [Kanban #11](https://github.com/host39/milestones/issues/11) · [Gantt #12](https://github.com/host39/milestones/issues/12) |
+| Attachments, Fields and Order | Model attachment references, manual order within projects and views, and defaults for new projects. Custom field values and iterations use the types in [#10](https://github.com/host39/milestones/issues/10). View and template behavior are tracked in [#9](https://github.com/host39/milestones/issues/9) and [#7](https://github.com/host39/milestones/issues/7). |
+| Recurrence and Activity | Record next occurrence, last completion and total count for recurring work through [#26](https://github.com/host39/milestones/issues/26). Record item changes with actor, time and field changes for the activity timeline through [#31](https://github.com/host39/milestones/issues/31). |
+| Persistence and API | Exercise equivalent migrations and repository behavior on PostgreSQL and SQLite, then verify owner-scoped API CRUD for goals, projects, tasks, subtasks, labels, dependencies and attachments. rsauth currently provides a PostgreSQL adapter. SQLite repository verification can proceed ahead of authenticated SQLite deployment. [Backend #5](https://github.com/host39/milestones/issues/5) · [Authentication ADR](../adr/005-authentication-with-rsauth.md) |
+
+## Proposed Taskies Field Mapping
+
+Link a whole Milestones project to a Taskies project or send one task or subtask to the Taskies project the user chooses. Milestones keeps the goal and the original parent context, including when a selected subtask is linked on its own. The table uses field names from the current Taskies model. The shared contract is still tracked in [Taskies #148](https://github.com/host39/taskies/issues/148). Production sync implementation and round-trip verification are tracked in [Milestones #14](https://github.com/host39/milestones/issues/14). [Taskies task fields](https://github.com/host39/taskies/blob/main/packages/domain/src/model/task.rs)
+
+| Milestones Data | Taskies Data and Round-Trip Requirements |
+| --- | --- |
+| Project name and task title | Map project `name` and task `title`. A whole-project link carries its tasks and subtasks. A selected item uses the chosen target project and retains the original Milestones parent through the link. |
+| Task or subtask Markdown description | Map Taskies `notes`. Preserve content on a round trip. |
+| Priority and labels | Map priority and linked label identities. Confirm enum and label-scope mappings in the contract. |
+| Task start and due dates | Map `start` and `due`, keeping undated work valid. Preserve remote date details that Milestones calendar dates do not represent. Confirm calendar and timed value conversions in the contract. |
+| Task completion and subtasks | Map completion to Taskies `completedAt` and parent links to `parentId` when the parent is linked. Keep the Milestones one-level constraint and parent context. Confirm how to represent statuses and parent combinations the two apps treat differently. |
+| Recurrence and completion summaries | Preserve Taskies recurrence rules through edits. For work linked to a habit, Habits owns detailed completion history. For unlinked recurring work, Milestones keeps the last completion and total count from Taskies. A completion advances the next occurrence once. [Recurring work #26](https://github.com/host39/milestones/issues/26) |
+| Tracked minutes and estimate | Keep Milestones estimate points independent of Taskies `estimateMinutes`. Preserve Taskies `timeEntries` as individual records and retain Taskies minute estimates through Milestones edits. Confirm how the tracked-minutes summary relates to entries in the contract. |
+| Fields used by one app | Preserve Taskies reminders, reminder mode and sections unchanged. Keep Milestones custom fields, iterations, dependencies and estimate points across Taskies edits. |
+
+Projects, tasks and subtasks carry `links` as `{ app, server, id }` entries. Preserve those entries as received. Keep external project and task identities and the last synced revision in link state separate from planning fields. Taskies proposes a stable `milestones-<id>` for its copy of a Milestones record so multiple devices converge on the same identity. An unlink preserves data on both sides, and a stable task or subtask URL opens the Milestones item. [Milestones #14](https://github.com/host39/milestones/issues/14) · [Taskies #148](https://github.com/host39/taskies/issues/148)
+
+The proposed integration reuses `POST /api/v1/sync`. Preserve the last peer `seq` for each record as the next push's `base` and track pull progress with the cursor. Keep peer sequence state distinct from the local entity revision. Verify last-writer-wins behavior, repeated delivery, tombstones and field preservation in both directions. Taskies devices run the link as authenticated clients and keep tokens on the device. The proposed contract requires Taskies end-to-end encryption to be off for the linked account. [Taskies sync protocol](https://github.com/host39/taskies/blob/main/docs/sync.md#post-apiv1sync) · [Taskies #148](https://github.com/host39/taskies/issues/148)

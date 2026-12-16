@@ -1,7 +1,10 @@
 use uuid::Uuid;
 
 use crate::domains::hierarchy::entities::title;
-use crate::{DomainError, DomainResult, Goal, Progress, Task, TaskStatus};
+use crate::{
+    DomainError, DomainResult, Goal, Presentation, Progress, Schedule, Task, TaskDetails,
+    TaskStatus,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProjectStatus {
@@ -15,6 +18,10 @@ pub struct Project {
     id: Uuid,
     goal_id: Option<Uuid>,
     title: String,
+    presentation: Presentation,
+    readme: String,
+    schedule: Schedule,
+    archived: bool,
     status: ProjectStatus,
     tasks: Vec<Task>,
 }
@@ -25,6 +32,10 @@ impl Project {
             id: Uuid::now_v7(),
             goal_id: goal.map(Goal::id),
             title: title(name)?,
+            presentation: Presentation::default(),
+            readme: String::new(),
+            schedule: Schedule::default(),
+            archived: false,
             status: ProjectStatus::Open,
             tasks: Vec::new(),
         })
@@ -40,6 +51,38 @@ impl Project {
 
     pub fn title(&self) -> &str {
         &self.title
+    }
+
+    pub fn presentation(&self) -> &Presentation {
+        &self.presentation
+    }
+
+    pub fn set_presentation(&mut self, presentation: Presentation) {
+        self.presentation = presentation;
+    }
+
+    pub fn readme(&self) -> &str {
+        &self.readme
+    }
+
+    pub fn set_readme(&mut self, readme: String) {
+        self.readme = readme;
+    }
+
+    pub fn schedule(&self) -> Schedule {
+        self.schedule
+    }
+
+    pub fn set_schedule(&mut self, schedule: Schedule) {
+        self.schedule = schedule;
+    }
+
+    pub fn is_archived(&self) -> bool {
+        self.archived
+    }
+
+    pub fn set_archived(&mut self, archived: bool) {
+        self.archived = archived;
     }
 
     pub fn status(&self) -> ProjectStatus {
@@ -93,13 +136,25 @@ impl Project {
         Ok(())
     }
 
-    pub fn set_tracked_minutes(&mut self, id: Uuid, minutes: Option<u32>) -> DomainResult<()> {
-        self.task_mut(id)?.set_tracked_minutes(minutes);
+    pub fn set_task_details(&mut self, id: Uuid, details: TaskDetails) -> DomainResult<()> {
+        self.task_mut(id)?.set_details(details);
         Ok(())
     }
 
     pub fn add_subtask(&mut self, task_id: Uuid, name: &str) -> DomainResult<Uuid> {
         self.task_mut(task_id)?.add_subtask(name)
+    }
+
+    pub fn set_subtask_details(
+        &mut self,
+        task_id: Uuid,
+        id: Uuid,
+        details: TaskDetails,
+    ) -> DomainResult<()> {
+        self.task_mut(task_id)?
+            .subtask_mut(id)?
+            .set_details(details);
+        Ok(())
     }
 
     pub fn set_subtask_status(
@@ -108,7 +163,8 @@ impl Project {
         id: Uuid,
         status: TaskStatus,
     ) -> DomainResult<()> {
-        self.task_mut(task_id)?.set_subtask_status(id, status)
+        self.task_mut(task_id)?.subtask_mut(id)?.set_status(status);
+        Ok(())
     }
 
     fn task_mut(&mut self, id: Uuid) -> DomainResult<&mut Task> {
@@ -139,6 +195,56 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use jiff::civil::date;
+
+    use crate::{Estimate, Priority};
+
+    #[test]
+    fn planning_details_are_independent_at_each_level() -> DomainResult<()> {
+        let mut project = Project::new("Race", None)?;
+        let task = project.add_task("Training")?;
+        let step = project.add_subtask(task, "Warm up")?;
+        let other = project.add_task("Check route")?;
+        let first = date(2028, 2, 29);
+        let last = date(2028, 3, 1);
+        let schedule = Schedule::new(Some(first), Some(last))?;
+        project.set_schedule(schedule);
+        let training = TaskDetails {
+            description: "Run 5km".into(),
+            priority: Priority::High,
+            schedule: Schedule::new(None, Some(last))?,
+            estimate: Some(Estimate::new(2.5)?),
+            tracked_minutes: Some(30),
+        };
+        let warmup = TaskDetails {
+            description: "Stretch".into(),
+            priority: Priority::Low,
+            schedule: Schedule::new(Some(first), None)?,
+            estimate: Some(Estimate::new(0.5)?),
+            tracked_minutes: Some(5),
+        };
+        project.set_task_details(task, training.clone())?;
+        project.set_subtask_details(task, step, warmup.clone())?;
+        assert!(
+            project
+                .set_subtask_details(other, step, TaskDetails::default())
+                .is_err()
+        );
+        assert_eq!(project.schedule(), schedule);
+        assert_eq!(project.tasks()[0].details(), &training);
+        assert_eq!(project.tasks()[0].subtasks()[0].details(), &warmup);
+        assert_eq!(project.tasks()[1].details(), &TaskDetails::default());
+        assert_eq!(project.tasks()[1].details().priority, Priority::Medium);
+        assert_eq!(project.progress(), Progress { done: 0, total: 2 });
+
+        project.set_schedule(Schedule::default());
+        project.set_task_details(task, TaskDetails::default())?;
+        assert_eq!(project.schedule().start(), None);
+        assert_eq!(project.tasks()[0].details().schedule.end(), None);
+        assert_eq!(project.tasks()[0].subtasks()[0].details(), &warmup);
+        Ok(())
+    }
 
     #[test]
     fn completion_follows_only_the_current_top_level_tasks() -> DomainResult<()> {
@@ -205,10 +311,16 @@ mod tests {
     fn tracked_minutes_distinguish_absent_zero_and_recorded_time() -> DomainResult<()> {
         let mut project = Project::new("Exercise", None)?;
         let task = project.add_task("Run")?;
-        assert_eq!(project.tasks()[0].tracked_minutes(), None);
+        assert_eq!(project.tasks()[0].details().tracked_minutes, None);
         for minutes in [Some(0), Some(45), None] {
-            project.set_tracked_minutes(task, minutes)?;
-            assert_eq!(project.tasks()[0].tracked_minutes(), minutes);
+            project.set_task_details(
+                task,
+                TaskDetails {
+                    tracked_minutes: minutes,
+                    ..TaskDetails::default()
+                },
+            )?;
+            assert_eq!(project.tasks()[0].details().tracked_minutes, minutes);
         }
         Ok(())
     }

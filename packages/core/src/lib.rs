@@ -13,7 +13,8 @@ pub mod shared;
 // Adapters (development implementations of ports)
 pub use crate::adapters::{NoopTokenVerifier, RejectingTokenVerifier};
 pub use crate::domains::hierarchy::{
-    Goal, Progress, Project, ProjectCounts, ProjectStatus, Subtask, Task, TaskStatus,
+    Estimate, Goal, Presentation, Priority, Progress, Project, ProjectCounts, ProjectStatus,
+    Schedule, Subtask, Task, TaskDetails, TaskStatus,
 };
 // Ports (interfaces implemented by adapters in other crates)
 pub use crate::ports::logger::LogLevel;

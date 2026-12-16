@@ -1,8 +1,12 @@
 mod goal;
+mod planning;
 mod project;
 mod task;
 
 pub use crate::domains::hierarchy::entities::goal::{Goal, ProjectCounts};
+pub use crate::domains::hierarchy::entities::planning::{
+    Estimate, Presentation, Priority, Schedule, TaskDetails,
+};
 pub use crate::domains::hierarchy::entities::project::{Project, ProjectStatus};
 pub use crate::domains::hierarchy::entities::task::{Progress, Subtask, Task, TaskStatus};
 use crate::{DomainError, DomainResult};
