@@ -225,3 +225,32 @@ CREATE TRIGGER deactivate_dependency
 AFTER UPDATE OF deleted_at ON records
 FOR EACH ROW WHEN (NEW.kind = 'dependency' AND OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL)
 EXECUTE FUNCTION deactivate_dependency();
+
+-- One row per field. Label names stay on their own records so assignments need no reindex.
+CREATE TABLE search_documents (
+  weight   integer NOT NULL,
+  owner_id uuid    NOT NULL,
+  id       uuid    NOT NULL,
+  kind     text    NOT NULL,
+  terms    text    NOT NULL,
+  words    tsvector GENERATED ALWAYS AS (array_to_tsvector(string_to_array(terms, ' '))) STORED,
+  PRIMARY KEY (owner_id, id, weight),
+  FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+  CHECK ((kind IN ('goal', 'project', 'task') AND weight IN (1, 3))
+         OR (kind = 'label' AND weight = 2))
+);
+
+CREATE INDEX search_documents_words_idx ON search_documents USING gin (words);
+
+-- Include descendant tombstones from a bulk project deletion.
+CREATE FUNCTION forget_document() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  DELETE FROM search_documents WHERE owner_id = NEW.owner_id AND id = NEW.id;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER forget_document
+AFTER UPDATE OF deleted_at ON records
+FOR EACH ROW WHEN (NEW.kind IN ('goal', 'project', 'task', 'label') AND OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL)
+EXECUTE FUNCTION forget_document();

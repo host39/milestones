@@ -11,6 +11,7 @@ mod labels;
 mod ordering;
 mod progress;
 mod projects;
+mod search;
 mod tasks;
 mod views;
 
@@ -38,6 +39,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
                 .merge(dependencies::router())
                 .merge(progress::router())
                 .merge(projects::router())
+                .merge(search::router())
                 .merge(tasks::router())
                 .merge(views::router())
                 .merge(ordering::router())

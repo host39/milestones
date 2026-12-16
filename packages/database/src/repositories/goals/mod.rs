@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::repositories::goals::row::GoalRow;
 use crate::repositories::record::{color, stale, validate_create, validate_save};
+use crate::repositories::search::SearchWriter;
 
 const INSERT_RECORD: &str = "INSERT INTO records (id, owner_id, kind, created_at, updated_at)
     VALUES ($1, $2, 'goal', $3, $3)";
@@ -106,6 +107,7 @@ macro_rules! goal_repository {
                     .execute(&mut *transaction)
                     .await
                     .map_err(write_error)?;
+                transaction.index_goal(goal).await?;
                 transaction.commit().await.map_err(write_error)
             }
 
@@ -193,6 +195,7 @@ macro_rules! goal_repository {
                         return Err(stale());
                     }
                 }
+                transaction.index_goal(goal).await?;
                 transaction.commit().await.map_err(write_error)
             }
         }

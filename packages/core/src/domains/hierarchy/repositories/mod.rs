@@ -3,6 +3,7 @@ mod dependency_repository;
 mod goal_repository;
 mod label_repository;
 mod project_repository;
+mod search_repository;
 mod view_repository;
 mod work_repository;
 
@@ -13,5 +14,6 @@ pub use crate::domains::hierarchy::repositories::label_repository::LabelReposito
 pub use crate::domains::hierarchy::repositories::project_repository::{
     ProjectRepository, ProjectScope,
 };
+pub use crate::domains::hierarchy::repositories::search_repository::SearchRepository;
 pub use crate::domains::hierarchy::repositories::view_repository::ViewRepository;
 pub use crate::domains::hierarchy::repositories::work_repository::WorkRepository;

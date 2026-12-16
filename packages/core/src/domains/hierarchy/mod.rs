@@ -13,8 +13,11 @@ mod dependencies;
 mod filter;
 mod repositories;
 mod resources;
+mod search;
 mod services;
 mod sort;
+
+pub use crate::domains::hierarchy::search::{SearchHit, SearchQuery, SearchTarget, search_words};
 
 pub use crate::domains::hierarchy::sort::{TaskSort, TaskSortField, ViewSort, title_key};
 
@@ -27,7 +30,7 @@ pub use crate::domains::hierarchy::filter::{
 };
 pub use crate::domains::hierarchy::repositories::{
     AttachmentRepository, DependencyRepository, GoalRepository, LabelRepository, ProjectRepository,
-    ProjectScope, ViewRepository, WorkRepository,
+    ProjectScope, SearchRepository, ViewRepository, WorkRepository,
 };
 pub use crate::domains::hierarchy::resources::{
     Attachment, AttachmentFields, AttachmentTarget, Label, LabelAssignment, LabelFields,
@@ -35,5 +38,5 @@ pub use crate::domains::hierarchy::resources::{
 };
 pub use crate::domains::hierarchy::services::{
     AttachmentService, DependencyService, GoalPatch, GoalService, LabelPatch, LabelService,
-    ProjectPatch, ProjectService, ViewService, WorkPatch, WorkService,
+    ProjectPatch, ProjectService, SearchService, ViewService, WorkPatch, WorkService,
 };

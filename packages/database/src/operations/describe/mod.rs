@@ -26,6 +26,11 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
+        name: "search_documents",
+        summary: "Normalized search terms for planning fields and label names",
+        omitted_columns: &[],
+    },
+    TableDoc {
         name: "goals",
         summary: "Ongoing goals in manual order",
         omitted_columns: &[],

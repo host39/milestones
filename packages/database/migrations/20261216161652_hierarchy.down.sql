@@ -1,3 +1,6 @@
+DROP TRIGGER forget_document ON records;
+DROP FUNCTION forget_document();
+DROP TABLE search_documents;
 DROP TRIGGER deactivate_dependency ON records;
 DROP FUNCTION deactivate_dependency();
 DROP TABLE dependencies;

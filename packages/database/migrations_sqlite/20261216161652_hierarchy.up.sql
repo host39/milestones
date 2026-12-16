@@ -224,3 +224,40 @@ FOR EACH ROW WHEN NEW.kind = 'dependency' AND OLD.deleted_at IS NULL AND NEW.del
 BEGIN
     UPDATE dependencies SET active = 0 WHERE owner_id = NEW.owner_id AND id = NEW.id;
 END;
+
+-- A named integer key keeps external FTS row IDs stable across VACUUM.
+CREATE TABLE search_documents (
+    doc_id INTEGER PRIMARY KEY,
+    owner_id BLOB NOT NULL,
+    id BLOB NOT NULL,
+    kind TEXT NOT NULL,
+    weight INTEGER NOT NULL,
+    terms TEXT NOT NULL,
+    UNIQUE (owner_id, id, weight),
+    FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+    CHECK ((kind IN ('goal', 'project', 'task') AND weight IN (1, 3))
+           OR (kind = 'label' AND weight = 2))
+) STRICT;
+
+CREATE VIRTUAL TABLE search_index USING fts5(
+    terms, content='search_documents', content_rowid='doc_id', tokenize='ascii'
+);
+
+CREATE TRIGGER index_document AFTER INSERT ON search_documents BEGIN
+    INSERT INTO search_index(rowid, terms) VALUES (NEW.doc_id, NEW.terms);
+END;
+
+CREATE TRIGGER unindex_document AFTER DELETE ON search_documents BEGIN
+    INSERT INTO search_index(search_index, rowid, terms) VALUES ('delete', OLD.doc_id, OLD.terms);
+END;
+
+CREATE TRIGGER reindex_document AFTER UPDATE ON search_documents BEGIN
+    INSERT INTO search_index(search_index, rowid, terms) VALUES ('delete', OLD.doc_id, OLD.terms);
+    INSERT INTO search_index(rowid, terms) VALUES (NEW.doc_id, NEW.terms);
+END;
+
+CREATE TRIGGER forget_document AFTER UPDATE OF deleted_at ON records
+WHEN NEW.kind IN ('goal', 'project', 'task', 'label') AND OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL
+BEGIN
+    DELETE FROM search_documents WHERE owner_id = NEW.owner_id AND id = NEW.id;
+END;
