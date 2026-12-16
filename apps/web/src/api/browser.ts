@@ -1,12 +1,13 @@
 import { REQUEST_ID_HEADER } from "@milestones/contracts";
 
-type BrowserOptions = {
+export type BrowserOptions = {
+  method?: "POST" | "PATCH";
   body?: object;
   ifMatch?: string;
   signal?: AbortSignal;
 };
 
-export function browserFetch(path: string, { body, ifMatch, signal }: BrowserOptions = {}) {
+export function browserFetch(path: string, { method, body, ifMatch, signal }: BrowserOptions = {}) {
   const headers = new Headers({ [REQUEST_ID_HEADER]: crypto.randomUUID() });
   if (body) {
     headers.set("Content-Type", "application/json");
@@ -15,7 +16,7 @@ export function browserFetch(path: string, { body, ifMatch, signal }: BrowserOpt
   }
   const timeout = AbortSignal.timeout(20000);
   return fetch(`/web/api${path}`, {
-    method: body ? "POST" : "GET",
+    method: method ?? (body ? "POST" : "GET"),
     headers,
     body: JSON.stringify(body),
     cache: "no-store",

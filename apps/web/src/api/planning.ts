@@ -8,10 +8,13 @@ import {
   detailsResponseSchema,
   goalSchema,
   listResponseSchema,
+  type PatchTaskRequest,
+  patchTaskRequestSchema,
   projectSchema,
+  type TaskDto,
   taskSchema,
 } from "@milestones/contracts";
-import { browserFetch } from "@web/api/browser";
+import { type BrowserOptions, browserFetch } from "@web/api/browser";
 import { readError } from "@web/api/errors";
 import type { ZodType } from "zod";
 
@@ -51,13 +54,10 @@ function projectPath(id: string) {
   return `${projects}/${projectSchema.shape.id.parse(id)}`;
 }
 
-async function planningResponse(
-  path: string,
-  { body, ifMatch, signal }: { body?: object; ifMatch?: string; signal?: AbortSignal }
-) {
-  const response = await browserFetch(path, { body, ifMatch, signal });
+async function planningResponse(path: string, options: BrowserOptions) {
+  const response = await browserFetch(path, options);
   if (!response.ok) throw await readError(response);
-  if (response.status !== (body ? 201 : 200)) throw new PlanningDataError();
+  if (response.status !== (options.method === "POST" ? 201 : 200)) throw new PlanningDataError();
   return response;
 }
 
@@ -92,6 +92,7 @@ export async function listTasks(projectId: string, page: Page, signal?: AbortSig
 
 export async function createGoal(input: CreateGoalRequest, signal?: AbortSignal) {
   const response = await planningResponse(goals, {
+    method: "POST",
     body: createGoalRequestSchema.parse(input),
     signal,
   });
@@ -100,6 +101,7 @@ export async function createGoal(input: CreateGoalRequest, signal?: AbortSignal)
 
 export async function createProject(input: CreateProjectRequest, signal?: AbortSignal) {
   const response = await planningResponse(projects, {
+    method: "POST",
     body: createProjectRequestSchema.parse(input),
     signal,
   });
@@ -119,6 +121,28 @@ export async function createTask(
   const ifMatch = project.headers.get("ETag");
   if (ifMatch !== `"${data.revision}"`) throw new PlanningDataError();
 
-  const response = await planningResponse(`${path}/tasks`, { body, ifMatch, signal });
+  const response = await planningResponse(`${path}/tasks`, {
+    method: "POST",
+    body,
+    ifMatch,
+    signal,
+  });
+  return (await decode(response, taskDetails)).data;
+}
+
+export async function patchTask(
+  task: Pick<TaskDto, "id" | "projectId" | "revision">,
+  input: PatchTaskRequest,
+  signal?: AbortSignal
+) {
+  const path = projectPath(task.projectId);
+  const taskId = taskSchema.shape.id.parse(task.id);
+  const revision = taskSchema.shape.revision.parse(task.revision);
+  const response = await planningResponse(`${path}/tasks/${taskId}`, {
+    method: "PATCH",
+    body: patchTaskRequestSchema.parse(input),
+    ifMatch: `"${revision}"`,
+    signal,
+  });
   return (await decode(response, taskDetails)).data;
 }
