@@ -24,7 +24,7 @@ impl ProjectStatus {
         Ok(())
     }
 
-    fn after_progress(self, progress: Progress) -> Self {
+    pub fn after_progress(self, progress: Progress) -> Self {
         match (progress.done, progress.total) {
             (0, 0) if self == Self::Completed => Self::Open,
             (done, total) if total > 0 && done == total => Self::Completed,
@@ -267,7 +267,7 @@ impl Project {
     pub fn set_task_status(&mut self, edit: Edit, status: TaskStatus) -> DomainResult<()> {
         let parent = self.header.record;
         let task = self.task_mut(edit.id)?;
-        let changes_progress = (task.status() == TaskStatus::Done) != (status == TaskStatus::Done);
+        let changes_progress = task.status().changes_progress(status);
         let next = if changes_progress {
             parent.related(edit)?
         } else {

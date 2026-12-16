@@ -38,6 +38,15 @@ pub(crate) fn status(value: ProjectStatus) -> &'static str {
     }
 }
 
+pub(crate) fn parse_status(value: &str) -> DomainResult<ProjectStatus> {
+    Ok(match value {
+        "open" => ProjectStatus::Open,
+        "in_progress" => ProjectStatus::InProgress,
+        "completed" => ProjectStatus::Completed,
+        _ => return Err(invalid("status")),
+    })
+}
+
 impl TryFrom<ProjectRow> for ProjectHeader {
     type Error = DomainError;
 
@@ -51,12 +60,7 @@ impl TryFrom<ProjectRow> for ProjectHeader {
             None,
         )
         .map_err(invalid)?;
-        let status = match row.status.as_str() {
-            "open" => ProjectStatus::Open,
-            "in_progress" => ProjectStatus::InProgress,
-            "completed" => ProjectStatus::Completed,
-            _ => return Err(invalid("status")),
-        };
+        let status = parse_status(&row.status)?;
         let schedule = Schedule::new(
             row.start_date
                 .as_deref()

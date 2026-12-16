@@ -16,7 +16,8 @@ pub use crate::domains::hierarchy::{
     Attachment, AttachmentTarget, Dependency, DependencyId, DependencyTarget, Edit, Estimate, Goal,
     GoalRepository, GoalService, Label, LabelScope, Presentation, Priority, Progress, Project,
     ProjectCounts, ProjectFields, ProjectHeader, ProjectRepository, ProjectScope, ProjectService,
-    ProjectStatus, Record, Schedule, Subtask, Task, TaskDetails, TaskStatus,
+    ProjectStatus, Record, Schedule, Subtask, Task, TaskDetails, TaskStatus, WorkFields,
+    WorkHeader, WorkParent, WorkRepository, WorkService,
 };
 // Ports (interfaces implemented by adapters in other crates)
 pub use crate::ports::logger::LogLevel;

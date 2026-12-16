@@ -12,7 +12,9 @@ pub use crate::domains::hierarchy::entities::project::{
     Project, ProjectFields, ProjectHeader, ProjectStatus,
 };
 pub use crate::domains::hierarchy::entities::record::{Edit, Record};
-pub use crate::domains::hierarchy::entities::task::{Progress, Subtask, Task, TaskStatus};
+pub use crate::domains::hierarchy::entities::task::{
+    Progress, Subtask, Task, TaskStatus, WorkFields, WorkHeader, WorkParent,
+};
 use crate::{DomainError, DomainResult};
 
 fn title(value: &str) -> DomainResult<String> {

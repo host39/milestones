@@ -21,7 +21,7 @@ The #4 metadata and schedule slice adds the following fields and validation to t
 | --- | --- |
 | Goal | Markdown description, icon, color and manual order. |
 | Project | Short description, Markdown README, icon, color, optional start and end dates, and reversible archive state. Archived projects are excluded from goal counts. |
-| Task and Subtask | Shared description, priority, optional start and due dates, optional estimate in points and optional tracked minutes. |
+| Task and Subtask | Shared description, priority, optional start and due dates, optional estimate in points, optional tracked minutes and manual order among siblings. |
 
 Schedules use inclusive calendar dates. Either bound can be blank and the two dates can be the same. An end or due date earlier than its start is invalid. Priority is Low, Medium, High or Urgent, with Medium as the default. Estimates express planned effort in points and accept fractional values from 0 through 100,000. Tracked minutes record elapsed work in nonnegative whole minutes. Unset and zero are distinct for both fields. The planned Taskies time-entry sync is a separate record mapping.
 
@@ -51,17 +51,19 @@ Both engines support owner-scoped goal creation, reading, editing and deletion t
 
 The project service persists metadata and manual status changes, with pages across the account, under one goal or under No Goal. Project pages load metadata directly. Goal counts use live, unarchived projects and return separate totals for Open, In Progress and Completed. Linking a project checks that the goal is live in the same transaction that writes the project. Deleting a project tombstones its live tasks and subtasks atomically.
 
-The application migration command still targets PostgreSQL. The SQLite migration and repositories are verified with disposable databases. Work item CRUD and rsauth integration are required before the API can persist workspace data.
+The work service persists tasks under live projects and subtasks under live top-level tasks. Reads and writes require the matching owner, project and immediate parent. Pages order siblings by manual order and UUID. Completion counts include only live children of that parent. Membership and completion changes update the immediate parent in the same transaction. A task deletion rolls back if a live subtask cannot advance its revision or timestamp.
+
+The application migration command still targets PostgreSQL. The SQLite migration and repositories are verified with disposable databases. Wiring the repositories through the API and integrating rsauth are tracked in [#5](https://github.com/host39/milestones/issues/5).
 
 ## Model Work Remaining
 
 | Area | Remaining Model and Verification |
 | --- | --- |
-| Identity, Revisions and Deletion | Extend repository tests for scoped reads, stale revisions and deletion to tasks and subtasks. Verify delivery of tombstones through the API. |
-| Labels, Dependencies and Progress | Persist labels and dependency edges, serialize graph writes and verify unweighted task-count progress and optional estimate-weighted progress. [Table #9](https://github.com/host39/milestones/issues/9) · [Kanban #11](https://github.com/host39/milestones/issues/11) · [Gantt #12](https://github.com/host39/milestones/issues/12) |
-| Attachments, Fields and Order | Persist attachment references and add manual order within projects and views and defaults for new projects. Custom field values and iterations use the types in [#10](https://github.com/host39/milestones/issues/10). View and template behavior are tracked in [#9](https://github.com/host39/milestones/issues/9) and [#7](https://github.com/host39/milestones/issues/7). |
+| Identity, Revisions and Deletion | Verify delivery of tombstones and stale-write responses through the API. |
+| Labels, Dependencies and Progress | Persist labels and dependency edges, serialize graph writes and verify optional estimate-weighted progress. [Table #9](https://github.com/host39/milestones/issues/9) · [Kanban #11](https://github.com/host39/milestones/issues/11) · [Gantt #12](https://github.com/host39/milestones/issues/12) |
+| Attachments, Fields and Order | Persist attachment references, view-specific order and defaults for new projects. Custom field values and iterations use the types in [#10](https://github.com/host39/milestones/issues/10). View and template behavior are tracked in [#9](https://github.com/host39/milestones/issues/9) and [#7](https://github.com/host39/milestones/issues/7). |
 | Recurrence and Activity | Record next occurrence, last completion and total count for recurring work through [#26](https://github.com/host39/milestones/issues/26). Record item changes with actor, time and field changes for the activity timeline through [#31](https://github.com/host39/milestones/issues/31). |
-| Persistence and API | Exercise equivalent repository behavior on PostgreSQL and SQLite, then verify owner-scoped API CRUD for goals, projects, tasks, subtasks, labels, dependencies and attachments. rsauth currently provides a PostgreSQL adapter. SQLite repository verification can proceed ahead of authenticated SQLite deployment. [Backend #5](https://github.com/host39/milestones/issues/5) · [Authentication ADR](../adr/005-authentication-with-rsauth.md) |
+| Persistence and API | Verify relationship and attachment persistence on PostgreSQL and SQLite, then exercise owner-scoped API CRUD for goals, projects, tasks, subtasks, labels, dependencies and attachments. rsauth currently provides a PostgreSQL adapter. SQLite repository verification can proceed ahead of authenticated SQLite deployment. [Backend #5](https://github.com/host39/milestones/issues/5) · [Authentication ADR](../adr/005-authentication-with-rsauth.md) |
 
 ## Proposed Taskies Field Mapping
 
