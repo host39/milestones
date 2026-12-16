@@ -127,6 +127,8 @@ See [docs/env.md](./docs/env.md) for the full reference. `make setup` copies `ap
 
 ## Documentation
 
+- [Product idea](./docs/product/idea.md), [requirements](./docs/product/requirements.md), [coverage](./docs/product/coverage.md), and [delivery plan](./docs/delivery-plan.md)
+
 - [Workspace UI and design system](./docs/workspace-ui.md)
 
 - **Architecture**: [docs/adr/001-domain-driven-design.md](./docs/adr/001-domain-driven-design.md) (layering, dependency rules, adding a domain end to end)
