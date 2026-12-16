@@ -1,3 +1,5 @@
+#[path = "view_order/associations.rs"]
+mod associations;
 mod common;
 #[path = "view_order/filters.rs"]
 mod filters;
@@ -8,14 +10,15 @@ use std::sync::Arc;
 
 use jiff::{Timestamp, civil::date};
 use milestones_core::{
-    DomainResult, Edit, GoalService, PaginationOptions, ProjectFields, ProjectPatch,
+    DomainResult, Edit, GoalService, LabelService, PaginationOptions, ProjectFields, ProjectPatch,
     ProjectService, ProjectStatus, TaskMove, TaskStatus, ViewFilter, ViewService, WorkFields,
     WorkParent, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
-    PgGoalRepository, PgProjectRepository, PgViewRepository, PgWorkRepository,
-    SqliteGoalRepository, SqliteProjectRepository, SqliteViewRepository, SqliteWorkRepository,
+    PgGoalRepository, PgLabelRepository, PgProjectRepository, PgViewRepository, PgWorkRepository,
+    SqliteGoalRepository, SqliteLabelRepository, SqliteProjectRepository, SqliteViewRepository,
+    SqliteWorkRepository,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{PgPool, query, query_scalar};
@@ -24,6 +27,8 @@ use uuid::Uuid;
 use crate::common::{TestResult, owners};
 
 struct Store {
+    goals: Arc<GoalService>,
+    labels: LabelService,
     projects: ProjectService,
     views: ViewService,
     work: WorkService,
@@ -470,6 +475,7 @@ macro_rules! verify {
         $store.leaves().await?;
         $store.race().await?;
         $store.filters().await?;
+        $store.associations().await?;
         $store.saved_filter().await?;
         $store.sorts().await?;
         let failed = $store.plan().await?;
@@ -493,13 +499,16 @@ async fn sqlite_task_order() -> TestResult {
         )
         .await?;
     SQLITE_MIGRATOR.run(&pool).await?;
+    let goals = Arc::new(GoalService::new(Arc::new(SqliteGoalRepository::new(
+        pool.clone(),
+    ))));
     let store = Store {
         projects: ProjectService::new(
             Arc::new(SqliteProjectRepository::new(pool.clone())),
-            Arc::new(GoalService::new(Arc::new(SqliteGoalRepository::new(
-                pool.clone(),
-            )))),
+            Arc::clone(&goals),
         ),
+        goals,
+        labels: LabelService::new(Arc::new(SqliteLabelRepository::new(pool.clone()))),
         work: WorkService::new(Arc::new(SqliteWorkRepository::new(pool.clone()))),
         views: ViewService::new(Arc::new(SqliteViewRepository::new(pool.clone()))),
         owner: Uuid::from_u128(1),
@@ -513,13 +522,16 @@ async fn sqlite_task_order() -> TestResult {
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn postgres_task_order(pool: PgPool) -> TestResult {
     let (owner, other) = owners(&pool).await?;
+    let goals = Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
+        pool.clone(),
+    ))));
     let store = Store {
         projects: ProjectService::new(
             Arc::new(PgProjectRepository::new(pool.clone())),
-            Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
-                pool.clone(),
-            )))),
+            Arc::clone(&goals),
         ),
+        goals,
+        labels: LabelService::new(Arc::new(PgLabelRepository::new(pool.clone()))),
         work: WorkService::new(Arc::new(PgWorkRepository::new(pool.clone()))),
         views: ViewService::new(Arc::new(PgViewRepository::new(pool.clone()))),
         owner,

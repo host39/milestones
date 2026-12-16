@@ -76,7 +76,7 @@ pub(super) const PLACE: &str = concat!(
 );
 
 macro_rules! queries {
-    ($name:ident, $lock:literal, $dates:literal, $cast:literal) => {
+    ($name:ident, $lock:literal, $dates:literal, $cast:literal, $collation:literal) => {
         impl $name {
             pub(super) const LOCK_VIEW: &'static str = concat!(
                 "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision,
@@ -91,6 +91,7 @@ macro_rules! queries {
                  WHERE w.owner_id = $1 AND w.project_id = $2 AND w.kind = 'task'
                    AND w.id IN ($3, $4, $5) AND r.deleted_at IS NULL ORDER BY w.id ", $lock
             );
+            pub(super) const NAME_COLLATION: &'static str = $collation;
             pub(super) const DATE_CAST: &'static str = $cast;
             pub(super) const ORDERED: &'static str = concat!(
                 "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision, w.status,
@@ -105,6 +106,13 @@ queries!(
     PgViewRepository,
     "FOR UPDATE OF r",
     "to_char(w.start_date,'YYYY-MM-DD') AS start_date, to_char(w.due_date,'YYYY-MM-DD') AS due_date",
-    "::text::date"
+    "::text::date",
+    r#" COLLATE "C""#
 );
-queries!(SqliteViewRepository, "", "w.start_date, w.due_date", "");
+queries!(
+    SqliteViewRepository,
+    "",
+    "w.start_date, w.due_date",
+    "",
+    " COLLATE BINARY"
+);

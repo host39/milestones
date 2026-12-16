@@ -233,6 +233,13 @@ async fn scopes_assignments_and_preserves_independent_revisions(pool: DbPool) {
             json!({"items":[items[1]],"total":2})
         );
     }
+    let views = owner.get(&format!("{garden}/views")).await;
+    let view = views.body["items"][0]["id"].as_str().expect("view ID");
+    let filtered = format!("{garden}/views/{view}/tasks?filter=label%3AReview%20no%3Agoal");
+    let page = owner.get(&filtered).await;
+    assert_eq!(page.body["total"], 1);
+    assert_eq!(page.body["items"][0]["id"], id(&task));
+    missing(&other.get(&filtered).await);
     let label = labels::label_path(&local);
     assert_eq!(
         remove(&owner, &label, FIRST).await.status,
@@ -244,11 +251,13 @@ async fn scopes_assignments_and_preserves_independent_revisions(pool: DbPool) {
             json!({"items":[link],"total":1})
         );
     }
+    assert_eq!(owner.get(&filtered).await.body["total"], 1);
     assert_eq!(owner.get(&leaf).await.headers[ETAG], FIRST);
     assert_eq!(
         remove(&owner, &task, "\"3\"").await.status,
         StatusCode::NO_CONTENT
     );
+    assert_eq!(owner.get(&filtered).await.body["total"], 0);
     for (path, link) in [(&parent_links, &parent_link), (&leaf_links, &leaf_link)] {
         missing(&owner.get(path).await);
         missing(&assign(&owner, path, &shared).await);

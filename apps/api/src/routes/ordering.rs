@@ -68,6 +68,8 @@ struct Filters {
     /// Omit to use the saved filter or send an empty value to show all tasks.
     /// Built-in task filters. Use spaces for AND, commas for OR within a field,
     /// and a leading minus for NOT. Relative dates use the UTC calendar day.
+    /// Label names and project goal titles match exactly, including case.
+    /// Quote spaces and commas. Use has:label, no:label, has:goal or no:goal for presence.
     #[param(
         max_length = 2048,
         example = "is:open priority:high,urgent -due:<@today"

@@ -18,9 +18,9 @@ pub use crate::domains::hierarchy::{
     ProjectHeader, ProjectPatch, ProjectRepository, ProjectScope, ProjectService, ProjectStatus,
     ProjectView, Record, Schedule, Subtask, Task, TaskDateComparison, TaskDateField, TaskDateTest,
     TaskDetails, TaskFilter, TaskFilterClause, TaskFilterError, TaskFilterPredicate, TaskMove,
-    TaskPositions, TaskSort, TaskSortField, TaskStatus, ViewChange, ViewFilter, ViewLayout,
-    ViewPatch, ViewRepository, ViewService, ViewSort, WeightedProgress, WorkFields, WorkHeader,
-    WorkParent, WorkPatch, WorkRepository, WorkScope, WorkService, title_key,
+    TaskNameTest, TaskPositions, TaskSort, TaskSortField, TaskStatus, ViewChange, ViewFilter,
+    ViewLayout, ViewPatch, ViewRepository, ViewService, ViewSort, WeightedProgress, WorkFields,
+    WorkHeader, WorkParent, WorkPatch, WorkRepository, WorkScope, WorkService, title_key,
 };
 // Ports (interfaces implemented by adapters in other crates)
 pub use crate::ports::logger::LogLevel;
