@@ -13,6 +13,7 @@ use milestones_core::{
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
 
+use crate::repositories::attachments::AttachmentCascade;
 use crate::repositories::projects;
 use crate::repositories::record::{stale, validate_create, validate_save};
 use crate::repositories::work::row::{
@@ -300,6 +301,8 @@ macro_rules! work_repository {
                     if let WorkParent::Project(project_id) = parent {
                         Self::cascade(&mut tx, project_id, edit).await?;
                     }
+                    tx.delete_attachments(edit, parent.project_id(), Some(edit.id))
+                        .await?;
                 } else {
                     let fields = bind_item!(sqlx::query(Self::UPDATE), parent, item)
                         .execute(&mut *tx)

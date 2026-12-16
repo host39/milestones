@@ -6,7 +6,7 @@ CREATE TABLE records (
         AND substr(hex(id), 17, 1) IN ('8', '9', 'A', 'B')
     ),
     owner_id BLOB NOT NULL CHECK (length(owner_id) = 16 AND owner_id <> zeroblob(16)),
-    kind TEXT NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask')),
+    kind TEXT NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask', 'attachment')),
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL CHECK (updated_at >= created_at),
     deleted_at INTEGER CHECK (deleted_at IS NULL OR deleted_at = updated_at),
@@ -95,3 +95,24 @@ CREATE TABLE work_items (
 ) STRICT;
 
 CREATE INDEX work_items_parent_idx ON work_items (owner_id, project_id, parent_id);
+
+CREATE TABLE attachments (
+    id BLOB NOT NULL PRIMARY KEY,
+    owner_id BLOB NOT NULL,
+    project_id BLOB NOT NULL,
+    work_id BLOB NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'attachment' CHECK (kind = 'attachment'),
+    work_kind TEXT NOT NULL CHECK (work_kind IN ('task', 'subtask')),
+    file_name TEXT NOT NULL CHECK (
+        trim(file_name) NOT IN ('', '.', '..') AND instr(file_name, char(0)) = 0
+        AND instr(file_name, '/') = 0 AND instr(file_name, char(92)) = 0
+        AND instr(file_name, ':') = 0
+    ),
+    media_type TEXT NOT NULL CHECK (trim(media_type) <> '' AND instr(media_type, char(0)) = 0),
+    byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+    FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+    FOREIGN KEY (owner_id, project_id, work_id, work_kind)
+        REFERENCES work_items (owner_id, project_id, id, kind)
+) STRICT;
+
+CREATE INDEX attachments_work_idx ON attachments (owner_id, project_id, work_id, id);

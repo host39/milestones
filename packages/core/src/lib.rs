@@ -13,7 +13,8 @@ pub mod shared;
 // Adapters (development implementations of ports)
 pub use crate::adapters::{NoopTokenVerifier, RejectingTokenVerifier};
 pub use crate::domains::hierarchy::{
-    Attachment, AttachmentTarget, Dependency, DependencyId, DependencyTarget, Edit, Estimate, Goal,
+    Attachment, AttachmentFields, AttachmentRepository, AttachmentScope, AttachmentService,
+    AttachmentTarget, Dependency, DependencyId, DependencyTarget, Edit, Estimate, Goal,
     GoalRepository, GoalService, Label, LabelScope, Presentation, Priority, Progress, Project,
     ProjectCounts, ProjectFields, ProjectHeader, ProjectRepository, ProjectScope, ProjectService,
     ProjectStatus, Record, Schedule, Subtask, Task, TaskDetails, TaskStatus, WorkFields,

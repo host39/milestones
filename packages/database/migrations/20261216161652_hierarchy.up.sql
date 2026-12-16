@@ -8,7 +8,7 @@ CREATE TABLE records (
   revision   bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
   id         uuid   PRIMARY KEY,
   owner_id   uuid   NOT NULL CHECK (owner_id <> '00000000-0000-0000-0000-000000000000'),
-  kind       text   NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask')),
+  kind       text   NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask', 'attachment')),
   CHECK ((get_byte(uuid_send(id), 6) >> 4) = 7 AND (get_byte(uuid_send(id), 8) & 192) = 128),
   CHECK (created_at <= updated_at),
   CHECK (deleted_at IS NULL OR deleted_at = updated_at),
@@ -77,3 +77,25 @@ CREATE TABLE work_items (
 );
 
 CREATE INDEX work_items_parent_idx ON work_items (owner_id, project_id, parent_id);
+
+-- File references use typed owner/project keys. File contents live outside this table.
+CREATE TABLE attachments (
+  byte_size  bigint NOT NULL CHECK (byte_size >= 0),
+  id         uuid   PRIMARY KEY,
+  owner_id   uuid   NOT NULL,
+  project_id uuid   NOT NULL,
+  work_id    uuid   NOT NULL,
+  kind       text   NOT NULL DEFAULT 'attachment' CHECK (kind = 'attachment'),
+  work_kind  text   NOT NULL CHECK (work_kind IN ('task', 'subtask')),
+  file_name  text   NOT NULL CHECK (
+    btrim(file_name) NOT IN ('', '.', '..')
+    AND position('/' IN file_name) = 0 AND position(chr(92) IN file_name) = 0
+    AND position(':' IN file_name) = 0
+  ),
+  media_type text   NOT NULL CHECK (btrim(media_type) <> ''),
+  FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+  FOREIGN KEY (owner_id, project_id, work_id, work_kind)
+    REFERENCES work_items (owner_id, project_id, id, kind)
+);
+
+CREATE INDEX attachments_work_idx ON attachments (owner_id, project_id, work_id, id);

@@ -17,8 +17,7 @@ pub struct TableDoc {
     pub omitted_columns: &'static [OmittedColumn],
 }
 
-pub const SCHEMA_OVERVIEW: &str =
-    "Each goal, project, task and subtask has a globally unique record and a single owner.";
+pub const SCHEMA_OVERVIEW: &str = "Each goal, project, task, subtask and attachment has a globally unique record and a single owner.";
 
 pub const SCHEMA_TABLES: &[TableDoc] = &[
     TableDoc {
@@ -39,6 +38,11 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
     TableDoc {
         name: "work_items",
         summary: "Project tasks and their single level of subtasks",
+        omitted_columns: &[],
+    },
+    TableDoc {
+        name: "attachments",
+        summary: "File metadata for individual tasks and subtasks",
         omitted_columns: &[],
     },
 ];
