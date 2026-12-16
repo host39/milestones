@@ -1,0 +1,226 @@
+//! Browser transport for the same RSAuth router and guard the native API uses.
+
+use std::str::FromStr;
+
+use axum::body::{Body, to_bytes};
+use axum::extract::{Request, State};
+use axum::http::header::{
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, COOKIE, ORIGIN, SET_COOKIE,
+};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use milestones_core::DomainError;
+use rsauth::contracts::{DetailsResponse, SignInResponse};
+use rsauth::ports::RandomTokens;
+use rsauth::{AuthError, base64url};
+use serde_json::json;
+use url::Url;
+
+use crate::{HttpError, not_found};
+
+const SESSION: &str = "__Host-milestones";
+const ATTRIBUTES: &str = "Path=/; Secure; HttpOnly; SameSite=Lax";
+const CSRF: &str = "x-milestones-csrf";
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WebOrigin(HeaderValue);
+
+impl FromStr for WebOrigin {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let url = Url::parse(value).map_err(|_| ())?;
+        if url.scheme() != "https"
+            || value.contains('*')
+            || url.origin().ascii_serialization() != value
+        {
+            return Err(());
+        }
+        Ok(Self(value.parse().map_err(|_| ())?))
+    }
+}
+
+impl WebOrigin {
+    fn accepts(&self, request: &Request) -> bool {
+        let headers = request.headers();
+        if headers.contains_key("sec-fetch-site")
+            && !headers.get_all("sec-fetch-site").iter().eq(["same-origin"])
+        {
+            return false;
+        }
+        let read = matches!(*request.method(), Method::GET | Method::HEAD);
+        if read && !headers.contains_key(ORIGIN) {
+            return true;
+        }
+        headers.get_all(ORIGIN).iter().eq([&self.0])
+            && (read || headers.get_all(CSRF).iter().eq(["1"]))
+    }
+}
+
+pub async fn browser_session(
+    State(origin): State<WebOrigin>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let mut response = if origin.accepts(&request) {
+        dispatch(request, next).await
+    } else {
+        HttpError::from(DomainError::forbidden(
+            "A same-origin browser request is required.",
+        ))
+        .into_response()
+    };
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    response
+}
+
+// Only opt in known auth routes. Enabling another provider must never expose a new
+// token-issuing response to browser scripts by default.
+enum Endpoint {
+    Forward,
+    Login,
+    Register,
+    Verify,
+    Confirm,
+    RegisterKey,
+    Logout,
+}
+
+impl Endpoint {
+    fn select(path: &str) -> Option<Self> {
+        if path.starts_with("/api/v1/") {
+            return Some(Self::Forward);
+        }
+        match path.strip_prefix("/api/auth/")? {
+            "opaque/login/finish" => Some(Self::Login),
+            "opaque/register/finish" => Some(Self::Register),
+            "mfa/verify" | "mfa/webauthn/finish" => Some(Self::Verify),
+            "mfa/totp/confirm" => Some(Self::Confirm),
+            "mfa/webauthn/register/finish" => Some(Self::RegisterKey),
+            "logout" => Some(Self::Logout),
+            "setup"
+            | "me"
+            | "opaque/register/start"
+            | "opaque/login/start"
+            | "opaque/rekey/start"
+            | "opaque/rekey/finish"
+            | "mfa/totp/begin"
+            | "mfa/webauthn/begin"
+            | "mfa/webauthn/register/begin" => Some(Self::Forward),
+            _ => None,
+        }
+    }
+}
+
+async fn dispatch(mut request: Request, next: Next) -> Response {
+    let Some(endpoint) = Endpoint::select(request.uri().path()) else {
+        return not_found().await;
+    };
+    if request.headers().contains_key(AUTHORIZATION) {
+        return HttpError::from(AuthError::Unauthorized).into_response();
+    }
+    let post = request.method() == Method::POST;
+    let mut response = match forward_cookie(request.headers_mut()) {
+        Ok(()) => next.run(request).await,
+        Err(error) => HttpError::from(error).into_response(),
+    };
+    if !post {
+        return response;
+    }
+
+    let status = response.status();
+    match (endpoint, status) {
+        (Endpoint::Logout, StatusCode::NO_CONTENT | StatusCode::UNAUTHORIZED) => {
+            response.headers_mut().insert(SET_COOKIE, cookie(None));
+            response
+        }
+        (Endpoint::Forward | Endpoint::Logout, _)
+        | (Endpoint::Login, StatusCode::ACCEPTED)
+        | (Endpoint::Confirm, StatusCode::NO_CONTENT)
+        | (Endpoint::RegisterKey, StatusCode::CREATED) => response,
+        (_, status) if !status.is_success() => response,
+        (Endpoint::Register, StatusCode::CREATED)
+        | (
+            Endpoint::Login | Endpoint::Verify | Endpoint::Confirm | Endpoint::RegisterKey,
+            StatusCode::OK,
+        ) => session(response).await.unwrap_or_else(invalid_response),
+        _ => invalid_response(),
+    }
+}
+
+fn forward_cookie(headers: &mut HeaderMap) -> Result<(), AuthError> {
+    let mut session = None;
+    for header in headers.get_all(COOKIE) {
+        for pair in header
+            .to_str()
+            .map_err(|_| AuthError::Unauthorized)?
+            .split(';')
+        {
+            let (name, value) = pair
+                .trim_start()
+                .split_once('=')
+                .ok_or(AuthError::Unauthorized)?;
+            if name.trim_end() != SESSION {
+                continue;
+            }
+            if session.is_some() || name != SESSION || !valid(value) {
+                return Err(AuthError::Unauthorized);
+            }
+            session = Some(value);
+        }
+    }
+    if let Some(token) = session {
+        let mut bearer = HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| AuthError::Unauthorized)?;
+        bearer.set_sensitive(true);
+        headers.insert(AUTHORIZATION, bearer);
+    }
+    headers.remove(COOKIE);
+    Ok(())
+}
+
+fn valid(token: &str) -> bool {
+    base64url::decode(token).is_some_and(|bytes| bytes.len() == RandomTokens::BYTES)
+}
+
+fn cookie(session: Option<&str>) -> HeaderValue {
+    let (token, expiry) = match session {
+        Some(token) => (token, ""),
+        None => ("", "; Max-Age=0"),
+    };
+    let mut header = HeaderValue::from_str(&format!("{SESSION}={token}; {ATTRIBUTES}{expiry}"))
+        .expect("base64url token and static cookie attributes");
+    header.set_sensitive(true);
+    header
+}
+
+async fn session(response: Response) -> Option<Response> {
+    let (mut parts, body) = response.into_parts();
+    let bytes = to_bytes(body, 64 * 1024).await.ok()?;
+    let DetailsResponse { data: signed } =
+        serde_json::from_slice::<DetailsResponse<SignInResponse>>(&bytes).ok()?;
+    if !valid(&signed.token) {
+        return None;
+    }
+    let mut data = json!({ "user": signed.user, "expiresAt": signed.expires_at });
+    if let Some(rekey) = signed.rekey {
+        data["rekey"] = rekey.into();
+    }
+    let body = serde_json::to_vec(&DetailsResponse { data }).ok()?;
+    parts.headers.remove(CONTENT_LENGTH);
+    parts
+        .headers
+        .insert(SET_COOKIE, cookie(Some(&signed.token)));
+    Some(Response::from_parts(parts, Body::from(body)))
+}
+
+fn invalid_response() -> Response {
+    HttpError::from(DomainError::internal(
+        "middleware.auth.session-invalid",
+        "Unexpected sign-in response",
+    ))
+    .into_response()
+}

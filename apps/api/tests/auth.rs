@@ -4,6 +4,8 @@
 mod assignments;
 #[path = "auth/attachments.rs"]
 mod attachments;
+#[path = "auth/browser.rs"]
+mod browser;
 #[path = "auth/dependencies.rs"]
 mod dependencies;
 #[path = "auth/goals.rs"]
@@ -47,6 +49,18 @@ const REGISTER_START: &str = "/api/auth/opaque/register/start";
 const REGISTER_FINISH: &str = "/api/auth/opaque/register/finish";
 const PASSWORD: &str = "a disposable test password";
 
+fn config() -> AppConfig {
+    AppConfig::parse(&Env::from([
+        ("ENVIRONMENT", "local"),
+        ("DB_HOST", "127.0.0.1"),
+        ("DB_PORT", "1"),
+        ("DB_NAME", "test"),
+        ("DB_USER", "postgres"),
+        ("DB_PASSWORD", "test"),
+    ]))
+    .expect("test config")
+}
+
 fn app(db: DbPool, auth: &RsAuth) -> Router {
     app_with_storage(db, auth, None)
 }
@@ -56,16 +70,7 @@ fn app_with_storage(
     auth: &RsAuth,
     files: Option<(Arc<LocalAttachments>, u64)>,
 ) -> Router {
-    let mut config = AppConfig::parse(&Env::from([
-        ("ENVIRONMENT", "local"),
-        ("DB_HOST", "127.0.0.1"),
-        ("DB_PORT", "1"),
-        ("DB_NAME", "test"),
-        ("DB_USER", "postgres"),
-        ("DB_PASSWORD", "test"),
-    ]))
-    .expect("test config");
-
+    let mut config = config();
     let attachments = files.map(|(storage, limit)| {
         config.attachment_max_bytes = limit;
         storage
@@ -171,6 +176,10 @@ async fn mounts_public_and_guarded_provider_routes() {
     let router = app(db, &auth);
 
     assert_eq!(read(&router, "/health", None).await.status, StatusCode::OK);
+    assert_eq!(
+        read(&router, "/web/api/auth/setup", None).await.status,
+        StatusCode::NOT_FOUND
+    );
     let setup_status = read(&router, "/api/auth/setup", None).await;
     assert_eq!(setup_status.status, StatusCode::OK);
     assert_eq!(setup_status.body["data"]["needsSetup"], true);
