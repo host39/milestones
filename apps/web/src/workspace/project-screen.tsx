@@ -1,3 +1,4 @@
+import { Board, type Placement } from "@web/workspace/board";
 import { Progress } from "@web/workspace/controls";
 import { type Kind, ProjectOptions } from "@web/workspace/dialogs";
 import { FilterBar, filterProjects, filterTasks } from "@web/workspace/filters";
@@ -14,7 +15,8 @@ import {
   type Workspace,
 } from "@web/workspace/model";
 import { goalUrl, projectUrl } from "@web/workspace/navigation";
-import { Board, Empty, ProjectBoard, ProjectCard, Roadmap, Table } from "@web/workspace/views";
+import { Roadmap } from "@web/workspace/roadmap";
+import { Empty, ProjectCard, sortTasks, Table, TaskCard } from "@web/workspace/views";
 import { ChevronDown, Goal, Layers, List, Plus, Settings2, SquareKanban } from "lucide-react";
 import { type CSSProperties, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
@@ -130,8 +132,8 @@ type Props = {
   selected: { goals: string[]; projects: string[] };
   add: (kind: Kind, project?: string, status?: Task["status"]) => void;
   openTask: (task: Task) => void;
-  editTask: (task: Task) => void;
-  editProject: (project: Project) => void;
+  editTask: (task: Task, place?: Placement) => void;
+  editProject: (project: Project, place?: Placement) => void;
   setDates: (task: Task) => void;
   ask: () => void;
 };
@@ -299,10 +301,23 @@ export function ProjectScreen({
         </label>
       )}
       {view.layout === "Roadmap" ? (
-        <Roadmap {...taskProps} open={setDates} />
+        <Roadmap
+          tasks={visibleTasks}
+          allTasks={data.tasks}
+          edit={editTask}
+          open={openTask}
+          dates={setDates}
+        />
       ) : projectsMode ? (
         view.layout === "Board" ? (
-          <ProjectBoard projects={projectList} data={data} add={() => add("Project")} />
+          <Board
+            items={projectList}
+            label={(status) => (status === "Todo" ? "Icebox" : status)}
+            addLabel="Add Project"
+            add={() => add("Project")}
+            move={(item, status, place) => editProject({ ...item, status }, place)}
+            card={(item, drag) => <ProjectCard project={item} data={data} drag={drag} />}
+          />
         ) : projectList.length ? (
           <div className="project-list">
             {projectList.map((entry) => (
@@ -313,7 +328,17 @@ export function ProjectScreen({
           <Empty label="No projects to show" action="Add Project" add={() => add("Project")} />
         )
       ) : view.layout === "Board" ? (
-        <Board {...taskProps} />
+        <Board
+          items={sortTasks(visibleTasks, view.sort)}
+          sorted={view.sort !== "Default"}
+          addLabel="Add Card"
+          limit={3}
+          add={(status) => add("Task", project?.id, status)}
+          move={(item, status, place) => editTask({ ...item, status }, place)}
+          card={(item, drag) => (
+            <TaskCard task={item} tasks={data.tasks} open={openTask} drag={drag} />
+          )}
+        />
       ) : (
         <Table {...taskProps} />
       )}

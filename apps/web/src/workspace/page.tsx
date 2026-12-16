@@ -1,4 +1,5 @@
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { type Placement, placeCard } from "@web/workspace/board";
 import {
   Create,
   DateSheet,
@@ -163,9 +164,9 @@ export function WorkspacePage() {
     }
   }
 
-  function editTask(next: Task) {
+  function editTask(next: Task, place?: Placement) {
     const prior = data.tasks.find((item) => item.id === next.id);
-    if (!prior || JSON.stringify(next) === JSON.stringify(prior)) return;
+    if (!prior || (!place && JSON.stringify(next) === JSON.stringify(prior))) return;
     const activity =
       prior.status === next.status
         ? next.activity
@@ -173,17 +174,23 @@ export function WorkspacePage() {
             0,
             30
           );
-    commit(
-      {
-        ...data,
-        tasks: data.tasks.map((item) => (item.id === next.id ? { ...next, activity } : item)),
-      },
-      "Task updated"
-    );
+    const updated = { ...next, activity };
+    const tasks = place
+      ? placeCard(data.tasks, updated, place)
+      : data.tasks.map((item) => (item.id === next.id ? updated : item));
+    if (
+      tasks.every((item, index) => item.id === data.tasks[index].id) &&
+      JSON.stringify(next) === JSON.stringify(prior)
+    )
+      return;
+    commit({ ...data, tasks }, place ? "Task moved" : "Task updated");
   }
 
-  function editProject(next: Project) {
-    commit({ ...data, projects: data.projects.map((item) => (item.id === next.id ? next : item)) });
+  function editProject(next: Project, place?: Placement) {
+    const projects = place
+      ? placeCard(data.projects, next, place)
+      : data.projects.map((item) => (item.id === next.id ? next : item));
+    commit({ ...data, projects }, place ? "Project moved" : undefined);
   }
 
   function openTask(item: Task) {

@@ -1,0 +1,297 @@
+import { formatDate, type Task, today } from "@web/workspace/model";
+import { type DragHandlers, type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
+import { TimelineLinks } from "@web/workspace/timeline-links";
+import { ArrowDownRight, ChevronLeft, ChevronRight } from "lucide-react";
+import { type KeyboardEvent, useRef, useState } from "react";
+
+const scales = { Day: 1, Week: 7, Month: 31, Quarter: 92, Year: 365 };
+const dayMs = 86_400_000;
+
+function time(date: string) {
+  return Date.parse(`${date}T00:00:00Z`);
+}
+
+function dateAt(value: number) {
+  return new Date(value).toISOString().slice(0, 10);
+}
+
+type Edge = "move" | "start" | "due";
+type DragItem = { task: Task; edge: Edge | "schedule"; width: number };
+
+function shift(task: Task, edge: Edge, days: number): Task {
+  if (!days) return task;
+  const move = (date: string) => (date ? dateAt(time(date) + days * dayMs) : "");
+  if (edge === "start")
+    return {
+      ...task,
+      start: dateAt(
+        Math.min(time(task.due || task.start), time(task.start || task.due) + days * dayMs)
+      ),
+    };
+  if (edge === "due")
+    return {
+      ...task,
+      due: dateAt(
+        Math.max(time(task.start || task.due), time(task.due || task.start) + days * dayMs)
+      ),
+    };
+  return { ...task, start: move(task.start), due: move(task.due) };
+}
+
+function dateConflict(task: Task, tasks: ReadonlyMap<string, Task>) {
+  const start = task.start || task.due;
+  return Boolean(
+    start &&
+      task.dependencies.some((id) => {
+        const dependency = tasks.get(id);
+        const due = dependency?.due || dependency?.start;
+        return due && due > start;
+      })
+  );
+}
+
+type Props = {
+  tasks: Task[];
+  allTasks: Task[];
+  edit: (task: Task) => void;
+  open: (task: Task) => void;
+  dates: (task: Task) => void;
+};
+
+export function Roadmap({ tasks, allTasks, edit, open, dates }: Props) {
+  const [scale, setScale] = useState<keyof typeof scales>("Week");
+  const [offset, setOffset] = useState(0);
+  const [preview, setPreview] = useState<Task>();
+  const [ghost, setGhost] = useState<{ title: string; point: DragPosition }>();
+  const scroll = useRef<HTMLDivElement>(null);
+  const datesHeader = useRef<HTMLDivElement>(null);
+  const range = scales[scale] * 6;
+  const origin = time(today) + (offset - 2) * scales[scale] * dayMs;
+  const position = (date: string) => (time(date) - origin) / (range * dayMs);
+  const dated = tasks
+    .filter((task) => task.start || task.due)
+    .map((task) => (preview?.id === task.id ? preview : task));
+  const undated = tasks.filter((task) => !task.start && !task.due);
+  const todayPosition = position(today);
+  const lookup = new Map(allTasks.map((task) => [task.id, task]));
+  if (preview) lookup.set(preview.id, preview);
+  const conflicts = dated.filter((task) => dateConflict(task, lookup)).length;
+
+  function changed(item: DragItem, point: DragPosition) {
+    if (item.edge !== "schedule") {
+      const days = Math.round((point.dx / item.width) * range);
+      return shift(item.task, item.edge, days);
+    }
+    const viewport = scroll.current?.getBoundingClientRect();
+    const header = datesHeader.current?.getBoundingClientRect();
+    if (
+      !viewport ||
+      !header ||
+      point.y < viewport.top ||
+      point.y > viewport.bottom ||
+      point.x < Math.max(viewport.left, header.left) ||
+      point.x > Math.min(viewport.right, header.right)
+    )
+      return;
+    const day = Math.min(range - 1, Math.floor(((point.x - header.left) / header.width) * range));
+    return { ...item.task, due: dateAt(origin + day * dayMs) };
+  }
+
+  const drag = usePointerDrag<DragItem>({
+    preview(item, point) {
+      setPreview(changed(item, point));
+      if (item.edge === "schedule") setGhost({ title: item.task.title, point });
+    },
+    drop(item, point) {
+      const next = changed(item, point);
+      if (next) edit(next);
+    },
+    clear() {
+      setPreview(undefined);
+      setGhost(undefined);
+    },
+  });
+
+  function barDrag(task: Task, edge: Edge): DragHandlers {
+    const handlers = drag({ task, edge, width: 0 });
+    return {
+      ...handlers,
+      onPointerDown(event) {
+        const width = event.currentTarget.closest(".timeline-track")?.getBoundingClientRect().width;
+        if (width) drag({ task, edge, width }).onPointerDown?.(event);
+      },
+    };
+  }
+
+  function keyboard(event: KeyboardEvent<HTMLButtonElement>, task: Task, edge: Edge) {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    const days = (event.key === "ArrowLeft" ? -1 : 1) * (event.shiftKey ? 7 : 1);
+    event.preventDefault();
+    edit(shift(task, edge, days));
+  }
+
+  function select(task: Task) {
+    if (matchMedia("(max-width: 840px)").matches) dates(task);
+    else open(task);
+  }
+
+  return (
+    <div className="roadmap">
+      <div className="timeline-tools">
+        <fieldset className="segmented" aria-label="Roadmap scale">
+          {(Object.keys(scales) as (keyof typeof scales)[]).map((entry) => (
+            <button
+              type="button"
+              key={entry}
+              aria-pressed={scale === entry}
+              onClick={() => {
+                setScale(entry);
+                setOffset(0);
+              }}
+            >
+              {entry}
+            </button>
+          ))}
+        </fieldset>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Earlier dates"
+          onClick={() => setOffset(offset - 1)}
+        >
+          <ChevronLeft size={16} />
+        </button>
+        <button type="button" className="control" onClick={() => setOffset(0)}>
+          Today
+        </button>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Later dates"
+          onClick={() => setOffset(offset + 1)}
+        >
+          <ChevronRight size={16} />
+        </button>
+        {conflicts > 0 && (
+          <span className="risk" role="status">
+            {conflicts} dependency {conflicts === 1 ? "conflict" : "conflicts"}
+          </span>
+        )}
+      </div>
+      <div className="timeline-scroll" ref={scroll}>
+        <div className="timeline">
+          <div className="timeline-row timeline-caption">
+            <strong>Project and Task</strong>
+            <div className="timeline-dates" ref={datesHeader}>
+              {Array.from({ length: 6 }, (_, index) =>
+                dateAt(origin + index * scales[scale] * dayMs)
+              ).map((date) => (
+                <span key={date}>{formatDate(date)}</span>
+              ))}
+            </div>
+          </div>
+          <div className="timeline-body">
+            <TimelineLinks tasks={dated} position={position} range={range} />
+            {!dated.length && (
+              <div className="timeline-row">
+                <span>No scheduled tasks</span>
+                <div className="timeline-track" />
+              </div>
+            )}
+            {dated.map((task) => {
+              const start = position(task.start || task.due);
+              const end = position(task.due || task.start) + 1 / range;
+              const dragging = preview?.id === task.id;
+              const inRange = (end > 0 && start < 1) || dragging;
+              const deps = task.dependencies.map((id) => lookup.get(id)?.title).filter(Boolean);
+              return (
+                <div className="timeline-row" key={task.id}>
+                  <button type="button" className="task-name" onClick={() => select(task)}>
+                    {task.title}
+                  </button>
+                  <div className="timeline-track">
+                    {todayPosition >= 0 && todayPosition < 1 && (
+                      <span className="today-line" style={{ left: `${todayPosition * 100}%` }} />
+                    )}
+                    {inRange && (
+                      <div
+                        className="timeline-bar"
+                        data-done={task.status === "Done"}
+                        data-moving={dragging}
+                        style={{
+                          left: `${Math.min(0.99, Math.max(0, start)) * 100}%`,
+                          width: `${Math.max(1, (Math.min(1, end) - Math.max(0, start)) * 100)}%`,
+                        }}
+                      >
+                        <button
+                          type="button"
+                          className="timeline-move"
+                          aria-label={`Open ${task.title}, ${formatDate(task.start || task.due)} to ${formatDate(task.due || task.start)}${deps.length ? `, depends on ${deps.join(", ")}` : ""}`}
+                          title="Drag or press Left and Right to move"
+                          onClick={() => select(task)}
+                          onKeyDown={(event) => keyboard(event, task, "move")}
+                          {...barDrag(task, "move")}
+                        >
+                          {deps.length > 0 && <ArrowDownRight size={13} />}
+                        </button>
+                        {(start >= 0 || dragging) && (
+                          <button
+                            type="button"
+                            className="timeline-resize start"
+                            aria-label={`Change start date for ${task.title}`}
+                            title="Drag or press Left and Right to change the start"
+                            onClick={() => dates(task)}
+                            onKeyDown={(event) => keyboard(event, task, "start")}
+                            {...barDrag(task, "start")}
+                          />
+                        )}
+                        {(end <= 1 || dragging) && (
+                          <button
+                            type="button"
+                            className="timeline-resize due"
+                            aria-label={`Change due date for ${task.title}`}
+                            title="Drag or press Left and Right to change the due date"
+                            onClick={() => dates(task)}
+                            onKeyDown={(event) => keyboard(event, task, "due")}
+                            {...barDrag(task, "due")}
+                          />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+      {undated.length > 0 && (
+        <div className="undated">
+          <strong>Without Dates</strong>
+          {undated.map((task) => (
+            <button
+              type="button"
+              className="control timeline-schedule"
+              key={task.id}
+              aria-label={`Schedule ${task.title}`}
+              onClick={() => dates(task)}
+              {...drag({ task, edge: "schedule", width: 0 })}
+            >
+              {task.title}
+            </button>
+          ))}
+        </div>
+      )}
+      {ghost && (
+        <div
+          className="drag-preview"
+          aria-hidden="true"
+          style={{ left: ghost.point.x, top: ghost.point.y }}
+        >
+          {ghost.title}
+          {preview?.due && ` · ${formatDate(preview.due)}`}
+        </div>
+      )}
+    </div>
+  );
+}
