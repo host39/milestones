@@ -27,6 +27,13 @@ export class PlanningDataError extends Error {
   }
 }
 
+export class PlanningProjectArchivedError extends Error {
+  constructor() {
+    super("The project is archived.");
+    this.name = "PlanningProjectArchivedError";
+  }
+}
+
 const goals = "/v1/goals";
 const projects = "/v1/projects";
 const goalList = listResponseSchema(goalSchema);
@@ -108,6 +115,7 @@ export async function createTask(
   const path = projectPath(projectId);
   const project = await planningResponse(path, { signal });
   const { data } = await decode(project, projectDetails);
+  if (data.archived) throw new PlanningProjectArchivedError();
   const ifMatch = project.headers.get("ETag");
   if (ifMatch !== `"${data.revision}"`) throw new PlanningDataError();
 

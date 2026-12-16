@@ -8,6 +8,7 @@ import {
   listProjects,
   listTasks,
   PlanningDataError,
+  PlanningProjectArchivedError,
 } from "@web/api/planning";
 
 const revision = "9007199254740993";
@@ -171,6 +172,18 @@ test("preserves HTTP failures and surfaces a stale revision without retrying", a
     message: error.error,
     requestId,
   });
+  complete();
+});
+
+test("skips task creation if the current project is archived", async () => {
+  const complete = expectFetch({
+    url: projectUrl,
+    response: Response.json({ data: { ...project, archived: true } }, { headers: { ETag: etag } }),
+  });
+
+  await expect(createTask(project.id, { title: task.title })).rejects.toThrow(
+    PlanningProjectArchivedError
+  );
   complete();
 });
 
