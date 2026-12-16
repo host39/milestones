@@ -60,6 +60,7 @@ CREATE TABLE project_views (
   kind       text   NOT NULL DEFAULT 'project_view' CHECK (kind = 'project_view'),
   title      text   NOT NULL CHECK (char_length(title) BETWEEN 1 AND 160 AND btrim(title) <> ''),
   layout     text   NOT NULL CHECK (layout IN ('table', 'board', 'roadmap')),
+  task_filter text NOT NULL DEFAULT '' CHECK (char_length(task_filter) <= 2048),
   UNIQUE (owner_id, project_id, id),
   FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
   FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id)

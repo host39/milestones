@@ -2,7 +2,7 @@
 
 use jiff::{Span, civil::Date};
 
-use crate::{Priority, TaskStatus};
+use crate::{DomainError, DomainResult, Priority, TaskStatus};
 
 const MAX_QUERY_CHARS: usize = 2048;
 const MAX_RELATIVE_DAYS: u32 = 10_000;
@@ -59,6 +59,38 @@ pub struct TaskFilterError {
     /// Unicode character offsets into the query, with an exclusive end.
     pub start: usize,
     pub end: usize,
+}
+
+impl From<TaskFilterError> for DomainError {
+    fn from(error: TaskFilterError) -> Self {
+        Self::validation(error.message)
+            .with_field("filter")
+            .with_context("start", error.start)
+            .with_context("end", error.end)
+    }
+}
+
+/// Only omission uses the saved expression. An explicit blank overrides it.
+#[derive(Debug, Eq, PartialEq)]
+pub enum ViewFilter {
+    Saved(Date),
+    Override(TaskFilter),
+}
+
+impl ViewFilter {
+    pub fn parse(query: Option<&str>, today: Date) -> DomainResult<Self> {
+        match query {
+            None => Ok(Self::Saved(today)),
+            Some(source) => Ok(Self::Override(TaskFilter::parse(source, today)?)),
+        }
+    }
+
+    pub fn resolve(self, saved: &str) -> Result<TaskFilter, TaskFilterError> {
+        match self {
+            Self::Saved(today) => TaskFilter::parse(saved, today),
+            Self::Override(filter) => Ok(filter),
+        }
+    }
 }
 
 impl TaskFilter {

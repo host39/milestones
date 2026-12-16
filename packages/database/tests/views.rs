@@ -32,6 +32,7 @@ fn input() -> NewView {
     NewView {
         title: " Weekly ".into(),
         layout: ViewLayout::Table,
+        filter: " due:<@today+7d ".into(),
         order: None,
     }
 }
@@ -40,6 +41,7 @@ fn update(order: Option<u32>) -> ViewChange {
     ViewChange::Update(ViewPatch {
         title: Some("Week".into()),
         layout: Some(ViewLayout::Roadmap),
+        filter: None,
         order,
     })
 }
@@ -84,6 +86,7 @@ async fn check_defaults(
 ) -> DomainResult<()> {
     let defaults = views.list(owner, id, PaginationOptions::default()).await?;
     assert_eq!(defaults.total, 3);
+    assert!(defaults.items.iter().all(|view| view.filter().is_empty()));
     assert_eq!(defaults.items[0].layout(), ViewLayout::Board);
     assert_eq!(defaults.items[1].title(), "Table");
     assert_eq!(defaults.items[2].order(), 2);
@@ -111,6 +114,8 @@ async fn check_creation(
     assert_eq!(view.id(), link);
     assert_eq!(view.project_id(), id);
     assert_eq!(view.title(), "Weekly");
+    assert_eq!(view.filter(), "due:<@today+7d");
+    assert_eq!(views.get(owner, id, link).await?, view);
     assert_eq!(view.order(), 3);
     assert_eq!(
         views
@@ -159,6 +164,7 @@ async fn check_revisions(
         .await?;
     assert_eq!(changed.record().revision(), 2);
     assert_eq!(changed.layout(), ViewLayout::Roadmap);
+    assert_eq!(changed.filter(), view.filter());
     assert_eq!(projects.get(owner, id).await?, current);
     assert_eq!(
         views

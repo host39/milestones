@@ -10,6 +10,7 @@ pub(crate) struct ViewRow {
     project_id: Uuid,
     title: String,
     layout: String,
+    task_filter: String,
     sort_order: i64,
 }
 
@@ -44,6 +45,7 @@ impl TryFrom<ViewRow> for ProjectView {
             row.project_id,
             &row.title,
             layout,
+            &row.task_filter,
             order(row.sort_order)?,
         )
         .map_err(invalid)

@@ -1,15 +1,22 @@
 use jiff::civil::date;
 use milestones_core::{
-    BoxError, DomainResult, PaginationOptions, Priority, ProjectPatch, TaskFilter, TaskFilterError,
-    TaskStatus, WorkFields, WorkParent, WorkPatch,
+    BoxError, DomainResult, Edit, PaginationOptions, Priority, ProjectPatch, TaskMove, TaskStatus,
+    ViewChange, ViewFilter, ViewPatch, WorkFields, WorkParent, WorkPatch,
 };
 use uuid::Uuid;
 
 use crate::common::TestResult;
-use crate::{Plan, Store};
+use crate::{Plan, Store, movement};
 
-fn parse(query: &str) -> Result<TaskFilter, TaskFilterError> {
-    TaskFilter::parse(query, date(2028, 2, 29))
+fn parse(query: &str) -> DomainResult<ViewFilter> {
+    ViewFilter::parse(Some(query), date(2028, 2, 29))
+}
+
+fn setting(source: &str) -> ViewChange {
+    ViewChange::Update(ViewPatch {
+        filter: Some(source.into()),
+        ..ViewPatch::default()
+    })
 }
 
 impl Store {
@@ -79,7 +86,7 @@ impl Store {
                 self.owner,
                 plan.project,
                 plan.table,
-                &filter,
+                filter,
                 PaginationOptions { limit, offset },
             )
             .await?;
@@ -128,7 +135,7 @@ impl Store {
                 self.other,
                 plan.project,
                 plan.table,
-                &filter,
+                filter,
                 PaginationOptions::default(),
             )
             .await;
@@ -136,6 +143,99 @@ impl Store {
         assert_eq!(self.filtered(plan, query, 1, 0).await?, (2, vec![plan.c]));
         assert_eq!(self.filtered(plan, query, 1, 1).await?, (2, vec![plan.b]));
         assert_eq!(self.filtered(plan, query, 1, 2).await?, (2, vec![]));
+        Ok(())
+    }
+
+    pub(crate) async fn saved_filter(&self) -> TestResult {
+        let plan = self.plan().await?;
+        self.prepare_filters(plan).await?;
+        let Plan {
+            project,
+            table,
+            a,
+            b,
+            c,
+            ..
+        } = plan;
+        let edit = self.edit(table, 1);
+        let before = self.projects.get(self.owner, project).await?;
+        let source = "due:<=@today";
+        let view = self.views.change(project, edit, setting(source)).await?;
+        assert_eq!(self.projects.get(self.owner, project).await?, before);
+        assert_eq!(view.filter(), source);
+        assert_eq!(self.views.get(self.owner, project, table).await?, view);
+        assert_eq!(self.ordered(project, table, 2).await?, [a]);
+        assert_eq!(self.ordered(project, plan.board, 1).await?, [a, b, c]);
+        let (revision, tomorrow) = self
+            .views
+            .tasks(
+                self.owner,
+                project,
+                table,
+                ViewFilter::Saved(date(2028, 3, 1)),
+                PaginationOptions {
+                    limit: 1,
+                    offset: 1,
+                },
+            )
+            .await?;
+        assert_eq!(revision, 2);
+        assert_eq!(tomorrow.total, 2);
+        assert_eq!(tomorrow.items[0].id(), c);
+        assert_eq!(self.filtered(plan, "is:done", 100, 0).await?, (1, vec![b]));
+        assert_eq!(self.filtered(plan, "", 100, 0).await?, (3, vec![a, b, c]));
+        let current = self.edit(table, 2);
+        for (attempt, query, code) in [
+            (edit, "", "STALE_REVISION"),
+            (current, "due:now", "VALIDATION_ERROR"),
+            (
+                Edit {
+                    owner: self.other,
+                    ..current
+                },
+                "",
+                "ENTITY_NOT_FOUND",
+            ),
+        ] {
+            let result = self.views.change(project, attempt, setting(query)).await;
+            assert_eq!(result.unwrap_err().code(), code);
+        }
+        assert_eq!(
+            self.views.change(project, current, setting(source)).await?,
+            view
+        );
+        self.move_filtered(plan, current, source).await
+    }
+
+    async fn move_filtered(&self, plan: Plan, current: Edit, source: &str) -> TestResult {
+        let Plan {
+            project,
+            table,
+            a,
+            b,
+            c,
+            ..
+        } = plan;
+        // The unfiltered order still includes b, so the start edge is not next to c.
+        let invalid = TaskMove {
+            task_revision: 2,
+            ..movement(a, None, Some(c))
+        };
+        let result = self.views.move_task(project, current, invalid).await;
+        assert_eq!(result.unwrap_err().code(), "STALE_REVISION");
+        let valid = TaskMove {
+            task_revision: 2,
+            ..movement(c, None, Some(a))
+        };
+        let moved = self.views.move_task(project, current, valid).await?;
+        assert_eq!(moved.filter(), source);
+        assert_eq!(self.ordered(project, table, 3).await?, [a]);
+        let cleared = self
+            .views
+            .change(project, self.edit(table, 3), setting(""))
+            .await?;
+        assert_eq!(cleared.filter(), "");
+        assert_eq!(self.ordered(project, table, 4).await?, [c, a, b]);
         Ok(())
     }
 
