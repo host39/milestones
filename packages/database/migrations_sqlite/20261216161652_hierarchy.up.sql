@@ -71,6 +71,7 @@ CREATE TABLE project_views (
     ),
     layout TEXT NOT NULL CHECK (layout IN ('table', 'board', 'roadmap')),
     sort_order INTEGER NOT NULL CHECK (sort_order BETWEEN 0 AND 4294967295),
+    UNIQUE (owner_id, project_id, id),
     FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
     FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id)
 ) STRICT;
@@ -111,6 +112,21 @@ CREATE TABLE work_items (
 ) STRICT;
 
 CREATE INDEX work_items_parent_idx ON work_items (owner_id, project_id, parent_id);
+
+CREATE TABLE view_task_order (
+    owner_id BLOB NOT NULL,
+    project_id BLOB NOT NULL,
+    view_id BLOB NOT NULL,
+    task_id BLOB NOT NULL,
+    task_kind TEXT NOT NULL DEFAULT 'task' CHECK (task_kind = 'task'),
+    rank INTEGER NOT NULL,
+    PRIMARY KEY (owner_id, project_id, view_id, task_id),
+    FOREIGN KEY (owner_id, project_id, view_id) REFERENCES project_views (owner_id, project_id, id),
+    FOREIGN KEY (owner_id, project_id, task_id, task_kind)
+        REFERENCES work_items (owner_id, project_id, id, kind)
+) STRICT;
+
+CREATE INDEX view_task_order_task_idx ON view_task_order (owner_id, project_id, task_id);
 
 CREATE TABLE attachments (
     id BLOB NOT NULL PRIMARY KEY,

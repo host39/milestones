@@ -5,7 +5,7 @@ use uuid::Uuid;
 use crate::domains::hierarchy::services::instant;
 use crate::{
     DomainError, DomainResult, Edit, NewView, PaginatedResult, PaginationOptions, ProjectView,
-    ViewChange, ViewRepository,
+    TaskMove, ViewChange, ViewRepository, WorkHeader,
 };
 
 pub struct ViewService {
@@ -15,6 +15,30 @@ pub struct ViewService {
 impl ViewService {
     pub fn new(views: Arc<dyn ViewRepository>) -> Self {
         Self { views }
+    }
+
+    pub async fn tasks(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<(i64, PaginatedResult<WorkHeader>)> {
+        self.views.tasks(owner, project, view, page).await
+    }
+
+    pub async fn move_task(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        movement: TaskMove,
+    ) -> DomainResult<ProjectView> {
+        movement.validate()?;
+        let edit = Edit {
+            at: instant(edit.at)?,
+            ..edit
+        };
+        self.views.move_task(project, edit, movement).await
     }
 
     pub async fn list(

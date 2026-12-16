@@ -47,7 +47,7 @@ fn dto(view: &ProjectView) -> ViewDto {
     }
 }
 
-fn details(view: &ProjectView) -> impl IntoResponse + use<> {
+pub(crate) fn details(view: &ProjectView) -> impl IntoResponse + use<> {
     let data = dto(view);
     let etag = format!("\"{}\"", data.revision);
     ([(ETAG, etag)], Json(DetailsResponse { data }))

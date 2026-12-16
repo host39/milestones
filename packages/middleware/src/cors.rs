@@ -5,10 +5,12 @@
 //! (`.example.com` allows `app.example.com`).
 
 use axum::http::header::{CONTENT_DISPOSITION, ETAG, LOCATION};
-use axum::http::{HeaderValue, Method};
+use axum::http::{HeaderName, HeaderValue, Method};
 use tower_http::cors::{AllowHeaders, AllowOrigin, CorsLayer};
 
 use crate::request_id::REQUEST_ID_HEADER;
+
+pub const VIEW_REVISION_HEADER: HeaderName = HeaderName::from_static("x-view-revision");
 
 #[derive(Clone, Debug, Default)]
 pub struct CorsOptions {
@@ -38,7 +40,13 @@ pub fn cors(options: CorsOptions) -> CorsLayer {
             Method::PATCH,
         ])
         .allow_headers(AllowHeaders::mirror_request())
-        .expose_headers([REQUEST_ID_HEADER, CONTENT_DISPOSITION, ETAG, LOCATION])
+        .expose_headers([
+            REQUEST_ID_HEADER,
+            CONTENT_DISPOSITION,
+            ETAG,
+            LOCATION,
+            VIEW_REVISION_HEADER,
+        ])
 }
 
 fn is_allowed(host: &str, options: &CorsOptions) -> bool {

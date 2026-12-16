@@ -60,6 +60,7 @@ CREATE TABLE project_views (
   kind       text   NOT NULL DEFAULT 'project_view' CHECK (kind = 'project_view'),
   title      text   NOT NULL CHECK (char_length(title) BETWEEN 1 AND 160 AND btrim(title) <> ''),
   layout     text   NOT NULL CHECK (layout IN ('table', 'board', 'roadmap')),
+  UNIQUE (owner_id, project_id, id),
   FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
   FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id)
 );
@@ -93,6 +94,21 @@ CREATE TABLE work_items (
 );
 
 CREATE INDEX work_items_parent_idx ON work_items (owner_id, project_id, parent_id);
+
+CREATE TABLE view_task_order (
+  rank       bigint NOT NULL,
+  owner_id   uuid   NOT NULL,
+  project_id uuid   NOT NULL,
+  view_id    uuid   NOT NULL,
+  task_id    uuid   NOT NULL,
+  task_kind  text   NOT NULL DEFAULT 'task' CHECK (task_kind = 'task'),
+  PRIMARY KEY (owner_id, project_id, view_id, task_id),
+  FOREIGN KEY (owner_id, project_id, view_id) REFERENCES project_views (owner_id, project_id, id),
+  FOREIGN KEY (owner_id, project_id, task_id, task_kind)
+    REFERENCES work_items (owner_id, project_id, id, kind)
+);
+
+CREATE INDEX view_task_order_task_idx ON view_task_order (owner_id, project_id, task_id);
 
 -- File references use typed owner/project keys. File contents live outside this table.
 -- Bind the local file store to this installation, including across database restores.

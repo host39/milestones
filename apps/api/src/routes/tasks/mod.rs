@@ -17,6 +17,7 @@ use utoipa_axum::routes;
 
 use crate::config::AppState;
 use crate::routes::input::{IfMatch, Page, ResourceId, TaskIds};
+pub(crate) use crate::routes::tasks::input::status;
 use crate::routes::tasks::input::{changes, fields};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -26,7 +27,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(subtasks::router())
 }
 
-fn dto(parent: WorkParent, item: &WorkHeader) -> TaskDto {
+pub(crate) fn dto(parent: WorkParent, item: &WorkHeader) -> TaskDto {
     let record = item.record();
     let fields = item.fields();
     let details = &fields.details;

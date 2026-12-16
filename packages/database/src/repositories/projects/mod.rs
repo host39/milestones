@@ -260,6 +260,14 @@ macro_rules! project_repository {
                 }
                 if record.is_deleted() {
                     Self::cascade(&mut tx, edit).await?;
+                    sqlx::query(
+                        "DELETE FROM view_task_order WHERE owner_id = $1 AND project_id = $2",
+                    )
+                    .bind(edit.owner)
+                    .bind(edit.id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(write_error)?;
                     tx.delete_attachments(edit, edit.id, None).await?;
                     tx.delete_project_labels(edit).await?;
                     tx.delete_dependencies(edit, edit.id).await?;

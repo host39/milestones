@@ -52,6 +52,10 @@ pub(crate) const SAVE_RECORD: &str =
 pub(crate) const ADVANCE: &str = "UPDATE records SET revision = revision + 1, updated_at = $1
      WHERE owner_id = $2 AND id = $3 AND revision = $4 AND deleted_at IS NULL";
 
+pub(crate) const MOVE_STATUS: &str =
+    "UPDATE work_items SET status = $1 WHERE owner_id = $2 AND project_id = $3
+     AND id = $4 AND kind = 'task' AND status = $5";
+
 pub(crate) const SET_STATUS: &str =
     "UPDATE projects SET status = $1 WHERE owner_id = $2 AND id = $3";
 

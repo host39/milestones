@@ -153,6 +153,11 @@ impl ProjectView {
         )
     }
 
+    pub fn advance_order(&mut self, edit: Edit) -> DomainResult<()> {
+        self.record = self.record.checked(edit, true)?;
+        Ok(())
+    }
+
     /// Validate membership, revision and the last-view rule against the locked collection.
     /// Only membership and ordering changes also advance the project.
     pub fn apply(

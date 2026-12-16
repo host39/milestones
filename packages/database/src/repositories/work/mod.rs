@@ -18,9 +18,8 @@ use crate::repositories::dependencies::DependencyCascade;
 use crate::repositories::labels::LabelCascade;
 use crate::repositories::projects;
 use crate::repositories::record::{HeaderRow, stale, validate_create, validate_save};
-use crate::repositories::work::row::{
-    ProjectProgress, Totals, WorkRow, parse_status, priority, status,
-};
+use crate::repositories::work::row::{ProjectProgress, Totals, priority};
+pub(crate) use crate::repositories::work::row::{WorkRow, parse_status, status};
 
 fn write_error(error: sqlx::Error) -> DomainError {
     if error
@@ -108,6 +107,47 @@ macro_rules! work_repository {
                     }
                 };
                 Ok((tx, row))
+            }
+
+            pub(crate) async fn move_status(
+                tx: &mut Transaction<'_, $db>,
+                project: &Record,
+                edit: Edit,
+                task: &Record,
+                previous: TaskStatus,
+                next: TaskStatus,
+            ) -> DomainResult<()> {
+                let changed = sqlx::query(sql::SAVE_RECORD)
+                    .bind(edit.at.as_microsecond())
+                    .bind(None::<i64>)
+                    .bind(edit.owner)
+                    .bind(edit.id)
+                    .bind("task")
+                    .bind(edit.expected_revision)
+                    .bind(task.created_at().as_microsecond())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(write_error)?;
+                if changed.rows_affected() != 1 {
+                    return Err(stale());
+                }
+                let changed = sqlx::query(sql::MOVE_STATUS)
+                    .bind(status(next))
+                    .bind(edit.owner)
+                    .bind(project.id())
+                    .bind(task.id())
+                    .bind(status(previous))
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(write_error)?;
+                if changed.rows_affected() != 1 {
+                    return Err(stale());
+                }
+                if previous.changes_progress(next) {
+                    let parent = WorkParent::Project(project.id());
+                    Self::advance(tx, parent, parent.advance(*project, edit)?).await?;
+                }
+                Ok(())
             }
 
             async fn advance(
@@ -302,6 +342,8 @@ macro_rules! work_repository {
                 if record.is_deleted() {
                     if let WorkParent::Project(project_id) = parent {
                         Self::cascade(&mut tx, project_id, edit).await?;
+                        sqlx::query("DELETE FROM view_task_order WHERE owner_id = $1 AND project_id = $2 AND task_id = $3")
+                            .bind(edit.owner).bind(project_id).bind(edit.id).execute(&mut *tx).await.map_err(write_error)?;
                     }
                     tx.delete_attachments(edit, parent.project_id(), Some(edit.id))
                         .await?;
