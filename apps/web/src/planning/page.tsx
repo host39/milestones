@@ -1,13 +1,15 @@
+import type { TaskDto } from "@milestones/contracts";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { Create, type Kind } from "@web/planning/create";
 import { usePlanning } from "@web/planning/data";
 import { Goals, Projects, Tasks, Tree } from "@web/planning/lists";
+import { TaskEditor } from "@web/planning/task-editor";
 import { Modal } from "@web/workspace/controls";
 import { Appearance, type AppearanceSettings, Shortcuts } from "@web/workspace/dialogs";
 import { AccountMenu, goalUrl } from "@web/workspace/navigation";
 import { Layers, Plus, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useMatch, useNavigate } from "react-router-dom";
 
 const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
@@ -64,13 +66,19 @@ function Page({
   setAppearance: (settings: AppearanceSettings) => void;
 }) {
   const navigate = useNavigate();
-  const { data, status, refresh, expire } = usePlanning(projectId, recheck);
+  const [editing, setEditing] = useState<TaskDto>();
   const [dialog, setDialog] = useState<"settings" | "help" | "picker">();
   const [create, setCreate] = useState<Kind>();
+  const recheckAccount = useCallback(() => {
+    setEditing(undefined);
+    setCreate(undefined);
+    recheck();
+  }, [recheck]);
+  const { data, status, refresh, expire } = usePlanning(projectId, recheckAccount);
   const { goals = [], projects = [], project, tasks = [] } = data ?? {};
   const goal = goals.find((item) => item.id === (goalId ?? project?.goalId));
   const title = project?.title ?? goal?.title ?? "Home";
-  useShortcuts(Boolean(dialog || create), setDialog);
+  useShortcuts(setDialog);
   const menu = {
     name,
     settings: () => setDialog("settings"),
@@ -104,7 +112,14 @@ function Page({
           </Link>
         </p>
       );
-    if (project) return <Tasks tasks={tasks} />;
+    if (project)
+      return (
+        <Tasks
+          tasks={tasks}
+          edit={project.archived ? undefined : setEditing}
+          disabled={status !== "ready"}
+        />
+      );
     return (
       <>
         {!goal && (
@@ -218,7 +233,15 @@ function Page({
           </div>
         </Modal>
       )}
-      {create && data && (
+      {editing && (
+        <TaskEditor
+          initial={editing}
+          close={() => setEditing(undefined)}
+          refresh={refresh}
+          expire={expire}
+        />
+      )}
+      {create && (
         <Create
           kind={create}
           goals={goals}
@@ -241,15 +264,16 @@ function Page({
   );
 }
 
-function useShortcuts(blocked: boolean, setDialog: (dialog: "help") => void) {
+function useShortcuts(setDialog: (dialog: "help") => void) {
   const navigate = useNavigate();
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
-      if (blocked || event.altKey || event.metaKey || event.ctrlKey) return;
+      if (event.altKey || event.metaKey || event.ctrlKey || document.querySelector("dialog[open]"))
+        return;
       if (event.key === "?") setDialog("help");
       if (event.key.toLowerCase() === "h") navigate("/");
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [blocked, setDialog, navigate]);
+  }, [setDialog, navigate]);
 }
