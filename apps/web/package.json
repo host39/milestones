@@ -1,0 +1,33 @@
+{
+  "name": "@milestones/web",
+  "version": "0.0.0",
+  "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "rsbuild dev --port 4000",
+    "build": "rsbuild build",
+    "preview": "rsbuild preview --port 4000",
+    "check": "pnpm type-check && biome check .",
+    "check:fix": "biome check --write .",
+    "type-check": "tsc --noEmit",
+    "format": "biome format --write ."
+  },
+  "dependencies": {
+    "@milestones/contracts": "workspace:*",
+    "@tailwindcss/postcss": "^4.3.5",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7",
+    "tailwindcss": "^4.3.5"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "catalog:",
+    "@rsbuild/core": "^2.3.8",
+    "@rsbuild/plugin-react": "^2.1.1",
+    "@types/node": "catalog:",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "catalog:"
+  }
+}

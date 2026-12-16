@@ -1,0 +1,25 @@
+[package]
+name = "milestones-ios"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Milestones for iOS: a Tauri 2 shell around the web app"
+workspace = "../../packages/native"
+
+# Phones load the app as a library (`#[tauri::mobile_entry_point]`).
+[lib]
+name = "milestones_ios"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+milestones-native.workspace = true
+tauri.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "mobile",
+  "description": "iOS: the shared commands and the core window and event permissions.",
+  "windows": ["main"],
+  "permissions": ["core:default"],
+  "platforms": ["iOS"]
+}
