@@ -1,0 +1,538 @@
+//! Built-in task filters parsed independently of storage and the system clock.
+
+use jiff::{Span, civil::Date};
+
+use crate::{Priority, TaskStatus};
+
+const MAX_QUERY_CHARS: usize = 2048;
+const MAX_RELATIVE_DAYS: u32 = 10_000;
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TaskFilter(Vec<TaskFilterClause>);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TaskFilterClause {
+    /// Negates the entire OR group.
+    pub negated: bool,
+    pub any: Vec<TaskFilterPredicate>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskFilterPredicate {
+    Status(TaskStatus),
+    Priority(Priority),
+    Date {
+        field: TaskDateField,
+        test: TaskDateTest,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskDateField {
+    Start,
+    Due,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskDateTest {
+    Present(bool),
+    /// A missing date does not match a comparison, before any clause negation.
+    Compare {
+        comparison: TaskDateComparison,
+        date: Date,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskDateComparison {
+    Equal,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("{message}")]
+pub struct TaskFilterError {
+    pub message: &'static str,
+    /// Unicode character offsets into the query, with an exclusive end.
+    pub start: usize,
+    pub end: usize,
+}
+
+impl TaskFilter {
+    /// Whitespace joins clauses with AND. A comma adds another value to the same
+    /// field with OR. A leading minus negates that clause. Double quotes preserve
+    /// spaces and commas in a value. Blank input matches all tasks.
+    pub fn parse(query: &str, today: Date) -> Result<Self, TaskFilterError> {
+        let chars: Vec<_> = query.chars().take(MAX_QUERY_CHARS + 1).collect();
+        if chars.len() > MAX_QUERY_CHARS {
+            return Err(TaskFilterError {
+                message: "Use at most 2048 characters in a task filter.",
+                start: MAX_QUERY_CHARS,
+                end: MAX_QUERY_CHARS + 1,
+            });
+        }
+
+        let mut parser = Parser {
+            chars,
+            at: 0,
+            today,
+        };
+        let mut clauses = Vec::new();
+        parser.skip_space();
+        while parser.peek().is_some() {
+            clauses.push(parser.clause()?);
+        }
+        Ok(Self(clauses))
+    }
+
+    /// Every clause must match.
+    pub fn clauses(&self) -> &[TaskFilterClause] {
+        &self.0
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Field {
+    Status,
+    Completion,
+    Priority,
+    Date(TaskDateField),
+    Presence(bool),
+}
+
+impl Field {
+    fn parse(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "status" => Some(Self::Status),
+            "is" => Some(Self::Completion),
+            "priority" => Some(Self::Priority),
+            "start" => Some(Self::Date(TaskDateField::Start)),
+            "due" => Some(Self::Date(TaskDateField::Due)),
+            "has" => Some(Self::Presence(true)),
+            "no" => Some(Self::Presence(false)),
+            _ => None,
+        }
+    }
+
+    fn add(
+        self,
+        value: &str,
+        today: Date,
+        predicates: &mut Vec<TaskFilterPredicate>,
+    ) -> Result<(), &'static str> {
+        let value = value.to_ascii_lowercase();
+        let predicate = match self {
+            Self::Status => TaskFilterPredicate::Status(match value.as_str() {
+                "todo" => TaskStatus::Todo,
+                "inprogress" | "in progress" => TaskStatus::InProgress,
+                "done" => TaskStatus::Done,
+                _ => return Err("Choose Todo, In Progress or Done."),
+            }),
+            Self::Completion => {
+                if value == "open" {
+                    predicates.extend([
+                        TaskFilterPredicate::Status(TaskStatus::Todo),
+                        TaskFilterPredicate::Status(TaskStatus::InProgress),
+                    ]);
+                    return Ok(());
+                }
+                if value != "done" {
+                    return Err("Choose open or done for completion.");
+                }
+                TaskFilterPredicate::Status(TaskStatus::Done)
+            }
+            Self::Priority => TaskFilterPredicate::Priority(match value.as_str() {
+                "low" => Priority::Low,
+                "medium" => Priority::Medium,
+                "high" => Priority::High,
+                "urgent" => Priority::Urgent,
+                _ => return Err("Choose low, medium, high or urgent."),
+            }),
+            Self::Date(field) => TaskFilterPredicate::Date {
+                field,
+                test: date_test(&value, today)?,
+            },
+            Self::Presence(present) => TaskFilterPredicate::Date {
+                field: match value.as_str() {
+                    "start" => TaskDateField::Start,
+                    "due" => TaskDateField::Due,
+                    _ => return Err("Choose start or due for a date presence check."),
+                },
+                test: TaskDateTest::Present(present),
+            },
+        };
+        predicates.push(predicate);
+        Ok(())
+    }
+}
+
+struct Parser {
+    chars: Vec<char>,
+    at: usize,
+    today: Date,
+}
+
+impl Parser {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.at).copied()
+    }
+
+    fn consume(&mut self, character: char) -> bool {
+        let matches = self.peek() == Some(character);
+        self.at += usize::from(matches);
+        matches
+    }
+
+    fn skip_space(&mut self) {
+        while self.peek().is_some_and(char::is_whitespace) {
+            self.at += 1;
+        }
+    }
+
+    fn take(&mut self, predicate: impl Fn(char) -> bool) -> String {
+        let start = self.at;
+        while self.peek().is_some_and(&predicate) {
+            self.at += 1;
+        }
+        self.chars[start..self.at].iter().collect()
+    }
+
+    fn error(&self, message: &'static str, start: usize) -> TaskFilterError {
+        let end = self.at + usize::from(start == self.at && self.peek().is_some());
+        TaskFilterError {
+            message,
+            start,
+            end,
+        }
+    }
+
+    fn clause(&mut self) -> Result<TaskFilterClause, TaskFilterError> {
+        let negated = self.consume('-');
+        let start = self.at;
+        let name = self.take(|c| !c.is_whitespace() && !matches!(c, ':' | ',' | '"'));
+        if name.is_empty() || self.peek() != Some(':') {
+            return Err(self.error("Enter a filter using field:value.", start));
+        }
+        let field = Field::parse(&name)
+            .ok_or_else(|| self.error("This task filter field is unsupported.", start))?;
+        self.at += 1;
+
+        let mut any = Vec::new();
+        loop {
+            self.skip_space();
+            let start = self.at;
+            let value = self.value()?;
+            field
+                .add(&value, self.today, &mut any)
+                .map_err(|message| self.error(message, start))?;
+            let end = self.at;
+            self.skip_space();
+            if self.consume(',') {
+                continue;
+            }
+            if self.at == end && self.peek().is_some() {
+                return Err(TaskFilterError {
+                    message: "Separate filters with a space or values with a comma.",
+                    start: self.at,
+                    end: self.at + 1,
+                });
+            }
+            return Ok(TaskFilterClause { negated, any });
+        }
+    }
+
+    fn value(&mut self) -> Result<String, TaskFilterError> {
+        let start = self.at;
+        let value = if self.consume('"') {
+            let value = self.take(|c| c != '"');
+            if !self.consume('"') {
+                return Err(self.error("Close the quoted filter value.", start));
+            }
+            value
+        } else {
+            self.take(|c| !c.is_whitespace() && !matches!(c, ',' | '"'))
+        };
+        if value.trim().is_empty() {
+            return Err(self.error("Enter a filter value.", start));
+        }
+        Ok(value)
+    }
+}
+
+fn date_test(value: &str, today: Date) -> Result<TaskDateTest, &'static str> {
+    let (comparison, value) = [
+        ("<=", TaskDateComparison::LessOrEqual),
+        (">=", TaskDateComparison::GreaterOrEqual),
+        ("<", TaskDateComparison::Less),
+        (">", TaskDateComparison::Greater),
+        ("=", TaskDateComparison::Equal),
+    ]
+    .into_iter()
+    .find_map(|(prefix, comparison)| value.strip_prefix(prefix).map(|value| (comparison, value)))
+    .unwrap_or((TaskDateComparison::Equal, value));
+
+    let date = match value.strip_prefix("@today") {
+        Some("") => today,
+        Some(offset) => relative_date(today, offset)?,
+        None => iso_date(value)?,
+    };
+    if !(1..=9999).contains(&date.year()) {
+        return Err("Choose a date between years 0001 and 9999.");
+    }
+    Ok(TaskDateTest::Compare { comparison, date })
+}
+
+fn relative_date(today: Date, offset: &str) -> Result<Date, &'static str> {
+    let (negative, offset) = if let Some(offset) = offset.strip_prefix('-') {
+        (true, offset)
+    } else if let Some(offset) = offset.strip_prefix('+') {
+        (false, offset)
+    } else {
+        return Err("Use @today, @today+Nd or @today-Nd.");
+    };
+    let days = offset
+        .strip_suffix('d')
+        .filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|digits| digits.parse::<u32>().ok())
+        .filter(|days| *days <= MAX_RELATIVE_DAYS)
+        .ok_or("Use a relative offset from 0 to 10000 days.")?;
+    let days = i64::from(days);
+    today
+        .checked_add(Span::new().days(if negative { -days } else { days }))
+        .map_err(|_| "Choose a date between years 0001 and 9999.")
+}
+
+fn iso_date(value: &str) -> Result<Date, &'static str> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10
+        || !bytes.iter().enumerate().all(|(at, byte)| {
+            if matches!(at, 4 | 7) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
+    {
+        return Err("Enter a date as YYYY-MM-DD or use @today with an optional day offset.");
+    }
+    value.parse().map_err(|_| "Enter a valid calendar date.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use jiff::civil::date;
+
+    #[test]
+    fn groups_quoted_values_and_negates_the_whole_clause() -> Result<(), TaskFilterError> {
+        let filter = TaskFilter::parse(
+            r#"-status:todo, "In Progress" priority:high,urgent is:open is:done"#,
+            date(2028, 3, 1),
+        )?;
+        assert_eq!(
+            filter.clauses(),
+            [
+                TaskFilterClause {
+                    negated: true,
+                    any: vec![
+                        TaskFilterPredicate::Status(TaskStatus::Todo),
+                        TaskFilterPredicate::Status(TaskStatus::InProgress),
+                    ],
+                },
+                TaskFilterClause {
+                    negated: false,
+                    any: vec![
+                        TaskFilterPredicate::Priority(Priority::High),
+                        TaskFilterPredicate::Priority(Priority::Urgent),
+                    ],
+                },
+                TaskFilterClause {
+                    negated: false,
+                    any: vec![
+                        TaskFilterPredicate::Status(TaskStatus::Todo),
+                        TaskFilterPredicate::Status(TaskStatus::InProgress),
+                    ],
+                },
+                TaskFilterClause {
+                    negated: false,
+                    any: vec![TaskFilterPredicate::Status(TaskStatus::Done)],
+                },
+            ]
+        );
+        assert!(
+            TaskFilter::parse(" \t\n", date(2028, 3, 1))?
+                .clauses()
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn retains_presence_and_comparison_as_distinct_tests() -> Result<(), TaskFilterError> {
+        let filter = TaskFilter::parse(
+            "no:start has:due -due:<=@today-1d start:>=2028-02-29",
+            date(2028, 3, 1),
+        )?;
+        assert_eq!(
+            filter.clauses(),
+            [
+                TaskFilterClause {
+                    negated: false,
+                    any: vec![TaskFilterPredicate::Date {
+                        field: TaskDateField::Start,
+                        test: TaskDateTest::Present(false),
+                    }],
+                },
+                TaskFilterClause {
+                    negated: false,
+                    any: vec![TaskFilterPredicate::Date {
+                        field: TaskDateField::Due,
+                        test: TaskDateTest::Present(true),
+                    }],
+                },
+                TaskFilterClause {
+                    negated: true,
+                    any: vec![TaskFilterPredicate::Date {
+                        field: TaskDateField::Due,
+                        test: TaskDateTest::Compare {
+                            comparison: TaskDateComparison::LessOrEqual,
+                            date: date(2028, 2, 29),
+                        },
+                    }],
+                },
+                TaskFilterClause {
+                    negated: false,
+                    any: vec![TaskFilterPredicate::Date {
+                        field: TaskDateField::Start,
+                        test: TaskDateTest::Compare {
+                            comparison: TaskDateComparison::GreaterOrEqual,
+                            date: date(2028, 2, 29),
+                        },
+                    }],
+                },
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn resolves_civil_dates_and_checks_bounds() -> Result<(), TaskFilterError> {
+        let leap_day = date(2028, 2, 29);
+        for (query, comparison, expected) in [
+            ("due:2028-02-29", TaskDateComparison::Equal, leap_day),
+            ("due:=@today", TaskDateComparison::Equal, leap_day),
+            (
+                "due:>@today+1d",
+                TaskDateComparison::Greater,
+                date(2028, 3, 1),
+            ),
+            (
+                "due:<@today-1d",
+                TaskDateComparison::Less,
+                date(2028, 2, 28),
+            ),
+            ("due:0001-01-01", TaskDateComparison::Equal, date(1, 1, 1)),
+            (
+                "due:9999-12-31",
+                TaskDateComparison::Equal,
+                date(9999, 12, 31),
+            ),
+        ] {
+            let parsed = TaskFilter::parse(query, leap_day)?;
+            assert_eq!(
+                parsed.clauses()[0].any,
+                [TaskFilterPredicate::Date {
+                    field: TaskDateField::Due,
+                    test: TaskDateTest::Compare {
+                        comparison,
+                        date: expected
+                    },
+                }],
+                "{query}"
+            );
+        }
+        for (query, today) in [
+            ("due:2027-02-29", leap_day),
+            ("due:2028-2-29", leap_day),
+            ("due:0000-01-01", leap_day),
+            ("due:@today+10001d", leap_day),
+            ("due:@today++1d", leap_day),
+            ("due:@today-1d", date(1, 1, 1)),
+            ("due:@today+1d", date(9999, 12, 31)),
+        ] {
+            assert!(TaskFilter::parse(query, today).is_err(), "{query}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn points_to_the_malformed_or_unsupported_input() {
+        let today = date(2028, 2, 29);
+        for (query, span, message) in [
+            (
+                r#"status:"é😀""#,
+                (7, 11),
+                "Choose Todo, In Progress or Done.",
+            ),
+            (
+                r#"status:"In, Progress""#,
+                (7, 21),
+                "Choose Todo, In Progress or Done.",
+            ),
+            (
+                r#"status:"In Progress"#,
+                (7, 19),
+                "Close the quoted filter value.",
+            ),
+            (
+                r#"status:"Done"priority:low"#,
+                (13, 14),
+                "Separate filters with a space or values with a comma.",
+            ),
+            ("status:todo,", (12, 12), "Enter a filter value."),
+            ("status:todo,,done", (12, 13), "Enter a filter value."),
+            (
+                "status:todo,priority:low",
+                (12, 24),
+                "Choose Todo, In Progress or Done.",
+            ),
+            (
+                "priority:high é😀:x",
+                (14, 16),
+                "This task filter field is unsupported.",
+            ),
+            (
+                "has:estimate",
+                (4, 12),
+                "Choose start or due for a date presence check.",
+            ),
+            (
+                "label:work",
+                (0, 5),
+                "This task filter field is unsupported.",
+            ),
+            (
+                "due:<",
+                (4, 5),
+                "Enter a date as YYYY-MM-DD or use @today with an optional day offset.",
+            ),
+        ] {
+            let error = TaskFilter::parse(query, today).expect_err(query);
+            assert_eq!(
+                (error.start, error.end, error.message),
+                (span.0, span.1, message),
+                "{query}"
+            );
+        }
+        let long = " ".repeat(MAX_QUERY_CHARS + 1);
+        let error = TaskFilter::parse(&long, today).expect_err("query too long");
+        assert_eq!(
+            (error.start, error.end),
+            (MAX_QUERY_CHARS, MAX_QUERY_CHARS + 1)
+        );
+    }
+}

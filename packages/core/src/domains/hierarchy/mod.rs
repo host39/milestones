@@ -10,12 +10,17 @@ pub use crate::domains::hierarchy::entities::{
 };
 
 mod dependencies;
+mod filter;
 mod repositories;
 mod resources;
 mod services;
 
 pub use crate::domains::hierarchy::dependencies::{
     Dependency, DependencyId, DependencyScope, DependencyTarget,
+};
+pub use crate::domains::hierarchy::filter::{
+    TaskDateComparison, TaskDateField, TaskDateTest, TaskFilter, TaskFilterClause, TaskFilterError,
+    TaskFilterPredicate,
 };
 pub use crate::domains::hierarchy::repositories::{
     AttachmentRepository, DependencyRepository, GoalRepository, LabelRepository, ProjectRepository,
