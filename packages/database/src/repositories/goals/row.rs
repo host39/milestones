@@ -1,5 +1,7 @@
 use jiff::Timestamp;
-use milestones_core::{DomainError, DomainResult, Goal, Presentation, Record};
+use milestones_core::{
+    DomainError, DomainResult, Goal, GoalAction, GoalActivity, Presentation, Record,
+};
 use uuid::Uuid;
 
 use crate::repositories::record::rgb;
@@ -47,5 +49,50 @@ impl TryFrom<GoalRow> for Goal {
             u32::try_from(row.sort_order).map_err(invalid)?,
         )
         .map_err(invalid)
+    }
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct ActivityRow {
+    revision: i64,
+    user_id: Uuid,
+    occurred_at: i64,
+    title: bool,
+    description: bool,
+    icon: bool,
+    color: bool,
+    sort_order: bool,
+    deleted: bool,
+}
+
+impl TryFrom<ActivityRow> for GoalActivity {
+    type Error = DomainError;
+
+    fn try_from(row: ActivityRow) -> DomainResult<Self> {
+        let action = if row.deleted {
+            GoalAction::Deleted
+        } else if row.revision == 1 {
+            GoalAction::Created
+        } else {
+            GoalAction::Updated
+        };
+        let changed_fields = [
+            (row.title, "title"),
+            (row.description, "description"),
+            (row.icon, "icon"),
+            (row.color, "color"),
+            (row.sort_order, "order"),
+            (row.deleted, "deletedAt"),
+        ]
+        .into_iter()
+        .filter_map(|(changed, name)| changed.then_some(name))
+        .collect();
+        Ok(Self {
+            revision: row.revision,
+            user_id: row.user_id,
+            occurred_at: Timestamp::from_microsecond(row.occurred_at).map_err(invalid)?,
+            action,
+            changed_fields,
+        })
     }
 }

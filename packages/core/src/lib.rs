@@ -12,17 +12,17 @@ pub mod shared;
 pub use crate::domains::hierarchy::{
     Attachment, AttachmentFields, AttachmentRepository, AttachmentService, AttachmentTarget,
     Dependency, DependencyId, DependencyRepository, DependencyScope, DependencyService,
-    DependencyTarget, Edit, Estimate, Goal, GoalPatch, GoalRepository, GoalService, Label,
-    LabelAssignment, LabelFields, LabelPatch, LabelRepository, LabelScope, LabelService, NewView,
-    Placement, Presentation, Priority, Progress, Project, ProjectCounts, ProjectFields,
-    ProjectHeader, ProjectPatch, ProjectRepository, ProjectScope, ProjectService, ProjectStatus,
-    ProjectView, Record, Schedule, SearchHit, SearchQuery, SearchRepository, SearchService,
-    SearchTarget, Subtask, Task, TaskBatch, TaskDateComparison, TaskDateField, TaskDateTest,
-    TaskDetails, TaskFilter, TaskFilterClause, TaskFilterError, TaskFilterPredicate, TaskMove,
-    TaskNameTest, TaskPositions, TaskSort, TaskSortField, TaskStatus, ViewChange, ViewFilter,
-    ViewLayout, ViewPatch, ViewRepository, ViewService, ViewSort, WeightedProgress, WorkFields,
-    WorkHeader, WorkParent, WorkPatch, WorkRepository, WorkScope, WorkService, search_words,
-    title_key,
+    DependencyTarget, Edit, Estimate, Goal, GoalAction, GoalActivity, GoalPatch, GoalRepository,
+    GoalService, Label, LabelAssignment, LabelFields, LabelPatch, LabelRepository, LabelScope,
+    LabelService, NewView, Placement, Presentation, Priority, Progress, Project, ProjectCounts,
+    ProjectFields, ProjectHeader, ProjectPatch, ProjectRepository, ProjectScope, ProjectService,
+    ProjectStatus, ProjectView, Record, Schedule, SearchHit, SearchQuery, SearchRepository,
+    SearchService, SearchTarget, Subtask, Task, TaskBatch, TaskDateComparison, TaskDateField,
+    TaskDateTest, TaskDetails, TaskFilter, TaskFilterClause, TaskFilterError, TaskFilterPredicate,
+    TaskMove, TaskNameTest, TaskPositions, TaskSort, TaskSortField, TaskStatus, ViewChange,
+    ViewFilter, ViewLayout, ViewPatch, ViewRepository, ViewService, ViewSort, WeightedProgress,
+    WorkFields, WorkHeader, WorkParent, WorkPatch, WorkRepository, WorkScope, WorkService,
+    search_words, title_key,
 };
 // Ports (interfaces implemented by adapters in other crates)
 pub use crate::domains::hierarchy::ChangeRepository;

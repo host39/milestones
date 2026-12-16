@@ -30,7 +30,9 @@ pub use crate::dependency::{
 };
 pub use crate::envelopes::{DetailsResponse, ListResponse};
 pub use crate::error::ErrorResponse;
-pub use crate::goal::{CreateGoalRequest, GoalDto, PatchGoalRequest};
+pub use crate::goal::{
+    CreateGoalRequest, GoalActionDto, GoalActivityDto, GoalDto, PatchGoalRequest,
+};
 pub use crate::health::{HealthResponse, ReadyResponse, RootResponse};
 pub use crate::label::{
     AssignLabelRequest, CreateLabelRequest, LabelAssignmentDto, LabelDto, PatchLabelRequest,

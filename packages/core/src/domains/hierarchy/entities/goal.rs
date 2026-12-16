@@ -1,7 +1,24 @@
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::domains::hierarchy::entities::{title, validate_presentation, validate_text};
 use crate::{DomainResult, Edit, Presentation, Project, ProjectStatus, Record};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GoalAction {
+    Created,
+    Updated,
+    Deleted,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GoalActivity {
+    pub revision: i64,
+    pub user_id: Uuid,
+    pub occurred_at: Timestamp,
+    pub action: GoalAction,
+    pub changed_fields: Vec<&'static str>,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Goal {

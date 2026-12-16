@@ -30,6 +30,35 @@ CREATE TABLE goals (
   FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind)
 );
 
+-- The user performing a goal write is currently its only authorized owner.
+-- Boolean flags retain field names without copying user content into history.
+CREATE TABLE goal_activity (
+  revision    bigint  NOT NULL CHECK (revision > 0),
+  occurred_at bigint  NOT NULL,
+  owner_id    uuid    NOT NULL,
+  goal_id     uuid    NOT NULL,
+  user_id     uuid    NOT NULL CHECK (user_id = owner_id),
+  title       boolean NOT NULL,
+  description boolean NOT NULL,
+  icon        boolean NOT NULL,
+  color       boolean NOT NULL,
+  sort_order  boolean NOT NULL,
+  deleted     boolean NOT NULL,
+  CHECK (title OR description OR icon OR color OR sort_order OR deleted),
+  PRIMARY KEY (owner_id, goal_id, revision),
+  FOREIGN KEY (owner_id, goal_id) REFERENCES goals (owner_id, id)
+);
+
+CREATE FUNCTION reject_activity_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'Goal activity is append-only';
+END;
+$$;
+
+CREATE TRIGGER immutable_goal_activity
+BEFORE UPDATE OR DELETE OR TRUNCATE ON goal_activity
+FOR EACH STATEMENT EXECUTE FUNCTION reject_activity_change();
+
 CREATE TABLE projects (
   color             integer CHECK (color BETWEEN 0 AND 16777215),
   start_date        date    CHECK (start_date BETWEEN DATE '0001-01-01' AND DATE '9999-12-31'),

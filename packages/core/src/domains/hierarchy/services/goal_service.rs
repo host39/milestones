@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use crate::domains::hierarchy::services::instant;
 use crate::{
-    DomainError, DomainResult, Edit, Goal, GoalRepository, PaginatedResult, PaginationOptions,
-    Presentation, Record,
+    DomainError, DomainResult, Edit, Goal, GoalActivity, GoalRepository, PaginatedResult,
+    PaginationOptions, Presentation, Record,
 };
 
 /// Omitted fields retain their stored values. A supplied color can also be cleared.
@@ -48,6 +48,15 @@ impl GoalService {
             .get(owner, id)
             .await?
             .ok_or_else(|| DomainError::not_found("Goal", id.to_string()))
+    }
+
+    pub async fn activity(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<GoalActivity>> {
+        self.goals.activity(owner, id, page).await
     }
 
     pub async fn list(

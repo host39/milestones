@@ -6,7 +6,9 @@ mod record;
 mod task;
 mod view;
 
-pub use crate::domains::hierarchy::entities::goal::{Goal, ProjectCounts};
+pub use crate::domains::hierarchy::entities::goal::{
+    Goal, GoalAction, GoalActivity, ProjectCounts,
+};
 pub use crate::domains::hierarchy::entities::order::{Placement, TaskMove, TaskPositions};
 pub use crate::domains::hierarchy::entities::planning::{
     Estimate, Presentation, Priority, Schedule, TaskDetails,
