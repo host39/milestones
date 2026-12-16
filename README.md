@@ -54,7 +54,7 @@ make setup          # install, copy .env.local files, start Postgres, migrate + 
 make dev            # Postgres, API on :3000 + web on :4000
 ```
 
-Open <http://localhost:4000>; the home page calls the API's `/health` endpoint and shows its status. The OpenAPI document is at <http://localhost:3000/doc> and Swagger UI at <http://localhost:3000/ui>.
+Open <http://localhost:4000> to try the sample workspace. Run `make dev-web` for the web UI or `make dev-desktop` for Tauri without starting the API. The sample workspace stores edits in the current browser or app. The OpenAPI document is at <http://localhost:3000/doc> and Swagger UI at <http://localhost:3000/ui>.
 
 For a single app:
 
@@ -126,6 +126,8 @@ See [docs/env.md](./docs/env.md) for the full reference. `make setup` copies `ap
 ---
 
 ## Documentation
+
+- [Workspace UI and design system](./docs/workspace-ui.md)
 
 - **Architecture**: [docs/adr/001-domain-driven-design.md](./docs/adr/001-domain-driven-design.md) (layering, dependency rules, adding a domain end to end)
 - **Rust backend stack**: [docs/adr/003-rust-backend-stack.md](./docs/adr/003-rust-backend-stack.md)

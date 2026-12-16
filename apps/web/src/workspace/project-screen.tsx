@@ -1,0 +1,322 @@
+import { Progress } from "@web/workspace/controls";
+import { type Kind, ProjectOptions } from "@web/workspace/dialogs";
+import { FilterBar, filterProjects, filterTasks } from "@web/workspace/filters";
+import { GoalCounts } from "@web/workspace/home";
+import {
+  fields,
+  type Goal as GoalData,
+  layouts,
+  type Project,
+  type Task,
+  taskCounts,
+  today,
+  type View,
+  type Workspace,
+} from "@web/workspace/model";
+import { goalUrl, projectUrl } from "@web/workspace/navigation";
+import { Board, Empty, ProjectBoard, ProjectCard, Roadmap, Table } from "@web/workspace/views";
+import { ChevronDown, Goal, Layers, List, Plus, Settings2, SquareKanban } from "lucide-react";
+import { type CSSProperties, useState } from "react";
+import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
+
+const viewIcons = { Table: List, Board: SquareKanban, Roadmap: Layers };
+
+function ViewOptions({
+  view,
+  change,
+  project,
+  edit,
+}: {
+  view: View;
+  change: (view: View) => void;
+  project?: Project;
+  edit: (project: Project) => void;
+}) {
+  const groups = ["Status", "Project", "Priority", "None"] as const;
+  const sorts = ["Default", "Due", "Title"] as const;
+  return (
+    <details className="view-options">
+      <summary className="control">
+        <Settings2 size={14} /> Display <ChevronDown size={12} />
+      </summary>
+      <div className="display-menu">
+        <label>
+          Layout
+          <select
+            value={view.layout}
+            onChange={(event) =>
+              change({ ...view, layout: layouts[event.currentTarget.selectedIndex] })
+            }
+          >
+            {layouts.map((layout) => (
+              <option key={layout}>{layout}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Group By
+          <select
+            value={view.group}
+            onChange={(event) =>
+              change({ ...view, group: groups[event.currentTarget.selectedIndex] })
+            }
+          >
+            {groups.map((group) => (
+              <option key={group}>{group}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Sort By
+          <select
+            value={view.sort}
+            onChange={(event) =>
+              change({ ...view, sort: sorts[event.currentTarget.selectedIndex] })
+            }
+          >
+            {sorts.map((sort) => (
+              <option key={sort}>{sort}</option>
+            ))}
+          </select>
+        </label>
+        <fieldset>
+          <legend>Visible Fields</legend>
+          {fields.map((field) => (
+            <label key={field}>
+              <input
+                type="checkbox"
+                checked={view.columns.includes(field)}
+                onChange={(event) =>
+                  change({
+                    ...view,
+                    columns: event.currentTarget.checked
+                      ? fields.filter((item) => item === field || view.columns.includes(item))
+                      : view.columns.filter((item) => item !== field),
+                  })
+                }
+              />{" "}
+              {field}
+            </label>
+          ))}
+        </fieldset>
+        <label>
+          <input
+            type="checkbox"
+            checked={view.sums}
+            onChange={(event) => change({ ...view, sums: event.currentTarget.checked })}
+          />{" "}
+          Sum Estimates
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={view.slice}
+            onChange={(event) => change({ ...view, slice: event.currentTarget.checked })}
+          />{" "}
+          Slice by Priority
+        </label>
+        {project && <ProjectOptions project={project} save={edit} />}
+      </div>
+    </details>
+  );
+}
+
+type Props = {
+  title: string;
+  data: Workspace;
+  goal?: GoalData;
+  project?: Project;
+  views: View[];
+  selected: { goals: string[]; projects: string[] };
+  add: (kind: Kind, project?: string, status?: Task["status"]) => void;
+  openTask: (task: Task) => void;
+  editTask: (task: Task) => void;
+  editProject: (project: Project) => void;
+  setDates: (task: Task) => void;
+  ask: () => void;
+};
+
+export function ProjectScreen({
+  title,
+  data,
+  goal,
+  project,
+  views,
+  selected,
+  add,
+  openTask,
+  editTask,
+  editProject,
+  setDates,
+  ask,
+}: Props) {
+  const [draft, setDraft] = useState<{ key: string; view: View }>();
+  const [slice, setSlice] = useState("All");
+  const location = useLocation();
+  const { projectId, goalId, viewId } = useParams();
+  const [params] = useSearchParams();
+  const selection = location.pathname === "/selection";
+  const baseView = views.find((item) => item.id === (viewId ?? params.get("view"))) ?? views[0];
+  const viewKey = `${projectId ?? goalId ?? location.pathname}:${baseView.id}`;
+  const view = draft?.key === viewKey ? draft.view : baseView;
+  const changed = draft?.key === viewKey && JSON.stringify(view) !== JSON.stringify(baseView);
+  const trail = project ? goal?.title : "Goals";
+  const pickedProjects = project
+    ? [project]
+    : data.projects.filter((item) =>
+        selection
+          ? selected.projects.length
+            ? selected.projects.includes(item.id)
+            : selected.goals.includes(item.goal)
+          : item.goal === goal?.id
+      );
+  const pickedIds = new Set(pickedProjects.map((item) => item.id));
+  const tasks = data.tasks.filter((item) => pickedIds.has(item.project));
+  const projectsMode = !project && !(selection && selected.projects.length);
+  const visibleTasks = filterTasks(tasks, data, view.filter).filter(
+    (item) => !view.slice || slice === "All" || item.priority === slice
+  );
+  function viewUrl(id: string) {
+    if (project) return projectUrl(project.id, id);
+    const next = new URLSearchParams(params);
+    next.set("view", id);
+    return `${location.pathname}?${next}`;
+  }
+
+  const taskProps = {
+    data,
+    tasks: visibleTasks,
+    view,
+    project: project?.id,
+    open: openTask,
+    edit: editTask,
+    add: (id?: string, status?: Task["status"]) => add("Task", id, status),
+  };
+  const projectList = filterProjects(pickedProjects, data, view.filter);
+
+  return (
+    <>
+      <div className="eyebrow">
+        <Link to="/goals">Goals</Link> /{" "}
+        {project && goal ? (
+          <Link to={goalUrl(goal.id)}>{trail}</Link>
+        ) : selection ? (
+          "Selection"
+        ) : (
+          title
+        )}
+        {project && ` / ${project.title}`}
+      </div>
+      <header className="page-header project-header">
+        <div className="project-heading">
+          {goal && !project && (
+            <span className="goal-icon" style={{ "--project-color": goal.color } as CSSProperties}>
+              <Goal size={23} />
+            </span>
+          )}
+          <div>
+            <h1>{title}</h1>
+            {!project && goal?.description && <p>{goal.description}</p>}
+          </div>
+        </div>
+        {project && (
+          <div className="project-progress">
+            <Progress {...taskCounts(tasks)} />
+            {tasks.some((item) => item.status !== "Done" && item.due && item.due < today) && (
+              <span className="risk">At Risk</span>
+            )}
+          </div>
+        )}
+        {goal && !project && <GoalCounts projects={pickedProjects} />}
+        <button
+          type="button"
+          className="primary"
+          onClick={() => add(projectsMode ? "Project" : "Task", project?.id)}
+        >
+          <Plus size={16} /> New {projectsMode ? "Project" : "Task"}
+        </button>
+      </header>
+      <nav className="view-tabs" aria-label="Views">
+        {views.map((entry) => {
+          const Icon = viewIcons[entry.layout];
+          return (
+            <Link
+              key={entry.id}
+              to={viewUrl(entry.id)}
+              aria-current={entry.id === baseView.id ? "page" : undefined}
+            >
+              <Icon size={14} /> {entry.title}
+            </Link>
+          );
+        })}
+        {project && (
+          <button type="button" onClick={() => add("View")}>
+            <Plus size={14} /> <span>New View</span>
+          </button>
+        )}
+      </nav>
+      <FilterBar
+        value={view.filter}
+        onChange={(filter) => setDraft({ key: viewKey, view: { ...view, filter } })}
+        ask={ask}
+      >
+        {changed && project && (
+          <div className="unsaved">
+            <span>Unsaved</span>
+            <button type="button" className="control" onClick={() => setDraft(undefined)}>
+              Discard
+            </button>
+            <button
+              type="button"
+              className="control"
+              onClick={() => {
+                editProject({
+                  ...project,
+                  views: project.views.map((entry) => (entry.id === view.id ? view : entry)),
+                });
+                setDraft(undefined);
+              }}
+            >
+              Save View
+            </button>
+          </div>
+        )}
+        <ViewOptions
+          view={view}
+          change={(next) => setDraft({ key: viewKey, view: next })}
+          project={project}
+          edit={editProject}
+        />
+      </FilterBar>
+      {view.slice && (
+        <label className="slice">
+          Priority{" "}
+          <select value={slice} onChange={(event) => setSlice(event.currentTarget.value)}>
+            {["All", "Urgent", "High", "Medium", "Low"].map((item) => (
+              <option key={item}>{item}</option>
+            ))}
+          </select>
+        </label>
+      )}
+      {view.layout === "Roadmap" ? (
+        <Roadmap {...taskProps} open={setDates} />
+      ) : projectsMode ? (
+        view.layout === "Board" ? (
+          <ProjectBoard projects={projectList} data={data} add={() => add("Project")} />
+        ) : projectList.length ? (
+          <div className="project-list">
+            {projectList.map((entry) => (
+              <ProjectCard key={entry.id} project={entry} data={data} />
+            ))}
+          </div>
+        ) : (
+          <Empty label="No projects to show" action="Add Project" add={() => add("Project")} />
+        )
+      ) : view.layout === "Board" ? (
+        <Board {...taskProps} />
+      ) : (
+        <Table {...taskProps} />
+      )}
+    </>
+  );
+}

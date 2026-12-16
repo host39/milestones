@@ -34,3 +34,7 @@ Thumbs.db
 
 # Python (hook scripts)
 __pycache__/
+
+# Playwright
+apps/web/test-results/
+apps/web/playwright-report/

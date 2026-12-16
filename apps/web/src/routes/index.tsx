@@ -1,32 +1,18 @@
-import Home from "@web/routes/home/page";
-import NotFoundPage from "@web/routes/not-found/page";
-import type { ComponentType } from "react";
-import { Route, Routes } from "react-router-dom";
 import "@web/assets/styles/main.css";
-import path from "@web/routes/path";
-
-type RouteConfig = {
-  path: string;
-  element: ComponentType;
-};
-
-const routes: RouteConfig[] = [
-  {
-    path: path.home,
-    element: Home,
-  },
-  {
-    path: path.notFound,
-    element: NotFoundPage,
-  },
-];
+import NotFoundPage from "@web/routes/not-found/page";
+import { WorkspacePage } from "@web/workspace/page";
+import { Route, Routes } from "react-router-dom";
 
 export function AppRouter() {
   return (
     <Routes>
-      {routes.map(({ path: routePath, element: Element }) => (
-        <Route key={routePath} path={routePath} element={<Element />} />
-      ))}
+      <Route path="/" element={<WorkspacePage />} />
+      <Route path="/goals" element={<WorkspacePage />} />
+      <Route path="/goals/:goalId" element={<WorkspacePage />} />
+      <Route path="/projects/:projectId/:viewId" element={<WorkspacePage />} />
+      <Route path="/tasks/:taskId" element={<WorkspacePage />} />
+      <Route path="/selection" element={<WorkspacePage />} />
+      <Route path="*" element={<NotFoundPage />} />
     </Routes>
   );
 }
