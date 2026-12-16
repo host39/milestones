@@ -30,7 +30,7 @@ export function ProjectTable(props: OrderProps) {
   const table = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<Preview>();
   const [menu, setMenu] = useState<string>();
-  const movable = !archived && !filtered && tasks.length > 1;
+  const movable = !archived && !filtered && view.sort.length === 0 && tasks.length > 1;
   const target = !busy && movable ? preview?.target : undefined;
   const drag = usePointerDrag<MoveSource>({
     preview(item, point) {

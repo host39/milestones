@@ -48,6 +48,27 @@ test("view filters can be omitted, set, or explicitly cleared", () => {
   }
 });
 
+test("view sorting accepts two distinct ordered levels or explicit manual order", () => {
+  const input = { title: "Plan", layout: "table" };
+  const first = { field: "priority", direction: "desc" };
+  const second = { field: "due", direction: "asc" };
+  for (const sort of [[], [first], [first, second]]) {
+    assert.deepEqual(createViewRequestSchema.parse({ ...input, sort }), { ...input, sort });
+    assert.deepEqual(patchViewRequestSchema.parse({ sort }), { sort });
+  }
+  for (const sort of [
+    null,
+    [{ ...first, direction: "down" }],
+    [{ ...first, field: "order" }],
+    [{ ...first, extra: true }],
+    [first, { ...first, direction: "asc" }],
+    [first, second, { ...first, field: "title" }],
+  ]) {
+    assert.equal(createViewRequestSchema.safeParse({ ...input, sort }).success, false);
+    assert.equal(patchViewRequestSchema.safeParse({ sort }).success, false);
+  }
+});
+
 test("view identities and revisions retain their precision", () => {
   const view = {
     id: "018d0000-0000-7000-8000-000000000001",
@@ -55,6 +76,7 @@ test("view identities and revisions retain their precision", () => {
     title: "Board",
     layout: "board",
     filter: "",
+    sort: [],
     order: 4294967295,
     revision: "9223372036854775807",
     createdAt: "2025-01-01T00:00:00Z",
@@ -66,6 +88,7 @@ test("view identities and revisions retain their precision", () => {
     { revision: "9223372036854775808" },
     { projectId: "x" },
     { filter: undefined },
+    { sort: undefined },
   ])
     assert.equal(viewSchema.safeParse({ ...view, ...invalid }).success, false);
 });

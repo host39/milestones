@@ -9,6 +9,7 @@ export type OrderProps = {
   view: ViewDto;
   tasks: TaskDto[];
   edit: (draft: TaskEdit) => void;
+  changeTask: ReturnType<typeof usePlanning>["changeTask"];
   moveTask: ReturnType<typeof usePlanning>["moveTask"];
   refresh: () => void;
   archived: boolean;
@@ -42,6 +43,8 @@ export function useTaskOrder({
   tasks,
   view,
   moveTask,
+  changeTask,
+  edit,
   disabled,
   archived,
   filtered,
@@ -52,8 +55,16 @@ export function useTaskOrder({
   const busy = disabled || Boolean(issue);
   const staleMove = `The ${view.layout} changed. Refresh to review the current order.`;
 
+  async function changeLane(item: MoveSource, status?: TaskDto["status"]) {
+    if (item.view.revision !== view.revision) return setFailure({ tasks, message: staleMove });
+    if (!status || status === item.task.status) return;
+    const failed = await changeTask(item.task, { status });
+    if (failed) edit(failed);
+  }
+
   async function move(item: MoveSource, before?: string, status?: TaskDto["status"]) {
     if (busy || archived || filtered || view.id !== item.view.id) return;
+    if (view.sort.length) return changeLane(item, status);
     const input = moveInput(item, before, status);
     if (input === null) return setFailure({ tasks, message: staleMove });
     if (!input) return;

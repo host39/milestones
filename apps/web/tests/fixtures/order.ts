@@ -1,4 +1,10 @@
-import type { MoveTaskRequest, ProjectDto, TaskDto } from "@milestones/contracts";
+import type {
+  MoveTaskRequest,
+  PatchTaskRequest,
+  ProjectDto,
+  TaskDto,
+  ViewDto,
+} from "@milestones/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { projectViews, viewIds } from "./views";
 
@@ -63,6 +69,8 @@ export async function setup(page: Page, layout: "board" | "table" = "board") {
     orderedRevision: undefined as string | undefined,
     order: [task.id, ...others.map((item) => item.id)],
     archived: false,
+    sort: [] as ViewDto["sort"],
+    statusWrites: [] as { ifMatch: string; input: PatchTaskRequest }[],
     writes: [] as { ifMatch: string; input: MoveTaskRequest }[],
   };
   await page.route("**/web/api/auth/me", (route) =>
@@ -102,9 +110,24 @@ export async function setup(page: Page, layout: "board" | "table" = "board") {
   });
   await page.route(`${projectPath}/views?*`, (route) => {
     const items = projectViews(project.id).map((view) =>
-      view.id === viewId ? { ...view, revision: server.revision } : view
+      view.id === viewId ? { ...view, revision: server.revision, sort: server.sort } : view
     );
     return route.fulfill({ json: { items, total: items.length } });
+  });
+  await page.route(`${projectPath}/tasks/${task.id}`, (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("PATCH");
+    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    const input: PatchTaskRequest = request.postDataJSON();
+    const ifMatch = request.headers()["if-match"];
+    server.statusWrites.push({ ifMatch, input });
+    if (ifMatch !== `"${server.task.revision}"`) return route.fulfill({ status: 412 });
+    server.task = {
+      ...server.task,
+      status: input.status ?? server.task.status,
+      revision: (BigInt(server.task.revision) + 1n).toString(),
+    };
+    return route.fulfill({ json: { data: server.task } });
   });
   await page.route(`${path}/tasks/${task.id}/move`, (route) => {
     const request = route.request();
@@ -132,7 +155,7 @@ export async function setup(page: Page, layout: "board" | "table" = "board") {
     const view = projectViews(project.id).find((view) => view.id === viewId);
     return route.fulfill({
       headers: { ETag: `"${server.revision}"` },
-      json: { data: { ...view, revision: server.revision } },
+      json: { data: { ...view, revision: server.revision, sort: server.sort } },
     });
   });
   return server;

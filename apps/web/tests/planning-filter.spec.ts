@@ -1,4 +1,4 @@
-import type { ProjectDto, TaskDto } from "@milestones/contracts";
+import type { ProjectDto, TaskDto, ViewDto } from "@milestones/contracts";
 import { expect, type Page, test } from "@playwright/test";
 import { projectViews, viewIds } from "./fixtures/views";
 
@@ -132,12 +132,17 @@ async function serve(page: Page) {
           details: { start: 14, end: 15 },
         },
       });
-    if (filter === query)
-      return route.fulfill({
-        ...list([matching[0], server.current].slice(offset, offset + 1), matching.length),
-        headers,
-      });
+    if (filter === query) {
+      const ordered = view.sort.length
+        ? [server.current, matching[0]]
+        : [matching[0], server.current];
+      return route.fulfill({ ...list(ordered.slice(offset, offset + 1), ordered.length), headers });
+    }
     expect(filter).toBe("");
+    if (view.sort.length) {
+      const ordered = [task, all[2], all[0]];
+      return route.fulfill({ ...list(ordered.slice(offset, offset + 1), ordered.length), headers });
+    }
     return route.fulfill({ ...list(all), headers });
   });
   return server;
@@ -400,4 +405,57 @@ test("loads the current account's default after the browser session changes", as
 
   await expect(input(page)).toHaveValue("");
   await expect(button(page, "Move Check baggage")).toBeVisible();
+});
+
+test("saves ordered sort levels and a default filter together and restores manual order", async ({
+  page,
+}) => {
+  const server = await serve(page);
+  const titles = page.locator("[data-task-row] .task-name");
+  await page.goto(url("table"));
+  await button(page, "Edit View").click();
+  await editor(page)
+    .getByRole("combobox", { name: "Sort By", exact: true })
+    .selectOption("priority");
+  await editor(page)
+    .getByRole("combobox", { name: "Sort Direction", exact: true })
+    .selectOption("desc");
+  const secondary = editor(page).getByRole("combobox", { name: "Then By", exact: true });
+  await expect(secondary.getByRole("option", { name: "Priority" })).toHaveCount(0);
+  await secondary.selectOption("title");
+  await defaultFilter(page).fill(query);
+  await editor(page).getByRole("button", { name: "Save Changes" }).click();
+  const sort: ViewDto["sort"] = [
+    { field: "priority", direction: "desc" },
+    { field: "title", direction: "asc" },
+  ];
+  await expect(titles).toHaveText([task.title, matching[0].title]);
+  expect(server.writes).toEqual([{ revision: '"1"', body: { sort, filter: query } }]);
+  expect(server.pages.slice(-2).map(({ offset }) => offset)).toEqual([0, 1]);
+
+  await page.reload();
+  await expect(titles).toHaveText([task.title, matching[0].title]);
+  await button(page, "Clear").click();
+  await expect(titles).toHaveText([task.title, all[2].title, matching[0].title]);
+  await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
+
+  await button(page, "Edit View").click();
+  const primary = editor(page).getByRole("combobox", { name: "Sort By", exact: true });
+  await expect(primary).toHaveValue("priority");
+  await expect(secondary).toHaveValue("title");
+  await primary.selectOption("");
+  await expect(secondary).toHaveCount(0);
+  await editor(page).getByRole("button", { name: "Save Changes" }).click();
+  await expect(titles).toHaveText(all.map(({ title }) => title));
+  await expect(button(page, "Move Check baggage")).toBeVisible();
+  expect(server.writes.at(-1)).toEqual({ revision: '"2"', body: { sort: [] } });
+  await expect.poll(() => appliedFilter(page)).toBe("");
+
+  server.views[2].sort = sort;
+  await page.getByRole("link", { name: "Roadmap" }).click();
+  await expect(page.locator(".timeline-body .task-name")).toHaveText([
+    task.title,
+    all[2].title,
+    matching[0].title,
+  ]);
 });

@@ -181,7 +181,8 @@ export function usePlanning(
   const filter = override ?? savedFilter;
 
   function moveTask(view: ViewDto, task: TaskDto, input: MoveTaskRequest) {
-    if (filter || view.projectId !== projectId || view.id !== viewId) return;
+    if (filter || data?.view?.sort.length || view.projectId !== projectId || view.id !== viewId)
+      return;
     return saveTaskChange(task, (signal) => moveViewTask(view, task.id, input, signal));
   }
 

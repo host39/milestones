@@ -188,6 +188,7 @@ function ProjectLayout({
       tasks={tasks}
       edit={edit}
       moveTask={moveTask}
+      changeTask={changeTask}
       refresh={refresh}
       archived={archived}
       disabled={disabled}

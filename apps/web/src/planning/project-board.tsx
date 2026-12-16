@@ -28,6 +28,7 @@ export function ProjectBoard(props: OrderProps) {
       <Board
         items={items}
         busy={busy}
+        sorted={view.sort.length > 0}
         move={
           archived || filtered
             ? undefined
