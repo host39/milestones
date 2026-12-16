@@ -172,7 +172,7 @@ async fn invalid_bodies(client: &Client<'_>) {
     }
 }
 
-async fn goal(client: &Client<'_>) -> String {
+pub async fn goal(client: &Client<'_>) -> String {
     let reply = client
         .write("POST", goals::COLLECTION, None, json!({"title":"Garden"}))
         .await;
@@ -180,7 +180,7 @@ async fn goal(client: &Client<'_>) -> String {
     data(&reply.body, "id").to_owned()
 }
 
-async fn create(client: &Client<'_>, goal_id: &str) -> String {
+pub async fn create(client: &Client<'_>, goal_id: &str) -> String {
     let input = json!({"title":" Grow ", "goalId":goal_id, "start":"2028-02-29",
         "description":"Spring", "icon":"leaf", "color":[0,127,255], "readme":"# Crops"});
     let created = client.write("POST", COLLECTION, None, input).await;

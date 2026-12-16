@@ -1,0 +1,201 @@
+use axum::Router;
+use axum::http::StatusCode;
+use axum::http::header::{CACHE_CONTROL, ETAG};
+use milestones_database::DbPool;
+use serde_json::{Value, json};
+
+use crate::resources::{Client, FIRST, failure, sessions};
+use crate::tasks::{FOURTH, SECOND, THIRD, create_item, project};
+use crate::{data, goals, projects, read, unauthorized};
+
+const WEIGHTED: &str = "/api/v1/projects/{projectId}/weighted-progress";
+const PATHS: [&str; 4] = [
+    "/api/v1/goals/{goalId}/project-counts",
+    "/api/v1/projects/{projectId}/progress",
+    WEIGHTED,
+    "/api/v1/projects/{projectId}/tasks/{taskId}/progress",
+];
+
+fn missing(template: &str) -> String {
+    ["{goalId}", "{projectId}", "{taskId}"]
+        .into_iter()
+        .fold(template.to_owned(), |path, field| {
+            path.replace(field, "018d0000-0000-7000-8000-000000000001")
+        })
+}
+
+pub async fn anonymous(router: &Router, openapi: &Value) {
+    let response = &openapi["paths"][WEIGHTED]["get"]["responses"]["200"];
+    let reference = response["content"]["application/json"]["schema"]["$ref"]
+        .as_str()
+        .expect("details reference");
+    let schema = openapi
+        .pointer(reference.strip_prefix('#').expect("local reference"))
+        .expect("details schema");
+    assert_eq!(schema["required"], json!(["data"]));
+    let choices = schema["properties"]["data"]["oneOf"]
+        .as_array()
+        .expect("nullable weighted progress");
+    assert!(choices.contains(&json!({"type":"null"})));
+    assert_eq!(
+        openapi["components"]["schemas"]["ProgressDto"]["properties"]["done"]["maximum"],
+        9_007_199_254_740_991u64
+    );
+    for template in PATHS {
+        let operation = &openapi["paths"][template]["get"];
+        assert_eq!(operation["security"], json!([{"bearerAuth":[]}]));
+        assert!(operation["responses"]["404"].is_object());
+        let reply = read(router, &missing(template), None).await;
+        unauthorized(&reply);
+        assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
+    }
+}
+
+async fn metric(client: &Client<'_>, path: &str, expected: Value) {
+    let reply = client.get(path).await;
+    assert_eq!(reply.status, StatusCode::OK, "{path}");
+    assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
+    assert!(!reply.headers.contains_key(ETAG));
+    assert_eq!(reply.body, json!({"data":expected}), "{path}");
+}
+
+async fn absent(client: &Client<'_>, path: &str) {
+    let reply = client.get(path).await;
+    failure(&reply, StatusCode::NOT_FOUND, "ENTITY_NOT_FOUND");
+    assert!(reply.body.get("data").is_none());
+    assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
+}
+
+async fn patch(client: &Client<'_>, path: &str, tag: &str, changes: Value) {
+    let reply = client.write("PATCH", path, Some(tag), changes).await;
+    assert_eq!(reply.status, StatusCode::OK, "{path}: {}", reply.body);
+}
+
+fn counts(open: u32, in_progress: u32, completed: u32) -> Value {
+    json!({"open":open, "inProgress":in_progress, "completed":completed})
+}
+
+fn weighted(done: f64, total: f64, fraction: f64) -> Value {
+    json!({"donePoints":done, "totalPoints":total, "fraction":fraction})
+}
+
+async fn lifecycle(owner: &Client<'_>, garden: &str, totals: &str) -> String {
+    let progress = format!("{garden}/progress");
+    let points = format!("{garden}/weighted-progress");
+    metric(owner, &progress, json!({"done":0,"total":0})).await;
+    metric(owner, &points, Value::Null).await;
+    let tasks = format!("{garden}/tasks");
+    let (task, _) = create_item(owner, &tasks, FIRST, json!({"title":"Plant","estimate":0})).await;
+    metric(owner, &points, Value::Null).await;
+    patch(owner, &task, FIRST, json!({"status":"done"})).await;
+    metric(owner, totals, counts(0, 0, 1)).await;
+    metric(owner, &progress, json!({"done":1,"total":1})).await;
+
+    let before = owner.get(garden).await;
+    patch(owner, &task, SECOND, json!({"estimate":1.5})).await;
+    metric(owner, &points, weighted(1.5, 1.5, 1.0)).await;
+    assert_eq!(owner.get(garden).await.body, before.body);
+    patch(owner, &task, THIRD, json!({"status":"todo"})).await;
+    metric(owner, totals, counts(0, 1, 0)).await;
+    metric(owner, &progress, json!({"done":0,"total":1})).await;
+    metric(owner, &points, weighted(0.0, 1.5, 0.0)).await;
+    task
+}
+
+async fn subtasks(owner: &Client<'_>, garden: &str, task: &str) {
+    let progress = format!("{task}/progress");
+    metric(owner, &progress, json!({"done":0,"total":0})).await;
+    let (step, body) = create_item(
+        owner,
+        &format!("{task}/subtasks"),
+        FOURTH,
+        json!({"title":"Dig","estimate":10}),
+    )
+    .await;
+    patch(owner, &step, FIRST, json!({"status":"done"})).await;
+    metric(owner, &progress, json!({"done":1,"total":1})).await;
+    metric(
+        owner,
+        &format!("{garden}/progress"),
+        json!({"done":0,"total":1}),
+    )
+    .await;
+    metric(
+        owner,
+        &format!("{garden}/weighted-progress"),
+        weighted(0.0, 1.5, 0.0),
+    )
+    .await;
+    absent(
+        owner,
+        &format!("{garden}/tasks/{}/progress", data(&body, "id")),
+    )
+    .await;
+    let removed = owner
+        .write("DELETE", &step, Some(SECOND), Value::Null)
+        .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+    metric(owner, &progress, json!({"done":0,"total":0})).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn scopes_live_progress_to_owner_and_parent(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    for template in PATHS {
+        absent(&owner, &missing(template)).await;
+    }
+    let goal = projects::goal(&owner).await;
+    let totals = format!("{}/{goal}/project-counts", goals::COLLECTION);
+    metric(&owner, &totals, counts(0, 0, 0)).await;
+    let garden = projects::create(&owner, &goal).await;
+    metric(&owner, &totals, counts(1, 0, 0)).await;
+    let archived = projects::create(&owner, &goal).await;
+    metric(&owner, &totals, counts(2, 0, 0)).await;
+    patch(&owner, &archived, FIRST, json!({"archived":true})).await;
+    metric(&owner, &totals, counts(1, 0, 0)).await;
+    let task = lifecycle(&owner, &garden, &totals).await;
+    subtasks(&owner, &garden, &task).await;
+    let (sibling, _) = create_item(
+        &owner,
+        &format!("{garden}/tasks"),
+        FOURTH,
+        json!({"title":"Harvest","estimate":0.5}),
+    )
+    .await;
+    patch(&owner, &sibling, FIRST, json!({"status":"done"})).await;
+    metric(
+        &owner,
+        &format!("{garden}/weighted-progress"),
+        weighted(0.5, 2.0, 0.25),
+    )
+    .await;
+    metric(
+        &owner,
+        &format!("{garden}/progress"),
+        json!({"done":1,"total":2}),
+    )
+    .await;
+    for path in [
+        totals,
+        format!("{garden}/progress"),
+        format!("{garden}/weighted-progress"),
+        format!("{task}/progress"),
+    ] {
+        absent(&other, &path).await;
+    }
+    let wrong = project(&owner).await;
+    absent(
+        &owner,
+        &format!("{}/progress", task.replace(&garden, &wrong)),
+    )
+    .await;
+}

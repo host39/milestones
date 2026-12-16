@@ -1,0 +1,29 @@
+meta {
+  name: 07-03 Anonymous Task Progress
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{baseUrl}}/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks/018d0000-0000-7000-8000-000000000002/progress
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-task-progress
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-task-progress
+}
+
+docs {
+  **Endpoint:** GET /api/v1/projects/{projectId}/tasks/{taskId}/progress
+
+  **This test verifies:** Only authenticated callers can read task progress. The response cannot be cached.
+}
