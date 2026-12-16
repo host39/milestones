@@ -1,6 +1,11 @@
 import { createGoalRequestSchema, type GoalDto, type ProjectDto } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
-import { createGoal, createProject, createTask } from "@web/api/planning";
+import {
+  createGoal,
+  createProject,
+  createTask,
+  PlanningProjectArchivedError,
+} from "@web/api/planning";
 import { unauthorized } from "@web/planning/data";
 import { Modal } from "@web/workspace/controls";
 import { goalUrl, projectUrl } from "@web/workspace/navigation";
@@ -20,11 +25,12 @@ type Props = {
 };
 
 function failure(error: unknown) {
-  if (error instanceof ApiError) {
-    if ([404, 409, 412].includes(error.status))
-      return "The workspace changed. Refresh before trying again.";
-    if (error.status === 400) return "Check the name and try again.";
-  }
+  if (
+    error instanceof PlanningProjectArchivedError ||
+    (error instanceof ApiError && [404, 409, 412].includes(error.status))
+  )
+    return "The workspace changed. Refresh before trying again.";
+  if (error instanceof ApiError && error.status === 400) return "Check the name and try again.";
   return "Couldn’t confirm the save. Refresh and check for the item before trying again.";
 }
 
