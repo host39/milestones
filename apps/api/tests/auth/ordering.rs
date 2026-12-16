@@ -6,6 +6,7 @@ use milestones_database::DbPool;
 use milestones_middleware::VIEW_REVISION_HEADER;
 use serde_json::{Value, json};
 
+use crate::changes::cursor;
 use crate::resources::{Client, FIRST, failure, sessions};
 use crate::tasks::{FOURTH, SECOND, THIRD, create_item, project};
 use crate::{data, request, send, unauthorized};
@@ -105,6 +106,7 @@ async fn invalid_filters(client: &Client<'_>) {
 }
 
 async fn reorder(owner: &Client<'_>, other: &Client<'_>, table: &str, first: &str, second: &str) {
+    let before = cursor(owner).await;
     let path = format!("{table}/{second}/move");
     let change = json!({"taskRevision":"1","previousId":null,"nextId":first});
     failure(
@@ -125,6 +127,8 @@ async fn reorder(owner: &Client<'_>, other: &Client<'_>, table: &str, first: &st
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.headers[ETAG], SECOND);
     assert_eq!(data(&reply.body, "revision"), "2");
+    let moved = cursor(owner).await;
+    assert_ne!(moved, before);
     let page = owner.get(&format!("{table}?limit=1")).await;
     assert_eq!(page.headers[VIEW_REVISION_HEADER], "2");
     assert_eq!(page.body["items"][0]["id"], second);
@@ -137,6 +141,7 @@ async fn reorder(owner: &Client<'_>, other: &Client<'_>, table: &str, first: &st
     failure(&stale, StatusCode::PRECONDITION_FAILED, "STALE_REVISION");
     let same = owner.write("POST", &path, Some(SECOND), change).await;
     assert_eq!(same.body, reply.body);
+    assert_eq!(cursor(owner).await, moved);
     let bad = json!({"taskRevision":"1","previousId":null,"nextId":null});
     failure(
         &owner.write("POST", &path, Some(SECOND), bad).await,

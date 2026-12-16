@@ -20,8 +20,8 @@ use milestones_core::{
 };
 use milestones_database::DbPool;
 use milestones_database::repositories::{
-    PgDependencyRepository, PgGoalRepository, PgLabelRepository, PgProjectRepository,
-    PgSearchRepository, PgViewRepository, PgWorkRepository,
+    PgChangeRepository, PgDependencyRepository, PgGoalRepository, PgLabelRepository,
+    PgProjectRepository, PgSearchRepository, PgViewRepository, PgWorkRepository,
 };
 use milestones_middleware::{
     CorsOptions, browser_session, cors, not_found, request_id, request_logger,
@@ -72,6 +72,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     ))));
     let state = AppState {
         attachments,
+        changes: Arc::new(PgChangeRepository::new(db.clone())),
         config: Arc::new(config),
         dependencies,
         goals,

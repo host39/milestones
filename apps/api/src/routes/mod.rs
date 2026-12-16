@@ -2,6 +2,7 @@
 
 mod assignments;
 mod attachments;
+mod changes;
 mod dependencies;
 pub mod docs;
 mod goals;
@@ -36,6 +37,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
                 .merge(labels::router())
                 .merge(assignments::router())
                 .merge(attachments::router())
+                .merge(changes::router())
                 .merge(dependencies::router())
                 .merge(progress::router())
                 .merge(projects::router())
