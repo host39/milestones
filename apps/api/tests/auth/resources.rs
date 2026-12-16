@@ -82,7 +82,7 @@ pub async fn hidden(client: &Client<'_>, path: &str) {
     for reply in [
         client.get(path).await,
         client
-            .write("PATCH", path, Some(FIRST), json!({"title":"New name"}))
+            .write("PATCH", path, Some(FIRST), json!({"description":"Updated"}))
             .await,
         client.write("DELETE", path, Some(FIRST), Value::Null).await,
     ] {

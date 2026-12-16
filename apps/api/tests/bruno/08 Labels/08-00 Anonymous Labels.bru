@@ -1,0 +1,29 @@
+meta {
+  name: 08-00 Anonymous Labels
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/labels
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-labels
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-labels
+}
+
+docs {
+  **Endpoint:** GET /api/v1/labels
+
+  **This test verifies:** Only authenticated callers can list labels. The response cannot be cached.
+}

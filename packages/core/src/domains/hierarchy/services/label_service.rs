@@ -9,6 +9,13 @@ use crate::{
     LabelScope, PaginatedResult, PaginationOptions, Record, WorkScope,
 };
 
+#[derive(Debug, Default)]
+pub struct LabelPatch {
+    pub name: Option<String>,
+    pub color: Option<[u8; 3]>,
+    pub description: Option<String>,
+}
+
 pub struct LabelService {
     labels: Arc<dyn LabelRepository>,
 }
@@ -59,12 +66,19 @@ impl LabelService {
         self.labels.available(owner, project_id, page).await
     }
 
-    pub async fn update(&self, edit: Edit, fields: LabelFields) -> DomainResult<Label> {
+    pub async fn update(&self, edit: Edit, patch: LabelPatch) -> DomainResult<Label> {
         let edit = Edit {
             at: instant(edit.at)?,
             ..edit
         };
         let mut label = self.get(edit.owner, edit.id).await?;
+        let fields = LabelFields {
+            name: patch.name.unwrap_or_else(|| label.name().to_owned()),
+            color: patch.color.unwrap_or_else(|| label.color()),
+            description: patch
+                .description
+                .unwrap_or_else(|| label.description().to_owned()),
+        };
         label.update(edit, fields)?;
         if label.record().revision() != edit.expected_revision {
             self.labels.save(edit, &label).await?;

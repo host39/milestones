@@ -12,9 +12,11 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::middleware::from_fn;
-use milestones_core::{GoalService, ProjectService, WorkService};
+use milestones_core::{GoalService, LabelService, ProjectService, WorkService};
 use milestones_database::DbPool;
-use milestones_database::repositories::{PgGoalRepository, PgProjectRepository, PgWorkRepository};
+use milestones_database::repositories::{
+    PgGoalRepository, PgLabelRepository, PgProjectRepository, PgWorkRepository,
+};
 use milestones_middleware::{CorsOptions, cors, not_found, request_id, request_logger};
 use rsauth::RsAuth;
 
@@ -35,6 +37,9 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     let goals = Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
         db.clone(),
     ))));
+    let labels = Arc::new(LabelService::new(Arc::new(PgLabelRepository::new(
+        db.clone(),
+    ))));
     let projects = Arc::new(ProjectService::new(
         Arc::new(PgProjectRepository::new(db.clone())),
         Arc::clone(&goals),
@@ -45,6 +50,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     let state = AppState {
         config: Arc::new(config),
         goals,
+        labels,
         projects,
         work,
         db,

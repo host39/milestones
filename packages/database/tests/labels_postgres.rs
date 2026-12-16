@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    DomainResult, Edit, GoalService, LabelFields, LabelScope, LabelService, PaginationOptions,
-    ProjectFields, ProjectService, Record, WorkFields, WorkParent, WorkScope, WorkService,
+    DomainResult, Edit, GoalService, LabelFields, LabelPatch, LabelScope, LabelService,
+    PaginationOptions, ProjectFields, ProjectService, Record, WorkFields, WorkParent, WorkScope,
+    WorkService,
 };
 use milestones_database::repositories::{
     PgGoalRepository, PgLabelRepository, PgProjectRepository, PgWorkRepository,
@@ -27,6 +28,13 @@ fn edit(record: &Record, micros: i64) -> Edit {
         id: record.id(),
         expected_revision: record.revision(),
         at: at(micros),
+    }
+}
+
+fn rename(name: &str) -> LabelPatch {
+    LabelPatch {
+        name: Some(name.into()),
+        ..LabelPatch::default()
     }
 }
 
@@ -155,8 +163,8 @@ async fn visibility_and_assignment_follow_owner_and_project_scope(pool: PgPool) 
     );
     assert_eq!(labels.available(owner, f.project_id, page).await?.total, 2);
     let change = edit(label.record(), 4);
-    assert_eq!(labels.update(change, fields("Local")).await?, label);
-    let renamed = labels.update(change, fields("New")).await?;
+    assert_eq!(labels.update(change, rename("Local")).await?, label);
+    let renamed = labels.update(change, rename("New")).await?;
     assert_eq!(renamed.scope(), local);
     assert_eq!(labels.get(owner, id).await?, renamed);
     assert_eq!(

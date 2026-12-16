@@ -1,11 +1,17 @@
 use utoipa::openapi::schema::{Array, ObjectBuilder, Type};
 
 pub fn color() -> Array {
+    let mut array = rgb();
+    array.schema_type = [Type::Array, Type::Null].into_iter().collect();
+    array
+}
+
+pub fn rgb() -> Array {
     let channel = ObjectBuilder::new()
         .schema_type(Type::Integer)
         .minimum(Some(0))
         .maximum(Some(255));
-    let mut array = Array::new_nullable(channel);
+    let mut array = Array::new(channel);
     array.min_items = Some(3);
     array.max_items = Some(3);
     array

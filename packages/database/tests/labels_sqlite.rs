@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    DomainResult, Edit, GoalService, Label, LabelAssignment, LabelFields, LabelScope, LabelService,
-    PaginationOptions, ProjectFields, ProjectService, Record, WorkFields, WorkParent, WorkScope,
-    WorkService,
+    DomainResult, Edit, GoalService, Label, LabelAssignment, LabelFields, LabelPatch, LabelScope,
+    LabelService, PaginationOptions, ProjectFields, ProjectService, Record, WorkFields, WorkParent,
+    WorkScope, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -58,6 +58,13 @@ fn edit(record: &Record, microseconds: i64) -> Edit {
         id: record.id(),
         expected_revision: record.revision(),
         at: at(microseconds),
+    }
+}
+
+fn rename(name: &str) -> LabelPatch {
+    LabelPatch {
+        name: Some(name.into()),
+        ..LabelPatch::default()
     }
 }
 
@@ -310,20 +317,29 @@ async fn sqlite_labels_scope_visibility_and_edits_to_the_owner_and_live_project(
 
     let unchanged = service
         .labels
-        .update(edit(scoped.record(), 4), rich)
+        .update(
+            edit(scoped.record(), 4),
+            LabelPatch {
+                name: Some(rich.name),
+                color: Some(rich.color),
+                description: Some(rich.description),
+            },
+        )
         .await?;
     assert_eq!(unchanged.record(), scoped.record());
     let changed = service
         .labels
-        .update(edit(scoped.record(), 5), fields("New"))
+        .update(edit(scoped.record(), 5), rename("New"))
         .await?;
     assert_eq!(changed.record().revision(), 2);
     assert_eq!(changed.scope(), own_scope);
+    assert_eq!(changed.color(), scoped.color());
+    assert_eq!(changed.description(), scoped.description());
     assert_eq!(service.labels.get(OWNER, scoped.id()).await?.name(), "New");
     assert_eq!(
         service
             .labels
-            .update(edit(scoped.record(), 6), fields("New"))
+            .update(edit(scoped.record(), 6), rename("New"))
             .await
             .unwrap_err()
             .code(),
@@ -331,9 +347,9 @@ async fn sqlite_labels_scope_visibility_and_edits_to_the_owner_and_live_project(
     );
     assert!(service.new_label(own_scope, "  ").await.is_err());
     assert!(service.new_label(own_scope, "Bad\0name").await.is_err());
-    let invalid_description = LabelFields {
-        description: "Embedded\0null".into(),
-        ..fields("Good name")
+    let invalid_description = LabelPatch {
+        description: Some("Embedded\0null".into()),
+        ..LabelPatch::default()
     };
     assert!(
         service
@@ -740,10 +756,10 @@ async fn sqlite_label_connections_serialize_duplicate_assignments_and_edits() ->
     let (left, right) = tokio::join!(
         first
             .labels
-            .update(edit(label.record(), 5), fields("First edit")),
+            .update(edit(label.record(), 5), rename("First edit")),
         second
             .labels
-            .update(edit(label.record(), 5), fields("Second edit")),
+            .update(edit(label.record(), 5), rename("Second edit")),
     );
     let (winner, rejected) = match (left, right) {
         (Ok(winner), Err(error)) | (Err(error), Ok(winner)) => (winner, error),
