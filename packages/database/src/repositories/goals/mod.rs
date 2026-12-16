@@ -71,7 +71,7 @@ fn write_error(error: sqlx::Error) -> DomainError {
 // Both drivers accept numbered $N parameters. Compile these queries once per concrete
 // pool so UUIDs bind as native PostgreSQL UUIDs or SQLite blobs without driver erasure.
 macro_rules! goal_repository {
-    ($name:ident, $pool:ty) => {
+    ($name:ident, $pool:ty, $begin:literal) => {
         #[derive(Clone, Debug)]
         pub struct $name {
             pool: $pool,
@@ -87,7 +87,7 @@ macro_rules! goal_repository {
         impl GoalRepository for $name {
             async fn create(&self, owner: Uuid, goal: &Goal) -> DomainResult<()> {
                 validate_create(owner, goal.record(), "goal")?;
-                let mut transaction = self.pool.begin().await.map_err(write_error)?;
+                let mut transaction = self.pool.begin_with($begin).await.map_err(write_error)?;
                 sqlx::query(INSERT_RECORD)
                     .bind(goal.id())
                     .bind(owner)
@@ -148,7 +148,7 @@ macro_rules! goal_repository {
             async fn save(&self, edit: Edit, goal: &Goal) -> DomainResult<()> {
                 let record = goal.record();
                 validate_save(edit, record, "goal")?;
-                let mut transaction = self.pool.begin().await.map_err(write_error)?;
+                let mut transaction = self.pool.begin_with($begin).await.map_err(write_error)?;
                 let updated = sqlx::query(UPDATE_RECORD)
                     .bind(edit.at.as_microsecond())
                     .bind(record.deleted_at().map(|at| at.as_microsecond()))
@@ -202,5 +202,5 @@ macro_rules! goal_repository {
     };
 }
 
-goal_repository!(PgGoalRepository, PgPool);
-goal_repository!(SqliteGoalRepository, SqlitePool);
+goal_repository!(PgGoalRepository, PgPool, "BEGIN");
+goal_repository!(SqliteGoalRepository, SqlitePool, "BEGIN IMMEDIATE");
