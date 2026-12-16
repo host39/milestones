@@ -1,0 +1,32 @@
+use async_trait::async_trait;
+use uuid::Uuid;
+
+use crate::{
+    DomainResult, Edit, PaginatedResult, PaginationOptions, Progress, WorkHeader, WorkParent,
+};
+
+/// Reads and writes are bound to one owner and one sibling set. A transaction locks
+/// the live project before its tasks and applies all derived revisions together.
+#[async_trait]
+pub trait WorkRepository: Send + Sync {
+    async fn create(
+        &self,
+        parent: WorkParent,
+        parent_edit: Edit,
+        item: &WorkHeader,
+    ) -> DomainResult<()>;
+    async fn get(
+        &self,
+        owner: Uuid,
+        parent: WorkParent,
+        id: Uuid,
+    ) -> DomainResult<Option<WorkHeader>>;
+    async fn list(
+        &self,
+        owner: Uuid,
+        parent: WorkParent,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<WorkHeader>>;
+    async fn progress(&self, owner: Uuid, parent: WorkParent) -> DomainResult<Progress>;
+    async fn save(&self, parent: WorkParent, edit: Edit, item: &WorkHeader) -> DomainResult<()>;
+}

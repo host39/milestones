@@ -1,0 +1,323 @@
+//! Every mutation locks the live project, then the parent task (for a subtask),
+//! then the target. Hold these locks through the parent revision/status update.
+//! SQLite reserves its writer before the first read. No mutation loads siblings.
+
+mod row;
+mod sql;
+
+use async_trait::async_trait;
+use milestones_core::{
+    DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, Progress, Record,
+    TaskStatus, WorkHeader, WorkParent, WorkRepository,
+};
+use sqlx::{Pool, Postgres, Sqlite, Transaction};
+use uuid::Uuid;
+
+use crate::repositories::projects;
+use crate::repositories::record::{stale, validate_create, validate_save};
+use crate::repositories::work::row::{
+    HeaderRow, ProjectProgress, Totals, WorkRow, parse_status, priority, status,
+};
+
+fn write_error(error: sqlx::Error) -> DomainError {
+    if error
+        .as_database_error()
+        .is_some_and(|err| err.is_unique_violation())
+    {
+        DomainError::business_rule("The record ID is already in use.", "DUPLICATE_ID")
+    } else {
+        DomainError::internal("database.work.write.failed", error)
+    }
+}
+
+fn missing(parent: WorkParent) -> DomainError {
+    DomainError::not_found("Parent", parent.id().to_string())
+}
+
+fn kind(parent: WorkParent) -> &'static str {
+    match parent {
+        WorkParent::Project(_) => "task",
+        WorkParent::Task { .. } => "subtask",
+    }
+}
+
+macro_rules! scope {
+    ($query:expr, $owner:expr, $parent:ident) => {
+        $query
+            .bind($owner)
+            .bind($parent.project_id())
+            .bind($parent.task_id())
+    };
+}
+
+macro_rules! bind_item {
+    ($query:expr, $parent:ident, $item:ident) => {{
+        let fields = $item.fields();
+        let details = &fields.details;
+        scope!($query, $item.record().owner(), $parent)
+            .bind($item.id())
+            .bind(kind($parent))
+            .bind(&fields.title)
+            .bind(&details.description)
+            .bind(status($item.status()))
+            .bind(priority(details.priority))
+            .bind(details.estimate.map(|estimate| estimate.points()))
+            .bind(details.tracked_minutes.map(i64::from))
+            .bind(i64::from(fields.order))
+            .bind(details.schedule.start().map(|date| date.to_string()))
+            .bind(details.schedule.end().map(|date| date.to_string()))
+    }};
+}
+
+macro_rules! work_repository {
+    ($name:ident,$db:ty,$begin:literal) => {
+        #[derive(Clone, Debug)]
+        pub struct $name {
+            pool: Pool<$db>,
+        }
+
+        impl $name {
+            pub fn new(pool: Pool<$db>) -> Self {
+                Self { pool }
+            }
+
+            async fn begin(
+                &self,
+                owner: Uuid,
+                parent: WorkParent,
+            ) -> DomainResult<(Transaction<'static, $db>, HeaderRow)> {
+                let mut tx = self.pool.begin_with($begin).await.map_err(write_error)?;
+                let project = sqlx::query_as::<_, HeaderRow>(Self::PROJECT)
+                    .bind(owner)
+                    .bind(parent.project_id())
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(write_error)?
+                    .ok_or_else(|| missing(parent))?;
+                let row = match parent {
+                    WorkParent::Project(_) => project,
+                    WorkParent::Task { .. } => {
+                        scope!(sqlx::query_as::<_, HeaderRow>(Self::TASK), owner, parent)
+                            .fetch_optional(&mut *tx)
+                            .await
+                            .map_err(write_error)?
+                            .ok_or_else(|| missing(parent))?
+                    }
+                };
+                Ok((tx, row))
+            }
+
+            async fn advance(
+                tx: &mut Transaction<'_, $db>,
+                parent: WorkParent,
+                next: Record,
+            ) -> DomainResult<()> {
+                let changed = sqlx::query(sql::ADVANCE)
+                    .bind(next.updated_at().as_microsecond())
+                    .bind(next.owner())
+                    .bind(next.id())
+                    .bind(next.revision() - 1)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(write_error)?;
+                if changed.rows_affected() != 1 {
+                    return Err(stale());
+                }
+                if let WorkParent::Project(id) = parent {
+                    let progress = scope!(
+                        sqlx::query_as::<_, ProjectProgress>(sql::PROJECT_PROGRESS),
+                        next.owner(),
+                        parent
+                    )
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(write_error)?;
+                    let current = projects::parse_status(&progress.status)?;
+                    let derived = current.after_progress(Progress::try_from(progress.totals)?);
+                    if current != derived {
+                        sqlx::query(sql::SET_STATUS)
+                            .bind(projects::status(derived))
+                            .bind(next.owner())
+                            .bind(id)
+                            .execute(&mut **tx)
+                            .await
+                            .map_err(write_error)?;
+                    }
+                }
+                Ok(())
+            }
+
+            async fn cascade(
+                tx: &mut Transaction<'_, $db>,
+                project_id: Uuid,
+                edit: Edit,
+            ) -> DomainResult<()> {
+                let parent = WorkParent::Task {
+                    project_id,
+                    task_id: edit.id,
+                };
+                let live = scope!(
+                    sqlx::query_scalar::<_, i64>(sql::LIVE_LEAVES),
+                    edit.owner,
+                    parent
+                )
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(write_error)?;
+                let deleted = scope!(sqlx::query(sql::DELETE_LEAVES), edit.owner, parent)
+                    .bind(edit.at.as_microsecond())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(write_error)?;
+                // Roll back everything on a newer child clock or exhausted revision.
+                if u64::try_from(live).ok() != Some(deleted.rows_affected()) {
+                    return Err(stale());
+                }
+                Ok(())
+            }
+        }
+
+        #[async_trait]
+        impl WorkRepository for $name {
+            async fn create(
+                &self,
+                parent: WorkParent,
+                parent_edit: Edit,
+                item: &WorkHeader,
+            ) -> DomainResult<()> {
+                let owner = parent_edit.owner;
+                validate_create(owner, item.record(), "work item")?;
+                if parent_edit.id != parent.id() {
+                    return Err(stale());
+                }
+                if item.record().created_at() != parent_edit.at || item.status() != TaskStatus::Todo
+                {
+                    return Err(DomainError::validation(
+                        "New work must start in Todo at the parent edit time.",
+                    ));
+                }
+                let (mut tx, row) = self.begin(owner, parent).await?;
+                let next = parent.advance(row.record()?, parent_edit)?;
+                sqlx::query(sql::INSERT_RECORD)
+                    .bind(item.id())
+                    .bind(owner)
+                    .bind(kind(parent))
+                    .bind(parent_edit.at.as_microsecond())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(write_error)?;
+                bind_item!(sqlx::query(Self::INSERT), parent, item)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(write_error)?;
+                Self::advance(&mut tx, parent, next).await?;
+                tx.commit().await.map_err(write_error)
+            }
+
+            async fn get(
+                &self,
+                owner: Uuid,
+                parent: WorkParent,
+                id: Uuid,
+            ) -> DomainResult<Option<WorkHeader>> {
+                let row = scope!(sqlx::query_as::<_, WorkRow>(Self::GET), owner, parent)
+                    .bind(id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|err| DomainError::internal("database.work.get.failed", err))?;
+                row.map(WorkHeader::try_from).transpose()
+            }
+
+            async fn list(
+                &self,
+                owner: Uuid,
+                parent: WorkParent,
+                page: PaginationOptions,
+            ) -> DomainResult<PaginatedResult<WorkHeader>> {
+                let rows = scope!(sqlx::query_as::<_, WorkRow>(Self::LIST), owner, parent)
+                    .bind(i64::from(page.limit))
+                    .bind(i64::from(page.offset));
+                let totals = scope!(sqlx::query_as::<_, Totals>(sql::TOTALS), owner, parent);
+                let (rows, totals) = tokio::try_join!(
+                    rows.fetch_all(&self.pool),
+                    totals.fetch_optional(&self.pool)
+                )
+                .map_err(|err| DomainError::internal("database.work.list.failed", err))?;
+                let totals = totals.ok_or_else(|| missing(parent))?;
+                Ok(PaginatedResult {
+                    items: rows
+                        .into_iter()
+                        .map(WorkHeader::try_from)
+                        .collect::<DomainResult<_>>()?,
+                    total: u64::try_from(totals.total)
+                        .map_err(|err| DomainError::internal("database.work.count.invalid", err))?,
+                })
+            }
+
+            async fn progress(&self, owner: Uuid, parent: WorkParent) -> DomainResult<Progress> {
+                let row = scope!(sqlx::query_as::<_, Totals>(sql::TOTALS), owner, parent)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|err| DomainError::internal("database.work.progress.failed", err))?
+                    .ok_or_else(|| missing(parent))?;
+                Progress::try_from(row)
+            }
+
+            async fn save(
+                &self,
+                parent: WorkParent,
+                edit: Edit,
+                item: &WorkHeader,
+            ) -> DomainResult<()> {
+                let record = item.record();
+                validate_save(edit, record, "work item")?;
+                let (mut tx, row) = self.begin(edit.owner, parent).await?;
+                let previous = scope!(
+                    sqlx::query_scalar::<_, String>(Self::PREVIOUS),
+                    edit.owner,
+                    parent
+                )
+                .bind(edit.id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(write_error)?
+                .ok_or_else(|| DomainError::not_found("Work item", edit.id.to_string()))?;
+                let changed = sqlx::query(sql::SAVE_RECORD)
+                    .bind(edit.at.as_microsecond())
+                    .bind(record.deleted_at().map(|at| at.as_microsecond()))
+                    .bind(edit.owner)
+                    .bind(edit.id)
+                    .bind(kind(parent))
+                    .bind(edit.expected_revision)
+                    .bind(record.created_at().as_microsecond())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(write_error)?;
+                if changed.rows_affected() != 1 {
+                    return Err(stale());
+                }
+                if record.is_deleted() {
+                    if let WorkParent::Project(project_id) = parent {
+                        Self::cascade(&mut tx, project_id, edit).await?;
+                    }
+                } else {
+                    let fields = bind_item!(sqlx::query(Self::UPDATE), parent, item)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(write_error)?;
+                    if fields.rows_affected() != 1 {
+                        return Err(stale());
+                    }
+                }
+                if record.is_deleted() || parse_status(&previous)?.changes_progress(item.status()) {
+                    let next = parent.advance(row.record()?, edit)?;
+                    Self::advance(&mut tx, parent, next).await?;
+                }
+                tx.commit().await.map_err(write_error)
+            }
+        }
+    };
+}
+
+work_repository!(PgWorkRepository, Postgres, "BEGIN");
+work_repository!(SqliteWorkRepository, Sqlite, "BEGIN IMMEDIATE");

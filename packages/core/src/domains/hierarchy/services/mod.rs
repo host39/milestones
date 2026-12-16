@@ -4,9 +4,11 @@ use crate::{DomainError, DomainResult};
 
 mod goal_service;
 mod project_service;
+mod work_service;
 
 pub use crate::domains::hierarchy::services::goal_service::GoalService;
 pub use crate::domains::hierarchy::services::project_service::ProjectService;
+pub use crate::domains::hierarchy::services::work_service::WorkService;
 
 /// Keep returned entities and subsequent reads identical at the stores' microsecond precision.
 fn instant(at: Timestamp) -> DomainResult<Timestamp> {

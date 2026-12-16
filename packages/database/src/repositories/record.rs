@@ -58,3 +58,10 @@ pub(crate) fn validate_save(edit: Edit, record: &Record, entity: &str) -> Domain
     validate_precision(record.created_at())?;
     validate_precision(record.updated_at())
 }
+
+pub(crate) fn stale() -> DomainError {
+    DomainError::business_rule(
+        "The record has changed. Reload it before editing.",
+        "STALE_REVISION",
+    )
+}

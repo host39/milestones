@@ -14,7 +14,7 @@ use sqlx::{PgPool, SqlitePool};
 use uuid::Uuid;
 
 use crate::repositories::goals::row::GoalRow;
-use crate::repositories::record::{color, validate_create, validate_save};
+use crate::repositories::record::{color, stale, validate_create, validate_save};
 
 const INSERT_RECORD: &str = "INSERT INTO records (id, owner_id, kind, created_at, updated_at)
     VALUES ($1, $2, 'goal', $3, $3)";
@@ -65,13 +65,6 @@ fn write_error(error: sqlx::Error) -> DomainError {
     } else {
         DomainError::internal("database.goals.write.failed", error)
     }
-}
-
-fn stale() -> DomainError {
-    DomainError::business_rule(
-        "The record has changed. Reload it before editing.",
-        "STALE_REVISION",
-    )
 }
 
 // Both drivers accept numbered $N parameters. Compile these queries once per concrete

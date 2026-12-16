@@ -7,6 +7,8 @@
 mod goals;
 mod projects;
 mod record;
+mod work;
 
 pub use crate::repositories::goals::{PgGoalRepository, SqliteGoalRepository};
 pub use crate::repositories::projects::{PgProjectRepository, SqliteProjectRepository};
+pub use crate::repositories::work::{PgWorkRepository, SqliteWorkRepository};

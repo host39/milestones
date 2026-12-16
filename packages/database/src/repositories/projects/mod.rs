@@ -1,7 +1,7 @@
 //! Project writers lock the old and new live goals in ID order before the project.
 //! PostgreSQL FOR SHARE conflicts with the goal tombstone UPDATE. SQLite takes the
-//! writer lock before reading either parent. Child writers must likewise lock the
-//! live project through commit so a cascade cannot miss a child.
+//! writer lock before reading either parent. Work writers lock the live
+//! project through commit so a cascade cannot miss a child.
 
 mod row;
 mod sql;
@@ -14,8 +14,9 @@ use milestones_core::{
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
 
-use crate::repositories::projects::row::{Counts, ProjectRow, status};
-use crate::repositories::record::{color, validate_create, validate_save};
+use crate::repositories::projects::row::{Counts, ProjectRow};
+pub(crate) use crate::repositories::projects::row::{parse_status, status};
+use crate::repositories::record::{color, stale, validate_create, validate_save};
 
 fn write_error(error: sqlx::Error) -> DomainError {
     if error
@@ -26,13 +27,6 @@ fn write_error(error: sqlx::Error) -> DomainError {
     } else {
         DomainError::internal("database.projects.write.failed", error)
     }
-}
-
-fn stale() -> DomainError {
-    DomainError::business_rule(
-        "The record has changed. Reload it before editing.",
-        "STALE_REVISION",
-    )
 }
 
 macro_rules! bind_project {
