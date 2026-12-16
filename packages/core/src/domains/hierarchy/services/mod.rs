@@ -13,7 +13,7 @@ pub use crate::domains::hierarchy::services::attachment_service::AttachmentServi
 pub use crate::domains::hierarchy::services::dependency_service::DependencyService;
 pub use crate::domains::hierarchy::services::goal_service::{GoalPatch, GoalService};
 pub use crate::domains::hierarchy::services::label_service::LabelService;
-pub use crate::domains::hierarchy::services::project_service::ProjectService;
+pub use crate::domains::hierarchy::services::project_service::{ProjectPatch, ProjectService};
 pub use crate::domains::hierarchy::services::work_service::WorkService;
 
 /// Keep returned entities and subsequent reads identical at the stores' microsecond precision.

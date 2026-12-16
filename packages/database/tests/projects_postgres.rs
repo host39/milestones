@@ -7,8 +7,8 @@ use std::sync::Arc;
 use jiff::{Timestamp, civil::date};
 use milestones_core::{
     DomainResult, Edit, Goal, GoalService, PaginationOptions, Presentation, ProjectCounts,
-    ProjectFields, ProjectHeader, ProjectRepository, ProjectScope, ProjectService, ProjectStatus,
-    Record, Schedule,
+    ProjectFields, ProjectHeader, ProjectPatch, ProjectRepository, ProjectScope, ProjectService,
+    ProjectStatus, Record, Schedule,
 };
 use milestones_database::repositories::{PgGoalRepository, PgProjectRepository};
 use sqlx::{PgPool, query, query_as};
@@ -37,7 +37,12 @@ fn fields(title: &str) -> ProjectFields {
 }
 
 fn service(pool: &PgPool) -> ProjectService {
-    ProjectService::new(Arc::new(PgProjectRepository::new(pool.clone())))
+    ProjectService::new(
+        Arc::new(PgProjectRepository::new(pool.clone())),
+        Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
+            pool.clone(),
+        )))),
+    )
 }
 
 async fn goal(pool: &PgPool, owner: Uuid) -> DomainResult<Goal> {
@@ -77,7 +82,7 @@ async fn metadata_pages_and_counts_preserve_scope_and_calendar_days(pool: PgPool
         archived: false,
     };
     let project = projects
-        .create(owner, Some(id), at(-1), Some(&goal), metadata.clone())
+        .create(owner, Some(id), at(-1), Some(goal.id()), metadata.clone())
         .await?;
     assert_eq!(projects.get(owner, id).await?, project);
     assert_eq!(
@@ -87,16 +92,23 @@ async fn metadata_pages_and_counts_preserve_scope_and_calendar_days(pool: PgPool
     let first = edit(project.record(), 1);
     assert_eq!(
         projects
-            .update(first, Some(&goal), metadata.clone(), ProjectStatus::Open)
+            .update(
+                first,
+                ProjectPatch {
+                    goal_id: Some(Some(goal.id())),
+                    ..Default::default()
+                }
+            )
             .await?,
         project
     );
     let active = projects
         .update(
             first,
-            Some(&goal),
-            metadata.clone(),
-            ProjectStatus::InProgress,
+            ProjectPatch {
+                status: Some(ProjectStatus::InProgress),
+                ..Default::default()
+            },
         )
         .await?;
     let unassigned = projects
@@ -137,12 +149,10 @@ async fn metadata_pages_and_counts_preserve_scope_and_calendar_days(pool: PgPool
     let archived = projects
         .update(
             edit(active.record(), 2),
-            Some(&goal),
-            ProjectFields {
-                archived: true,
-                ..metadata
+            ProjectPatch {
+                archived: Some(true),
+                ..Default::default()
             },
-            ProjectStatus::InProgress,
         )
         .await?;
     assert_eq!(
@@ -178,8 +188,13 @@ async fn project_writes_require_open_creation_and_matching_parent_and_revision(
     let edit = edit(&record, 1);
     let mut left = project.clone();
     let mut right = project.clone();
-    left.update(edit, Some(&new), fields("Left"), ProjectStatus::InProgress)?;
-    right.update(edit, None, fields("Right"), ProjectStatus::Open)?;
+    left.update(
+        edit,
+        Some(Some(&new)),
+        fields("Left"),
+        ProjectStatus::InProgress,
+    )?;
+    right.update(edit, Some(None), fields("Right"), ProjectStatus::Open)?;
     assert_eq!(
         repo.save(edit, None, &left).await.unwrap_err().code(),
         "STALE_REVISION"
@@ -213,9 +228,11 @@ async fn deleting_a_goal_serializes_with_linking_a_project(pool: PgPool) -> Test
         goals.delete(edit(goal.record(), 2)),
         projects.update(
             edit(project.record(), 1),
-            Some(&goal),
-            fields("Race"),
-            ProjectStatus::Open
+            ProjectPatch {
+                goal_id: Some(Some(goal.id())),
+                title: Some("Race".into()),
+                ..Default::default()
+            }
         )
     );
     deleted?;
@@ -231,10 +248,13 @@ async fn deleting_a_goal_serializes_with_linking_a_project(pool: PgPool) -> Test
             assert_eq!(loaded, project);
         }
     }
-    // A caller may still hold a previously loaded, live Goal after the commit.
-    let rejected = projects
-        .create(owner, None, at(3), Some(&goal), fields("Stale"))
-        .await;
+    // An in-flight write can still hold a live Goal loaded before the deletion.
+    let stale = ProjectHeader::new(
+        Record::new(owner, None, at(3))?,
+        Some(&goal),
+        fields("Stale"),
+    )?;
+    let rejected = PgProjectRepository::new(pool).create(owner, &stale).await;
     assert_eq!(rejected.unwrap_err().code(), "ENTITY_NOT_FOUND");
     Ok(())
 }
@@ -281,7 +301,7 @@ async fn cascade_rolls_back_newer_work_and_skips_existing_tombstones(pool: PgPoo
     let projects = service(&pool);
     let goal = goal(&pool, owner).await?;
     let project = projects
-        .create(owner, None, at(0), Some(&goal), fields("Race"))
+        .create(owner, None, at(0), Some(goal.id()), fields("Race"))
         .await?;
     let task = child(&pool, &project, None, 1, false).await?;
     let leaf = child(&pool, &project, Some(task), 3, false).await?;

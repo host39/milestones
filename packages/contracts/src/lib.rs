@@ -9,10 +9,13 @@
 
 pub mod envelopes;
 pub mod error;
+mod fields;
 pub mod goal;
 pub mod health;
+pub mod project;
 
 pub use crate::envelopes::{DetailsResponse, ListResponse};
 pub use crate::error::ErrorResponse;
 pub use crate::goal::{CreateGoalRequest, GoalDto, PatchGoalRequest};
 pub use crate::health::{HealthResponse, ReadyResponse, RootResponse};
+pub use crate::project::{CreateProjectRequest, PatchProjectRequest, ProjectDto, ProjectStatusDto};

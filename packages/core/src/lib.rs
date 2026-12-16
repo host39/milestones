@@ -14,10 +14,10 @@ pub use crate::domains::hierarchy::{
     Dependency, DependencyId, DependencyRepository, DependencyScope, DependencyService,
     DependencyTarget, Edit, Estimate, Goal, GoalPatch, GoalRepository, GoalService, Label,
     LabelAssignment, LabelFields, LabelRepository, LabelScope, LabelService, Presentation,
-    Priority, Progress, Project, ProjectCounts, ProjectFields, ProjectHeader, ProjectRepository,
-    ProjectScope, ProjectService, ProjectStatus, Record, Schedule, Subtask, Task, TaskDetails,
-    TaskStatus, WeightedProgress, WorkFields, WorkHeader, WorkParent, WorkRepository, WorkScope,
-    WorkService,
+    Priority, Progress, Project, ProjectCounts, ProjectFields, ProjectHeader, ProjectPatch,
+    ProjectRepository, ProjectScope, ProjectService, ProjectStatus, Record, Schedule, Subtask,
+    Task, TaskDetails, TaskStatus, WeightedProgress, WorkFields, WorkHeader, WorkParent,
+    WorkRepository, WorkScope, WorkService,
 };
 // Ports (interfaces implemented by adapters in other crates)
 pub use crate::ports::logger::LogLevel;

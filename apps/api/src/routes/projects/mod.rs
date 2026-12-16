@@ -1,0 +1,241 @@
+mod input;
+
+use axum::Json;
+use axum::extract::{Query, State, rejection::QueryRejection};
+use axum::http::StatusCode;
+use axum::http::header::{ETAG, LOCATION};
+use axum::response::IntoResponse;
+use jiff::Timestamp;
+use milestones_contracts::{
+    CreateProjectRequest, DetailsResponse, ErrorResponse, ListResponse, PatchProjectRequest,
+    ProjectDto, ProjectStatusDto,
+};
+use milestones_core::{DomainError, ProjectHeader, ProjectStatus};
+use milestones_middleware::{Caller, HttpError, JsonBody};
+use serde::Deserialize;
+use utoipa::IntoParams;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use crate::config::AppState;
+use crate::routes::input::{IfMatch, Page, ResourceId};
+use crate::routes::projects::input::{changes, fields, scope};
+
+pub fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(list, create))
+        .routes(routes!(get, patch, delete))
+}
+
+fn dto(project: &ProjectHeader) -> ProjectDto {
+    let record = project.record();
+    let fields = project.fields();
+    ProjectDto {
+        id: project.id().to_string(),
+        goal_id: project.goal_id().map(|id| id.to_string()),
+        title: fields.title.clone(),
+        description: fields.presentation.description.clone(),
+        icon: fields.presentation.icon.clone(),
+        color: fields.presentation.color,
+        readme: fields.readme.clone(),
+        start: fields.schedule.start().map(|date| date.to_string()),
+        end: fields.schedule.end().map(|date| date.to_string()),
+        archived: fields.archived,
+        status: match project.status() {
+            ProjectStatus::Open => ProjectStatusDto::Open,
+            ProjectStatus::InProgress => ProjectStatusDto::InProgress,
+            ProjectStatus::Completed => ProjectStatusDto::Completed,
+        },
+        revision: record.revision().to_string(),
+        created_at: record.created_at().to_string(),
+        updated_at: record.updated_at().to_string(),
+    }
+}
+
+fn details(project: &ProjectHeader) -> impl IntoResponse + use<> {
+    let data = dto(project);
+    let etag = format!("\"{}\"", data.revision);
+    ([(ETAG, etag)], Json(DetailsResponse { data }))
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Filters {
+    #[param(ignore)]
+    limit: Option<u32>,
+    #[param(ignore)]
+    offset: Option<u32>,
+    /// Limit to this goal. Cannot be combined with unassigned=true.
+    #[param(format = "uuid")]
+    goal_id: Option<String>,
+    /// Only projects without a goal.
+    #[serde(default)]
+    #[param(default = false)]
+    unassigned: bool,
+    /// True lists only archived projects. False lists only active projects.
+    #[serde(default)]
+    #[param(default = false)]
+    archived: bool,
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/projects", tag = "projects",
+    operation_id = "listProjects",
+    security(("bearerAuth" = [])),
+    params(Page, Filters),
+    responses(
+        (status = 200, description = "Live projects ordered by ID", body = ListResponse<ProjectDto>),
+        (status = 400, description = "Invalid filters or pagination", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn list(
+    State(state): State<AppState>,
+    caller: Caller,
+    query: Result<Query<Filters>, QueryRejection>,
+) -> Result<Json<ListResponse<ProjectDto>>, HttpError> {
+    let Query(filters) = query
+        .map_err(|_| DomainError::validation("Enter valid project filters and pagination."))?;
+    let page = Page {
+        limit: filters.limit,
+        offset: filters.offset,
+    };
+    let scope = scope(filters.goal_id, filters.unassigned)?;
+    let page = state
+        .projects
+        .list(caller.user_id, scope, filters.archived, page.options()?)
+        .await?;
+    Ok(Json(ListResponse {
+        items: page.items.iter().map(dto).collect(),
+        total: page.total,
+    }))
+}
+
+#[utoipa::path(
+    post, path = "/api/v1/projects", tag = "projects",
+    operation_id = "createProject",
+    security(("bearerAuth" = [])),
+    request_body = CreateProjectRequest,
+    responses(
+        (status = 201, description = "Project created", body = DetailsResponse<ProjectDto>,
+            headers(("Location" = String), ("ETag" = String))),
+        (status = 400, description = "Invalid project", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Goal not found", body = ErrorResponse),
+        (status = 413, description = "Request too large", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 422, description = "Business rule violation", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn create(
+    State(state): State<AppState>,
+    caller: Caller,
+    JsonBody(input): JsonBody<CreateProjectRequest>,
+) -> Result<impl IntoResponse, HttpError> {
+    let (goal_id, fields) = fields(input)?;
+    let project = state
+        .projects
+        .create(caller.user_id, None, Timestamp::now(), goal_id, fields)
+        .await?;
+    let location = format!("/api/v1/projects/{}", project.id());
+    Ok((
+        StatusCode::CREATED,
+        [(LOCATION, location)],
+        details(&project),
+    ))
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/projects/{projectId}", tag = "projects",
+    operation_id = "getProject",
+    security(("bearerAuth" = [])),
+    params(("projectId" = String, Path, format = "uuid")),
+    responses(
+        (status = 200, description = "Current project", body = DetailsResponse<ProjectDto>, headers(("ETag" = String))),
+        (status = 400, description = "Invalid ID", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Project not found", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn get(
+    State(state): State<AppState>,
+    caller: Caller,
+    ResourceId(id): ResourceId,
+) -> Result<impl IntoResponse, HttpError> {
+    let project = state.projects.get(caller.user_id, id).await?;
+    Ok(details(&project))
+}
+
+#[utoipa::path(
+    patch, path = "/api/v1/projects/{projectId}", tag = "projects",
+    operation_id = "patchProject",
+    security(("bearerAuth" = [])),
+    params(
+        ("projectId" = String, Path, format = "uuid"),
+        ("If-Match" = String, Header, description = "One strong quoted revision")
+    ),
+    request_body = PatchProjectRequest,
+    responses(
+        (status = 200, description = "Updated project", body = DetailsResponse<ProjectDto>, headers(("ETag" = String))),
+        (status = 400, description = "Invalid ID, patch or If-Match", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Project or goal not found", body = ErrorResponse),
+        (status = 412, description = "Stale revision", body = ErrorResponse),
+        (status = 413, description = "Request too large", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 422, description = "Business rule violation", body = ErrorResponse),
+        (status = 428, description = "If-Match required", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn patch(
+    State(state): State<AppState>,
+    caller: Caller,
+    ResourceId(id): ResourceId,
+    condition: IfMatch,
+    JsonBody(input): JsonBody<PatchProjectRequest>,
+) -> Result<impl IntoResponse, HttpError> {
+    let patch = changes(input)?;
+    let edit = condition.edit(caller.user_id, id);
+    let project = state.projects.update(edit, patch).await?;
+    Ok(details(&project))
+}
+
+#[utoipa::path(
+    delete, path = "/api/v1/projects/{projectId}", tag = "projects",
+    operation_id = "deleteProject",
+    security(("bearerAuth" = [])),
+    params(
+        ("projectId" = String, Path, format = "uuid"),
+        ("If-Match" = String, Header, description = "One strong quoted revision")
+    ),
+    responses(
+        (status = 204, description = "Project deleted"),
+        (status = 400, description = "Invalid ID or If-Match", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Project not found", body = ErrorResponse),
+        (status = 412, description = "Stale revision", body = ErrorResponse),
+        (status = 422, description = "Business rule violation", body = ErrorResponse),
+        (status = 428, description = "If-Match required", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn delete(
+    State(state): State<AppState>,
+    caller: Caller,
+    ResourceId(id): ResourceId,
+    condition: IfMatch,
+) -> Result<StatusCode, HttpError> {
+    let edit = condition.edit(caller.user_id, id);
+    state.projects.delete(edit).await?;
+    Ok(StatusCode::NO_CONTENT)
+}

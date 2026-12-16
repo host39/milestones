@@ -1,7 +1,5 @@
-mod input;
-
 use axum::Json;
-use axum::extract::{DefaultBodyLimit, Query, State, rejection::QueryRejection};
+use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::http::StatusCode;
 use axum::http::header::{ETAG, LOCATION};
 use axum::response::IntoResponse;
@@ -9,19 +7,18 @@ use jiff::Timestamp;
 use milestones_contracts::{
     CreateGoalRequest, DetailsResponse, ErrorResponse, GoalDto, ListResponse, PatchGoalRequest,
 };
-use milestones_core::{DomainError, Edit, Goal, GoalPatch, Presentation};
+use milestones_core::{DomainError, Goal, GoalPatch, Presentation};
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
-use crate::routes::goals::input::{GoalId, IfMatch, Page};
+use crate::routes::input::{IfMatch, Page, ResourceId};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list, create))
         .routes(routes!(get, patch, delete))
-        .route_layer(DefaultBodyLimit::max(64 * 1024))
 }
 
 fn dto(goal: &Goal) -> GoalDto {
@@ -132,7 +129,7 @@ async fn create(
 async fn get(
     State(state): State<AppState>,
     caller: Caller,
-    GoalId(id): GoalId,
+    ResourceId(id): ResourceId,
 ) -> Result<impl IntoResponse, HttpError> {
     let goal = state.goals.get(caller.user_id, id).await?;
     Ok(details(&goal))
@@ -164,8 +161,8 @@ async fn get(
 async fn patch(
     State(state): State<AppState>,
     caller: Caller,
-    GoalId(id): GoalId,
-    IfMatch(expected_revision): IfMatch,
+    ResourceId(id): ResourceId,
+    condition: IfMatch,
     JsonBody(input): JsonBody<PatchGoalRequest>,
 ) -> Result<impl IntoResponse, HttpError> {
     if input == PatchGoalRequest::default() {
@@ -178,12 +175,7 @@ async fn patch(
         color: input.color,
         order: input.order,
     };
-    let edit = Edit {
-        owner: caller.user_id,
-        id,
-        expected_revision,
-        at: Timestamp::now(),
-    };
+    let edit = condition.edit(caller.user_id, id);
     let goal = state.goals.update(edit, patch).await?;
     Ok(details(&goal))
 }
@@ -211,15 +203,10 @@ async fn patch(
 async fn delete(
     State(state): State<AppState>,
     caller: Caller,
-    GoalId(id): GoalId,
-    IfMatch(expected_revision): IfMatch,
+    ResourceId(id): ResourceId,
+    condition: IfMatch,
 ) -> Result<StatusCode, HttpError> {
-    let edit = Edit {
-        owner: caller.user_id,
-        id,
-        expected_revision,
-        at: Timestamp::now(),
-    };
+    let edit = condition.edit(caller.user_id, id);
     state.goals.delete(edit).await?;
     Ok(StatusCode::NO_CONTENT)
 }

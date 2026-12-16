@@ -1,17 +1,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use utoipa::openapi::schema::{Array, ObjectBuilder, Type};
 
-fn color() -> Array {
-    let channel = ObjectBuilder::new()
-        .schema_type(Type::Integer)
-        .minimum(Some(0))
-        .maximum(Some(255));
-    let mut array = Array::new_nullable(channel);
-    array.min_items = Some(3);
-    array.max_items = Some(3);
-    array
-}
+use crate::fields::{color, present};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -84,23 +74,6 @@ pub struct PatchGoalRequest {
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false, format = Int64, minimum = 0, maximum = 4_294_967_295u32)]
     pub order: Option<u32>,
-}
-
-// Only missing keys use the default. Null must be accepted by the inner type.
-mod present {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    pub fn serialize<T: Serialize, S: Serializer>(
-        value: &T,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        value.serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
-        deserializer: D,
-    ) -> Result<Option<T>, D::Error> {
-        T::deserialize(deserializer).map(Some)
-    }
 }
 
 #[cfg(test)]

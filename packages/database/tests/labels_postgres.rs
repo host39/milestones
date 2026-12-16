@@ -6,10 +6,12 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    DomainResult, Edit, LabelFields, LabelScope, LabelService, PaginationOptions, ProjectFields,
-    ProjectService, Record, WorkFields, WorkParent, WorkScope, WorkService,
+    DomainResult, Edit, GoalService, LabelFields, LabelScope, LabelService, PaginationOptions,
+    ProjectFields, ProjectService, Record, WorkFields, WorkParent, WorkScope, WorkService,
 };
-use milestones_database::repositories::{PgLabelRepository, PgProjectRepository, PgWorkRepository};
+use milestones_database::repositories::{
+    PgGoalRepository, PgLabelRepository, PgProjectRepository, PgWorkRepository,
+};
 use sqlx::{PgPool, query_as, query_scalar};
 use uuid::Uuid;
 
@@ -46,7 +48,12 @@ struct Fixture {
 }
 
 async fn fixture(pool: &PgPool, owner: Uuid) -> DomainResult<Fixture> {
-    let projects = ProjectService::new(Arc::new(PgProjectRepository::new(pool.clone())));
+    let projects = ProjectService::new(
+        Arc::new(PgProjectRepository::new(pool.clone())),
+        Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
+            pool.clone(),
+        )))),
+    );
     let work = WorkService::new(Arc::new(PgWorkRepository::new(pool.clone())));
     let labels = LabelService::new(Arc::new(PgLabelRepository::new(pool.clone())));
     let project = projects

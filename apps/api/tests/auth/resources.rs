@@ -1,0 +1,114 @@
+use axum::Router;
+use axum::body::Body;
+use axum::http::StatusCode;
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, IF_MATCH, ORIGIN};
+use milestones_database::{DbPool, operations::migrate};
+use milestones_middleware::REQUEST_ID_HEADER;
+use rsauth::opaque::generate_setup;
+use rsauth::ports::{RandomTokens, TokenIssuer};
+use rsauth::{AuthConfig, NamesConfig, RsAuth, Signups};
+use serde_json::{Value, json};
+
+use crate::{Reply, app, read, register, request, send, unauthorized};
+
+pub const FIRST: &str = "\"1\"";
+
+pub async fn guarded(
+    router: &Router,
+    openapi: &Value,
+    collection: &str,
+    item: &str,
+    item_template: &str,
+) {
+    for (path, methods) in [
+        (collection, &["get", "post"][..]),
+        (item, &["get", "patch", "delete"][..]),
+    ] {
+        let template = if path == item { item_template } else { path };
+        for method in methods {
+            assert_eq!(
+                openapi["paths"][template][method]["security"],
+                json!([{"bearerAuth":[]}])
+            );
+            let req = request(&method.to_uppercase(), path)
+                .body(Body::empty())
+                .expect("request");
+            let reply = send(router, req).await;
+            unauthorized(&reply);
+            assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
+        }
+    }
+}
+
+pub struct Client<'a> {
+    pub router: &'a Router,
+    pub token: &'a str,
+}
+
+impl Client<'_> {
+    pub async fn get(&self, path: &str) -> Reply {
+        read(self.router, path, Some(self.token)).await
+    }
+
+    pub async fn write(&self, method: &str, path: &str, tag: Option<&str>, body: Value) -> Reply {
+        let mut req = request(method, path)
+            .header(AUTHORIZATION, format!("Bearer {}", self.token))
+            .header(ORIGIN, "http://localhost:4000");
+        if let Some(tag) = tag {
+            req = req.header(IF_MATCH, tag);
+        }
+        let body = if method == "DELETE" {
+            Body::empty()
+        } else {
+            req = req.header(CONTENT_TYPE, "application/json");
+            Body::from(body.to_string())
+        };
+        send(self.router, req.body(body).expect("request")).await
+    }
+}
+
+pub fn failure(reply: &Reply, status: StatusCode, code: &str) {
+    assert_eq!(reply.status, status);
+    assert_eq!(reply.body["code"], code);
+    assert_eq!(
+        reply.body["requestId"],
+        reply.headers[REQUEST_ID_HEADER]
+            .to_str()
+            .expect("request ID")
+    );
+}
+
+pub async fn hidden(client: &Client<'_>, path: &str) {
+    for reply in [
+        client.get(path).await,
+        client
+            .write("PATCH", path, Some(FIRST), json!({"title":"New name"}))
+            .await,
+        client.write("DELETE", path, Some(FIRST), Value::Null).await,
+    ] {
+        failure(&reply, StatusCode::NOT_FOUND, "ENTITY_NOT_FOUND");
+    }
+}
+
+pub async fn sessions(pool: DbPool) -> (Router, Value, Value) {
+    let setup = RandomTokens.issue().0;
+    let name_key = RandomTokens.issue().0;
+    let config = AuthConfig::builder()
+        .setup_token(setup.expose())
+        .opaque_setup(generate_setup())
+        .names(NamesConfig::new(name_key.expose()).expect("name key"))
+        .registration(Signups::Open)
+        .build()
+        .expect("provider configuration");
+    migrate::run(&pool).await.expect("migrate database");
+    let auth = RsAuth::builder()
+        .pool(pool.clone())
+        .config(config)
+        .build()
+        .await
+        .expect("provider");
+    let router = app(pool, &auth);
+    let root = register(&router, "root", Some(setup.expose())).await;
+    let user = register(&router, "gardener", None).await;
+    (router, user, root)
+}

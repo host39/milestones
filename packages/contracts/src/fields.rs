@@ -1,0 +1,29 @@
+use utoipa::openapi::schema::{Array, ObjectBuilder, Type};
+
+pub fn color() -> Array {
+    let channel = ObjectBuilder::new()
+        .schema_type(Type::Integer)
+        .minimum(Some(0))
+        .maximum(Some(255));
+    let mut array = Array::new_nullable(channel);
+    array.min_items = Some(3);
+    array.max_items = Some(3);
+    array
+}
+
+// Only missing keys use the default. Null must be accepted by the inner type.
+pub mod present {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    pub fn serialize<T: Serialize, S: Serializer>(
+        value: &T,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+        deserializer: D,
+    ) -> Result<Option<T>, D::Error> {
+        T::deserialize(deserializer).map(Some)
+    }
+}

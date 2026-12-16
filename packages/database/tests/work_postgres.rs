@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use jiff::{Timestamp, civil::date};
 use milestones_core::{
-    DomainResult, Edit, Estimate, PaginationOptions, Priority, Progress, ProjectFields,
-    ProjectHeader, ProjectService, ProjectStatus, Record, Schedule, TaskDetails, TaskStatus,
-    WorkFields, WorkHeader, WorkParent, WorkRepository, WorkService,
+    DomainResult, Edit, Estimate, GoalService, PaginationOptions, Priority, Progress,
+    ProjectFields, ProjectHeader, ProjectService, ProjectStatus, Record, Schedule, TaskDetails,
+    TaskStatus, WorkFields, WorkHeader, WorkParent, WorkRepository, WorkService,
 };
-use milestones_database::repositories::{PgProjectRepository, PgWorkRepository};
+use milestones_database::repositories::{PgGoalRepository, PgProjectRepository, PgWorkRepository};
 use sqlx::{PgPool, query_as};
 use uuid::Uuid;
 
@@ -38,7 +38,12 @@ fn fields(title: &str) -> WorkFields {
 
 fn services(pool: &PgPool) -> (ProjectService, WorkService) {
     (
-        ProjectService::new(Arc::new(PgProjectRepository::new(pool.clone()))),
+        ProjectService::new(
+            Arc::new(PgProjectRepository::new(pool.clone())),
+            Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
+                pool.clone(),
+            )))),
+        ),
         WorkService::new(Arc::new(PgWorkRepository::new(pool.clone()))),
     )
 }

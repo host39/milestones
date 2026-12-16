@@ -3,21 +3,28 @@
 // satisfy its generated type, so drift fails `make type-check`.
 
 import type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
+import type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
 import type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 import type { GoalDto } from "@contracts/generated/GoalDto";
 import type { HealthResponse } from "@contracts/generated/HealthResponse";
 import type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
+import type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
+import type { ProjectDto } from "@contracts/generated/ProjectDto";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 import type { RootResponse } from "@contracts/generated/RootResponse";
 import { z } from "zod";
 
 export type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
+export type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
 export type { DetailsResponse } from "@contracts/generated/DetailsResponse";
 export type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 export type { GoalDto } from "@contracts/generated/GoalDto";
 export type { HealthResponse } from "@contracts/generated/HealthResponse";
 export type { ListResponse } from "@contracts/generated/ListResponse";
 export type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
+export type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
+export type { ProjectDto } from "@contracts/generated/ProjectDto";
+export type { ProjectStatusDto } from "@contracts/generated/ProjectStatusDto";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 export type { RootResponse } from "@contracts/generated/RootResponse";
 
@@ -60,7 +67,7 @@ export function detailsResponseSchema<T extends z.ZodType>(data: T) {
 
 const text = z.string().refine((value) => !value.includes("\0"));
 const channel = z.int().min(0).max(255);
-const goalFields = z.strictObject({
+const presentation = z.strictObject({
   title: text.refine((value) => {
     // Count Unicode code points after Rust's White_Space trim.
     const points = Array.from(value);
@@ -71,10 +78,9 @@ const goalFields = z.strictObject({
   description: text,
   icon: text,
   color: z.tuple([channel, channel, channel]).nullable(),
-  order: z.uint32(),
 });
 
-export const goalSchema = goalFields.extend({
+const record = {
   id: z.uuidv7(),
   revision: z
     .string()
@@ -82,7 +88,15 @@ export const goalSchema = goalFields.extend({
     .refine((value) => value.length < 19 || value <= "9223372036854775807"),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
-}) satisfies z.ZodType<GoalDto>;
+};
+
+function hasChanges(patch: object) {
+  return Object.values(patch).some((value) => value !== undefined);
+}
+
+const goalFields = presentation.extend({ order: z.uint32() });
+
+export const goalSchema = goalFields.extend(record) satisfies z.ZodType<GoalDto>;
 
 export const createGoalRequestSchema = goalFields.partial({
   description: true,
@@ -93,6 +107,46 @@ export const createGoalRequestSchema = goalFields.partial({
 
 export const patchGoalRequestSchema = goalFields
   .partial()
-  .refine((patch) =>
-    Object.values(patch).some((value) => value !== undefined)
-  ) satisfies z.ZodType<PatchGoalRequest>;
+  .refine(hasChanges) satisfies z.ZodType<PatchGoalRequest>;
+
+const civilDate = z.iso
+  .date()
+  .refine((value) => !value.startsWith("0000-"))
+  .nullable();
+
+function orderedDates({ start, end }: { start?: string | null; end?: string | null }) {
+  return !start || !end || start <= end;
+}
+
+const projectFields = presentation.extend({
+  goalId: z.guid().nullable(),
+  readme: text,
+  start: civilDate,
+  end: civilDate,
+});
+const projectState = {
+  archived: z.boolean(),
+  status: z.enum(["open", "inProgress", "completed"]),
+};
+
+export const projectSchema = projectFields
+  .extend({ ...record, ...projectState, goalId: z.uuidv7().nullable() })
+  .refine(orderedDates) satisfies z.ZodType<ProjectDto>;
+
+export const createProjectRequestSchema = projectFields
+  .partial({
+    goalId: true,
+    description: true,
+    icon: true,
+    color: true,
+    readme: true,
+    start: true,
+    end: true,
+  })
+  .refine(orderedDates) satisfies z.ZodType<CreateProjectRequest>;
+
+export const patchProjectRequestSchema = projectFields
+  .extend(projectState)
+  .partial()
+  .refine(hasChanges)
+  .refine(orderedDates) satisfies z.ZodType<PatchProjectRequest>;

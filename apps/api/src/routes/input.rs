@@ -1,8 +1,11 @@
-use axum::extract::{FromRequestParts, Path};
+use axum::extract::{FromRequestParts, RawPathParams};
 use axum::http::header::IF_MATCH;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
-use milestones_core::{DEFAULT_PAGE_OFFSET, DEFAULT_PAGE_SIZE, DomainError, PaginationOptions};
+use jiff::Timestamp;
+use milestones_core::{
+    DEFAULT_PAGE_OFFSET, DEFAULT_PAGE_SIZE, DomainError, Edit, PaginationOptions,
+};
 use milestones_middleware::HttpError;
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -13,14 +16,14 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 pub struct Page {
     #[param(default = json!(DEFAULT_PAGE_SIZE), minimum = 1, maximum = 100)]
-    limit: Option<u32>,
+    pub limit: Option<u32>,
     #[param(
         default = json!(DEFAULT_PAGE_OFFSET),
         format = Int64,
         minimum = 0,
         maximum = 4_294_967_295u32
     )]
-    offset: Option<u32>,
+    pub offset: Option<u32>,
 }
 
 impl Page {
@@ -39,26 +42,38 @@ impl Page {
     }
 }
 
-pub struct GoalId(pub Uuid);
+pub fn uuid(field: &str, value: &str) -> Result<Uuid, DomainError> {
+    Uuid::try_parse(value)
+        .map_err(|_| DomainError::validation("Enter a valid ID.").with_field(field))
+}
 
-impl<S: Send + Sync> FromRequestParts<S> for GoalId {
+pub struct ResourceId(pub Uuid);
+
+impl<S: Send + Sync> FromRequestParts<S> for ResourceId {
     type Rejection = HttpError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
-        Path::<String>::from_request_parts(parts, state)
+        let invalid = || DomainError::validation("Enter a valid ID.");
+        let params = RawPathParams::from_request_parts(parts, state)
             .await
-            .ok()
-            .and_then(|Path(value)| Uuid::try_parse(&value).ok())
-            .map(GoalId)
-            .ok_or_else(|| {
-                DomainError::validation("Enter a valid goal ID.")
-                    .with_field("goalId")
-                    .into()
-            })
+            .map_err(|_| invalid())?;
+        let (field, value) = params.iter().next().ok_or_else(invalid)?;
+        Ok(Self(uuid(field, value)?))
     }
 }
 
-pub struct IfMatch(pub i64);
+pub struct IfMatch(i64);
+
+impl IfMatch {
+    pub fn edit(self, owner: Uuid, id: Uuid) -> Edit {
+        Edit {
+            owner,
+            id,
+            expected_revision: self.0,
+            at: Timestamp::now(),
+        }
+    }
+}
 
 impl<S: Send + Sync> FromRequestParts<S> for IfMatch {
     type Rejection = HttpError;
@@ -72,7 +87,7 @@ fn revision(headers: &HeaderMap) -> Result<i64, HttpError> {
     let mut values = headers.get_all(IF_MATCH).iter();
     let value = values.next().ok_or(HttpError::Status {
         status: StatusCode::PRECONDITION_REQUIRED,
-        message: "Send the goal's ETag in If-Match.",
+        message: "Send the resource's ETag in If-Match.",
         code: "PRECONDITION_REQUIRED",
     })?;
     value

@@ -3,12 +3,14 @@ use std::sync::Arc;
 
 use jiff::{Timestamp, civil::date};
 use milestones_core::{
-    DomainResult, Edit, Estimate, PaginationOptions, Priority, Progress, ProjectFields,
-    ProjectHeader, ProjectService, ProjectStatus, Record, Schedule, TaskDetails, TaskStatus,
-    WorkFields, WorkHeader, WorkParent, WorkService,
+    DomainResult, Edit, Estimate, GoalService, PaginationOptions, Priority, Progress,
+    ProjectFields, ProjectHeader, ProjectService, ProjectStatus, Record, Schedule, TaskDetails,
+    TaskStatus, WorkFields, WorkHeader, WorkParent, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
-use milestones_database::repositories::{SqliteProjectRepository, SqliteWorkRepository};
+use milestones_database::repositories::{
+    SqliteGoalRepository, SqliteProjectRepository, SqliteWorkRepository,
+};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::types::Uuid;
 use sqlx::{SqlitePool, query, query_as, query_scalar};
@@ -60,7 +62,12 @@ fn edit(record: &Record, microseconds: i64) -> Edit {
 }
 
 fn projects(pool: &SqlitePool) -> ProjectService {
-    ProjectService::new(Arc::new(SqliteProjectRepository::new(pool.clone())))
+    ProjectService::new(
+        Arc::new(SqliteProjectRepository::new(pool.clone())),
+        Arc::new(GoalService::new(Arc::new(SqliteGoalRepository::new(
+            pool.clone(),
+        )))),
+    )
 }
 
 fn work(pool: &SqlitePool) -> WorkService {
