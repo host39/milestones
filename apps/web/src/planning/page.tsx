@@ -79,7 +79,7 @@ function Page({
     setCreate(undefined);
     recheck();
   }, [recheck]);
-  const { data, status, refresh, expire, changeTask } = usePlanning(
+  const { data, status, refresh, expire, changeTask, moveTask } = usePlanning(
     projectId,
     viewId,
     recheckAccount
@@ -130,6 +130,7 @@ function Page({
           viewId={viewId}
           edit={setEditing}
           changeTask={changeTask}
+          moveTask={moveTask}
           disabled={status !== "ready"}
           refresh={refresh}
           expire={expire}

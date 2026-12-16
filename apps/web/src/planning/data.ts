@@ -1,10 +1,17 @@
-import type { ListResponse, PatchTaskRequest, TaskDto } from "@milestones/contracts";
+import type {
+  ListResponse,
+  MoveTaskRequest,
+  PatchTaskRequest,
+  TaskDto,
+  ViewDto,
+} from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import {
   listGoals,
   listProjects,
-  listTasks,
   listViews,
+  listViewTasks,
+  moveViewTask,
   PlanningDataError,
   patchTask,
 } from "@web/api/planning";
@@ -51,15 +58,16 @@ async function load(
   if (new Set(projects.map((item) => item.id)).size !== projects.length)
     throw new PlanningDataError();
   const project = projects.find((item) => item.id === projectId);
-  const [tasks, views] = project
-    ? await Promise.all([
-        viewId ? collect((page, signal) => listTasks(project.id, page, signal), signal) : [],
-        collect((page, signal) => listViews(project.id, page, signal), signal),
-      ])
-    : [[], []];
+  const views = project
+    ? await collect((page, signal) => listViews(project.id, page, signal), signal)
+    : [];
+  if (views.some((view) => view.projectId !== projectId)) throw new PlanningDataError();
+  const view = views.find((item) => item.id === viewId);
+  const tasks = view
+    ? await collect((page, signal) => listViewTasks(view, page, signal), signal)
+    : [];
   if (tasks.some((task) => task.projectId !== projectId || task.parentTaskId !== null))
     throw new PlanningDataError();
-  if (views.some((view) => view.projectId !== projectId)) throw new PlanningDataError();
   return { goals, projects, project, tasks, views };
 }
 
@@ -111,7 +119,10 @@ export function usePlanning(
     return () => pending.current?.abort();
   }, [refresh]);
 
-  async function changeTask(task: TaskDto, changes: PatchTaskRequest) {
+  async function saveTaskChange(
+    task: TaskDto,
+    operation: (signal: AbortSignal) => Promise<unknown>
+  ) {
     if (
       pending.current ||
       status !== "ready" ||
@@ -123,16 +134,26 @@ export function usePlanning(
     pending.current = request;
     setStatus("saving");
     try {
-      await patchTask(task, changes, request.signal);
+      await operation(request.signal);
     } catch (error) {
       if (request.signal.aborted) return;
       pending.current = null;
       if (unauthorized(error)) return expire();
       setStatus("ready");
-      return { initial: task, failure: { changes, error } };
+      return { error };
     }
     if (!request.signal.aborted) await refresh();
   }
 
-  return { data, status, refresh, expire, changeTask };
+  async function changeTask(task: TaskDto, changes: PatchTaskRequest) {
+    const failure = await saveTaskChange(task, (signal) => patchTask(task, changes, signal));
+    if (failure) return { initial: task, failure: { changes, error: failure.error } };
+  }
+
+  function moveTask(view: ViewDto, task: TaskDto, input: MoveTaskRequest) {
+    if (view.projectId !== projectId || view.id !== viewId) return;
+    return saveTaskChange(task, (signal) => moveViewTask(view, task.id, input, signal));
+  }
+
+  return { data, status, refresh, expire, changeTask, moveTask };
 }

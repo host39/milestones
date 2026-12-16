@@ -10,6 +10,8 @@ import {
   detailsResponseSchema,
   goalSchema,
   listResponseSchema,
+  type MoveTaskRequest,
+  moveTaskRequestSchema,
   type PatchTaskRequest,
   type PatchViewRequest,
   patchTaskRequestSchema,
@@ -62,10 +64,13 @@ function projectPath(id: string) {
   return `${projects}/${projectSchema.shape.id.parse(id)}`;
 }
 
-async function planningResponse(path: string, options: BrowserOptions) {
+async function planningResponse(
+  path: string,
+  options: BrowserOptions,
+  expected = options.method === "POST" ? 201 : options.method === "DELETE" ? 204 : 200
+) {
   const response = await browserFetch(path, options);
   if (!response.ok) throw await readError(response);
-  const expected = options.method === "POST" ? 201 : options.method === "DELETE" ? 204 : 200;
   if (response.status !== expected) throw new PlanningDataError();
   return response;
 }
@@ -104,6 +109,12 @@ export async function listViews(projectId: string, page: Page, signal?: AbortSig
     signal,
   });
   return decode(response, viewList);
+}
+
+export async function listViewTasks(view: ViewVersion, page: Page, signal?: AbortSignal) {
+  const response = await planningResponse(`${viewPath(view)}/tasks?${pageQuery(page)}`, { signal });
+  if (response.headers.get("X-View-Revision") !== view.revision) throw new PlanningDataError();
+  return decode(response, taskList);
 }
 
 export async function createGoal(input: CreateGoalRequest, signal?: AbortSignal) {
@@ -170,7 +181,7 @@ export async function createView(
 
 type ViewVersion = Pick<ViewDto, "id" | "projectId" | "revision">;
 
-function viewPath({ id, projectId }: ViewVersion) {
+function viewPath({ id, projectId }: Pick<ViewDto, "id" | "projectId">) {
   return `${projectPath(projectId)}/views/${viewSchema.shape.id.parse(id)}`;
 }
 
@@ -201,6 +212,26 @@ export async function patchView(view: ViewVersion, input: PatchViewRequest, sign
 
 export async function deleteView(view: ViewVersion, signal?: AbortSignal) {
   await planningResponse(viewPath(view), { method: "DELETE", ifMatch: viewETag(view), signal });
+}
+
+export async function moveViewTask(
+  view: ViewVersion,
+  taskId: string,
+  input: MoveTaskRequest,
+  signal?: AbortSignal
+) {
+  const id = taskSchema.shape.id.parse(taskId);
+  const response = await planningResponse(
+    `${viewPath(view)}/tasks/${id}/move`,
+    {
+      method: "POST",
+      body: moveTaskRequestSchema.parse(input),
+      ifMatch: viewETag(view),
+      signal,
+    },
+    200
+  );
+  return readView(response, view.projectId, view.id);
 }
 
 export async function patchTask(

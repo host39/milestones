@@ -18,6 +18,7 @@ type Props = {
   viewId?: string;
   edit: (draft: TaskEdit) => void;
   changeTask: ReturnType<typeof usePlanning>["changeTask"];
+  moveTask: ReturnType<typeof usePlanning>["moveTask"];
   disabled: boolean;
   refresh: ReturnType<typeof usePlanning>["refresh"];
   expire: () => void;
@@ -43,6 +44,7 @@ export function ProjectViews({
   viewId,
   edit,
   changeTask,
+  moveTask,
   disabled,
   refresh,
   expire,
@@ -85,12 +87,14 @@ export function ProjectViews({
       </nav>
       {view ? (
         <ProjectLayout
-          layout={view.layout}
+          view={view}
           archived={project.archived}
           disabled={disabled}
           tasks={tasks}
           edit={edit}
           changeTask={changeTask}
+          moveTask={moveTask}
+          refresh={refresh}
         />
       ) : (
         <p className="empty">{viewId ? "This view could not be found." : "No saved views."}</p>
@@ -111,14 +115,16 @@ export function ProjectViews({
 }
 
 function ProjectLayout({
-  layout,
+  view,
   archived,
   disabled,
   tasks,
   edit,
   changeTask,
-}: Pick<Props, "disabled" | "tasks" | "edit" | "changeTask"> & {
-  layout: ViewDto["layout"];
+  moveTask,
+  refresh,
+}: Pick<Props, "disabled" | "tasks" | "edit" | "changeTask" | "moveTask" | "refresh"> & {
+  view: ViewDto;
   archived: boolean;
 }) {
   function open({ task }: Row) {
@@ -134,7 +140,7 @@ function ProjectLayout({
     if (failed) edit(failed);
   }
 
-  if (layout === "roadmap") {
+  if (view.layout === "roadmap") {
     const rows = tasks.map(timelineRow);
     return (
       <Roadmap
@@ -148,12 +154,14 @@ function ProjectLayout({
       />
     );
   }
-  if (layout === "board")
+  if (view.layout === "board")
     return (
       <ProjectBoard
+        view={view}
         tasks={tasks}
         edit={edit}
-        changeTask={changeTask}
+        moveTask={moveTask}
+        refresh={refresh}
         archived={archived}
         disabled={disabled}
       />

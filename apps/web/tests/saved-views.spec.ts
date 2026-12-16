@@ -76,14 +76,19 @@ async function setup(page: Page) {
       headers: { ETag: `"${server.project.revision}"` },
     })
   );
-  await page.route(`${path}/tasks?*`, (route) => route.fulfill(list([])));
+  await page.route(`${path}/views/*/tasks?*`, (route) => {
+    const id = new URL(route.request().url()).pathname.split("/").at(-2);
+    const view = server.views.find((item) => item.id === id);
+    if (!view) return route.fulfill({ status: 404 });
+    return route.fulfill({ ...list([]), headers: { "X-View-Revision": view.revision } });
+  });
   await page.route(`${path}/views?*`, (route) => {
     const url = new URL(route.request().url());
     const offset = Number(url.searchParams.get("offset"));
     expect(url.searchParams.get("limit")).toBe("100");
     return route.fulfill(list(server.views.slice(offset, offset + 1), server.views.length));
   });
-  await page.route(`${path}/views**`, (route) => {
+  await page.route(new RegExp(`${path}/views(?:/[^/?]+)?(?:\\?.*)?$`), (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const method = request.method();
