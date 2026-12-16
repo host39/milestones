@@ -5,7 +5,7 @@ use jiff::{Timestamp, civil::date};
 use milestones_core::{
     DomainResult, Edit, Estimate, GoalService, PaginationOptions, Priority, Progress,
     ProjectFields, ProjectHeader, ProjectService, ProjectStatus, Record, Schedule, TaskDetails,
-    TaskStatus, WorkFields, WorkHeader, WorkParent, WorkService,
+    TaskStatus, WorkFields, WorkHeader, WorkParent, WorkPatch, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -246,8 +246,10 @@ async fn sqlite_work_round_trips_metadata_and_lists_only_ordered_siblings() -> T
     work.update(
         parent,
         edit(stored.record(), 5),
-        WorkFields { order: 1, ..rich },
-        TaskStatus::Todo,
+        WorkPatch {
+            order: Some(1),
+            ..Default::default()
+        },
     )
     .await?;
     let reordered = work
@@ -312,8 +314,12 @@ async fn sqlite_work_round_trips_metadata_and_lists_only_ordered_siblings() -> T
         work.update(
             steps(project.id(), tied.id()),
             edit(leaf.record(), 5),
-            fields("Wrong sibling", 0),
-            TaskStatus::Done
+            WorkPatch {
+                title: Some("Wrong sibling".into()),
+                order: Some(0),
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            }
         )
         .await
         .is_err()
@@ -344,8 +350,12 @@ async fn sqlite_work_versions_only_immediate_progress_and_reopens_projects() -> 
         .update(
             parent,
             edit(todo.record(), 2),
-            fields(" Exercise ", 8),
-            TaskStatus::InProgress,
+            WorkPatch {
+                title: Some(" Exercise ".into()),
+                order: Some(8),
+                status: Some(TaskStatus::InProgress),
+                ..Default::default()
+            },
         )
         .await?;
     assert_eq!(changed.fields().title, "Exercise");
@@ -358,8 +368,10 @@ async fn sqlite_work_versions_only_immediate_progress_and_reopens_projects() -> 
         .update(
             parent,
             edit(changed.record(), 3),
-            changed.fields().clone(),
-            TaskStatus::InProgress,
+            WorkPatch {
+                status: Some(TaskStatus::InProgress),
+                ..Default::default()
+            },
         )
         .await?;
     assert_eq!(no_op.record(), changed.record());
@@ -367,8 +379,10 @@ async fn sqlite_work_versions_only_immediate_progress_and_reopens_projects() -> 
         work.update(
             parent,
             edit(todo.record(), 3),
-            changed.fields().clone(),
-            TaskStatus::InProgress
+            WorkPatch {
+                status: Some(TaskStatus::InProgress),
+                ..Default::default()
+            }
         )
         .await
         .unwrap_err()
@@ -383,8 +397,10 @@ async fn sqlite_work_versions_only_immediate_progress_and_reopens_projects() -> 
     work.update(
         leaf_parent,
         edit(leaf.record(), 5),
-        leaf.fields().clone(),
-        TaskStatus::Done,
+        WorkPatch {
+            status: Some(TaskStatus::Done),
+            ..Default::default()
+        },
     )
     .await?;
     let leaf_done = work.get(OWNER, parent, todo.id()).await?;
@@ -407,8 +423,10 @@ async fn sqlite_work_versions_only_immediate_progress_and_reopens_projects() -> 
         .update(
             parent,
             edit(leaf_done.record(), 6),
-            leaf_done.fields().clone(),
-            TaskStatus::Done,
+            WorkPatch {
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            },
         )
         .await?;
     let complete = projects.get(OWNER, project.id()).await?;
@@ -431,8 +449,10 @@ async fn sqlite_work_versions_only_immediate_progress_and_reopens_projects() -> 
         .update(
             parent,
             edit(finished_task.record(), 9),
-            finished_task.fields().clone(),
-            TaskStatus::Todo,
+            WorkPatch {
+                status: Some(TaskStatus::Todo),
+                ..Default::default()
+            },
         )
         .await?;
     assert_eq!(
@@ -443,8 +463,10 @@ async fn sqlite_work_versions_only_immediate_progress_and_reopens_projects() -> 
         .update(
             parent,
             edit(reopened_task.record(), 10),
-            reopened_task.fields().clone(),
-            TaskStatus::Done,
+            WorkPatch {
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            },
         )
         .await?;
     work.delete(parent, edit(finished_again.record(), 11))
@@ -572,8 +594,10 @@ async fn sqlite_work_failures_roll_back_parent_and_descendant_writes() -> TestRe
         work.update(
             parent,
             edit(current_task.record(), 6),
-            current_task.fields().clone(),
-            TaskStatus::Done
+            WorkPatch {
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            }
         )
         .await
         .is_err()
@@ -628,14 +652,18 @@ async fn sqlite_parallel_work_uses_parent_cas_and_preserves_both_completions() -
         first.update(
             parent,
             edit(winner.record(), 3),
-            winner.fields().clone(),
-            TaskStatus::Done
+            WorkPatch {
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            }
         ),
         second.update(
             parent,
             edit(retry.record(), 3),
-            retry.fields().clone(),
-            TaskStatus::Done
+            WorkPatch {
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            }
         ),
     );
     assert_eq!(left?.status(), TaskStatus::Done);

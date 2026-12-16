@@ -1,0 +1,238 @@
+mod input;
+
+use axum::Json;
+use axum::extract::{Query, State, rejection::QueryRejection};
+use axum::http::StatusCode;
+use axum::http::header::{ETAG, LOCATION};
+use axum::response::IntoResponse;
+use milestones_contracts::{
+    CreateTaskRequest, DetailsResponse, ErrorResponse, ListResponse, PatchTaskRequest, PriorityDto,
+    TaskDto, TaskStatusDto,
+};
+use milestones_core::{DomainError, Estimate, Priority, TaskStatus, WorkHeader, WorkParent};
+use milestones_middleware::{Caller, HttpError, JsonBody};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use crate::config::AppState;
+use crate::routes::input::{IfMatch, Page, ResourceId, TaskIds};
+use crate::routes::tasks::input::{changes, fields};
+
+pub fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(list, create))
+        .routes(routes!(get, patch, delete))
+}
+
+fn dto(parent: WorkParent, item: &WorkHeader) -> TaskDto {
+    let record = item.record();
+    let fields = item.fields();
+    let details = &fields.details;
+    TaskDto {
+        id: item.id().to_string(),
+        project_id: parent.project_id().to_string(),
+        parent_task_id: parent.task_id().map(|id| id.to_string()),
+        title: fields.title.clone(),
+        description: details.description.clone(),
+        priority: match details.priority {
+            Priority::Low => PriorityDto::Low,
+            Priority::Medium => PriorityDto::Medium,
+            Priority::High => PriorityDto::High,
+            Priority::Urgent => PriorityDto::Urgent,
+        },
+        order: fields.order,
+        estimate: details.estimate.map(Estimate::points),
+        tracked_minutes: details.tracked_minutes,
+        start: details.schedule.start().map(|date| date.to_string()),
+        end: details.schedule.end().map(|date| date.to_string()),
+        status: match item.status() {
+            TaskStatus::Todo => TaskStatusDto::Todo,
+            TaskStatus::InProgress => TaskStatusDto::InProgress,
+            TaskStatus::Done => TaskStatusDto::Done,
+        },
+        revision: record.revision().to_string(),
+        created_at: record.created_at().to_string(),
+        updated_at: record.updated_at().to_string(),
+    }
+}
+
+fn details(parent: WorkParent, item: &WorkHeader) -> impl IntoResponse + use<> {
+    let data = dto(parent, item);
+    let etag = format!("\"{}\"", data.revision);
+    ([(ETAG, etag)], Json(DetailsResponse { data }))
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/projects/{projectId}/tasks", tag = "tasks",
+    operation_id = "listTasks",
+    security(("bearerAuth" = [])),
+    params(("projectId" = String, Path, format = "uuid"), Page),
+    responses(
+        (status = 200, description = "Live tasks ordered by order and ID", body = ListResponse<TaskDto>),
+        (status = 400, description = "Invalid project ID or pagination", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Project not found", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn list(
+    State(state): State<AppState>,
+    caller: Caller,
+    ResourceId(project_id): ResourceId,
+    query: Result<Query<Page>, QueryRejection>,
+) -> Result<Json<ListResponse<TaskDto>>, HttpError> {
+    let Query(page) =
+        query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
+    let parent = WorkParent::Project(project_id);
+    let page = state
+        .work
+        .list(caller.user_id, parent, page.options()?)
+        .await?;
+    Ok(Json(ListResponse {
+        items: page.items.iter().map(|item| dto(parent, item)).collect(),
+        total: page.total,
+    }))
+}
+
+#[utoipa::path(
+    post, path = "/api/v1/projects/{projectId}/tasks", tag = "tasks",
+    operation_id = "createTask",
+    security(("bearerAuth" = [])),
+    params(
+        ("projectId" = String, Path, format = "uuid"),
+        ("If-Match" = String, Header, description = "Current project ETag")
+    ),
+    request_body = CreateTaskRequest,
+    responses(
+        (status = 201, description = "Task created", body = DetailsResponse<TaskDto>,
+            headers(("Location" = String), ("ETag" = String))),
+        (status = 400, description = "Invalid project ID, task or If-Match", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Project not found", body = ErrorResponse),
+        (status = 412, description = "Stale project revision", body = ErrorResponse),
+        (status = 413, description = "Request too large", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 422, description = "Business rule violation", body = ErrorResponse),
+        (status = 428, description = "If-Match required", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn create(
+    State(state): State<AppState>,
+    caller: Caller,
+    ResourceId(project_id): ResourceId,
+    condition: IfMatch,
+    JsonBody(input): JsonBody<CreateTaskRequest>,
+) -> Result<impl IntoResponse, HttpError> {
+    let parent = WorkParent::Project(project_id);
+    let edit = condition.edit(caller.user_id, project_id);
+    let task = state
+        .work
+        .create(parent, edit, None, fields(input)?)
+        .await?;
+    let location = format!("/api/v1/projects/{project_id}/tasks/{}", task.id());
+    Ok((
+        StatusCode::CREATED,
+        [(LOCATION, location)],
+        details(parent, &task),
+    ))
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/projects/{projectId}/tasks/{taskId}", tag = "tasks",
+    operation_id = "getTask",
+    security(("bearerAuth" = [])),
+    params(("projectId" = String, Path, format = "uuid"),
+        ("taskId" = String, Path, format = "uuid")),
+    responses(
+        (status = 200, description = "Current task", body = DetailsResponse<TaskDto>, headers(("ETag" = String))),
+        (status = 400, description = "Invalid ID", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Task not found", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn get(
+    State(state): State<AppState>,
+    caller: Caller,
+    ids: TaskIds,
+) -> Result<impl IntoResponse, HttpError> {
+    let parent = WorkParent::Project(ids.project_id);
+    let task = state.work.get(caller.user_id, parent, ids.task_id).await?;
+    Ok(details(parent, &task))
+}
+
+#[utoipa::path(
+    patch, path = "/api/v1/projects/{projectId}/tasks/{taskId}", tag = "tasks",
+    operation_id = "patchTask",
+    security(("bearerAuth" = [])),
+    params(
+        ("projectId" = String, Path, format = "uuid"),
+        ("taskId" = String, Path, format = "uuid"),
+        ("If-Match" = String, Header, description = "Current task ETag")
+    ),
+    request_body = PatchTaskRequest,
+    responses(
+        (status = 200, description = "Updated task", body = DetailsResponse<TaskDto>, headers(("ETag" = String))),
+        (status = 400, description = "Invalid ID, patch or If-Match", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Task not found", body = ErrorResponse),
+        (status = 412, description = "Stale revision", body = ErrorResponse),
+        (status = 413, description = "Request too large", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 422, description = "Business rule violation", body = ErrorResponse),
+        (status = 428, description = "If-Match required", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn patch(
+    State(state): State<AppState>,
+    caller: Caller,
+    ids: TaskIds,
+    condition: IfMatch,
+    JsonBody(input): JsonBody<PatchTaskRequest>,
+) -> Result<impl IntoResponse, HttpError> {
+    let parent = WorkParent::Project(ids.project_id);
+    let edit = condition.edit(caller.user_id, ids.task_id);
+    let task = state.work.update(parent, edit, changes(input)?).await?;
+    Ok(details(parent, &task))
+}
+
+#[utoipa::path(
+    delete, path = "/api/v1/projects/{projectId}/tasks/{taskId}", tag = "tasks",
+    operation_id = "deleteTask",
+    security(("bearerAuth" = [])),
+    params(
+        ("projectId" = String, Path, format = "uuid"),
+        ("taskId" = String, Path, format = "uuid"),
+        ("If-Match" = String, Header, description = "Current task ETag")
+    ),
+    responses(
+        (status = 204, description = "Task deleted"),
+        (status = 400, description = "Invalid ID or If-Match", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Task not found", body = ErrorResponse),
+        (status = 412, description = "Stale revision", body = ErrorResponse),
+        (status = 422, description = "Business rule violation", body = ErrorResponse),
+        (status = 428, description = "If-Match required", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn delete(
+    State(state): State<AppState>,
+    caller: Caller,
+    ids: TaskIds,
+    condition: IfMatch,
+) -> Result<StatusCode, HttpError> {
+    let edit = condition.edit(caller.user_id, ids.task_id);
+    state
+        .work
+        .delete(WorkParent::Project(ids.project_id), edit)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}

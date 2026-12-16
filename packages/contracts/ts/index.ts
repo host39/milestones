@@ -4,18 +4,22 @@
 
 import type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 import type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
+import type { CreateTaskRequest } from "@contracts/generated/CreateTaskRequest";
 import type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 import type { GoalDto } from "@contracts/generated/GoalDto";
 import type { HealthResponse } from "@contracts/generated/HealthResponse";
 import type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 import type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
+import type { PatchTaskRequest } from "@contracts/generated/PatchTaskRequest";
 import type { ProjectDto } from "@contracts/generated/ProjectDto";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 import type { RootResponse } from "@contracts/generated/RootResponse";
+import type { TaskDto } from "@contracts/generated/TaskDto";
 import { z } from "zod";
 
 export type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 export type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
+export type { CreateTaskRequest } from "@contracts/generated/CreateTaskRequest";
 export type { DetailsResponse } from "@contracts/generated/DetailsResponse";
 export type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 export type { GoalDto } from "@contracts/generated/GoalDto";
@@ -23,10 +27,14 @@ export type { HealthResponse } from "@contracts/generated/HealthResponse";
 export type { ListResponse } from "@contracts/generated/ListResponse";
 export type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 export type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
+export type { PatchTaskRequest } from "@contracts/generated/PatchTaskRequest";
+export type { PriorityDto } from "@contracts/generated/PriorityDto";
 export type { ProjectDto } from "@contracts/generated/ProjectDto";
 export type { ProjectStatusDto } from "@contracts/generated/ProjectStatusDto";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 export type { RootResponse } from "@contracts/generated/RootResponse";
+export type { TaskDto } from "@contracts/generated/TaskDto";
+export type { TaskStatusDto } from "@contracts/generated/TaskStatusDto";
 
 export const REQUEST_ID_HEADER = "X-Request-Id";
 
@@ -150,3 +158,40 @@ export const patchProjectRequestSchema = projectFields
   .partial()
   .refine(hasChanges)
   .refine(orderedDates) satisfies z.ZodType<PatchProjectRequest>;
+
+const taskFields = presentation.pick({ title: true, description: true }).extend({
+  priority: z.enum(["low", "medium", "high", "urgent"]),
+  order: z.uint32(),
+  estimate: z.number().min(0).max(100_000).nullable(),
+  trackedMinutes: z.uint32().nullable(),
+  start: civilDate,
+  end: civilDate,
+});
+const taskStatus = z.enum(["todo", "inProgress", "done"]);
+
+export const taskSchema = taskFields
+  .extend({
+    ...record,
+    projectId: z.uuidv7(),
+    parentTaskId: z.uuidv7().nullable(),
+    status: taskStatus,
+  })
+  .refine(orderedDates) satisfies z.ZodType<TaskDto>;
+
+export const createTaskRequestSchema = taskFields
+  .partial({
+    description: true,
+    priority: true,
+    order: true,
+    estimate: true,
+    trackedMinutes: true,
+    start: true,
+    end: true,
+  })
+  .refine(orderedDates) satisfies z.ZodType<CreateTaskRequest>;
+
+export const patchTaskRequestSchema = taskFields
+  .extend({ status: taskStatus })
+  .partial()
+  .refine(hasChanges)
+  .refine(orderedDates) satisfies z.ZodType<PatchTaskRequest>;

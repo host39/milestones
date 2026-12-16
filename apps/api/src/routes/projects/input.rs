@@ -1,10 +1,11 @@
-use jiff::civil::Date;
 use milestones_contracts::{CreateProjectRequest, PatchProjectRequest, ProjectStatusDto};
 use milestones_core::{
     DomainError, DomainResult, Presentation, ProjectFields, ProjectPatch, ProjectScope,
     ProjectStatus, Schedule,
 };
 use uuid::{Uuid, fmt::Hyphenated};
+
+use crate::routes::input::date;
 
 fn link(value: Option<String>) -> DomainResult<Option<Uuid>> {
     value
@@ -26,22 +27,6 @@ pub fn scope(goal_id: Option<String>, unassigned: bool) -> DomainResult<ProjectS
         (None, true) => Ok(ProjectScope::Unassigned),
         (None, false) => Ok(ProjectScope::All),
     }
-}
-
-fn date(field: &str, value: Option<String>) -> DomainResult<Option<Date>> {
-    value
-        .map(|value| {
-            // Jiff accepts a datetime as a date. The wire format is exclusively YYYY-MM-DD.
-            value
-                .parse::<Date>()
-                .ok()
-                .filter(|day| day.to_string() == value)
-                .ok_or_else(|| {
-                    DomainError::validation("Enter a valid date in YYYY-MM-DD format.")
-                        .with_field(field)
-                })
-        })
-        .transpose()
 }
 
 pub fn fields(input: CreateProjectRequest) -> DomainResult<(Option<Uuid>, ProjectFields)> {

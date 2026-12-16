@@ -8,7 +8,7 @@ use jiff::{Timestamp, civil::date};
 use milestones_core::{
     DomainResult, Edit, Estimate, GoalService, PaginationOptions, Priority, Progress,
     ProjectFields, ProjectHeader, ProjectService, ProjectStatus, Record, Schedule, TaskDetails,
-    TaskStatus, WorkFields, WorkHeader, WorkParent, WorkRepository, WorkService,
+    TaskStatus, WorkFields, WorkHeader, WorkParent, WorkPatch, WorkRepository, WorkService,
 };
 use milestones_database::repositories::{PgGoalRepository, PgProjectRepository, PgWorkRepository};
 use sqlx::{PgPool, query_as};
@@ -131,12 +131,19 @@ async fn round_trips_planning_fields_and_scopes_manual_order(pool: PgPool) -> Te
         order: u32::MAX,
     };
     let item = work
-        .create(parent, edit(first.record(), 1), Some(id), metadata.clone())
+        .create(parent, edit(first.record(), 1), Some(id), metadata)
         .await?;
     assert_eq!(item.id(), id);
     assert_eq!(work.get(owner, parent, id).await?, item);
     let unchanged = work
-        .update(parent, edit(item.record(), 2), metadata, TaskStatus::Todo)
+        .update(
+            parent,
+            edit(item.record(), 2),
+            WorkPatch {
+                title: Some(" Sprint ".into()),
+                ..Default::default()
+            },
+        )
         .await?;
     assert_eq!(unchanged, item);
     let latest = projects.get(owner, first.id()).await?;
@@ -184,8 +191,11 @@ async fn round_trips_planning_fields_and_scopes_manual_order(pool: PgPool) -> Te
         .update(
             parent,
             edit(item.record(), 3),
-            fields("Run"),
-            TaskStatus::InProgress,
+            WorkPatch {
+                title: Some("Run".into()),
+                status: Some(TaskStatus::InProgress),
+                ..Default::default()
+            },
         )
         .await?;
     assert_eq!(work.get(owner, parent, id).await?, task);
@@ -220,14 +230,18 @@ async fn competing_edits_serialize_project_completion_and_reopening(pool: PgPool
         work.update(
             parent,
             edit(first.record(), 3),
-            first.fields().clone(),
-            TaskStatus::Done
+            WorkPatch {
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            }
         ),
         work.update(
             parent,
             edit(second.record(), 3),
-            second.fields().clone(),
-            TaskStatus::Done
+            WorkPatch {
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            }
         ),
     )?;
     let complete = projects.get(owner, project.id()).await?;
@@ -239,7 +253,15 @@ async fn competing_edits_serialize_project_completion_and_reopening(pool: PgPool
     );
     let reopen = edit(first.record(), 4);
     let reopened = work
-        .update(parent, reopen, fields("Again"), TaskStatus::Todo)
+        .update(
+            parent,
+            reopen,
+            WorkPatch {
+                title: Some("Again".into()),
+                status: Some(TaskStatus::Todo),
+                ..Default::default()
+            },
+        )
         .await?;
     assert_eq!(
         work.delete(parent, reopen).await.unwrap_err().code(),
@@ -300,8 +322,10 @@ async fn leaves_bump_only_the_task_and_delete_atomically(pool: PgPool) -> TestRe
         .update(
             leaves,
             edit(leaf.record(), 3),
-            leaf.fields().clone(),
-            TaskStatus::Done,
+            WorkPatch {
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            },
         )
         .await?;
     assert_eq!(
@@ -319,8 +343,11 @@ async fn leaves_bump_only_the_task_and_delete_atomically(pool: PgPool) -> TestRe
         .update(
             leaves,
             edit(completed.record(), 8),
-            fields("Stretch again"),
-            TaskStatus::Done,
+            WorkPatch {
+                title: Some("Stretch again".into()),
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            },
         )
         .await?;
     assert_eq!(work.get(owner, tasks, task.id()).await?, task);
@@ -374,8 +401,10 @@ async fn waiting_writer_observes_completion_before_reopening(pool: PgPool) -> Te
         .update(
             parent,
             edit(first.record(), 3),
-            fields("First"),
-            TaskStatus::Done,
+            WorkPatch {
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            },
         )
         .await?;
 
@@ -390,8 +419,10 @@ async fn waiting_writer_observes_completion_before_reopening(pool: PgPool) -> Te
     let complete = work.update(
         parent,
         edit(second.record(), 4),
-        fields("Second"),
-        TaskStatus::Done,
+        WorkPatch {
+            status: Some(TaskStatus::Done),
+            ..Default::default()
+        },
     );
     let reopen = async {
         let completing = waiting_writer(&mut hold, pid).await;
@@ -403,8 +434,10 @@ async fn waiting_writer_observes_completion_before_reopening(pool: PgPool) -> Te
             work.update(
                 parent,
                 edit(first.record(), 5),
-                fields("First"),
-                TaskStatus::Todo
+                WorkPatch {
+                    status: Some(TaskStatus::Todo),
+                    ..Default::default()
+                }
             ),
             release
         )

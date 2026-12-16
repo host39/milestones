@@ -16,7 +16,7 @@ pub use crate::domains::hierarchy::{
     LabelAssignment, LabelFields, LabelRepository, LabelScope, LabelService, Presentation,
     Priority, Progress, Project, ProjectCounts, ProjectFields, ProjectHeader, ProjectPatch,
     ProjectRepository, ProjectScope, ProjectService, ProjectStatus, Record, Schedule, Subtask,
-    Task, TaskDetails, TaskStatus, WeightedProgress, WorkFields, WorkHeader, WorkParent,
+    Task, TaskDetails, TaskStatus, WeightedProgress, WorkFields, WorkHeader, WorkParent, WorkPatch,
     WorkRepository, WorkScope, WorkService,
 };
 // Ports (interfaces implemented by adapters in other crates)

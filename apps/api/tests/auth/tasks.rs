@@ -1,0 +1,352 @@
+use axum::Router;
+use axum::http::StatusCode;
+use axum::http::header::{CACHE_CONTROL, ETAG, LOCATION};
+use milestones_database::DbPool;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::resources::{Client, FIRST, failure, guarded, hidden, sessions};
+use crate::{data, projects};
+
+pub const COLLECTION: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks";
+const ITEM: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks/018d0000-0000-7000-8000-000000000002";
+const LIST: &str = "/api/v1/projects/{projectId}/tasks";
+const TEMPLATE: &str = "/api/v1/projects/{projectId}/tasks/{taskId}";
+const SECOND: &str = "\"2\"";
+const THIRD: &str = "\"3\"";
+const FOURTH: &str = "\"4\"";
+
+pub async fn anonymous(router: &Router, openapi: &Value) {
+    guarded(router, openapi, COLLECTION, ITEM, TEMPLATE).await;
+    let paths = &openapi["paths"];
+    for (template, method) in [(LIST, "post"), (TEMPLATE, "patch"), (TEMPLATE, "delete")] {
+        let route = &paths[template][method];
+        let params = route["parameters"].as_array().expect("parameters");
+        assert_eq!(params[0]["name"], "projectId");
+        if template == TEMPLATE {
+            assert_eq!(params[1]["name"], "taskId");
+        }
+        let condition = params.last().expect("If-Match");
+        assert_eq!(condition["name"], "If-Match");
+        assert_eq!(condition["required"], true);
+        for code in ["400", "404", "412", "428"] {
+            assert!(route["responses"][code].is_object());
+        }
+    }
+    let headers = &paths[LIST]["post"]["responses"]["201"]["headers"];
+    assert!(headers["Location"].is_object() && headers["ETag"].is_object());
+    assert!(paths[LIST]["get"]["responses"]["404"].is_object());
+    let schemas = &openapi["components"]["schemas"];
+    assert_eq!(schemas["CreateTaskRequest"]["required"], json!(["title"]));
+    assert_eq!(schemas["PatchTaskRequest"]["minProperties"], 1);
+    assert_eq!(schemas["PatchTaskRequest"]["additionalProperties"], false);
+    assert_eq!(
+        schemas["TaskStatusDto"]["enum"],
+        json!(["todo", "inProgress", "done"])
+    );
+    assert_eq!(
+        schemas["PriorityDto"]["enum"],
+        json!(["low", "medium", "high", "urgent"])
+    );
+    let dto = &schemas["TaskDto"];
+    assert_eq!(dto["properties"]["revision"]["type"], "string");
+    assert_eq!(dto["properties"]["estimate"]["maximum"], 100_000);
+    for field in ["parentTaskId", "estimate", "trackedMinutes", "start", "end"] {
+        assert!(
+            dto["required"]
+                .as_array()
+                .expect("required")
+                .contains(&json!(field))
+        );
+        assert!(
+            dto["properties"][field]["type"]
+                .as_array()
+                .expect("nullable")
+                .contains(&json!("null"))
+        );
+    }
+}
+
+pub async fn invalid(router: &Router, token: &str) {
+    let client = Client { router, token };
+    for (path, field) in [
+        ("/api/v1/projects/invalid/tasks", "projectId"),
+        ("/api/v1/projects/invalid/tasks/invalid", "projectId"),
+        (
+            "/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks/invalid",
+            "taskId",
+        ),
+    ] {
+        let reply = client.get(path).await;
+        failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+        assert_eq!(reply.body["field"], field);
+    }
+    for query in [
+        "limit=0",
+        "limit=101",
+        "offset=-1",
+        "ownerId=x",
+        "limit=1&limit=2",
+    ] {
+        let reply = client.get(&format!("{COLLECTION}?{query}")).await;
+        failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    }
+    for (method, path) in [("POST", COLLECTION), ("PATCH", ITEM), ("DELETE", ITEM)] {
+        let missing = client.write(method, path, None, json!({})).await;
+        failure(
+            &missing,
+            StatusCode::PRECONDITION_REQUIRED,
+            "PRECONDITION_REQUIRED",
+        );
+        let weak = client.write(method, path, Some("W/\"1\""), json!({})).await;
+        failure(&weak, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    }
+    invalid_bodies(&client).await;
+}
+
+async fn invalid_bodies(client: &Client<'_>) {
+    for (method, path) in [("POST", COLLECTION), ("PATCH", ITEM)] {
+        for body in [
+            json!({}),
+            json!(["Plant"]),
+            json!({"title":"X","projectId":"other"}),
+            json!({"title":"X","ownerId":"other"}),
+            json!({"title":"X","revision":"1"}),
+            json!({"title":"X","parentTaskId":null}),
+            json!({"title":"X","priority":{"high":null}}),
+            json!({"title":"X","priority":null}),
+            json!({"title":"X","trackedMinutes":-1}),
+            json!({"title":"X","order":4294967296u64}),
+            json!({"title":"X","estimate":100000.1}),
+            json!({"title":"X","start":"2027-02-29"}),
+            json!({"title":"X","end":"2028-03-01T00:00:00Z"}),
+        ] {
+            let reply = client.write(method, path, Some(FIRST), body).await;
+            failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+        }
+        let large = client
+            .write(
+                method,
+                path,
+                Some(FIRST),
+                json!({"title":"x".repeat(64 * 1024)}),
+            )
+            .await;
+        failure(&large, StatusCode::PAYLOAD_TOO_LARGE, "PAYLOAD_TOO_LARGE");
+    }
+    for body in [
+        json!({"title":" "}),
+        json!({"title":"Plant","status":"todo"}),
+        json!({"title":"Plant","start":"2028-03-01","end":"2028-02-29"}),
+    ] {
+        let reply = client.write("POST", COLLECTION, Some(FIRST), body).await;
+        failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    }
+}
+
+async fn project(client: &Client<'_>) -> String {
+    let created = client
+        .write(
+            "POST",
+            projects::COLLECTION,
+            None,
+            json!({"title":"Garden"}),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    assert_eq!(created.headers[ETAG], FIRST);
+    created.headers[LOCATION]
+        .to_str()
+        .expect("project path")
+        .to_owned()
+}
+
+async fn unavailable(client: &Client<'_>, collection: &str) {
+    for reply in [
+        client.get(collection).await,
+        client
+            .write("POST", collection, Some(FIRST), json!({"title":"Plant"}))
+            .await,
+    ] {
+        failure(&reply, StatusCode::NOT_FOUND, "ENTITY_NOT_FOUND");
+    }
+}
+
+async fn create(client: &Client<'_>, collection: &str, project_id: &str) -> String {
+    let reply = client
+        .write("POST", collection, Some(FIRST), json!({"title":" Plant "}))
+        .await;
+    assert_eq!(reply.status, StatusCode::CREATED);
+    assert_eq!(reply.headers[ETAG], FIRST);
+    assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
+    let id = data(&reply.body, "id");
+    let path = format!("{collection}/{id}");
+    let at = data(&reply.body, "createdAt");
+    assert_eq!(reply.headers[LOCATION], path);
+    assert_eq!(
+        reply.body,
+        json!({"data":{
+            "id":id, "projectId":project_id, "parentTaskId":null,
+            "title":"Plant", "description":"", "priority":"medium", "order":0,
+            "estimate":null, "trackedMinutes":null, "start":null, "end":null,
+            "status":"todo", "revision":"1", "createdAt":at, "updatedAt":at
+        }})
+    );
+    let stored = client.get(&path).await;
+    assert_eq!(stored.status, StatusCode::OK);
+    assert_eq!(stored.headers[ETAG], FIRST);
+    assert_eq!(stored.body, reply.body);
+    let stale = client
+        .write(
+            "POST",
+            collection,
+            Some(FIRST),
+            json!({"title":"Duplicate"}),
+        )
+        .await;
+    failure(&stale, StatusCode::PRECONDITION_FAILED, "STALE_REVISION");
+    assert_eq!(
+        client.get(collection).await.body,
+        json!({"items":[stored.body["data"]],"total":1})
+    );
+    path
+}
+
+async fn plan(client: &Client<'_>, path: &str) {
+    let patch = json!({
+        "description":"Seeds", "priority":"urgent", "order":u32::MAX,
+        "estimate":2.5, "trackedMinutes":u32::MAX, "start":"2028-02-29",
+        "end":"2028-03-01", "status":"inProgress"
+    });
+    let changed = client
+        .write("PATCH", path, Some(FIRST), patch.clone())
+        .await;
+    assert_eq!(changed.status, StatusCode::OK);
+    assert_eq!(changed.headers[ETAG], SECOND);
+    assert_eq!(changed.body["data"]["revision"], "2");
+    for (key, value) in patch.as_object().expect("patch") {
+        assert_eq!(changed.body["data"][key], *value);
+    }
+    let same = client
+        .write("PATCH", path, Some(SECOND), json!({"title":" Plant "}))
+        .await;
+    assert_eq!(same.headers[ETAG], SECOND);
+    assert_eq!(same.body, changed.body);
+    let invalid = client
+        .write(
+            "PATCH",
+            path,
+            Some(SECOND),
+            json!({"end":"2028-02-28","status":"done"}),
+        )
+        .await;
+    failure(&invalid, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    for method in ["PATCH", "DELETE"] {
+        let stale = client
+            .write(method, path, Some(FIRST), json!({"title":"Plant"}))
+            .await;
+        failure(&stale, StatusCode::PRECONDITION_FAILED, "STALE_REVISION");
+    }
+    assert_eq!(client.get(path).await.body, changed.body);
+}
+
+async fn completion(client: &Client<'_>, project: &str, path: &str) {
+    let cleared =
+        json!({"start":null,"end":null,"estimate":null,"trackedMinutes":null,"status":"done"});
+    let done = client.write("PATCH", path, Some(SECOND), cleared).await;
+    assert_eq!(done.headers[ETAG], THIRD);
+    for field in ["start", "end", "estimate", "trackedMinutes"] {
+        assert_eq!(done.body["data"].get(field), Some(&Value::Null));
+    }
+    assert_eq!(done.body["data"]["description"], "Seeds");
+    assert_eq!(done.body["data"]["priority"], "urgent");
+    assert_eq!(done.body["data"]["status"], "done");
+    let completed = client.get(project).await;
+    assert_eq!(completed.headers[ETAG], THIRD);
+    assert_eq!(completed.body["data"]["status"], "completed");
+    let todo = client
+        .write("PATCH", path, Some(THIRD), json!({"status":"todo"}))
+        .await;
+    assert_eq!(todo.headers[ETAG], FOURTH);
+    let reopened = client.get(project).await;
+    assert_eq!(reopened.headers[ETAG], FOURTH);
+    assert_eq!(reopened.body["data"]["status"], "inProgress");
+}
+
+async fn paging(client: &Client<'_>, collection: &str, path: &str) {
+    let input =
+        json!({"title":"Dig","estimate":0,"trackedMinutes":0,"priority":"low","end":"2028-03-01"});
+    let first = client.write("POST", collection, Some(FOURTH), input).await;
+    assert_eq!(first.status, StatusCode::CREATED);
+    assert_eq!(first.body["data"]["estimate"], 0.0);
+    assert_eq!(first.body["data"]["trackedMinutes"], 0);
+    let second = client.get(path).await;
+    for (offset, item) in [first.body, second.body].iter().enumerate() {
+        let page = client
+            .get(&format!("{collection}?limit=1&offset={offset}"))
+            .await;
+        assert_eq!(page.body, json!({"items":[item["data"]],"total":2}));
+    }
+    let beyond = client.get(&format!("{collection}?offset=2")).await;
+    assert_eq!(beyond.body, json!({"items":[],"total":2}));
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn scopes_tasks_and_updates_project_progress(pool: DbPool) {
+    let (router, user, root) = sessions(pool.clone()).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let parent = project(&owner).await;
+    let project_id = parent.rsplit('/').next().expect("project ID");
+    let collection = format!("{parent}/tasks");
+    assert_eq!(
+        owner.get(&collection).await.body,
+        json!({"items":[],"total":0})
+    );
+    let path = create(&owner, &collection, project_id).await;
+    let id: Uuid = path
+        .rsplit('/')
+        .next()
+        .expect("task ID")
+        .parse()
+        .expect("UUID");
+    unavailable(&other, &collection).await;
+    unavailable(&owner, COLLECTION).await;
+    hidden(&other, &path).await;
+    hidden(&owner, ITEM).await;
+    let wrong = project(&owner).await;
+    hidden(&owner, &format!("{wrong}/tasks/{id}")).await;
+    assert_eq!(owner.get(&format!("{wrong}/tasks")).await.body["total"], 0);
+    assert_eq!(owner.get(&parent).await.headers[ETAG], SECOND);
+    plan(&owner, &path).await;
+    assert_eq!(owner.get(&parent).await.headers[ETAG], SECOND);
+    completion(&owner, &parent, &path).await;
+    paging(&owner, &collection, &path).await;
+    let deleted = owner
+        .write("DELETE", &path, Some(FOURTH), Value::Null)
+        .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    assert!(deleted.body.is_null());
+    hidden(&owner, &path).await;
+    assert_eq!(owner.get(&collection).await.body["total"], 1);
+    assert_eq!(owner.get(&parent).await.headers[ETAG], "\"6\"");
+    let tombstone: bool =
+        sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM records WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .expect("task record");
+    assert!(tombstone);
+    let removed = owner
+        .write("DELETE", &parent, Some("\"6\""), Value::Null)
+        .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+    unavailable(&owner, &collection).await;
+}

@@ -6,6 +6,8 @@ mod goals;
 mod projects;
 #[path = "auth/resources.rs"]
 mod resources;
+#[path = "auth/tasks.rs"]
+mod tasks;
 
 use std::net::SocketAddr;
 
@@ -169,6 +171,7 @@ async fn mounts_public_and_guarded_provider_routes() {
 
     goals::anonymous(&router, &openapi.body).await;
     projects::anonymous(&router, &openapi.body).await;
+    tasks::anonymous(&router, &openapi.body).await;
 
     let started = post(
         &router,
@@ -192,6 +195,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     let token = data(&registered, "token");
     goals::invalid(&router, token).await;
     projects::invalid(&router, token).await;
+    tasks::invalid(&router, token).await;
     let probe = read(&router, PROBE, Some(token)).await;
     assert_eq!(probe.status, StatusCode::OK);
     assert_eq!(probe.body, registered["data"]["user"]["id"]);
@@ -311,4 +315,5 @@ async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
     unauthorized(&read(&router, PROBE, Some(token)).await);
     unauthorized(&read(&router, goals::COLLECTION, Some(token)).await);
     unauthorized(&read(&router, projects::COLLECTION, Some(token)).await);
+    unauthorized(&read(&router, tasks::COLLECTION, Some(token)).await);
 }
