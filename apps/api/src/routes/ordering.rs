@@ -11,10 +11,10 @@ use serde::Deserialize;
 use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
-use uuid::{Uuid, Variant, Version, fmt::Hyphenated};
+use uuid::Uuid;
 
 use crate::config::AppState;
-use crate::routes::input::{IfMatch, Page, TaskId, ViewIds};
+use crate::routes::input::{IfMatch, Page, TaskId, ViewIds, record_id, task_revision};
 use crate::routes::{tasks, views};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -23,36 +23,21 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(move_task))
 }
 
-fn anchor(field: &str, value: Option<String>) -> DomainResult<Option<Uuid>> {
-    value
-        .map(|value| {
-            value
-                .parse::<Hyphenated>()
-                .ok()
-                .map(Hyphenated::into_uuid)
-                .filter(|id| {
-                    id.get_variant() == Variant::RFC4122
-                        && id.get_version() == Some(Version::SortRand)
-                })
-                .ok_or_else(|| DomainError::validation("Enter a UUIDv7 task ID.").with_field(field))
-        })
-        .transpose()
-}
-
 fn movement(task_id: Uuid, input: MoveTaskRequest) -> DomainResult<TaskMove> {
-    let task_revision = input
-        .task_revision
-        .parse::<i64>()
-        .ok()
-        .filter(|n| *n > 0 && n.to_string() == input.task_revision)
-        .ok_or_else(|| {
-            DomainError::validation("Enter a positive task revision.").with_field("taskRevision")
-        })?;
+    let task_revision = task_revision("taskRevision", &input.task_revision)?;
     Ok(TaskMove {
         task_id,
         task_revision,
-        previous_id: anchor("previousId", input.previous_id)?,
-        next_id: anchor("nextId", input.next_id)?,
+        previous_id: input
+            .previous_id
+            .as_deref()
+            .map(|id| record_id("previousId", id))
+            .transpose()?,
+        next_id: input
+            .next_id
+            .as_deref()
+            .map(|id| record_id("nextId", id))
+            .transpose()?,
         status: input.status.map(tasks::status),
     })
 }

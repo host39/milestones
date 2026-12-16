@@ -17,11 +17,12 @@ pub use crate::domains::hierarchy::{
     Placement, Presentation, Priority, Progress, Project, ProjectCounts, ProjectFields,
     ProjectHeader, ProjectPatch, ProjectRepository, ProjectScope, ProjectService, ProjectStatus,
     ProjectView, Record, Schedule, SearchHit, SearchQuery, SearchRepository, SearchService,
-    SearchTarget, Subtask, Task, TaskDateComparison, TaskDateField, TaskDateTest, TaskDetails,
-    TaskFilter, TaskFilterClause, TaskFilterError, TaskFilterPredicate, TaskMove, TaskNameTest,
-    TaskPositions, TaskSort, TaskSortField, TaskStatus, ViewChange, ViewFilter, ViewLayout,
-    ViewPatch, ViewRepository, ViewService, ViewSort, WeightedProgress, WorkFields, WorkHeader,
-    WorkParent, WorkPatch, WorkRepository, WorkScope, WorkService, search_words, title_key,
+    SearchTarget, Subtask, Task, TaskBatch, TaskDateComparison, TaskDateField, TaskDateTest,
+    TaskDetails, TaskFilter, TaskFilterClause, TaskFilterError, TaskFilterPredicate, TaskMove,
+    TaskNameTest, TaskPositions, TaskSort, TaskSortField, TaskStatus, ViewChange, ViewFilter,
+    ViewLayout, ViewPatch, ViewRepository, ViewService, ViewSort, WeightedProgress, WorkFields,
+    WorkHeader, WorkParent, WorkPatch, WorkRepository, WorkScope, WorkService, search_words,
+    title_key,
 };
 // Ports (interfaces implemented by adapters in other crates)
 pub use crate::domains::hierarchy::ChangeRepository;

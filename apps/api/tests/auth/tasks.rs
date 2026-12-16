@@ -1,12 +1,12 @@
-use axum::Router;
 use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, ETAG, LOCATION};
+use axum::{Router, body::Body};
 use milestones_database::DbPool;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::resources::{Client, FIRST, failure, guarded, hidden, sessions};
-use crate::{data, projects};
+use crate::{data, projects, request, send, unauthorized};
 
 pub const COLLECTION: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks";
 const ITEM: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks/018d0000-0000-7000-8000-000000000002";
@@ -18,6 +18,14 @@ pub const FOURTH: &str = "\"4\"";
 
 pub async fn anonymous(router: &Router, openapi: &Value) {
     guarded(router, openapi, COLLECTION, ITEM, TEMPLATE).await;
+    let req = request("PATCH", COLLECTION)
+        .body(Body::empty())
+        .expect("request");
+    unauthorized(&send(router, req).await);
+    assert_eq!(
+        openapi["paths"][LIST]["patch"]["security"],
+        json!([{"bearerAuth":[]}])
+    );
     conditional_writes(openapi, LIST, TEMPLATE, &["projectId", "taskId"]);
     let schemas = &openapi["components"]["schemas"];
     assert_eq!(schemas["CreateTaskRequest"]["required"], json!(["title"]));
@@ -79,6 +87,25 @@ pub fn conditional_writes(openapi: &Value, collection: &str, item: &str, ids: &[
 
 pub async fn invalid(router: &Router, token: &str) {
     let client = Client { router, token };
+    let id = "018d0000-0000-7000-8000-000000000002";
+    let item = json!({"id":id,"revision":"1"});
+    for body in [
+        json!({"items":[item]}),
+        json!({"items":[],"status":"done"}),
+        json!({"items":[item,item],"status":"done"}),
+        json!({"items":[item],"priority":null}),
+        json!({"items":[item],"status":{"done":null}}),
+        json!({"items":[item],"status":"done","order":1}),
+        json!({"items":[[id,"1"]],"status":"done"}),
+        json!({"items":[{"id":id,"revision":"1","ownerId":id}],"status":"done"}),
+        json!({"items":[{"id":id,"revision":"01"}],"status":"done"}),
+        json!({"items":[{"id":id,"revision":"9223372036854775808"}],"status":"done"}),
+        json!({"items":[{"id":id.replace('-',""),"revision":"1"}],"status":"done"}),
+        json!({"items":[{"id":"018d0000-0000-4000-8000-000000000002","revision":"1"}],"status":"done"}),
+    ] {
+        let reply = client.write("PATCH", COLLECTION, None, body).await;
+        failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    }
     for (path, field) in [
         ("/api/v1/projects/invalid/tasks", "projectId"),
         ("/api/v1/projects/invalid/tasks/invalid", "projectId"),
@@ -327,6 +354,7 @@ async fn scopes_tasks_and_updates_project_progress(pool: DbPool) {
         router: &router,
         token: data(&root, "token"),
     };
+    batch(&owner, &other).await;
     let parent = project(&owner).await;
     let project_id = parent.rsplit('/').next().expect("project ID");
     let collection = format!("{parent}/tasks");
@@ -372,4 +400,28 @@ async fn scopes_tasks_and_updates_project_progress(pool: DbPool) {
         .await;
     assert_eq!(removed.status, StatusCode::NO_CONTENT);
     unavailable(&owner, &collection).await;
+}
+
+async fn batch(owner: &Client<'_>, other: &Client<'_>) {
+    let parent = project(owner).await;
+    let collection = format!("{parent}/tasks");
+    let (first, a) = create_item(owner, &collection, FIRST, json!({"title":"Water"})).await;
+    let (_, b) = create_item(owner, &collection, SECOND, json!({"title":"Weed"})).await;
+    let patch = json!({"items":[{"id": data(&a,"id"), "revision":"1"},{"id":data(&b,"id"),"revision":"1"}],"status":"done","priority":"urgent"});
+    let wrong = format!("{}/tasks", project(owner).await);
+    for reply in [
+        other.write("PATCH", &collection, None, patch.clone()).await,
+        owner.write("PATCH", &wrong, None, patch.clone()).await,
+    ] {
+        failure(&reply, StatusCode::NOT_FOUND, "ENTITY_NOT_FOUND");
+    }
+    let reply = owner.write("PATCH", &collection, None, patch.clone()).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body["total"], 2);
+    assert_eq!(reply.body["items"][0]["revision"], "2");
+    assert_eq!(reply.body["items"][1]["priority"], "urgent");
+    assert_eq!(owner.get(&first).await.headers[ETAG], SECOND);
+    assert_eq!(owner.get(&parent).await.headers[ETAG], FOURTH);
+    let stale = owner.write("PATCH", &collection, None, patch).await;
+    failure(&stale, StatusCode::PRECONDITION_FAILED, "STALE_REVISION");
 }

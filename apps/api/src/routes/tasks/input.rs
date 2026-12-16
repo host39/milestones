@@ -1,10 +1,14 @@
-use milestones_contracts::{CreateTaskRequest, PatchTaskRequest, PriorityDto, TaskStatusDto};
-use milestones_core::{
-    DomainError, DomainResult, Estimate, Priority, Schedule, TaskDetails, TaskStatus, WorkFields,
-    WorkPatch,
+use jiff::Timestamp;
+use milestones_contracts::{
+    CreateTaskRequest, PatchTaskRequest, PatchTasksRequest, PriorityDto, TaskStatusDto,
 };
+use milestones_core::{
+    DomainError, DomainResult, Estimate, Priority, Schedule, TaskBatch, TaskDetails, TaskStatus,
+    WorkFields, WorkPatch,
+};
+use uuid::Uuid;
 
-use crate::routes::input::date;
+use crate::routes::input::{date, record_id, task_revision};
 
 fn priority(value: PriorityDto) -> Priority {
     match value {
@@ -58,4 +62,24 @@ pub fn changes(input: PatchTaskRequest) -> DomainResult<WorkPatch> {
         end: input.end.map(|value| date("end", value)).transpose()?,
         status: input.status.map(status),
     })
+}
+
+pub fn batch(owner: Uuid, input: PatchTasksRequest) -> DomainResult<TaskBatch> {
+    let targets = input
+        .items
+        .into_iter()
+        .map(|item| {
+            Ok((
+                record_id("id", &item.id)?,
+                task_revision("revision", &item.revision)?,
+            ))
+        })
+        .collect::<DomainResult<_>>()?;
+    TaskBatch::new(
+        owner,
+        Timestamp::now(),
+        targets,
+        input.status.map(status),
+        input.priority.map(priority),
+    )
 }

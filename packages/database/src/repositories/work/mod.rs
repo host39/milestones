@@ -8,7 +8,7 @@ mod sql;
 use async_trait::async_trait;
 use milestones_core::{
     DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, Progress, Record,
-    TaskStatus, WorkHeader, WorkParent, WorkRepository, title_key,
+    TaskBatch, TaskStatus, WorkHeader, WorkParent, WorkRepository, title_key,
 };
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
@@ -192,6 +192,49 @@ macro_rules! work_repository {
                 Ok(())
             }
 
+            async fn write_item(
+                tx: &mut Transaction<'_, $db>,
+                parent: WorkParent,
+                edit: Edit,
+                item: &WorkHeader,
+            ) -> DomainResult<()> {
+                let record = item.record();
+                let changed = sqlx::query(sql::SAVE_RECORD)
+                    .bind(edit.at.as_microsecond())
+                    .bind(record.deleted_at().map(|at| at.as_microsecond()))
+                    .bind(edit.owner)
+                    .bind(edit.id)
+                    .bind(kind(parent))
+                    .bind(edit.expected_revision)
+                    .bind(record.created_at().as_microsecond())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(write_error)?;
+                if changed.rows_affected() != 1 {
+                    return Err(stale());
+                }
+                if record.is_deleted() {
+                    if let WorkParent::Project(project_id) = parent {
+                        Self::cascade(tx, project_id, edit).await?;
+                        sqlx::query("DELETE FROM view_task_order WHERE owner_id = $1 AND project_id = $2 AND task_id = $3")
+                            .bind(edit.owner).bind(project_id).bind(edit.id).execute(&mut **tx).await.map_err(write_error)?;
+                    }
+                    tx.delete_attachments(edit, parent.project_id(), Some(edit.id))
+                        .await?;
+                    tx.delete_work_labels(edit, parent.project_id()).await?;
+                    tx.delete_dependencies(edit, parent.project_id()).await?;
+                } else {
+                    let fields = bind_item!(sqlx::query(Self::UPDATE), parent, item)
+                        .execute(&mut **tx)
+                        .await
+                        .map_err(write_error)?;
+                    if fields.rows_affected() != 1 {
+                        return Err(stale());
+                    }
+                }
+                Ok(())
+            }
+
             async fn cascade(
                 tx: &mut Transaction<'_, $db>,
                 project_id: Uuid,
@@ -309,6 +352,62 @@ macro_rules! work_repository {
                 Progress::try_from(row)
             }
 
+            async fn patch_tasks(
+                &self,
+                project_id: Uuid,
+                batch: TaskBatch,
+            ) -> DomainResult<Vec<WorkHeader>> {
+                let parent = WorkParent::Project(project_id);
+                let owner = batch.owner();
+                let (mut tx, row) = self.begin(owner, parent).await?;
+                let project = row.record()?;
+                // A concurrent archive can commit while the project lock is pending.
+                let archived = sqlx::query_scalar::<_, bool>(
+                    "SELECT archived FROM projects WHERE owner_id = $1 AND id = $2"
+                )
+                .bind(owner)
+                .bind(project_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(write_error)?;
+                batch.require_project(project, archived)?;
+
+                let sql = Self::batch_query(batch.edits().len());
+                let mut query = scope!(
+                    sqlx::query_as::<_, WorkRow>(sqlx::AssertSqlSafe(sql)),
+                    owner,
+                    parent
+                );
+                for edit in batch.edits() {
+                    query = query.bind(edit.id);
+                }
+                let rows = query.fetch_all(&mut *tx).await.map_err(write_error)?;
+                if rows.len() != batch.edits().len() {
+                    return Err(DomainError::not_found("Task", "selection"));
+                }
+
+                let mut progress = None;
+                let mut items = Vec::with_capacity(rows.len());
+                for (&edit, row) in batch.edits().iter().zip(rows) {
+                    let mut item = WorkHeader::try_from(row)?;
+                    let previous = item.status();
+                    batch.apply(edit, &mut item)?;
+                    if item.record().revision() != edit.expected_revision {
+                        validate_save(edit, item.record(), "work item")?;
+                        Self::write_item(&mut tx, parent, edit, &item).await?;
+                        if previous.changes_progress(item.status()) {
+                            progress = Some(edit);
+                        }
+                    }
+                    items.push(item);
+                }
+                if let Some(edit) = progress {
+                    Self::advance(&mut tx, parent, parent.advance(project, edit)?).await?;
+                }
+                tx.commit().await.map_err(write_error)?;
+                Ok(items)
+            }
+
             async fn save(
                 &self,
                 parent: WorkParent,
@@ -328,39 +427,7 @@ macro_rules! work_repository {
                 .await
                 .map_err(write_error)?
                 .ok_or_else(|| DomainError::not_found("Work item", edit.id.to_string()))?;
-                let changed = sqlx::query(sql::SAVE_RECORD)
-                    .bind(edit.at.as_microsecond())
-                    .bind(record.deleted_at().map(|at| at.as_microsecond()))
-                    .bind(edit.owner)
-                    .bind(edit.id)
-                    .bind(kind(parent))
-                    .bind(edit.expected_revision)
-                    .bind(record.created_at().as_microsecond())
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(write_error)?;
-                if changed.rows_affected() != 1 {
-                    return Err(stale());
-                }
-                if record.is_deleted() {
-                    if let WorkParent::Project(project_id) = parent {
-                        Self::cascade(&mut tx, project_id, edit).await?;
-                        sqlx::query("DELETE FROM view_task_order WHERE owner_id = $1 AND project_id = $2 AND task_id = $3")
-                            .bind(edit.owner).bind(project_id).bind(edit.id).execute(&mut *tx).await.map_err(write_error)?;
-                    }
-                    tx.delete_attachments(edit, parent.project_id(), Some(edit.id))
-                        .await?;
-                    tx.delete_work_labels(edit, parent.project_id()).await?;
-                    tx.delete_dependencies(edit, parent.project_id()).await?;
-                } else {
-                    let fields = bind_item!(sqlx::query(Self::UPDATE), parent, item)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(write_error)?;
-                    if fields.rows_affected() != 1 {
-                        return Err(stale());
-                    }
-                }
+                Self::write_item(&mut tx, parent, edit, item).await?;
                 if record.is_deleted() || parse_status(&previous)?.changes_progress(item.status()) {
                     let next = parent.advance(row.record()?, edit)?;
                     Self::advance(&mut tx, parent, next).await?;
