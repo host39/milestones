@@ -26,6 +26,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -54,10 +55,24 @@ jobs:
       - name: Run TypeScript tests
         run: pnpm test
 
+      - name: Test browser check scope
+        run: bash scripts/test-ci-skip-web.sh
+
+      - name: Determine browser check scope
+        id: browser_scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          skip_web=$(bash scripts/ci-skip-web.sh "$EVENT" "$BASE") || skip_web=false
+          printf 'skip_web=%s\n' "$skip_web" >> "$GITHUB_OUTPUT"
+
       - name: Build web
+        if: steps.browser_scope.outputs.skip_web != 'true'
         run: pnpm --filter @milestones/web build
 
       - name: Install Chromium
+        if: steps.browser_scope.outputs.skip_web != 'true'
         run: |
           # Ubuntu mirrors can briefly serve mismatched package indexes during a sync.
           for delay in 15 45; do
@@ -70,6 +85,7 @@ jobs:
           exec pnpm --filter @milestones/web exec playwright install --with-deps chromium
 
       - name: Check frontend flows and accessibility
+        if: steps.browser_scope.outputs.skip_web != 'true'
         run: pnpm --filter @milestones/web exec playwright test
 
   # Everything that needs Rust or Postgres.
