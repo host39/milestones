@@ -1,0 +1,39 @@
+meta {
+  name: 05-02 Anonymous Bulk Patch
+  type: http
+  seq: 3
+}
+
+patch {
+  url: {{baseUrl}}/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks
+  body: json
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-task-bulk-patch
+}
+
+body:json {
+  {
+    "items": [
+      { "id": "018d0000-0000-7000-8000-000000000002", "revision": "1" },
+      { "id": "018d0000-0000-7000-8000-000000000003", "revision": "2" }
+    ],
+    "status": "done"
+  }
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-task-bulk-patch
+}
+
+docs {
+  **Endpoint:** PATCH /api/v1/projects/{projectId}/tasks
+
+  **This test verifies:** Updating multiple tasks requires authentication.
+}
