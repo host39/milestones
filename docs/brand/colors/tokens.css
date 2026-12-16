@@ -2,24 +2,34 @@
    Text tokens are 4.5:1 or more (WCAG AA) on canvas and surface in their theme. */
 :root {
   color-scheme: light dark;
-  --ms-accent: light-dark(#C2410C, #FB923C); /* Buttons, links, selection (5.2:1 on white, 7.9:1 on Night) */
-  --ms-accent-hover: light-dark(#9A3412, #FDBA74); /* Hover and pressed */
-  --ms-on-accent: light-dark(#FFFFFF, #0F172A); /* Text and icons on an accent fill */
-  --ms-canvas: light-dark(#F8FAFC, #0F172A); /* Page background */
-  --ms-surface: light-dark(#FFFFFF, #1E293B); /* Cards, dialogs */
-  --ms-line: light-dark(#E2E8F0, #334155); /* Borders, dividers */
-  --ms-fg: light-dark(#1E293B, #F1F5F9); /* Body text */
-  --ms-muted: light-dark(#64748B, #94A3B8); /* Secondary text */
-  --ms-progress-track: light-dark(#CBD5E1, #475569); /* Empty part of a progress bar */
-  --ms-progress: light-dark(#334155, #94A3B8); /* Filled part of a progress bar */
-  --ms-done: light-dark(#F97316, #FB923C); /* Finished part or milestone reached (artwork, never text) */
-  --ms-at-risk: light-dark(#B91C1C, #F87171); /* Late or at risk (6.5:1 / 6.5:1) */
-  --ms-brand-cloud: #F8FAFC; /* logo and artwork only */
+  --ms-accent: light-dark(
+    #c2410c,
+    #fb923c
+  ); /* Buttons, links, selection (5.2:1 on white, 7.9:1 on Night) */
+  --ms-accent-hover: light-dark(#9a3412, #fdba74); /* Hover and pressed */
+  --ms-on-accent: light-dark(#ffffff, #0f172a); /* Text and icons on an accent fill */
+  --ms-canvas: light-dark(#f8fafc, #0f172a); /* Page background */
+  --ms-surface: light-dark(#ffffff, #1e293b); /* Cards, dialogs */
+  --ms-line: light-dark(#e2e8f0, #334155); /* Borders, dividers */
+  --ms-fg: light-dark(#1e293b, #f1f5f9); /* Body text */
+  --ms-muted: light-dark(#64748b, #94a3b8); /* Secondary text */
+  --ms-progress-track: light-dark(#cbd5e1, #475569); /* Empty part of a progress bar */
+  --ms-progress: light-dark(#334155, #94a3b8); /* Filled part of a progress bar */
+  --ms-done: light-dark(
+    #f97316,
+    #fb923c
+  ); /* Finished part or milestone reached (artwork, never text) */
+  --ms-at-risk: light-dark(#b91c1c, #f87171); /* Late or at risk (6.5:1 / 6.5:1) */
+  --ms-brand-cloud: #f8fafc; /* logo and artwork only */
   --ms-brand-slate: #334155; /* logo and artwork only */
-  --ms-brand-haze: #CBD5E1; /* logo and artwork only */
-  --ms-brand-tangerine: #F97316; /* logo and artwork only */
+  --ms-brand-haze: #cbd5e1; /* logo and artwork only */
+  --ms-brand-tangerine: #f97316; /* logo and artwork only */
   --ms-font-heading: "Outfit", "Inter", system-ui, sans-serif;
   --ms-font-body: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
-:root[data-theme="light"] { color-scheme: light; }
-:root[data-theme="dark"]  { color-scheme: dark; }
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}

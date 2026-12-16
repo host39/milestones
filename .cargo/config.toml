@@ -1,0 +1,4 @@
+[env]
+# TypeScript bindings exported by `cargo test -p milestones-contracts` (see `make contracts`).
+TS_RS_EXPORT_DIR = { value = "packages/contracts/ts/generated", relative = true }
+TS_RS_LARGE_INT = "number"

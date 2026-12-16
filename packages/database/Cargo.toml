@@ -1,0 +1,28 @@
+[package]
+name = "milestones-database"
+description = "Postgres client, migrations, seed, and sqlx repository implementations."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+milestones-core = { workspace = true }
+milestones-logger = { workspace = true }
+sqlx = { workspace = true, features = [
+  "chrono",
+  "json",
+  "macros",
+  "migrate",
+  "postgres",
+  "runtime-tokio",
+  "tls-rustls-ring-webpki",
+  "uuid",
+] }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true
