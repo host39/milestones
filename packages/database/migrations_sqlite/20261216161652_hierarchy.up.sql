@@ -71,7 +71,14 @@ CREATE TABLE project_views (
     ),
     layout TEXT NOT NULL CHECK (layout IN ('table', 'board', 'roadmap')),
     task_filter TEXT NOT NULL DEFAULT '' CHECK (length(task_filter) <= 2048 AND instr(task_filter, char(0)) = 0),
+    sort_field TEXT CHECK (sort_field IN ('title', 'status', 'priority', 'start', 'due')),
+    sort_direction TEXT CHECK (sort_direction IN ('asc', 'desc')),
+    then_field TEXT CHECK (then_field IN ('title', 'status', 'priority', 'start', 'due')),
+    then_direction TEXT CHECK (then_direction IN ('asc', 'desc')),
     sort_order INTEGER NOT NULL CHECK (sort_order BETWEEN 0 AND 4294967295),
+    CHECK ((sort_field IS NULL) = (sort_direction IS NULL)),
+    CHECK ((then_field IS NULL) = (then_direction IS NULL)),
+    CHECK (then_field IS NULL OR (sort_field IS NOT NULL AND then_field <> sort_field)),
     UNIQUE (owner_id, project_id, id),
     FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
     FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id)
@@ -89,6 +96,7 @@ CREATE TABLE work_items (
     title TEXT NOT NULL CHECK (
         length(title) BETWEEN 1 AND 160 AND trim(title) <> '' AND instr(title, char(0)) = 0
     ),
+    title_key TEXT COLLATE BINARY NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'in_progress', 'done')),
     priority TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('low', 'medium', 'high', 'urgent')),

@@ -84,6 +84,12 @@ impl TaskMove {
         project.require_view_edit(edit.owner)?;
         view.record().checked(edit, false)?;
         task.checked(self.task_edit(edit), false)?;
+        if !view.sort().is_manual() && view.layout() != ViewLayout::Roadmap {
+            return Err(DomainError::business_rule(
+                "Switch to manual order before moving tasks.",
+                "VIEW_SORTED",
+            ));
+        }
         match view.layout() {
             ViewLayout::Table if self.status.is_none() => Ok(None),
             ViewLayout::Table => {

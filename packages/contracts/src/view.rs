@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 
 use crate::TaskStatusDto;
@@ -11,6 +11,49 @@ pub enum ViewLayoutDto {
     Table,
     Board,
     Roadmap,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub enum TaskSortFieldDto {
+    Title,
+    Status,
+    Priority,
+    Start,
+    Due,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub enum SortDirectionDto {
+    Asc,
+    Desc,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct TaskSortDto {
+    pub field: TaskSortFieldDto,
+    pub direction: SortDirectionDto,
+}
+
+impl<'de> Deserialize<'de> for TaskSortDto {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Level {
+            #[serde(deserialize_with = "present_enum::required")]
+            field: TaskSortFieldDto,
+            #[serde(deserialize_with = "present_enum::required")]
+            direction: SortDirectionDto,
+        }
+
+        let Level { field, direction } = crate::object::deserialize(deserializer)?;
+        Ok(Self { field, direction })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -26,6 +69,9 @@ pub struct ViewDto {
     pub layout: ViewLayoutDto,
     #[schema(max_length = 2048)]
     pub filter: String,
+    // Distinct sort fields in precedence order. Empty means manual order.
+    #[schema(max_items = 2)]
+    pub sort: Vec<TaskSortDto>,
     #[schema(format = Int64, minimum = 0, maximum = 4_294_967_295u32)]
     pub order: u32,
     #[schema(pattern = "^[1-9][0-9]{0,18}$")]
@@ -49,6 +95,11 @@ pub struct CreateViewRequest {
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false, max_length = 2048)]
     pub filter: Option<String>,
+    // Omit or send an empty array for manual order.
+    #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false, max_items = 2)]
+    pub sort: Option<Vec<TaskSortDto>>,
     #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false, format = Int64, minimum = 0, maximum = 4_294_967_295u32)]
@@ -76,6 +127,11 @@ pub struct PatchViewRequest {
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false, max_length = 2048)]
     pub filter: Option<String>,
+    // Omit to preserve sorting or send an empty array for manual order.
+    #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false, max_items = 2)]
+    pub sort: Option<Vec<TaskSortDto>>,
     #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false, format = Int64, minimum = 0, maximum = 4_294_967_295u32)]
@@ -125,6 +181,35 @@ mod tests {
             r#"{"taskRevision":"1","previousId":null,"nextId":null,"rank":1}"#,
         ] {
             assert!(serde_json::from_str::<MoveTaskRequest>(body).is_err());
+        }
+    }
+
+    #[test]
+    fn sort_requires_an_array_of_strict_objects() {
+        let patch = serde_json::from_str::<PatchViewRequest>(r#"{"sort":[]}"#).expect("manual");
+        assert_eq!(patch.sort, Some(vec![]));
+        for value in [
+            "null",
+            "{}",
+            "[null]",
+            r#"[["title","asc"]]"#,
+            r#"[{"field":"due"}]"#,
+            r#"[{"field":"unknown","direction":"desc"}]"#,
+            r#"[{"field":"title","direction":"ASC"}]"#,
+            r#"[{"field":{"title":null},"direction":"asc"}]"#,
+            r#"[{"field":"title","direction":{"desc":null}}]"#,
+            r#"[{"field":"title","direction":"asc","key":1}]"#,
+            r#"[{"field":"title","field":"due","direction":"asc"}]"#,
+        ] {
+            let body = format!(r#"{{"title":"Plan","layout":"board","sort":{value}}}"#);
+            assert!(
+                serde_json::from_str::<CreateViewRequest>(&body).is_err(),
+                "{value}"
+            );
+            assert!(
+                serde_json::from_str::<PatchViewRequest>(&body).is_err(),
+                "{value}"
+            );
         }
     }
 

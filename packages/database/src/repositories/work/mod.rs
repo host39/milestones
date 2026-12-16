@@ -8,7 +8,7 @@ mod sql;
 use async_trait::async_trait;
 use milestones_core::{
     DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, Progress, Record,
-    TaskStatus, WorkHeader, WorkParent, WorkRepository,
+    TaskStatus, WorkHeader, WorkParent, WorkRepository, title_key,
 };
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
@@ -68,6 +68,7 @@ macro_rules! bind_item {
             .bind(i64::from(fields.order))
             .bind(details.schedule.start().map(|date| date.to_string()))
             .bind(details.schedule.end().map(|date| date.to_string()))
+            .bind(title_key(&fields.title))
     }};
 }
 

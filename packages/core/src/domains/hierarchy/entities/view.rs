@@ -2,7 +2,7 @@ use jiff::{Timestamp, tz::Offset};
 use uuid::Uuid;
 
 use crate::domains::hierarchy::entities::{title, validate_text};
-use crate::{DomainError, DomainResult, Edit, ProjectHeader, Record, TaskFilter};
+use crate::{DomainError, DomainResult, Edit, ProjectHeader, Record, TaskFilter, ViewSort};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ViewLayout {
@@ -16,6 +16,7 @@ pub struct NewView {
     pub title: String,
     pub layout: ViewLayout,
     pub filter: String,
+    pub sort: ViewSort,
     pub order: Option<u32>,
 }
 
@@ -24,6 +25,7 @@ pub struct ViewPatch {
     pub title: Option<String>,
     pub layout: Option<ViewLayout>,
     pub filter: Option<String>,
+    pub sort: Option<ViewSort>,
     pub order: Option<u32>,
 }
 
@@ -39,6 +41,7 @@ pub struct ProjectView {
     title: String,
     layout: ViewLayout,
     filter: String,
+    sort: ViewSort,
     order: u32,
 }
 
@@ -81,6 +84,7 @@ impl ProjectView {
                 name,
                 layout,
                 "",
+                ViewSort::default(),
                 order,
             )
         };
@@ -103,6 +107,7 @@ impl ProjectView {
         name: &str,
         layout: ViewLayout,
         filter: &str,
+        sort: ViewSort,
         order: u32,
     ) -> DomainResult<Self> {
         Ok(Self {
@@ -110,6 +115,7 @@ impl ProjectView {
             project_id,
             title: view_title(name)?,
             filter: view_filter(filter, record.updated_at())?,
+            sort,
             layout,
             order,
         })
@@ -139,6 +145,10 @@ impl ProjectView {
         &self.filter
     }
 
+    pub fn sort(&self) -> &ViewSort {
+        &self.sort
+    }
+
     pub fn order(&self) -> u32 {
         self.order
     }
@@ -166,6 +176,7 @@ impl ProjectView {
             &input.title,
             input.layout,
             &input.filter,
+            input.sort,
             order,
         )
     }
@@ -221,6 +232,7 @@ impl ProjectView {
                 }
                 let changed = reordered
                     || layout != self.layout
+                    || patch.sort.as_ref().is_some_and(|s| *s != self.sort)
                     || filter.as_ref().is_some_and(|s| *s != self.filter)
                     || name.as_ref().is_some_and(|s| *s != self.title);
                 self.record = self.record.checked(edit, changed)?;
@@ -229,6 +241,9 @@ impl ProjectView {
                 }
                 if let Some(filter) = filter {
                     self.filter = filter;
+                }
+                if let Some(sort) = patch.sort {
+                    self.sort = sort;
                 }
                 self.layout = layout;
                 self.order = order;
@@ -270,6 +285,7 @@ mod tests {
                 assert_eq!(view.title(), title);
                 assert_eq!(view.order(), order);
                 assert_eq!(view.filter(), "");
+                assert!(view.sort().is_manual());
                 assert_eq!(view.record().revision(), 1);
                 assert_eq!(view.record().owner(), project.record().owner());
                 assert_eq!(view.record().created_at(), project.record().created_at());
@@ -290,6 +306,7 @@ mod tests {
                 order: Some(9),
                 layout: Some(ViewLayout::Board),
                 filter: Some("is:open".into()),
+                sort: None,
             };
             assert!(
                 view.apply(&project, edit, ViewChange::Update(patch), 3)
@@ -354,6 +371,7 @@ mod tests {
             title: "Backlog".into(),
             layout: ViewLayout::Board,
             filter: String::new(),
+            sort: ViewSort::default(),
             order: None,
         };
         assert_eq!(

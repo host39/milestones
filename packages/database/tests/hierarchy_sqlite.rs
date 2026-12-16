@@ -68,8 +68,8 @@ async fn fixture(pool: &SqlitePool, owner: Uuid) -> Result<Hierarchy, sqlx::Erro
     .execute(pool)
     .await?;
     query(
-        "INSERT INTO work_items (id, owner_id, kind, project_id, title)
-         VALUES (?, ?, 'task', ?, 'Exercise')",
+        "INSERT INTO work_items (id, owner_id, kind, project_id, title, title_key)
+         VALUES (?, ?, 'task', ?, 'Exercise', 'exercise')",
     )
     .bind(task)
     .bind(owner)
@@ -77,9 +77,9 @@ async fn fixture(pool: &SqlitePool, owner: Uuid) -> Result<Hierarchy, sqlx::Erro
     .execute(pool)
     .await?;
     query(
-        "INSERT INTO work_items (id, owner_id, kind, project_id, parent_id, title, priority,
+        "INSERT INTO work_items (id, owner_id, kind, project_id, parent_id, title, title_key, priority,
                                  start_date, due_date, estimate_points, tracked_minutes, sort_order)
-         VALUES (?, ?, 'subtask', ?, ?, 'Warm Up', 'urgent', '2024-02-29', '2024-02-29',
+         VALUES (?, ?, 'subtask', ?, ?, 'Warm Up', 'warm up', 'urgent', '2024-02-29', '2024-02-29',
                  0.5, 0, 4294967295)",
     )
     .bind(subtask)

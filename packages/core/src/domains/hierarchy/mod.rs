@@ -14,6 +14,9 @@ mod filter;
 mod repositories;
 mod resources;
 mod services;
+mod sort;
+
+pub use crate::domains::hierarchy::sort::{TaskSort, TaskSortField, ViewSort, title_key};
 
 pub use crate::domains::hierarchy::dependencies::{
     Dependency, DependencyId, DependencyScope, DependencyTarget,

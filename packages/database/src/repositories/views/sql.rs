@@ -12,11 +12,18 @@ macro_rules! parent {
     };
 }
 
+macro_rules! settings {
+    () => {
+        "r.revision, v.task_filter, v.sort_field, v.sort_direction, v.then_field, v.then_direction"
+    };
+}
+
 macro_rules! select {
     () => {
         concat!(
-            "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision,
-                    v.project_id, v.title, v.layout, v.task_filter, v.sort_order",
+            "SELECT r.id, r.owner_id, r.created_at, r.updated_at,
+                    v.project_id, v.title, v.layout, v.sort_order, ",
+            settings!(),
             live!(),
             "AND",
             parent!()
@@ -24,8 +31,9 @@ macro_rules! select {
     };
 }
 
-pub(crate) const FILTER: &str = concat!(
-    "SELECT r.revision, v.task_filter",
+pub(crate) const SETTINGS: &str = concat!(
+    "SELECT ",
+    settings!(),
     live!(),
     "AND",
     parent!(),
@@ -41,8 +49,9 @@ pub(crate) const INSERT_RECORD: &str =
      VALUES ($1, $2, 'project_view', $3, $3)";
 
 pub(crate) const INSERT: &str =
-    "INSERT INTO project_views (id, owner_id, project_id, title, layout, sort_order, task_filter)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)";
+    "INSERT INTO project_views (id, owner_id, project_id, title, layout, sort_order, task_filter,
+        sort_field, sort_direction, then_field, then_direction)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
 
 pub(crate) const UPDATE_RECORD: &str =
     "UPDATE records SET revision = revision + 1, updated_at = $1, deleted_at = $2
@@ -50,7 +59,8 @@ pub(crate) const UPDATE_RECORD: &str =
        AND revision = $5 AND updated_at <= $1";
 
 pub(crate) const UPDATE: &str =
-    "UPDATE project_views SET title = $4, layout = $5, sort_order = $6, task_filter = $7
+    "UPDATE project_views SET title = $4, layout = $5, sort_order = $6, task_filter = $7,
+        sort_field = $8, sort_direction = $9, then_field = $10, then_direction = $11
      WHERE id = $1 AND owner_id = $2 AND project_id = $3";
 
 pub(crate) const ADVANCE: &str = "UPDATE records SET revision = revision + 1, updated_at = $1

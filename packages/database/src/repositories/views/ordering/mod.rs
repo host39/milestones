@@ -3,23 +3,32 @@
 //! writer before the first read. A single transaction covers rank and progress.
 
 mod filter;
+mod sort;
 mod sql;
 
 use milestones_core::{
     DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectView, Record,
-    TaskMove, TaskPositions, TaskStatus, ViewFilter, WorkHeader,
+    TaskMove, TaskPositions, TaskStatus, ViewFilter, ViewSort, WorkHeader,
 };
 use sqlx::{Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::record::HeaderRow;
-use crate::repositories::views::row::ViewRow;
-use crate::repositories::views::sql::FILTER;
+use crate::repositories::views::row::{SortRow, ViewRow};
+use crate::repositories::views::sql::SETTINGS;
 use crate::repositories::views::{check, write_error};
 use crate::repositories::work::{WorkRow, parse_status, status};
 use crate::repositories::{
     PgViewRepository, PgWorkRepository, SqliteViewRepository, SqliteWorkRepository,
 };
+
+#[derive(sqlx::FromRow)]
+struct TaskSettings {
+    revision: i64,
+    task_filter: String,
+    #[sqlx(flatten)]
+    sort: SortRow,
+}
 
 #[derive(sqlx::FromRow)]
 struct LockedTask {
@@ -48,8 +57,8 @@ macro_rules! ordering {
                 page: PaginationOptions,
             ) -> DomainResult<(i64, PaginatedResult<WorkHeader>)> {
                 let mut tx = self.pool.begin_with($read).await.map_err(read_error)?;
-                // The expression, revision, total and page must share a single snapshot.
-                let (revision, source) = sqlx::query_as::<_, (i64, String)>(FILTER)
+                // The settings, revision, total and page must share a single snapshot.
+                let view_settings = sqlx::query_as::<_, TaskSettings>(SETTINGS)
                     .bind(owner)
                     .bind(project)
                     .bind(view)
@@ -57,7 +66,8 @@ macro_rules! ordering {
                     .await
                     .map_err(read_error)?
                     .ok_or_else(|| missing(view))?;
-                let filter = filter.resolve(&source)
+                let sort = ViewSort::try_from(view_settings.sort)?;
+                let filter = filter.resolve(&view_settings.task_filter)
                     .map_err(|err| DomainError::internal("database.views.filter.invalid", err))?;
                 let cache = filter.clauses().is_empty();
                 let mut count = QueryBuilder::<$db>::new(sql::COUNT);
@@ -74,17 +84,17 @@ macro_rules! ordering {
                     .push(" AND o.task_id = w.id WHERE w.kind = 'task' AND r.deleted_at IS NULL AND w.owner_id = ")
                     .push_bind(owner).push(" AND w.project_id = ").push_bind(project);
                 filter::apply(&mut tasks, &filter, Self::DATE_CAST);
-                tasks.push(sql::ORDER)
-                    .push(" LIMIT ").push_bind(i64::from(page.limit))
+                sort::apply(&mut tasks, &sort);
+                tasks.push(" LIMIT ").push_bind(i64::from(page.limit))
                     .push(" OFFSET ").push_bind(i64::from(page.offset));
                 let rows = tasks.build_query_as::<WorkRow>()
-                    .persistent(cache)
+                    .persistent(cache && sort.is_manual())
                     .fetch_all(&mut *tx)
                     .await
                     .map_err(read_error)?;
                 tx.commit().await.map_err(read_error)?;
                 Ok((
-                    revision,
+                    view_settings.revision,
                     PaginatedResult {
                         items: rows
                             .into_iter()

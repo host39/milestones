@@ -33,6 +33,7 @@ fn input() -> NewView {
         title: " Weekly ".into(),
         layout: ViewLayout::Table,
         filter: " due:<@today+7d ".into(),
+        sort: Default::default(),
         order: None,
     }
 }
@@ -42,6 +43,7 @@ fn update(order: Option<u32>) -> ViewChange {
         title: Some("Week".into()),
         layout: Some(ViewLayout::Roadmap),
         filter: None,
+        sort: None,
         order,
     })
 }

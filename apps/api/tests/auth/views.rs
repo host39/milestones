@@ -22,6 +22,9 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
         json!(["table", "board", "roadmap"])
     );
     for name in ["ViewDto", "CreateViewRequest", "PatchViewRequest"] {
+        let sort = &schemas[name]["properties"]["sort"];
+        assert_eq!(sort["type"], "array");
+        assert_eq!(sort["maxItems"], 2);
         let filter = &schemas[name]["properties"]["filter"];
         assert_eq!(filter["type"], "string");
         assert_eq!(filter["maxLength"], 2048);
@@ -54,6 +57,7 @@ pub async fn invalid(router: &Router, token: &str) {
             json!({"title":"Plan","layout":null}),
             json!({"title":"Plan","layout":"table","order":null}),
             json!({"title":"Plan","layout":"table","filter":null}),
+            json!({"title":"Plan","layout":"table","sort":null}),
             json!({"title":"Plan","layout":"table","filters":[]}),
             json!({"title":"Plan","layout":"board","ownerId":"other"}),
         ] {
@@ -111,15 +115,18 @@ async fn project_views_are_scoped_conditional_and_persistent(pool: DbPool) {
     assert_eq!(page.body["total"], 3);
     assert_eq!(page.body["items"][0]["layout"], "roadmap");
     assert_eq!(page.body["items"][0]["filter"], "");
+    assert_eq!(page.body["items"][0]["sort"], json!([]));
     let invalid = json!({"title":"Work", "layout":"board", "filter":"status:bad"});
     let response = owner.write("POST", &list, Some(FIRST), invalid).await;
     failure(&response, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
     assert_eq!(response.body["field"], "filter");
     assert_eq!(response.body["details"], json!({"start":7,"end":10}));
-    let input = json!({"title":" Work ", "layout":"board", "filter":" due:<@today "});
+    let sort = json!([{"field":"priority","direction":"desc"},{"field":"due","direction":"asc"}]);
+    let input = json!({"title":" Work ", "layout":"board", "filter":" due:<@today ", "sort":sort});
     let (path, body) = create_item(&owner, &list, FIRST, input.clone()).await;
     assert_eq!(data(&body, "title"), "Work");
     assert_eq!(data(&body, "filter"), "due:<@today");
+    assert_eq!(body["data"]["sort"], sort);
     assert_eq!(data(&body, "projectId"), data(&created.body, "id"));
     assert_eq!(body["data"]["order"], 3);
     failure(
@@ -151,6 +158,7 @@ async fn project_views_are_scoped_conditional_and_persistent(pool: DbPool) {
     assert_eq!(updated.headers[ETAG], SECOND);
     assert_eq!(data(&updated.body, "revision"), "2");
     assert_eq!(data(&updated.body, "filter"), "due:<@today");
+    assert_eq!(updated.body["data"]["sort"], sort);
     assert_eq!(owner.get(&path).await.body, updated.body);
     failure(
         &owner

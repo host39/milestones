@@ -4,10 +4,13 @@ use axum::http::StatusCode;
 use axum::http::header::{ETAG, LOCATION};
 use axum::response::IntoResponse;
 use milestones_contracts::{
-    CreateViewRequest, DetailsResponse, ErrorResponse, ListResponse, PatchViewRequest, ViewDto,
-    ViewLayoutDto,
+    CreateViewRequest, DetailsResponse, ErrorResponse, ListResponse, PatchViewRequest,
+    SortDirectionDto, TaskSortDto, TaskSortFieldDto, ViewDto, ViewLayoutDto,
 };
-use milestones_core::{DomainError, NewView, ProjectView, ViewChange, ViewLayout, ViewPatch};
+use milestones_core::{
+    DomainError, DomainResult, NewView, ProjectView, SortDirection, TaskSort, TaskSortField,
+    ViewChange, ViewLayout, ViewPatch, ViewSort,
+};
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -29,6 +32,42 @@ pub(crate) fn layout(value: ViewLayoutDto) -> ViewLayout {
     }
 }
 
+fn sort(input: Vec<TaskSortDto>) -> DomainResult<ViewSort> {
+    let levels = input
+        .into_iter()
+        .map(|level| TaskSort {
+            field: match level.field {
+                TaskSortFieldDto::Title => TaskSortField::Title,
+                TaskSortFieldDto::Status => TaskSortField::Status,
+                TaskSortFieldDto::Priority => TaskSortField::Priority,
+                TaskSortFieldDto::Start => TaskSortField::Start,
+                TaskSortFieldDto::Due => TaskSortField::Due,
+            },
+            direction: match level.direction {
+                SortDirectionDto::Asc => SortDirection::Asc,
+                SortDirectionDto::Desc => SortDirection::Desc,
+            },
+        })
+        .collect();
+    ViewSort::new(levels)
+}
+
+fn sort_dto(level: &TaskSort) -> TaskSortDto {
+    TaskSortDto {
+        field: match level.field {
+            TaskSortField::Title => TaskSortFieldDto::Title,
+            TaskSortField::Status => TaskSortFieldDto::Status,
+            TaskSortField::Priority => TaskSortFieldDto::Priority,
+            TaskSortField::Start => TaskSortFieldDto::Start,
+            TaskSortField::Due => TaskSortFieldDto::Due,
+        },
+        direction: match level.direction {
+            SortDirection::Asc => SortDirectionDto::Asc,
+            SortDirection::Desc => SortDirectionDto::Desc,
+        },
+    }
+}
+
 fn dto(view: &ProjectView) -> ViewDto {
     let record = view.record();
     ViewDto {
@@ -41,6 +80,7 @@ fn dto(view: &ProjectView) -> ViewDto {
             ViewLayout::Roadmap => ViewLayoutDto::Roadmap,
         },
         filter: view.filter().to_owned(),
+        sort: view.sort().levels().iter().map(sort_dto).collect(),
         order: view.order(),
         revision: record.revision().to_string(),
         created_at: record.created_at().to_string(),
@@ -127,6 +167,7 @@ async fn create(
                 title: input.title,
                 layout: layout(input.layout),
                 filter: input.filter.unwrap_or_default(),
+                sort: sort(input.sort.unwrap_or_default())?,
                 order: input.order,
             },
         )
@@ -201,6 +242,7 @@ async fn patch(
         title: input.title,
         layout: input.layout.map(layout),
         filter: input.filter,
+        sort: input.sort.map(sort).transpose()?,
         order: input.order,
     };
     let view = state

@@ -68,12 +68,12 @@ async fn fixture(pool: &PgPool, (owner, other): (Uuid, Uuid)) -> sqlx::Result<()
          SELECT r.id, r.owner_id, g.id, 'Race', '0001-01-01', '9999-12-31'
          FROM records r JOIN goals g USING (owner_id) WHERE r.kind = 'project';
 
-         INSERT INTO work_items (id, owner_id, kind, project_id, title, start_date, due_date)
-         SELECT r.id, r.owner_id, r.kind, p.id, 'Exercise', '2028-02-29', '2028-02-29'
+         INSERT INTO work_items (id, owner_id, kind, project_id, title, title_key, start_date, due_date)
+         SELECT r.id, r.owner_id, r.kind, p.id, 'Exercise', 'exercise', '2028-02-29', '2028-02-29'
          FROM records r JOIN projects p USING (owner_id) WHERE r.kind = 'task';
 
-         INSERT INTO work_items (id, owner_id, kind, project_id, parent_id, title, estimate_points, tracked_minutes)
-         SELECT r.id, r.owner_id, r.kind, t.project_id, t.id, 'Warm up', 0.5, 4294967295
+         INSERT INTO work_items (id, owner_id, kind, project_id, parent_id, title, title_key, estimate_points, tracked_minutes)
+         SELECT r.id, r.owner_id, r.kind, t.project_id, t.id, 'Warm up', 'warm up', 0.5, 4294967295
          FROM records r JOIN work_items t USING (owner_id) WHERE r.kind = 'subtask';
 
          WITH extra AS (

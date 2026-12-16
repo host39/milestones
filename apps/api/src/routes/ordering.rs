@@ -82,7 +82,7 @@ struct Filters {
     params(("projectId" = String, Path, format = "uuid"),
         ("viewId" = String, Path, format = "uuid"), Page, Filters),
     responses(
-        (status = 200, description = "Live top-level tasks in view order. The order field retains the project fallback.", body = ListResponse<TaskDto>,
+        (status = 200, description = "Live top-level tasks in saved sort order. Missing dates sort last. Ties use manual view rank, project order and task ID. The order field retains the project fallback.", body = ListResponse<TaskDto>,
             headers(("X-View-Revision" = String, description = "Decimal saved-view revision read with this page"))),
         (status = 400, description = "Invalid ID, pagination or filter. Filter errors include zero-based character offsets start and end (exclusive) in details.", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
@@ -144,7 +144,7 @@ async fn list(
         (status = 412, description = "Stale view, task or destination neighbors", body = ErrorResponse),
         (status = 413, description = "Request too large", body = ErrorResponse),
         (status = 415, description = "JSON required", body = ErrorResponse),
-        (status = 422, description = "Business rule violation", body = ErrorResponse),
+        (status = 422, description = "Sorted views require manual order before moves. Other layout or project restrictions may apply.", body = ErrorResponse),
         (status = 428, description = "If-Match required", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse)
     )
