@@ -6,3 +6,9 @@ pub use crate::domains::hierarchy::entities::{
     Edit, Estimate, Goal, Presentation, Priority, Progress, Project, ProjectCounts, ProjectStatus,
     Record, Schedule, Subtask, Task, TaskDetails, TaskStatus,
 };
+
+mod dependencies;
+mod resources;
+
+pub use crate::domains::hierarchy::dependencies::{Dependency, DependencyId, DependencyTarget};
+pub use crate::domains::hierarchy::resources::{Attachment, AttachmentTarget, Label, LabelScope};

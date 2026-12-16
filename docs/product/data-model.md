@@ -33,13 +33,21 @@ Edits are scoped by owner and target ID and check the expected revision. An unch
 
 Deleting a project or task tombstones its live descendants after validating the full change. Deleted work is excluded from progress. Project archive is reversible and stays distinct from deletion. Detaching projects when a goal is deleted and enforcing ID uniqueness across aggregates require the persistence transaction.
 
+## Relationships and File Metadata
+
+Labels have an account owner and can be shared within that account or scoped to one project. The core checks both ownership and project scope before a label can be applied.
+
+Dependency edges point from the blocker to the blocked project, task, or subtask. The core checks live endpoints, ownership, duplicate links, and cycles in the explicit graph. A deleted edge leaves its tombstone and frees the pair for a new edge. The database must validate and write within the same transaction to protect against concurrent changes.
+
+Task and subtask attachments carry a display name, declared media type, and byte size. The core validates that the display name is pathless. Upload validation, storage by attachment ID, quota and download policy belong to the API.
+
 ## Model Work Remaining
 
 | Area | Remaining Model and Verification |
 | --- | --- |
 | Identity, Revisions and Deletion | Preserve the validated core metadata in both stores. Enforce store-wide identity uniqueness and verify stale revisions, transactional goal detachment and delivery of tombstones through the API. |
-| Labels, Dependencies and Progress | Model label name, color, description and scope, including shared labels. Model task and project dependency edges and reject self-links and cycles. Verify unweighted task-count progress and optional estimate-weighted progress. [Table #9](https://github.com/host39/milestones/issues/9) · [Kanban #11](https://github.com/host39/milestones/issues/11) · [Gantt #12](https://github.com/host39/milestones/issues/12) |
-| Attachments, Fields and Order | Model attachment references, manual order within projects and views, and defaults for new projects. Custom field values and iterations use the types in [#10](https://github.com/host39/milestones/issues/10). View and template behavior are tracked in [#9](https://github.com/host39/milestones/issues/9) and [#7](https://github.com/host39/milestones/issues/7). |
+| Labels, Dependencies and Progress | Persist labels and dependency edges, serialize graph writes and verify unweighted task-count progress and optional estimate-weighted progress. [Table #9](https://github.com/host39/milestones/issues/9) · [Kanban #11](https://github.com/host39/milestones/issues/11) · [Gantt #12](https://github.com/host39/milestones/issues/12) |
+| Attachments, Fields and Order | Persist attachment references and add manual order within projects and views and defaults for new projects. Custom field values and iterations use the types in [#10](https://github.com/host39/milestones/issues/10). View and template behavior are tracked in [#9](https://github.com/host39/milestones/issues/9) and [#7](https://github.com/host39/milestones/issues/7). |
 | Recurrence and Activity | Record next occurrence, last completion and total count for recurring work through [#26](https://github.com/host39/milestones/issues/26). Record item changes with actor, time and field changes for the activity timeline through [#31](https://github.com/host39/milestones/issues/31). |
 | Persistence and API | Exercise equivalent migrations and repository behavior on PostgreSQL and SQLite, then verify owner-scoped API CRUD for goals, projects, tasks, subtasks, labels, dependencies and attachments. rsauth currently provides a PostgreSQL adapter. SQLite repository verification can proceed ahead of authenticated SQLite deployment. [Backend #5](https://github.com/host39/milestones/issues/5) · [Authentication ADR](../adr/005-authentication-with-rsauth.md) |
 
