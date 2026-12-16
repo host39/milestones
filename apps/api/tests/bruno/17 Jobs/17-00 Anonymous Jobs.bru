@@ -1,0 +1,29 @@
+meta {
+  name: 17-00 Anonymous Jobs
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/admin/jobs
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-jobs
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-jobs
+}
+
+docs {
+  **Endpoint:** GET /api/v1/admin/jobs
+
+  **This test verifies:** Reading job status requires authentication.
+}

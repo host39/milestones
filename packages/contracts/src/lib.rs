@@ -16,6 +16,7 @@ pub mod error;
 mod fields;
 pub mod goal;
 pub mod health;
+pub mod job;
 pub mod label;
 pub mod object;
 pub mod progress;
@@ -34,6 +35,7 @@ pub use crate::envelopes::{DetailsResponse, ListResponse};
 pub use crate::error::ErrorResponse;
 pub use crate::goal::{CreateGoalRequest, GoalDto, PatchGoalRequest};
 pub use crate::health::{HealthResponse, ReadyResponse, RootResponse};
+pub use crate::job::JobDto;
 pub use crate::label::{
     AssignLabelRequest, CreateLabelRequest, LabelAssignmentDto, LabelDto, PatchLabelRequest,
 };

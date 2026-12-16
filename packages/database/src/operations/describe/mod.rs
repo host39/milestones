@@ -21,6 +21,11 @@ pub const SCHEMA_OVERVIEW: &str = "Planning items, attachments, labels, assignme
 
 pub const SCHEMA_TABLES: &[TableDoc] = &[
     TableDoc {
+        name: "scheduled_jobs",
+        summary: "Background schedules, latest attempt and sanitized failure codes",
+        omitted_columns: &[],
+    },
+    TableDoc {
         name: "records",
         summary: "Planning identities, owners, revisions and deletion markers",
         omitted_columns: &[],

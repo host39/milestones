@@ -320,3 +320,17 @@ CREATE CONSTRAINT TRIGGER advance_owner_cursor
 AFTER INSERT OR UPDATE ON records
 DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW EXECUTE FUNCTION advance_owner_cursor();
+
+-- A due row stays due while its session lock is held. A crash therefore needs
+-- no lease expiry or schedule reset before another worker can reclaim it.
+CREATE TABLE scheduled_jobs (
+  next_run_at     timestamptz NOT NULL DEFAULT now(),
+  last_started_at timestamptz,
+  last_finished_at timestamptz,
+  generation      bigint NOT NULL DEFAULT 0 CHECK (generation >= 0),
+  cadence_seconds integer NOT NULL CHECK (cadence_seconds > 0),
+  failures        integer NOT NULL DEFAULT 0 CHECK (failures >= 0),
+  name            text PRIMARY KEY,
+  last_error      text CHECK (last_error IN ('handler_failed', 'timed_out')),
+  CHECK ((failures = 0) = (last_error IS NULL))
+);

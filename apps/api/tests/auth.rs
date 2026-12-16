@@ -12,6 +12,8 @@ mod changes;
 mod dependencies;
 #[path = "auth/goals.rs"]
 mod goals;
+#[path = "auth/jobs.rs"]
+mod jobs;
 #[path = "auth/labels.rs"]
 mod labels;
 #[path = "auth/ordering.rs"]
@@ -222,6 +224,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     changes::anonymous(&router, &openapi.body).await;
     dependencies::anonymous(&router, &openapi.body).await;
     goals::anonymous(&router, &openapi.body).await;
+    jobs::anonymous(&router, &openapi.body).await;
     labels::anonymous(&router, &openapi.body).await;
     ordering::anonymous(&router, &openapi.body).await;
     projects::anonymous(&router, &openapi.body).await;

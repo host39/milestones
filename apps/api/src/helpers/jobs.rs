@@ -1,0 +1,139 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use milestones_core::BoxError;
+use milestones_core::domains::jobs::{Job, JobFailure};
+use milestones_database::repositories::PgJobRepository;
+use rsauth::AuthService;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio::time::{sleep, timeout};
+
+pub struct Runner(JoinHandle<()>);
+
+impl Runner {
+    pub(crate) fn start(
+        jobs: PgJobRepository,
+        auth: Arc<AuthService>,
+        mut shutdown: watch::Receiver<bool>,
+    ) -> Self {
+        Self(tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|stopping| *stopping) => {}
+                () = poll(jobs, auth) => {}
+            }
+        }))
+    }
+
+    pub async fn stop(mut self) {
+        // The HTTP server may also exit without a shutdown signal.
+        self.0.abort();
+        match timeout(Duration::from_secs(5), &mut self.0).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) if error.is_cancelled() => {}
+            _ => tracing::warn!("api.jobs.stop.failed"),
+        }
+    }
+}
+
+async fn poll(jobs: PgJobRepository, auth: Arc<AuthService>) {
+    loop {
+        for &job in Job::REGISTERED {
+            match timeout(Duration::from_secs(330), run(&jobs, &auth, job)).await {
+                Ok(Ok(())) => {}
+                _ => tracing::warn!(job = job.name(), "api.jobs.poll.failed"),
+            }
+        }
+        sleep(Duration::from_secs(15)).await;
+    }
+}
+
+async fn run(jobs: &PgJobRepository, auth: &AuthService, job: Job) -> Result<(), BoxError> {
+    jobs.register(job).await?;
+    let Some(claim) = jobs.claim(job).await? else {
+        return Ok(());
+    };
+    let handler = async {
+        match job {
+            Job::PurgeAuth => auth
+                .purge()
+                .await
+                .map(|_| ())
+                .map_err(|_| JobFailure::Handler),
+        }
+    };
+    let result = timeout(Duration::from_secs(300), handler)
+        .await
+        .unwrap_or(Err(JobFailure::Timeout));
+    if let Err(error) = result {
+        tracing::warn!(
+            job = job.name(),
+            reason = error.code(),
+            "api.jobs.handler.failed"
+        );
+    }
+    if !claim.finish(result).await? {
+        tracing::warn!(job = job.name(), "api.jobs.claim.stale");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use milestones_database::{DbPool, operations::migrate};
+    use rsauth::testing::Fakes;
+    use rsauth::{AuthConfig, RsAuth};
+
+    use super::*;
+
+    #[sqlx::test(migrations = false)]
+    #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+    async fn server_runs_purge_then_stops(pool: DbPool) -> Result<(), BoxError> {
+        migrate::run(&pool).await?;
+        let auth = RsAuth::builder()
+            .ports(Fakes::new().ports())
+            .config(
+                AuthConfig::builder()
+                    .opaque_setup(Fakes::SETUP)
+                    .setup_token("test-only-setup-token")
+                    .build()?,
+            )
+            .build()
+            .await?;
+        let jobs = PgJobRepository::new(pool);
+        let (stop, shutdown) = watch::channel(false);
+        let mut runner = Runner::start(jobs.clone(), auth.service().clone(), shutdown);
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let rows = jobs.list().await.expect("schedules");
+                if let Some(row) = rows.first()
+                    && row.last_finished_at.is_some()
+                {
+                    assert_eq!(row.name, "auth.purge");
+                    assert_eq!(row.last_error, None);
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        stop.send_replace(true);
+        timeout(Duration::from_secs(1), &mut runner.0).await??;
+        assert!(jobs.claim(Job::PurgeAuth).await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stop_cancels_a_blocked_worker() {
+        let (signal, closed) = tokio::sync::oneshot::channel::<()>();
+        let runner = Runner(tokio::spawn(async move {
+            let _signal = signal;
+            std::future::pending::<()>().await;
+        }));
+        timeout(Duration::from_secs(1), runner.stop())
+            .await
+            .expect("bounded stop");
+        assert!(closed.await.is_err());
+    }
+}
