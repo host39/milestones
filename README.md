@@ -156,4 +156,4 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 
 ## License
 
-[PolyForm Noncommercial 1.0.0](./LICENSE.md). The [template license and required notice](./LICENSE) are included.
+[PolyForm Noncommercial 1.0.0 and the RustInit required notice](./LICENSE.md).
