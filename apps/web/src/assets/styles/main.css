@@ -348,3 +348,15 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 @media (max-width: 840px) {
   .board-card :is(.task-card, .project-card) { padding-right: 3rem; }
 }
+
+.auth { min-height: 100dvh; display: grid; place-items: center; background: var(--side); padding: 1rem; }
+.auth-panel { width: min(100%, 25rem); min-width: 0; padding: clamp(1.25rem, 6vw, 2rem); background: var(--ms-surface); border: 1px solid var(--ms-line); border-radius: 1rem; box-shadow: var(--shadow); overflow-wrap: anywhere; }
+.auth-panel, .auth fieldset, .auth label { display: grid; gap: 1rem; }
+.auth .wordmark { margin: 0 0 0.75rem; }
+.auth label { gap: 0.35rem; font-weight: 500; }
+.auth input, .auth button { min-height: 2.75rem; }
+.auth input { width: 100%; font-size: 1rem; font-weight: 400; border-color: var(--ms-muted); }
+.auth button { font-size: 0.9rem; }
+.auth small { margin-top: -0.6rem; }
+.auth [role="alert"] { color: var(--ms-at-risk); }
+.auth code { border-radius: 0.5rem; background: var(--pill); padding: 0.65rem; }

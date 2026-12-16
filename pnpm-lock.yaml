@@ -80,6 +80,12 @@ importers:
       '@milestones/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@rsauth/contracts':
+        specifier: github:host39/rsauth#9b3a8e187cadc9b148e68a0ab4687b00a2aead47&path:packages/contracts
+        version: https://codeload.github.com/host39/rsauth/tar.gz/9b3a8e187cadc9b148e68a0ab4687b00a2aead47#path:packages/contracts(zod@4.6.7)
+      '@serenity-kit/opaque':
+        specifier: 1.1.0
+        version: 1.1.0
       '@tailwindcss/postcss':
         specifier: ^4.3.5
         version: 4.3.5
@@ -741,6 +747,12 @@ packages:
   '@protobufjs/utf8@1.1.2':
     resolution: {integrity: sha512-b1UQwcEZ4yCnMCD8DAL1VlbvBJE9/IX4FTIp7BG1xYpf29SLazLSrqUkj4w7Y5y7cCVP6E5tcqqcI0xemPkHug==}
 
+  '@rsauth/contracts@https://codeload.github.com/host39/rsauth/tar.gz/9b3a8e187cadc9b148e68a0ab4687b00a2aead47#path:packages/contracts':
+    resolution: {path: packages/contracts, tarball: https://codeload.github.com/host39/rsauth/tar.gz/9b3a8e187cadc9b148e68a0ab4687b00a2aead47}
+    version: 0.1.0
+    peerDependencies:
+      zod: ^4.0.0
+
   '@rsbuild/core@2.3.10':
     resolution: {integrity: sha512-XNxlOagAU9yMszSZLmOOO1CSNbSEErg7Y4S8PxjE8OreJCjWb5PFfEc/xtpzULtM2ZqFShMLzQ5XsAD7BwIE2A==}
     engines: {node: ^20.19.0 || >=22.12.0}
@@ -859,6 +871,10 @@ packages:
     peerDependenciesMeta:
       '@rspack/core':
         optional: true
+
+  '@serenity-kit/opaque@1.1.0':
+    resolution: {integrity: sha512-Y6v/+hRMn0MdMEk5+/ArM0vPIiFfFEbdTZc7oAx+cWyvGODGezAQ/sMjXBVogf7NsS9z9EV0Ve5paZCVULuedw==}
+    hasBin: true
 
   '@smithy/config-resolver@4.7.2':
     resolution: {integrity: sha512-Y1XfSefHIOub9762qm3ShafdlEE/Va8h3kLUeMq765fNeWeNLcOP2YUPr86H1SlyGwZTOqQ67RlBZPZ3k9Djgg==}
@@ -4107,6 +4123,10 @@ snapshots:
 
   '@protobufjs/utf8@1.1.2': {}
 
+  '@rsauth/contracts@https://codeload.github.com/host39/rsauth/tar.gz/9b3a8e187cadc9b148e68a0ab4687b00a2aead47#path:packages/contracts(zod@4.6.7)':
+    dependencies:
+      zod: 4.6.7
+
   '@rsbuild/core@2.3.10':
     dependencies:
       '@rspack/core': 2.3.7(@swc/helpers@0.5.24)
@@ -4197,6 +4217,8 @@ snapshots:
       react-refresh: 0.19.0
     optionalDependencies:
       '@rspack/core': 2.3.7(@swc/helpers@0.5.24)
+
+  '@serenity-kit/opaque@1.1.0': {}
 
   '@smithy/config-resolver@4.7.2':
     dependencies:

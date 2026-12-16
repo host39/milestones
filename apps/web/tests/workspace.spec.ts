@@ -2,6 +2,9 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 
 test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "isTauri", { value: true });
+  });
   await page.clock.setFixedTime(new Date("2026-12-14T12:00:00Z"));
 });
 
