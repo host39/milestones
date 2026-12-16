@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Monorepo starter: Rust (axum) API + Rsbuild/React web on clean/DDD layering. Health-check endpoints only; the structure is the product.
+Milestones uses an axum API and one Rsbuild/React workspace across the browser and the Tauri 2 desktop, Android, and iOS shells. The initial workspace uses local sample data. The API exposes health checks.
 
 ## Commands
 

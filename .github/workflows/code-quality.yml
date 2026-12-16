@@ -20,7 +20,7 @@ jobs:
   lint:
     name: Lint and web
     runs-on: ubuntu-slim
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,6 +50,12 @@ jobs:
 
       - name: Build web
         run: pnpm --filter @milestones/web build
+
+      - name: Install Chromium
+        run: pnpm --filter @milestones/web exec playwright install --with-deps chromium
+
+      - name: Check frontend flows and accessibility
+        run: pnpm --filter @milestones/web exec playwright test
 
   # Everything that needs Rust or Postgres.
   rust:
