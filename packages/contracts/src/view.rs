@@ -24,7 +24,6 @@ pub struct ViewDto {
     #[schema(min_length = 1, max_length = 160)]
     pub title: String,
     pub layout: ViewLayoutDto,
-    /// Default task filter. An empty string shows all tasks.
     #[schema(max_length = 2048)]
     pub filter: String,
     #[schema(format = Int64, minimum = 0, maximum = 4_294_967_295u32)]
@@ -46,7 +45,6 @@ pub struct CreateViewRequest {
     #[serde(deserialize_with = "present_enum::required")]
     #[cfg_attr(test, ts(as = "_"))]
     pub layout: ViewLayoutDto,
-    /// Omit to show all tasks.
     #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false, max_length = 2048)]
@@ -74,7 +72,6 @@ pub struct PatchViewRequest {
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false)]
     pub layout: Option<ViewLayoutDto>,
-    /// Omit to preserve the filter or send an empty string to clear it.
     #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false, max_length = 2048)]
