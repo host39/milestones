@@ -8,6 +8,7 @@
     ".": "./ts/index.ts"
   },
   "scripts": {
+    "test": "node --experimental-strip-types --test ts/goal.test.ts",
     "type-check": "tsc --noEmit"
   },
   "dependencies": {

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    Edit, Goal, GoalRepository, GoalService, PaginationOptions, Presentation, Record,
+    Edit, Goal, GoalPatch, GoalRepository, GoalService, PaginationOptions, Presentation, Record,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::SqliteGoalRepository;
@@ -173,9 +173,10 @@ async fn sqlite_goals_round_trip_presentation_with_stable_owner_pages() -> TestR
                     owner: OTHER_OWNER,
                     ..edit(&goal, 0)
                 },
-                "Foreign edit",
-                Presentation::default(),
-                0
+                GoalPatch {
+                    title: Some("Foreign edit".into()),
+                    ..GoalPatch::default()
+                }
             )
             .await
             .is_err()
@@ -212,12 +213,27 @@ async fn sqlite_goals_round_trip_presentation_with_stable_owner_pages() -> TestR
     );
 
     let no_op = service
-        .update(edit(&goal, 5), " Healthy habits ", rich, u32::MAX)
+        .update(
+            edit(&goal, 5),
+            GoalPatch {
+                title: Some(" Healthy habits ".into()),
+                ..GoalPatch::default()
+            },
+        )
         .await?;
     assert_eq!(no_op.record(), goal.record());
     assert_eq!(service.get(OWNER, later_id).await?.record(), goal.record());
     let changed = service
-        .update(edit(&goal, 7), "Fitness", Presentation::default(), 0)
+        .update(
+            edit(&goal, 7),
+            GoalPatch {
+                title: Some("Fitness".into()),
+                description: Some(String::new()),
+                icon: Some(String::new()),
+                color: Some(None),
+                order: Some(0),
+            },
+        )
         .await?;
     assert_eq!(changed.record().revision(), 2);
     assert_eq!(changed.record().updated_at(), at(7));
@@ -277,9 +293,10 @@ async fn sqlite_goal_saves_compare_and_swap_without_lost_updates() -> TestResult
         service
             .update(
                 edit(&original, 5),
-                stored.title(),
-                stored.presentation().clone(),
-                stored.order()
+                GoalPatch {
+                    order: Some(stored.order()),
+                    ..GoalPatch::default()
+                }
             )
             .await
             .unwrap_err()

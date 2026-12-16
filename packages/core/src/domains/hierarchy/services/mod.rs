@@ -11,7 +11,7 @@ mod work_service;
 
 pub use crate::domains::hierarchy::services::attachment_service::AttachmentService;
 pub use crate::domains::hierarchy::services::dependency_service::DependencyService;
-pub use crate::domains::hierarchy::services::goal_service::GoalService;
+pub use crate::domains::hierarchy::services::goal_service::{GoalPatch, GoalService};
 pub use crate::domains::hierarchy::services::label_service::LabelService;
 pub use crate::domains::hierarchy::services::project_service::ProjectService;
 pub use crate::domains::hierarchy::services::work_service::WorkService;

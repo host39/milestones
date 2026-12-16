@@ -4,6 +4,7 @@
 //! equals an entry in `allowed_origins`, or ends with an entry that starts with a dot
 //! (`.example.com` allows `app.example.com`).
 
+use axum::http::header::{ETAG, LOCATION};
 use axum::http::{HeaderValue, Method};
 use tower_http::cors::{AllowHeaders, AllowOrigin, CorsLayer};
 
@@ -37,7 +38,7 @@ pub fn cors(options: CorsOptions) -> CorsLayer {
             Method::PATCH,
         ])
         .allow_headers(AllowHeaders::mirror_request())
-        .expose_headers([REQUEST_ID_HEADER])
+        .expose_headers([REQUEST_ID_HEADER, ETAG, LOCATION])
 }
 
 fn is_allowed(host: &str, options: &CorsOptions) -> bool {

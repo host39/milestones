@@ -1,5 +1,8 @@
 //! The Milestones router with the provider's in-memory and disposable Postgres adapters.
 
+#[path = "auth/goals.rs"]
+mod goals;
+
 use std::net::SocketAddr;
 
 use axum::body::Body;
@@ -160,6 +163,8 @@ async fn mounts_public_and_guarded_provider_routes() {
     unauthorized(&read(&router, "/api/admin/users", None).await);
     unauthorized(&read(&router, PROBE, None).await);
 
+    goals::anonymous(&router, &openapi.body).await;
+
     let started = post(
         &router,
         REGISTER_START,
@@ -180,9 +185,39 @@ async fn mounts_public_and_guarded_provider_routes() {
     )
     .await;
     let token = data(&registered, "token");
+    goals::invalid(&router, token).await;
     let probe = read(&router, PROBE, Some(token)).await;
     assert_eq!(probe.status, StatusCode::OK);
     assert_eq!(probe.body, registered["data"]["user"]["id"]);
+}
+
+async fn register(router: &Router, username: &str, setup: Option<&str>) -> Value {
+    let (registration, registration_request) =
+        Registration::start(PASSWORD).expect("start registration");
+    let started = post(
+        router,
+        REGISTER_START,
+        json!({ "username": username, "registrationRequest": base64url::encode(&registration_request) }),
+        StatusCode::OK,
+    )
+    .await;
+    let response =
+        base64url::decode(data(&started, "registrationResponse")).expect("registration response");
+    let upload = registration
+        .finish(PASSWORD, &response)
+        .expect("finish registration");
+    post(
+        router,
+        REGISTER_FINISH,
+        json!({
+            "registration": data(&started, "registration"),
+            "displayName": username,
+            "setupToken": setup,
+            "registrationRecord": base64url::encode(&upload.upload),
+        }),
+        StatusCode::CREATED,
+    )
+    .await
 }
 
 #[sqlx::test(migrations = false)]
@@ -211,34 +246,10 @@ async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
         .expect("Postgres provider");
     let router = app(pool, &auth);
 
-    let (registration, registration_request) =
-        Registration::start(PASSWORD).expect("start registration");
-    let started = post(
-        &router,
-        REGISTER_START,
-        json!({ "username": "root", "registrationRequest": base64url::encode(&registration_request) }),
-        StatusCode::OK,
-    )
-    .await;
-    let response =
-        base64url::decode(data(&started, "registrationResponse")).expect("registration response");
-    let upload = registration
-        .finish(PASSWORD, &response)
-        .expect("finish registration");
-    let registered = post(
-        &router,
-        REGISTER_FINISH,
-        json!({
-            "registration": data(&started, "registration"),
-            "displayName": "Root",
-            "setupToken": setup.expose(),
-            "registrationRecord": base64url::encode(&upload.upload),
-        }),
-        StatusCode::CREATED,
-    )
-    .await;
+    let registered = register(&router, "root", Some(setup.expose())).await;
     assert_eq!(registered["data"]["user"]["role"], "administrator");
 
+    let (_, registration_request) = Registration::start(PASSWORD).expect("start registration");
     let closed = post(
         &router,
         REGISTER_START,
@@ -292,4 +303,5 @@ async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
     assert_eq!(send(&router, request).await.status, StatusCode::NO_CONTENT);
     unauthorized(&read(&router, ME, Some(token)).await);
     unauthorized(&read(&router, PROBE, Some(token)).await);
+    unauthorized(&read(&router, goals::COLLECTION, Some(token)).await);
 }

@@ -9,10 +9,8 @@
 //! | `Domain` | 400 |
 //! | `Forbidden` | 403 |
 //! | `EntityNotFound` | 404 |
-//! | `BusinessRule` | 422 |
-//! | `Internal` | 500 (generic message; details only in logs) |
-
-use std::error::Error as _;
+//! | `BusinessRule` | 412 for stale revisions, otherwise 422 |
+//! | `Internal` | 500 (generic message, operational key in logs) |
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -28,10 +26,11 @@ pub enum HttpError {
     /// A domain or infrastructure failure from a service.
     Domain(DomainError),
     Auth(AuthRejection),
-    /// A transport-level rejection (for example an oversized body) with a ready-made body.
+    /// A transport-level rejection (for example an oversized body) with a fixed message.
     Status {
         status: StatusCode,
-        body: ErrorResponse,
+        message: &'static str,
+        code: &'static str,
     },
 }
 
@@ -45,7 +44,11 @@ impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
         let (status, mut body, domain) = match self {
             Self::Domain(error) => (status_code(&error), format_error(&error), Some(error)),
-            Self::Status { status, body } => (status, body, None),
+            Self::Status {
+                status,
+                message,
+                code,
+            } => (status, ErrorResponse::new(message, code), None),
             // Delegate the provider's status, headers, body and logging together.
             Self::Auth(error) => {
                 return error.with_request_id(request_id::current()).into_response();
@@ -61,7 +64,8 @@ impl IntoResponse for HttpError {
 pub async fn not_found() -> Response {
     HttpError::Status {
         status: StatusCode::NOT_FOUND,
-        body: ErrorResponse::new("Not found", "NOT_FOUND"),
+        message: "Not found",
+        code: "NOT_FOUND",
     }
     .into_response()
 }
@@ -71,6 +75,9 @@ pub fn status_code(error: &DomainError) -> StatusCode {
         DomainError::Forbidden { .. } => StatusCode::FORBIDDEN,
         DomainError::EntityNotFound { .. } => StatusCode::NOT_FOUND,
         DomainError::Validation { .. } | DomainError::Domain { .. } => StatusCode::BAD_REQUEST,
+        DomainError::BusinessRule { rule_code, .. } if rule_code == "STALE_REVISION" => {
+            StatusCode::PRECONDITION_FAILED
+        }
         DomainError::BusinessRule { .. } => StatusCode::UNPROCESSABLE_ENTITY,
         DomainError::Internal { .. } => StatusCode::INTERNAL_SERVER_ERROR,
     }
@@ -114,15 +121,14 @@ fn log(error: Option<&DomainError>, status: StatusCode, body: &ErrorResponse) {
     let request_id = body.request_id.as_deref();
 
     if status.is_server_error() {
-        let (reason, source) = match error {
-            Some(error) => (error.to_string(), error.source().map(ToString::to_string)),
-            None => (body.error.clone(), None),
+        let reason = match error {
+            Some(DomainError::Internal { key, .. }) => Some(key.as_str()),
+            _ => None,
         };
         tracing::error!(
             status = status_code,
             code,
             reason,
-            source,
             request_id,
             "middleware.error.internal"
         );
@@ -130,7 +136,6 @@ fn log(error: Option<&DomainError>, status: StatusCode, body: &ErrorResponse) {
         tracing::warn!(
             status = status_code,
             code,
-            reason = body.error,
             request_id,
             "middleware.error.client"
         );

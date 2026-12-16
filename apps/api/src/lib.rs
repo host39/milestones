@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::middleware::from_fn;
+use milestones_core::GoalService;
 use milestones_database::DbPool;
+use milestones_database::repositories::PgGoalRepository;
 use milestones_middleware::{CorsOptions, cors, not_found, request_id, request_logger};
 use rsauth::RsAuth;
 
@@ -32,6 +34,9 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     };
     let state = AppState {
         config: Arc::new(config),
+        goals: Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
+            db.clone(),
+        )))),
         db,
     };
 

@@ -68,9 +68,11 @@ mod tests {
     use axum::body::Body;
     use axum::middleware::from_fn;
     use axum::routing::get;
+    use milestones_core::DomainError;
     use tower::ServiceExt;
 
     use super::*;
+    use crate::HttpError;
 
     #[derive(Default)]
     struct Logs(Mutex<Vec<u8>>);
@@ -95,11 +97,26 @@ mod tests {
         let _guard = tracing::subscriber::set_default(subscriber);
         let app = Router::new()
             .route("/accounts/{user}/sessions/{session}", get(|| async {}))
+            .route(
+                "/missing",
+                get(|| async { HttpError::from(DomainError::not_found("Goal", "private-id")) }),
+            )
+            .route(
+                "/error",
+                get(|| async {
+                    HttpError::from(DomainError::internal(
+                        "database.goals.get.failed",
+                        "private source",
+                    ))
+                }),
+            )
             .fallback(crate::not_found)
             .layer(from_fn(request_logger));
         for uri in [
             "/accounts/private-user/sessions/private-session?private-query",
             "/unknown/private-path?private-query",
+            "/missing",
+            "/error",
         ] {
             let request = Request::get(uri).body(Body::empty()).expect("request");
             app.clone().oneshot(request).await.expect("response");
@@ -109,6 +126,7 @@ mod tests {
         let output = std::str::from_utf8(&bytes).expect("UTF-8 logs");
         assert!(output.contains("/accounts/{user}/sessions/{session}"));
         assert!(output.contains("unmatched"));
+        assert!(output.contains("database.goals.get.failed"));
         assert!(!output.contains("private"));
     }
 }
