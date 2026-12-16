@@ -29,8 +29,18 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `DB_SSL_ROOT_CERT` | No | bundled Mozilla roots | PEM file with the CA that signed the server certificate (for example a cloud provider bundle) |
 | `DB_READONLY_USER` | No | none | Must be `readonly` when set; used by `make migrate` to create the role |
 | `DB_READONLY_PASSWORD` | No | none | Password for the readonly role; `make migrate` skips the role when both readonly variables are unset |
+| `ATTACHMENT_STORAGE_ROOT` | No | unset | Absolute path to dedicated private local storage for task and subtask files on Unix |
+| `ATTACHMENT_MAX_BYTES` | No | `26214400` | Maximum bytes per file, 25 MiB by default. Accepts integers from 1 through 9007199254740991 |
 
 With SSL on, connections use `verify-full`: the certificate must chain to a trusted root and match `DB_HOST`.
+
+## Attachment Storage
+
+Set `ATTACHMENT_STORAGE_ROOT` on a long-running Unix API server to enable file routes. Use a dedicated persistent local filesystem that supports hard links and directory locking. The API publishes uploads with a hard link that cannot overwrite an existing file. It locks the directory for exclusive use and rejects group or other access. It can create the final directory with owner-only permissions when its parent exists and is writable. Leave the variable unset to disable file routes. Lambda rejects a configured root.
+
+Apply the current PostgreSQL baseline before startup. The API binds an initially empty storage root to the database's persistent installation identity. It rejects a root bound to a different installation or a nonempty root without its marker. Keep the database, its installation identity and the storage directory together in backups. Use a fresh root with a fresh pre-1.0 database baseline.
+
+The upload limit applies to a single file. The API allows up to 64 KiB of multipart overhead and rejects oversized uploads with HTTP `413`.
 
 ## Migrate and Seed Binaries
 

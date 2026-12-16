@@ -11,7 +11,7 @@ Milestones organizes personal planning as Goal → Project → Task → Subtask.
 | Task | Planned work in exactly one project, such as Exercise. Dates and tracked minutes are optional. A task's status is independent of the completion of its subtasks. |
 | Subtask | A leaf step in exactly one task, such as Warm Up. A task reports done and total subtasks separately from project progress. Attempts to create a child under a subtask are rejected. |
 
-The Rust core and the local web workspace implement the hierarchy and completion rules from [#24](https://github.com/host39/milestones/issues/24). The core supports projects without a goal. The web workspace displays plan, board and timeline views with local dates and tracked minutes. API persistence and account isolation land through [#5](https://github.com/host39/milestones/issues/5).
+The Rust core and the local web workspace implement the hierarchy and completion rules from [#24](https://github.com/host39/milestones/issues/24). The PostgreSQL API persists the hierarchy under the owner identified by RSAuth and exposes all three project counts, unweighted and weighted project progress, and immediate subtask progress. The web workspace displays plan, board and timeline views with sample data. [Core planning routes](../openapi.md#core-planning-routes)
 
 ## Planning Fields
 
@@ -33,7 +33,7 @@ Edits are scoped by owner and target ID and check the expected revision. An unch
 
 Deleting a project or task tombstones its live descendants after validating the full change. Deleted work is excluded from progress. Project archive is reversible and stays distinct from deletion. Deleting a goal detaches its live projects, including archived projects, in the same transaction as the tombstone. Each detached project advances its revision and keeps its archive state.
 
-## Relationships and File Metadata
+## Relationships and Attachments
 
 Labels have an account owner and can be shared within that account or scoped to one project. Both repositories persist the name, RGB color and description. A project can list its own labels together with the owner's shared labels. Applying a label requires a live task or subtask in the matching owner and project scope.
 
@@ -45,11 +45,11 @@ Deleting a project, task or subtask also tombstones live dependencies in either 
 
 Task and subtask attachment metadata contains a pathless display name, declared media type and byte size. Reads and writes require a matching owner and live project, task or subtask path. Lists order attachments on one work item by UUID. Metadata edits advance only the attachment revision. Deleting a project, task or subtask tombstones its live attachments in the same transaction and preserves existing attachment tombstones.
 
-File bytes, upload validation, quotas, download authorization and file cleanup are tracked in [#5](https://github.com/host39/milestones/issues/5). The display name is for presentation. Storage identifies the file by attachment ID.
+With local storage enabled, the PostgreSQL API streams uploads to a private pending file and checks the live work path again when recording its metadata. Files are identified by owner and attachment ID. The API stores the original bytes and streams authorized downloads as binary attachments. Startup and five-minute reconciliation recover interrupted publication and remove abandoned pending files and files with confirmed tombstones. Unknown published files are retained. Goal attachments, S3-compatible storage, resumable uploads and per-user quotas remain in [#5](https://github.com/host39/milestones/issues/5). [Attachment storage configuration](../env.md#attachment-storage)
 
 ## Database Baseline
 
-The planning schema has reversible PostgreSQL and SQLite migrations. A shared record table reserves UUIDv7 identifiers across goals, projects, tasks, subtasks, attachments, labels, label assignments, dependencies and their tombstones. Owners are opaque account IDs until the auth integration. Composite foreign keys enforce ownership, matching project parents, one level of subtasks, and typed work references from attachments and label assignments. Both schemas enforce typed, owner-matched dependency endpoints and use unique indexes for live dependency pairs and label assignments.
+The planning schema has reversible PostgreSQL and SQLite migrations. A shared record table reserves UUIDv7 identifiers across goals, projects, tasks, subtasks, attachments, labels, label assignments, dependencies and their tombstones. The repositories represent owners by account UUID. In the running API the account UUID comes from the authenticated RSAuth session. Composite foreign keys enforce ownership, matching project parents, one level of subtasks, and typed work references from attachments and label assignments. Both schemas enforce typed, owner-matched dependency endpoints and use unique indexes for live dependency pairs and label assignments.
 
 Both schemas keep positive revisions, signed UTC microsecond timestamps and the same calendar range from year 0001 through 9999. The PostgreSQL migration uses native UUID and DATE values. The SQLite migration uses strict tables, UUID bytes and canonical date strings with foreign keys enabled for the connection. The isolated integration tests exercise both schema families.
 
@@ -61,17 +61,16 @@ The work service persists tasks under live projects and subtasks under live top-
 
 PostgreSQL serializes dependency creation and redirection per owner with a transaction advisory lock and coordinates with hierarchy deletions through project row locks. SQLite starts these writes with a reserved writer transaction. Both repositories validate and write the dependency in the same transaction.
 
-The application migration command still targets PostgreSQL. Verify pre-1.0 baseline changes on fresh disposable databases for both engines. An existing database with the old baseline checksum will reject the edited migration. Wiring the repositories through the API and integrating rsauth are tracked in [#5](https://github.com/host39/milestones/issues/5).
+The application migration command targets PostgreSQL. Its current pre-1.0 baseline includes the installation identity used to bind attachment storage. Verify baseline changes on fresh disposable databases for both engines. An existing database with the old baseline checksum will reject the edited migration. SQLite supports isolated repository tests. Authenticated SQLite runtime depends on RSAuth support and remains in [#5](https://github.com/host39/milestones/issues/5).
 
 ## Model Work Remaining
 
 | Area | Remaining Model and Verification |
 | --- | --- |
-| Identity, Revisions and Deletion | Verify delivery of tombstones and stale-write responses through the API. |
+| Identity, Revisions and Deletion | REST writes enforce revisions and persist tombstones. Track incremental delivery in [#5](https://github.com/host39/milestones/issues/5). Persist external link identities, peer revisions and Taskies-only fields for lossless round trips in [#14](https://github.com/host39/milestones/issues/14). |
 | Project Views | Show progress and dependencies in project views. [Table #9](https://github.com/host39/milestones/issues/9) · [Kanban #11](https://github.com/host39/milestones/issues/11) · [Gantt #12](https://github.com/host39/milestones/issues/12) |
-| Attachments, Fields and Order | Wire attachment metadata to file upload, download and cleanup in [#5](https://github.com/host39/milestones/issues/5). Persist view-specific order and defaults for new projects. Custom field values and iterations use the types in [#10](https://github.com/host39/milestones/issues/10). View and template behavior are tracked in [#9](https://github.com/host39/milestones/issues/9) and [#7](https://github.com/host39/milestones/issues/7). |
+| Fields and Order | Persist view-specific order and defaults for new projects. Custom field values and iterations use the types in [#10](https://github.com/host39/milestones/issues/10). View and template behavior are tracked in [#9](https://github.com/host39/milestones/issues/9) and [#7](https://github.com/host39/milestones/issues/7). |
 | Recurrence and Activity | Record next occurrence, last completion and total count for recurring work through [#26](https://github.com/host39/milestones/issues/26). Record item changes with actor, time and field changes for the activity timeline through [#31](https://github.com/host39/milestones/issues/31). |
-| Persistence and API | Exercise owner-scoped API CRUD for goals, projects, tasks, subtasks, labels, label assignments, dependencies and attachments. rsauth currently provides a PostgreSQL adapter. SQLite repository verification can proceed ahead of authenticated SQLite deployment. [Backend #5](https://github.com/host39/milestones/issues/5) · [Authentication ADR](../adr/005-authentication-with-rsauth.md) |
 
 ## Proposed Taskies Field Mapping
 
@@ -85,7 +84,7 @@ Link a whole Milestones project to a Taskies project or send one task or subtask
 | Task start and due dates | Map `start` and `due`, keeping undated work valid. Preserve remote date details that Milestones calendar dates do not represent. Confirm calendar and timed value conversions in the contract. |
 | Task completion and subtasks | Map completion to Taskies `completedAt` and parent links to `parentId` when the parent is linked. Keep the Milestones one-level constraint and parent context. Confirm how to represent statuses and parent combinations the two apps treat differently. |
 | Recurrence and completion summaries | Preserve Taskies recurrence rules through edits. For work linked to a habit, Habits owns detailed completion history. For unlinked recurring work, Milestones keeps the last completion and total count from Taskies. A completion advances the next occurrence once. [Recurring work #26](https://github.com/host39/milestones/issues/26) |
-| Tracked minutes and estimate | Keep Milestones estimate points independent of Taskies `estimateMinutes`. Preserve Taskies `timeEntries` as individual records and retain Taskies minute estimates through Milestones edits. Confirm how the tracked-minutes summary relates to entries in the contract. |
+| Tracked minutes and estimate | Keep Milestones estimate points independent of Taskies `estimateMinutes`. Preserve Taskies time entries as individual records in the `timeEntries` sync collection and retain Taskies minute estimates through Milestones edits. Confirm how the tracked-minutes summary relates to entries in the contract. |
 | Fields used by one app | Preserve Taskies reminders, reminder mode and sections unchanged. Keep Milestones custom fields, iterations, dependencies and estimate points across Taskies edits. |
 
 Projects, tasks and subtasks carry `links` as `{ app, server, id }` entries. Preserve those entries as received. Keep external project and task identities and the last synced revision in link state separate from planning fields. Taskies proposes a stable `milestones-<id>` for its copy of a Milestones record so multiple devices converge on the same identity. An unlink preserves data on both sides, and a stable task or subtask URL opens the Milestones item. [Milestones #14](https://github.com/host39/milestones/issues/14) · [Taskies #148](https://github.com/host39/taskies/issues/148)
