@@ -1,11 +1,11 @@
 use axum::Json;
 use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::response::IntoResponse;
-use jiff::{Timestamp, civil::Date, tz::Offset};
+use jiff::{Timestamp, tz::Offset};
 use milestones_contracts::{
     DetailsResponse, ErrorResponse, ListResponse, MoveTaskRequest, TaskDto, ViewDto,
 };
-use milestones_core::{DomainError, DomainResult, TaskFilter, TaskMove, WorkParent};
+use milestones_core::{DomainError, DomainResult, TaskMove, ViewFilter, WorkParent};
 use milestones_middleware::{Caller, HttpError, JsonBody, VIEW_REVISION_HEADER};
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -65,6 +65,7 @@ struct Filters {
     limit: Option<u32>,
     #[param(ignore)]
     offset: Option<u32>,
+    /// Omit to use the saved filter or send an empty value to show all tasks.
     /// Built-in task filters. Use spaces for AND, commas for OR within a field,
     /// and a leading minus for NOT. Relative dates use the UTC calendar day.
     #[param(
@@ -72,15 +73,6 @@ struct Filters {
         example = "is:open priority:high,urgent -due:<@today"
     )]
     filter: Option<String>,
-}
-
-fn parse_filter(query: Option<&str>, today: Date) -> DomainResult<TaskFilter> {
-    TaskFilter::parse(query.unwrap_or_default(), today).map_err(|error| {
-        DomainError::validation(error.message)
-            .with_field("filter")
-            .with_context("start", error.start)
-            .with_context("end", error.end)
-    })
 }
 
 #[utoipa::path(
@@ -113,10 +105,10 @@ async fn list(
     }
     .options()?;
     let today = Offset::UTC.to_datetime(Timestamp::now()).date();
-    let filter = parse_filter(filters.filter.as_deref(), today)?;
+    let filter = ViewFilter::parse(filters.filter.as_deref(), today)?;
     let (revision, page) = state
         .views
-        .tasks(caller.user_id, ids.project_id, ids.view_id, &filter, page)
+        .tasks(caller.user_id, ids.project_id, ids.view_id, filter, page)
         .await?;
     let parent = WorkParent::Project(ids.project_id);
     Ok((
@@ -183,10 +175,10 @@ mod tests {
     fn relative_filters_share_the_supplied_calendar_day() -> DomainResult<()> {
         let today = date(2028, 2, 29);
         assert_eq!(
-            parse_filter(Some("start:>=@today-1d due:<@today+1d"), today)?,
-            parse_filter(Some("start:>=2028-02-28 due:<2028-03-01"), today)?
+            ViewFilter::parse(Some("start:>=@today-1d due:<@today+1d"), today)?,
+            ViewFilter::parse(Some("start:>=2028-02-28 due:<2028-03-01"), today)?
         );
-        assert_eq!(parse_filter(None, today)?, TaskFilter::default());
+        assert_eq!(ViewFilter::parse(None, today)?, ViewFilter::Saved(today));
         Ok(())
     }
 }

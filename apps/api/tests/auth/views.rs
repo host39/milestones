@@ -21,6 +21,11 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
         schemas["ViewLayoutDto"]["enum"],
         json!(["table", "board", "roadmap"])
     );
+    for name in ["ViewDto", "CreateViewRequest", "PatchViewRequest"] {
+        let filter = &schemas[name]["properties"]["filter"];
+        assert_eq!(filter["type"], "string");
+        assert_eq!(filter["maxLength"], 2048);
+    }
     assert_eq!(schemas["PatchViewRequest"]["minProperties"], 1);
     assert_eq!(schemas["PatchViewRequest"]["additionalProperties"], false);
     assert_eq!(
@@ -48,6 +53,7 @@ pub async fn invalid(router: &Router, token: &str) {
             json!({"title":"Plan","layout":"calendar"}),
             json!({"title":"Plan","layout":null}),
             json!({"title":"Plan","layout":"table","order":null}),
+            json!({"title":"Plan","layout":"table","filter":null}),
             json!({"title":"Plan","layout":"table","filters":[]}),
             json!({"title":"Plan","layout":"board","ownerId":"other"}),
         ] {
@@ -104,9 +110,16 @@ async fn project_views_are_scoped_conditional_and_persistent(pool: DbPool) {
     let page = owner.get(&format!("{list}?limit=1")).await;
     assert_eq!(page.body["total"], 3);
     assert_eq!(page.body["items"][0]["layout"], "roadmap");
-    let input = json!({"title":" Work ", "layout":"board"});
+    assert_eq!(page.body["items"][0]["filter"], "");
+    let invalid = json!({"title":"Work", "layout":"board", "filter":"status:bad"});
+    let response = owner.write("POST", &list, Some(FIRST), invalid).await;
+    failure(&response, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    assert_eq!(response.body["field"], "filter");
+    assert_eq!(response.body["details"], json!({"start":7,"end":10}));
+    let input = json!({"title":" Work ", "layout":"board", "filter":" due:<@today "});
     let (path, body) = create_item(&owner, &list, FIRST, input.clone()).await;
     assert_eq!(data(&body, "title"), "Work");
+    assert_eq!(data(&body, "filter"), "due:<@today");
     assert_eq!(data(&body, "projectId"), data(&created.body, "id"));
     assert_eq!(body["data"]["order"], 3);
     failure(
@@ -137,6 +150,7 @@ async fn project_views_are_scoped_conditional_and_persistent(pool: DbPool) {
     assert_eq!(updated.status, StatusCode::OK);
     assert_eq!(updated.headers[ETAG], SECOND);
     assert_eq!(data(&updated.body, "revision"), "2");
+    assert_eq!(data(&updated.body, "filter"), "due:<@today");
     assert_eq!(owner.get(&path).await.body, updated.body);
     failure(
         &owner
@@ -171,6 +185,13 @@ async fn project_views_are_scoped_conditional_and_persistent(pool: DbPool) {
     let first = format!(
         "{list}/{}",
         archived.body["items"][0]["id"].as_str().expect("view id")
+    );
+    failure(
+        &owner
+            .write("PATCH", &first, Some(FIRST), json!({"filter":"is:open"}))
+            .await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "PROJECT_ARCHIVED",
     );
     failure(
         &owner

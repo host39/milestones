@@ -4,10 +4,10 @@ mod filters;
 
 use std::sync::Arc;
 
-use jiff::Timestamp;
+use jiff::{Timestamp, civil::date};
 use milestones_core::{
     DomainResult, Edit, GoalService, PaginationOptions, ProjectFields, ProjectPatch,
-    ProjectService, ProjectStatus, TaskFilter, TaskMove, TaskStatus, ViewService, WorkFields,
+    ProjectService, ProjectStatus, TaskMove, TaskStatus, ViewFilter, ViewService, WorkFields,
     WorkParent, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
@@ -122,7 +122,7 @@ impl Store {
                 self.owner,
                 project,
                 view,
-                &TaskFilter::default(),
+                ViewFilter::Saved(date(2028, 2, 29)),
                 PaginationOptions::default(),
             )
             .await?;
@@ -185,7 +185,7 @@ impl Store {
                 self.owner,
                 project,
                 table,
-                &TaskFilter::default(),
+                ViewFilter::Saved(date(2028, 2, 29)),
                 PaginationOptions {
                     limit: 1,
                     offset: 1,
@@ -327,7 +327,7 @@ impl Store {
                     self.other,
                     project,
                     board,
-                    &TaskFilter::default(),
+                    ViewFilter::Saved(date(2028, 2, 29)),
                     PaginationOptions::default()
                 )
                 .await
@@ -468,6 +468,7 @@ macro_rules! verify {
         $store.leaves().await?;
         $store.race().await?;
         $store.filters().await?;
+        $store.saved_filter().await?;
         let failed = $store.plan().await?;
         query("UPDATE records SET revision = $1 WHERE id = $2")
             .bind(i64::MAX).bind(failed.project).execute(&$pool).await?;

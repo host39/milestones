@@ -1,15 +1,8 @@
 use crate::repositories::{PgViewRepository, SqliteViewRepository};
 
-// A repeatable snapshot keeps this revision and count paired with the page,
-// including a valid but empty page after the last task.
-pub(super) const COUNT: &str = "SELECT r.revision,
-        (SELECT COUNT(*) FROM work_items w JOIN records t USING(owner_id, id, kind)
-         WHERE w.owner_id = v.owner_id AND w.project_id = v.project_id
-           AND w.kind = 'task' AND t.deleted_at IS NULL";
-
-pub(super) const VIEW: &str = ") FROM project_views v JOIN records r USING (owner_id, id, kind)
-     JOIN records p ON p.owner_id = v.owner_id AND p.id = v.project_id AND p.kind = 'project'
-     WHERE r.deleted_at IS NULL AND p.deleted_at IS NULL AND v.owner_id = ";
+pub(super) const COUNT: &str =
+    "SELECT COUNT(*) FROM work_items w JOIN records t USING(owner_id, id, kind)
+     WHERE w.kind = 'task' AND t.deleted_at IS NULL AND w.owner_id = ";
 
 macro_rules! joins {
     () => {
@@ -87,7 +80,7 @@ macro_rules! queries {
         impl $name {
             pub(super) const LOCK_VIEW: &'static str = concat!(
                 "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision,
-                        v.project_id, v.title, v.layout, v.sort_order
+                        v.project_id, v.title, v.layout, v.task_filter, v.sort_order
                  FROM project_views v JOIN records r USING (owner_id, id, kind)
                  WHERE v.owner_id = $1 AND v.project_id = $2 AND v.id = $3 AND r.deleted_at IS NULL ", $lock
             );

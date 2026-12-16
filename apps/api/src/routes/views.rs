@@ -40,6 +40,7 @@ fn dto(view: &ProjectView) -> ViewDto {
             ViewLayout::Board => ViewLayoutDto::Board,
             ViewLayout::Roadmap => ViewLayoutDto::Roadmap,
         },
+        filter: view.filter().to_owned(),
         order: view.order(),
         revision: record.revision().to_string(),
         created_at: record.created_at().to_string(),
@@ -125,6 +126,7 @@ async fn create(
             NewView {
                 title: input.title,
                 layout: layout(input.layout),
+                filter: input.filter.unwrap_or_default(),
                 order: input.order,
             },
         )
@@ -198,6 +200,7 @@ async fn patch(
     let patch = ViewPatch {
         title: input.title,
         layout: input.layout.map(layout),
+        filter: input.filter,
         order: input.order,
     };
     let view = state

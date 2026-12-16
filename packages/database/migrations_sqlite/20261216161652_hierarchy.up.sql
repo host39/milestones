@@ -70,6 +70,7 @@ CREATE TABLE project_views (
         length(title) BETWEEN 1 AND 160 AND trim(title) <> '' AND instr(title, char(0)) = 0
     ),
     layout TEXT NOT NULL CHECK (layout IN ('table', 'board', 'roadmap')),
+    task_filter TEXT NOT NULL DEFAULT '' CHECK (length(task_filter) <= 2048 AND instr(task_filter, char(0)) = 0),
     sort_order INTEGER NOT NULL CHECK (sort_order BETWEEN 0 AND 4294967295),
     UNIQUE (owner_id, project_id, id),
     FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),

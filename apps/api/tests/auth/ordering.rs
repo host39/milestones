@@ -7,7 +7,7 @@ use milestones_middleware::VIEW_REVISION_HEADER;
 use serde_json::{Value, json};
 
 use crate::resources::{Client, FIRST, failure, sessions};
-use crate::tasks::{SECOND, create_item, project};
+use crate::tasks::{FOURTH, SECOND, THIRD, create_item, project};
 use crate::{data, request, send, unauthorized};
 
 const LIST: &str = "/api/v1/projects/{projectId}/views/{viewId}/tasks";
@@ -186,6 +186,47 @@ async fn filtered(owner: &Client<'_>, other: &Client<'_>, table: &str, first: &s
     );
 }
 
+async fn saved_filter(owner: &Client<'_>, table: &str, first: &str, second: &str) {
+    let view = table.strip_suffix("/tasks").expect("view path");
+    let saved = owner
+        .write("PATCH", view, Some(SECOND), json!({"filter":"is:open"}))
+        .await;
+    assert_eq!(saved.headers[ETAG], THIRD);
+    assert_eq!(data(&saved.body, "filter"), "is:open");
+    let stale = owner
+        .write("PATCH", view, Some(SECOND), json!({"filter":""}))
+        .await;
+    failure(&stale, StatusCode::PRECONDITION_FAILED, "STALE_REVISION");
+    let invalid = owner
+        .write(
+            "PATCH",
+            view,
+            Some(THIRD),
+            json!({"filter":"is:bad","title":"Bad"}),
+        )
+        .await;
+    failure(&invalid, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    assert_eq!(invalid.body["field"], "filter");
+    assert_eq!(owner.get(view).await.body, saved.body);
+    for (query, total, expected) in [
+        ("", 1, first),
+        ("?filter=", 2, second),
+        ("?filter=is%3Adone", 1, second),
+        ("?limit=1", 1, first),
+    ] {
+        let page = owner.get(&format!("{table}{query}")).await;
+        assert_eq!(page.headers[VIEW_REVISION_HEADER], "3");
+        assert_eq!(page.body["total"], total);
+        assert_eq!(page.body["items"][0]["id"], expected);
+    }
+    let cleared = owner
+        .write("PATCH", view, Some(THIRD), json!({"filter":""}))
+        .await;
+    assert_eq!(cleared.headers[ETAG], FOURTH);
+    assert_eq!(data(&cleared.body, "filter"), "");
+    assert_eq!(owner.get(table).await.body["total"], 2);
+}
+
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn authenticated_moves_use_view_and_task_preconditions(pool: DbPool) {
@@ -225,6 +266,7 @@ async fn authenticated_moves_use_view_and_task_preconditions(pool: DbPool) {
     reorder(&owner, &other, &list(0), first, second).await;
     change_lane(&owner, &list(1), first, second).await;
     filtered(&owner, &other, &list(0), first, second).await;
+    saved_filter(&owner, &list(0), first, second).await;
     let global = owner.get(&tasks).await;
     assert_eq!(global.body["items"][0]["id"], first);
     assert_eq!(global.body["items"][1]["status"], "done");

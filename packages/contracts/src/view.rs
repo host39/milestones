@@ -24,6 +24,9 @@ pub struct ViewDto {
     #[schema(min_length = 1, max_length = 160)]
     pub title: String,
     pub layout: ViewLayoutDto,
+    /// Default task filter. An empty string shows all tasks.
+    #[schema(max_length = 2048)]
+    pub filter: String,
     #[schema(format = Int64, minimum = 0, maximum = 4_294_967_295u32)]
     pub order: u32,
     #[schema(pattern = "^[1-9][0-9]{0,18}$")]
@@ -43,6 +46,11 @@ pub struct CreateViewRequest {
     #[serde(deserialize_with = "present_enum::required")]
     #[cfg_attr(test, ts(as = "_"))]
     pub layout: ViewLayoutDto,
+    /// Omit to show all tasks.
+    #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false, max_length = 2048)]
+    pub filter: Option<String>,
     #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false, format = Int64, minimum = 0, maximum = 4_294_967_295u32)]
@@ -66,6 +74,11 @@ pub struct PatchViewRequest {
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false)]
     pub layout: Option<ViewLayoutDto>,
+    /// Omit to preserve the filter or send an empty string to clear it.
+    #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false, max_length = 2048)]
+    pub filter: Option<String>,
     #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false, format = Int64, minimum = 0, maximum = 4_294_967_295u32)]
@@ -115,6 +128,22 @@ mod tests {
             r#"{"taskRevision":"1","previousId":null,"nextId":null,"rank":1}"#,
         ] {
             assert!(serde_json::from_str::<MoveTaskRequest>(body).is_err());
+        }
+    }
+
+    #[test]
+    fn filter_distinguishes_absence_and_clear() {
+        let create =
+            serde_json::from_str::<CreateViewRequest>(r#"{"title":"Open","layout":"table"}"#)
+                .expect("filter is optional");
+        assert_eq!(create.filter, None);
+        let patch =
+            serde_json::from_str::<PatchViewRequest>(r#"{"filter":""}"#).expect("clear a filter");
+        assert_eq!(patch.filter.as_deref(), Some(""));
+        for value in ["null", "1", "[]", r#""a","filter":"b""#] {
+            let body = format!(r#"{{"title":"Plan","layout":"board","filter":{value}}}"#);
+            assert!(serde_json::from_str::<CreateViewRequest>(&body).is_err());
+            assert!(serde_json::from_str::<PatchViewRequest>(&body).is_err());
         }
     }
 

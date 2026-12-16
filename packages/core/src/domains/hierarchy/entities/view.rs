@@ -1,7 +1,8 @@
+use jiff::{Timestamp, tz::Offset};
 use uuid::Uuid;
 
 use crate::domains::hierarchy::entities::{title, validate_text};
-use crate::{DomainError, DomainResult, Edit, ProjectHeader, Record};
+use crate::{DomainError, DomainResult, Edit, ProjectHeader, Record, TaskFilter};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ViewLayout {
@@ -14,6 +15,7 @@ pub enum ViewLayout {
 pub struct NewView {
     pub title: String,
     pub layout: ViewLayout,
+    pub filter: String,
     pub order: Option<u32>,
 }
 
@@ -21,6 +23,7 @@ pub struct NewView {
 pub struct ViewPatch {
     pub title: Option<String>,
     pub layout: Option<ViewLayout>,
+    pub filter: Option<String>,
     pub order: Option<u32>,
 }
 
@@ -35,6 +38,7 @@ pub struct ProjectView {
     project_id: Uuid,
     title: String,
     layout: ViewLayout,
+    filter: String,
     order: u32,
 }
 
@@ -56,6 +60,11 @@ fn view_title(value: &str) -> DomainResult<String> {
     title(value)
 }
 
+fn view_filter(source: &str, at: Timestamp) -> DomainResult<String> {
+    TaskFilter::parse(source, Offset::UTC.to_datetime(at).date())?;
+    Ok(source.trim().to_owned())
+}
+
 impl ProjectView {
     /// The first live view in (order, id) order is the project's landing view.
     pub fn defaults(project: &ProjectHeader, first: ViewLayout) -> DomainResult<[Self; 3]> {
@@ -71,6 +80,7 @@ impl ProjectView {
                 project.id(),
                 name,
                 layout,
+                "",
                 order,
             )
         };
@@ -92,12 +102,14 @@ impl ProjectView {
         project_id: Uuid,
         name: &str,
         layout: ViewLayout,
+        filter: &str,
         order: u32,
     ) -> DomainResult<Self> {
         Ok(Self {
             record,
             project_id,
             title: view_title(name)?,
+            filter: view_filter(filter, record.updated_at())?,
             layout,
             order,
         })
@@ -121,6 +133,10 @@ impl ProjectView {
 
     pub fn layout(&self) -> ViewLayout {
         self.layout
+    }
+
+    pub fn filter(&self) -> &str {
+        &self.filter
     }
 
     pub fn order(&self) -> u32 {
@@ -149,6 +165,7 @@ impl ProjectView {
             project.id(),
             &input.title,
             input.layout,
+            &input.filter,
             order,
         )
     }
@@ -191,6 +208,11 @@ impl ProjectView {
                     ));
                 }
                 let name = patch.title.as_deref().map(view_title).transpose()?;
+                let filter = patch
+                    .filter
+                    .as_deref()
+                    .map(|s| view_filter(s, edit.at))
+                    .transpose()?;
                 let layout = patch.layout.unwrap_or(self.layout);
                 let order = patch.order.unwrap_or(self.order);
                 let reordered = order != self.order;
@@ -199,10 +221,14 @@ impl ProjectView {
                 }
                 let changed = reordered
                     || layout != self.layout
+                    || filter.as_ref().is_some_and(|s| *s != self.filter)
                     || name.as_ref().is_some_and(|s| *s != self.title);
                 self.record = self.record.checked(edit, changed)?;
                 if let Some(name) = name {
                     self.title = name;
+                }
+                if let Some(filter) = filter {
+                    self.filter = filter;
                 }
                 self.layout = layout;
                 self.order = order;
@@ -243,6 +269,7 @@ mod tests {
                 assert_eq!(view.project_id(), project.id());
                 assert_eq!(view.title(), title);
                 assert_eq!(view.order(), order);
+                assert_eq!(view.filter(), "");
                 assert_eq!(view.record().revision(), 1);
                 assert_eq!(view.record().owner(), project.record().owner());
                 assert_eq!(view.record().created_at(), project.record().created_at());
@@ -262,6 +289,7 @@ mod tests {
                 title: Some(title),
                 order: Some(9),
                 layout: Some(ViewLayout::Board),
+                filter: Some("is:open".into()),
             };
             assert!(
                 view.apply(&project, edit, ViewChange::Update(patch), 3)
@@ -296,12 +324,36 @@ mod tests {
     }
 
     #[test]
+    fn filters_validate_before_trimming_and_changing_the_view() -> DomainResult<()> {
+        let project = project()?;
+        let [mut view, ..] = ProjectView::defaults(&project, ViewLayout::Table)?;
+        let original = view.clone();
+        let edit = view.record().edit();
+        for source in [
+            " ".repeat(2049),
+            "due:2026-02-29".into(),
+            "is:open\0".into(),
+        ] {
+            let patch = ViewPatch {
+                order: Some(9),
+                filter: Some(source),
+                ..ViewPatch::default()
+            };
+            let result = view.apply(&project, edit, ViewChange::Update(patch), 3);
+            assert_eq!(result.unwrap_err().code(), "VALIDATION_ERROR");
+            assert_eq!(view, original);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn append_never_wraps_the_last_order() -> DomainResult<()> {
         let project = project()?;
         let edit = project.record().edit();
         let input = NewView {
             title: "Backlog".into(),
             layout: ViewLayout::Board,
+            filter: String::new(),
             order: None,
         };
         assert_eq!(

@@ -7,13 +7,14 @@ mod sql;
 
 use milestones_core::{
     DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectView, Record,
-    TaskFilter, TaskMove, TaskPositions, TaskStatus, WorkHeader,
+    TaskMove, TaskPositions, TaskStatus, ViewFilter, WorkHeader,
 };
 use sqlx::{Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::record::HeaderRow;
 use crate::repositories::views::row::ViewRow;
+use crate::repositories::views::sql::FILTER;
 use crate::repositories::views::{check, write_error};
 use crate::repositories::work::{WorkRow, parse_status, status};
 use crate::repositories::{
@@ -43,28 +44,36 @@ macro_rules! ordering {
                 owner: Uuid,
                 project: Uuid,
                 view: Uuid,
-                filter: &TaskFilter,
+                filter: ViewFilter,
                 page: PaginationOptions,
             ) -> DomainResult<(i64, PaginatedResult<WorkHeader>)> {
                 let mut tx = self.pool.begin_with($read).await.map_err(read_error)?;
-                let cache = filter.clauses().is_empty();
-                let mut count = QueryBuilder::<$db>::new(sql::COUNT);
-                filter::apply(&mut count, filter, Self::DATE_CAST);
-                count.push(sql::VIEW).push_bind(owner)
-                    .push(" AND v.project_id = ").push_bind(project)
-                    .push(" AND v.id = ").push_bind(view);
-                let (revision, total) = count.build_query_as::<(i64, i64)>()
-                    .persistent(cache)
+                // The expression, revision, total and page must share a single snapshot.
+                let (revision, source) = sqlx::query_as::<_, (i64, String)>(FILTER)
+                    .bind(owner)
+                    .bind(project)
+                    .bind(view)
                     .fetch_optional(&mut *tx)
                     .await
                     .map_err(read_error)?
                     .ok_or_else(|| missing(view))?;
+                let filter = filter.resolve(&source)
+                    .map_err(|err| DomainError::internal("database.views.filter.invalid", err))?;
+                let cache = filter.clauses().is_empty();
+                let mut count = QueryBuilder::<$db>::new(sql::COUNT);
+                count.push_bind(owner).push(" AND w.project_id = ").push_bind(project);
+                filter::apply(&mut count, &filter, Self::DATE_CAST);
+                let total = count.build_query_scalar::<i64>()
+                    .persistent(cache)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(read_error)?;
 
                 let mut tasks = QueryBuilder::<$db>::new(Self::ORDERED);
                 tasks.push_bind(view)
                     .push(" AND o.task_id = w.id WHERE w.kind = 'task' AND r.deleted_at IS NULL AND w.owner_id = ")
                     .push_bind(owner).push(" AND w.project_id = ").push_bind(project);
-                filter::apply(&mut tasks, filter, Self::DATE_CAST);
+                filter::apply(&mut tasks, &filter, Self::DATE_CAST);
                 tasks.push(sql::ORDER)
                     .push(" LIMIT ").push_bind(i64::from(page.limit))
                     .push(" OFFSET ").push_bind(i64::from(page.offset));
