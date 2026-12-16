@@ -2,17 +2,23 @@ import {
   type CreateGoalRequest,
   type CreateProjectRequest,
   type CreateTaskRequest,
+  type CreateViewRequest,
   createGoalRequestSchema,
   createProjectRequestSchema,
   createTaskRequestSchema,
+  createViewRequestSchema,
   detailsResponseSchema,
   goalSchema,
   listResponseSchema,
   type PatchTaskRequest,
+  type PatchViewRequest,
   patchTaskRequestSchema,
+  patchViewRequestSchema,
   projectSchema,
   type TaskDto,
   taskSchema,
+  type ViewDto,
+  viewSchema,
 } from "@milestones/contracts";
 import { type BrowserOptions, browserFetch } from "@web/api/browser";
 import { readError } from "@web/api/errors";
@@ -42,9 +48,11 @@ const projects = "/v1/projects";
 const goalList = listResponseSchema(goalSchema);
 const projectList = listResponseSchema(projectSchema);
 const taskList = listResponseSchema(taskSchema);
+const viewList = listResponseSchema(viewSchema);
 const goalDetails = detailsResponseSchema(goalSchema);
 const projectDetails = detailsResponseSchema(projectSchema);
 const taskDetails = detailsResponseSchema(taskSchema);
+const viewDetails = detailsResponseSchema(viewSchema);
 
 function pageQuery({ limit, offset }: Page) {
   return new URLSearchParams({ limit: String(limit), offset: String(offset) });
@@ -57,7 +65,8 @@ function projectPath(id: string) {
 async function planningResponse(path: string, options: BrowserOptions) {
   const response = await browserFetch(path, options);
   if (!response.ok) throw await readError(response);
-  if (response.status !== (options.method === "POST" ? 201 : 200)) throw new PlanningDataError();
+  const expected = options.method === "POST" ? 201 : options.method === "DELETE" ? 204 : 200;
+  if (response.status !== expected) throw new PlanningDataError();
   return response;
 }
 
@@ -90,6 +99,13 @@ export async function listTasks(projectId: string, page: Page, signal?: AbortSig
   return decode(response, taskList);
 }
 
+export async function listViews(projectId: string, page: Page, signal?: AbortSignal) {
+  const response = await planningResponse(`${projectPath(projectId)}/views?${pageQuery(page)}`, {
+    signal,
+  });
+  return decode(response, viewList);
+}
+
 export async function createGoal(input: CreateGoalRequest, signal?: AbortSignal) {
   const response = await planningResponse(goals, {
     method: "POST",
@@ -115,12 +131,7 @@ export async function createTask(
 ) {
   const body = createTaskRequestSchema.parse(input);
   const path = projectPath(projectId);
-  const project = await planningResponse(path, { signal });
-  const { data } = await decode(project, projectDetails);
-  if (data.archived) throw new PlanningProjectArchivedError();
-  const ifMatch = project.headers.get("ETag");
-  if (ifMatch !== `"${data.revision}"`) throw new PlanningDataError();
-
+  const ifMatch = await openProjectETag(path, signal);
   const response = await planningResponse(`${path}/tasks`, {
     method: "POST",
     body,
@@ -128,6 +139,68 @@ export async function createTask(
     signal,
   });
   return (await decode(response, taskDetails)).data;
+}
+
+async function openProjectETag(path: string, signal?: AbortSignal) {
+  const project = await planningResponse(path, { signal });
+  const { data } = await decode(project, projectDetails);
+  if (data.archived) throw new PlanningProjectArchivedError();
+  const ifMatch = project.headers.get("ETag");
+  if (ifMatch !== `"${data.revision}"`) throw new PlanningDataError();
+
+  return ifMatch;
+}
+
+export async function createView(
+  projectId: string,
+  input: CreateViewRequest,
+  signal?: AbortSignal
+) {
+  const body = createViewRequestSchema.parse(input);
+  const path = projectPath(projectId);
+  const ifMatch = await openProjectETag(path, signal);
+  const response = await planningResponse(`${path}/views`, {
+    method: "POST",
+    body,
+    ifMatch,
+    signal,
+  });
+  return readView(response, projectId);
+}
+
+type ViewVersion = Pick<ViewDto, "id" | "projectId" | "revision">;
+
+function viewPath({ id, projectId }: ViewVersion) {
+  return `${projectPath(projectId)}/views/${viewSchema.shape.id.parse(id)}`;
+}
+
+function viewETag({ revision }: ViewVersion) {
+  return `"${viewSchema.shape.revision.parse(revision)}"`;
+}
+
+async function readView(response: Response, projectId: string, id?: string) {
+  const { data } = await decode(response, viewDetails);
+  if (
+    data.projectId !== projectId ||
+    (id !== undefined && data.id !== id) ||
+    response.headers.get("ETag") !== viewETag(data)
+  )
+    throw new PlanningDataError();
+  return data;
+}
+
+export async function patchView(view: ViewVersion, input: PatchViewRequest, signal?: AbortSignal) {
+  const response = await planningResponse(viewPath(view), {
+    method: "PATCH",
+    body: patchViewRequestSchema.parse(input),
+    ifMatch: viewETag(view),
+    signal,
+  });
+  return readView(response, view.projectId, view.id);
+}
+
+export async function deleteView(view: ViewVersion, signal?: AbortSignal) {
+  await planningResponse(viewPath(view), { method: "DELETE", ifMatch: viewETag(view), signal });
 }
 
 export async function patchTask(

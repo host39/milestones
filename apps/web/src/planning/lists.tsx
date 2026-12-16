@@ -1,8 +1,9 @@
 import type { GoalDto, ProjectDto, TaskDto } from "@milestones/contracts";
+import { planningProjectUrl } from "@web/planning/view-path";
 import { Progress, StatusPill } from "@web/workspace/controls";
 import { GoalCards } from "@web/workspace/home";
 import { formatDate } from "@web/workspace/model";
-import { goalUrl, projectUrl } from "@web/workspace/navigation";
+import { goalUrl } from "@web/workspace/navigation";
 import { ChevronDown, ChevronRight, Folder, House } from "lucide-react";
 import { Link } from "react-router-dom";
 
@@ -25,7 +26,7 @@ export function Tree({ goals, projects, goal, project, close }: Props & { close?
         className={item === project ? "tree-row project-row active" : "tree-row project-row"}
       >
         <Folder size={14} aria-hidden />
-        <Link to={projectUrl(item.id)} onClick={close}>
+        <Link to={planningProjectUrl(item.id)} onClick={close}>
           {item.title}
         </Link>
       </div>
@@ -76,7 +77,7 @@ export function Projects({ goals, projects, goal }: Props) {
   return (
     <div className="project-list">
       {visible.map((item) => (
-        <Link key={item.id} className="project-card" to={projectUrl(item.id)}>
+        <Link key={item.id} className="project-card" to={planningProjectUrl(item.id)}>
           <span className="card-title">
             <strong>{item.title}</strong>
             {item.archived ? (

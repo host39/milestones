@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { GoalDto, ProjectDto, TaskDto } from "@milestones/contracts";
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { projectViews, viewIds } from "./fixtures/views";
 
 const date = "2026-03-25T00:00:00Z";
 const record = { createdAt: date, updatedAt: date, revision: "12", description: "" };
@@ -50,7 +51,7 @@ const task: TaskDto = {
   status: "todo",
 };
 const projectPath = `/web/api/v1/projects/${project.id}`;
-const view = `/#/projects/${project.id}/plan`;
+const view = `/#/projects/${project.id}/views/${viewIds.table}`;
 const list = (items: object[]) => ({ json: { items, total: items.length } });
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 
@@ -70,6 +71,9 @@ test.beforeEach(async ({ page }) => {
     route.fulfill({ headers: { ETag: '"12"' }, json: { data: project } })
   );
   await page.route(`${projectPath}/tasks?*`, (route) => route.fulfill(list([])));
+  await page.route(`${projectPath}/views?*`, (route) =>
+    route.fulfill(list(projectViews(project.id)))
+  );
 });
 
 test("creates linked items, reopens the project on reload and signs out on a phone", async ({
@@ -87,7 +91,11 @@ test("creates linked items, reopens the project on reload and signs out on a pho
   await page.route(/\/web\/api\/v1\/projects(?:\?.*)?$/, (route) => {
     if (route.request().method() === "GET")
       return route.fulfill(list(route.request().url().includes("archived=true") ? [] : projects));
-    expect(route.request().postDataJSON()).toEqual({ title: project.title, goalId: goal.id });
+    expect(route.request().postDataJSON()).toEqual({
+      title: project.title,
+      goalId: goal.id,
+      initialLayout: "table",
+    });
     projects.push(project);
     return route.fulfill({ status: 201, json: { data: project } });
   });
@@ -460,7 +468,7 @@ test("rejects tasks outside the selected project and subtasks in a project respo
   await expect(page.getByText(task.title)).toHaveCount(0);
 });
 
-const roadmap = `/#/projects/${project.id}/roadmap`;
+const roadmap = `/#/projects/${project.id}/views/${viewIds.roadmap}`;
 const scheduled = { ...task, start: "2026-12-14", end: "2026-12-19" };
 
 async function schedule(page: Page, initial: TaskDto = scheduled) {

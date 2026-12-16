@@ -1,19 +1,26 @@
-import type { PatchTaskRequest, ProjectDto, TaskDto } from "@milestones/contracts";
+import type { PatchTaskRequest, ProjectDto, TaskDto, ViewDto } from "@milestones/contracts";
 import type { usePlanning } from "@web/planning/data";
 import { Tasks, taskStatus } from "@web/planning/lists";
 import { ProjectBoard } from "@web/planning/project-board";
 import type { TaskEdit } from "@web/planning/task-editor";
-import { projectUrl } from "@web/workspace/navigation";
+import { ViewEditor } from "@web/planning/view-editor";
+import { viewLayouts } from "@web/planning/view-layout";
+import { planningProjectUrl, planningViewUrl } from "@web/planning/view-path";
 import { Roadmap } from "@web/workspace/roadmap";
-import { Layers, List, SquareKanban } from "lucide-react";
-import { NavLink, useMatch } from "react-router-dom";
+import { Plus } from "lucide-react";
+import { useState } from "react";
+import { Navigate, NavLink, useNavigate } from "react-router-dom";
 
 type Props = {
   project: ProjectDto;
   tasks: TaskDto[];
+  views: ViewDto[];
+  viewId?: string;
   edit: (draft: TaskEdit) => void;
   changeTask: ReturnType<typeof usePlanning>["changeTask"];
   disabled: boolean;
+  refresh: ReturnType<typeof usePlanning>["refresh"];
+  expire: () => void;
 };
 
 function timelineRow(task: TaskDto) {
@@ -29,13 +36,93 @@ function timelineRow(task: TaskDto) {
 
 type Row = ReturnType<typeof timelineRow>;
 
-export function ProjectViews({ project, tasks, edit, changeTask, disabled }: Props) {
-  const roadmap = useMatch("/projects/:projectId/roadmap");
-  const board = useMatch("/projects/:projectId/board");
-  const rows = roadmap ? tasks.map(timelineRow) : [];
+export function ProjectViews({
+  project,
+  tasks,
+  views,
+  viewId,
+  edit,
+  changeTask,
+  disabled,
+  refresh,
+  expire,
+}: Props) {
+  const navigate = useNavigate();
+  const [editing, setEditing] = useState<"new" | ViewDto>();
+  const view = views.find((item) => item.id === viewId);
 
+  if (!viewId && views[0])
+    return <Navigate to={planningViewUrl(project.id, views[0].id)} replace />;
+
+  function saved(id?: string) {
+    setEditing(undefined);
+    if (id === viewId) void refresh();
+    else if (id) navigate(planningViewUrl(project.id, id));
+    else navigate(planningProjectUrl(project.id), { replace: true });
+  }
+
+  return (
+    <>
+      <nav className="view-tabs" aria-label="Views">
+        {views.map((item) => {
+          const Icon = viewLayouts[item.layout].icon;
+          return (
+            <NavLink key={item.id} to={planningViewUrl(project.id, item.id)} end>
+              <Icon size={14} aria-hidden /> {item.title}
+            </NavLink>
+          );
+        })}
+        {!project.archived && (
+          <button type="button" disabled={disabled} onClick={() => setEditing("new")}>
+            <Plus size={14} aria-hidden /> New View
+          </button>
+        )}
+        {!project.archived && view && (
+          <button type="button" disabled={disabled} onClick={() => setEditing(view)}>
+            Edit View
+          </button>
+        )}
+      </nav>
+      {view ? (
+        <ProjectLayout
+          layout={view.layout}
+          archived={project.archived}
+          disabled={disabled}
+          tasks={tasks}
+          edit={edit}
+          changeTask={changeTask}
+        />
+      ) : (
+        <p className="empty">{viewId ? "This view could not be found." : "No saved views."}</p>
+      )}
+      {editing && (
+        <ViewEditor
+          project={project}
+          initial={editing === "new" ? undefined : editing}
+          canDelete={views.length > 1}
+          close={() => setEditing(undefined)}
+          saved={saved}
+          refresh={refresh}
+          expire={expire}
+        />
+      )}
+    </>
+  );
+}
+
+function ProjectLayout({
+  layout,
+  archived,
+  disabled,
+  tasks,
+  edit,
+  changeTask,
+}: Pick<Props, "disabled" | "tasks" | "edit" | "changeTask"> & {
+  layout: ViewDto["layout"];
+  archived: boolean;
+}) {
   function open({ task }: Row) {
-    if (!disabled && !project.archived) edit({ initial: task });
+    if (!disabled && !archived) edit({ initial: task });
   }
 
   async function reschedule({ task, start, due }: Row) {
@@ -47,44 +134,35 @@ export function ProjectViews({ project, tasks, edit, changeTask, disabled }: Pro
     if (failed) edit(failed);
   }
 
+  if (layout === "roadmap") {
+    const rows = tasks.map(timelineRow);
+    return (
+      <Roadmap
+        tasks={rows}
+        allTasks={rows}
+        disabled={archived}
+        busy={disabled}
+        open={open}
+        dates={open}
+        edit={reschedule}
+      />
+    );
+  }
+  if (layout === "board")
+    return (
+      <ProjectBoard
+        tasks={tasks}
+        edit={edit}
+        changeTask={changeTask}
+        archived={archived}
+        disabled={disabled}
+      />
+    );
   return (
-    <>
-      <nav className="view-tabs" aria-label="Views">
-        <NavLink to={projectUrl(project.id)} end>
-          <List size={14} /> Table
-        </NavLink>
-        <NavLink to={projectUrl(project.id, "board")} end>
-          <SquareKanban size={14} /> Board
-        </NavLink>
-        <NavLink to={projectUrl(project.id, "roadmap")} end>
-          <Layers size={14} /> Roadmap
-        </NavLink>
-      </nav>
-      {roadmap ? (
-        <Roadmap
-          tasks={rows}
-          allTasks={rows}
-          disabled={project.archived}
-          busy={disabled}
-          open={open}
-          dates={open}
-          edit={reschedule}
-        />
-      ) : board ? (
-        <ProjectBoard
-          tasks={tasks}
-          edit={edit}
-          changeTask={changeTask}
-          archived={project.archived}
-          disabled={disabled}
-        />
-      ) : (
-        <Tasks
-          tasks={tasks}
-          edit={project.archived ? undefined : (initial) => edit({ initial })}
-          disabled={disabled}
-        />
-      )}
-    </>
+    <Tasks
+      tasks={tasks}
+      edit={archived ? undefined : (initial) => edit({ initial })}
+      disabled={disabled}
+    />
   );
 }
