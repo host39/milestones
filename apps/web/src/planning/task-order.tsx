@@ -13,6 +13,7 @@ export type OrderProps = {
   refresh: () => void;
   archived: boolean;
   disabled: boolean;
+  filtered: boolean;
 };
 
 // Keep the revisions and neighbors from the same render as the pointer press.
@@ -37,14 +38,22 @@ function moveInput(
   };
 }
 
-export function useTaskOrder({ tasks, view, moveTask, disabled, archived, refresh }: OrderProps) {
+export function useTaskOrder({
+  tasks,
+  view,
+  moveTask,
+  disabled,
+  archived,
+  filtered,
+  refresh,
+}: OrderProps) {
   const [failure, setFailure] = useState<{ tasks: TaskDto[]; message: string }>();
   const issue = failure?.tasks === tasks ? failure.message : undefined;
   const busy = disabled || Boolean(issue);
   const staleMove = `The ${view.layout} changed. Refresh to review the current order.`;
 
   async function move(item: MoveSource, before?: string, status?: TaskDto["status"]) {
-    if (busy || archived || view.id !== item.view.id) return;
+    if (busy || archived || filtered || view.id !== item.view.id) return;
     const input = moveInput(item, before, status);
     if (input === null) return setFailure({ tasks, message: staleMove });
     if (!input) return;

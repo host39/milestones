@@ -10,7 +10,7 @@ import { Appearance, type AppearanceSettings, Shortcuts } from "@web/workspace/d
 import { AccountMenu, goalUrl } from "@web/workspace/navigation";
 import { Layers, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { Link, useLocation, useMatch, useNavigate } from "react-router-dom";
+import { Link, useLocation, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 
 const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
 
@@ -71,6 +71,8 @@ function Page({
   setAppearance: (settings: AppearanceSettings) => void;
 }) {
   const navigate = useNavigate();
+  const [search, setSearch] = useSearchParams();
+  const filter = viewId ? (search.get("filter") ?? "").trim() : "";
   const [editing, setEditing] = useState<TaskEdit>();
   const [dialog, setDialog] = useState<"settings" | "help" | "picker">();
   const [create, setCreate] = useState<Kind>();
@@ -82,9 +84,11 @@ function Page({
   const { data, status, refresh, expire, changeTask, moveTask } = usePlanning(
     projectId,
     viewId,
+    filter,
     recheckAccount
   );
-  const { goals = [], projects = [], project, tasks = [], views = [] } = data ?? {};
+  const { goals = [], projects = [], project, views = [] } = data ?? {};
+  const current = data?.filter === filter;
   const goal = goals.find((item) => item.id === (goalId ?? project?.goalId));
   const title = project?.title ?? goal?.title ?? "Home";
   useShortcuts(setDialog);
@@ -96,6 +100,13 @@ function Page({
   };
   const close = () => setDialog(undefined);
   const tree = { goals, projects, goal, project };
+
+  function applyFilter(query: string) {
+    const next = new URLSearchParams(search);
+    if (query) next.set("filter", query);
+    else next.delete("filter");
+    setSearch(next);
+  }
 
   function add(kind: Kind) {
     return (
@@ -125,9 +136,13 @@ function Page({
       return (
         <ProjectViews
           project={project}
-          tasks={tasks}
+          tasks={current ? data?.tasks : undefined}
           views={views}
           viewId={viewId}
+          filter={filter}
+          filterError={current ? data?.filterError : undefined}
+          applyFilter={applyFilter}
+          saving={status === "saving"}
           edit={setEditing}
           changeTask={changeTask}
           moveTask={moveTask}
@@ -277,6 +292,11 @@ function useShortcuts(setDialog: (dialog: "help") => void) {
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       if (event.altKey || event.metaKey || event.ctrlKey || document.querySelector("dialog[open]"))
+        return;
+      if (
+        event.target instanceof HTMLElement &&
+        event.target.closest("input, textarea, select, [contenteditable]")
+      )
         return;
       if (event.key === "?") setDialog("help");
       if (event.key.toLowerCase() === "h") navigate("/");

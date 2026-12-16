@@ -1,9 +1,11 @@
 import type { PatchTaskRequest, ProjectDto, TaskDto, ViewDto } from "@milestones/contracts";
+import type { ApiError } from "@web/api/errors";
 import type { usePlanning } from "@web/planning/data";
 import { taskStatus } from "@web/planning/lists";
 import { ProjectBoard } from "@web/planning/project-board";
 import { ProjectTable } from "@web/planning/project-table";
 import type { TaskEdit } from "@web/planning/task-editor";
+import { TaskFilter } from "@web/planning/task-filter";
 import { ViewEditor } from "@web/planning/view-editor";
 import { viewLayouts } from "@web/planning/view-layout";
 import { planningProjectUrl, planningViewUrl } from "@web/planning/view-path";
@@ -14,9 +16,13 @@ import { Navigate, NavLink, useNavigate } from "react-router-dom";
 
 type Props = {
   project: ProjectDto;
-  tasks: TaskDto[];
+  tasks?: TaskDto[];
   views: ViewDto[];
   viewId?: string;
+  filter: string;
+  filterError?: ApiError;
+  applyFilter: (query: string) => void;
+  saving: boolean;
   edit: (draft: TaskEdit) => void;
   changeTask: ReturnType<typeof usePlanning>["changeTask"];
   moveTask: ReturnType<typeof usePlanning>["moveTask"];
@@ -43,6 +49,10 @@ export function ProjectViews({
   tasks,
   views,
   viewId,
+  filter,
+  filterError,
+  applyFilter,
+  saving,
   edit,
   changeTask,
   moveTask,
@@ -86,18 +96,28 @@ export function ProjectViews({
           </button>
         )}
       </nav>
-      {view ? (
-        <ProjectLayout
-          view={view}
-          archived={project.archived}
-          disabled={disabled}
-          tasks={tasks}
-          edit={edit}
-          changeTask={changeTask}
-          moveTask={moveTask}
-          refresh={refresh}
-        />
-      ) : (
+      {view && (
+        <TaskFilter query={filter} error={filterError} apply={applyFilter} disabled={saving} />
+      )}
+      {view &&
+        tasks &&
+        !filterError &&
+        (filter && !tasks.length ? (
+          <p className="empty">No tasks match this filter.</p>
+        ) : (
+          <ProjectLayout
+            view={view}
+            archived={project.archived}
+            disabled={disabled}
+            tasks={tasks}
+            edit={edit}
+            changeTask={changeTask}
+            moveTask={moveTask}
+            refresh={refresh}
+            filtered={Boolean(filter)}
+          />
+        ))}
+      {!view && (
         <p className="empty">{viewId ? "This view could not be found." : "No saved views."}</p>
       )}
       {editing && (
@@ -124,9 +144,12 @@ function ProjectLayout({
   changeTask,
   moveTask,
   refresh,
-}: Pick<Props, "disabled" | "tasks" | "edit" | "changeTask" | "moveTask" | "refresh"> & {
+  filtered,
+}: Pick<Props, "disabled" | "edit" | "changeTask" | "moveTask" | "refresh"> & {
+  tasks: TaskDto[];
   view: ViewDto;
   archived: boolean;
+  filtered: boolean;
 }) {
   function open({ task }: Row) {
     if (!disabled && !archived) edit({ initial: task });
@@ -165,6 +188,7 @@ function ProjectLayout({
       refresh={refresh}
       archived={archived}
       disabled={disabled}
+      filtered={filtered}
     />
   );
 }

@@ -47,6 +47,7 @@ async function collect<T extends { id: string }>(read: ReadPage<T>, signal: Abor
 async function load(
   projectId: string | undefined,
   viewId: string | undefined,
+  filter: string,
   signal: AbortSignal
 ) {
   const [goals, active, archived] = await Promise.all([
@@ -63,12 +64,35 @@ async function load(
     : [];
   if (views.some((view) => view.projectId !== projectId)) throw new PlanningDataError();
   const view = views.find((item) => item.id === viewId);
-  const tasks = view
-    ? await collect((page, signal) => listViewTasks(view, page, signal), signal)
-    : [];
+  const { tasks, filterError } = view ? await loadTasks(view, filter, signal) : { tasks: [] };
   if (tasks.some((task) => task.projectId !== projectId || task.parentTaskId !== null))
     throw new PlanningDataError();
-  return { goals, projects, project, tasks, views };
+  return { goals, projects, project, tasks, views, filter, filterError };
+}
+
+async function loadTasks(
+  view: ViewDto,
+  filter: string,
+  signal: AbortSignal
+): Promise<{ tasks: TaskDto[]; filterError?: ApiError }> {
+  try {
+    return {
+      tasks: await collect(
+        (page, signal) => listViewTasks(view, { ...page, filter }, signal),
+        signal
+      ),
+    };
+  } catch (error) {
+    if (
+      filter &&
+      error instanceof ApiError &&
+      error.status === 400 &&
+      error.code === "VALIDATION_ERROR" &&
+      error.field === "filter"
+    )
+      return { tasks: [], filterError: error };
+    throw error;
+  }
 }
 
 export function unauthorized(error: unknown) {
@@ -78,6 +102,7 @@ export function unauthorized(error: unknown) {
 export function usePlanning(
   projectId: string | undefined,
   viewId: string | undefined,
+  filter: string,
   recheck: () => void
 ) {
   const [data, setData] = useState<Awaited<ReturnType<typeof load>>>();
@@ -99,7 +124,7 @@ export function usePlanning(
     try {
       // Bound the entire paginated refresh, even if each page is individually fast.
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(60000)]);
-      const next = await load(projectId, viewId, signal);
+      const next = await load(projectId, viewId, filter, signal);
       if (request.signal.aborted) return;
       setData(next);
       setStatus("ready");
@@ -112,7 +137,7 @@ export function usePlanning(
     } finally {
       if (pending.current === request) pending.current = null;
     }
-  }, [projectId, viewId, expire]);
+  }, [projectId, viewId, filter, expire]);
 
   useEffect(() => {
     void refresh();
@@ -127,6 +152,8 @@ export function usePlanning(
       pending.current ||
       status !== "ready" ||
       data?.project?.archived !== false ||
+      data.filter !== filter ||
+      data.filterError ||
       task.projectId !== projectId
     )
       return;
@@ -151,7 +178,7 @@ export function usePlanning(
   }
 
   function moveTask(view: ViewDto, task: TaskDto, input: MoveTaskRequest) {
-    if (view.projectId !== projectId || view.id !== viewId) return;
+    if (filter || view.projectId !== projectId || view.id !== viewId) return;
     return saveTaskChange(task, (signal) => moveViewTask(view, task.id, input, signal));
   }
 

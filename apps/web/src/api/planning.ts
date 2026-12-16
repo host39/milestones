@@ -111,8 +111,14 @@ export async function listViews(projectId: string, page: Page, signal?: AbortSig
   return decode(response, viewList);
 }
 
-export async function listViewTasks(view: ViewVersion, page: Page, signal?: AbortSignal) {
-  const response = await planningResponse(`${viewPath(view)}/tasks?${pageQuery(page)}`, { signal });
+export async function listViewTasks(
+  view: ViewVersion,
+  page: Page & { filter: string },
+  signal?: AbortSignal
+) {
+  const query = pageQuery(page);
+  if (page.filter) query.set("filter", page.filter);
+  const response = await planningResponse(`${viewPath(view)}/tasks?${query}`, { signal });
   if (response.headers.get("X-View-Revision") !== view.revision) throw new PlanningDataError();
   return decode(response, taskList);
 }
