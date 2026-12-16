@@ -1,0 +1,29 @@
+meta {
+  name: 12-02 Anonymous Ordered Tasks
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/api/v1/projects/018d0000-0000-7000-8000-000000000003/views/018d0000-0000-7000-8000-000000000004/tasks
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-ordered-tasks
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-ordered-tasks
+}
+
+docs {
+  **Endpoint:** GET /api/v1/projects/{projectId}/views/{viewId}/tasks
+
+  **This test verifies:** Listing tasks in saved-view order requires authentication.
+}
