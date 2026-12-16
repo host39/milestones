@@ -8,10 +8,6 @@ use axum::response::Response;
 
 use crate::request_id;
 
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "each tracing macro expands into several branches; the match itself is flat"
-)]
 pub async fn request_logger(request: Request, next: Next) -> Response {
     let method = request.method().to_string();
     let path = request.uri().path().to_owned();
