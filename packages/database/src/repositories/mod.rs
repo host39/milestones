@@ -6,11 +6,14 @@
 
 mod attachments;
 mod goals;
+mod labels;
 mod projects;
 mod record;
 mod work;
+mod work_scope;
 
 pub use crate::repositories::attachments::{PgAttachmentRepository, SqliteAttachmentRepository};
 pub use crate::repositories::goals::{PgGoalRepository, SqliteGoalRepository};
+pub use crate::repositories::labels::{PgLabelRepository, SqliteLabelRepository};
 pub use crate::repositories::projects::{PgProjectRepository, SqliteProjectRepository};
 pub use crate::repositories::work::{PgWorkRepository, SqliteWorkRepository};

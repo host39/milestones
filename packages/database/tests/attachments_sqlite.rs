@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    Attachment, AttachmentFields, AttachmentScope, AttachmentService, AttachmentTarget,
-    DomainError, DomainResult, Edit, PaginationOptions, ProjectFields, ProjectService, Record,
-    WorkFields, WorkParent, WorkService,
+    Attachment, AttachmentFields, AttachmentService, AttachmentTarget, DomainError, DomainResult,
+    Edit, PaginationOptions, ProjectFields, ProjectService, Record, WorkFields, WorkParent,
+    WorkScope, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -131,24 +131,24 @@ impl Services {
             .await?;
         Ok(Hierarchy {
             project_id,
-            task: AttachmentScope {
+            task: WorkScope {
                 parent: WorkParent::Project(project_id),
                 item_id: task.id(),
             },
-            leaf: AttachmentScope {
+            leaf: WorkScope {
                 parent: leaf_parent,
                 item_id: leaf.id(),
             },
         })
     }
 
-    async fn attach(&self, scope: AttachmentScope, file_name: &str) -> DomainResult<Attachment> {
+    async fn attach(&self, scope: WorkScope, file_name: &str) -> DomainResult<Attachment> {
         self.attachments
             .create(OWNER, scope, None, at(3), file(file_name))
             .await
     }
 
-    async fn delete_work(&self, scope: AttachmentScope, time: i64) -> DomainResult<()> {
+    async fn delete_work(&self, scope: WorkScope, time: i64) -> DomainResult<()> {
         let item = self.work.get(OWNER, scope.parent, scope.item_id).await?;
         self.work
             .delete(scope.parent, edit(item.record(), time))
@@ -159,8 +159,8 @@ impl Services {
 #[derive(Clone, Copy)]
 struct Hierarchy {
     project_id: Uuid,
-    task: AttachmentScope,
-    leaf: AttachmentScope,
+    task: WorkScope,
+    leaf: WorkScope,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::FromRow)]
@@ -263,11 +263,11 @@ async fn sqlite_attachment_crud_is_scoped_and_keeps_parent_revisions_unchanged()
             .code(),
         "ENTITY_NOT_FOUND"
     );
-    let wrong_kind = AttachmentScope {
+    let wrong_kind = WorkScope {
         parent: row.task.parent,
         item_id: row.leaf.item_id,
     };
-    let wrong_parent = AttachmentScope {
+    let wrong_parent = WorkScope {
         parent: other.leaf.parent,
         item_id: row.leaf.item_id,
     };

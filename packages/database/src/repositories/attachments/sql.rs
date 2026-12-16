@@ -1,3 +1,5 @@
+use crate::repositories::work_scope::live_target;
+
 pub(crate) const INSERT_RECORD: &str =
     "INSERT INTO records (id, owner_id, kind, created_at, updated_at)
      VALUES ($1, $2, 'attachment', $3, $3)";
@@ -11,21 +13,6 @@ pub(crate) const UPDATE_RECORD: &str =
 pub(crate) const UPDATE: &str =
     "UPDATE attachments SET file_name = $5, media_type = $6, byte_size = $7
      WHERE id = $1 AND owner_id = $2 AND project_id = $3 AND work_id = $4";
-
-macro_rules! live_target {
-    () => {
-        "EXISTS (
-            SELECT 1 FROM work_items w JOIN records r USING (owner_id, id, kind)
-            JOIN records p ON p.id = w.project_id AND p.owner_id = w.owner_id AND p.kind = 'project'
-            WHERE w.owner_id = $1 AND w.project_id = $2 AND w.parent_id IS NOT DISTINCT FROM $3
-              AND w.id = $4 AND r.deleted_at IS NULL AND p.deleted_at IS NULL
-              AND ($3 IS NULL OR EXISTS (
-                  SELECT 1 FROM records t WHERE t.owner_id = $1 AND t.id = $3
-                    AND t.kind = 'task' AND t.deleted_at IS NULL))) "
-    };
-}
-
-pub(crate) const TARGET: &str = concat!("SELECT ", live_target!());
 
 macro_rules! scope {
     () => {

@@ -8,7 +8,7 @@ CREATE TABLE records (
   revision   bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
   id         uuid   PRIMARY KEY,
   owner_id   uuid   NOT NULL CHECK (owner_id <> '00000000-0000-0000-0000-000000000000'),
-  kind       text   NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask', 'attachment')),
+  kind       text   NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask', 'attachment', 'label', 'label_assignment')),
   CHECK ((get_byte(uuid_send(id), 6) >> 4) = 7 AND (get_byte(uuid_send(id), 8) & 192) = 128),
   CHECK (created_at <= updated_at),
   CHECK (deleted_at IS NULL OR deleted_at = updated_at),
@@ -99,3 +99,51 @@ CREATE TABLE attachments (
 );
 
 CREATE INDEX attachments_work_idx ON attachments (owner_id, project_id, work_id, id);
+
+CREATE TABLE labels (
+  color       integer NOT NULL CHECK (color BETWEEN 0 AND 16777215),
+  id          uuid    PRIMARY KEY,
+  owner_id    uuid    NOT NULL,
+  project_id  uuid,
+  kind        text    NOT NULL DEFAULT 'label' CHECK (kind = 'label'),
+  name        text    NOT NULL CHECK (btrim(name) <> ''),
+  description text    NOT NULL DEFAULT '',
+  UNIQUE (owner_id, id),
+  FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+  FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id)
+);
+
+CREATE INDEX labels_project_idx ON labels (owner_id, project_id, id);
+
+CREATE TABLE label_assignments (
+  id         uuid    PRIMARY KEY,
+  owner_id   uuid    NOT NULL,
+  project_id uuid    NOT NULL,
+  work_id    uuid    NOT NULL,
+  label_id   uuid    NOT NULL,
+  active     boolean NOT NULL DEFAULT true,
+  kind       text    NOT NULL DEFAULT 'label_assignment' CHECK (kind = 'label_assignment'),
+  work_kind  text    NOT NULL CHECK (work_kind IN ('task', 'subtask')),
+  FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+  FOREIGN KEY (owner_id, label_id) REFERENCES labels (owner_id, id),
+  FOREIGN KEY (owner_id, project_id, work_id, work_kind)
+    REFERENCES work_items (owner_id, project_id, id, kind)
+);
+
+CREATE UNIQUE INDEX label_assignments_live_idx ON label_assignments (owner_id, work_id, label_id) WHERE active;
+CREATE INDEX label_assignments_work_idx ON label_assignments (owner_id, project_id, work_id, id) WHERE active;
+CREATE INDEX label_assignments_label_idx ON label_assignments (owner_id, label_id, id) WHERE active;
+
+-- A partial index cannot reference records.deleted_at directly. Retiring the
+-- assignment record releases its pair atomically, including on bulk deletion.
+CREATE FUNCTION deactivate_label_assignment() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE label_assignments SET active = false WHERE id = NEW.id;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER deactivate_label_assignment
+AFTER UPDATE OF deleted_at ON records
+FOR EACH ROW WHEN (NEW.kind = 'label_assignment' AND OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL)
+EXECUTE FUNCTION deactivate_label_assignment();

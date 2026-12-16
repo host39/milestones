@@ -7,13 +7,14 @@ mod sql;
 use async_trait::async_trait;
 use jiff::Timestamp;
 use milestones_core::{
-    Attachment, AttachmentFields, AttachmentRepository, AttachmentScope, AttachmentTarget,
-    DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, Record,
+    Attachment, AttachmentFields, AttachmentRepository, AttachmentTarget, DomainError,
+    DomainResult, Edit, PaginatedResult, PaginationOptions, Record, WorkScope,
 };
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::record::{stale, validate_create, validate_save};
+use crate::repositories::work_scope::{TARGET, scoped};
 
 #[derive(sqlx::FromRow)]
 struct AttachmentRow {
@@ -32,7 +33,7 @@ fn invalid(error: impl Into<milestones_core::BoxError>) -> DomainError {
 }
 
 impl AttachmentRow {
-    fn restore(self, scope: AttachmentScope) -> DomainResult<Attachment> {
+    fn restore(self, scope: WorkScope) -> DomainResult<Attachment> {
         let record = Record::restore(
             self.owner_id,
             self.id,
@@ -62,18 +63,8 @@ fn write_error(error: sqlx::Error) -> DomainError {
     }
 }
 
-fn missing(scope: AttachmentScope) -> DomainError {
+fn missing(scope: WorkScope) -> DomainError {
     DomainError::not_found("Work item", scope.item_id.to_string())
-}
-
-macro_rules! scoped {
-    ($query:expr,$owner:expr,$scope:ident) => {
-        $query
-            .bind($owner)
-            .bind($scope.parent.project_id())
-            .bind($scope.parent.task_id())
-            .bind($scope.item_id)
-    };
 }
 
 macro_rules! metadata {
@@ -114,7 +105,7 @@ macro_rules! attachment_repository {
             async fn begin(
                 &self,
                 owner: Uuid,
-                scope: AttachmentScope,
+                scope: WorkScope,
                 item: &Attachment,
             ) -> DomainResult<Transaction<'static, $db>> {
                 if scope.target() != item.target() {
@@ -132,7 +123,7 @@ macro_rules! attachment_repository {
                 .await
                 .map_err(write_error)?
                 .ok_or_else(|| missing(scope))?;
-                let live = scoped!(sqlx::query_scalar::<_, bool>(sql::TARGET), owner, scope)
+                let live = scoped!(sqlx::query_scalar::<_, bool>(TARGET), owner, scope)
                     .fetch_one(&mut *tx)
                     .await
                     .map_err(write_error)?;
@@ -177,7 +168,7 @@ macro_rules! attachment_repository {
             async fn create(
                 &self,
                 owner: Uuid,
-                scope: AttachmentScope,
+                scope: WorkScope,
                 item: &Attachment,
             ) -> DomainResult<()> {
                 validate_create(owner, item.record(), "attachment")?;
@@ -204,7 +195,7 @@ macro_rules! attachment_repository {
             async fn get(
                 &self,
                 owner: Uuid,
-                scope: AttachmentScope,
+                scope: WorkScope,
                 id: Uuid,
             ) -> DomainResult<Option<Attachment>> {
                 let row = scoped!(sqlx::query_as::<_, AttachmentRow>(sql::GET), owner, scope)
@@ -218,7 +209,7 @@ macro_rules! attachment_repository {
             async fn list(
                 &self,
                 owner: Uuid,
-                scope: AttachmentScope,
+                scope: WorkScope,
                 page: PaginationOptions,
             ) -> DomainResult<PaginatedResult<Attachment>> {
                 let rows = scoped!(sqlx::query_as::<_, AttachmentRow>(sql::LIST), owner, scope)
@@ -242,7 +233,7 @@ macro_rules! attachment_repository {
 
             async fn save(
                 &self,
-                scope: AttachmentScope,
+                scope: WorkScope,
                 edit: Edit,
                 item: &Attachment,
             ) -> DomainResult<()> {

@@ -1,29 +1,23 @@
 use async_trait::async_trait;
 use uuid::Uuid;
 
-use crate::{Attachment, AttachmentScope, DomainResult, Edit, PaginatedResult, PaginationOptions};
+use crate::{Attachment, DomainResult, Edit, PaginatedResult, PaginationOptions, WorkScope};
 
 /// Attachment writes validate the live path under the same lock used by hierarchy deletion.
 #[async_trait]
 pub trait AttachmentRepository: Send + Sync {
-    async fn create(
-        &self,
-        owner: Uuid,
-        scope: AttachmentScope,
-        item: &Attachment,
-    ) -> DomainResult<()>;
+    async fn create(&self, owner: Uuid, scope: WorkScope, item: &Attachment) -> DomainResult<()>;
     async fn get(
         &self,
         owner: Uuid,
-        scope: AttachmentScope,
+        scope: WorkScope,
         id: Uuid,
     ) -> DomainResult<Option<Attachment>>;
     async fn list(
         &self,
         owner: Uuid,
-        scope: AttachmentScope,
+        scope: WorkScope,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Attachment>>;
-    async fn save(&self, scope: AttachmentScope, edit: Edit, item: &Attachment)
-    -> DomainResult<()>;
+    async fn save(&self, scope: WorkScope, edit: Edit, item: &Attachment) -> DomainResult<()>;
 }

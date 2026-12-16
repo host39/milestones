@@ -27,7 +27,7 @@ fn title(value: &str) -> DomainResult<String> {
     Ok(value.to_owned())
 }
 
-fn validate_text(field: &str, text: &str) -> DomainResult<()> {
+pub(super) fn validate_text(field: &str, text: &str) -> DomainResult<()> {
     if text.contains('\0') {
         return Err(
             DomainError::validation("Remove null characters from the text.").with_field(field),

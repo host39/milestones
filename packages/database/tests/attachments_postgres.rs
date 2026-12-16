@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    AttachmentFields, AttachmentScope, AttachmentService, AttachmentTarget, DomainResult, Edit,
-    PaginationOptions, ProjectFields, ProjectService, Record, WorkFields, WorkParent, WorkService,
+    AttachmentFields, AttachmentService, AttachmentTarget, DomainResult, Edit, PaginationOptions,
+    ProjectFields, ProjectService, Record, WorkFields, WorkParent, WorkScope, WorkService,
 };
 use milestones_database::repositories::{
     PgAttachmentRepository, PgProjectRepository, PgWorkRepository,
@@ -42,8 +42,8 @@ struct Fixture {
     projects: ProjectService,
     work: WorkService,
     files: AttachmentService,
-    task: AttachmentScope,
-    leaf: AttachmentScope,
+    task: WorkScope,
+    leaf: WorkScope,
 }
 
 async fn fixture(pool: &PgPool) -> DomainResult<Fixture> {
@@ -93,11 +93,11 @@ async fn fixture(pool: &PgPool) -> DomainResult<Fixture> {
         projects,
         work,
         files,
-        task: AttachmentScope {
+        task: WorkScope {
             parent,
             item_id: task.id(),
         },
-        leaf: AttachmentScope {
+        leaf: WorkScope {
             parent: steps,
             item_id: leaf.id(),
         },
@@ -136,11 +136,11 @@ async fn metadata_round_trips_with_live_typed_owner_scope(pool: PgPool) -> TestR
         files.list(OWNER, leaf, page).await?.items,
         std::slice::from_ref(&file)
     );
-    let wrong_kind = AttachmentScope {
+    let wrong_kind = WorkScope {
         item_id: leaf.item_id,
         ..task
     };
-    let wrong_parent = AttachmentScope {
+    let wrong_parent = WorkScope {
         parent: WorkParent::Task {
             project_id: task.parent.project_id(),
             task_id: Uuid::now_v7(),

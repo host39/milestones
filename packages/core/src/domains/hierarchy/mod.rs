@@ -15,11 +15,13 @@ mod services;
 
 pub use crate::domains::hierarchy::dependencies::{Dependency, DependencyId, DependencyTarget};
 pub use crate::domains::hierarchy::repositories::{
-    AttachmentRepository, GoalRepository, ProjectRepository, ProjectScope, WorkRepository,
+    AttachmentRepository, GoalRepository, LabelRepository, ProjectRepository, ProjectScope,
+    WorkRepository,
 };
 pub use crate::domains::hierarchy::resources::{
-    Attachment, AttachmentFields, AttachmentScope, AttachmentTarget, Label, LabelScope,
+    Attachment, AttachmentFields, AttachmentTarget, Label, LabelAssignment, LabelFields,
+    LabelScope, WorkScope,
 };
 pub use crate::domains::hierarchy::services::{
-    AttachmentService, GoalService, ProjectService, WorkService,
+    AttachmentService, GoalService, LabelService, ProjectService, WorkService,
 };
