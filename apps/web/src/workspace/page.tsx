@@ -46,6 +46,51 @@ function selector(value: string | null) {
   return value ? value.split(",") : [];
 }
 
+function resolvePage(
+  data: Workspace,
+  pathname: string,
+  { goalId, projectId, taskId }: { goalId?: string; projectId?: string; taskId?: string },
+  params: URLSearchParams
+) {
+  const selected = {
+    goals: selector(params.get("goals")),
+    projects: selector(params.get("projects")),
+  };
+  const selection = pathname === "/selection";
+  const task = data.tasks.find((item) => item.id === (taskId ?? params.get("task")));
+  const parentId = projectId ?? (taskId ? task?.project : undefined);
+  const project = data.projects.find((item) => item.id === parentId);
+  const goal = data.goals.find((item) => item.id === (goalId ?? project?.goal));
+  const home = pathname === "/";
+  const allGoals = pathname === "/goals";
+  const isTask = Boolean(taskId);
+  const views =
+    project?.views ?? (selection && selected.projects.length > 0 ? selectionViews : goalViews);
+  const title = isTask ? task?.title : ((project ?? goal)?.title ?? pageTitle(pathname, selected));
+  return { selected, selection, task, project, goal, home, allGoals, isTask, views, title };
+}
+
+function pageTitle(pathname: string, selected: { goals: string[]; projects: string[] }) {
+  if (pathname !== "/selection") return { "/": "Home", "/goals": "Goals" }[pathname];
+  const count = selected.projects.length || selected.goals.length;
+  const name = selected.projects.length ? "Project" : "Goal";
+  return `${count} ${name}${count === 1 ? "" : "s"}`;
+}
+
+function ignoresShortcut({ altKey, target }: KeyboardEvent) {
+  return (
+    altKey ||
+    (target instanceof HTMLElement && target.closest("input, textarea, select, [contenteditable]"))
+  );
+}
+
+function projectViews(template: string) {
+  const initial = template === "Kanban" ? "Board" : template === "Roadmap" ? "Roadmap" : "Table";
+  return selectionViews
+    .map(({ layout, id, title }) => makeView(layout, id, title))
+    .sort((first, second) => Number(second.layout === initial) - Number(first.layout === initial));
+}
+
 export function WorkspacePage() {
   const [data, setData] = useState(readWorkspace);
   const [previous, setPrevious] = useState<Workspace>();
@@ -60,29 +105,8 @@ export function WorkspacePage() {
   const navigate = useNavigate();
   const { goalId, projectId, taskId } = useParams();
   const [params, setParams] = useSearchParams();
-  const selected = {
-    goals: selector(params.get("goals")),
-    projects: selector(params.get("projects")),
-  };
-  const selection = location.pathname === "/selection";
-  const task = data.tasks.find((item) => item.id === (taskId ?? params.get("task")));
-  const project = data.projects.find(
-    (item) => item.id === (projectId ?? (taskId ? task?.project : undefined))
-  );
-  const goal = data.goals.find((item) => item.id === (goalId ?? project?.goal));
-  const home = location.pathname === "/";
-  const allGoals = location.pathname === "/goals";
-  const isTask = Boolean(taskId);
-  const views =
-    project?.views ?? (selection && selected.projects.length > 0 ? selectionViews : goalViews);
-  const count = selected.projects.length || selected.goals.length;
-  const selectionName = selected.projects.length ? "Project" : "Goal";
-  const title = isTask
-    ? task?.title
-    : ((project ?? goal)?.title ??
-      (selection
-        ? `${count} ${selectionName}${count === 1 ? "" : "s"}`
-        : { "/": "Home", "/goals": "Goals" }[location.pathname]));
+  const { selected, selection, task, project, goal, home, allGoals, isTask, views, title } =
+    resolvePage(data, location.pathname, { goalId, projectId, taskId }, params);
   const close = () => setDialog(undefined);
   const search = useCallback((assistant = false) => {
     setAi(assistant);
@@ -100,45 +124,53 @@ export function WorkspacePage() {
   }, [data.theme, data.density]);
 
   useEffect(() => {
-    function shortcuts(event: KeyboardEvent) {
-      const key = event.key.toLowerCase();
-      if (event.ctrlKey || event.metaKey) {
-        if (key === "k") {
-          event.preventDefault();
-          search();
-        } else if (key === "j" && dialog === "search") {
-          event.preventDefault();
-          setAi(true);
-        }
-        return;
-      }
-      if (dialog || create || dates) return;
-      if (event.key === "Escape") {
-        const next = new URLSearchParams(params);
-        next.delete("task");
-        if (params.has("task")) setParams(next);
-        setQuestion("");
-        return;
-      }
-      if (
-        event.altKey ||
-        (event.target instanceof HTMLElement &&
-          event.target.closest("input, textarea, select, [contenteditable]"))
-      )
-        return;
-      const entry = views[Number(key) - 1];
-      const actions: Record<string, () => void> = {
-        "?": () => setDialog("shortcuts"),
-        n: () => setCreate({ kind: "Task", project: projectId }),
-        h: () => navigate("/"),
-      };
-      if (Object.hasOwn(actions, key)) actions[key]();
-      else if (entry && (projectId || goalId || selection)) {
-        const next = new URLSearchParams(params);
-        next.set("view", entry.id);
-        navigate(projectId ? projectUrl(projectId, entry.id) : `?${next}`);
+    function searchShortcuts(event: KeyboardEvent, key: string) {
+      if (key === "k") {
+        event.preventDefault();
+        search();
+      } else if (key === "j" && dialog === "search") {
+        event.preventDefault();
+        setAi(true);
       }
     }
+
+    function closeDetails() {
+      if (params.has("task")) {
+        const next = new URLSearchParams(params);
+        next.delete("task");
+        setParams(next);
+      }
+      setQuestion("");
+    }
+
+    function openView(key: string) {
+      const entry = views[Number(key) - 1];
+      if (!entry || !(projectId || goalId || selection)) return;
+      const next = new URLSearchParams(params);
+      next.set("view", entry.id);
+      navigate(projectId ? projectUrl(projectId, entry.id) : `?${next}`);
+    }
+
+    const actions: Record<string, () => void> = {
+      "?": () => setDialog("shortcuts"),
+      n: () => setCreate({ kind: "Task", project: projectId }),
+      h: () => navigate("/"),
+    };
+
+    const hasOverlay = Boolean(dialog || create || dates);
+
+    function pageShortcuts(event: KeyboardEvent, key: string) {
+      if (event.key === "Escape") return closeDetails();
+      if (ignoresShortcut(event)) return;
+      if (Object.hasOwn(actions, key)) actions[key]();
+      else openView(key);
+    }
+    function shortcuts(event: KeyboardEvent) {
+      const key = event.key.toLowerCase();
+      if (event.ctrlKey || event.metaKey) searchShortcuts(event, key);
+      else if (!hasOverlay) pageShortcuts(event, key);
+    }
+
     document.addEventListener("keydown", shortcuts);
     return () => document.removeEventListener("keydown", shortcuts);
   }, [
@@ -233,16 +265,7 @@ export function WorkspacePage() {
         navigate(goalUrl(id));
         break;
       case "Project": {
-        const initial =
-          template === "Kanban" ? "Board" : template === "Roadmap" ? "Roadmap" : "Table";
-        const entries = [
-          makeView("Table", "plan", "Plan"),
-          makeView("Board", "board"),
-          makeView("Roadmap", "roadmap"),
-        ];
-        const ordered = entries.sort(
-          (a, b) => Number(b.layout === initial) - Number(a.layout === initial)
-        );
+        const ordered = projectViews(template);
         const item: Project = {
           id,
           title: name,
@@ -296,6 +319,74 @@ export function WorkspacePage() {
     else closeTask();
   }
 
+  function renderContent() {
+    if (home)
+      return (
+        <Home
+          data={data}
+          edit={commit}
+          open={openTask}
+          add={() => setMenu(!menu)}
+          customize={() => setDialog("customize")}
+          searchAi={() => search(true)}
+        />
+      );
+    if (allGoals)
+      return (
+        <>
+          <header className="page-header">
+            <h1>Goals</h1>
+            <button type="button" className="primary" onClick={() => add("Goal")}>
+              <Plus size={16} /> New Goal
+            </button>
+          </header>
+          <GoalCards data={data} />
+        </>
+      );
+    if (isTask && task)
+      return (
+        <>
+          {project && (
+            <Link className="text-button" to={projectUrl(project.id, project.views[0].id)}>
+              <ArrowLeft size={15} /> {project.title}
+            </Link>
+          )}
+          <TaskPanel
+            key={task.id}
+            task={task}
+            data={data}
+            edit={editTask}
+            remove={() => removeTask(task)}
+          />
+        </>
+      );
+    if (title)
+      return (
+        <ProjectScreen
+          title={title}
+          data={data}
+          goal={goal}
+          project={project}
+          views={views}
+          selected={selected}
+          add={add}
+          openTask={openTask}
+          editTask={editTask}
+          editProject={editProject}
+          setDates={setDates}
+          ask={() => search(true)}
+        />
+      );
+    return (
+      <Empty label="This item could not be found" action="Go Home" add={() => navigate("/")} />
+    );
+  }
+
+  function backToGoals() {
+    if (home) setDialog("picker");
+    else navigate(project && goal ? goalUrl(goal.id) : "/");
+  }
+
   const sidebar = {
     data,
     goal,
@@ -323,9 +414,7 @@ export function WorkspacePage() {
             className="icon-button"
             type="button"
             aria-label={home ? "Open goals and projects" : "Back to goals"}
-            onClick={() =>
-              home ? setDialog("picker") : navigate(project && goal ? goalUrl(goal.id) : "/")
-            }
+            onClick={backToGoals}
           >
             <ArrowLeft size={18} />
           </button>
@@ -339,58 +428,7 @@ export function WorkspacePage() {
             <Settings2 size={18} />
           </button>
         </div>
-        {home ? (
-          <Home
-            data={data}
-            edit={commit}
-            open={openTask}
-            add={() => setMenu(!menu)}
-            customize={() => setDialog("customize")}
-            searchAi={() => search(true)}
-          />
-        ) : allGoals ? (
-          <>
-            <header className="page-header">
-              <h1>Goals</h1>
-              <button type="button" className="primary" onClick={() => add("Goal")}>
-                <Plus size={16} /> New Goal
-              </button>
-            </header>
-            <GoalCards data={data} />
-          </>
-        ) : isTask && task ? (
-          <>
-            {project && (
-              <Link className="text-button" to={projectUrl(project.id, project.views[0].id)}>
-                <ArrowLeft size={15} /> {project.title}
-              </Link>
-            )}
-            <TaskPanel
-              key={task.id}
-              task={task}
-              data={data}
-              edit={editTask}
-              remove={() => removeTask(task)}
-            />
-          </>
-        ) : title ? (
-          <ProjectScreen
-            title={title}
-            data={data}
-            goal={goal}
-            project={project}
-            views={views}
-            selected={selected}
-            add={add}
-            openTask={openTask}
-            editTask={editTask}
-            editProject={editProject}
-            setDates={setDates}
-            ask={() => search(true)}
-          />
-        ) : (
-          <Empty label="This item could not be found" action="Go Home" add={() => navigate("/")} />
-        )}
+        {renderContent()}
         {menu && (
           <section className="new-menu" aria-label="Create item">
             {(["Task", "Project", "Goal"] as const).map((entry) => (
@@ -470,27 +508,44 @@ export function WorkspacePage() {
         />
       )}
       {dates && <DateSheet task={dates} save={editTask} close={() => setDates(undefined)} />}
-      {notice && (
-        <div className="toast" role="status">
-          {notice}
-          {previous && (
-            <button type="button" className="control" onClick={() => commit(previous)}>
-              Undo
-            </button>
-          )}
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="Dismiss notification"
-            onClick={() => {
-              setNotice("");
-              setPrevious(undefined);
-            }}
-          >
-            <X size={15} />
-          </button>
-        </div>
+      <Notice
+        message={notice}
+        undo={previous ? () => commit(previous) : undefined}
+        dismiss={() => {
+          setNotice("");
+          setPrevious(undefined);
+        }}
+      />
+    </div>
+  );
+}
+
+function Notice({
+  message,
+  undo,
+  dismiss,
+}: {
+  message: string;
+  undo?: () => void;
+  dismiss: () => void;
+}) {
+  if (!message) return null;
+  return (
+    <div className="toast" role="status">
+      {message}
+      {undo && (
+        <button type="button" className="control" onClick={undo}>
+          Undo
+        </button>
       )}
+      <button
+        type="button"
+        className="icon-button"
+        aria-label="Dismiss notification"
+        onClick={dismiss}
+      >
+        <X size={15} />
+      </button>
     </div>
   );
 }
