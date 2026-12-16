@@ -12,6 +12,8 @@ mod dependencies;
 mod goals;
 #[path = "auth/labels.rs"]
 mod labels;
+#[path = "auth/ordering.rs"]
+mod ordering;
 #[path = "auth/progress.rs"]
 mod progress;
 #[path = "auth/projects.rs"]
@@ -212,6 +214,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     dependencies::anonymous(&router, &openapi.body).await;
     goals::anonymous(&router, &openapi.body).await;
     labels::anonymous(&router, &openapi.body).await;
+    ordering::anonymous(&router, &openapi.body).await;
     projects::anonymous(&router, &openapi.body).await;
     tasks::anonymous(&router, &openapi.body).await;
     views::anonymous(&router, &openapi.body).await;
@@ -243,6 +246,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     dependencies::invalid(&router, token).await;
     goals::invalid(&router, token).await;
     labels::invalid(&router, token).await;
+    ordering::invalid(&router, token).await;
     projects::invalid(&router, token).await;
     tasks::invalid(&router, token).await;
     views::invalid(&router, token).await;

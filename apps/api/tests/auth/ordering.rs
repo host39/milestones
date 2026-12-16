@@ -1,0 +1,167 @@
+use axum::Router;
+use axum::body::Body;
+use axum::http::StatusCode;
+use axum::http::header::{CACHE_CONTROL, ETAG};
+use milestones_database::DbPool;
+use milestones_middleware::VIEW_REVISION_HEADER;
+use serde_json::{Value, json};
+
+use crate::resources::{Client, FIRST, failure, sessions};
+use crate::tasks::{SECOND, create_item, project};
+use crate::{data, request, send, unauthorized};
+
+const LIST: &str = "/api/v1/projects/{projectId}/views/{viewId}/tasks";
+const MOVE: &str = "/api/v1/projects/{projectId}/views/{viewId}/tasks/{taskId}/move";
+const PATH: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/views/018d0000-0000-7000-8000-000000000002/tasks";
+const ID: &str = "018d0000-0000-7000-8000-000000000003";
+
+pub async fn anonymous(router: &Router, openapi: &Value) {
+    let target = format!("{PATH}/{ID}/move");
+    for (path, template, method) in [(PATH, LIST, "get"), (target.as_str(), MOVE, "post")] {
+        assert_eq!(
+            openapi["paths"][template][method]["security"],
+            json!([{"bearerAuth":[]}])
+        );
+        let req = request(&method.to_uppercase(), path)
+            .body(Body::empty())
+            .expect("request");
+        let reply = send(router, req).await;
+        unauthorized(&reply);
+        assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
+    }
+    let get = &openapi["paths"][LIST]["get"];
+    assert!(get["responses"]["200"]["headers"]["X-View-Revision"].is_object());
+    let post = &openapi["paths"][MOVE]["post"];
+    assert_eq!(post["parameters"][3]["name"], "If-Match");
+    assert!(post["responses"]["200"]["headers"]["ETag"].is_object());
+    for code in ["400", "404", "412", "422", "428"] {
+        assert!(post["responses"][code].is_object());
+    }
+    let schema = &openapi["components"]["schemas"]["MoveTaskRequest"];
+    assert_eq!(
+        schema["required"],
+        json!(["taskRevision", "previousId", "nextId"])
+    );
+    assert_eq!(schema["additionalProperties"], false);
+}
+
+pub async fn invalid(router: &Router, token: &str) {
+    let client = Client { router, token };
+    let path = format!("{PATH}/{ID}/move");
+    failure(
+        &client.get(&format!("{PATH}?limit=101")).await,
+        StatusCode::BAD_REQUEST,
+        "VALIDATION_ERROR",
+    );
+    let missing = client.write("POST", &path, None, json!({})).await;
+    failure(
+        &missing,
+        StatusCode::PRECONDITION_REQUIRED,
+        "PRECONDITION_REQUIRED",
+    );
+    for body in [
+        json!({"taskRevision":"1","nextId":null}),
+        json!({"taskRevision":"1","previousId":null}),
+        json!({"taskRevision":"01","previousId":null,"nextId":null}),
+        json!({"taskRevision":"9223372036854775808","previousId":null,"nextId":null}),
+        json!({"taskRevision":"1","previousId":null,"nextId":ID}),
+        json!({"taskRevision":"1","previousId":"bad","nextId":null}),
+        json!({"taskRevision":"1","previousId":null,"nextId":null,"status":null}),
+        json!({"taskRevision":"1","previousId":null,"nextId":null,"rank":1}),
+    ] {
+        let reply = client.write("POST", &path, Some(FIRST), body).await;
+        failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    }
+}
+
+async fn reorder(owner: &Client<'_>, other: &Client<'_>, table: &str, first: &str, second: &str) {
+    let path = format!("{table}/{second}/move");
+    let change = json!({"taskRevision":"1","previousId":null,"nextId":first});
+    failure(
+        &other.get(table).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    failure(
+        &other
+            .write("POST", &path, Some(FIRST), change.clone())
+            .await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    let reply = owner
+        .write("POST", &path, Some(FIRST), change.clone())
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.headers[ETAG], SECOND);
+    assert_eq!(data(&reply.body, "revision"), "2");
+    let page = owner.get(&format!("{table}?limit=1")).await;
+    assert_eq!(page.headers[VIEW_REVISION_HEADER], "2");
+    assert_eq!(page.body["items"][0]["id"], second);
+    assert_eq!(page.body["items"][0]["revision"], "1");
+    assert_eq!(page.body["items"][0]["order"], 20);
+    assert_eq!(page.body["total"], 2);
+    let stale = owner
+        .write("POST", &path, Some(FIRST), change.clone())
+        .await;
+    failure(&stale, StatusCode::PRECONDITION_FAILED, "STALE_REVISION");
+    let same = owner.write("POST", &path, Some(SECOND), change).await;
+    assert_eq!(same.body, reply.body);
+    let bad = json!({"taskRevision":"1","previousId":null,"nextId":null});
+    failure(
+        &owner.write("POST", &path, Some(SECOND), bad).await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+}
+
+async fn change_lane(owner: &Client<'_>, board: &str, first: &str, second: &str) {
+    let page = owner.get(board).await;
+    assert_eq!(page.headers[VIEW_REVISION_HEADER], "1");
+    assert_eq!(page.body["items"][0]["id"], first);
+    let path = format!("{board}/{second}/move");
+    let change = json!({"taskRevision":"1","previousId":null,"nextId":null,"status":"done"});
+    let reply = owner
+        .write("POST", &path, Some(FIRST), change.clone())
+        .await;
+    assert_eq!(reply.headers[ETAG], SECOND);
+    let stale = owner.write("POST", &path, Some(SECOND), change).await;
+    failure(&stale, StatusCode::PRECONDITION_FAILED, "STALE_REVISION");
+    let page = owner.get(board).await;
+    assert_eq!(page.headers[VIEW_REVISION_HEADER], "2");
+    assert_eq!(page.body["items"][0]["id"], second);
+    assert_eq!(page.body["items"][0]["revision"], "2");
+    assert_eq!(page.body["items"][0]["status"], "done");
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn authenticated_moves_use_view_and_task_preconditions(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let parent = project(&owner).await;
+    let tasks = format!("{parent}/tasks");
+    let (_, a) = create_item(&owner, &tasks, FIRST, json!({"title":"A","order":10})).await;
+    let (_, b) = create_item(&owner, &tasks, SECOND, json!({"title":"B","order":20})).await;
+    let (first, second) = (data(&a, "id"), data(&b, "id"));
+    let views = owner.get(&format!("{parent}/views")).await;
+    let list = |index: usize| {
+        format!(
+            "{parent}/views/{}/tasks",
+            views.body["items"][index]["id"].as_str().expect("view ID")
+        )
+    };
+    reorder(&owner, &other, &list(0), first, second).await;
+    change_lane(&owner, &list(1), first, second).await;
+    let global = owner.get(&tasks).await;
+    assert_eq!(global.body["items"][0]["id"], first);
+    assert_eq!(global.body["items"][1]["status"], "done");
+    assert_eq!(owner.get(&parent).await.headers[ETAG], "\"4\"");
+}
