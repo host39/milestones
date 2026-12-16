@@ -1,32 +1,9 @@
-use jiff::Timestamp;
 use milestones_core::{
-    DomainError, DomainResult, Estimate, Priority, Progress, Record, Schedule, TaskDetails,
-    TaskStatus, WorkFields, WorkHeader,
+    DomainError, DomainResult, Estimate, Priority, Progress, Schedule, TaskDetails, TaskStatus,
+    WorkFields, WorkHeader,
 };
-use uuid::Uuid;
 
-#[derive(sqlx::FromRow)]
-pub(crate) struct HeaderRow {
-    id: Uuid,
-    owner_id: Uuid,
-    created_at: i64,
-    updated_at: i64,
-    revision: i64,
-}
-
-impl HeaderRow {
-    pub(crate) fn record(&self) -> DomainResult<Record> {
-        Record::restore(
-            self.owner_id,
-            self.id,
-            Timestamp::from_microsecond(self.created_at).map_err(invalid)?,
-            Timestamp::from_microsecond(self.updated_at).map_err(invalid)?,
-            self.revision,
-            None,
-        )
-        .map_err(invalid)
-    }
-}
+use crate::repositories::record::HeaderRow;
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct WorkRow {

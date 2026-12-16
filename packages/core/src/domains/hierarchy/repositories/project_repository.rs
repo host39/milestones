@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use crate::{
     DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts, ProjectHeader,
-    WeightedProgress,
+    ViewLayout, WeightedProgress,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -15,7 +15,12 @@ pub enum ProjectScope {
 
 #[async_trait]
 pub trait ProjectRepository: Send + Sync {
-    async fn create(&self, owner: Uuid, project: &ProjectHeader) -> DomainResult<()>;
+    async fn create(
+        &self,
+        owner: Uuid,
+        project: &ProjectHeader,
+        first: ViewLayout,
+    ) -> DomainResult<()>;
     async fn get(&self, owner: Uuid, id: Uuid) -> DomainResult<Option<ProjectHeader>>;
     async fn list(
         &self,
@@ -34,7 +39,7 @@ pub trait ProjectRepository: Send + Sync {
     ) -> DomainResult<Option<WeightedProgress>>;
 
     /// Verify both parents and the old revision under lock. On deletion, tombstone the
-    /// project's live tasks and subtasks before committing any of these changes.
+    /// project's live views, tasks and subtasks before committing any of these changes.
     async fn save(
         &self,
         edit: Edit,

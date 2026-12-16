@@ -8,6 +8,7 @@ DROP TABLE labels;
 DROP TABLE attachments;
 DROP TABLE attachment_storage;
 DROP TABLE work_items;
+DROP TABLE project_views;
 DROP TABLE projects;
 DROP TABLE goals;
 DROP TABLE records;

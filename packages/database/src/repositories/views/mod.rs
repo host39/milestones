@@ -1,0 +1,279 @@
+//! All view writes serialize on the live project record. Read archive state in
+//! a fresh statement after the lock, including when a concurrent archive just committed.
+
+mod row;
+mod sql;
+
+use async_trait::async_trait;
+use milestones_core::{
+    DomainError, DomainResult, Edit, NewView, PaginatedResult, PaginationOptions, ProjectHeader,
+    ProjectView, ViewChange, ViewRepository,
+};
+use sqlx::{Pool, Postgres, Sqlite, Transaction};
+use uuid::Uuid;
+
+use crate::repositories::projects::ProjectRow;
+use crate::repositories::record::{stale, validate_create, validate_save};
+use crate::repositories::views::row::{ViewRow, layout, order};
+use crate::repositories::{PgProjectRepository, SqliteProjectRepository};
+
+fn write_error(error: sqlx::Error) -> DomainError {
+    if error
+        .as_database_error()
+        .is_some_and(|err| err.is_unique_violation())
+    {
+        DomainError::business_rule("The record ID is already in use.", "DUPLICATE_ID")
+    } else {
+        DomainError::internal("database.views.write.failed", error)
+    }
+}
+
+fn missing(project: Uuid) -> DomainError {
+    DomainError::not_found("Project", project.to_string())
+}
+
+fn check(rows: u64) -> DomainResult<()> {
+    if rows != 1 {
+        return Err(stale());
+    }
+    Ok(())
+}
+
+macro_rules! fields {
+    ($query:expr, $view:ident) => {
+        $query
+            .bind($view.id())
+            .bind($view.record().owner())
+            .bind($view.project_id())
+            .bind($view.title())
+            .bind(layout($view.layout()))
+            .bind(i64::from($view.order()))
+    };
+}
+
+#[async_trait]
+pub(crate) trait ViewWriter {
+    async fn insert_view(&mut self, view: &ProjectView) -> DomainResult<()>;
+}
+
+macro_rules! view_repository {
+    ($name:ident, $db:ty, $projects:ident, $begin:literal, $lock:literal) => {
+        #[async_trait]
+        impl ViewWriter for Transaction<'_, $db> {
+            async fn insert_view(&mut self, view: &ProjectView) -> DomainResult<()> {
+                let record = view.record();
+                validate_create(record.owner(), record, "view")?;
+                sqlx::query(sql::INSERT_RECORD)
+                    .bind(view.id())
+                    .bind(record.owner())
+                    .bind(record.created_at().as_microsecond())
+                    .execute(&mut **self)
+                    .await
+                    .map_err(write_error)?;
+                fields!(sqlx::query(sql::INSERT), view)
+                    .execute(&mut **self)
+                    .await
+                    .map_err(write_error)?;
+                Ok(())
+            }
+        }
+
+        #[derive(Clone, Debug)]
+        pub struct $name {
+            pool: Pool<$db>,
+        }
+
+        impl $name {
+            pub fn new(pool: Pool<$db>) -> Self {
+                Self { pool }
+            }
+
+            async fn begin(
+                &self,
+                owner: Uuid,
+                id: Uuid,
+            ) -> DomainResult<(Transaction<'static, $db>, ProjectHeader)> {
+                let mut tx = self.pool.begin_with($begin).await.map_err(write_error)?;
+                sqlx::query_scalar::<_, Uuid>(concat!(
+                    "SELECT r.id FROM records r WHERE r.owner_id = $1 AND r.id = $2
+                     AND r.kind = 'project' AND r.deleted_at IS NULL ",
+                    $lock
+                ))
+                .bind(owner)
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(write_error)?
+                .ok_or_else(|| missing(id))?;
+                let row = sqlx::query_as::<_, ProjectRow>($projects::GET)
+                    .bind(owner)
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(write_error)?
+                    .ok_or_else(|| missing(id))?;
+                Ok((tx, ProjectHeader::try_from(row)?))
+            }
+
+            async fn advance(
+                tx: &mut Transaction<'_, $db>,
+                project: &ProjectHeader,
+                edit: Edit,
+            ) -> DomainResult<()> {
+                let result = sqlx::query(sql::ADVANCE)
+                    .bind(edit.at.as_microsecond())
+                    .bind(edit.owner)
+                    .bind(project.id())
+                    .bind(project.record().revision())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(write_error)?;
+                check(result.rows_affected())
+            }
+
+            async fn save(
+                tx: &mut Transaction<'_, $db>,
+                edit: Edit,
+                view: &ProjectView,
+            ) -> DomainResult<()> {
+                let record = view.record();
+                validate_save(edit, record, "view")?;
+                let result = sqlx::query(sql::UPDATE_RECORD)
+                    .bind(edit.at.as_microsecond())
+                    .bind(record.deleted_at().map(|at| at.as_microsecond()))
+                    .bind(edit.owner)
+                    .bind(edit.id)
+                    .bind(edit.expected_revision)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(write_error)?;
+                check(result.rows_affected())?;
+                if !record.is_deleted() {
+                    let updated = fields!(sqlx::query(sql::UPDATE), view)
+                        .execute(&mut **tx)
+                        .await
+                        .map_err(write_error)?;
+                    check(updated.rows_affected())?;
+                }
+                Ok(())
+            }
+        }
+
+        #[async_trait]
+        impl ViewRepository for $name {
+            async fn list(
+                &self,
+                owner: Uuid,
+                project: Uuid,
+                page: PaginationOptions,
+            ) -> DomainResult<PaginatedResult<ProjectView>> {
+                let rows = sqlx::query_as::<_, ViewRow>(sql::LIST)
+                    .bind(owner)
+                    .bind(project)
+                    .bind(i64::from(page.limit))
+                    .bind(i64::from(page.offset));
+                let count = sqlx::query_scalar::<_, i64>(sql::TOTAL)
+                    .bind(owner)
+                    .bind(project);
+                let (rows, total) =
+                    tokio::try_join!(rows.fetch_all(&self.pool), count.fetch_optional(&self.pool))
+                        .map_err(|err| DomainError::internal("database.views.list.failed", err))?;
+                let total = total.ok_or_else(|| missing(project))?;
+                Ok(PaginatedResult {
+                    items: rows
+                        .into_iter()
+                        .map(ProjectView::try_from)
+                        .collect::<DomainResult<_>>()?,
+                    total: u64::try_from(total).map_err(|err| {
+                        DomainError::internal("database.views.count.invalid", err)
+                    })?,
+                })
+            }
+
+            async fn get(
+                &self,
+                owner: Uuid,
+                project: Uuid,
+                id: Uuid,
+            ) -> DomainResult<Option<ProjectView>> {
+                let row = sqlx::query_as::<_, ViewRow>(sql::GET)
+                    .bind(owner)
+                    .bind(project)
+                    .bind(id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|err| DomainError::internal("database.views.get.failed", err))?;
+                row.map(ProjectView::try_from).transpose()
+            }
+
+            async fn create(
+                &self,
+                edit: Edit,
+                id: Option<Uuid>,
+                input: NewView,
+            ) -> DomainResult<ProjectView> {
+                let (mut tx, project) = self.begin(edit.owner, edit.id).await?;
+                let last = sqlx::query_scalar::<_, Option<i64>>(sql::LAST)
+                    .bind(edit.owner)
+                    .bind(edit.id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(write_error)?;
+                let view =
+                    ProjectView::create(&project, edit, id, input, last.map(order).transpose()?)?;
+                tx.insert_view(&view).await?;
+                Self::advance(&mut tx, &project, edit).await?;
+                tx.commit().await.map_err(write_error)?;
+                Ok(view)
+            }
+
+            async fn change(
+                &self,
+                project: Uuid,
+                edit: Edit,
+                change: ViewChange,
+            ) -> DomainResult<ProjectView> {
+                let (mut tx, parent) = self.begin(edit.owner, project).await?;
+                let row = sqlx::query_as::<_, ViewRow>(sql::GET)
+                    .bind(edit.owner)
+                    .bind(project)
+                    .bind(edit.id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(write_error)?
+                    .ok_or_else(|| DomainError::not_found("View", edit.id.to_string()))?;
+                let mut view = ProjectView::try_from(row)?;
+                let live = sqlx::query_scalar::<_, i64>(sql::TOTAL)
+                    .bind(edit.owner)
+                    .bind(project)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(write_error)?;
+                let advance = view.apply(&parent, edit, change, live)?;
+                if view.record().revision() != edit.expected_revision {
+                    Self::save(&mut tx, edit, &view).await?;
+                }
+                if advance {
+                    Self::advance(&mut tx, &parent, edit).await?;
+                }
+                tx.commit().await.map_err(write_error)?;
+                Ok(view)
+            }
+        }
+    };
+}
+
+view_repository!(
+    PgViewRepository,
+    Postgres,
+    PgProjectRepository,
+    "BEGIN",
+    "FOR UPDATE OF r"
+);
+view_repository!(
+    SqliteViewRepository,
+    Sqlite,
+    SqliteProjectRepository,
+    "BEGIN IMMEDIATE",
+    ""
+);

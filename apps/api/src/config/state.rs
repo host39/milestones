@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use milestones_core::{DependencyService, GoalService, LabelService, ProjectService, WorkService};
+use milestones_core::{
+    DependencyService, GoalService, LabelService, ProjectService, ViewService, WorkService,
+};
 use milestones_database::DbPool;
 
 use crate::config::AppConfig;
@@ -15,5 +17,6 @@ pub struct AppState {
     pub goals: Arc<GoalService>,
     pub labels: Arc<LabelService>,
     pub projects: Arc<ProjectService>,
+    pub views: Arc<ViewService>,
     pub work: Arc<WorkService>,
 }

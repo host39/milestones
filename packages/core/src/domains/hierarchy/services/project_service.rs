@@ -7,7 +7,7 @@ use crate::domains::hierarchy::services::instant;
 use crate::{
     DomainError, DomainResult, Edit, Goal, GoalService, PaginatedResult, PaginationOptions,
     Presentation, ProjectCounts, ProjectFields, ProjectHeader, ProjectRepository, ProjectScope,
-    ProjectStatus, Record, Schedule, WeightedProgress,
+    ProjectStatus, Record, Schedule, ViewLayout, WeightedProgress,
 };
 
 /// An omitted field is retained. Explicitly clear a link, color or date with Some(None).
@@ -72,10 +72,23 @@ impl ProjectService {
         goal_id: Option<Uuid>,
         fields: ProjectFields,
     ) -> DomainResult<ProjectHeader> {
+        self.create_with_layout(owner, client_id, at, goal_id, fields, ViewLayout::default())
+            .await
+    }
+
+    pub async fn create_with_layout(
+        &self,
+        owner: Uuid,
+        client_id: Option<Uuid>,
+        at: Timestamp,
+        goal_id: Option<Uuid>,
+        fields: ProjectFields,
+        first: ViewLayout,
+    ) -> DomainResult<ProjectHeader> {
         let record = Record::new(owner, client_id, instant(at)?)?;
         let goal = self.goal(owner, goal_id).await?;
         let project = ProjectHeader::new(record, goal.as_ref(), fields)?;
-        self.projects.create(owner, &project).await?;
+        self.projects.create(owner, &project, first).await?;
         Ok(project)
     }
 

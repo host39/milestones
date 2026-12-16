@@ -8,7 +8,7 @@ CREATE TABLE records (
   revision   bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
   id         uuid   PRIMARY KEY,
   owner_id   uuid   NOT NULL CHECK (owner_id <> '00000000-0000-0000-0000-000000000000'),
-  kind       text   NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask', 'attachment', 'label', 'label_assignment', 'dependency')),
+  kind       text   NOT NULL CHECK (kind IN ('goal', 'project', 'project_view', 'task', 'subtask', 'attachment', 'label', 'label_assignment', 'dependency')),
   CHECK ((get_byte(uuid_send(id), 6) >> 4) = 7 AND (get_byte(uuid_send(id), 8) & 192) = 128),
   CHECK (created_at <= updated_at),
   CHECK (deleted_at IS NULL OR deleted_at = updated_at),
@@ -51,6 +51,20 @@ CREATE TABLE projects (
 );
 
 CREATE INDEX projects_goal_idx ON projects (owner_id, goal_id);
+
+CREATE TABLE project_views (
+  sort_order bigint NOT NULL CHECK (sort_order BETWEEN 0 AND 4294967295),
+  id         uuid   PRIMARY KEY,
+  owner_id   uuid   NOT NULL,
+  project_id uuid   NOT NULL,
+  kind       text   NOT NULL DEFAULT 'project_view' CHECK (kind = 'project_view'),
+  title      text   NOT NULL CHECK (char_length(title) BETWEEN 1 AND 160 AND btrim(title) <> ''),
+  layout     text   NOT NULL CHECK (layout IN ('table', 'board', 'roadmap')),
+  FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+  FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id)
+);
+
+CREATE INDEX project_views_order_idx ON project_views (owner_id, project_id, sort_order, id);
 
 -- Only a task in this project can be a parent. A subtask can never be the parent of a row.
 CREATE TABLE work_items (

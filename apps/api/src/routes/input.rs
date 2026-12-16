@@ -93,6 +93,23 @@ impl<S: Send + Sync> FromRequestParts<S> for ResourceId {
     }
 }
 
+pub struct ViewIds {
+    pub project_id: Uuid,
+    pub view_id: Uuid,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for ViewIds {
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
+        let params = path_params(parts, state).await?;
+        Ok(Self {
+            project_id: named_id(&params, "projectId")?,
+            view_id: named_id(&params, "viewId")?,
+        })
+    }
+}
+
 pub struct TaskIds {
     pub project_id: Uuid,
     pub task_id: Uuid,

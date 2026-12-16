@@ -36,6 +36,11 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
+        name: "project_views",
+        summary: "Ordered saved task views for each project",
+        omitted_columns: &[],
+    },
+    TableDoc {
         name: "work_items",
         summary: "Project tasks and their single level of subtasks",
         omitted_columns: &[],

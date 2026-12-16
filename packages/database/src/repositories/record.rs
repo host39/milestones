@@ -2,6 +2,33 @@ use jiff::Timestamp;
 use milestones_core::{DomainError, DomainResult, Edit, Presentation, Record};
 use uuid::Uuid;
 
+#[derive(sqlx::FromRow)]
+pub(crate) struct HeaderRow {
+    id: Uuid,
+    owner_id: Uuid,
+    created_at: i64,
+    updated_at: i64,
+    revision: i64,
+}
+
+impl HeaderRow {
+    pub(crate) fn record(&self) -> DomainResult<Record> {
+        Record::restore(
+            self.owner_id,
+            self.id,
+            Timestamp::from_microsecond(self.created_at).map_err(invalid)?,
+            Timestamp::from_microsecond(self.updated_at).map_err(invalid)?,
+            self.revision,
+            None,
+        )
+        .map_err(invalid)
+    }
+}
+
+fn invalid(error: impl Into<milestones_core::BoxError>) -> DomainError {
+    DomainError::internal("database.records.row.invalid", error)
+}
+
 pub(crate) fn rgb(value: Option<i32>) -> Result<Option<[u8; 3]>, &'static str> {
     match value.map(i32::to_be_bytes) {
         None => Ok(None),

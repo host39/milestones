@@ -11,6 +11,7 @@ mod labels;
 mod progress;
 mod projects;
 mod tasks;
+mod views;
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::header::{CACHE_CONTROL, HeaderValue};
@@ -37,6 +38,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
                 .merge(progress::router())
                 .merge(projects::router())
                 .merge(tasks::router())
+                .merge(views::router())
                 .route_layer(DefaultBodyLimit::max(64 * 1024))
                 .route_layer(auth.guard())
                 .route_layer(map_response(private)),

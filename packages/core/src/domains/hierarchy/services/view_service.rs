@@ -1,0 +1,61 @@
+use std::sync::Arc;
+
+use uuid::Uuid;
+
+use crate::domains::hierarchy::services::instant;
+use crate::{
+    DomainError, DomainResult, Edit, NewView, PaginatedResult, PaginationOptions, ProjectView,
+    ViewChange, ViewRepository,
+};
+
+pub struct ViewService {
+    views: Arc<dyn ViewRepository>,
+}
+
+impl ViewService {
+    pub fn new(views: Arc<dyn ViewRepository>) -> Self {
+        Self { views }
+    }
+
+    pub async fn list(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<ProjectView>> {
+        self.views.list(owner, project, page).await
+    }
+
+    pub async fn get(&self, owner: Uuid, project: Uuid, id: Uuid) -> DomainResult<ProjectView> {
+        self.views
+            .get(owner, project, id)
+            .await?
+            .ok_or_else(|| DomainError::not_found("View", id.to_string()))
+    }
+
+    pub async fn create(
+        &self,
+        edit: Edit,
+        id: Option<Uuid>,
+        input: NewView,
+    ) -> DomainResult<ProjectView> {
+        let edit = Edit {
+            at: instant(edit.at)?,
+            ..edit
+        };
+        self.views.create(edit, id, input).await
+    }
+
+    pub async fn change(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        change: ViewChange,
+    ) -> DomainResult<ProjectView> {
+        let edit = Edit {
+            at: instant(edit.at)?,
+            ..edit
+        };
+        self.views.change(project, edit, change).await
+    }
+}
