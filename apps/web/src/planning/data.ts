@@ -4,6 +4,7 @@ import {
   listGoals,
   listProjects,
   listTasks,
+  listViews,
   PlanningDataError,
   patchTask,
 } from "@web/api/planning";
@@ -36,7 +37,11 @@ async function collect<T extends { id: string }>(read: ReadPage<T>, signal: Abor
   return [...rows.values()];
 }
 
-async function load(projectId: string | undefined, signal: AbortSignal) {
+async function load(
+  projectId: string | undefined,
+  viewId: string | undefined,
+  signal: AbortSignal
+) {
   const [goals, active, archived] = await Promise.all([
     collect(listGoals, signal),
     collect(listProjects, signal),
@@ -46,19 +51,27 @@ async function load(projectId: string | undefined, signal: AbortSignal) {
   if (new Set(projects.map((item) => item.id)).size !== projects.length)
     throw new PlanningDataError();
   const project = projects.find((item) => item.id === projectId);
-  const tasks = project
-    ? await collect((page, signal) => listTasks(project.id, page, signal), signal)
-    : [];
+  const [tasks, views] = project
+    ? await Promise.all([
+        viewId ? collect((page, signal) => listTasks(project.id, page, signal), signal) : [],
+        collect((page, signal) => listViews(project.id, page, signal), signal),
+      ])
+    : [[], []];
   if (tasks.some((task) => task.projectId !== projectId || task.parentTaskId !== null))
     throw new PlanningDataError();
-  return { goals, projects, project, tasks };
+  if (views.some((view) => view.projectId !== projectId)) throw new PlanningDataError();
+  return { goals, projects, project, tasks, views };
 }
 
 export function unauthorized(error: unknown) {
   return error instanceof ApiError && [401, 403].includes(error.status);
 }
 
-export function usePlanning(projectId: string | undefined, recheck: () => void) {
+export function usePlanning(
+  projectId: string | undefined,
+  viewId: string | undefined,
+  recheck: () => void
+) {
   const [data, setData] = useState<Awaited<ReturnType<typeof load>>>();
   const [status, setStatus] = useState<"loading" | "ready" | "saving" | "failed">("loading");
   const pending = useRef<AbortController | null>(null);
@@ -78,7 +91,7 @@ export function usePlanning(projectId: string | undefined, recheck: () => void) 
     try {
       // Bound the entire paginated refresh, even if each page is individually fast.
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(60000)]);
-      const next = await load(projectId, signal);
+      const next = await load(projectId, viewId, signal);
       if (request.signal.aborted) return;
       setData(next);
       setStatus("ready");
@@ -91,7 +104,7 @@ export function usePlanning(projectId: string | undefined, recheck: () => void) 
     } finally {
       if (pending.current === request) pending.current = null;
     }
-  }, [projectId, expire]);
+  }, [projectId, viewId, expire]);
 
   useEffect(() => {
     void refresh();

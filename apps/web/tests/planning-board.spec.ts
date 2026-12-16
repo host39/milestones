@@ -1,5 +1,6 @@
 import type { ProjectDto, TaskDto } from "@milestones/contracts";
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { projectViews, viewIds } from "./fixtures/views";
 
 const record = {
   revision: "12",
@@ -35,7 +36,7 @@ const task: TaskDto = {
   estimate: null,
   trackedMinutes: null,
 };
-const url = `/#/projects/${project.id}/board`;
+const url = `/#/projects/${project.id}/views/${viewIds.board}`;
 const projectPath = `/web/api/v1/projects/${project.id}`;
 
 async function setup(page: Page) {
@@ -70,6 +71,10 @@ async function setup(page: Page) {
   await page.route(`${projectPath}/tasks?*`, (route) =>
     route.fulfill({ json: { items: [server.task], total: 1 } })
   );
+  await page.route(`${projectPath}/views?*`, (route) => {
+    const items = projectViews(project.id);
+    return route.fulfill({ json: { items, total: items.length } });
+  });
   await page.route(`${projectPath}/tasks/${task.id}`, (route) => {
     const request = route.request();
     expect(request.method()).toBe("PATCH");

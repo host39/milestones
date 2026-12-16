@@ -23,11 +23,9 @@ type Props = {
 
 export default function Planning(props: Props) {
   const { pathname } = useLocation();
-  const projectRoute = useMatch("/projects/:projectId/:view")?.params;
-  const projectId =
-    projectRoute?.view && ["plan", "board", "roadmap"].includes(projectRoute.view)
-      ? projectRoute.projectId
-      : undefined;
+  const viewRoute = useMatch("/projects/:projectId/views/:viewId")?.params;
+  const landing = useMatch("/projects/:projectId")?.params;
+  const projectId = viewRoute?.projectId ?? landing?.projectId;
   const goalId = useMatch("/goals/:goalId")?.params.goalId;
   const [appearance, setAppearance] = useState<AppearanceSettings>({
     theme: "System",
@@ -47,6 +45,7 @@ export default function Planning(props: Props) {
       key={pathname}
       {...props}
       projectId={projectId}
+      viewId={viewRoute?.viewId}
       goalId={goalId}
       appearance={appearance}
       setAppearance={setAppearance}
@@ -60,11 +59,13 @@ function Page({
   logoutFailed,
   recheck,
   projectId,
+  viewId,
   goalId,
   appearance,
   setAppearance,
 }: Props & {
   projectId?: string;
+  viewId?: string;
   goalId?: string;
   appearance: AppearanceSettings;
   setAppearance: (settings: AppearanceSettings) => void;
@@ -78,8 +79,12 @@ function Page({
     setCreate(undefined);
     recheck();
   }, [recheck]);
-  const { data, status, refresh, expire, changeTask } = usePlanning(projectId, recheckAccount);
-  const { goals = [], projects = [], project, tasks = [] } = data ?? {};
+  const { data, status, refresh, expire, changeTask } = usePlanning(
+    projectId,
+    viewId,
+    recheckAccount
+  );
+  const { goals = [], projects = [], project, tasks = [], views = [] } = data ?? {};
   const goal = goals.find((item) => item.id === (goalId ?? project?.goalId));
   const title = project?.title ?? goal?.title ?? "Home";
   useShortcuts(setDialog);
@@ -121,9 +126,13 @@ function Page({
         <ProjectViews
           project={project}
           tasks={tasks}
+          views={views}
+          viewId={viewId}
           edit={setEditing}
           changeTask={changeTask}
           disabled={status !== "ready"}
+          refresh={refresh}
+          expire={expire}
         />
       );
     return (

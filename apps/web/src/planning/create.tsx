@@ -1,4 +1,9 @@
-import { createGoalRequestSchema, type GoalDto, type ProjectDto } from "@milestones/contracts";
+import {
+  createGoalRequestSchema,
+  createViewRequestSchema,
+  type GoalDto,
+  type ProjectDto,
+} from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import {
   createGoal,
@@ -7,8 +12,10 @@ import {
   PlanningProjectArchivedError,
 } from "@web/api/planning";
 import { unauthorized } from "@web/planning/data";
+import { ViewLayoutField } from "@web/planning/view-layout";
+import { planningProjectUrl } from "@web/planning/view-path";
 import { Modal } from "@web/workspace/controls";
-import { goalUrl, projectUrl } from "@web/workspace/navigation";
+import { goalUrl } from "@web/workspace/navigation";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
 export type Kind = "Goal" | "Project" | "Task";
@@ -48,8 +55,9 @@ export function Create({ kind, goals, goal, project, close, saved, expire, refre
     }
     if (kind === "Project") {
       const goalId = String(form.get("goal") ?? "") || null;
-      const created = await createProject({ title, goalId }, signal);
-      return projectUrl(created.id);
+      const initialLayout = createViewRequestSchema.shape.layout.parse(form.get("layout"));
+      const created = await createProject({ title, goalId, initialLayout }, signal);
+      return planningProjectUrl(created.id);
     }
     if (!project) throw new Error("Missing project");
     await createTask(project.id, { title }, signal);
@@ -111,6 +119,7 @@ export function Create({ kind, goals, goal, project, close, saved, expire, refre
             </select>
           </label>
         )}
+        {kind === "Project" && <ViewLayoutField label="Initial View" disabled={saving || stale} />}
         {error && <p role="alert">{error}</p>}
         <div className="form-actions">
           <button type="button" className="control" disabled={saving} onClick={close}>
