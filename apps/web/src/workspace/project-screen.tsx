@@ -163,22 +163,20 @@ export function ProjectScreen({
   const viewKey = `${projectId ?? goalId ?? location.pathname}:${baseView.id}`;
   const view = draft?.key === viewKey ? draft.view : baseView;
   const changed = draft?.key === viewKey && JSON.stringify(view) !== JSON.stringify(baseView);
-  const trail = project ? goal?.title : "Goals";
-  const pickedProjects = project
-    ? [project]
-    : data.projects.filter((item) =>
-        selection
-          ? selected.projects.length
-            ? selected.projects.includes(item.id)
-            : selected.goals.includes(item.goal)
-          : item.goal === goal?.id
-      );
+  const selectedProjects = selection && selected.projects.length > 0;
+  const pickedProjects = project ? [project] : data.projects.filter(isPicked);
   const pickedIds = new Set(pickedProjects.map((item) => item.id));
   const tasks = data.tasks.filter((item) => pickedIds.has(item.project));
-  const projectsMode = !project && !(selection && selected.projects.length);
+  const projectsMode = !project && !selectedProjects;
   const visibleTasks = filterTasks(tasks, data, view.filter).filter(
     (item) => !view.slice || slice === "All" || item.priority === slice
   );
+  function isPicked(item: Project) {
+    if (selectedProjects) return selected.projects.includes(item.id);
+    if (selection) return selected.goals.includes(item.goal);
+    return item.goal === goal?.id;
+  }
+
   function viewUrl(id: string) {
     if (project) return projectUrl(project.id, id);
     const next = new URLSearchParams(params);
@@ -197,48 +195,108 @@ export function ProjectScreen({
   };
   const projectList = filterProjects(pickedProjects, data, view.filter);
 
+  function renderHeader() {
+    const showGoal = goal && !project;
+    const kind = projectsMode ? "Project" : "Task";
+    const breadcrumb = selection ? "Selection" : title;
+    return (
+      <>
+        <div className="eyebrow">
+          <Link to="/goals">Goals</Link> /{" "}
+          {project && goal ? <Link to={goalUrl(goal.id)}>{goal.title}</Link> : breadcrumb}
+          {project && ` / ${project.title}`}
+        </div>
+        <header className="page-header project-header">
+          <div className="project-heading">
+            {showGoal && (
+              <span
+                className="goal-icon"
+                style={{ "--project-color": goal.color } as CSSProperties}
+              >
+                <Goal size={23} />
+              </span>
+            )}
+            <div>
+              <h1>{title}</h1>
+              {showGoal && goal.description && <p>{goal.description}</p>}
+            </div>
+          </div>
+          {project && (
+            <div className="project-progress">
+              <Progress {...taskCounts(tasks)} />
+              {tasks.some((item) => item.status !== "Done" && item.due && item.due < today) && (
+                <span className="risk">At Risk</span>
+              )}
+            </div>
+          )}
+          {showGoal && <GoalCounts projects={pickedProjects} />}
+          <button type="button" className="primary" onClick={() => add(kind, project?.id)}>
+            <Plus size={16} /> New {kind}
+          </button>
+        </header>
+      </>
+    );
+  }
+
+  function renderLayout() {
+    if (view.layout === "Roadmap") {
+      return (
+        <Roadmap
+          tasks={visibleTasks}
+          allTasks={data.tasks}
+          edit={editTask}
+          open={openTask}
+          dates={setDates}
+        />
+      );
+    }
+    if (projectsMode) return renderProjects();
+    if (view.layout !== "Board") return <Table {...taskProps} />;
+    return (
+      <Board
+        items={sortTasks(visibleTasks, view.sort)}
+        sorted={view.sort !== "Default"}
+        addLabel="Add Card"
+        limit={3}
+        add={(status) => add("Task", project?.id, status)}
+        move={(item, status, place) => editTask({ ...item, status }, place)}
+        card={(item, drag) => (
+          <TaskCard task={item} tasks={data.tasks} open={openTask} drag={drag} />
+        )}
+      />
+    );
+  }
+
+  function renderProjects() {
+    if (view.layout === "Board") {
+      return (
+        <Board
+          items={projectList}
+          label={(status) => (status === "Todo" ? "Icebox" : status)}
+          addLabel="Add Project"
+          canAdd={(status) => status !== "Done"}
+          canMove={canMoveProject}
+          add={(status) => add("Project", undefined, status)}
+          move={(item, status, place) => editProject({ ...item, status }, place)}
+          card={(item, drag) => <ProjectCard project={item} data={data} drag={drag} />}
+        />
+      );
+    }
+    if (!projectList.length) {
+      return <Empty label="No projects to show" action="Add Project" add={() => add("Project")} />;
+    }
+    return (
+      <div className="project-list">
+        {projectList.map((entry) => (
+          <ProjectCard key={entry.id} project={entry} data={data} />
+        ))}
+      </div>
+    );
+  }
+
   return (
     <>
-      <div className="eyebrow">
-        <Link to="/goals">Goals</Link> /{" "}
-        {project && goal ? (
-          <Link to={goalUrl(goal.id)}>{trail}</Link>
-        ) : selection ? (
-          "Selection"
-        ) : (
-          title
-        )}
-        {project && ` / ${project.title}`}
-      </div>
-      <header className="page-header project-header">
-        <div className="project-heading">
-          {goal && !project && (
-            <span className="goal-icon" style={{ "--project-color": goal.color } as CSSProperties}>
-              <Goal size={23} />
-            </span>
-          )}
-          <div>
-            <h1>{title}</h1>
-            {!project && goal?.description && <p>{goal.description}</p>}
-          </div>
-        </div>
-        {project && (
-          <div className="project-progress">
-            <Progress {...taskCounts(tasks)} />
-            {tasks.some((item) => item.status !== "Done" && item.due && item.due < today) && (
-              <span className="risk">At Risk</span>
-            )}
-          </div>
-        )}
-        {goal && !project && <GoalCounts projects={pickedProjects} />}
-        <button
-          type="button"
-          className="primary"
-          onClick={() => add(projectsMode ? "Project" : "Task", project?.id)}
-        >
-          <Plus size={16} /> New {projectsMode ? "Project" : "Task"}
-        </button>
-      </header>
+      {renderHeader()}
       <nav className="view-tabs" aria-label="Views">
         {views.map((entry) => {
           const Icon = viewIcons[entry.layout];
@@ -301,50 +359,7 @@ export function ProjectScreen({
           </select>
         </label>
       )}
-      {view.layout === "Roadmap" ? (
-        <Roadmap
-          tasks={visibleTasks}
-          allTasks={data.tasks}
-          edit={editTask}
-          open={openTask}
-          dates={setDates}
-        />
-      ) : projectsMode ? (
-        view.layout === "Board" ? (
-          <Board
-            items={projectList}
-            label={(status) => (status === "Todo" ? "Icebox" : status)}
-            addLabel="Add Project"
-            canAdd={(status) => status !== "Done"}
-            canMove={canMoveProject}
-            add={(status) => add("Project", undefined, status)}
-            move={(item, status, place) => editProject({ ...item, status }, place)}
-            card={(item, drag) => <ProjectCard project={item} data={data} drag={drag} />}
-          />
-        ) : projectList.length ? (
-          <div className="project-list">
-            {projectList.map((entry) => (
-              <ProjectCard key={entry.id} project={entry} data={data} />
-            ))}
-          </div>
-        ) : (
-          <Empty label="No projects to show" action="Add Project" add={() => add("Project")} />
-        )
-      ) : view.layout === "Board" ? (
-        <Board
-          items={sortTasks(visibleTasks, view.sort)}
-          sorted={view.sort !== "Default"}
-          addLabel="Add Card"
-          limit={3}
-          add={(status) => add("Task", project?.id, status)}
-          move={(item, status, place) => editTask({ ...item, status }, place)}
-          card={(item, drag) => (
-            <TaskCard task={item} tasks={data.tasks} open={openTask} drag={drag} />
-          )}
-        />
-      ) : (
-        <Table {...taskProps} />
-      )}
+      {renderLayout()}
     </>
   );
 }

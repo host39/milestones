@@ -8,26 +8,29 @@ export function filterTasks(tasks: Task[], data: Workspace, filter: string) {
   return tasks.filter((task) => {
     const project = data.projects.find((value) => value.id === task.project);
     const goal = data.goals.find((value) => value.id === project?.goal);
-    return tokens.every((token) => {
-      const colon = token.indexOf(":");
-      if (colon < 0) return `${task.title} ${task.labels.join(" ")}`.toLowerCase().includes(token);
-      const key = token.slice(0, colon);
-      const value = token.slice(colon + 1);
-      if (!value) return true;
-      const values: Record<string, string | undefined> = {
-        status: task.status,
-        priority: task.priority,
-        goal: goal?.title,
-        project: project?.title,
-        label: task.labels.join(","),
-        due: task.due,
-      };
-      if (key === "status" && value === "open") return task.status !== "Done";
-      if (key === "due" && value === "overdue")
-        return Boolean(task.due && task.due < today && task.status !== "Done");
-      return Object.hasOwn(values, key) && values[key]?.toLowerCase().includes(value);
-    });
+    return tokens.every((token) => matchesTask(token, task, project?.title, goal?.title));
   });
+}
+
+function matchesTask(token: string, task: Task, project?: string, goal?: string) {
+  const colon = token.indexOf(":");
+  if (colon < 0) return `${task.title} ${task.labels.join(" ")}`.toLowerCase().includes(token);
+  const key = token.slice(0, colon);
+  const value = token.slice(colon + 1);
+  if (!value) return true;
+  if (key === "status" && value === "open") return task.status !== "Done";
+  if (key === "due" && value === "overdue")
+    return Boolean(task.due && task.due < today && task.status !== "Done");
+
+  const values: Record<string, string | undefined> = {
+    status: task.status,
+    priority: task.priority,
+    goal,
+    project,
+    label: task.labels.join(","),
+    due: task.due,
+  };
+  return Object.hasOwn(values, key) && values[key]?.toLowerCase().includes(value);
 }
 
 export function filterProjects(projects: Project[], data: Workspace, filter: string) {
