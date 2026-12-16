@@ -43,3 +43,37 @@ jobs:
             test -x /usr/local/bin/server
             test -x /usr/local/bin/migrate
           '
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Start and verify a disposable PostgreSQL stack
+        run: |
+          make api-env
+          export DB_PASSWORD="$(openssl rand -hex 32)"
+          export MILESTONES_API_PORT=13000
+          project="milestones-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          compose() {
+            docker compose --env-file apps/api/.env.local \
+              --project-name "$project" -f compose.self-host.postgres.yml "$@"
+          }
+          trap 'compose down --volumes --timeout 10' EXIT
+
+          compose up --detach --no-build
+          for service in migrate attachment-init; do
+            container="$(compose ps --all --quiet "$service")"
+            test -n "$container"
+            test "$(docker inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "$container")" = "exited:0"
+          done
+
+          curl --fail --silent --show-error --output /dev/null --max-time 5 \
+            --retry 30 --retry-delay 2 --retry-max-time 60 --retry-connrefused \
+            "http://127.0.0.1:${MILESTONES_API_PORT}/health/ready"
+          compose exec -T api sh -ec '
+            test "$(id -u)" = 10001
+            probe="$(mktemp "$ATTACHMENT_STORAGE_ROOT/.ci-write.XXXXXX")"
+            rm "$probe"
+          '
