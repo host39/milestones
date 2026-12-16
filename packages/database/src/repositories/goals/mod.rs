@@ -161,7 +161,7 @@ macro_rules! goal_repository {
                 id: Uuid,
                 page: PaginationOptions,
             ) -> DomainResult<PaginatedResult<Activity>> {
-                self.pool.history(owner, id, "goal", page).await
+                self.pool.history(owner, id, "goal", None, page).await
             }
 
             async fn list(

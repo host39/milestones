@@ -52,9 +52,13 @@ CREATE TABLE record_activity (
   progress    boolean NOT NULL DEFAULT FALSE,
   views       boolean NOT NULL DEFAULT FALSE,
   deleted     boolean NOT NULL DEFAULT FALSE,
-  kind        TEXT NOT NULL CHECK (kind IN ('goal', 'project')),
+  priority    boolean NOT NULL DEFAULT FALSE,
+  estimate    boolean NOT NULL DEFAULT FALSE,
+  tracked_minutes boolean NOT NULL DEFAULT FALSE,
+  kind        TEXT NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask')),
   CHECK (title OR description OR icon OR color OR sort_order OR goal_link OR readme
-         OR start_date OR end_date OR archived OR status OR progress OR views OR deleted),
+         OR start_date OR end_date OR archived OR status OR progress OR views OR deleted
+         OR priority OR estimate OR tracked_minutes),
   PRIMARY KEY (owner_id, record_id, revision),
   FOREIGN KEY (owner_id, record_id, kind) REFERENCES records (owner_id, id, kind)
 );

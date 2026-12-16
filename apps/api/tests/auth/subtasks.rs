@@ -4,11 +4,11 @@ use axum::http::header::ETAG;
 use milestones_database::DbPool;
 use serde_json::{Value, json};
 
-use crate::data;
 use crate::resources::{Client, FIRST, failure, guarded, hidden, sessions};
 use crate::tasks::{
     FOURTH, SECOND, THIRD, conditional_writes, create_item, invalid_requests, project, unavailable,
 };
+use crate::{data, read, unauthorized};
 
 pub const COLLECTION: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks/018d0000-0000-7000-8000-000000000002/subtasks";
 const ITEM: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks/018d0000-0000-7000-8000-000000000002/subtasks/018d0000-0000-7000-8000-000000000003";
@@ -16,6 +16,11 @@ const LIST: &str = "/api/v1/projects/{projectId}/tasks/{taskId}/subtasks";
 const TEMPLATE: &str = "/api/v1/projects/{projectId}/tasks/{taskId}/subtasks/{subtaskId}";
 
 pub async fn anonymous(router: &Router, openapi: &Value) {
+    unauthorized(&read(router, &format!("{ITEM}/activity"), None).await);
+    assert_eq!(
+        openapi["paths"][format!("{TEMPLATE}/activity")]["get"]["security"],
+        json!([{"bearerAuth":[]}])
+    );
     guarded(router, openapi, COLLECTION, ITEM, TEMPLATE).await;
     conditional_writes(
         openapi,
@@ -61,6 +66,14 @@ fn id(path: &str) -> &str {
 async fn scope(owner: &Client<'_>, other: &Client<'_>, task: &str, sibling: &str, leaf: &str) {
     unavailable(other, &format!("{task}/subtasks")).await;
     hidden(other, leaf).await;
+    for reply in [
+        other.get(&format!("{leaf}/activity")).await,
+        owner
+            .get(&format!("{sibling}/subtasks/{}/activity", id(leaf)))
+            .await,
+    ] {
+        failure(&reply, StatusCode::NOT_FOUND, "ENTITY_NOT_FOUND");
+    }
     let empty = format!("{sibling}/subtasks");
     assert_eq!(owner.get(&empty).await.body, json!({"items":[],"total":0}));
     hidden(owner, &format!("{empty}/{}", id(leaf))).await;
@@ -161,6 +174,20 @@ async fn lifecycle(client: &Client<'_>, project: &str, task: &str, sibling: &str
     remove(client, project, "\"5\"").await;
     unavailable(client, &remaining).await;
     hidden(client, &child).await;
+    for (path, total) in [
+        (leaf, 5),
+        (earlier.as_str(), 2),
+        (child.as_str(), 2),
+        (task, 7),
+        (sibling, 3),
+    ] {
+        let reply = client.get(&format!("{path}/activity")).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.body["total"], total);
+        let entries = reply.body["items"].as_array().expect("activity");
+        assert_eq!(entries[0]["action"], "created");
+        assert_eq!(entries.last().expect("deletion")["action"], "deleted");
+    }
 }
 
 #[sqlx::test(migrations = false)]
@@ -195,6 +222,13 @@ async fn scopes_subtasks_and_advances_only_the_immediate_parent(pool: DbPool) {
     parent(&owner, &task, SECOND).await;
     scope(&owner, &other, &task, &sibling, &leaf).await;
     phases(&owner, &task, &leaf).await;
+    let page = owner
+        .get(&format!("{leaf}/activity?limit=1&offset=1"))
+        .await;
+    let entry = &page.body["items"][0];
+    assert_eq!(entry["actorUserId"], user["data"]["user"]["id"]);
+    assert_eq!(entry["changedFields"], json!(["status", "estimate"]));
+    assert_eq!(entry["revision"], "2");
     parent(&owner, &sibling, FIRST).await;
     assert_eq!(owner.get(&garden).await.body, before.body);
     lifecycle(&owner, &garden, &task, &sibling, &leaf).await;

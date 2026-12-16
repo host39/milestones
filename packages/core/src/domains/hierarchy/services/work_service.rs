@@ -5,9 +5,9 @@ use uuid::{Uuid, Variant, Version};
 
 use crate::domains::hierarchy::services::instant;
 use crate::{
-    DomainError, DomainResult, Edit, Estimate, PaginatedResult, PaginationOptions, Priority,
-    Progress, Record, Schedule, TaskDetails, TaskStatus, WorkFields, WorkHeader, WorkParent,
-    WorkRepository,
+    Activity, DomainError, DomainResult, Edit, Estimate, PaginatedResult, PaginationOptions,
+    Priority, Progress, Record, Schedule, TaskDetails, TaskStatus, WorkFields, WorkHeader,
+    WorkParent, WorkRepository, WorkScope,
 };
 
 /// Omitted fields are retained. Some(None) clears an optional value.
@@ -163,6 +163,15 @@ impl WorkService {
             .get(owner, parent, id)
             .await?
             .ok_or_else(|| DomainError::not_found("Work item", id.to_string()))
+    }
+
+    pub async fn activity(
+        &self,
+        owner: Uuid,
+        scope: WorkScope,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<Activity>> {
+        self.work.activity(owner, scope, page).await
     }
 
     pub async fn list(

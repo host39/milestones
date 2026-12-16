@@ -56,9 +56,22 @@ pub(crate) const MOVE_STATUS: &str =
     "UPDATE work_items SET status = $1 WHERE owner_id = $2 AND project_id = $3
      AND id = $4 AND kind = 'task' AND status = $5";
 
+pub(crate) const CREATED: &str =
+    "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at,
+        title, description, status, priority, estimate, tracked_minutes, sort_order, start_date, end_date)
+     VALUES ($1, $2, $3, $1, 1, $4, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE)";
+
+pub(crate) const DELETED: &str =
+    "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, deleted)
+     VALUES ($1, $2, $3, $1, $4, $5, TRUE)";
+
+pub(crate) const LANE_ACTIVITY: &str =
+    "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, status)
+     VALUES ($1, $2, 'task', $1, $3, $4, TRUE)";
+
 pub(crate) const PROGRESS_ACTIVITY: &str =
     "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, progress, status)
-     VALUES ($1, $2, 'project', $3, $4, $5, TRUE, $6)";
+     VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7)";
 
 pub(crate) const SET_STATUS: &str =
     "UPDATE projects SET status = $1 WHERE owner_id = $2 AND id = $3";
@@ -110,6 +123,18 @@ macro_rules! work_queries {
                 "INSERT INTO work_items (owner_id, project_id, parent_id, id, kind, title, description,
                  status, priority, estimate_points, tracked_minutes, sort_order, start_date, due_date, title_key)
                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,", $start, ",", $due, ",$15)");
+            pub(crate) const CHANGED: &'static str = concat!(
+                "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at,
+                    title, description, status, priority, estimate, tracked_minutes, sort_order, start_date, end_date)
+                 SELECT owner_id, id, kind, $1, $15, $16,
+                        title IS DISTINCT FROM $6, description IS DISTINCT FROM $7,
+                        status IS DISTINCT FROM $8, priority IS DISTINCT FROM $9,
+                        estimate_points IS DISTINCT FROM $10, tracked_minutes IS DISTINCT FROM $11,
+                        sort_order IS DISTINCT FROM $12, start_date IS DISTINCT FROM ", $start,
+                        ", due_date IS DISTINCT FROM ", $due,
+                " FROM work_items WHERE owner_id = $1 AND project_id = $2 AND parent_id IS NOT DISTINCT FROM $3
+                    AND id = $4 AND kind = $5"
+            );
             pub(crate) const UPDATE:&'static str=concat!(
                 "UPDATE work_items SET title = $6, description = $7, status = $8, priority = $9,
                  estimate_points = $10, tracked_minutes = $11, sort_order = $12,

@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use milestones_core::{
     DomainResult, Edit, GoalService, PaginationOptions, Priority, ProjectFields, ProjectHeader,
     ProjectPatch, ProjectService, ProjectStatus, Record, TaskBatch, TaskStatus, WorkFields,
-    WorkHeader, WorkParent, WorkService,
+    WorkHeader, WorkParent, WorkScope, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -135,10 +135,38 @@ async fn exercise(
     }
     assert_eq!(work.patch_tasks(id, batch(owner, 4, 2, 2)?).await?, items);
     assert!(work.patch_tasks(id, batch(owner, 4, 2, 1)?).await.is_err());
+    assert_batch_activity(&work, owner, other, parent, first).await?;
     let completed = projects.get(owner, id).await?;
     assert_eq!(completed.status(), ProjectStatus::Completed);
     assert_eq!(completed.record().revision(), 4);
     reject_subtasks_and_archived_projects(&projects, &work, &completed, &items).await
+}
+
+async fn assert_batch_activity(
+    work: &WorkService,
+    owner: Uuid,
+    other: Uuid,
+    parent: WorkParent,
+    first: Uuid,
+) -> DomainResult<()> {
+    let scope = WorkScope {
+        parent,
+        item_id: first,
+    };
+    let changes = work
+        .activity(owner, scope, PaginationOptions::default())
+        .await?;
+    assert_eq!(changes.total, 2);
+    assert_eq!(changes.items[1].changed_fields, ["status", "priority"]);
+    assert_eq!(changes.items[1].user_id, owner);
+    assert_eq!(
+        work.activity(other, scope, PaginationOptions::default())
+            .await
+            .unwrap_err()
+            .code(),
+        "ENTITY_NOT_FOUND"
+    );
+    Ok(())
 }
 
 async fn assert_rejected_batches_rolled_back(
@@ -149,11 +177,21 @@ async fn assert_rejected_batches_rolled_back(
     invalid_batches: [TaskBatch; 3],
 ) -> DomainResult<()> {
     let parent = WorkParent::Project(project);
+    let scope = WorkScope {
+        parent,
+        item_id: first,
+    };
     // Checking a stale revision or newer timestamp at the second task must leave the first intact.
     for batch in invalid_batches {
         assert!(work.patch_tasks(project, batch).await.is_err());
         assert_eq!(work.get(owner, parent, first).await?.record().revision(), 1);
         assert_eq!(work.progress(owner, parent).await?.done, 0);
+        assert_eq!(
+            work.activity(owner, scope, PaginationOptions::default())
+                .await?
+                .total,
+            1
+        );
     }
     Ok(())
 }
@@ -199,7 +237,7 @@ async fn reject_subtasks_and_archived_projects(
     )?;
     assert!(work.patch_tasks(id, mixed).await.is_err());
     assert_eq!(work.get(owner, parent, first).await?, items[0]);
-    projects
+    let archived = projects
         .update(
             edit(completed.record(), 5),
             ProjectPatch {
@@ -208,13 +246,48 @@ async fn reject_subtasks_and_archived_projects(
             },
         )
         .await?;
-    let archived = TaskBatch::new(
+    let archived_batch = TaskBatch::new(
         owner,
         at(6),
         vec![(first, 2), (second, 3)],
         Some(TaskStatus::Done),
         Some(Priority::High),
     )?;
-    assert!(work.patch_tasks(id, archived).await.is_err());
+    assert!(work.patch_tasks(id, archived_batch).await.is_err());
+    projects.delete(edit(archived.record(), 7)).await?;
+    assert_cascade_activity(
+        work,
+        owner,
+        WorkScope {
+            parent,
+            item_id: first,
+        },
+        WorkScope {
+            parent: WorkParent::Task {
+                project_id: id,
+                task_id: second,
+            },
+            item_id: subtask.id(),
+        },
+    )
+    .await
+}
+
+async fn assert_cascade_activity(
+    work: &WorkService,
+    owner: Uuid,
+    task: WorkScope,
+    subtask: WorkScope,
+) -> DomainResult<()> {
+    for (target, total) in [(task, 3), (subtask, 2)] {
+        let history = work
+            .activity(owner, target, PaginationOptions::default())
+            .await?;
+        assert_eq!(history.total, total);
+        let entry = history.items.last().expect("cascade");
+        assert_eq!(entry.changed_fields, ["deletedAt"]);
+        assert_eq!(entry.occurred_at, at(7));
+        assert_eq!(entry.user_id, owner);
+    }
     Ok(())
 }
