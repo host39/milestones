@@ -1,141 +1,20 @@
-import type { MoveTaskRequest, ProjectDto, TaskDto } from "@milestones/contracts";
-import { expect, type Locator, type Page, test } from "@playwright/test";
-import { projectViews, viewIds } from "./fixtures/views";
+import { expect, type Page, test } from "@playwright/test";
+import {
+  center,
+  companion,
+  initialRevision,
+  projectUrl,
+  setup,
+  task,
+  viewsPath,
+} from "./fixtures/order";
+import { viewIds } from "./fixtures/views";
 
-const record = {
-  revision: "12",
-  createdAt: "2026-03-25T00:00:00Z",
-  updatedAt: "2026-03-25T00:00:00Z",
-};
-const project: ProjectDto = {
-  ...record,
-  id: "01994860-38b2-7123-8316-78234be12232",
-  goalId: null,
-  title: "Lisbon",
-  description: "",
-  icon: "",
-  color: null,
-  readme: "",
-  start: null,
-  end: null,
-  status: "open",
-  archived: false,
-};
-const task: TaskDto = {
-  ...record,
-  id: "01994860-38b2-7123-8316-78234be12233",
-  projectId: project.id,
-  parentTaskId: null,
-  title: "Book train",
-  description: "",
-  status: "todo",
-  priority: "medium",
-  order: 0,
-  start: null,
-  end: null,
-  estimate: null,
-  trackedMinutes: null,
-};
-const companion: TaskDto = {
-  ...task,
-  id: "01994860-38b2-7123-8316-78234be12234",
-  title: "Find a guide",
-  status: "inProgress",
-};
-const url = `/#/projects/${project.id}/views/${viewIds.board}`;
-const projectPath = `/web/api/v1/projects/${project.id}`;
-const boardPath = `${projectPath}/views/${viewIds.board}`;
-const initialRevision = "9007199254740993";
-
-async function setup(page: Page) {
-  const server = {
-    task: { ...task },
-    boardRevision: initialRevision,
-    orderedRevision: undefined as string | undefined,
-    order: [task.id, companion.id],
-    archived: false,
-    writes: [] as { ifMatch: string; input: MoveTaskRequest }[],
-  };
-  await page.route("**/web/api/auth/me", (route) =>
-    route.fulfill({
-      json: {
-        data: {
-          ...record,
-          id: "01994860-38b2-7123-8316-78234be12230",
-          username: "casey",
-          displayName: "Casey Chen",
-          role: "administrator",
-          pending: false,
-          disabled: false,
-        },
-      },
-    })
-  );
-  await page.route("**/web/api/v1/goals?*", (route) =>
-    route.fulfill({ json: { items: [], total: 0 } })
-  );
-  await page.route("**/web/api/v1/projects?*", (route) => {
-    const archived = new URL(route.request().url()).searchParams.get("archived") === "true";
-    const items = archived === server.archived ? [{ ...project, archived }] : [];
-    return route.fulfill({ json: { items, total: items.length } });
-  });
-  await page.route(`${projectPath}/views/*/tasks?*`, (route) => {
-    const board = route.request().url().includes(`${boardPath}/tasks?`);
-    const items = board
-      ? server.order.map((id) => (id === task.id ? server.task : companion))
-      : [server.task, companion];
-    const revision = board ? (server.orderedRevision ?? server.boardRevision) : "1";
-    return route.fulfill({
-      json: { items, total: items.length },
-      headers: { "X-View-Revision": revision },
-    });
-  });
-  await page.route(`${projectPath}/views?*`, (route) => {
-    const items = projectViews(project.id).map((view) =>
-      view.id === viewIds.board ? { ...view, revision: server.boardRevision } : view
-    );
-    return route.fulfill({ json: { items, total: items.length } });
-  });
-  await page.route(`${boardPath}/tasks/${task.id}/move`, (route) => {
-    const request = route.request();
-    expect(request.method()).toBe("POST");
-    expect(request.headers()["x-milestones-csrf"]).toBe("1");
-    const input: MoveTaskRequest = request.postDataJSON();
-    const ifMatch = request.headers()["if-match"];
-    server.writes.push({ ifMatch, input });
-    if (ifMatch !== `"${server.boardRevision}"` || input.taskRevision !== server.task.revision)
-      return route.fulfill({ status: 412 });
-    const next = server.order.filter((id) => id !== task.id);
-    const index = input.nextId ? next.indexOf(input.nextId) : next.length;
-    expect(index).toBeGreaterThanOrEqual(0);
-    expect(input.previousId).toBe(next[index - 1] ?? null);
-    next.splice(index, 0, task.id);
-    server.order = next;
-    server.boardRevision = (BigInt(server.boardRevision) + 1n).toString();
-    server.task = {
-      ...server.task,
-      status: input.status ?? server.task.status,
-      revision: input.status
-        ? (BigInt(server.task.revision) + 1n).toString()
-        : server.task.revision,
-    };
-    const view = projectViews(project.id).find((view) => view.id === viewIds.board);
-    return route.fulfill({
-      headers: { ETag: `"${server.boardRevision}"` },
-      json: { data: { ...view, revision: server.boardRevision } },
-    });
-  });
-  return server;
-}
+const url = `${projectUrl}/${viewIds.board}`;
+const boardPath = `${viewsPath}/${viewIds.board}`;
 
 function lane(page: Page, name: string) {
   return page.getByRole("region", { name, exact: true });
-}
-
-async function center(locator: Locator) {
-  const box = await locator.boundingBox();
-  if (!box) throw new Error("Expected a visible board control");
-  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
 
 test("persists anchored moves and keeps manual order scoped to one view", async ({ page }) => {
@@ -201,7 +80,7 @@ test("requires a fresh placement when the view and task change after drag starts
   await page.mouse.down();
   await page.mouse.move(target.x, target.y, { steps: 8 });
   server.task = { ...server.task, title: "Book morning train", revision: "13" };
-  server.boardRevision = "9007199254741001";
+  server.revision = "9007199254741001";
   const refreshed = page.waitForResponse((response) =>
     response.url().includes(`${boardPath}/tasks?`)
   );

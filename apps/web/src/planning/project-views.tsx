@@ -1,7 +1,8 @@
 import type { PatchTaskRequest, ProjectDto, TaskDto, ViewDto } from "@milestones/contracts";
 import type { usePlanning } from "@web/planning/data";
-import { Tasks, taskStatus } from "@web/planning/lists";
+import { taskStatus } from "@web/planning/lists";
 import { ProjectBoard } from "@web/planning/project-board";
+import { ProjectTable } from "@web/planning/project-table";
 import type { TaskEdit } from "@web/planning/task-editor";
 import { ViewEditor } from "@web/planning/view-editor";
 import { viewLayouts } from "@web/planning/view-layout";
@@ -154,22 +155,15 @@ function ProjectLayout({
       />
     );
   }
-  if (view.layout === "board")
-    return (
-      <ProjectBoard
-        view={view}
-        tasks={tasks}
-        edit={edit}
-        moveTask={moveTask}
-        refresh={refresh}
-        archived={archived}
-        disabled={disabled}
-      />
-    );
+  const Layout = view.layout === "board" ? ProjectBoard : ProjectTable;
   return (
-    <Tasks
+    <Layout
+      view={view}
       tasks={tasks}
-      edit={archived ? undefined : (initial) => edit({ initial })}
+      edit={edit}
+      moveTask={moveTask}
+      refresh={refresh}
+      archived={archived}
       disabled={disabled}
     />
   );
