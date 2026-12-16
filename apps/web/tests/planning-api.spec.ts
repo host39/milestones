@@ -9,6 +9,7 @@ import {
   listTasks,
   PlanningDataError,
   PlanningProjectArchivedError,
+  patchTask,
 } from "@web/api/planning";
 
 const revision = "9007199254740993";
@@ -57,6 +58,7 @@ const query = "?limit=20&offset=40";
 type Exchange = {
   url: string;
   response: Response;
+  method?: "PATCH";
   body?: object;
   ifMatch?: string;
 };
@@ -73,7 +75,7 @@ function expectFetch(...exchanges: Exchange[]) {
     if (!next) throw new Error("Unexpected fetch");
     expect(url).toBe(next.url);
     expect(init).toMatchObject({
-      method: next.body ? "POST" : "GET",
+      method: next.method ?? (next.body ? "POST" : "GET"),
       cache: "no-store",
       credentials: "same-origin",
       mode: "same-origin",
@@ -208,8 +210,73 @@ test("rejects malformed JSON, invalid records, and mismatched project ETags", as
   complete();
 });
 
+test("patches task status and dates using the current task revision", async () => {
+  const original = { ...task, end: "2026-04-18" };
+  const done: TaskDto = { ...original, status: "done", revision: "9007199254740994" };
+  const dates = { start: "2026-04-17", end: null };
+  const updated: TaskDto = { ...done, ...dates, revision: "9007199254740995" };
+  const url = `${projectUrl}/tasks/${task.id}`;
+  const complete = expectFetch(
+    {
+      url,
+      method: "PATCH",
+      body: { status: "done" },
+      ifMatch: etag,
+      response: Response.json({ data: done }),
+    },
+    {
+      url,
+      method: "PATCH",
+      body: dates,
+      ifMatch: `"${done.revision}"`,
+      response: Response.json({ data: updated }),
+    }
+  );
+
+  const result = await patchTask(original, { status: "done" });
+  expect(result).toEqual(done);
+  expect(await patchTask(result, dates)).toEqual(updated);
+  complete();
+});
+
+test("returns a stale task revision without reading or retrying", async () => {
+  const body = { end: null };
+  const complete = expectFetch({
+    url: `${projectUrl}/tasks/${task.id}`,
+    method: "PATCH",
+    body,
+    ifMatch: etag,
+    response: Response.json(
+      { error: "The task changed.", code: "STALE_REVISION" },
+      { status: 412 }
+    ),
+  });
+
+  await expect(patchTask(task, body)).rejects.toMatchObject({
+    name: "ApiError",
+    status: 412,
+    code: "STALE_REVISION",
+  });
+  complete();
+});
+
+test("rejects invalid task patch inputs before fetching", async () => {
+  const complete = expectFetch();
+
+  await expect(patchTask(task, {})).rejects.toMatchObject({ name: "ZodError" });
+  await expect(patchTask(task, { start: "2026-04-20", end: "2026-04-19" })).rejects.toMatchObject({
+    name: "ZodError",
+  });
+  await expect(patchTask({ ...task, id: ".." }, { status: "done" })).rejects.toMatchObject({
+    name: "ZodError",
+  });
+  await expect(
+    patchTask({ ...task, revision: "9223372036854775808" }, { status: "done" })
+  ).rejects.toMatchObject({ name: "ZodError" });
+  complete();
+});
+
 test("forwards cancellation to fetch and rejects with the abort reason", async () => {
-  const controller = new AbortController();
   globalThis.fetch = async (_url, init) => {
     const signal = init?.signal;
     if (!signal) throw new Error("Missing abort signal");
@@ -218,7 +285,13 @@ test("forwards cancellation to fetch and rejects with the abort reason", async (
     });
   };
 
-  const pending = listGoals(page, controller.signal);
-  controller.abort();
-  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  for (const request of [
+    (signal: AbortSignal) => listGoals(page, signal),
+    (signal: AbortSignal) => patchTask(task, { status: "done" }, signal),
+  ]) {
+    const controller = new AbortController();
+    const pending = request(controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  }
 });
