@@ -1,0 +1,182 @@
+use axum::Router;
+use axum::http::StatusCode;
+use axum::http::header::{ETAG, LOCATION};
+use milestones_database::DbPool;
+use serde_json::{Value, json};
+
+use crate::resources::{Client, FIRST, failure, guarded, sessions};
+use crate::tasks::{SECOND, THIRD, conditional_writes, create_item, invalid_requests, project};
+use crate::{data, projects};
+
+pub const COLLECTION: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/views";
+const ITEM: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/views/018d0000-0000-7000-8000-000000000002";
+const LIST: &str = "/api/v1/projects/{projectId}/views";
+const TEMPLATE: &str = "/api/v1/projects/{projectId}/views/{viewId}";
+
+pub async fn anonymous(router: &Router, openapi: &Value) {
+    guarded(router, openapi, COLLECTION, ITEM, TEMPLATE).await;
+    conditional_writes(openapi, LIST, TEMPLATE, &["projectId", "viewId"]);
+    let schemas = &openapi["components"]["schemas"];
+    assert_eq!(
+        schemas["ViewLayoutDto"]["enum"],
+        json!(["table", "board", "roadmap"])
+    );
+    assert_eq!(schemas["PatchViewRequest"]["minProperties"], 1);
+    assert_eq!(schemas["PatchViewRequest"]["additionalProperties"], false);
+    assert_eq!(
+        schemas["ViewDto"]["properties"]["revision"]["type"],
+        "string"
+    );
+}
+
+pub async fn invalid(router: &Router, token: &str) {
+    let client = Client { router, token };
+    invalid_requests(&client, COLLECTION, ITEM).await;
+    for (path, field) in [
+        ("/api/v1/projects/invalid/views", "projectId"),
+        (
+            "/api/v1/projects/018d0000-0000-7000-8000-000000000001/views/invalid",
+            "viewId",
+        ),
+    ] {
+        let reply = client.get(path).await;
+        failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+        assert_eq!(reply.body["field"], field);
+    }
+    for (method, path) in [("POST", COLLECTION), ("PATCH", ITEM)] {
+        for body in [
+            json!({"title":"Plan","layout":"calendar"}),
+            json!({"title":"Plan","layout":null}),
+            json!({"title":"Plan","layout":"table","order":null}),
+            json!({"title":"Plan","layout":"table","filters":[]}),
+            json!({"title":"Plan","layout":"board","ownerId":"other"}),
+        ] {
+            let reply = client.write(method, path, Some(FIRST), body).await;
+            failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+        }
+    }
+    let invalid = client
+        .write(
+            "POST",
+            projects::COLLECTION,
+            None,
+            json!({"title":"Test","initialLayout":"calendar"}),
+        )
+        .await;
+    failure(&invalid, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+}
+
+async fn invisible(client: &Client<'_>, path: &str) {
+    for reply in [
+        client.get(path).await,
+        client
+            .write("PATCH", path, Some(FIRST), json!({"title":"Moved"}))
+            .await,
+        client.write("DELETE", path, Some(FIRST), Value::Null).await,
+    ] {
+        failure(&reply, StatusCode::NOT_FOUND, "ENTITY_NOT_FOUND");
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn project_views_are_scoped_conditional_and_persistent(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let created = owner
+        .write(
+            "POST",
+            projects::COLLECTION,
+            None,
+            json!({"title":"Garden", "initialLayout":"roadmap"}),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let parent = created.headers[LOCATION].to_str().expect("project path");
+    let list = format!("{parent}/views");
+    let page = owner.get(&format!("{list}?limit=1")).await;
+    assert_eq!(page.body["total"], 3);
+    assert_eq!(page.body["items"][0]["layout"], "roadmap");
+    let input = json!({"title":" Work ", "layout":"board"});
+    let (path, body) = create_item(&owner, &list, FIRST, input.clone()).await;
+    assert_eq!(data(&body, "title"), "Work");
+    assert_eq!(data(&body, "projectId"), data(&created.body, "id"));
+    assert_eq!(body["data"]["order"], 3);
+    failure(
+        &owner.write("POST", &list, Some(FIRST), input.clone()).await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    failure(
+        &other.get(&list).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    failure(
+        &other.write("POST", &list, Some(FIRST), input).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    invisible(&other, &path).await;
+    invisible(
+        &owner,
+        &format!("{}/views/{}", project(&owner).await, data(&body, "id")),
+    )
+    .await;
+    let changes = json!({"title":"Inventory","layout":"table","order":12});
+    let updated = owner
+        .write("PATCH", &path, Some(FIRST), changes.clone())
+        .await;
+    assert_eq!(updated.status, StatusCode::OK);
+    assert_eq!(updated.headers[ETAG], SECOND);
+    assert_eq!(data(&updated.body, "revision"), "2");
+    assert_eq!(owner.get(&path).await.body, updated.body);
+    failure(
+        &owner
+            .write("PATCH", &path, Some(FIRST), changes.clone())
+            .await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    let same = owner.write("PATCH", &path, Some(SECOND), changes).await;
+    assert_eq!(same.headers[ETAG], SECOND);
+    assert_eq!(same.body, updated.body);
+    assert_eq!(owner.get(parent).await.headers[ETAG], THIRD);
+    failure(
+        &owner.write("DELETE", &path, Some(FIRST), Value::Null).await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    assert_eq!(
+        owner
+            .write("DELETE", &path, Some(SECOND), Value::Null)
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    invisible(&owner, &path).await;
+    let archive = owner
+        .write("PATCH", parent, Some("\"4\""), json!({"archived":true}))
+        .await;
+    assert_eq!(archive.status, StatusCode::OK);
+    let archived = owner.get(&list).await;
+    assert_eq!(archived.body["total"], 3);
+    let first = format!(
+        "{list}/{}",
+        archived.body["items"][0]["id"].as_str().expect("view id")
+    );
+    failure(
+        &owner
+            .write("DELETE", &first, Some(FIRST), Value::Null)
+            .await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "PROJECT_ARCHIVED",
+    );
+}

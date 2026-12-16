@@ -20,6 +20,7 @@ use utoipa_axum::routes;
 use crate::config::AppState;
 use crate::routes::input::{IfMatch, Page, ResourceId};
 use crate::routes::projects::input::{changes, fields, scope};
+use crate::routes::views::layout;
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -137,10 +138,18 @@ async fn create(
     caller: Caller,
     JsonBody(input): JsonBody<CreateProjectRequest>,
 ) -> Result<impl IntoResponse, HttpError> {
+    let first = input.initial_layout.map(layout).unwrap_or_default();
     let (goal_id, fields) = fields(input)?;
     let project = state
         .projects
-        .create(caller.user_id, None, Timestamp::now(), goal_id, fields)
+        .create_with_layout(
+            caller.user_id,
+            None,
+            Timestamp::now(),
+            goal_id,
+            fields,
+            first,
+        )
         .await?;
     let location = format!("/api/v1/projects/{}", project.id());
     Ok((

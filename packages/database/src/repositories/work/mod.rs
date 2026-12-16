@@ -17,9 +17,9 @@ use crate::repositories::attachments::AttachmentCascade;
 use crate::repositories::dependencies::DependencyCascade;
 use crate::repositories::labels::LabelCascade;
 use crate::repositories::projects;
-use crate::repositories::record::{stale, validate_create, validate_save};
+use crate::repositories::record::{HeaderRow, stale, validate_create, validate_save};
 use crate::repositories::work::row::{
-    HeaderRow, ProjectProgress, Totals, WorkRow, parse_status, priority, status,
+    ProjectProgress, Totals, WorkRow, parse_status, priority, status,
 };
 
 fn write_error(error: sqlx::Error) -> DomainError {

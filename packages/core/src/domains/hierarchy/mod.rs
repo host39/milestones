@@ -3,9 +3,10 @@
 mod entities;
 
 pub use crate::domains::hierarchy::entities::{
-    Edit, Estimate, Goal, Presentation, Priority, Progress, Project, ProjectCounts, ProjectFields,
-    ProjectHeader, ProjectStatus, Record, Schedule, Subtask, Task, TaskDetails, TaskStatus,
-    WeightedProgress, WorkFields, WorkHeader, WorkParent,
+    Edit, Estimate, Goal, NewView, Presentation, Priority, Progress, Project, ProjectCounts,
+    ProjectFields, ProjectHeader, ProjectStatus, ProjectView, Record, Schedule, Subtask, Task,
+    TaskDetails, TaskStatus, ViewChange, ViewLayout, ViewPatch, WeightedProgress, WorkFields,
+    WorkHeader, WorkParent,
 };
 
 mod dependencies;
@@ -18,7 +19,7 @@ pub use crate::domains::hierarchy::dependencies::{
 };
 pub use crate::domains::hierarchy::repositories::{
     AttachmentRepository, DependencyRepository, GoalRepository, LabelRepository, ProjectRepository,
-    ProjectScope, WorkRepository,
+    ProjectScope, ViewRepository, WorkRepository,
 };
 pub use crate::domains::hierarchy::resources::{
     Attachment, AttachmentFields, AttachmentTarget, Label, LabelAssignment, LabelFields,
@@ -26,5 +27,5 @@ pub use crate::domains::hierarchy::resources::{
 };
 pub use crate::domains::hierarchy::services::{
     AttachmentService, DependencyService, GoalPatch, GoalService, LabelPatch, LabelService,
-    ProjectPatch, ProjectService, WorkPatch, WorkService,
+    ProjectPatch, ProjectService, ViewService, WorkPatch, WorkService,
 };

@@ -7,6 +7,7 @@ mod dependency_service;
 mod goal_service;
 mod label_service;
 mod project_service;
+mod view_service;
 mod work_service;
 
 pub use crate::domains::hierarchy::services::attachment_service::AttachmentService;
@@ -14,6 +15,7 @@ pub use crate::domains::hierarchy::services::dependency_service::DependencyServi
 pub use crate::domains::hierarchy::services::goal_service::{GoalPatch, GoalService};
 pub use crate::domains::hierarchy::services::label_service::{LabelPatch, LabelService};
 pub use crate::domains::hierarchy::services::project_service::{ProjectPatch, ProjectService};
+pub use crate::domains::hierarchy::services::view_service::ViewService;
 pub use crate::domains::hierarchy::services::work_service::{WorkPatch, WorkService};
 
 /// Keep returned entities and subsequent reads identical at the stores' microsecond precision.

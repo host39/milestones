@@ -22,6 +22,8 @@ mod resources;
 mod subtasks;
 #[path = "auth/tasks.rs"]
 mod tasks;
+#[path = "auth/views.rs"]
+mod views;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -212,6 +214,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     labels::anonymous(&router, &openapi.body).await;
     projects::anonymous(&router, &openapi.body).await;
     tasks::anonymous(&router, &openapi.body).await;
+    views::anonymous(&router, &openapi.body).await;
     subtasks::anonymous(&router, &openapi.body).await;
     progress::anonymous(&router, &openapi.body).await;
 
@@ -242,6 +245,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     labels::invalid(&router, token).await;
     projects::invalid(&router, token).await;
     tasks::invalid(&router, token).await;
+    views::invalid(&router, token).await;
     subtasks::invalid(&router, token).await;
     let probe = read(&router, PROBE, Some(token)).await;
     assert_eq!(probe.status, StatusCode::OK);
@@ -364,5 +368,6 @@ async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
     unauthorized(&read(&router, labels::COLLECTION, Some(token)).await);
     unauthorized(&read(&router, projects::COLLECTION, Some(token)).await);
     unauthorized(&read(&router, tasks::COLLECTION, Some(token)).await);
+    unauthorized(&read(&router, views::COLLECTION, Some(token)).await);
     unauthorized(&read(&router, subtasks::COLLECTION, Some(token)).await);
 }

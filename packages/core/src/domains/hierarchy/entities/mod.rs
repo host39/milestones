@@ -3,6 +3,7 @@ mod planning;
 mod project;
 mod record;
 mod task;
+mod view;
 
 pub use crate::domains::hierarchy::entities::goal::{Goal, ProjectCounts};
 pub use crate::domains::hierarchy::entities::planning::{
@@ -14,6 +15,9 @@ pub use crate::domains::hierarchy::entities::project::{
 pub use crate::domains::hierarchy::entities::record::{Edit, Record};
 pub use crate::domains::hierarchy::entities::task::{
     Progress, Subtask, Task, TaskStatus, WorkFields, WorkHeader, WorkParent,
+};
+pub use crate::domains::hierarchy::entities::view::{
+    NewView, ProjectView, ViewChange, ViewLayout, ViewPatch,
 };
 use crate::{DomainError, DomainResult};
 

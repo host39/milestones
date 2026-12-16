@@ -8,7 +8,7 @@ use jiff::{Timestamp, civil::date};
 use milestones_core::{
     DomainResult, Edit, Goal, GoalService, PaginationOptions, Presentation, ProjectCounts,
     ProjectFields, ProjectHeader, ProjectPatch, ProjectRepository, ProjectScope, ProjectService,
-    ProjectStatus, Record, Schedule,
+    ProjectStatus, Record, Schedule, ViewLayout,
 };
 use milestones_database::repositories::{PgGoalRepository, PgProjectRepository};
 use sqlx::{PgPool, query, query_as};
@@ -179,12 +179,16 @@ async fn project_writes_require_open_creation_and_matching_parent_and_revision(
     let record = Record::new(owner, None, at(0))?;
     for status in [ProjectStatus::InProgress, ProjectStatus::Completed] {
         let invalid = ProjectHeader::restore(record, None, fields("Bad"), status)?;
-        assert!(repo.create(owner, &invalid).await.is_err());
+        assert!(
+            repo.create(owner, &invalid, ViewLayout::Table)
+                .await
+                .is_err()
+        );
     }
     let old = goal(&pool, owner).await?;
     let new = goal(&pool, owner).await?;
     let project = ProjectHeader::new(record, Some(&old), fields("Start"))?;
-    repo.create(owner, &project).await?;
+    repo.create(owner, &project, ViewLayout::Table).await?;
     let edit = edit(&record, 1);
     let mut left = project.clone();
     let mut right = project.clone();
@@ -254,7 +258,9 @@ async fn deleting_a_goal_serializes_with_linking_a_project(pool: PgPool) -> Test
         Some(&goal),
         fields("Stale"),
     )?;
-    let rejected = PgProjectRepository::new(pool).create(owner, &stale).await;
+    let rejected = PgProjectRepository::new(pool)
+        .create(owner, &stale, ViewLayout::Table)
+        .await;
     assert_eq!(rejected.unwrap_err().code(), "ENTITY_NOT_FOUND");
     Ok(())
 }

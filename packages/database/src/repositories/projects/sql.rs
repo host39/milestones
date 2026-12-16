@@ -21,15 +21,26 @@ pub(crate) const COUNTS: &str = "SELECT COUNT(*) FILTER (WHERE p.status = 'open'
      WHERE g.owner_id = $1 AND g.id = $2 AND r.deleted_at IS NULL
      GROUP BY g.id";
 
-pub(crate) const LIVE_CHILDREN: &str =
-    "SELECT COUNT(*) FROM records r JOIN work_items w USING (owner_id, id, kind)
-     WHERE w.owner_id = $1 AND w.project_id = $2 AND r.deleted_at IS NULL";
+macro_rules! children {
+    () => {
+        "SELECT id FROM work_items WHERE owner_id = $1 AND project_id = $2
+         UNION ALL SELECT id FROM project_views WHERE owner_id = $1 AND project_id = $2"
+    };
+}
 
-pub(crate) const DELETE_CHILDREN: &str =
+pub(crate) const LIVE_CHILDREN: &str = concat!(
+    "SELECT COUNT(*) FROM records WHERE owner_id = $1 AND deleted_at IS NULL AND id IN (",
+    children!(),
+    ")"
+);
+
+pub(crate) const DELETE_CHILDREN: &str = concat!(
     "UPDATE records SET revision = revision + 1, updated_at = $3, deleted_at = $3
-     WHERE owner_id = $1 AND kind IN ('task', 'subtask') AND deleted_at IS NULL
-       AND updated_at <= $3 AND revision < 9223372036854775807
-       AND id IN (SELECT id FROM work_items WHERE owner_id = $1 AND project_id = $2)";
+     WHERE owner_id = $1 AND kind IN ('task', 'subtask', 'project_view') AND deleted_at IS NULL
+       AND updated_at <= $3 AND revision < 9223372036854775807 AND id IN (",
+    children!(),
+    ")"
+);
 
 macro_rules! project_filter {
     () => {

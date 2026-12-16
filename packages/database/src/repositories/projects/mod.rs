@@ -9,7 +9,8 @@ mod sql;
 use async_trait::async_trait;
 use milestones_core::{
     DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts,
-    ProjectHeader, ProjectRepository, ProjectScope, ProjectStatus, WeightedProgress,
+    ProjectHeader, ProjectRepository, ProjectScope, ProjectStatus, ProjectView, ViewLayout,
+    WeightedProgress,
 };
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
@@ -17,9 +18,10 @@ use uuid::Uuid;
 use crate::repositories::attachments::AttachmentCascade;
 use crate::repositories::dependencies::DependencyCascade;
 use crate::repositories::labels::LabelCascade;
-use crate::repositories::projects::row::{Counts, ProjectRow, WeightedTotals};
-pub(crate) use crate::repositories::projects::row::{parse_status, status};
+use crate::repositories::projects::row::{Counts, WeightedTotals};
+pub(crate) use crate::repositories::projects::row::{ProjectRow, parse_status, status};
 use crate::repositories::record::{color, stale, validate_create, validate_save};
+use crate::repositories::views::ViewWriter;
 
 fn write_error(error: sqlx::Error) -> DomainError {
     if error
@@ -116,7 +118,12 @@ macro_rules! project_repository {
 
         #[async_trait]
         impl ProjectRepository for $name {
-            async fn create(&self, owner: Uuid, project: &ProjectHeader) -> DomainResult<()> {
+            async fn create(
+                &self,
+                owner: Uuid,
+                project: &ProjectHeader,
+                first: ViewLayout,
+            ) -> DomainResult<()> {
                 validate_create(owner, project.record(), "project")?;
                 if project.status() != ProjectStatus::Open {
                     return Err(DomainError::validation("A new project must be open."));
@@ -133,6 +140,9 @@ macro_rules! project_repository {
                     .execute(&mut *tx)
                     .await
                     .map_err(write_error)?;
+                for view in ProjectView::defaults(project, first)? {
+                    tx.insert_view(&view).await?;
+                }
                 tx.commit().await.map_err(write_error)
             }
 
