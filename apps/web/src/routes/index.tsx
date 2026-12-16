@@ -1,9 +1,16 @@
 import "@web/assets/styles/main.css";
+import { Session } from "@web/auth/session";
 import NotFoundPage from "@web/routes/not-found/page";
-import { WorkspacePage } from "@web/workspace/page";
+import { lazy } from "react";
 import { Route, Routes } from "react-router-dom";
 
+const WorkspacePage = lazy(async () => ({
+  default: (await import("@web/workspace/page")).WorkspacePage,
+}));
+
 export function AppRouter() {
+  // The native shells still run the local sample workspace.
+  if ((globalThis as { isTauri?: boolean }).isTauri !== true) return <Session />;
   return (
     <Routes>
       <Route path="/" element={<WorkspacePage />} />

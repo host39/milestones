@@ -1,0 +1,305 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, type Page, test } from "@playwright/test";
+import { client, ready, server } from "@serenity-kit/opaque";
+
+const username = "planner";
+const password = "test planner password";
+const createdAt = "2026-03-25T00:00:00Z";
+const user = {
+  id: "01994860-38b2-7123-8316-78234be12231",
+  username,
+  displayName: "Casey Chen",
+  role: "administrator",
+  pending: false,
+  disabled: false,
+  createdAt,
+  updatedAt: createdAt,
+};
+const setup = {
+  needsSetup: false,
+  registration: "off",
+  methods: ["password"],
+  passwordRecovery: false,
+};
+
+async function fill(page: Page, value = password) {
+  await page.getByLabel("Username").fill(username);
+  await page.getByLabel("Password").fill(value);
+}
+
+async function signIn(page: Page, value = password) {
+  await fill(page, value);
+  await page.getByRole("button", { name: "Sign In", exact: true }).click();
+}
+
+test("first administrator setup, session restoration and logout stay on the cookie transport", async ({
+  page,
+}) => {
+  await ready;
+  const serverSetup = server.createSetup();
+  let record = "";
+  let serverLoginState = "";
+  let signedIn = false;
+  let acceptCookie = true;
+  let logoutFailed = true;
+  const expiresAt = new Date(Date.now() + 120000).toISOString();
+  const calls: string[] = [];
+  const origins = new Set<string>();
+  const workers: string[] = [];
+  page.context().on("request", (request) => {
+    origins.add(new URL(request.url()).origin);
+  });
+  page.on("worker", (worker) => {
+    workers.push(new URL(worker.url()).origin);
+  });
+  await page.route("**/web/api/auth/**", async (route) => {
+    const request = route.request();
+    const endpoint = new URL(request.url()).pathname.slice("/web/api/auth/".length);
+    calls.push(endpoint);
+    expect(request.headers().authorization).toBeUndefined();
+    expect(request.postData() ?? "").not.toContain(password);
+    if (request.method() === "POST") expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    const body = request.postDataJSON();
+    const reply = (data: object, status = 200) => route.fulfill({ status, json: { data } });
+    switch (endpoint) {
+      case "me":
+        return signedIn ? reply(user) : route.fulfill({ status: 401 });
+      case "setup":
+        return reply({ ...setup, needsSetup: !record });
+      case "opaque/register/start": {
+        expect(body.username).toBe(username);
+        const response = server.createRegistrationResponse({
+          serverSetup,
+          userIdentifier: username,
+          registrationRequest: body.registrationRequest,
+        });
+        return reply({ ...response, registration: "register", expiresAt });
+      }
+      case "opaque/register/finish":
+        expect(body).toEqual({
+          registration: "register",
+          displayName: user.displayName,
+          setupToken: "setup-token",
+          registrationRecord: expect.any(String),
+        });
+        record = body.registrationRecord;
+        signedIn = true;
+        return reply({ user, expiresAt }, 201);
+      case "logout":
+        if (logoutFailed) {
+          logoutFailed = false;
+          return route.fulfill({ status: 500 });
+        }
+        signedIn = false;
+        return route.fulfill({ status: 204 });
+      case "opaque/login/start": {
+        const login = server.startLogin({
+          serverSetup,
+          userIdentifier: username,
+          registrationRecord: record,
+          startLoginRequest: body.credentialRequest,
+        });
+        serverLoginState = login.serverLoginState;
+        return reply({ login: "login", credentialResponse: login.loginResponse, expiresAt });
+      }
+      case "opaque/login/finish":
+        expect(
+          server.finishLogin({ serverLoginState, finishLoginRequest: body.credentialFinalization })
+            .sessionKey
+        ).toBeTruthy();
+        signedIn = acceptCookie;
+        return reply({ user, expiresAt });
+      default:
+        throw new Error(endpoint);
+    }
+  });
+  await page.goto("/#/projects/offsite/board");
+  const policy = page.locator('meta[http-equiv="Content-Security-Policy"]');
+  await expect(policy).toHaveAttribute("content", /script-src 'self'; worker-src 'self';/);
+  await expect(page.getByRole("heading", { name: "Create Administrator Account" })).toBeVisible();
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await fill(page, "short");
+  await page.getByLabel("Display name").fill(user.displayName);
+  await page.getByLabel("Setup token").fill("setup-token");
+  const create = page.getByRole("button", { name: "Create Administrator Account" });
+  await create.click();
+  await expect(page.getByRole("alert")).toContainText("Password must");
+  expect(calls).toEqual(["me", "setup"]);
+  await fill(page);
+  await create.click();
+  const account = page.getByRole("heading", { name: user.displayName });
+  await expect(account).toBeVisible();
+  await page.reload();
+  await expect(account).toBeVisible();
+  const logout = page.getByRole("button", { name: "Sign Out" });
+  await logout.click();
+  await expect(page.getByRole("alert")).toContainText("sign-out");
+  await logout.click();
+  await expect(page.getByRole("button", { name: "Create Account" })).toHaveCount(0);
+  await signIn(page, "wrong password");
+  await expect(page.getByRole("alert")).toContainText("Incorrect");
+  expect(calls).not.toContain("opaque/login/finish");
+  await signIn(page);
+  await expect(account).toBeVisible();
+  expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
+
+  signedIn = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
+  acceptCookie = false;
+  await signIn(page);
+  await expect(page.getByRole("alert")).toContainText("Allow cookies");
+  await expect(account).toHaveCount(0);
+  const origin = new URL(page.url()).origin;
+  expect([...origins]).toEqual([origin]);
+  expect(workers).toEqual([origin, origin, origin, origin]);
+});
+
+for (const enrollment of [false, true]) {
+  test(
+    enrollment
+      ? "enrolls with a TOTP challenge"
+      : "verifies a challenge before rotating the password record",
+    async ({ page }) => {
+      await ready;
+      const serverSetup = server.createSetup();
+      const registration = client.startRegistration({ password });
+      const response = server.createRegistrationResponse({
+        serverSetup,
+        userIdentifier: username,
+        registrationRequest: registration.registrationRequest,
+      });
+      const { registrationRecord } = client.finishRegistration({
+        ...response,
+        clientRegistrationState: registration.clientRegistrationState,
+        password,
+      });
+      const expiresAt = new Date(Date.now() + 120000).toISOString();
+      const status = enrollment ? "mfa_enrollment_required" : "mfa_required";
+      const factors = enrollment ? [] : ["totp"];
+      let verified = false;
+      let rotating = false;
+      let rotated = false;
+      const rotation = Promise.withResolvers<void>();
+      await page.route("**/web/api/auth/**", async (route) => {
+        const request = route.request();
+        const endpoint = new URL(request.url()).pathname.slice("/web/api/auth/".length);
+        const body = request.postDataJSON();
+        const reply = (data: object, status = 200) => route.fulfill({ status, json: { data } });
+        switch (endpoint) {
+          case "setup":
+            return reply(setup);
+          case "me":
+            return verified ? reply({ ...user, pending: true }) : route.fulfill({ status: 401 });
+          case "opaque/login/start": {
+            const login = server.startLogin({
+              serverSetup,
+              userIdentifier: username,
+              registrationRecord,
+              startLoginRequest: body.credentialRequest,
+            });
+            return reply({ login: "login", credentialResponse: login.loginResponse, expiresAt });
+          }
+          case "opaque/login/finish":
+            return reply(
+              {
+                status,
+                challenge: "challenge",
+                factors,
+                expiresAt,
+                rekey: "rotate",
+              },
+              202
+            );
+          case "mfa/totp/begin":
+            expect(body).toEqual({ challenge: "challenge" });
+            return reply({ secret: "AUTHENTICATOR", uri: "otpauth://totp/test" });
+          case "mfa/totp/confirm":
+          case "mfa/verify":
+            expect(endpoint).toBe(enrollment ? "mfa/totp/confirm" : "mfa/verify");
+            expect(body.challenge).toBe("challenge");
+            if (body.code !== "123456")
+              return route.fulfill({
+                status: 401,
+                json: { code: "INVALID_CODE", error: "sensitive detail" },
+              });
+            verified = true;
+            return reply({ user, expiresAt });
+          case "opaque/rekey/start": {
+            expect(verified).toBe(true);
+            expect(body.rekey).toBe("rotate");
+            rotating = true;
+            if (enrollment) {
+              await rotation.promise;
+              return route.fulfill({ status: 500 });
+            }
+            const response = server.createRegistrationResponse({
+              serverSetup: server.createSetup(),
+              userIdentifier: username,
+              registrationRequest: body.registrationRequest,
+            });
+            return reply({ ...response, registration: "rotate", expiresAt });
+          }
+          case "opaque/rekey/finish":
+            expect(body.registrationRecord).toBeTruthy();
+            rotated = true;
+            return route.fulfill({ status: 204 });
+          default:
+            throw new Error(endpoint);
+        }
+      });
+      await page.goto("/");
+      await signIn(page);
+      if (enrollment) await expect(page.getByText("AUTHENTICATOR", { exact: true })).toBeVisible();
+      await page.getByLabel("Verification code").fill("999999");
+      await page.getByRole("button", { name: "Verify" }).click();
+      await expect(page.getByRole("alert")).toContainText("code didn’t work");
+      expect(rotated).toBe(false);
+      await expect(page.getByText(user.displayName)).toHaveCount(0);
+      await page.getByLabel("Verification code").fill("123456");
+      await page.getByRole("button", { name: "Verify" }).click();
+      await expect(page.getByText(/waiting for an administrator/)).toBeVisible();
+      await expect.poll(() => rotating).toBe(true);
+      rotation.resolve();
+      if (!enrollment) await expect.poll(() => rotated).toBe(true);
+    }
+  );
+}
+
+test("fails closed on malformed setup and unsupported sign-in methods", async ({ page }) => {
+  await page.route("**/web/api/auth/me", (route) => route.fulfill({ status: 401 }));
+  let malformed = true;
+  await page.route("**/web/api/auth/setup", (route) =>
+    route.fulfill({ json: { data: malformed ? {} : { ...setup, methods: ["oidc"] } } })
+  );
+  await page.goto("/");
+  await expect(page.getByRole("alert")).toContainText("sign-in service");
+  malformed = false;
+  await page.getByRole("button", { name: "Try Again" }).click();
+  await expect(page.getByRole("alert")).toContainText("supported sign-in method");
+  await expect(page.getByLabel("Password")).toHaveCount(0);
+});
+
+test("another tab rechecks the account after sign-out", async ({ context, page }) => {
+  let active = true;
+  await context.route("**/web/api/auth/me", (route) =>
+    active ? route.fulfill({ json: { data: user } }) : route.fulfill({ status: 401 })
+  );
+  await context.route("**/web/api/auth/setup", (route) =>
+    route.fulfill({ json: { data: { ...setup, registration: "pending" } } })
+  );
+  await context.route("**/web/api/auth/logout", (route) => {
+    active = false;
+    return route.fulfill({ status: 401 });
+  });
+  const other = await context.newPage();
+  await Promise.all([page.goto("/"), other.goto("/")]);
+  for (const tab of [page, other])
+    await expect(tab.getByRole("heading", { name: user.displayName })).toBeVisible();
+  await other.getByRole("button", { name: "Sign Out" }).click();
+  for (const tab of [page, other])
+    await expect(tab.getByRole("heading", { name: "Sign In" })).toBeVisible();
+  await page.getByRole("button", { name: "Create Account" }).click();
+  await expect(page.getByLabel("Display name")).toBeVisible();
+  await expect(page.getByLabel("Setup token")).toHaveCount(0);
+});

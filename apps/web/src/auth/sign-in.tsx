@@ -1,0 +1,150 @@
+import {
+  newPasswordSchema,
+  opaqueRegisterFinishRequestSchema,
+  opaqueRegisterStartRequestSchema,
+  type SetupStatusResponse,
+} from "@rsauth/contracts";
+import { explain } from "@web/auth/api";
+import { messages } from "@web/auth/messages";
+import { authenticate, type Challenge } from "@web/auth/password";
+import { Verification } from "@web/auth/verification";
+import { PageTitle } from "@web/components/Layout/PageTitle";
+import { type SubmitEvent, useEffect, useRef, useState } from "react";
+
+type Props = {
+  setup: SetupStatusResponse;
+  onSignedIn: () => void;
+};
+
+function validate(username: string, displayName: string, password: string) {
+  const results = [
+    opaqueRegisterStartRequestSchema.shape.username.safeParse(username),
+    opaqueRegisterFinishRequestSchema.shape.displayName.safeParse(displayName),
+    newPasswordSchema.safeParse(password),
+  ];
+  return results.find((result) => !result.success)?.error.issues[0].message;
+}
+
+export function SignIn({ setup, onSignedIn }: Props) {
+  const [register, setRegister] = useState(setup.needsSetup);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [challenge, setChallenge] = useState<Challenge>();
+  const mounted = useRef(false);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => challenge?.close, [challenge]);
+
+  async function submit(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const username = String(fields.get("username")).trim();
+    const password = String(fields.get("password"));
+    const displayName = String(fields.get("displayName")).trim();
+    const setupToken = fields.get("setupToken")?.toString().trim();
+    const invalid = register && validate(username, displayName, password);
+    if (invalid) {
+      setError(invalid);
+      return;
+    }
+    form.reset();
+    setError("");
+    setBusy(true);
+    try {
+      const pending = await authenticate(
+        username,
+        password,
+        register ? { displayName, setupToken } : undefined
+      );
+      if (!pending) onSignedIn();
+      else if (mounted.current) setChallenge(pending);
+      else pending.close();
+    } catch (caught) {
+      setError(explain(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!setup.methods.includes("password")) return <p role="alert">{messages.unsupported}</p>;
+  if (challenge)
+    return (
+      <Verification
+        challenge={challenge}
+        onSignedIn={onSignedIn}
+        cancel={(reason) => {
+          setChallenge(undefined);
+          setError(reason);
+        }}
+      />
+    );
+  const title = setup.needsSetup ? messages.first : register ? messages.create : messages.signIn;
+
+  return (
+    <>
+      <PageTitle page={title} />
+      <h1>{title}</h1>
+      {setup.needsSetup && <p>{messages.firstHelp}</p>}
+      <form key={title} method="post" onSubmit={submit}>
+        <fieldset disabled={busy}>
+          {register && (
+            <label>
+              {messages.name}
+              <input name="displayName" autoComplete="name" required />
+            </label>
+          )}
+          <label>
+            {messages.username}
+            <input
+              name="username"
+              autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
+              required
+            />
+          </label>
+          <label>
+            {messages.password}
+            <input
+              name="password"
+              type="password"
+              autoComplete={register ? "new-password" : "current-password"}
+              required
+              aria-describedby={register ? "policy" : undefined}
+            />
+          </label>
+          {register && <small id="policy">{messages.passwordHelp}</small>}
+          {setup.needsSetup && (
+            <label>
+              {messages.setup}
+              <input name="setupToken" type="password" autoComplete="off" required />
+            </label>
+          )}
+          {error && <p role="alert">{error}</p>}
+          <button type="submit" className="primary">
+            {busy ? messages.working : title}
+          </button>
+          {!setup.needsSetup && setup.registration !== "off" && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                setRegister(!register);
+                setError("");
+              }}
+            >
+              {register ? messages.signIn : messages.create}
+            </button>
+          )}
+        </fieldset>
+      </form>
+    </>
+  );
+}
