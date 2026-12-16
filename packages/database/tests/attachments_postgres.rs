@@ -6,11 +6,12 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    AttachmentFields, AttachmentService, AttachmentTarget, DomainResult, Edit, PaginationOptions,
-    ProjectFields, ProjectService, Record, WorkFields, WorkParent, WorkScope, WorkService,
+    AttachmentFields, AttachmentService, AttachmentTarget, DomainResult, Edit, GoalService,
+    PaginationOptions, ProjectFields, ProjectService, Record, WorkFields, WorkParent, WorkScope,
+    WorkService,
 };
 use milestones_database::repositories::{
-    PgAttachmentRepository, PgProjectRepository, PgWorkRepository,
+    PgAttachmentRepository, PgGoalRepository, PgProjectRepository, PgWorkRepository,
 };
 use sqlx::{PgPool, query, query_as};
 use uuid::Uuid;
@@ -47,7 +48,12 @@ struct Fixture {
 }
 
 async fn fixture(pool: &PgPool, owner: Uuid) -> DomainResult<Fixture> {
-    let projects = ProjectService::new(Arc::new(PgProjectRepository::new(pool.clone())));
+    let projects = ProjectService::new(
+        Arc::new(PgProjectRepository::new(pool.clone())),
+        Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
+            pool.clone(),
+        )))),
+    );
     let work = WorkService::new(Arc::new(PgWorkRepository::new(pool.clone())));
     let files = AttachmentService::new(Arc::new(PgAttachmentRepository::new(pool.clone())));
     let project = projects

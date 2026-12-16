@@ -1,22 +1,67 @@
 use std::sync::Arc;
 
-use jiff::Timestamp;
+use jiff::{Timestamp, civil::Date};
 use uuid::Uuid;
 
 use crate::domains::hierarchy::services::instant;
 use crate::{
-    DomainError, DomainResult, Edit, Goal, PaginatedResult, PaginationOptions, ProjectCounts,
-    ProjectFields, ProjectHeader, ProjectRepository, ProjectScope, ProjectStatus, Record,
-    WeightedProgress,
+    DomainError, DomainResult, Edit, Goal, GoalService, PaginatedResult, PaginationOptions,
+    Presentation, ProjectCounts, ProjectFields, ProjectHeader, ProjectRepository, ProjectScope,
+    ProjectStatus, Record, Schedule, WeightedProgress,
 };
 
+/// An omitted field is retained. Explicitly clear a link, color or date with Some(None).
+#[derive(Default)]
+pub struct ProjectPatch {
+    pub goal_id: Option<Option<Uuid>>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub icon: Option<String>,
+    pub color: Option<Option<[u8; 3]>>,
+    pub readme: Option<String>,
+    pub start: Option<Option<Date>>,
+    pub end: Option<Option<Date>>,
+    pub archived: Option<bool>,
+    pub status: Option<ProjectStatus>,
+}
+
+impl ProjectPatch {
+    fn merge(self, current: &ProjectFields) -> DomainResult<ProjectFields> {
+        let presentation = &current.presentation;
+        Ok(ProjectFields {
+            title: self.title.unwrap_or_else(|| current.title.clone()),
+            presentation: Presentation {
+                description: self
+                    .description
+                    .unwrap_or_else(|| presentation.description.clone()),
+                icon: self.icon.unwrap_or_else(|| presentation.icon.clone()),
+                color: self.color.unwrap_or(presentation.color),
+            },
+            readme: self.readme.unwrap_or_else(|| current.readme.clone()),
+            schedule: Schedule::new(
+                self.start.unwrap_or(current.schedule.start()),
+                self.end.unwrap_or(current.schedule.end()),
+            )?,
+            archived: self.archived.unwrap_or(current.archived),
+        })
+    }
+}
+
 pub struct ProjectService {
+    goals: Arc<GoalService>,
     projects: Arc<dyn ProjectRepository>,
 }
 
 impl ProjectService {
-    pub fn new(projects: Arc<dyn ProjectRepository>) -> Self {
-        Self { projects }
+    pub fn new(projects: Arc<dyn ProjectRepository>, goals: Arc<GoalService>) -> Self {
+        Self { projects, goals }
+    }
+
+    async fn goal(&self, owner: Uuid, id: Option<Uuid>) -> DomainResult<Option<Goal>> {
+        match id {
+            Some(id) => self.goals.get(owner, id).await.map(Some),
+            None => Ok(None),
+        }
     }
 
     pub async fn create(
@@ -24,11 +69,12 @@ impl ProjectService {
         owner: Uuid,
         client_id: Option<Uuid>,
         at: Timestamp,
-        goal: Option<&Goal>,
+        goal_id: Option<Uuid>,
         fields: ProjectFields,
     ) -> DomainResult<ProjectHeader> {
         let record = Record::new(owner, client_id, instant(at)?)?;
-        let project = ProjectHeader::new(record, goal, fields)?;
+        let goal = self.goal(owner, goal_id).await?;
+        let project = ProjectHeader::new(record, goal.as_ref(), fields)?;
         self.projects.create(owner, &project).await?;
         Ok(project)
     }
@@ -63,20 +109,19 @@ impl ProjectService {
         self.projects.weighted_progress(owner, id).await
     }
 
-    pub async fn update(
-        &self,
-        edit: Edit,
-        goal: Option<&Goal>,
-        fields: ProjectFields,
-        status: ProjectStatus,
-    ) -> DomainResult<ProjectHeader> {
+    pub async fn update(&self, edit: Edit, patch: ProjectPatch) -> DomainResult<ProjectHeader> {
         let edit = Edit {
             at: instant(edit.at)?,
             ..edit
         };
         let mut project = self.get(edit.owner, edit.id).await?;
+        project.record().checked(edit, false)?;
         let previous = project.goal_id();
-        project.update(edit, goal, fields, status)?;
+        let link = patch.goal_id;
+        let status = patch.status.unwrap_or(project.status());
+        let fields = patch.merge(project.fields())?;
+        let goal = self.goal(edit.owner, link.flatten()).await?;
+        project.update(edit, link.map(|_| goal.as_ref()), fields, status)?;
         if project.record().revision() != edit.expected_revision {
             self.projects.save(edit, previous, &project).await?;
         }

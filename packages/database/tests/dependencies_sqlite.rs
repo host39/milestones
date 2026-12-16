@@ -3,13 +3,13 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    Dependency, DependencyId, DependencyScope, DependencyService, DomainResult, Edit,
+    Dependency, DependencyId, DependencyScope, DependencyService, DomainResult, Edit, GoalService,
     PaginationOptions, ProjectFields, ProjectService, Record, WorkFields, WorkParent, WorkScope,
     WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
-    SqliteDependencyRepository, SqliteProjectRepository, SqliteWorkRepository,
+    SqliteDependencyRepository, SqliteGoalRepository, SqliteProjectRepository, SqliteWorkRepository,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::types::Uuid;
@@ -63,7 +63,12 @@ struct Services {
 impl Services {
     fn new(pool: &SqlitePool) -> Self {
         Self {
-            projects: ProjectService::new(Arc::new(SqliteProjectRepository::new(pool.clone()))),
+            projects: ProjectService::new(
+                Arc::new(SqliteProjectRepository::new(pool.clone())),
+                Arc::new(GoalService::new(Arc::new(SqliteGoalRepository::new(
+                    pool.clone(),
+                )))),
+            ),
             work: WorkService::new(Arc::new(SqliteWorkRepository::new(pool.clone()))),
             dependencies: DependencyService::new(Arc::new(SqliteDependencyRepository::new(
                 pool.clone(),

@@ -4,7 +4,8 @@ use std::sync::Arc;
 use jiff::{Timestamp, civil::date};
 use milestones_core::{
     DomainResult, Edit, Goal, GoalService, PaginationOptions, Presentation, ProjectCounts,
-    ProjectFields, ProjectHeader, ProjectScope, ProjectService, ProjectStatus, Schedule,
+    ProjectFields, ProjectHeader, ProjectPatch, ProjectScope, ProjectService, ProjectStatus,
+    Schedule,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{SqliteGoalRepository, SqliteProjectRepository};
@@ -69,7 +70,10 @@ async fn goal(service: &GoalService, owner: Uuid, title: &str) -> DomainResult<G
 }
 
 fn project_service(pool: &SqlitePool) -> ProjectService {
-    ProjectService::new(Arc::new(SqliteProjectRepository::new(pool.clone())))
+    ProjectService::new(
+        Arc::new(SqliteProjectRepository::new(pool.clone())),
+        Arc::new(goal_service(pool)),
+    )
 }
 
 fn fields(title: &str) -> ProjectFields {
@@ -86,7 +90,7 @@ async fn project(
     title: &str,
 ) -> DomainResult<ProjectHeader> {
     service
-        .create(owner, None, at(0), goal, fields(title))
+        .create(owner, None, at(0), goal.map(Goal::id), fields(title))
         .await
 }
 
@@ -175,7 +179,7 @@ async fn sqlite_projects_round_trip_metadata_and_skip_no_op_revisions() -> TestR
     };
     let id = Uuid::now_v7();
     let created = projects
-        .create(OWNER, Some(id), at(-3), Some(&health), rich.clone())
+        .create(OWNER, Some(id), at(-3), Some(health.id()), rich.clone())
         .await?;
     assert_eq!(created.id(), id);
     assert_eq!(created.record().created_at(), at(-3));
@@ -186,14 +190,16 @@ async fn sqlite_projects_round_trip_metadata_and_skip_no_op_revisions() -> TestR
     assert_eq!(stored.goal_id(), Some(health.id()));
     assert_eq!(stored.record(), created.record());
 
-    let same = ProjectFields {
-        title: format!(" {} ", rich.title),
-        ..rich.clone()
-    };
     let no_op = projects
-        .update(edit(&stored, 1), Some(&health), same, ProjectStatus::Open)
+        .update(
+            edit(&stored, 1),
+            ProjectPatch {
+                title: Some(format!(" {} ", rich.title)),
+                ..Default::default()
+            },
+        )
         .await?;
-    assert_eq!(no_op.record(), stored.record());
+    assert_eq!(no_op, stored);
     assert_eq!(
         lifecycle(&pool, id).await?,
         Lifecycle {
@@ -205,9 +211,10 @@ async fn sqlite_projects_round_trip_metadata_and_skip_no_op_revisions() -> TestR
         projects
             .update(
                 edit(&stored, 1),
-                Some(&health),
-                rich.clone(),
-                ProjectStatus::Completed
+                ProjectPatch {
+                    status: Some(ProjectStatus::Completed),
+                    ..Default::default()
+                }
             )
             .await
             .unwrap_err()
@@ -232,9 +239,14 @@ async fn sqlite_projects_round_trip_metadata_and_skip_no_op_revisions() -> TestR
         current = projects
             .update(
                 edit(&current, time),
-                None,
-                updated.clone(),
-                ProjectStatus::InProgress,
+                ProjectPatch {
+                    goal_id: Some(None),
+                    start: Some(start),
+                    end: Some(end),
+                    archived: Some(true),
+                    status: Some(ProjectStatus::InProgress),
+                    ..Default::default()
+                },
             )
             .await?;
         let stored = projects.get(OWNER, id).await?;
@@ -247,9 +259,10 @@ async fn sqlite_projects_round_trip_metadata_and_skip_no_op_revisions() -> TestR
         projects
             .update(
                 edit(&created, 6),
-                None,
-                current.fields().clone(),
-                ProjectStatus::InProgress
+                ProjectPatch {
+                    goal_id: Some(Some(Uuid::now_v7())),
+                    ..Default::default()
+                }
             )
             .await
             .unwrap_err()
@@ -276,9 +289,10 @@ async fn sqlite_project_pages_and_distinct_goal_counts_respect_owner_scope_and_a
     projects
         .update(
             edit(&active, 1),
-            Some(&health),
-            active.fields().clone(),
-            ProjectStatus::InProgress,
+            ProjectPatch {
+                status: Some(ProjectStatus::InProgress),
+                ..Default::default()
+            },
         )
         .await?;
     let done = project(&projects, OWNER, Some(&health), "Exercise").await?;
@@ -293,7 +307,7 @@ async fn sqlite_project_pages_and_distinct_goal_counts_respect_owner_scope_and_a
             OWNER,
             None,
             at(0),
-            Some(&health),
+            Some(health.id()),
             ProjectFields {
                 archived: true,
                 ..fields("Archived")
@@ -346,9 +360,10 @@ async fn sqlite_project_pages_and_distinct_goal_counts_respect_owner_scope_and_a
         projects
             .update(
                 edit(&open, 3),
-                Some(&foreign),
-                open.fields().clone(),
-                ProjectStatus::Open
+                ProjectPatch {
+                    goal_id: Some(Some(foreign.id())),
+                    ..Default::default()
+                }
             )
             .await
             .is_err()
@@ -425,9 +440,10 @@ async fn sqlite_project_pages_and_distinct_goal_counts_respect_owner_scope_and_a
     projects
         .update(
             edit(&open, 4),
-            Some(&learning),
-            open.fields().clone(),
-            ProjectStatus::Open,
+            ProjectPatch {
+                goal_id: Some(Some(learning.id())),
+                ..Default::default()
+            },
         )
         .await?;
     assert_eq!(projects.counts(OWNER, health.id()).await?.open, 0);
@@ -452,9 +468,10 @@ async fn sqlite_project_pages_and_distinct_goal_counts_respect_owner_scope_and_a
         projects
             .update(
                 edit(&unassigned, 6),
-                Some(&disposable),
-                unassigned.fields().clone(),
-                ProjectStatus::Open,
+                ProjectPatch {
+                    goal_id: Some(Some(disposable.id())),
+                    ..Default::default()
+                }
             )
             .await
             .unwrap_err()
@@ -580,9 +597,10 @@ async fn sqlite_goal_deletion_and_project_link_cannot_leave_a_tombstoned_parent(
         }),
         projects.update(
             edit(&run, 5),
-            Some(&health),
-            run.fields().clone(),
-            ProjectStatus::Open
+            ProjectPatch {
+                goal_id: Some(Some(health.id())),
+                ..Default::default()
+            }
         ),
     );
     deletion?;

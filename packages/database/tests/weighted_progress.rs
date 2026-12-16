@@ -4,13 +4,14 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    DomainResult, Edit, Estimate, Progress, ProjectFields, ProjectHeader, ProjectService,
-    ProjectStatus, Record, TaskDetails, TaskStatus, WeightedProgress, WorkFields, WorkHeader,
-    WorkParent, WorkService,
+    DomainResult, Edit, Estimate, GoalService, Progress, ProjectFields, ProjectHeader,
+    ProjectService, ProjectStatus, Record, TaskDetails, TaskStatus, WeightedProgress, WorkFields,
+    WorkHeader, WorkParent, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
-    PgProjectRepository, PgWorkRepository, SqliteProjectRepository, SqliteWorkRepository,
+    PgGoalRepository, PgProjectRepository, PgWorkRepository, SqliteGoalRepository,
+    SqliteProjectRepository, SqliteWorkRepository,
 };
 use sqlx::PgPool;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -182,7 +183,12 @@ async fn sqlite_projects_report_weighted_progress() -> TestResult {
         .await?;
     SQLITE_MIGRATOR.run(&pool).await?;
     check_progress(
-        ProjectService::new(Arc::new(SqliteProjectRepository::new(pool.clone()))),
+        ProjectService::new(
+            Arc::new(SqliteProjectRepository::new(pool.clone())),
+            Arc::new(GoalService::new(Arc::new(SqliteGoalRepository::new(
+                pool.clone(),
+            )))),
+        ),
         WorkService::new(Arc::new(SqliteWorkRepository::new(pool))),
         (Uuid::from_u128(1), Uuid::from_u128(2)),
     )
@@ -195,7 +201,12 @@ async fn sqlite_projects_report_weighted_progress() -> TestResult {
 async fn postgres_projects_report_weighted_progress(pool: PgPool) -> TestResult {
     let accounts = owners(&pool).await?;
     check_progress(
-        ProjectService::new(Arc::new(PgProjectRepository::new(pool.clone()))),
+        ProjectService::new(
+            Arc::new(PgProjectRepository::new(pool.clone())),
+            Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
+                pool.clone(),
+            )))),
+        ),
         WorkService::new(Arc::new(PgWorkRepository::new(pool))),
         accounts,
     )

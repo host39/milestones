@@ -146,12 +146,15 @@ impl ProjectHeader {
     pub fn update(
         &mut self,
         edit: Edit,
-        goal: Option<&Goal>,
+        goal: Option<Option<&Goal>>,
         fields: ProjectFields,
         status: ProjectStatus,
     ) -> DomainResult<()> {
         self.status.check_move(status)?;
-        let goal_id = live_goal(self.record.owner(), goal)?;
+        let goal_id = match goal {
+            Some(link) => live_goal(self.record.owner(), link)?,
+            None => self.goal_id,
+        };
         let mut next = Self::restore(self.record, goal_id, fields, status)?;
         next.record = self.record.checked(edit, *self != next)?;
         *self = next;
@@ -456,14 +459,19 @@ mod tests {
             archived: true,
             ..fields
         };
-        header.update(edit, Some(&goal), fields.clone(), ProjectStatus::Completed)?;
+        header.update(
+            edit,
+            Some(Some(&goal)),
+            fields.clone(),
+            ProjectStatus::Completed,
+        )?;
         assert_eq!(header.record().revision(), 2);
         assert_eq!(header.goal_id(), Some(goal.id()));
         assert_eq!(header.fields().title, "Run");
         let saved = header.clone();
         header.update(
             header.record().edit(),
-            Some(&goal),
+            None,
             fields,
             ProjectStatus::Completed,
         )?;

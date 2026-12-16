@@ -3,13 +3,13 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    DomainResult, Edit, Label, LabelAssignment, LabelFields, LabelScope, LabelService,
+    DomainResult, Edit, GoalService, Label, LabelAssignment, LabelFields, LabelScope, LabelService,
     PaginationOptions, ProjectFields, ProjectService, Record, WorkFields, WorkParent, WorkScope,
     WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
-    SqliteLabelRepository, SqliteProjectRepository, SqliteWorkRepository,
+    SqliteGoalRepository, SqliteLabelRepository, SqliteProjectRepository, SqliteWorkRepository,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::types::Uuid;
@@ -77,7 +77,12 @@ struct Services {
 impl Services {
     fn new(pool: &SqlitePool) -> Self {
         Self {
-            projects: ProjectService::new(Arc::new(SqliteProjectRepository::new(pool.clone()))),
+            projects: ProjectService::new(
+                Arc::new(SqliteProjectRepository::new(pool.clone())),
+                Arc::new(GoalService::new(Arc::new(SqliteGoalRepository::new(
+                    pool.clone(),
+                )))),
+            ),
             work: WorkService::new(Arc::new(SqliteWorkRepository::new(pool.clone()))),
             labels: LabelService::new(Arc::new(SqliteLabelRepository::new(pool.clone()))),
         }

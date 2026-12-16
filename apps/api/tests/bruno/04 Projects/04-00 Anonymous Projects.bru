@@ -1,0 +1,29 @@
+meta {
+  name: 04-00 Anonymous Projects
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/projects
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-projects
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-projects
+}
+
+docs {
+  **Endpoint:** GET /api/v1/projects
+
+  **This test verifies:** Only authenticated callers can list projects. The response cannot be cached.
+}

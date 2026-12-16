@@ -3,7 +3,10 @@
 pub mod docs;
 mod goals;
 pub mod health;
+mod input;
+mod projects;
 
+use axum::extract::DefaultBodyLimit;
 use axum::http::header::{CACHE_CONTROL, HeaderValue};
 use axum::middleware::map_response;
 use axum::response::Response;
@@ -21,6 +24,8 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
         .merge(health::router())
         .merge(
             goals::router()
+                .merge(projects::router())
+                .route_layer(DefaultBodyLimit::max(64 * 1024))
                 .route_layer(auth.guard())
                 .route_layer(map_response(private)),
         )

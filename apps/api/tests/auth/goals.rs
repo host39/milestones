@@ -1,48 +1,20 @@
 use axum::Router;
-use axum::body::Body;
 use axum::http::StatusCode;
-use axum::http::header::{
-    ACCESS_CONTROL_EXPOSE_HEADERS, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_MATCH,
-    LOCATION, ORIGIN,
-};
+use axum::http::header::{ACCESS_CONTROL_EXPOSE_HEADERS, CACHE_CONTROL, ETAG, LOCATION};
 use jiff::Timestamp;
-use milestones_database::{DbPool, operations::migrate};
+use milestones_database::DbPool;
 use milestones_middleware::REQUEST_ID_HEADER;
-use rsauth::opaque::generate_setup;
-use rsauth::ports::{RandomTokens, TokenIssuer};
-use rsauth::{AuthConfig, NamesConfig, RsAuth, Signups};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::{Reply, app, data, read, register, request, send, unauthorized};
+use crate::data;
+use crate::resources::{Client, FIRST, failure, guarded, hidden, sessions};
 
 pub const COLLECTION: &str = "/api/v1/goals";
 const ITEM: &str = "/api/v1/goals/018d0000-0000-7000-8000-000000000001";
-const FIRST: &str = "\"1\"";
 
 pub async fn anonymous(router: &Router, openapi: &Value) {
-    for (path, methods) in [
-        (COLLECTION, &["get", "post"][..]),
-        (ITEM, &["get", "patch", "delete"][..]),
-    ] {
-        let template = if path == ITEM {
-            "/api/v1/goals/{goalId}"
-        } else {
-            path
-        };
-        for method in methods {
-            assert_eq!(
-                openapi["paths"][template][method]["security"],
-                json!([{"bearerAuth":[]}])
-            );
-            let req = request(&method.to_uppercase(), path)
-                .body(Body::empty())
-                .expect("request");
-            let reply = send(router, req).await;
-            unauthorized(&reply);
-            assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
-        }
-    }
+    guarded(router, openapi, COLLECTION, ITEM, "/api/v1/goals/{goalId}").await;
     assert_openapi(openapi);
 }
 
@@ -90,44 +62,6 @@ fn assert_openapi(openapi: &Value) {
         assert_eq!(schema["minimum"], 0, "{name}");
         assert_eq!(schema["maximum"], u32::MAX, "{name}");
     }
-}
-
-struct Client<'a> {
-    router: &'a Router,
-    token: &'a str,
-}
-
-impl Client<'_> {
-    async fn get(&self, path: &str) -> Reply {
-        read(self.router, path, Some(self.token)).await
-    }
-
-    async fn write(&self, method: &str, path: &str, tag: Option<&str>, body: Value) -> Reply {
-        let mut req = request(method, path)
-            .header(AUTHORIZATION, format!("Bearer {}", self.token))
-            .header(ORIGIN, "http://localhost:4000");
-        if let Some(tag) = tag {
-            req = req.header(IF_MATCH, tag);
-        }
-        let body = if method == "DELETE" {
-            Body::empty()
-        } else {
-            req = req.header(CONTENT_TYPE, "application/json");
-            Body::from(body.to_string())
-        };
-        send(self.router, req.body(body).expect("request")).await
-    }
-}
-
-fn failure(reply: &Reply, status: StatusCode, code: &str) {
-    assert_eq!(reply.status, status);
-    assert_eq!(reply.body["code"], code);
-    assert_eq!(
-        reply.body["requestId"],
-        reply.headers[REQUEST_ID_HEADER]
-            .to_str()
-            .expect("request ID")
-    );
 }
 
 pub async fn invalid(router: &Router, token: &str) {
@@ -184,18 +118,6 @@ pub async fn invalid(router: &Router, token: &str) {
         )
         .await;
     failure(&reply, StatusCode::PAYLOAD_TOO_LARGE, "PAYLOAD_TOO_LARGE");
-}
-
-async fn hidden(client: &Client<'_>, path: &str) {
-    for reply in [
-        client.get(path).await,
-        client
-            .write("PATCH", path, Some(FIRST), json!({"title":"New name"}))
-            .await,
-        client.write("DELETE", path, Some(FIRST), Value::Null).await,
-    ] {
-        failure(&reply, StatusCode::NOT_FOUND, "ENTITY_NOT_FOUND");
-    }
 }
 
 async fn create(client: &Client<'_>) -> String {
@@ -282,25 +204,7 @@ async fn competing_writes(client: &Client<'_>, path: &str) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn scopes_goals_and_conditional_writes_to_real_sessions(pool: DbPool) {
-    let setup = RandomTokens.issue().0;
-    let name_key = RandomTokens.issue().0;
-    let config = AuthConfig::builder()
-        .setup_token(setup.expose())
-        .opaque_setup(generate_setup())
-        .names(NamesConfig::new(name_key.expose()).expect("name key"))
-        .registration(Signups::Open)
-        .build()
-        .expect("provider configuration");
-    migrate::run(&pool).await.expect("migrate database");
-    let auth = RsAuth::builder()
-        .pool(pool.clone())
-        .config(config)
-        .build()
-        .await
-        .expect("provider");
-    let router = app(pool, &auth);
-    let root = register(&router, "root", Some(setup.expose())).await;
-    let user = register(&router, "gardener", None).await;
+    let (router, user, root) = sessions(pool).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),

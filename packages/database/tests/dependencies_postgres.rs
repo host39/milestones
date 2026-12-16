@@ -6,11 +6,12 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    DependencyId, DependencyScope, DependencyService, DomainResult, Edit, PaginationOptions,
-    ProjectFields, ProjectService, Record, WorkFields, WorkParent, WorkScope, WorkService,
+    DependencyId, DependencyScope, DependencyService, DomainResult, Edit, GoalService,
+    PaginationOptions, ProjectFields, ProjectService, Record, WorkFields, WorkParent, WorkScope,
+    WorkService,
 };
 use milestones_database::repositories::{
-    PgDependencyRepository, PgProjectRepository, PgWorkRepository,
+    PgDependencyRepository, PgGoalRepository, PgProjectRepository, PgWorkRepository,
 };
 use sqlx::{PgPool, query, query_as, query_scalar};
 use uuid::Uuid;
@@ -49,7 +50,12 @@ async fn project(projects: &ProjectService, owner: Uuid) -> DomainResult<Depende
 }
 
 async fn fixture(pool: &PgPool, owner: Uuid) -> DomainResult<Fixture> {
-    let projects = ProjectService::new(Arc::new(PgProjectRepository::new(pool.clone())));
+    let projects = ProjectService::new(
+        Arc::new(PgProjectRepository::new(pool.clone())),
+        Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
+            pool.clone(),
+        )))),
+    );
     let work = WorkService::new(Arc::new(PgWorkRepository::new(pool.clone())));
     let edges = DependencyService::new(Arc::new(PgDependencyRepository::new(pool.clone())));
     let project = project(&projects, owner).await?;
