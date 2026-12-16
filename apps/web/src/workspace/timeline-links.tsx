@@ -1,6 +1,10 @@
 import type { Task } from "@web/workspace/model";
 import { useId } from "react";
 
+export type TimelineTask = Pick<Task, "id" | "title" | "status" | "start" | "due"> & {
+  dependencies?: string[];
+};
+
 type Position = (date: string) => number;
 
 export function TimelineLinks({
@@ -8,7 +12,7 @@ export function TimelineLinks({
   position,
   range,
 }: {
-  tasks: Task[];
+  tasks: TimelineTask[];
   position: Position;
   range: number;
 }) {
@@ -17,7 +21,7 @@ export function TimelineLinks({
   const connectors = tasks.flatMap((task, index) => {
     const target = position(task.start || task.due) * 1000;
     if (target < 0 || target > 1000) return [];
-    return task.dependencies.flatMap((id) => {
+    return (task.dependencies ?? []).flatMap((id) => {
       const source = rows.get(id);
       if (!source) return [];
       const start = (position(source.task.due || source.task.start) + 1 / range) * 1000;

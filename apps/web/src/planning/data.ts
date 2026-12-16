@@ -1,6 +1,12 @@
-import type { ListResponse } from "@milestones/contracts";
+import type { ListResponse, PatchTaskRequest, TaskDto } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
-import { listGoals, listProjects, listTasks, PlanningDataError } from "@web/api/planning";
+import {
+  listGoals,
+  listProjects,
+  listTasks,
+  PlanningDataError,
+  patchTask,
+} from "@web/api/planning";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 type ReadPage<T> = (
@@ -54,7 +60,7 @@ export function unauthorized(error: unknown) {
 
 export function usePlanning(projectId: string | undefined, recheck: () => void) {
   const [data, setData] = useState<Awaited<ReturnType<typeof load>>>();
-  const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const [status, setStatus] = useState<"loading" | "ready" | "saving" | "failed">("loading");
   const pending = useRef<AbortController | null>(null);
 
   const expire = useCallback(() => {
@@ -82,6 +88,8 @@ export function usePlanning(projectId: string | undefined, recheck: () => void) 
       request.abort();
       if (unauthorized(error)) expire();
       else setStatus("failed");
+    } finally {
+      if (pending.current === request) pending.current = null;
     }
   }, [projectId, expire]);
 
@@ -90,5 +98,28 @@ export function usePlanning(projectId: string | undefined, recheck: () => void) 
     return () => pending.current?.abort();
   }, [refresh]);
 
-  return { data, status, refresh, expire };
+  async function changeTask(task: TaskDto, changes: PatchTaskRequest) {
+    if (
+      pending.current ||
+      status !== "ready" ||
+      data?.project?.archived !== false ||
+      task.projectId !== projectId
+    )
+      return;
+    const request = new AbortController();
+    pending.current = request;
+    setStatus("saving");
+    try {
+      await patchTask(task, changes, request.signal);
+    } catch (error) {
+      if (request.signal.aborted) return;
+      pending.current = null;
+      if (unauthorized(error)) return expire();
+      setStatus("ready");
+      return { initial: task, failure: { changes, error } };
+    }
+    if (!request.signal.aborted) await refresh();
+  }
+
+  return { data, status, refresh, expire, changeTask };
 }
