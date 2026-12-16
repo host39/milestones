@@ -40,7 +40,7 @@ percent-encoding = "2.3.2"
 rsauth = { workspace = true, features = ["axum", "password", "postgres"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["fs","io-util"] }
+tokio = { workspace = true, features = ["fs","io-util","sync"] }
 tracing = { workspace = true }
 utoipa = { workspace = true }
 utoipa-axum = { workspace = true }

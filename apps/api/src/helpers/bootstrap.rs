@@ -8,6 +8,7 @@ use milestones_core::BoxError;
 use milestones_database::{DbPool, Env, EnvParser};
 use milestones_logger::LoggerOptions;
 use rsauth::{AuthConfig, RsAuth};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::config::AppConfig;
@@ -18,7 +19,17 @@ pub enum Runtime {
     Lambda,
 }
 
+impl Runtime {
+    pub(crate) fn stream_shutdown(&self) -> Option<watch::Sender<bool>> {
+        match self {
+            Self::Server => Some(watch::Sender::new(false)),
+            Self::Lambda => None,
+        }
+    }
+}
+
 pub struct ApiContext {
+    pub stream_shutdown: Option<watch::Sender<bool>>,
     pub config: AppConfig,
     pub app: Router,
     pub db: DbPool,
@@ -43,6 +54,7 @@ impl ApiContext {
             .config(auth_config)
             .build()
             .await?;
+        let stream_shutdown = runtime.stream_shutdown();
         let attachments = match (&config.attachment_storage_root, runtime) {
             (None, _) => None,
             (Some(_), Runtime::Lambda) => return Err("api.attachments.lambda.unsupported".into()),
@@ -53,6 +65,7 @@ impl ApiContext {
             }
         };
         let app = create_app(AppDependencies {
+            stream_shutdown: stream_shutdown.clone(),
             attachments: attachments.clone(),
             config: config.clone(),
             db: db.clone(),
@@ -60,6 +73,7 @@ impl ApiContext {
         });
 
         Ok(Self {
+            stream_shutdown,
             attachments,
             config,
             app,

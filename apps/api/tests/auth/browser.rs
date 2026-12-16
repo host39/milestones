@@ -17,7 +17,7 @@ use rsauth::testing::{FakeKeys, FakeOpaque, Fakes, MemoryStore};
 use rsauth::{AuthConfig, MfaConfig, Role, RsAuth, WebAuthnConfig, base64url};
 use serde_json::{Value, json};
 
-use crate::{ME, PASSWORD, Reply, config, data, read, request, send, unauthorized};
+use crate::{ME, PASSWORD, Reply, config, data, read, request, send, stream, unauthorized};
 
 const SITE: &str = "https://app.example.org:8443";
 const CSRF: &str = "x-milestones-csrf";
@@ -60,6 +60,7 @@ async fn browser(mfa: bool) -> (Router, String, Arc<MemoryStore>) {
     let db = DbPool::connect_lazy("postgres://postgres:test@127.0.0.1:1/test").expect("test pool");
     (
         create_app(AppDependencies {
+            stream_shutdown: Some(Default::default()),
             config,
             db,
             auth,
@@ -226,6 +227,8 @@ async fn provider_issues_and_revokes_browser_sessions() {
     let projects = empty(&router, request("GET", PROJECTS).header(COOKIE, cookie)).await;
     assert_eq!(projects.status, StatusCode::BAD_REQUEST);
     assert_eq!(projects.body["code"], "VALIDATION_ERROR");
+    let subscribe = || request("GET", "/web/api/v1/changes/stream").header(COOKIE, cookie);
+    drop(stream::open(&router, subscribe()).await);
     let changes = || request("GET", "/web/api/v1/changes?ownerId=other").header(COOKIE, cookie);
     let rejected = empty(&router, changes()).await;
     assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
@@ -242,6 +245,7 @@ async fn provider_issues_and_revokes_browser_sessions() {
     assert_eq!(store.all_sessions().len(), 1);
     unauthorized(&read(&router, ME, Some(token)).await);
     unauthorized(&empty(&router, changes()).await);
+    unauthorized(&empty(&router, subscribe()).await);
     unauthorized(&empty(&router, request("GET", PROJECTS).header(COOKIE, cookie)).await);
     let expired = empty(&router, post(LOGOUT).header(COOKIE, cookie)).await;
     unauthorized(&expired);

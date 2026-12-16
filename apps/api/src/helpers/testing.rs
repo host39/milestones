@@ -14,6 +14,7 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 use crate::config::AppConfig;
+use crate::helpers::bootstrap::Runtime;
 use crate::{AppDependencies, create_app};
 
 /// Local config whose database is unreachable (port 1), so readiness reports `down`.
@@ -41,6 +42,10 @@ pub fn config() -> AppConfig {
 }
 
 pub async fn app_with(config: AppConfig) -> Router {
+    app_for(config, Runtime::Server).await
+}
+
+pub async fn app_for(config: AppConfig, runtime: Runtime) -> Router {
     let auth_config = AuthConfig::builder()
         .opaque_setup(Fakes::SETUP)
         .setup_token("test-only-setup-token")
@@ -54,6 +59,7 @@ pub async fn app_with(config: AppConfig) -> Router {
         .expect("in-memory auth");
     let db = milestones_database::create_pool(&config.db);
     create_app(AppDependencies {
+        stream_shutdown: runtime.stream_shutdown(),
         config,
         db,
         auth,

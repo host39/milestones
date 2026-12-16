@@ -2,10 +2,13 @@
 
 pub mod browser;
 
+use std::sync::Arc;
+
 use axum::extract::FromRequestParts;
+use axum::http::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use axum::http::request::Parts;
 pub use rsauth::HttpError as AuthRejection;
-use rsauth::{AuthError, AuthUser};
+use rsauth::{AuthError, AuthService, AuthUser, RsAuth, bearer};
 use uuid::Uuid;
 
 use crate::error_handler::HttpError;
@@ -26,6 +29,51 @@ impl<S: Send + Sync> FromRequestParts<S> for Caller {
         Ok(Self {
             user_id: user.user_id.as_uuid(),
         })
+    }
+}
+
+/// Recheck streams with the same provider as the request guard. Browser
+/// requests have already passed through the same-origin cookie adapter.
+#[derive(Clone)]
+pub struct StreamVerifier(Arc<AuthService>);
+
+pub struct StreamSession {
+    service: Arc<AuthService>,
+    authorization: HeaderValue,
+    caller: Caller,
+}
+
+impl StreamVerifier {
+    pub fn new(auth: &RsAuth) -> Self {
+        Self(Arc::clone(auth.service()))
+    }
+
+    pub fn session(
+        &self,
+        caller: Caller,
+        mut headers: HeaderMap,
+    ) -> Result<StreamSession, HttpError> {
+        let mut authorization = headers
+            .remove(AUTHORIZATION)
+            .ok_or(AuthError::Unauthorized)?;
+        authorization.set_sensitive(true);
+        Ok(StreamSession {
+            service: Arc::clone(&self.0),
+            authorization,
+            caller,
+        })
+    }
+}
+
+impl StreamSession {
+    pub async fn valid(&self) -> bool {
+        let Some(token) = self.authorization.to_str().ok().and_then(bearer) else {
+            return false;
+        };
+        self.service
+            .verify(token)
+            .await
+            .is_ok_and(|user| user.user_id.as_uuid() == self.caller.user_id)
     }
 }
 

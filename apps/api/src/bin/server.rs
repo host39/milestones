@@ -46,6 +46,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
 
     let collector = context.collect_attachments();
     let purge = context.purge_hourly();
+    let stream_shutdown = context.stream_shutdown.clone();
     let result = axum::serve(
         listener,
         context
@@ -53,7 +54,12 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
             .clone()
             .into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown())
+    .with_graceful_shutdown(async move {
+        shutdown().await;
+        if let Some(stop) = stream_shutdown {
+            stop.send_replace(true);
+        }
+    })
     .await;
 
     if let Some(collector) = collector {
