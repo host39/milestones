@@ -31,7 +31,7 @@ Each hierarchy record has an owner, a UUIDv7, creation and update instants, a po
 
 Edits are scoped by owner and target ID and check the expected revision. An unchanged edit preserves the revision and timestamp. Adding or removing a child, or moving it across Done, advances the immediate parent's revision so its progress reflects the change. Ordinary child field edits only advance the edited record. The audit actor and peer sync sequence have separate responsibilities.
 
-Deleting a project or task tombstones its live descendants after validating the full change. Deleted work is excluded from progress. Project archive is reversible and stays distinct from deletion. Detaching projects when a goal is deleted and enforcing ID uniqueness across aggregates require the persistence transaction.
+Deleting a project or task tombstones its live descendants after validating the full change. Deleted work is excluded from progress. Project archive is reversible and stays distinct from deletion. Deleting a goal detaches its live projects, including archived projects, in the same transaction as the tombstone. Each detached project advances its revision and keeps its archive state.
 
 ## Relationships and File Metadata
 
@@ -47,13 +47,15 @@ The planning schema has reversible PostgreSQL and SQLite migrations. A shared re
 
 Both schemas keep positive revisions, signed UTC microsecond timestamps and the same calendar range from year 0001 through 9999. The PostgreSQL migration uses native UUID and DATE values. The SQLite migration uses strict tables, UUID bytes and canonical date strings with foreign keys enabled for the connection. The isolated integration tests exercise both schema families.
 
-The application migration command still targets PostgreSQL. The SQLite migration is verified in a disposable database ahead of application adapter and rsauth support. The data access layer still needs owner-scoped reads, atomic writes and explicit live-parent checks before the API can persist workspace data.
+Both engines support owner-scoped goal creation, reading, editing and deletion through the goal service. The list orders goals by manual order and UUID, and excludes tombstones. A revision check guards each edit. Goal deletion rolls back if detaching a project would move its update time backward or exceed its revision limit.
+
+The application migration command still targets PostgreSQL. The SQLite migration and goal repository are verified with disposable databases. Persisted project and work item writes, live-parent checks and rsauth integration are required before the API can persist workspace data.
 
 ## Model Work Remaining
 
 | Area | Remaining Model and Verification |
 | --- | --- |
-| Identity, Revisions and Deletion | Preserve the validated core metadata in both stores. Enforce store-wide identity uniqueness and verify stale revisions, transactional goal detachment and delivery of tombstones through the API. |
+| Identity, Revisions and Deletion | Extend repository tests for scoped reads, stale revisions and deletion to projects, tasks and subtasks. Verify delivery of tombstones through the API. |
 | Labels, Dependencies and Progress | Persist labels and dependency edges, serialize graph writes and verify unweighted task-count progress and optional estimate-weighted progress. [Table #9](https://github.com/host39/milestones/issues/9) · [Kanban #11](https://github.com/host39/milestones/issues/11) · [Gantt #12](https://github.com/host39/milestones/issues/12) |
 | Attachments, Fields and Order | Persist attachment references and add manual order within projects and views and defaults for new projects. Custom field values and iterations use the types in [#10](https://github.com/host39/milestones/issues/10). View and template behavior are tracked in [#9](https://github.com/host39/milestones/issues/9) and [#7](https://github.com/host39/milestones/issues/7). |
 | Recurrence and Activity | Record next occurrence, last completion and total count for recurring work through [#26](https://github.com/host39/milestones/issues/26). Record item changes with actor, time and field changes for the activity timeline through [#31](https://github.com/host39/milestones/issues/31). |

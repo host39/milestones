@@ -14,8 +14,8 @@ pub mod shared;
 pub use crate::adapters::{NoopTokenVerifier, RejectingTokenVerifier};
 pub use crate::domains::hierarchy::{
     Attachment, AttachmentTarget, Dependency, DependencyId, DependencyTarget, Edit, Estimate, Goal,
-    Label, LabelScope, Presentation, Priority, Progress, Project, ProjectCounts, ProjectStatus,
-    Record, Schedule, Subtask, Task, TaskDetails, TaskStatus,
+    GoalRepository, GoalService, Label, LabelScope, Presentation, Priority, Progress, Project,
+    ProjectCounts, ProjectStatus, Record, Schedule, Subtask, Task, TaskDetails, TaskStatus,
 };
 // Ports (interfaces implemented by adapters in other crates)
 pub use crate::ports::logger::LogLevel;

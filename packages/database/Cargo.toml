@@ -1,6 +1,6 @@
 [package]
 name = "milestones-database"
-description = "Postgres client, migrations, seed, and sqlx repository implementations."
+description = "PostgreSQL client, PostgreSQL and SQLite migrations and repositories, and seed support."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,8 @@ license.workspace = true
 [dependencies]
 milestones-core = { workspace = true }
 milestones-logger = { workspace = true }
+async-trait = { workspace = true }
+jiff = { workspace = true }
 sqlx = { workspace = true, features = [
   "json",
   "macros",
@@ -23,6 +25,7 @@ sqlx = { workspace = true, features = [
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+uuid = { workspace = true }
 
 [lints]
 workspace = true
