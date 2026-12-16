@@ -14,6 +14,7 @@ export function projectViews(projectId: string): ViewDto[] {
     layout,
     title: layout[0].toUpperCase() + layout.slice(1),
     projectId,
+    filter: "",
     order,
     revision: "1",
     createdAt: date,

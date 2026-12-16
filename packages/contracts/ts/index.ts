@@ -249,7 +249,11 @@ function orderedDates({ start, end }: { start?: string | null; end?: string | nu
 }
 
 const layout = z.enum(["table", "board", "roadmap"]);
-const viewFields = presentation.pick({ title: true }).extend({ layout, order: z.uint32() });
+const viewFields = presentation.pick({ title: true }).extend({
+  layout,
+  filter: z.string().refine((value) => Array.from(value).length <= 2048),
+  order: z.uint32(),
+});
 
 export const viewSchema = viewFields.extend({
   ...record,
@@ -257,6 +261,7 @@ export const viewSchema = viewFields.extend({
 }) satisfies z.ZodType<ViewDto>;
 
 export const createViewRequestSchema = viewFields.partial({
+  filter: true,
   order: true,
 }) satisfies z.ZodType<CreateViewRequest>;
 

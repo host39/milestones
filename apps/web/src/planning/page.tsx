@@ -72,7 +72,7 @@ function Page({
 }) {
   const navigate = useNavigate();
   const [search, setSearch] = useSearchParams();
-  const filter = viewId ? (search.get("filter") ?? "").trim() : "";
+  const override = viewId ? search.get("filter")?.trim() : undefined;
   const [editing, setEditing] = useState<TaskEdit>();
   const [dialog, setDialog] = useState<"settings" | "help" | "picker">();
   const [create, setCreate] = useState<Kind>();
@@ -81,14 +81,14 @@ function Page({
     setCreate(undefined);
     recheck();
   }, [recheck]);
-  const { data, status, refresh, expire, changeTask, moveTask } = usePlanning(
+  const { data, filter, savedFilter, status, refresh, expire, changeTask, moveTask } = usePlanning(
     projectId,
     viewId,
-    filter,
+    override,
     recheckAccount
   );
   const { goals = [], projects = [], project, views = [] } = data ?? {};
-  const current = data?.filter === filter;
+  const current = data?.override === override;
   const goal = goals.find((item) => item.id === (goalId ?? project?.goalId));
   const title = project?.title ?? goal?.title ?? "Home";
   useShortcuts(setDialog);
@@ -103,9 +103,19 @@ function Page({
 
   function applyFilter(query: string) {
     const next = new URLSearchParams(search);
-    if (query) next.set("filter", query);
+    if (query || savedFilter) next.set("filter", query);
     else next.delete("filter");
     setSearch(next);
+  }
+
+  function restoreFilter() {
+    if (!search.has("filter")) {
+      void refresh();
+      return;
+    }
+    const next = new URLSearchParams(search);
+    next.delete("filter");
+    setSearch(next, { replace: true });
   }
 
   function add(kind: Kind) {
@@ -142,6 +152,7 @@ function Page({
           filter={filter}
           filterError={current ? data?.filterError : undefined}
           applyFilter={applyFilter}
+          restoreFilter={restoreFilter}
           saving={status === "saving"}
           edit={setEditing}
           changeTask={changeTask}

@@ -50,9 +50,9 @@ const message = "Choose low, medium, high or urgent.";
 const projectPath = `/web/api/v1/projects/${project.id}`;
 const list = (items: object[], total = items.length) => ({ json: { items, total } });
 
-function url(layout: keyof typeof viewIds, filter = "") {
+function url(layout: keyof typeof viewIds, filter?: string) {
   const path = `/#/projects/${project.id}/views/${viewIds[layout]}`;
-  return filter ? `${path}?${new URLSearchParams({ filter })}` : path;
+  return filter === undefined ? path : `${path}?${new URLSearchParams({ filter })}`;
 }
 
 function appliedFilter(page: Page) {
@@ -60,12 +60,6 @@ function appliedFilter(page: Page) {
 }
 
 async function serve(page: Page) {
-  const server = {
-    current: task,
-    archived: false,
-    denyFilter: false,
-    pages: [] as { filter: string | null; offset: number }[],
-  };
   const user = {
     ...record,
     id: "01994860-38b2-7123-8316-78234be12230",
@@ -75,22 +69,58 @@ async function serve(page: Page) {
     pending: false,
     disabled: false,
   };
-  await page.route("**/web/api/auth/me", (route) => route.fulfill({ json: { data: user } }));
+  const server = {
+    current: task,
+    user,
+    beforePatch: Promise.resolve(),
+    archived: false,
+    views: projectViews(project.id),
+    writes: [] as { revision: string; body: object }[],
+    denyFilter: false,
+    pages: [] as { filter: string | null; offset: number }[],
+  };
+  await page.route("**/web/api/auth/me", (route) => route.fulfill({ json: { data: server.user } }));
   await page.route("**/web/api/v1/goals?*", (route) => route.fulfill(list([])));
   await page.route("**/web/api/v1/projects?*", (route) => {
     const archived = new URL(route.request().url()).searchParams.get("archived") === "true";
     const items = archived === server.archived ? [{ ...project, archived }] : [];
     return route.fulfill(list(items));
   });
-  await page.route(`${projectPath}/views?*`, (route) =>
-    route.fulfill(list(projectViews(project.id)))
-  );
+  await page.route(`${projectPath}/views?*`, (route) => route.fulfill(list(server.views)));
+  await page.route(`${projectPath}/views/*`, async (route) => {
+    const request = route.request();
+    if (request.method() !== "PATCH") return route.fallback();
+    const id = new URL(request.url()).pathname.split("/").at(-1);
+    const current = server.views.find((view) => view.id === id);
+    if (!current) return route.fulfill({ status: 404 });
+    const body = request.postDataJSON();
+    const revision = request.headers()["if-match"];
+    server.writes.push({ revision, body });
+    await server.beforePatch;
+    if (revision !== `"${current.revision}"`) return route.fulfill({ status: 412 });
+    const updated = {
+      ...current,
+      ...body,
+      filter: body.filter?.trim() ?? current.filter,
+      revision: String(Number(current.revision) + 1),
+    };
+    server.views = server.views.map((view) => (view.id === id ? updated : view));
+    return route.fulfill({
+      json: { data: updated },
+      headers: { ETag: `"${updated.revision}"` },
+    });
+  });
   await page.route(`${projectPath}/views/*/tasks?*`, (route) => {
-    const { searchParams } = new URL(route.request().url());
-    const filter = searchParams.get("filter");
+    const { searchParams, pathname } = new URL(route.request().url());
+    const id = pathname.split("/").at(-2);
+    const view = server.views.find((item) => item.id === id);
+    if (!view) return route.fulfill({ status: 404 });
+    const override = searchParams.get("filter");
+    const filter = override ?? view.filter;
+    const headers = { "X-View-Revision": view.revision };
     const offset = Number(searchParams.get("offset"));
     expect(searchParams.get("limit")).toBe("100");
-    server.pages.push({ filter, offset });
+    server.pages.push({ filter: override, offset });
     if (filter && server.denyFilter) return route.fulfill({ status: 403 });
     if (filter === invalid)
       return route.fulfill({
@@ -105,10 +135,10 @@ async function serve(page: Page) {
     if (filter === query)
       return route.fulfill({
         ...list([matching[0], server.current].slice(offset, offset + 1), matching.length),
-        headers: { "X-View-Revision": "1" },
+        headers,
       });
-    expect(filter).toBeNull();
-    return route.fulfill({ ...list(all), headers: { "X-View-Revision": "1" } });
+    expect(filter).toBe("");
+    return route.fulfill({ ...list(all), headers });
   });
   return server;
 }
@@ -224,4 +254,150 @@ test("wipes private tasks if a filtered request is forbidden", async ({ page }) 
   await expect(page.getByText(task.title)).toHaveCount(0);
   await expect(page.getByRole("navigation", { name: "Views" })).toHaveCount(0);
   recheck.resolve();
+});
+
+const editor = (page: Page) => page.getByRole("dialog", { name: "Edit View" });
+const defaultFilter = (page: Page) => editor(page).getByLabel("Default Task Filter");
+
+test("saves and clears a default filter together with other view changes", async ({ page }) => {
+  const server = await serve(page);
+  await page.goto(url("table"));
+  await button(page, "Edit View").click();
+  await editor(page).getByLabel("View Name").fill("Trip Table");
+  await defaultFilter(page).fill(query);
+  await expect(editor(page).getByRole("status")).toHaveText("Unsaved changes");
+  await editor(page).getByRole("button", { name: "Save Changes" }).click();
+  await expect(input(page)).toHaveValue(query);
+  await expect(button(page, task.title)).toBeVisible();
+  await expect(button(page, "Check baggage")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
+  expect(server.writes).toEqual([
+    { revision: '"1"', body: { title: "Trip Table", filter: query } },
+  ]);
+  expect(server.pages.slice(-2)).toEqual([
+    { filter: null, offset: 0 },
+    { filter: null, offset: 1 },
+  ]);
+  await expect.poll(() => appliedFilter(page)).toBeNull();
+  await page.reload();
+  await expect(input(page)).toHaveValue(query);
+  await expect(button(page, task.title)).toBeVisible();
+
+  await page.getByRole("link", { name: "Board" }).click();
+  await expect(input(page)).toHaveValue("");
+  await expect(page.getByText("Check baggage")).toBeVisible();
+  await page.getByRole("link", { name: "Trip Table" }).click();
+  await expect(input(page)).toHaveValue(query);
+
+  await button(page, "Edit View").click();
+  await defaultFilter(page).fill("");
+  await editor(page).getByRole("button", { name: "Save Changes" }).click();
+  await expect(input(page)).toHaveValue("");
+  await expect(button(page, "Move Check baggage")).toBeVisible();
+  expect(server.writes.at(-1)).toEqual({ revision: '"2"', body: { filter: "" } });
+  await page.reload();
+  await expect(button(page, "Move Check baggage")).toBeVisible();
+});
+
+test("keeps an explicitly empty link and discards a default filter draft", async ({ page }) => {
+  const server = await serve(page);
+  server.views[0].filter = query;
+  await page.goto(url("table"));
+  await expect(input(page)).toHaveValue(query);
+  await button(page, "Clear").click();
+  await expect.poll(() => appliedFilter(page)).toBe("");
+  await expect(button(page, "Move Check baggage")).toBeVisible();
+  expect(server.pages.at(-1)).toEqual({ filter: "", offset: 0 });
+  await page.reload();
+  await expect(input(page)).toHaveValue("");
+  await expect(button(page, "Check baggage")).toBeVisible();
+
+  await button(page, "Edit View").click();
+  await expect(defaultFilter(page)).toHaveValue(query);
+  await defaultFilter(page).fill("");
+  await expect(editor(page).getByRole("status")).toHaveText("Unsaved changes");
+  await editor(page).getByRole("button", { name: "Discard" }).click();
+  await expect(editor(page)).toHaveCount(0);
+  expect(server.writes).toEqual([]);
+  expect(server.views[0].filter).toBe(query);
+
+  await button(page, "Edit View").click();
+  await editor(page).getByLabel("View Name").fill("Unfiltered Preview");
+  await editor(page).getByRole("button", { name: "Save Changes" }).click();
+  await expect(button(page, "Check baggage")).toBeVisible();
+  await expect.poll(() => appliedFilter(page)).toBe("");
+  expect(server.writes).toEqual([{ revision: '"1"', body: { title: "Unfiltered Preview" } }]);
+  await page.goto(url("table"));
+  await expect(input(page)).toHaveValue(query);
+  await expect(button(page, task.title)).toBeVisible();
+  await expect(button(page, "Check baggage")).toHaveCount(0);
+});
+
+test("holds a stale filter draft for review and uses the new view revision", async ({ page }) => {
+  const server = await serve(page);
+  await page.goto(url("table", ""));
+  await button(page, "Edit View").click();
+  await defaultFilter(page).fill(query);
+  server.views[0] = { ...server.views[0], title: "Another title", revision: "2" };
+  await editor(page).getByRole("button", { name: "Save Changes" }).click();
+  await expect(editor(page).getByRole("alert")).toHaveText(
+    "The view changed. Refresh to review your changes."
+  );
+  await editor(page).getByRole("button", { name: "Refresh" }).click();
+  await expect(editor(page).getByRole("status")).toHaveText(
+    "Review your changes against the current view before saving."
+  );
+  await expect(defaultFilter(page)).toHaveValue(query);
+  await expect(editor(page).getByLabel("View Name")).toHaveValue("Another title");
+  expect(server.writes).toEqual([{ revision: '"1"', body: { filter: query } }]);
+
+  await editor(page).getByRole("button", { name: "Save Changes" }).click();
+  await expect(editor(page)).toHaveCount(0);
+  await expect(input(page)).toHaveValue(query);
+  await expect(button(page, task.title)).toBeVisible();
+  await expect.poll(() => appliedFilter(page)).toBeNull();
+  expect(server.writes.at(-1)).toEqual({ revision: '"2"', body: { filter: query } });
+});
+
+test("refreshes the current link after browser navigation during a view save", async ({ page }) => {
+  const server = await serve(page);
+  await page.goto(url("table"));
+  await input(page).fill(query);
+  await button(page, "Apply").click();
+  await expect(button(page, task.title)).toBeVisible();
+  await button(page, "Edit View").click();
+  await editor(page).getByLabel("View Name").fill("A new title");
+
+  const write = Promise.withResolvers<void>();
+  server.beforePatch = write.promise;
+  await editor(page).getByRole("button", { name: "Save Changes" }).click();
+  await expect.poll(() => server.writes.length).toBe(1);
+  await page.goBack();
+  await expect.poll(() => appliedFilter(page)).toBeNull();
+  write.resolve();
+
+  await expect(editor(page)).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "A new title" })).toBeVisible();
+  await expect(button(page, "Move Check baggage")).toBeVisible();
+  expect(server.pages.at(-1)?.filter).toBeNull();
+});
+
+test("loads the current account's default after the browser session changes", async ({ page }) => {
+  const server = await serve(page);
+  server.views[0].filter = query;
+  await page.goto(url("table"));
+  await expect(input(page)).toHaveValue(query);
+  await expect(button(page, task.title)).toBeVisible();
+
+  server.user = {
+    ...server.user,
+    id: "01994860-38b2-7123-8316-78234be12231",
+    username: "taylor",
+    displayName: "Taylor Chen",
+  };
+  server.views = projectViews(project.id);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+
+  await expect(input(page)).toHaveValue("");
+  await expect(button(page, "Move Check baggage")).toBeVisible();
 });

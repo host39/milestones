@@ -113,11 +113,11 @@ export async function listViews(projectId: string, page: Page, signal?: AbortSig
 
 export async function listViewTasks(
   view: ViewVersion,
-  page: Page & { filter: string },
+  page: Page & { filter?: string },
   signal?: AbortSignal
 ) {
   const query = pageQuery(page);
-  if (page.filter) query.set("filter", page.filter);
+  if (page.filter !== undefined) query.set("filter", page.filter);
   const response = await planningResponse(`${viewPath(view)}/tasks?${query}`, { signal });
   if (response.headers.get("X-View-Revision") !== view.revision) throw new PlanningDataError();
   return decode(response, taskList);
