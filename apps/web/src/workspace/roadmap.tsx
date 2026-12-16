@@ -1,6 +1,6 @@
-import { formatDate, type Task, today } from "@web/workspace/model";
+import { formatDate, today } from "@web/workspace/model";
 import { type DragHandlers, type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
-import { TimelineLinks } from "@web/workspace/timeline-links";
+import { TimelineLinks, type TimelineTask } from "@web/workspace/timeline-links";
 import { ArrowDownRight, ChevronLeft, ChevronRight } from "lucide-react";
 import { type KeyboardEvent, useRef, useState } from "react";
 
@@ -16,33 +16,27 @@ function dateAt(value: number) {
 }
 
 type Edge = "move" | "start" | "due";
-type DragItem = { task: Task; edge: Edge | "schedule"; width: number };
+type DragItem<T> = { task: T; edge: Edge | "schedule"; width: number };
 
-function shift(task: Task, edge: Edge, days: number): Task {
+function shift<T extends TimelineTask>(task: T, edge: Edge, days: number): T {
   if (!days) return task;
   const move = (date: string) => (date ? dateAt(time(date) + days * dayMs) : "");
-  if (edge === "start")
-    return {
-      ...task,
-      start: dateAt(
-        Math.min(time(task.due || task.start), time(task.start || task.due) + days * dayMs)
-      ),
-    };
-  if (edge === "due")
-    return {
-      ...task,
-      due: dateAt(
-        Math.max(time(task.start || task.due), time(task.due || task.start) + days * dayMs)
-      ),
-    };
+  if (edge === "start") {
+    const start = move(task.start || task.due);
+    return { ...task, start: task.due && start > task.due ? task.due : start };
+  }
+  if (edge === "due") {
+    const due = move(task.due || task.start);
+    return { ...task, due: task.start && due < task.start ? task.start : due };
+  }
   return { ...task, start: move(task.start), due: move(task.due) };
 }
 
-function dateConflict(task: Task, tasks: ReadonlyMap<string, Task>) {
+function dateConflict(task: TimelineTask, tasks: ReadonlyMap<string, TimelineTask>) {
   const start = task.start || task.due;
   return Boolean(
     start &&
-      task.dependencies.some((id) => {
+      task.dependencies?.some((id) => {
         const dependency = tasks.get(id);
         const due = dependency?.due || dependency?.start;
         return due && due > start;
@@ -50,21 +44,32 @@ function dateConflict(task: Task, tasks: ReadonlyMap<string, Task>) {
   );
 }
 
-type Props = {
-  tasks: Task[];
-  allTasks: Task[];
-  edit: (task: Task) => void;
-  open: (task: Task) => void;
-  dates: (task: Task) => void;
+type Props<T> = {
+  disabled?: boolean;
+  busy?: boolean;
+  tasks: T[];
+  allTasks: T[];
+  edit: (task: T) => void;
+  open: (task: T) => void;
+  dates: (task: T) => void;
 };
 
-export function Roadmap({ tasks, allTasks, edit, open, dates }: Props) {
+export function Roadmap<T extends TimelineTask>({
+  tasks,
+  allTasks,
+  edit,
+  open,
+  dates,
+  disabled,
+  busy,
+}: Props<T>) {
   const [scale, setScale] = useState<keyof typeof scales>("Week");
   const [offset, setOffset] = useState(0);
-  const [preview, setPreview] = useState<Task>();
+  const [preview, setPreview] = useState<T>();
   const [ghost, setGhost] = useState<{ title: string; point: DragPosition }>();
   const scroll = useRef<HTMLDivElement>(null);
   const datesHeader = useRef<HTMLDivElement>(null);
+  const controls = { disabled, "aria-disabled": busy || disabled };
   const range = scales[scale] * 6;
   const origin = time(today) + (offset - 2) * scales[scale] * dayMs;
   const position = (date: string) => (time(date) - origin) / (range * dayMs);
@@ -77,7 +82,7 @@ export function Roadmap({ tasks, allTasks, edit, open, dates }: Props) {
   if (preview) lookup.set(preview.id, preview);
   const conflicts = dated.filter((task) => dateConflict(task, lookup)).length;
 
-  function changed(item: DragItem, point: DragPosition) {
+  function changed(item: DragItem<T>, point: DragPosition) {
     if (item.edge !== "schedule") {
       const days = Math.round((point.dx / item.width) * range);
       return shift(item.task, item.edge, days);
@@ -97,14 +102,14 @@ export function Roadmap({ tasks, allTasks, edit, open, dates }: Props) {
     return { ...item.task, due: dateAt(origin + day * dayMs) };
   }
 
-  const drag = usePointerDrag<DragItem>({
+  const drag = usePointerDrag<DragItem<T>>({
     preview(item, point) {
       setPreview(changed(item, point));
       if (item.edge === "schedule") setGhost({ title: item.task.title, point });
     },
     drop(item, point) {
       const next = changed(item, point);
-      if (next) edit(next);
+      if (next && !disabled && !busy) edit(next);
     },
     clear() {
       setPreview(undefined);
@@ -112,7 +117,7 @@ export function Roadmap({ tasks, allTasks, edit, open, dates }: Props) {
     },
   });
 
-  function barDrag(task: Task, edge: Edge): DragHandlers {
+  function barDrag(task: T, edge: Edge): DragHandlers {
     const handlers = drag({ task, edge, width: 0 });
     return {
       ...handlers,
@@ -123,14 +128,15 @@ export function Roadmap({ tasks, allTasks, edit, open, dates }: Props) {
     };
   }
 
-  function keyboard(event: KeyboardEvent<HTMLButtonElement>, task: Task, edge: Edge) {
+  function keyboard(event: KeyboardEvent<HTMLButtonElement>, task: T, edge: Edge) {
+    if (busy) return;
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     const days = (event.key === "ArrowLeft" ? -1 : 1) * (event.shiftKey ? 7 : 1);
     event.preventDefault();
     edit(shift(task, edge, days));
   }
 
-  function select(task: Task) {
+  function select(task: T) {
     if (matchMedia("(max-width: 840px)").matches) dates(task);
     else open(task);
   }
@@ -203,10 +209,16 @@ export function Roadmap({ tasks, allTasks, edit, open, dates }: Props) {
               const end = position(task.due || task.start) + 1 / range;
               const dragging = preview?.id === task.id;
               const inRange = (end > 0 && start < 1) || dragging;
-              const deps = task.dependencies.map((id) => lookup.get(id)?.title).filter(Boolean);
+              const { dependencies = [] } = task;
+              const deps = dependencies.map((id) => lookup.get(id)?.title).filter(Boolean);
               return (
                 <div className="timeline-row" key={task.id}>
-                  <button type="button" className="task-name" onClick={() => select(task)}>
+                  <button
+                    type="button"
+                    {...controls}
+                    className="task-name"
+                    onClick={() => select(task)}
+                  >
                     {task.title}
                   </button>
                   <div className="timeline-track">
@@ -225,6 +237,7 @@ export function Roadmap({ tasks, allTasks, edit, open, dates }: Props) {
                       >
                         <button
                           type="button"
+                          {...controls}
                           className="timeline-move"
                           aria-label={`Open ${task.title}, ${formatDate(task.start || task.due)} to ${formatDate(task.due || task.start)}${deps.length ? `, depends on ${deps.join(", ")}` : ""}`}
                           title="Drag or press Left and Right to move"
@@ -237,6 +250,7 @@ export function Roadmap({ tasks, allTasks, edit, open, dates }: Props) {
                         {(start >= 0 || dragging) && (
                           <button
                             type="button"
+                            {...controls}
                             className="timeline-resize start"
                             aria-label={`Change start date for ${task.title}`}
                             title="Drag or press Left and Right to change the start"
@@ -248,6 +262,7 @@ export function Roadmap({ tasks, allTasks, edit, open, dates }: Props) {
                         {(end <= 1 || dragging) && (
                           <button
                             type="button"
+                            {...controls}
                             className="timeline-resize due"
                             aria-label={`Change due date for ${task.title}`}
                             title="Drag or press Left and Right to change the due date"
@@ -271,6 +286,7 @@ export function Roadmap({ tasks, allTasks, edit, open, dates }: Props) {
           {undated.map((task) => (
             <button
               type="button"
+              {...controls}
               className="control timeline-schedule"
               key={task.id}
               aria-label={`Schedule ${task.title}`}

@@ -6,8 +6,12 @@ import { taskStatus } from "@web/planning/lists";
 import { Modal } from "@web/workspace/controls";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
-type Props = {
+export type TaskEdit = {
   initial: TaskDto;
+  failure?: { changes: Partial<Draft>; error: unknown };
+};
+
+type Props = TaskEdit & {
   close: () => void;
   refresh: ReturnType<typeof usePlanning>["refresh"];
   expire: () => void;
@@ -44,11 +48,22 @@ function validate({ title, start, end }: Draft) {
   return "";
 }
 
-export function TaskEditor({ initial, close, refresh, expire }: Props) {
+function saveFailure(error: unknown) {
+  if (error instanceof ApiError && [400, 422].includes(error.status))
+    return { state: "ready", message: "Check the task details and try again." } as const;
+  const message =
+    error instanceof ApiError && [404, 409, 412].includes(error.status)
+      ? "The task changed. Refresh to review your edits."
+      : "Couldn’t confirm the save. Refresh to check the task.";
+  return { state: "stale", message } as const;
+}
+
+export function TaskEditor({ initial, failure, close, refresh, expire }: Props) {
+  const issue = failure && saveFailure(failure.error);
   const [task, setTask] = useState(initial);
-  const [draft, setDraft] = useState<Draft>(initial);
-  const [state, setState] = useState<State>("ready");
-  const [error, setError] = useState("");
+  const [draft, setDraft] = useState<Draft>(() => ({ ...initial, ...failure?.changes }));
+  const [state, setState] = useState<State>(issue?.state ?? "ready");
+  const [error, setError] = useState<string>(issue?.message ?? "");
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
 
@@ -85,17 +100,9 @@ export function TaskEditor({ initial, close, refresh, expire }: Props) {
 
   function failed(error: unknown) {
     if (unauthorized(error)) return expire();
-    if (error instanceof ApiError && [400, 422].includes(error.status)) {
-      setState("ready");
-      setError("Check the task details and try again.");
-      return;
-    }
-    setState("stale");
-    setError(
-      error instanceof ApiError && [404, 409, 412].includes(error.status)
-        ? "The task changed. Refresh to review your edits."
-        : "Couldn’t confirm the save. Refresh to check the task."
-    );
+    const failure = saveFailure(error);
+    setState(failure.state);
+    setError(failure.message);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {

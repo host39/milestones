@@ -9,6 +9,7 @@ export type DragHandlers = Pick<
   | "onPointerCancel"
   | "onLostPointerCapture"
   | "onClickCapture"
+  | "onKeyDownCapture"
 >;
 
 export function usePointerDrag<T>({
@@ -46,7 +47,8 @@ export function usePointerDrag<T>({
   return function handlers(item: T, allowTouch = true): DragHandlers {
     return {
       onPointerDown(event) {
-        if (event.button !== 0 || !event.isPrimary) return;
+        if (event.button !== 0 || !event.isPrimary || event.currentTarget.ariaDisabled === "true")
+          return;
         suppressClick.current = false;
         if (!allowTouch && event.pointerType === "touch") return;
         active.current = {
@@ -74,6 +76,12 @@ export function usePointerDrag<T>({
       },
       onPointerCancel: cancel,
       onLostPointerCapture: cancel,
+      onKeyDownCapture(event) {
+        if (event.key === "Escape" && active.current) {
+          suppressClick.current = true;
+          cancel();
+        }
+      },
       onClickCapture(event) {
         if (event.detail && suppressClick.current) {
           event.preventDefault();

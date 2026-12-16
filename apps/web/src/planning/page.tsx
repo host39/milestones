@@ -1,10 +1,10 @@
-import type { TaskDto } from "@milestones/contracts";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { Create, type Kind } from "@web/planning/create";
 import { usePlanning } from "@web/planning/data";
-import { Goals, Projects, Tasks, Tree } from "@web/planning/lists";
-import { TaskEditor } from "@web/planning/task-editor";
+import { Goals, Projects, Tree } from "@web/planning/lists";
+import { ProjectViews } from "@web/planning/project-views";
+import { type TaskEdit, TaskEditor } from "@web/planning/task-editor";
 import { Modal } from "@web/workspace/controls";
 import { Appearance, type AppearanceSettings, Shortcuts } from "@web/workspace/dialogs";
 import { AccountMenu, goalUrl } from "@web/workspace/navigation";
@@ -23,7 +23,9 @@ type Props = {
 
 export default function Planning(props: Props) {
   const { pathname } = useLocation();
-  const projectId = useMatch("/projects/:projectId/plan")?.params.projectId;
+  const roadmap = useMatch("/projects/:projectId/roadmap");
+  const projectId =
+    useMatch("/projects/:projectId/plan")?.params.projectId ?? roadmap?.params.projectId;
   const goalId = useMatch("/goals/:goalId")?.params.goalId;
   const [appearance, setAppearance] = useState<AppearanceSettings>({
     theme: "System",
@@ -66,7 +68,7 @@ function Page({
   setAppearance: (settings: AppearanceSettings) => void;
 }) {
   const navigate = useNavigate();
-  const [editing, setEditing] = useState<TaskDto>();
+  const [editing, setEditing] = useState<TaskEdit>();
   const [dialog, setDialog] = useState<"settings" | "help" | "picker">();
   const [create, setCreate] = useState<Kind>();
   const recheckAccount = useCallback(() => {
@@ -74,7 +76,7 @@ function Page({
     setCreate(undefined);
     recheck();
   }, [recheck]);
-  const { data, status, refresh, expire } = usePlanning(projectId, recheckAccount);
+  const { data, status, refresh, expire, changeTask } = usePlanning(projectId, recheckAccount);
   const { goals = [], projects = [], project, tasks = [] } = data ?? {};
   const goal = goals.find((item) => item.id === (goalId ?? project?.goalId));
   const title = project?.title ?? goal?.title ?? "Home";
@@ -114,9 +116,11 @@ function Page({
       );
     if (project)
       return (
-        <Tasks
+        <ProjectViews
+          project={project}
           tasks={tasks}
-          edit={project.archived ? undefined : setEditing}
+          edit={setEditing}
+          changeTask={changeTask}
           disabled={status !== "ready"}
         />
       );
@@ -188,7 +192,7 @@ function Page({
               className="icon-button"
               aria-label="Refresh"
               onClick={refresh}
-              disabled={status === "loading"}
+              disabled={["loading", "saving"].includes(status)}
             >
               <RefreshCw size={16} />
             </button>
@@ -196,17 +200,7 @@ function Page({
           </div>
         </header>
         {logoutFailed && <p role="alert">{messages.logoutFailed}</p>}
-        {status === "loading" && <p role="status">Loading…</p>}
-        {status === "failed" && (
-          <div role="alert" className="empty">
-            {data
-              ? "Couldn’t refresh. These items may be out of date."
-              : "Couldn’t load your workspace."}
-            <button type="button" className="control" onClick={refresh}>
-              {messages.retry}
-            </button>
-          </div>
-        )}
+        <PlanningStatus status={status} loaded={Boolean(data)} refresh={refresh} />
         {data && content()}
       </main>
       {dialog === "picker" && (
@@ -219,6 +213,7 @@ function Page({
           entries={[
             ["Home", "H"],
             ["Keyboard Shortcuts", "Shift ?"],
+            ["Move or Resize a Roadmap Bar", "← / → (Shift for 7 days)"],
           ]}
           close={close}
         />
@@ -235,7 +230,7 @@ function Page({
       )}
       {editing && (
         <TaskEditor
-          initial={editing}
+          {...editing}
           close={() => setEditing(undefined)}
           refresh={refresh}
           expire={expire}
@@ -276,4 +271,32 @@ function useShortcuts(setDialog: (dialog: "help") => void) {
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   }, [setDialog, navigate]);
+}
+
+function PlanningStatus({
+  status,
+  loaded,
+  refresh,
+}: {
+  status: ReturnType<typeof usePlanning>["status"];
+  loaded: boolean;
+  refresh: () => void;
+}) {
+  if (status === "ready") return null;
+  if (status === "failed")
+    return (
+      <div role="alert" className="empty">
+        {loaded
+          ? "Couldn’t refresh. These items may be out of date."
+          : "Couldn’t load your workspace."}
+        <button type="button" className="control" onClick={refresh}>
+          {messages.retry}
+        </button>
+      </div>
+    );
+  return (
+    <p role="status" className={loaded ? "sr-only" : undefined}>
+      {status === "saving" ? "Saving…" : "Loading…"}
+    </p>
+  );
 }
