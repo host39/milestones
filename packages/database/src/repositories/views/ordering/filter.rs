@@ -1,5 +1,5 @@
 use milestones_core::{
-    TaskDateComparison, TaskDateField, TaskDateTest, TaskFilter, TaskFilterPredicate,
+    TaskDateComparison, TaskDateField, TaskDateTest, TaskFilter, TaskFilterPredicate, TaskNameTest,
 };
 use sqlx::{Database, Encode, QueryBuilder, Type};
 
@@ -15,14 +15,57 @@ fn comparison(value: TaskDateComparison) -> &'static str {
     }
 }
 
+// Check membership without multiplying the task rows used by count and page.
+// The outer snapshot already verified the live project and task.
+const LABEL: &str = "EXISTS (
+    SELECT 1 FROM label_assignments a
+    JOIN records ar USING (owner_id, id, kind)
+    JOIN labels l ON l.owner_id = a.owner_id AND l.id = a.label_id
+    JOIN records lr ON lr.owner_id = l.owner_id AND lr.id = l.id AND lr.kind = l.kind
+    WHERE a.owner_id = w.owner_id AND a.project_id = w.project_id
+      AND a.work_id = w.id AND a.work_kind = w.kind AND a.active
+      AND (l.project_id IS NULL OR l.project_id = w.project_id)
+      AND ar.deleted_at IS NULL AND lr.deleted_at IS NULL";
+
+const GOAL: &str = "EXISTS (
+    SELECT 1 FROM projects p
+    JOIN goals g ON g.owner_id = p.owner_id AND g.id = p.goal_id
+    JOIN records gr ON gr.owner_id = g.owner_id AND gr.id = g.id AND gr.kind = g.kind
+    WHERE p.owner_id = w.owner_id AND p.id = w.project_id AND gr.deleted_at IS NULL";
+
+fn association<DB: Database>(
+    query: &mut QueryBuilder<DB>,
+    lookup: &'static str,
+    name: &'static str,
+    collation: &'static str,
+    test: &TaskNameTest,
+) where
+    for<'a> &'a str: Encode<'a, DB> + Type<DB>,
+{
+    if matches!(test, TaskNameTest::Present(false)) {
+        query.push("NOT ");
+    }
+    query.push(lookup);
+    if let TaskNameTest::Any(names) = test {
+        query.push(" AND ").push(name).push(collation).push(" IN (");
+        let mut list = query.separated(", ");
+        for value in names {
+            list.push_bind(value.as_str());
+        }
+        query.push(")");
+    }
+    query.push(")");
+}
+
 // Only typed column/operator choices become SQL. Date values are canonical ISO
 // text on both drivers, with an explicit cast for PostgreSQL's native dates.
 pub(super) fn apply<DB: Database>(
     query: &mut QueryBuilder<DB>,
     filter: &TaskFilter,
     date_cast: &'static str,
+    collation: &'static str,
 ) where
-    &'static str: Encode<'static, DB> + Type<DB>,
+    for<'a> &'a str: Encode<'a, DB> + Type<DB>,
     String: Encode<'static, DB> + Type<DB>,
 {
     for clause in filter.clauses() {
@@ -36,6 +79,12 @@ pub(super) fn apply<DB: Database>(
                 query.push(" OR ");
             }
             match *predicate {
+                TaskFilterPredicate::Label(ref test) => {
+                    association(query, LABEL, "l.name", collation, test)
+                }
+                TaskFilterPredicate::Goal(ref test) => {
+                    association(query, GOAL, "g.title", collation, test)
+                }
                 TaskFilterPredicate::Status(value) => {
                     query.push("w.status = ").push_bind(status(value));
                 }

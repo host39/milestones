@@ -72,7 +72,7 @@ impl Store {
         Ok(())
     }
 
-    async fn filtered(
+    pub(super) async fn filtered(
         &self,
         plan: Plan,
         query: &str,

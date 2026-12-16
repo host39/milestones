@@ -72,7 +72,7 @@ macro_rules! ordering {
                 let cache = filter.clauses().is_empty();
                 let mut count = QueryBuilder::<$db>::new(sql::COUNT);
                 count.push_bind(owner).push(" AND w.project_id = ").push_bind(project);
-                filter::apply(&mut count, &filter, Self::DATE_CAST);
+                filter::apply(&mut count, &filter, Self::DATE_CAST, Self::NAME_COLLATION);
                 let total = count.build_query_scalar::<i64>()
                     .persistent(cache)
                     .fetch_one(&mut *tx)
@@ -83,7 +83,7 @@ macro_rules! ordering {
                 tasks.push_bind(view)
                     .push(" AND o.task_id = w.id WHERE w.kind = 'task' AND r.deleted_at IS NULL AND w.owner_id = ")
                     .push_bind(owner).push(" AND w.project_id = ").push_bind(project);
-                filter::apply(&mut tasks, &filter, Self::DATE_CAST);
+                filter::apply(&mut tasks, &filter, Self::DATE_CAST, Self::NAME_COLLATION);
                 sort::apply(&mut tasks, &sort);
                 tasks.push(" LIMIT ").push_bind(i64::from(page.limit))
                     .push(" OFFSET ").push_bind(i64::from(page.offset));

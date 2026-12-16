@@ -17,14 +17,23 @@ pub struct TaskFilterClause {
     pub any: Vec<TaskFilterPredicate>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TaskFilterPredicate {
+    Label(TaskNameTest),
+    Goal(TaskNameTest),
     Status(TaskStatus),
     Priority(Priority),
     Date {
         field: TaskDateField,
         test: TaskDateTest,
     },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TaskNameTest {
+    Present(bool),
+    /// Exact alternatives for one live association. Preserve case and accents.
+    Any(Vec<String>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -131,6 +140,8 @@ enum Field {
     Status,
     Completion,
     Priority,
+    Label,
+    Goal,
     Date(TaskDateField),
     Presence(bool),
 }
@@ -141,6 +152,8 @@ impl Field {
             "status" => Some(Self::Status),
             "is" => Some(Self::Completion),
             "priority" => Some(Self::Priority),
+            "label" => Some(Self::Label),
+            "goal" => Some(Self::Goal),
             "start" => Some(Self::Date(TaskDateField::Start)),
             "due" => Some(Self::Date(TaskDateField::Due)),
             "has" => Some(Self::Presence(true)),
@@ -151,12 +164,35 @@ impl Field {
 
     fn add(
         self,
-        value: &str,
+        mut value: String,
         today: Date,
         predicates: &mut Vec<TaskFilterPredicate>,
     ) -> Result<(), &'static str> {
-        let value = value.to_ascii_lowercase();
+        if !matches!(self, Self::Label | Self::Goal) {
+            value.make_ascii_lowercase();
+        }
         let predicate = match self {
+            Self::Label | Self::Goal => {
+                if value.contains('\0') {
+                    return Err("Remove null characters from the name.");
+                }
+                // Each clause has one field. Keep alternatives together for a
+                // single lookup even when the list fills the query budget.
+                if let Some(
+                    TaskFilterPredicate::Label(TaskNameTest::Any(names))
+                    | TaskFilterPredicate::Goal(TaskNameTest::Any(names)),
+                ) = predicates.last_mut()
+                {
+                    names.push(value);
+                    return Ok(());
+                }
+                let names = TaskNameTest::Any(vec![value]);
+                if matches!(self, Self::Label) {
+                    TaskFilterPredicate::Label(names)
+                } else {
+                    TaskFilterPredicate::Goal(names)
+                }
+            }
             Self::Status => TaskFilterPredicate::Status(match value.as_str() {
                 "todo" => TaskStatus::Todo,
                 "inprogress" | "in progress" => TaskStatus::InProgress,
@@ -187,13 +223,18 @@ impl Field {
                 field,
                 test: date_test(&value, today)?,
             },
-            Self::Presence(present) => TaskFilterPredicate::Date {
-                field: match value.as_str() {
-                    "start" => TaskDateField::Start,
-                    "due" => TaskDateField::Due,
-                    _ => return Err("Choose start or due for a date presence check."),
+            Self::Presence(present) => match value.as_str() {
+                "label" => TaskFilterPredicate::Label(TaskNameTest::Present(present)),
+                "goal" => TaskFilterPredicate::Goal(TaskNameTest::Present(present)),
+                "start" | "due" => TaskFilterPredicate::Date {
+                    field: if value == "start" {
+                        TaskDateField::Start
+                    } else {
+                        TaskDateField::Due
+                    },
+                    test: TaskDateTest::Present(present),
                 },
-                test: TaskDateTest::Present(present),
+                _ => return Err("Choose start, due, label or goal for a presence check."),
             },
         };
         predicates.push(predicate);
@@ -258,7 +299,7 @@ impl Parser {
             let start = self.at;
             let value = self.value()?;
             field
-                .add(&value, self.today, &mut any)
+                .add(value, self.today, &mut any)
                 .map_err(|message| self.error(message, start))?;
             let end = self.at;
             self.skip_space();
@@ -404,6 +445,43 @@ mod tests {
     }
 
     #[test]
+    fn names_keep_case_and_quotes_group_alternatives() -> Result<(), TaskFilterError> {
+        let query = r#"LABEL:Work,"Café, V2" -Goal:"Launch V1",Other has:LABEL,goal no:goal"#;
+        let filter = TaskFilter::parse(query, date(2028, 3, 1))?;
+        assert_eq!(
+            filter.clauses(),
+            [
+                TaskFilterClause {
+                    negated: false,
+                    any: vec![TaskFilterPredicate::Label(TaskNameTest::Any(vec![
+                        "Work".into(),
+                        "Café, V2".into()
+                    ]))],
+                },
+                TaskFilterClause {
+                    negated: true,
+                    any: vec![TaskFilterPredicate::Goal(TaskNameTest::Any(vec![
+                        "Launch V1".into(),
+                        "Other".into()
+                    ]))],
+                },
+                TaskFilterClause {
+                    negated: false,
+                    any: vec![
+                        TaskFilterPredicate::Label(TaskNameTest::Present(true)),
+                        TaskFilterPredicate::Goal(TaskNameTest::Present(true))
+                    ],
+                },
+                TaskFilterClause {
+                    negated: false,
+                    any: vec![TaskFilterPredicate::Goal(TaskNameTest::Present(false))],
+                },
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn retains_presence_and_comparison_as_distinct_tests() -> Result<(), TaskFilterError> {
         let filter = TaskFilter::parse(
             "no:start has:due -due:<=@today-1d start:>=2028-02-29",
@@ -525,6 +603,13 @@ mod tests {
                 (13, 14),
                 "Separate filters with a space or values with a comma.",
             ),
+            (
+                "label:É,\0",
+                (8, 9),
+                "Remove null characters from the name.",
+            ),
+            (r#"goal:" ""#, (5, 8), "Enter a filter value."),
+            ("label:É,", (8, 8), "Enter a filter value."),
             ("status:todo,", (12, 12), "Enter a filter value."),
             ("status:todo,,done", (12, 13), "Enter a filter value."),
             (
@@ -540,11 +625,11 @@ mod tests {
             (
                 "has:estimate",
                 (4, 12),
-                "Choose start or due for a date presence check.",
+                "Choose start, due, label or goal for a presence check.",
             ),
             (
-                "label:work",
-                (0, 5),
+                "labels:work",
+                (0, 6),
                 "This task filter field is unsupported.",
             ),
             (
