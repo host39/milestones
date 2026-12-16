@@ -1,0 +1,29 @@
+meta {
+  name: 09-00 Anonymous Task Assignments
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks/018d0000-0000-7000-8000-000000000002/label-assignments
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-09-00-anonymous-task-assignments
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-09-00-anonymous-task-assignments
+}
+
+docs {
+  **Endpoint:** GET /api/v1/projects/{projectId}/tasks/{taskId}/label-assignments
+
+  **This test verifies:** Authentication precedes assignment access and validation. The response cannot be cached.
+}

@@ -2,6 +2,7 @@
 // of truth: `make contracts` regenerates the types in `ts/generated/`, and each schema below must
 // satisfy its generated type, so drift fails `make type-check`.
 
+import type { AssignLabelRequest } from "@contracts/generated/AssignLabelRequest";
 import type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 import type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
 import type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
@@ -9,6 +10,7 @@ import type { CreateTaskRequest } from "@contracts/generated/CreateTaskRequest";
 import type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 import type { GoalDto } from "@contracts/generated/GoalDto";
 import type { HealthResponse } from "@contracts/generated/HealthResponse";
+import type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto";
 import type { LabelDto } from "@contracts/generated/LabelDto";
 import type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 import type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
@@ -23,6 +25,7 @@ import type { TaskDto } from "@contracts/generated/TaskDto";
 import type { WeightedProgressDto } from "@contracts/generated/WeightedProgressDto";
 import { z } from "zod";
 
+export type { AssignLabelRequest } from "@contracts/generated/AssignLabelRequest";
 export type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 export type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
 export type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
@@ -31,6 +34,7 @@ export type { DetailsResponse } from "@contracts/generated/DetailsResponse";
 export type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 export type { GoalDto } from "@contracts/generated/GoalDto";
 export type { HealthResponse } from "@contracts/generated/HealthResponse";
+export type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto";
 export type { LabelDto } from "@contracts/generated/LabelDto";
 export type { ListResponse } from "@contracts/generated/ListResponse";
 export type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
@@ -148,6 +152,18 @@ export const createLabelRequestSchema = labelFields
 export const patchLabelRequestSchema = labelFields
   .partial()
   .refine(hasChanges) satisfies z.ZodType<PatchLabelRequest>;
+
+export const assignLabelRequestSchema = z.strictObject({
+  labelId: z.guid(),
+}) satisfies z.ZodType<AssignLabelRequest>;
+
+export const labelAssignmentSchema = z.strictObject({
+  ...record,
+  labelId: z.uuidv7(),
+  projectId: z.uuidv7(),
+  taskId: z.uuidv7(),
+  subtaskId: z.uuidv7().nullable(),
+}) satisfies z.ZodType<LabelAssignmentDto>;
 
 const civilDate = z.iso
   .date()

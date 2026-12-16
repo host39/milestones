@@ -1,5 +1,7 @@
 //! The Milestones router with the provider's in-memory and disposable Postgres adapters.
 
+#[path = "auth/assignments.rs"]
+mod assignments;
 #[path = "auth/goals.rs"]
 mod goals;
 #[path = "auth/labels.rs"]
@@ -175,6 +177,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     unauthorized(&read(&router, "/api/admin/users", None).await);
     unauthorized(&read(&router, PROBE, None).await);
 
+    assignments::anonymous(&router, &openapi.body).await;
     goals::anonymous(&router, &openapi.body).await;
     labels::anonymous(&router, &openapi.body).await;
     projects::anonymous(&router, &openapi.body).await;
@@ -202,6 +205,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     )
     .await;
     let token = data(&registered, "token");
+    assignments::invalid(&router, token).await;
     goals::invalid(&router, token).await;
     labels::invalid(&router, token).await;
     projects::invalid(&router, token).await;

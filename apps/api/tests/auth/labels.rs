@@ -113,7 +113,7 @@ pub async fn invalid(router: &Router, token: &str) {
     failure(&reply, StatusCode::PAYLOAD_TOO_LARGE, "PAYLOAD_TOO_LARGE");
 }
 
-async fn create(client: &Client<'_>, project_id: Option<&str>) -> Value {
+pub async fn create(client: &Client<'_>, project_id: Option<&str>) -> Value {
     let mut body = json!({"name":" Review ","color":[1,2,255]});
     if let Some(id) = project_id {
         body["projectId"] = json!(id);
@@ -136,7 +136,7 @@ async fn create(client: &Client<'_>, project_id: Option<&str>) -> Value {
     created.body["data"].take()
 }
 
-fn label_path(label: &Value) -> String {
+pub fn label_path(label: &Value) -> String {
     format!("{COLLECTION}/{}", label["id"].as_str().expect("label ID"))
 }
 

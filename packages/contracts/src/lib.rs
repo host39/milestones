@@ -21,7 +21,9 @@ pub use crate::envelopes::{DetailsResponse, ListResponse};
 pub use crate::error::ErrorResponse;
 pub use crate::goal::{CreateGoalRequest, GoalDto, PatchGoalRequest};
 pub use crate::health::{HealthResponse, ReadyResponse, RootResponse};
-pub use crate::label::{CreateLabelRequest, LabelDto, PatchLabelRequest};
+pub use crate::label::{
+    AssignLabelRequest, CreateLabelRequest, LabelAssignmentDto, LabelDto, PatchLabelRequest,
+};
 pub use crate::progress::{ProgressDto, ProjectCountsDto, WeightedProgressDto};
 pub use crate::project::{CreateProjectRequest, PatchProjectRequest, ProjectDto, ProjectStatusDto};
 pub use crate::task::{CreateTaskRequest, PatchTaskRequest, PriorityDto, TaskDto, TaskStatusDto};

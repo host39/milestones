@@ -1,0 +1,29 @@
+meta {
+  name: 09-05 Anonymous Subtask Unassign
+  type: http
+  seq: 6
+}
+
+delete {
+  url: {{baseUrl}}/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks/018d0000-0000-7000-8000-000000000002/subtasks/018d0000-0000-7000-8000-000000000003/label-assignments/018d0000-0000-7000-8000-000000000004
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-09-05-anonymous-subtask-unassign
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-09-05-anonymous-subtask-unassign
+}
+
+docs {
+  **Endpoint:** DELETE /api/v1/projects/{projectId}/tasks/{taskId}/subtasks/{subtaskId}/label-assignments/{assignmentId}
+
+  **This test verifies:** Authentication precedes assignment access and validation. The response cannot be cached.
+}

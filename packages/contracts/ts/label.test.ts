@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  assignLabelRequestSchema,
   createLabelRequestSchema,
+  labelAssignmentSchema,
   labelSchema,
   patchLabelRequestSchema,
 } from "@milestones/contracts";
@@ -61,5 +63,28 @@ test("labels always return scope and a decimal revision", () => {
   for (const projectId of [null, id]) {
     assert.deepEqual(labelSchema.parse({ ...label, projectId }), { ...label, projectId });
     assert.equal(labelSchema.safeParse({ ...label, projectId, revision: 1 }).success, false);
+  }
+});
+
+test("assignments accept only a label ID and return the complete work path", () => {
+  const request = { labelId: id };
+  assert.deepEqual(assignLabelRequestSchema.parse(request), request);
+  for (const body of [{}, { labelId: null }, { labelId: "bad" }, { ...request, owner: id }]) {
+    assert.equal(assignLabelRequestSchema.safeParse(body).success, false);
+  }
+  const link = {
+    ...request,
+    id,
+    projectId: id,
+    taskId: id,
+    revision: "1",
+    createdAt: "2025-01-01T00:00:00Z",
+    updatedAt: "2025-01-01T00:00:00Z",
+  };
+  assert.equal(labelAssignmentSchema.safeParse(link).success, false);
+  for (const subtaskId of [null, id]) {
+    const item = { ...link, subtaskId };
+    assert.deepEqual(labelAssignmentSchema.parse(item), item);
+    assert.equal(labelAssignmentSchema.safeParse({ ...item, revision: 1 }).success, false);
   }
 });
