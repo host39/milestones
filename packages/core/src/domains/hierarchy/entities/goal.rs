@@ -1,11 +1,11 @@
 use uuid::Uuid;
 
 use crate::domains::hierarchy::entities::title;
-use crate::{DomainResult, Presentation, Project, ProjectStatus};
+use crate::{DomainResult, Edit, Presentation, Project, ProjectStatus, Record};
 
 #[derive(Debug)]
 pub struct Goal {
-    id: Uuid,
+    record: Record,
     title: String,
     presentation: Presentation,
     order: u32,
@@ -19,9 +19,9 @@ pub struct ProjectCounts {
 }
 
 impl Goal {
-    pub fn new(name: &str) -> DomainResult<Self> {
+    pub fn new(record: Record, name: &str) -> DomainResult<Self> {
         Ok(Self {
-            id: Uuid::now_v7(),
+            record,
             title: title(name)?,
             presentation: Presentation::default(),
             order: 0,
@@ -29,7 +29,16 @@ impl Goal {
     }
 
     pub fn id(&self) -> Uuid {
-        self.id
+        self.record.id()
+    }
+
+    pub fn record(&self) -> &Record {
+        &self.record
+    }
+
+    /// Detaching linked projects belongs to the enclosing application transaction.
+    pub fn delete(&mut self, edit: Edit) -> DomainResult<()> {
+        self.record.delete(edit, std::iter::empty())
     }
 
     pub fn title(&self) -> &str {
@@ -40,24 +49,30 @@ impl Goal {
         &self.presentation
     }
 
-    pub fn set_presentation(&mut self, presentation: Presentation) {
-        self.presentation = presentation;
+    pub fn set_presentation(&mut self, edit: Edit, presentation: Presentation) -> DomainResult<()> {
+        self.record
+            .replace(edit, &mut self.presentation, presentation)
     }
 
     pub fn order(&self) -> u32 {
         self.order
     }
 
-    pub fn set_order(&mut self, order: u32) {
-        self.order = order;
+    pub fn set_order(&mut self, edit: Edit, order: u32) -> DomainResult<()> {
+        self.record.replace(edit, &mut self.order, order)
     }
 
     pub fn counts(&self, projects: &[Project]) -> ProjectCounts {
         let mut counts = ProjectCounts::default();
-        for project in projects
-            .iter()
-            .filter(|p| !p.is_archived() && p.goal_id() == Some(self.id))
-        {
+        if self.record.is_deleted() {
+            return counts;
+        }
+        for project in projects.iter().filter(|p| {
+            !p.is_archived()
+                && !p.record().is_deleted()
+                && p.record().owner() == self.record.owner()
+                && p.goal_id() == Some(self.id())
+        }) {
             match project.status() {
                 ProjectStatus::Open => counts.open += 1,
                 ProjectStatus::InProgress => counts.in_progress += 1,
@@ -72,24 +87,83 @@ impl Goal {
 mod tests {
     use super::*;
 
+    use jiff::Timestamp;
+
     use crate::{Progress, TaskStatus};
 
     #[test]
+    fn links_require_a_live_goal_with_the_same_owner() -> DomainResult<()> {
+        let mut goal = Goal::new(Record::sample(), "Health")?;
+        let foreign = Record::new(Uuid::from_u128(2), None, Timestamp::UNIX_EPOCH)?;
+        assert!(Project::new(foreign, "Run", Some(&goal)).is_err());
+        let mut other = Project::new(foreign, "Run", None)?;
+        assert!(other.set_goal(other.record().edit(), Some(&goal)).is_err());
+        assert_eq!(other.record(), &foreign);
+        let mut project = Project::new(Record::sample(), "Race", Some(&goal))?;
+        goal.delete(goal.record().edit())?;
+        assert_eq!(
+            goal.counts(std::slice::from_ref(&project)),
+            ProjectCounts::default()
+        );
+        project.set_goal(project.record().edit(), None)?;
+        assert!(project.goal_id().is_none());
+        assert!(
+            project
+                .set_goal(project.record().edit(), Some(&goal))
+                .is_err()
+        );
+        assert!(goal.set_order(goal.record().edit(), 1).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn stale_or_regressing_edits_leave_metadata_and_values_unchanged() -> DomainResult<()> {
+        let mut goal = Goal::new(Record::sample(), "Health")?;
+        let first = goal.record().edit();
+        let later = Timestamp::from_second(5).expect("valid second");
+        goal.set_order(Edit { at: later, ..first }, 2)?;
+        let current = *goal.record();
+        assert_eq!(current.revision(), 2);
+        assert_eq!(current.updated_at(), later);
+        assert_eq!(current.created_at(), first.at);
+        assert!(goal.set_order(first, 2).is_err());
+        assert!(
+            goal.set_order(
+                Edit {
+                    at: first.at,
+                    ..current.edit()
+                },
+                3
+            )
+            .is_err()
+        );
+        assert_eq!(goal.order(), 2);
+        assert_eq!(*goal.record(), current);
+        Ok(())
+    }
+
+    #[test]
     fn goal_and_project_keep_separate_presentations() -> DomainResult<()> {
-        let mut goal = Goal::new("Health")?;
-        goal.set_order(2);
-        goal.set_presentation(Presentation {
-            description: "Move **daily**".into(),
-            icon: "heart".into(),
-            color: Some([15, 118, 110]),
-        });
-        let mut project = Project::new("Race", Some(&goal))?;
-        project.set_presentation(Presentation {
-            description: "Run a 5k".into(),
-            icon: "flag".into(),
-            color: None,
-        });
-        project.set_readme("# Training plan".into());
+        let mut goal = Goal::new(Record::sample(), "Health")?;
+        goal.set_order(goal.record().edit(), 2)?;
+        goal.set_presentation(
+            goal.record().edit(),
+            Presentation {
+                description: "Move **daily**".into(),
+                icon: "heart".into(),
+                color: Some([15, 118, 110]),
+            },
+        )?;
+        let mut project = Project::new(Record::sample(), "Race", Some(&goal))?;
+        project.set_presentation(
+            project.record().edit(),
+            Presentation {
+                description: "Run a 5k".into(),
+                icon: "flag".into(),
+                color: None,
+            },
+        )?;
+        project.set_readme(project.record().edit(), "# Training plan".into())?;
         assert_eq!(goal.order(), 2);
         assert_eq!(goal.presentation().color, Some([15, 118, 110]));
         assert_eq!(goal.presentation().description, "Move **daily**");
@@ -101,23 +175,23 @@ mod tests {
 
     #[test]
     fn archiving_hides_projects_without_losing_their_state() -> DomainResult<()> {
-        let goal = Goal::new("Health")?;
-        let mut project = Project::new("Race", Some(&goal))?;
-        let task = project.add_task("Training")?;
-        project.set_archived(true);
+        let goal = Goal::new(Record::sample(), "Health")?;
+        let mut project = Project::new(Record::sample(), "Race", Some(&goal))?;
+        let task = project.add_task(project.record().edit(), None, "Training")?;
+        project.set_archived(project.record().edit(), true)?;
         assert_eq!(
             goal.counts(std::slice::from_ref(&project)),
             ProjectCounts::default()
         );
-        project.set_archived(false);
+        project.set_archived(project.record().edit(), false)?;
         assert_eq!(goal.counts(std::slice::from_ref(&project)).open, 1);
-        project.set_task_status(task, TaskStatus::Done)?;
-        project.set_archived(true);
+        project.set_task_status(project.edit(task), TaskStatus::Done)?;
+        project.set_archived(project.record().edit(), true)?;
         assert_eq!(
             goal.counts(std::slice::from_ref(&project)),
             ProjectCounts::default()
         );
-        project.set_archived(false);
+        project.set_archived(project.record().edit(), false)?;
         assert_eq!(goal.counts(std::slice::from_ref(&project)).completed, 1);
         assert_eq!(project.progress(), Progress { done: 1, total: 1 });
         Ok(())
@@ -125,27 +199,27 @@ mod tests {
 
     #[test]
     fn health_counts_each_project_once_as_work_changes() -> DomainResult<()> {
-        let health = Goal::new("Health")?;
-        let home = Goal::new("Home")?;
-        let mut physical = Project::new("Physical Health", Some(&health))?;
-        let exercise = physical.add_task("Exercise")?;
-        let warmup = physical.add_subtask(exercise, "Warm up")?;
-        physical.set_subtask_status(exercise, warmup, TaskStatus::Done)?;
+        let health = Goal::new(Record::sample(), "Health")?;
+        let home = Goal::new(Record::sample(), "Home")?;
+        let mut physical = Project::new(Record::sample(), "Physical Health", Some(&health))?;
+        let exercise = physical.add_task(physical.record().edit(), None, "Exercise")?;
+        let warmup = physical.add_subtask(physical.edit(exercise), None, "Warm up")?;
+        physical.set_subtask_status(exercise, physical.edit(warmup), TaskStatus::Done)?;
         assert_eq!(
             physical.tasks()[0].progress(),
             Progress { done: 1, total: 1 }
         );
         assert_eq!(physical.progress(), Progress { done: 0, total: 1 });
-        physical.set_task_status(exercise, TaskStatus::Done)?;
+        physical.set_task_status(physical.edit(exercise), TaskStatus::Done)?;
 
-        let mut mental = Project::new("Mental Health", Some(&health))?;
-        mental.move_to(ProjectStatus::InProgress)?;
+        let mut mental = Project::new(Record::sample(), "Mental Health", Some(&health))?;
+        mental.move_to(mental.record().edit(), ProjectStatus::InProgress)?;
         let mut projects = [
             physical,
             mental,
-            Project::new("Sleep", Some(&health))?,
-            Project::new("Garden", Some(&home))?,
-            Project::new("Inbox", None)?,
+            Project::new(Record::sample(), "Sleep", Some(&health))?,
+            Project::new(Record::sample(), "Garden", Some(&home))?,
+            Project::new(Record::sample(), "Inbox", None)?,
         ];
 
         assert_eq!(health.counts(&[]), ProjectCounts::default());
@@ -157,7 +231,8 @@ mod tests {
                 completed: 1
             }
         );
-        projects[0].add_task("Stretch")?;
+        let physical = &mut projects[0];
+        physical.add_task(physical.record().edit(), None, "Stretch")?;
         assert_eq!(
             health.counts(&projects),
             ProjectCounts {
