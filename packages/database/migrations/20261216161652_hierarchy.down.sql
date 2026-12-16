@@ -17,5 +17,8 @@ DROP TABLE view_task_order;
 DROP TABLE work_items;
 DROP TABLE project_views;
 DROP TABLE projects;
+DROP TRIGGER immutable_goal_activity ON goal_activity;
+DROP FUNCTION reject_activity_change();
+DROP TABLE goal_activity;
 DROP TABLE goals;
 DROP TABLE records;

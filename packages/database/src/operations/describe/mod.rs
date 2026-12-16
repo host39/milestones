@@ -41,6 +41,11 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
+        name: "goal_activity",
+        summary: "Goal revisions, user actors, timestamps and changed field flags",
+        omitted_columns: &[],
+    },
+    TableDoc {
         name: "projects",
         summary: "Project plans, optional goals and archive state",
         omitted_columns: &[],

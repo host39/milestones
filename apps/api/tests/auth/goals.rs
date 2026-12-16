@@ -7,14 +7,21 @@ use milestones_middleware::REQUEST_ID_HEADER;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::data;
 use crate::resources::{Client, FIRST, failure, guarded, hidden, sessions};
+use crate::{data, read, unauthorized};
 
 pub const COLLECTION: &str = "/api/v1/goals";
 const ITEM: &str = "/api/v1/goals/018d0000-0000-7000-8000-000000000001";
 
 pub async fn anonymous(router: &Router, openapi: &Value) {
     guarded(router, openapi, COLLECTION, ITEM, "/api/v1/goals/{goalId}").await;
+    let reply = read(router, &format!("{ITEM}/activity"), None).await;
+    unauthorized(&reply);
+    assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
+    assert_eq!(
+        openapi["paths"]["/api/v1/goals/{goalId}/activity"]["get"]["security"],
+        json!([{"bearerAuth":[]}])
+    );
     assert_openapi(openapi);
 }
 
@@ -73,6 +80,9 @@ pub async fn invalid(router: &Router, token: &str) {
         "/api/v1/goals?limit=1&limit=2",
         "/api/v1/goals?owner=other",
         "/api/v1/goals/invalid",
+        "/api/v1/goals/invalid/activity",
+        "/api/v1/goals/018d0000-0000-7000-8000-000000000001/activity?limit=0",
+        "/api/v1/goals/018d0000-0000-7000-8000-000000000001/activity?ownerId=other",
     ] {
         failure(
             &client.get(path).await,
@@ -242,8 +252,48 @@ async fn scopes_goals_and_conditional_writes_to_real_sessions(pool: DbPool) {
     assert_eq!(deleted.status, StatusCode::NO_CONTENT);
     assert!(deleted.body.is_null());
     hidden(&owner, &path).await;
+    activity(&owner, &other, &path, &user["data"]["user"]["id"]).await;
     assert_eq!(
         owner.get(COLLECTION).await.body,
         json!({"items":[second.body["data"]],"total":1})
     );
+}
+
+async fn activity(owner: &Client<'_>, other: &Client<'_>, path: &str, user: &Value) {
+    let history = format!("{path}/activity");
+    for reply in [
+        other.get(&history).await,
+        owner.get(&format!("{ITEM}/activity")).await,
+    ] {
+        failure(&reply, StatusCode::NOT_FOUND, "ENTITY_NOT_FOUND");
+    }
+    let reply = owner.get(&history).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
+    assert_eq!(reply.body["total"], 5);
+    let entries = reply.body["items"].as_array().expect("history");
+    assert_eq!(entries.len(), 5);
+    for (index, (action, fields)) in [
+        (
+            "created",
+            json!(["title", "description", "icon", "color", "order"]),
+        ),
+        ("updated", json!(["description", "icon", "color", "order"])),
+        ("updated", json!(["color"])),
+        ("updated", json!(["title"])),
+        ("deleted", json!(["deletedAt"])),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let entry = &entries[index];
+        let time = entry["occurredAt"].as_str().expect("timestamp");
+        assert!(time.parse::<Timestamp>().is_ok());
+        assert_eq!(
+            entry,
+            &json!({"actorUserId":user,"revision":(index+1).to_string(),"occurredAt":time,"action":action,"changedFields":fields})
+        );
+    }
+    let page = owner.get(&format!("{history}?limit=1&offset=3")).await;
+    assert_eq!(page.body, json!({"items":[entries[3]],"total":5}));
 }

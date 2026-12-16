@@ -1,0 +1,29 @@
+meta {
+  name: 03-02 Anonymous Activity
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/api/v1/goals/018d0000-0000-7000-8000-000000000001/activity
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-goal-activity
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-goal-activity
+}
+
+docs {
+  **Endpoint:** GET /api/v1/goals/{goalId}/activity
+
+  **This test verifies:** Reading goal history requires authentication.
+}

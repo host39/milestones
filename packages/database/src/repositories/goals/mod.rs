@@ -8,12 +8,13 @@ mod row;
 
 use async_trait::async_trait;
 use milestones_core::{
-    DomainError, DomainResult, Edit, Goal, GoalRepository, PaginatedResult, PaginationOptions,
+    DomainError, DomainResult, Edit, Goal, GoalActivity, GoalRepository, PaginatedResult,
+    PaginationOptions,
 };
 use sqlx::{PgPool, SqlitePool};
 use uuid::Uuid;
 
-use crate::repositories::goals::row::GoalRow;
+use crate::repositories::goals::row::{ActivityRow, GoalRow};
 use crate::repositories::record::{color, stale, validate_create, validate_save};
 use crate::repositories::search::SearchWriter;
 
@@ -29,6 +30,28 @@ const UPDATE_RECORD: &str =
 const UPDATE_GOAL: &str =
     "UPDATE goals SET title = $3, description = $4, icon = $5, color = $6, sort_order = $7
     WHERE id = $1 AND owner_id = $2";
+
+const CREATED: &str = "INSERT INTO goal_activity
+    (goal_id, owner_id, user_id, revision, occurred_at, title, description, icon, color, sort_order, deleted)
+    VALUES ($1, $2, $2, 1, $3, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE)";
+
+// The successful header CAS locks this revision. Compare normalized values against
+// the previous fields before replacing them, including transitions to or from NULL.
+const CHANGED: &str = "INSERT INTO goal_activity
+    (goal_id, owner_id, user_id, revision, occurred_at, title, description, icon, color, sort_order, deleted)
+    SELECT id, owner_id, $2, $8, $9, title IS DISTINCT FROM $3, description IS DISTINCT FROM $4,
+           icon IS DISTINCT FROM $5, color IS DISTINCT FROM $6, sort_order IS DISTINCT FROM $7, $10
+    FROM goals WHERE id = $1 AND owner_id = $2";
+const ACTIVITY_COUNT: &str = "SELECT
+    (SELECT COUNT(*) FROM goal_activity WHERE owner_id = $1 AND goal_id = $2)
+    FROM goals WHERE owner_id = $1 AND id = $2";
+const ACTIVITY: &str = "SELECT revision, occurred_at, user_id, title, description, icon,
+    color, sort_order, deleted FROM goal_activity
+    WHERE owner_id = $1 AND goal_id = $2 ORDER BY revision LIMIT $3 OFFSET $4";
+
+fn activity_error(error: sqlx::Error) -> DomainError {
+    DomainError::internal("database.goals.activity.failed", error)
+}
 
 // A project changed after the deletion time, or at the revision limit, must make the
 // whole write fail. Compare rows updated and detached before committing either one.
@@ -68,6 +91,20 @@ fn write_error(error: sqlx::Error) -> DomainError {
     }
 }
 
+macro_rules! bind_goal {
+    ($query:expr, $owner:expr, $goal:ident) => {{
+        let fields = $goal.presentation();
+        $query
+            .bind($goal.id())
+            .bind($owner)
+            .bind($goal.title())
+            .bind(&fields.description)
+            .bind(&fields.icon)
+            .bind(color(fields))
+            .bind(i64::from($goal.order()))
+    }};
+}
+
 // Both drivers accept numbered $N parameters. Compile these queries once per concrete
 // pool so UUIDs bind as native PostgreSQL UUIDs or SQLite blobs without driver erasure.
 macro_rules! goal_repository {
@@ -95,18 +132,17 @@ macro_rules! goal_repository {
                     .execute(&mut *transaction)
                     .await
                     .map_err(write_error)?;
-                let fields = goal.presentation();
-                sqlx::query(INSERT_GOAL)
-                    .bind(goal.id())
-                    .bind(owner)
-                    .bind(goal.title())
-                    .bind(&fields.description)
-                    .bind(&fields.icon)
-                    .bind(color(fields))
-                    .bind(i64::from(goal.order()))
+                bind_goal!(sqlx::query(INSERT_GOAL), owner, goal)
                     .execute(&mut *transaction)
                     .await
                     .map_err(write_error)?;
+                sqlx::query(CREATED)
+                    .bind(goal.id())
+                    .bind(owner)
+                    .bind(goal.record().created_at().as_microsecond())
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(activity_error)?;
                 transaction.index_goal(goal).await?;
                 transaction.commit().await.map_err(write_error)
             }
@@ -119,6 +155,41 @@ macro_rules! goal_repository {
                     .await
                     .map_err(|err| DomainError::internal("database.goals.get.failed", err))?;
                 row.map(Goal::try_from).transpose()
+            }
+
+            async fn activity(
+                &self,
+                owner: Uuid,
+                id: Uuid,
+                page: PaginationOptions,
+            ) -> DomainResult<PaginatedResult<GoalActivity>> {
+                let total = sqlx::query_scalar::<_, i64>(ACTIVITY_COUNT)
+                    .bind(owner)
+                    .bind(id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(activity_error)?
+                    .ok_or_else(|| DomainError::not_found("Goal", id.to_string()))?;
+                // Append-only revision order keeps this prefix stable across concurrent writes.
+                let offset = i64::from(page.offset);
+                let limit = i64::from(page.limit).min((total - offset).max(0));
+                let rows = sqlx::query_as::<_, ActivityRow>(ACTIVITY)
+                    .bind(owner)
+                    .bind(id)
+                    .bind(limit)
+                    .bind(offset)
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(activity_error)?;
+                Ok(PaginatedResult {
+                    items: rows
+                        .into_iter()
+                        .map(GoalActivity::try_from)
+                        .collect::<DomainResult<_>>()?,
+                    total: u64::try_from(total).map_err(|err| {
+                        DomainError::internal("database.goals.count.invalid", err)
+                    })?,
+                })
             }
 
             async fn list(
@@ -162,15 +233,17 @@ macro_rules! goal_repository {
                 if updated.rows_affected() != 1 {
                     return Err(stale());
                 }
-                let fields = goal.presentation();
-                let updated = sqlx::query(UPDATE_GOAL)
-                    .bind(goal.id())
-                    .bind(edit.owner)
-                    .bind(goal.title())
-                    .bind(&fields.description)
-                    .bind(&fields.icon)
-                    .bind(color(fields))
-                    .bind(i64::from(goal.order()))
+                let updated = bind_goal!(sqlx::query(CHANGED), edit.owner, goal)
+                    .bind(record.revision())
+                    .bind(edit.at.as_microsecond())
+                    .bind(record.is_deleted())
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(activity_error)?;
+                if updated.rows_affected() != 1 {
+                    return Err(stale());
+                }
+                let updated = bind_goal!(sqlx::query(UPDATE_GOAL), edit.owner, goal)
                     .execute(&mut *transaction)
                     .await
                     .map_err(write_error)?;

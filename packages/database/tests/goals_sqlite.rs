@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    Edit, Goal, GoalPatch, GoalRepository, GoalService, PaginationOptions, Presentation, Record,
+    Edit, Goal, GoalAction, GoalPatch, GoalRepository, GoalService, PaginationOptions,
+    Presentation, Record,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::SqliteGoalRepository;
@@ -436,9 +437,92 @@ async fn sqlite_goal_delete_rolls_back_if_any_linked_project_cannot_be_detached(
         let unsafe_before = project_link(&pool, unsafe_edit).await?;
 
         assert!(service.delete(edit(&goal, 10)).await.is_err());
+        assert_eq!(
+            service
+                .activity(OWNER, goal.id(), PaginationOptions::default())
+                .await?
+                .total,
+            1
+        );
         assert_eq!(service.get(OWNER, goal.id()).await?.record(), goal.record());
         assert_eq!(project_link(&pool, safe).await?, safe_before);
         assert_eq!(project_link(&pool, unsafe_edit).await?, unsafe_before);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn goal_activity_survives_deletion_and_rejects_rewrites() -> TestResult {
+    let pool = database().await?;
+    let service = GoalService::new(Arc::new(SqliteGoalRepository::new(pool.clone())));
+    let goal = service
+        .create(OWNER, None, at(1), "Plant", Presentation::default(), 0)
+        .await?;
+    let id = goal.id();
+    let page = PaginationOptions::default();
+    service
+        .update(
+            edit(&goal, 2),
+            GoalPatch {
+                title: Some(" Plant ".into()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let changed = service
+        .update(
+            edit(&goal, 2),
+            GoalPatch {
+                color: Some(Some([0, 0, 0])),
+                order: Some(4),
+                ..Default::default()
+            },
+        )
+        .await?;
+    service.delete(edit(&changed, 2)).await?;
+    let history = service.activity(OWNER, id, page).await?;
+    assert_eq!(history.total, 3);
+    let items = history.items;
+    assert_eq!(items[0].action, GoalAction::Created);
+    assert_eq!(items[0].occurred_at, at(1));
+    assert_eq!(items[1].action, GoalAction::Updated);
+    assert_eq!(items[1].changed_fields, ["color", "order"]);
+    assert_eq!(items[2].action, GoalAction::Deleted);
+    assert_eq!(items[2].changed_fields, ["deletedAt"]);
+    assert!(items.iter().all(|entry| entry.user_id == OWNER));
+    assert_eq!(
+        service
+            .activity(OTHER_OWNER, id, page)
+            .await
+            .unwrap_err()
+            .code(),
+        "ENTITY_NOT_FOUND"
+    );
+    for offset in 0..4 {
+        let result = service
+            .activity(OWNER, id, PaginationOptions { limit: 1, offset })
+            .await?;
+        assert_eq!(result.total, 3);
+        assert_eq!(result.items.first(), items.get(offset as usize));
+    }
+    assert!(
+        query("UPDATE goal_activity SET occurred_at = 5")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    assert!(
+        query("DELETE FROM goal_activity")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    assert!(
+        query("INSERT OR REPLACE INTO goal_activity SELECT * FROM goal_activity")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    assert_eq!(service.activity(OWNER, id, page).await?.items, items);
     Ok(())
 }

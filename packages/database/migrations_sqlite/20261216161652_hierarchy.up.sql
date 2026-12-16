@@ -29,6 +29,41 @@ CREATE TABLE goals (
     FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind)
 ) STRICT;
 
+-- The user performing a goal write is currently its only authorized owner.
+-- Boolean flags retain field names without copying user content into history.
+CREATE TABLE goal_activity (
+    revision    INTEGER NOT NULL CHECK (revision > 0),
+    occurred_at INTEGER NOT NULL,
+    owner_id    BLOB    NOT NULL,
+    goal_id     BLOB    NOT NULL,
+    user_id     BLOB    NOT NULL CHECK (user_id = owner_id),
+    title       INTEGER NOT NULL CHECK (title IN (0, 1)),
+    description INTEGER NOT NULL CHECK (description IN (0, 1)),
+    icon        INTEGER NOT NULL CHECK (icon IN (0, 1)),
+    color       INTEGER NOT NULL CHECK (color IN (0, 1)),
+    sort_order  INTEGER NOT NULL CHECK (sort_order IN (0, 1)),
+    deleted     INTEGER NOT NULL CHECK (deleted IN (0, 1)),
+    CHECK (title OR description OR icon OR color OR sort_order OR deleted),
+    PRIMARY KEY (owner_id, goal_id, revision),
+    FOREIGN KEY (owner_id, goal_id) REFERENCES goals (owner_id, id)
+) STRICT;
+
+CREATE TRIGGER immutable_goal_update BEFORE UPDATE ON goal_activity
+BEGIN
+    SELECT RAISE(ABORT, 'Goal activity is append-only');
+END;
+CREATE TRIGGER immutable_goal_delete BEFORE DELETE ON goal_activity
+BEGIN
+    SELECT RAISE(ABORT, 'Goal activity is append-only');
+END;
+-- SQLite REPLACE can skip DELETE triggers when recursive triggers are disabled.
+CREATE TRIGGER immutable_goal_replace BEFORE INSERT ON goal_activity
+WHEN EXISTS (SELECT 1 FROM goal_activity
+             WHERE owner_id = NEW.owner_id AND goal_id = NEW.goal_id AND revision = NEW.revision)
+BEGIN
+    SELECT RAISE(ABORT, 'Goal activity already exists');
+END;
+
 -- Round-trip each supplied date through SQLite normalization. IS rejects even invalid
 -- inputs for which date() returns NULL, while accepting canonical leap days.
 CREATE TABLE projects (
