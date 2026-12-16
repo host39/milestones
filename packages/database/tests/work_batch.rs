@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    DomainResult, Edit, GoalService, Priority, ProjectFields, ProjectPatch, ProjectService,
-    ProjectStatus, Record, TaskBatch, TaskStatus, WorkFields, WorkParent, WorkService,
+    DomainResult, Edit, GoalService, Priority, ProjectFields, ProjectHeader, ProjectPatch,
+    ProjectService, ProjectStatus, Record, TaskBatch, TaskStatus, WorkFields, WorkHeader,
+    WorkParent, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -111,16 +112,18 @@ async fn exercise(
             Some(Priority::High),
         )
     };
-    // The first write must roll back on a stale revision or newer timestamp at the second task.
-    for invalid in [
-        batch(owner, 3, 1, 2)?,
-        batch(owner, 1, 1, 1)?,
-        batch(other, 3, 1, 1)?,
-    ] {
-        assert!(work.patch_tasks(id, invalid).await.is_err());
-        assert_eq!(work.get(owner, parent, first).await?.record().revision(), 1);
-        assert_eq!(work.progress(owner, parent).await?.done, 0);
-    }
+    assert_rejected_batches_rolled_back(
+        &work,
+        id,
+        owner,
+        first,
+        [
+            batch(owner, 3, 1, 2)?,
+            batch(owner, 1, 1, 1)?,
+            batch(other, 3, 1, 1)?,
+        ],
+    )
+    .await?;
     let items = work.patch_tasks(id, batch(owner, 3, 1, 1)?).await?;
     assert_eq!(items.len(), 2);
     for (order, item) in items.iter().enumerate() {
@@ -135,6 +138,37 @@ async fn exercise(
     let completed = projects.get(owner, id).await?;
     assert_eq!(completed.status(), ProjectStatus::Completed);
     assert_eq!(completed.record().revision(), 4);
+    reject_subtasks_and_archived_projects(&projects, &work, &completed, &items).await
+}
+
+async fn assert_rejected_batches_rolled_back(
+    work: &WorkService,
+    project: Uuid,
+    owner: Uuid,
+    first: Uuid,
+    invalid_batches: [TaskBatch; 3],
+) -> DomainResult<()> {
+    let parent = WorkParent::Project(project);
+    // Checking a stale revision or newer timestamp at the second task must leave the first intact.
+    for batch in invalid_batches {
+        assert!(work.patch_tasks(project, batch).await.is_err());
+        assert_eq!(work.get(owner, parent, first).await?.record().revision(), 1);
+        assert_eq!(work.progress(owner, parent).await?.done, 0);
+    }
+    Ok(())
+}
+
+async fn reject_subtasks_and_archived_projects(
+    projects: &ProjectService,
+    work: &WorkService,
+    completed: &ProjectHeader,
+    items: &[WorkHeader],
+) -> DomainResult<()> {
+    let id = completed.id();
+    let owner = completed.record().owner();
+    let parent = WorkParent::Project(id);
+    let first = items[0].id();
+    let second = items[1].id();
     let subtask = work
         .create(
             WorkParent::Task {
@@ -167,6 +201,13 @@ async fn exercise(
             },
         )
         .await?;
-    assert!(work.patch_tasks(id, batch(owner, 6, 2, 3)?).await.is_err());
+    let archived = TaskBatch::new(
+        owner,
+        at(6),
+        vec![(first, 2), (second, 3)],
+        Some(TaskStatus::Done),
+        Some(Priority::High),
+    )?;
+    assert!(work.patch_tasks(id, archived).await.is_err());
     Ok(())
 }
