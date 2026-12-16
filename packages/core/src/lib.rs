@@ -12,11 +12,12 @@ pub mod shared;
 pub use crate::domains::hierarchy::{
     Attachment, AttachmentFields, AttachmentRepository, AttachmentService, AttachmentTarget,
     Dependency, DependencyId, DependencyRepository, DependencyScope, DependencyService,
-    DependencyTarget, Edit, Estimate, Goal, GoalRepository, GoalService, Label, LabelAssignment,
-    LabelFields, LabelRepository, LabelScope, LabelService, Presentation, Priority, Progress,
-    Project, ProjectCounts, ProjectFields, ProjectHeader, ProjectRepository, ProjectScope,
-    ProjectService, ProjectStatus, Record, Schedule, Subtask, Task, TaskDetails, TaskStatus,
-    WeightedProgress, WorkFields, WorkHeader, WorkParent, WorkRepository, WorkScope, WorkService,
+    DependencyTarget, Edit, Estimate, Goal, GoalPatch, GoalRepository, GoalService, Label,
+    LabelAssignment, LabelFields, LabelRepository, LabelScope, LabelService, Presentation,
+    Priority, Progress, Project, ProjectCounts, ProjectFields, ProjectHeader, ProjectRepository,
+    ProjectScope, ProjectService, ProjectStatus, Record, Schedule, Subtask, Task, TaskDetails,
+    TaskStatus, WeightedProgress, WorkFields, WorkHeader, WorkParent, WorkRepository, WorkScope,
+    WorkService,
 };
 // Ports (interfaces implemented by adapters in other crates)
 pub use crate::ports::logger::LogLevel;

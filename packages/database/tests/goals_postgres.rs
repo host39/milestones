@@ -5,7 +5,9 @@ mod common;
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use milestones_core::{Edit, Goal, GoalRepository, GoalService, PaginationOptions, Presentation};
+use milestones_core::{
+    Edit, Goal, GoalPatch, GoalRepository, GoalService, PaginationOptions, Presentation,
+};
 use milestones_database::repositories::PgGoalRepository;
 use sqlx::{PgPool, query, query_as};
 use uuid::Uuid;
@@ -37,23 +39,29 @@ async fn round_trips_complete_goals_and_scopes_pages_by_owner(pool: PgPool) -> T
     };
     let id = Uuid::now_v7();
     let goal = service
-        .create(
-            owner,
-            Some(id),
-            at(-123),
-            "Garden",
-            fields.clone(),
-            u32::MAX,
-        )
+        .create(owner, Some(id), at(-123), "Garden", fields, u32::MAX)
         .await?;
     assert_eq!(goal.id(), id);
     assert_eq!(service.get(owner, id).await?, goal);
     let unchanged = service
-        .update(edit(&goal, 1), "Garden", fields, u32::MAX)
+        .update(
+            edit(&goal, 1),
+            GoalPatch {
+                title: Some("Garden".into()),
+                ..GoalPatch::default()
+            },
+        )
         .await?;
     assert_eq!(unchanged, goal);
     let updated = service
-        .update(edit(&goal, 2), "Plant", Presentation::default(), 9)
+        .update(
+            edit(&goal, 2),
+            GoalPatch {
+                title: Some("Plant".into()),
+                order: Some(9),
+                ..GoalPatch::default()
+            },
+        )
         .await?;
     assert_eq!(updated.record().revision(), 2);
     assert_eq!(service.get(owner, id).await?, updated);

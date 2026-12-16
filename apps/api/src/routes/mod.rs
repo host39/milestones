@@ -1,8 +1,12 @@
 //! Route modules. Each exposes `router()` with its OpenAPI-documented handlers; mount it here.
 
 pub mod docs;
+mod goals;
 pub mod health;
 
+use axum::http::header::{CACHE_CONTROL, HeaderValue};
+use axum::middleware::map_response;
+use axum::response::Response;
 use rsauth::RsAuth;
 use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
@@ -15,5 +19,17 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
     // utoipa fills `info.license` from the workspace `license` in Cargo.toml.
     OpenApiRouter::with_openapi(ApiDoc::openapi())
         .merge(health::router())
+        .merge(
+            goals::router()
+                .route_layer(auth.guard())
+                .route_layer(map_response(private)),
+        )
         .nest("/api", auth.router())
+}
+
+async fn private(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    response
 }

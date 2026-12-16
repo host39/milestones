@@ -1,0 +1,32 @@
+meta {
+  name: 03-01 Anonymous Patch
+  type: http
+  seq: 2
+}
+
+patch {
+  url: {{baseUrl}}/api/v1/goals/018d0000-0000-7000-8000-000000000001
+  body: json
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-patch
+}
+
+body:json {
+  {}
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-patch
+}
+
+docs {
+  **Endpoint:** PATCH /api/v1/goals/{goalId}
+
+  **This test verifies:** Authentication runs before revision and body validation.
+}

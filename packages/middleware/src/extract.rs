@@ -1,11 +1,14 @@
 //! Request extractors that fail with the shared error body instead of axum's plain text.
 
+use std::fmt;
+use std::marker::PhantomData;
+
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, Request};
 use axum::http::StatusCode;
-use milestones_contracts::ErrorResponse;
 use milestones_core::DomainError;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::{Deserialize, Deserializer};
 
 use crate::error_handler::HttpError;
 
@@ -13,6 +16,28 @@ use crate::error_handler::HttpError;
 /// with `code: VALIDATION_ERROR`, oversized bodies a `413`, and a missing content type a `415`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct JsonBody<T>(pub T);
+
+// Serde also accepts a positional array for named structs. Require an object and
+// forward the map directly so the DTO can reject duplicate keys.
+struct Object<T>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+    type Value = JsonBody<T>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        T::deserialize(MapAccessDeserializer::new(map)).map(JsonBody)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for JsonBody<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(Object(PhantomData))
+    }
+}
 
 impl<S, T> FromRequest<S> for JsonBody<T>
 where
@@ -22,8 +47,8 @@ where
     type Rejection = HttpError;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
-        match axum::Json::<T>::from_request(request, state).await {
-            Ok(axum::Json(value)) => Ok(Self(value)),
+        match axum::Json::<Self>::from_request(request, state).await {
+            Ok(axum::Json(value)) => Ok(value),
             Err(rejection) => Err(reject(&rejection)),
         }
     }
@@ -33,16 +58,15 @@ fn reject(rejection: &JsonRejection) -> HttpError {
     match rejection.status() {
         StatusCode::PAYLOAD_TOO_LARGE => HttpError::Status {
             status: StatusCode::PAYLOAD_TOO_LARGE,
-            body: ErrorResponse::new("Request body is too large.", "PAYLOAD_TOO_LARGE"),
+            message: "Request body is too large.",
+            code: "PAYLOAD_TOO_LARGE",
         },
         StatusCode::UNSUPPORTED_MEDIA_TYPE => HttpError::Status {
             status: StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            body: ErrorResponse::new(
-                "Request body must be JSON (Content-Type: application/json).",
-                "UNSUPPORTED_MEDIA_TYPE",
-            ),
+            message: "Request body must be JSON (Content-Type: application/json).",
+            code: "UNSUPPORTED_MEDIA_TYPE",
         },
-        _ => HttpError::Domain(DomainError::validation(rejection.body_text())),
+        _ => HttpError::Domain(DomainError::validation("Invalid JSON request body.")),
     }
 }
 
@@ -95,6 +119,15 @@ mod tests {
         let (status, body) = send("application/json", "{}").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["code"], "VALIDATION_ERROR");
+    }
+
+    #[tokio::test]
+    async fn rejects_arrays_and_does_not_echo_parse_errors() {
+        for input in [r#"["private"]"#, r#"{"title":{"private":true}}"#] {
+            let (status, body) = send("application/json", input).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(body["error"], "Invalid JSON request body.");
+        }
     }
 
     #[tokio::test]

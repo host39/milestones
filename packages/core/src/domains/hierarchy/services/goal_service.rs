@@ -9,6 +9,16 @@ use crate::{
     Presentation, Record,
 };
 
+/// Omitted fields retain their stored values. A supplied color can also be cleared.
+#[derive(Default)]
+pub struct GoalPatch {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub icon: Option<String>,
+    pub color: Option<Option<[u8; 3]>>,
+    pub order: Option<u32>,
+}
+
 pub struct GoalService {
     goals: Arc<dyn GoalRepository>,
 }
@@ -48,19 +58,27 @@ impl GoalService {
         self.goals.list(owner, page).await
     }
 
-    pub async fn update(
-        &self,
-        edit: Edit,
-        title: &str,
-        presentation: Presentation,
-        order: u32,
-    ) -> DomainResult<Goal> {
+    pub async fn update(&self, edit: Edit, patch: GoalPatch) -> DomainResult<Goal> {
         let edit = Edit {
             at: instant(edit.at)?,
             ..edit
         };
         let mut goal = self.get(edit.owner, edit.id).await?;
-        goal.update(edit, title, presentation, order)?;
+        let fields = goal.presentation();
+        let presentation = Presentation {
+            description: patch
+                .description
+                .unwrap_or_else(|| fields.description.clone()),
+            icon: patch.icon.unwrap_or_else(|| fields.icon.clone()),
+            color: patch.color.unwrap_or(fields.color),
+        };
+        let title = patch.title.unwrap_or_else(|| goal.title().to_owned());
+        goal.update(
+            edit,
+            &title,
+            presentation,
+            patch.order.unwrap_or(goal.order()),
+        )?;
         if goal.record().revision() != edit.expected_revision {
             self.goals.save(edit, &goal).await?;
         }
