@@ -3,13 +3,14 @@ import {
   ChevronDown,
   ChevronRight,
   CircleHelp,
+  Ellipsis,
   House,
   Layers,
   Search,
   Settings,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 export const goalUrl = (id: string) => `/goals/${id}`;
@@ -49,6 +50,13 @@ export function Sidebar({
   const [expanded, setExpanded] = useState<string[]>([]);
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const count = selected.goals.length + selected.projects.length;
+  const accountMenuId = useId();
+  const accountMenu = useRef<HTMLDivElement>(null);
+
+  function openAccountAction(action: () => void) {
+    accountMenu.current?.hidePopover();
+    action();
+  }
 
   return (
     <aside className={close ? "sidebar picker" : "sidebar"} aria-label="Goals and projects">
@@ -77,24 +85,23 @@ export function Sidebar({
           <Link to="/" className={goal || project || count ? "tree-link" : "tree-link active"}>
             <House size={15} /> Home
           </Link>
-          <div className="tree-heading">
-            Goals and Projects{" "}
-            {count > 0 && (
-              <button
-                type="button"
-                className="text-button"
-                onClick={() => select({ goals: [], projects: [] })}
-              >
-                Clear
-              </button>
-            )}
-          </div>
         </>
       )}
       <div className="tree">
-        <Link to="/goals" className="tree-link" onClick={close}>
-          <Layers size={14} /> All Goals
-        </Link>
+        <div className="tree-top">
+          <Link to="/goals" className="tree-link" onClick={close}>
+            <Layers size={14} /> All Goals
+          </Link>
+          {!close && count > 0 && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => select({ goals: [], projects: [] })}
+            >
+              Clear
+            </button>
+          )}
+        </div>
         {data.goals.map((item) => {
           const projects = data.projects.filter((entry) => entry.goal === item.id);
           const active = item.id === goal?.id;
@@ -173,17 +180,25 @@ export function Sidebar({
         </button>
       ) : (
         <footer className="sidebar-footer">
-          <button type="button" className="tree-link" onClick={help}>
-            <CircleHelp size={15} /> Help
+          <span className="avatar" aria-hidden="true">
+            JD
+          </span>
+          <span>Jane Doe</span>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Jane Doe menu"
+            popoverTarget={accountMenuId}
+          >
+            <Ellipsis size={17} />
           </button>
-          <button type="button" className="tree-link" onClick={settings}>
-            <Settings size={15} /> Settings
-          </button>
-          <div className="tree-link">
-            <span className="avatar" aria-hidden="true">
-              JD
-            </span>{" "}
-            Jane Doe
+          <div id={accountMenuId} ref={accountMenu} className="account-menu" popover="auto">
+            <button type="button" className="tree-link" onClick={() => openAccountAction(settings)}>
+              <Settings size={15} /> Settings
+            </button>
+            <button type="button" className="tree-link" onClick={() => openAccountAction(help)}>
+              <CircleHelp size={15} /> Help
+            </button>
           </div>
         </footer>
       )}

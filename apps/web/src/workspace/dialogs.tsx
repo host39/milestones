@@ -227,6 +227,8 @@ const shortcuts = [
   ["New Task", "N"],
   ["Home", "H"],
   ["Table / Board / Roadmap", "1 / 2 / 3"],
+  ["Move a Board Card", "Arrow keys on its move button"],
+  ["Move or Resize a Roadmap Bar", "← / → (Shift for 7 days)"],
   ["Close Panel", "Esc"],
 ];
 

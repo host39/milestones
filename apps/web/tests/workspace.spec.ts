@@ -57,11 +57,11 @@ test("supports the keyboard palette, selection and date editing", async ({ page 
   await expect(page.getByLabel("Task title")).toHaveValue("Schedule Nightly Job");
   await page.keyboard.press("Escape");
   await page.goto("/#/projects/offsite/roadmap");
-  await page.getByRole("button", { name: /Edit dates for Schedule Nightly Job/ }).click();
+  await page.getByRole("button", { name: "Change due date for Schedule Nightly Job" }).click();
   await page.getByRole("dialog").getByLabel("Due").fill("2026-12-25");
   await page.getByRole("button", { name: "Save Dates" }).click();
   await expect(
-    page.getByRole("button", { name: /Edit dates for Schedule Nightly Job.*25 Dec/ })
+    page.getByRole("button", { name: /Open Schedule Nightly Job.*25 Dec/ })
   ).toBeVisible();
 });
 
@@ -92,10 +92,98 @@ test("phone navigation opens the picker, board and task sheet", async ({ page })
   await picker.getByRole("link", { name: "Offsite Backups" }).click();
   await page.getByRole("link", { name: "Board", exact: true }).click();
   const column = page.getByRole("region", { name: "Todo", exact: true });
-  await column.getByRole("button", { name: /Test Restore from Offsite Copy/ }).click();
+  await column.getByRole("button", { name: /^Test Restore from Offsite Copy/ }).click();
   await expect(page.getByRole("complementary", { name: "Task details" })).toBeVisible();
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
     .analyze();
   expect(results.violations).toEqual([]);
+});
+
+test("opens account actions from the sidebar menu without hover underlines", async ({ page }) => {
+  await page.goto("/#/");
+  const sidebar = page.getByRole("complementary", { name: "Goals and projects" });
+  await expect(sidebar.getByText("Goals and Projects", { exact: true })).toHaveCount(0);
+  const wordmark = sidebar.getByRole("link", { name: "Milestones", exact: true });
+  await wordmark.hover();
+  await expect(wordmark).toHaveCSS("text-decoration-line", "none");
+  await expect(sidebar.getByRole("button", { name: "Settings", exact: true })).toHaveCount(0);
+  const menu = sidebar.getByRole("button", { name: "Jane Doe menu" });
+  await menu.click();
+  await sidebar.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+  await page.getByRole("button", { name: "Close Settings" }).click();
+  await menu.click();
+  await sidebar.getByRole("button", { name: "Help", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Keyboard Shortcuts" })).toBeVisible();
+});
+
+test("drags and reorders tasks on the board with pointer and keyboard", async ({ page }) => {
+  await page.goto("/#/projects/offsite/board");
+  const todo = page.getByRole("region", { name: "Todo", exact: true });
+  const done = page.getByRole("region", { name: "Done", exact: true });
+  const task = todo.getByRole("button", { name: /^Test Restore from Offsite Copy/ });
+  const source = await task.boundingBox();
+  const target = await done.getByRole("heading").boundingBox();
+  if (!source || !target) throw new Error("Expected a task and a destination column");
+  await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 8 });
+  await page.mouse.up();
+  const moved = done.getByRole("button", { name: /^Test Restore from Offsite Copy/ });
+  await expect(moved).toBeVisible();
+  await expect(todo.getByRole("button", { name: /^Test Restore from Offsite Copy/ })).toHaveCount(
+    0
+  );
+  const grip = done.getByRole("button", {
+    name: "Move Test Restore from Offsite Copy",
+    exact: true,
+  });
+  await grip.focus();
+  await grip.press("ArrowDown");
+  await expect(done.locator("[data-board-card]").nth(1)).toHaveAttribute(
+    "data-board-card",
+    "test-restore"
+  );
+  await page.reload();
+  await expect(done.locator("[data-board-card]").nth(1)).toHaveAttribute(
+    "data-board-card",
+    "test-restore"
+  );
+  await grip.press("ArrowLeft");
+  await expect(
+    page
+      .getByRole("region", { name: "In Progress", exact: true })
+      .getByRole("button", { name: /^Test Restore from Offsite Copy/ })
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(moved).toBeVisible();
+});
+
+test("moves and resizes Roadmap bars and shares the dates with the table", async ({ page }) => {
+  await page.goto("/#/projects/offsite/roadmap");
+  const bar = page.getByRole("button", { name: /^Open Schedule Nightly Job/ });
+  const start = await bar.boundingBox();
+  const track = await page.locator(".timeline-track").first().boundingBox();
+  if (!start || !track) throw new Error("Expected a scheduled task bar");
+  const day = track.width / 42;
+  const y = start.y + start.height / 2;
+  const x = start.x + start.width / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 4 * day, y, { steps: 8 });
+  await page.mouse.up();
+  await expect(bar).toHaveAccessibleName(/18 Dec to 23 Dec/);
+  const due = page.getByRole("button", { name: "Change due date for Schedule Nightly Job" });
+  const edge = await due.boundingBox();
+  if (!edge) throw new Error("Expected a due-date handle");
+  await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(edge.x + edge.width / 2 + 2 * day, edge.y + edge.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await expect(bar).toHaveAccessibleName(/18 Dec to 25 Dec/);
+  await bar.press("ArrowRight");
+  await expect(bar).toHaveAccessibleName(/19 Dec to 26 Dec/);
+  await page.getByRole("link", { name: "Plan", exact: true }).click();
+  await expect(page.getByLabel("Due for Schedule Nightly Job")).toHaveValue("2026-12-26");
 });

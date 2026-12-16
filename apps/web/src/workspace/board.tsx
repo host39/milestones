@@ -1,0 +1,249 @@
+import { type Status, statuses } from "@web/workspace/model";
+import { type DragHandlers, type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
+import { ChevronLeft, ChevronRight, GripVertical, Plus } from "lucide-react";
+import { type ReactNode, useRef, useState } from "react";
+
+type Card = { id: string; title: string; status: Status };
+export type Placement = { before?: string };
+type Target = Placement & { status: Status };
+type Preview = { item: Card; point: DragPosition; target?: Target };
+
+type Props<T extends Card> = {
+  items: T[];
+  label?: (status: Status) => string;
+  addLabel: string;
+  sorted?: boolean;
+  limit?: number;
+  add: (status: Status) => void;
+  move: (item: T, status: Status, place: Placement) => void;
+  card: (item: T, drag: DragHandlers) => ReactNode;
+};
+
+function targetAt(
+  board: HTMLElement | null,
+  item: Card,
+  { x, y }: DragPosition,
+  sorted: boolean
+): Target | undefined {
+  const element = document.elementFromPoint(x, y);
+  const column = element?.closest<HTMLElement>("[data-board-column]");
+  if (!column || !board?.contains(column)) return;
+  const status = statuses.find((entry) => entry === column.dataset.boardColumn);
+  if (!status || (sorted && status === item.status)) return;
+  const cards = column.querySelectorAll<HTMLElement>("[data-board-card]");
+  const before = sorted
+    ? undefined
+    : Array.from(cards).find((card) => {
+        if (card.dataset.boardCard === item.id) return false;
+        const rect = card.getBoundingClientRect();
+        return y < rect.top + rect.height / 2;
+      })?.dataset.boardCard;
+  return { status, before };
+}
+
+function keyboardTarget(
+  key: string,
+  item: Card,
+  items: Card[],
+  sorted: boolean
+): Target | undefined {
+  if (key === "ArrowLeft" || key === "ArrowRight") {
+    const status = statuses[statuses.indexOf(item.status) + (key === "ArrowLeft" ? -1 : 1)];
+    return status ? { status } : undefined;
+  }
+  if (sorted || (key !== "ArrowUp" && key !== "ArrowDown")) return;
+  const list = items.filter((entry) => entry.status === item.status);
+  const index = list.findIndex((entry) => entry.id === item.id);
+  if (key === "ArrowUp" && index > 0) return { status: item.status, before: list[index - 1].id };
+  if (key === "ArrowDown" && index < list.length - 1)
+    return { status: item.status, before: list[index + 2]?.id };
+}
+
+export function Board<T extends Card>({
+  items,
+  label,
+  addLabel,
+  sorted = false,
+  limit,
+  add,
+  move,
+  card,
+}: Props<T>) {
+  const board = useRef<HTMLDivElement>(null);
+  const [preview, setPreview] = useState<Preview>();
+  const [moveMenu, setMoveMenu] = useState<string>();
+  const lastShift = useRef(0);
+  const drag = usePointerDrag<T>({
+    preview(item, point) {
+      const scroller = board.current;
+      if (scroller && scroller.scrollWidth > scroller.clientWidth) {
+        const rect = scroller.getBoundingClientRect();
+        const direction = point.x > rect.right - 25 ? 1 : point.x < rect.left + 25 ? -1 : 0;
+        if (direction && Date.now() - lastShift.current > 450) {
+          lastShift.current = Date.now();
+          scroller.scrollBy({ left: direction * scroller.clientWidth });
+        }
+      }
+      setPreview({ item, point, target: targetAt(scroller, item, point, sorted) });
+    },
+    drop(item, point) {
+      const target = targetAt(board.current, item, point, sorted);
+      if (target) move(item, target.status, { before: target.before });
+    },
+    clear: () => setPreview(undefined),
+  });
+  function scroll(direction: number) {
+    const scroller = board.current;
+    if (scroller) scroller.scrollBy({ left: direction * scroller.clientWidth });
+  }
+
+  function applyMove(item: T, target: Target) {
+    move(item, target.status, { before: target.before });
+    setMoveMenu(undefined);
+    requestAnimationFrame(() => {
+      const grip = Array.from(
+        board.current?.querySelectorAll<HTMLButtonElement>("[data-board-grip]") ?? []
+      ).find((button) => button.dataset.boardGrip === item.id);
+      grip?.focus();
+    });
+  }
+
+  return (
+    <>
+      <div className="board-arrows">
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Previous column"
+          onClick={() => scroll(-1)}
+        >
+          <ChevronLeft size={18} />
+        </button>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Next column"
+          onClick={() => scroll(1)}
+        >
+          <ChevronRight size={18} />
+        </button>
+      </div>
+      <div className="board" ref={board}>
+        {statuses.map((status) => {
+          const column = items.filter((item) => item.status === status);
+          const highlighted = preview?.target?.status === status;
+          return (
+            <section
+              key={status}
+              className="board-column"
+              aria-label={label?.(status) ?? status}
+              data-board-column={status}
+              data-drop={highlighted}
+            >
+              <h2>
+                {label?.(status) ?? status} <span className="count">{column.length}</span>
+              </h2>
+              {status === "In Progress" && limit && column.length > limit && (
+                <p className="risk wip">Over the work-in-progress limit of {limit}.</p>
+              )}
+              <div className="board-stack">
+                {column.map((item) => (
+                  <div
+                    key={item.id}
+                    data-board-card={item.id}
+                    className="board-card"
+                    data-moving={preview?.item.id === item.id}
+                    data-before={highlighted && preview?.target?.before === item.id}
+                  >
+                    {card(item, drag(item, false))}
+                    <button
+                      type="button"
+                      className="icon-button board-grip"
+                      data-board-grip={item.id}
+                      aria-label={`Move ${item.title}`}
+                      aria-expanded={moveMenu === item.id}
+                      title="Drag or use arrow keys"
+                      {...drag(item)}
+                      onClick={() => setMoveMenu(moveMenu === item.id ? undefined : item.id)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") setMoveMenu(undefined);
+                        const target = keyboardTarget(event.key, item, items, sorted);
+                        if (!target) return;
+                        event.preventDefault();
+                        applyMove(item, target);
+                      }}
+                    >
+                      <GripVertical size={16} />
+                    </button>
+                    {moveMenu === item.id && (
+                      <div className="board-move">
+                        <label>
+                          Move to
+                          <select
+                            aria-label={`Move ${item.title} to status`}
+                            value={status}
+                            onChange={(event) =>
+                              applyMove(item, {
+                                status: statuses[event.currentTarget.selectedIndex],
+                              })
+                            }
+                          >
+                            {statuses.map((option) => (
+                              <option key={option} value={option}>
+                                {label?.(option) ?? option}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        {(["ArrowUp", "ArrowDown"] as const).map((key) => {
+                          const target = keyboardTarget(key, item, items, sorted);
+                          return (
+                            target && (
+                              <button
+                                type="button"
+                                className="control"
+                                key={key}
+                                onClick={() => applyMove(item, target)}
+                              >
+                                {key === "ArrowUp" ? "Move Up" : "Move Down"}
+                              </button>
+                            )
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                ))}
+                {highlighted && !preview?.target?.before && <span className="board-insert" />}
+                <button type="button" className="add-row" onClick={() => add(status)}>
+                  <Plus size={14} /> {addLabel}
+                </button>
+              </div>
+            </section>
+          );
+        })}
+      </div>
+      {preview && (
+        <div
+          className="drag-preview"
+          aria-hidden="true"
+          style={{ left: preview.point.x, top: preview.point.y }}
+        >
+          {preview.item.title}
+        </div>
+      )}
+    </>
+  );
+}
+
+export function placeCard<T extends Card>(items: T[], moved: T, { before }: Placement) {
+  const next = items.filter((item) => item.id !== moved.id);
+  const last = next.map((item) => item.status).lastIndexOf(moved.status);
+  const index = before
+    ? next.findIndex((item) => item.id === before)
+    : last < 0
+      ? next.length
+      : last + 1;
+  next.splice(index < 0 ? next.length : index, 0, moved);
+  return next;
+}
