@@ -1,0 +1,79 @@
+-- Reserve each UUIDv7 once for the lifetime of the installation, including tombstones.
+-- owner_id is an opaque account UUID until the rsauth migrations precede this baseline.
+-- All three instants are signed Unix microseconds.
+CREATE TABLE records (
+  created_at bigint NOT NULL,
+  updated_at bigint NOT NULL,
+  deleted_at bigint,
+  revision   bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
+  id         uuid   PRIMARY KEY,
+  owner_id   uuid   NOT NULL CHECK (owner_id <> '00000000-0000-0000-0000-000000000000'),
+  kind       text   NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask')),
+  CHECK ((get_byte(uuid_send(id), 6) >> 4) = 7 AND (get_byte(uuid_send(id), 8) & 192) = 128),
+  CHECK (created_at <= updated_at),
+  CHECK (deleted_at IS NULL OR deleted_at = updated_at),
+  UNIQUE (owner_id, id, kind)
+);
+
+CREATE TABLE goals (
+  sort_order  bigint  NOT NULL DEFAULT 0 CHECK (sort_order BETWEEN 0 AND 4294967295),
+  color       integer CHECK (color BETWEEN 0 AND 16777215),
+  id          uuid    PRIMARY KEY,
+  owner_id    uuid    NOT NULL,
+  kind        text    NOT NULL DEFAULT 'goal' CHECK (kind = 'goal'),
+  title       text    NOT NULL CHECK (char_length(title) BETWEEN 1 AND 160 AND btrim(title) <> ''),
+  description text    NOT NULL DEFAULT '',
+  icon        text    NOT NULL DEFAULT '',
+  UNIQUE (owner_id, id),
+  FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind)
+);
+
+CREATE TABLE projects (
+  color             integer CHECK (color BETWEEN 0 AND 16777215),
+  start_date        date    CHECK (start_date BETWEEN DATE '0001-01-01' AND DATE '9999-12-31'),
+  end_date          date    CHECK (end_date BETWEEN DATE '0001-01-01' AND DATE '9999-12-31'),
+  id                uuid    PRIMARY KEY,
+  owner_id          uuid    NOT NULL,
+  goal_id           uuid,
+  archived          boolean NOT NULL DEFAULT false,
+  kind              text    NOT NULL DEFAULT 'project' CHECK (kind = 'project'),
+  title             text    NOT NULL CHECK (char_length(title) BETWEEN 1 AND 160 AND btrim(title) <> ''),
+  short_description text    NOT NULL DEFAULT '',
+  readme            text    NOT NULL DEFAULT '',
+  icon              text    NOT NULL DEFAULT '',
+  status            text    NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'completed')),
+  CHECK (start_date <= end_date),
+  UNIQUE (owner_id, id),
+  FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+  FOREIGN KEY (owner_id, goal_id) REFERENCES goals (owner_id, id)
+);
+
+CREATE INDEX projects_goal_idx ON projects (owner_id, goal_id);
+
+-- Only a task in this project can be a parent. A subtask can never be the parent of a row.
+CREATE TABLE work_items (
+  estimate_points double precision CHECK (estimate_points BETWEEN 0 AND 100000),
+  tracked_minutes bigint CHECK (tracked_minutes BETWEEN 0 AND 4294967295),
+  sort_order      bigint NOT NULL DEFAULT 0 CHECK (sort_order BETWEEN 0 AND 4294967295),
+  start_date      date   CHECK (start_date BETWEEN DATE '0001-01-01' AND DATE '9999-12-31'),
+  due_date        date   CHECK (due_date BETWEEN DATE '0001-01-01' AND DATE '9999-12-31'),
+  id              uuid   PRIMARY KEY,
+  owner_id        uuid   NOT NULL,
+  project_id      uuid   NOT NULL,
+  parent_id       uuid,
+  parent_kind     text   NOT NULL DEFAULT 'task' CHECK (parent_kind = 'task'),
+  kind            text   NOT NULL CHECK (kind IN ('task', 'subtask')),
+  title           text   NOT NULL CHECK (char_length(title) BETWEEN 1 AND 160 AND btrim(title) <> ''),
+  description     text   NOT NULL DEFAULT '',
+  status          text   NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'in_progress', 'done')),
+  priority        text   NOT NULL DEFAULT 'medium' CHECK (priority IN ('low', 'medium', 'high', 'urgent')),
+  CHECK (start_date <= due_date),
+  CHECK ((kind = 'task') = (parent_id IS NULL)),
+  UNIQUE (owner_id, project_id, id, kind),
+  FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+  FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id),
+  FOREIGN KEY (owner_id, project_id, parent_id, parent_kind)
+    REFERENCES work_items (owner_id, project_id, id, kind)
+);
+
+CREATE INDEX work_items_parent_idx ON work_items (owner_id, project_id, parent_id);

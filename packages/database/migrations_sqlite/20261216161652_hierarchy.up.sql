@@ -1,0 +1,97 @@
+-- IDs are stored as UUID bytes. Timestamps are signed Unix microseconds.
+CREATE TABLE records (
+    id BLOB NOT NULL PRIMARY KEY CHECK (
+        length(id) = 16
+        AND substr(hex(id), 13, 1) = '7'
+        AND substr(hex(id), 17, 1) IN ('8', '9', 'A', 'B')
+    ),
+    owner_id BLOB NOT NULL CHECK (length(owner_id) = 16 AND owner_id <> zeroblob(16)),
+    kind TEXT NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask')),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL CHECK (updated_at >= created_at),
+    deleted_at INTEGER CHECK (deleted_at IS NULL OR deleted_at = updated_at),
+    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
+    UNIQUE (owner_id, id, kind)
+) STRICT;
+
+CREATE TABLE goals (
+    id BLOB NOT NULL PRIMARY KEY,
+    owner_id BLOB NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'goal' CHECK (kind = 'goal'),
+    title TEXT NOT NULL CHECK (
+        length(title) BETWEEN 1 AND 160 AND trim(title) <> '' AND instr(title, char(0)) = 0
+    ),
+    description TEXT NOT NULL DEFAULT '',
+    icon TEXT NOT NULL DEFAULT '',
+    color INTEGER CHECK (color BETWEEN 0 AND 16777215),
+    sort_order INTEGER NOT NULL DEFAULT 0 CHECK (sort_order BETWEEN 0 AND 4294967295),
+    UNIQUE (owner_id, id),
+    FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind)
+) STRICT;
+
+-- Round-trip each supplied date through SQLite normalization. IS rejects even invalid
+-- inputs for which date() returns NULL, while accepting canonical leap days.
+CREATE TABLE projects (
+    id BLOB NOT NULL PRIMARY KEY,
+    owner_id BLOB NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'project' CHECK (kind = 'project'),
+    goal_id BLOB,
+    title TEXT NOT NULL CHECK (
+        length(title) BETWEEN 1 AND 160 AND trim(title) <> '' AND instr(title, char(0)) = 0
+    ),
+    short_description TEXT NOT NULL DEFAULT '',
+    readme TEXT NOT NULL DEFAULT '',
+    icon TEXT NOT NULL DEFAULT '',
+    color INTEGER CHECK (color BETWEEN 0 AND 16777215),
+    start_date TEXT CHECK (start_date IS NULL OR (
+        start_date BETWEEN '0001-01-01' AND '9999-12-31'
+        AND date(start_date, '+0 days') IS start_date
+    )),
+    end_date TEXT CHECK (end_date IS NULL OR (
+        end_date BETWEEN '0001-01-01' AND '9999-12-31'
+        AND date(end_date, '+0 days') IS end_date
+    )),
+    archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'completed')),
+    UNIQUE (owner_id, id),
+    CHECK (start_date IS NULL OR end_date IS NULL OR start_date <= end_date),
+    FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+    FOREIGN KEY (owner_id, goal_id) REFERENCES goals (owner_id, id)
+) STRICT;
+
+CREATE INDEX projects_goal_idx ON projects (owner_id, goal_id);
+
+CREATE TABLE work_items (
+    id BLOB NOT NULL PRIMARY KEY,
+    owner_id BLOB NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('task', 'subtask')),
+    project_id BLOB NOT NULL,
+    parent_id BLOB,
+    parent_kind TEXT NOT NULL DEFAULT 'task' CHECK (parent_kind = 'task'),
+    title TEXT NOT NULL CHECK (
+        length(title) BETWEEN 1 AND 160 AND trim(title) <> '' AND instr(title, char(0)) = 0
+    ),
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'in_progress', 'done')),
+    priority TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('low', 'medium', 'high', 'urgent')),
+    start_date TEXT CHECK (start_date IS NULL OR (
+        start_date BETWEEN '0001-01-01' AND '9999-12-31'
+        AND date(start_date, '+0 days') IS start_date
+    )),
+    due_date TEXT CHECK (due_date IS NULL OR (
+        due_date BETWEEN '0001-01-01' AND '9999-12-31'
+        AND date(due_date, '+0 days') IS due_date
+    )),
+    estimate_points REAL CHECK (estimate_points BETWEEN 0 AND 100000),
+    tracked_minutes INTEGER CHECK (tracked_minutes BETWEEN 0 AND 4294967295),
+    sort_order INTEGER NOT NULL DEFAULT 0 CHECK (sort_order BETWEEN 0 AND 4294967295),
+    UNIQUE (owner_id, project_id, id, kind),
+    CHECK ((kind = 'task' AND parent_id IS NULL) OR (kind = 'subtask' AND parent_id IS NOT NULL)),
+    CHECK (start_date IS NULL OR due_date IS NULL OR start_date <= due_date),
+    FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+    FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id),
+    FOREIGN KEY (owner_id, project_id, parent_id, parent_kind)
+        REFERENCES work_items (owner_id, project_id, id, kind)
+) STRICT;
+
+CREATE INDEX work_items_parent_idx ON work_items (owner_id, project_id, parent_id);

@@ -41,6 +41,14 @@ Dependency edges point from the blocker to the blocked project, task, or subtask
 
 Task and subtask attachments carry a display name, declared media type, and byte size. The core validates that the display name is pathless. Upload validation, storage by attachment ID, quota and download policy belong to the API.
 
+## Database Baseline
+
+The planning schema has reversible PostgreSQL and SQLite migrations. A shared record table reserves UUIDv7 identifiers across goals, projects, tasks, subtasks and their tombstones. Owners are opaque account IDs until the auth integration. Composite foreign keys enforce ownership, matching project parents, and one level of subtasks.
+
+Both schemas keep positive revisions, signed UTC microsecond timestamps and the same calendar range from year 0001 through 9999. The PostgreSQL migration uses native UUID and DATE values. The SQLite migration uses strict tables, UUID bytes and canonical date strings with foreign keys enabled for the connection. The isolated integration tests exercise both schema families.
+
+The application migration command still targets PostgreSQL. The SQLite migration is verified in a disposable database ahead of application adapter and rsauth support. The data access layer still needs owner-scoped reads, atomic writes and explicit live-parent checks before the API can persist workspace data.
+
 ## Model Work Remaining
 
 | Area | Remaining Model and Verification |
@@ -49,7 +57,7 @@ Task and subtask attachments carry a display name, declared media type, and byte
 | Labels, Dependencies and Progress | Persist labels and dependency edges, serialize graph writes and verify unweighted task-count progress and optional estimate-weighted progress. [Table #9](https://github.com/host39/milestones/issues/9) · [Kanban #11](https://github.com/host39/milestones/issues/11) · [Gantt #12](https://github.com/host39/milestones/issues/12) |
 | Attachments, Fields and Order | Persist attachment references and add manual order within projects and views and defaults for new projects. Custom field values and iterations use the types in [#10](https://github.com/host39/milestones/issues/10). View and template behavior are tracked in [#9](https://github.com/host39/milestones/issues/9) and [#7](https://github.com/host39/milestones/issues/7). |
 | Recurrence and Activity | Record next occurrence, last completion and total count for recurring work through [#26](https://github.com/host39/milestones/issues/26). Record item changes with actor, time and field changes for the activity timeline through [#31](https://github.com/host39/milestones/issues/31). |
-| Persistence and API | Exercise equivalent migrations and repository behavior on PostgreSQL and SQLite, then verify owner-scoped API CRUD for goals, projects, tasks, subtasks, labels, dependencies and attachments. rsauth currently provides a PostgreSQL adapter. SQLite repository verification can proceed ahead of authenticated SQLite deployment. [Backend #5](https://github.com/host39/milestones/issues/5) · [Authentication ADR](../adr/005-authentication-with-rsauth.md) |
+| Persistence and API | Exercise equivalent repository behavior on PostgreSQL and SQLite, then verify owner-scoped API CRUD for goals, projects, tasks, subtasks, labels, dependencies and attachments. rsauth currently provides a PostgreSQL adapter. SQLite repository verification can proceed ahead of authenticated SQLite deployment. [Backend #5](https://github.com/host39/milestones/issues/5) · [Authentication ADR](../adr/005-authentication-with-rsauth.md) |
 
 ## Proposed Taskies Field Mapping
 

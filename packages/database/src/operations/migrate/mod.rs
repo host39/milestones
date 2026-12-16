@@ -1,7 +1,5 @@
-//! Schema migrations, embedded at compile time from `packages/database/migrations/`.
-//!
-//! Files are append-only once committed: `sqlx` stores a checksum per applied migration and
-//! refuses to run when a committed file changes. See `docs/adr/002-database-migrations-and-seed.md`.
+//! Separate schema migrations for PostgreSQL and bundled SQLite.
+//! The deployment binary currently runs PostgreSQL migrations and readonly grants.
 
 pub mod seed;
 
@@ -10,6 +8,7 @@ use sqlx::migrate::{MigrateError, Migrator};
 use crate::types::DbPool;
 
 pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+pub static SQLITE_MIGRATOR: Migrator = sqlx::migrate!("./migrations_sqlite");
 
 /// Applies pending migrations and returns how many the binary embeds in total.
 pub async fn run(pool: &DbPool) -> Result<usize, MigrateError> {
