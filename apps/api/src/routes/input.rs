@@ -5,6 +5,7 @@ use axum::http::{HeaderMap, StatusCode};
 use jiff::{Timestamp, civil::Date};
 use milestones_core::{
     DEFAULT_PAGE_OFFSET, DEFAULT_PAGE_SIZE, DomainError, DomainResult, Edit, PaginationOptions,
+    WorkParent,
 };
 use milestones_middleware::HttpError;
 use serde::Deserialize;
@@ -63,17 +64,31 @@ fn uuid(field: &str, value: &str) -> Result<Uuid, DomainError> {
         .map_err(|_| DomainError::validation("Enter a valid ID.").with_field(field))
 }
 
+async fn path_params<S: Send + Sync>(parts: &mut Parts, state: &S) -> DomainResult<RawPathParams> {
+    RawPathParams::from_request_parts(parts, state)
+        .await
+        .map_err(|_| DomainError::validation("Enter a valid ID."))
+}
+
+fn named_id(params: &RawPathParams, field: &str) -> DomainResult<Uuid> {
+    let (_, value) = params
+        .iter()
+        .find(|(key, _)| *key == field)
+        .ok_or_else(|| DomainError::validation("Enter a valid ID.").with_field(field))?;
+    uuid(field, value)
+}
+
 pub struct ResourceId(pub Uuid);
 
 impl<S: Send + Sync> FromRequestParts<S> for ResourceId {
     type Rejection = HttpError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
-        let invalid = || DomainError::validation("Enter a valid ID.");
-        let params = RawPathParams::from_request_parts(parts, state)
-            .await
-            .map_err(|_| invalid())?;
-        let (field, value) = params.iter().next().ok_or_else(invalid)?;
+        let params = path_params(parts, state).await?;
+        let (field, value) = params
+            .iter()
+            .next()
+            .ok_or_else(|| DomainError::validation("Enter a valid ID."))?;
         Ok(Self(uuid(field, value)?))
     }
 }
@@ -83,23 +98,44 @@ pub struct TaskIds {
     pub task_id: Uuid,
 }
 
+impl TaskIds {
+    fn parse(params: &RawPathParams) -> DomainResult<Self> {
+        Ok(Self {
+            project_id: named_id(params, "projectId")?,
+            task_id: named_id(params, "taskId")?,
+        })
+    }
+
+    pub fn into_parent(self) -> WorkParent {
+        WorkParent::Task {
+            project_id: self.project_id,
+            task_id: self.task_id,
+        }
+    }
+}
+
 impl<S: Send + Sync> FromRequestParts<S> for TaskIds {
     type Rejection = HttpError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
-        let params = RawPathParams::from_request_parts(parts, state)
-            .await
-            .map_err(|_| DomainError::validation("Enter valid IDs."))?;
-        let id = |field: &str| {
-            let (_, value) = params
-                .iter()
-                .find(|(key, _)| *key == field)
-                .ok_or_else(|| DomainError::validation("Enter a valid ID.").with_field(field))?;
-            uuid(field, value)
-        };
+        let params = path_params(parts, state).await?;
+        Ok(Self::parse(&params)?)
+    }
+}
+
+pub struct SubtaskIds {
+    pub parent: WorkParent,
+    pub subtask_id: Uuid,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for SubtaskIds {
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
+        let params = path_params(parts, state).await?;
         Ok(Self {
-            project_id: id("projectId")?,
-            task_id: id("taskId")?,
+            parent: TaskIds::parse(&params)?.into_parent(),
+            subtask_id: named_id(&params, "subtaskId")?,
         })
     }
 }

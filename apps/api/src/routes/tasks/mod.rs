@@ -1,4 +1,5 @@
 mod input;
+mod subtasks;
 
 use axum::Json;
 use axum::extract::{Query, State, rejection::QueryRejection};
@@ -22,6 +23,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list, create))
         .routes(routes!(get, patch, delete))
+        .merge(subtasks::router())
 }
 
 fn dto(parent: WorkParent, item: &WorkHeader) -> TaskDto {
@@ -82,9 +84,17 @@ async fn list(
     ResourceId(project_id): ResourceId,
     query: Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<ListResponse<TaskDto>>, HttpError> {
+    list_items(state, caller, WorkParent::Project(project_id), query).await
+}
+
+async fn list_items(
+    state: AppState,
+    caller: Caller,
+    parent: WorkParent,
+    query: Result<Query<Page>, QueryRejection>,
+) -> Result<Json<ListResponse<TaskDto>>, HttpError> {
     let Query(page) =
         query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
-    let parent = WorkParent::Project(project_id);
     let page = state
         .work
         .list(caller.user_id, parent, page.options()?)
@@ -126,13 +136,40 @@ async fn create(
     condition: IfMatch,
     JsonBody(input): JsonBody<CreateTaskRequest>,
 ) -> Result<impl IntoResponse, HttpError> {
-    let parent = WorkParent::Project(project_id);
-    let edit = condition.edit(caller.user_id, project_id);
+    create_item(
+        state,
+        caller,
+        WorkParent::Project(project_id),
+        condition,
+        input,
+    )
+    .await
+}
+
+async fn create_item(
+    state: AppState,
+    caller: Caller,
+    parent: WorkParent,
+    condition: IfMatch,
+    input: CreateTaskRequest,
+) -> Result<impl IntoResponse, HttpError> {
+    let edit = condition.edit(caller.user_id, parent.id());
     let task = state
         .work
         .create(parent, edit, None, fields(input)?)
         .await?;
-    let location = format!("/api/v1/projects/{project_id}/tasks/{}", task.id());
+    let location = match parent {
+        WorkParent::Project(project_id) => {
+            format!("/api/v1/projects/{project_id}/tasks/{}", task.id())
+        }
+        WorkParent::Task {
+            project_id,
+            task_id,
+        } => format!(
+            "/api/v1/projects/{project_id}/tasks/{task_id}/subtasks/{}",
+            task.id()
+        ),
+    };
     Ok((
         StatusCode::CREATED,
         [(LOCATION, location)],

@@ -1,0 +1,201 @@
+use axum::Router;
+use axum::http::StatusCode;
+use axum::http::header::ETAG;
+use milestones_database::DbPool;
+use serde_json::{Value, json};
+
+use crate::data;
+use crate::resources::{Client, FIRST, failure, guarded, hidden, sessions};
+use crate::tasks::{
+    FOURTH, SECOND, THIRD, conditional_writes, create_item, invalid_requests, project, unavailable,
+};
+
+pub const COLLECTION: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks/018d0000-0000-7000-8000-000000000002/subtasks";
+const ITEM: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks/018d0000-0000-7000-8000-000000000002/subtasks/018d0000-0000-7000-8000-000000000003";
+const LIST: &str = "/api/v1/projects/{projectId}/tasks/{taskId}/subtasks";
+const TEMPLATE: &str = "/api/v1/projects/{projectId}/tasks/{taskId}/subtasks/{subtaskId}";
+
+pub async fn anonymous(router: &Router, openapi: &Value) {
+    guarded(router, openapi, COLLECTION, ITEM, TEMPLATE).await;
+    conditional_writes(
+        openapi,
+        LIST,
+        TEMPLATE,
+        &["projectId", "taskId", "subtaskId"],
+    );
+}
+
+pub async fn invalid(router: &Router, token: &str) {
+    let client = Client { router, token };
+    for (suffix, field) in [
+        ("invalid/tasks/invalid/subtasks/invalid", "projectId"),
+        (
+            "018d0000-0000-7000-8000-000000000001/tasks/invalid/subtasks/invalid",
+            "taskId",
+        ),
+        (
+            "018d0000-0000-7000-8000-000000000001/tasks/018d0000-0000-7000-8000-000000000002/subtasks/invalid",
+            "subtaskId",
+        ),
+    ] {
+        let reply = client.get(&format!("/api/v1/projects/{suffix}")).await;
+        failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+        assert_eq!(reply.body["field"], field);
+    }
+    invalid_requests(&client, COLLECTION, ITEM).await;
+    let deeper = format!("{ITEM}/subtasks");
+    for reply in [
+        client.get(&deeper).await,
+        client
+            .write("POST", &deeper, Some(FIRST), json!({"title":"Leaf"}))
+            .await,
+    ] {
+        failure(&reply, StatusCode::NOT_FOUND, "NOT_FOUND");
+    }
+}
+
+fn id(path: &str) -> &str {
+    path.rsplit('/').next().expect("resource ID")
+}
+
+async fn scope(owner: &Client<'_>, other: &Client<'_>, task: &str, sibling: &str, leaf: &str) {
+    unavailable(other, &format!("{task}/subtasks")).await;
+    hidden(other, leaf).await;
+    let empty = format!("{sibling}/subtasks");
+    assert_eq!(owner.get(&empty).await.body, json!({"items":[],"total":0}));
+    hidden(owner, &format!("{empty}/{}", id(leaf))).await;
+
+    let wrong = project(owner).await;
+    let misplaced = format!("{wrong}/tasks/{}/subtasks", id(task));
+    unavailable(owner, &misplaced).await;
+    hidden(owner, &format!("{misplaced}/{}", id(leaf))).await;
+
+    let tasks = task.rsplit_once('/').expect("task path").0;
+    hidden(owner, &format!("{tasks}/{}", id(leaf))).await;
+    unavailable(owner, &format!("{tasks}/{}/subtasks", id(leaf))).await;
+}
+
+async fn parent(client: &Client<'_>, task: &str, tag: &str) {
+    let current = client.get(task).await;
+    assert_eq!(current.headers[ETAG], tag);
+    assert_eq!(current.body["data"]["status"], "todo");
+}
+
+async fn phases(client: &Client<'_>, task: &str, leaf: &str) {
+    let stale = client
+        .write(
+            "POST",
+            &format!("{task}/subtasks"),
+            Some(FIRST),
+            json!({"title":"Late"}),
+        )
+        .await;
+    failure(&stale, StatusCode::PRECONDITION_FAILED, "STALE_REVISION");
+    let start = client
+        .write(
+            "PATCH",
+            leaf,
+            Some(FIRST),
+            json!({"status":"inProgress","estimate":null}),
+        )
+        .await;
+    assert_eq!(start.status, StatusCode::OK);
+    assert_eq!(start.headers[ETAG], SECOND);
+    assert_eq!(start.body["data"]["status"], "inProgress");
+    assert_eq!(start.body["data"].get("estimate"), Some(&Value::Null));
+    parent(client, task, SECOND).await;
+    for method in ["PATCH", "DELETE"] {
+        let stale = client
+            .write(method, leaf, Some(FIRST), json!({"status":"done"}))
+            .await;
+        failure(&stale, StatusCode::PRECONDITION_FAILED, "STALE_REVISION");
+    }
+    let done = client
+        .write("PATCH", leaf, Some(SECOND), json!({"status":"done"}))
+        .await;
+    assert_eq!(done.headers[ETAG], THIRD);
+    assert_eq!(done.body["data"]["status"], "done");
+    parent(client, task, THIRD).await;
+    let reopen = client
+        .write("PATCH", leaf, Some(THIRD), json!({"status":"todo"}))
+        .await;
+    assert_eq!(reopen.headers[ETAG], FOURTH);
+    assert_eq!(reopen.body["data"]["status"], "todo");
+    parent(client, task, FOURTH).await;
+}
+
+async fn remove(client: &Client<'_>, path: &str, tag: &str) {
+    let deleted = client.write("DELETE", path, Some(tag), Value::Null).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    assert!(deleted.body.is_null());
+    hidden(client, path).await;
+}
+
+async fn lifecycle(client: &Client<'_>, project: &str, task: &str, sibling: &str, leaf: &str) {
+    let archive = client
+        .write("PATCH", project, Some(THIRD), json!({"archived":true}))
+        .await;
+    assert_eq!(archive.headers[ETAG], FOURTH);
+    assert_eq!(archive.body["data"]["archived"], true);
+    let collection = format!("{task}/subtasks");
+    let (earlier, _) =
+        create_item(client, &collection, FOURTH, json!({"title":"Prepare soil"})).await;
+    for (offset, path) in [earlier.as_str(), leaf].into_iter().enumerate() {
+        let page = client
+            .get(&format!("{collection}?limit=1&offset={offset}"))
+            .await;
+        assert_eq!(page.body["total"], 2);
+        assert_eq!(page.body["items"].as_array().expect("page").len(), 1);
+        assert_eq!(page.body["items"][0]["id"], id(path));
+    }
+    remove(client, leaf, FOURTH).await;
+    parent(client, task, "\"6\"").await;
+    assert_eq!(client.get(&collection).await.body["total"], 1);
+    assert_eq!(client.get(project).await.body, archive.body);
+    remove(client, task, "\"6\"").await;
+    unavailable(client, &collection).await;
+    hidden(client, &earlier).await;
+
+    let remaining = format!("{sibling}/subtasks");
+    let (child, _) = create_item(client, &remaining, FIRST, json!({"title":"Water"})).await;
+    remove(client, project, "\"5\"").await;
+    unavailable(client, &remaining).await;
+    hidden(client, &child).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn scopes_subtasks_and_advances_only_the_immediate_parent(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let garden = project(&owner).await;
+    let tasks = format!("{garden}/tasks");
+    let (task, _) = create_item(&owner, &tasks, FIRST, json!({"title":"Plant"})).await;
+    let (sibling, _) = create_item(&owner, &tasks, SECOND, json!({"title":"Harvest"})).await;
+    let before = owner.get(&garden).await;
+    let collection = format!("{task}/subtasks");
+    let input = json!({
+        "title":"Sow", "priority":"high", "order":5, "estimate":0.5,
+        "start":"2028-02-29", "end":"2028-03-01"
+    });
+    let (leaf, current) = create_item(&owner, &collection, FIRST, input.clone()).await;
+    assert_eq!(current["data"]["projectId"], id(&garden));
+    assert_eq!(current["data"]["parentTaskId"], id(&task));
+    assert_eq!(current["data"]["status"], "todo");
+    for (key, value) in input.as_object().expect("planning fields") {
+        assert_eq!(current["data"][key], *value);
+    }
+    parent(&owner, &task, SECOND).await;
+    scope(&owner, &other, &task, &sibling, &leaf).await;
+    phases(&owner, &task, &leaf).await;
+    parent(&owner, &sibling, FIRST).await;
+    assert_eq!(owner.get(&garden).await.body, before.body);
+    lifecycle(&owner, &garden, &task, &sibling, &leaf).await;
+}
