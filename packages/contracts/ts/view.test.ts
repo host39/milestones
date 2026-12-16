@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  createProjectRequestSchema,
+  createViewRequestSchema,
+  patchViewRequestSchema,
+  viewSchema,
+} from "@milestones/contracts";
+
+test("saved views accept only live layouts and the writable fields", () => {
+  for (const layout of ["table", "board", "roadmap"]) {
+    const input = { title: "Plan", layout };
+    assert.deepEqual(createViewRequestSchema.parse(input), input);
+    assert.ok(
+      createProjectRequestSchema.safeParse({ title: "Trip", initialLayout: layout }).success
+    );
+    assert.deepEqual(patchViewRequestSchema.parse({ layout }), { layout });
+  }
+  for (const input of [
+    {},
+    { title: " " },
+    { layout: null },
+    { layout: "Board" },
+    { order: -1 },
+    { order: 4294967296 },
+    { order: null },
+    { title: "A", projectId: "x" },
+    { layout: "table", revision: "2" },
+  ])
+    assert.equal(patchViewRequestSchema.safeParse(input).success, false);
+  assert.equal(createViewRequestSchema.safeParse({ title: "Plan" }).success, false);
+  assert.equal(
+    createProjectRequestSchema.safeParse({ title: "Trip", initialLayout: null }).success,
+    false
+  );
+});
+
+test("view identities and revisions retain their precision", () => {
+  const view = {
+    id: "018d0000-0000-7000-8000-000000000001",
+    projectId: "018d0000-0000-7000-8000-000000000002",
+    title: "Board",
+    layout: "board",
+    order: 4294967295,
+    revision: "9223372036854775807",
+    createdAt: "2025-01-01T00:00:00Z",
+    updatedAt: "2025-01-01T00:00:00Z",
+  };
+  assert.deepEqual(viewSchema.parse(view), view);
+  for (const invalid of [{ revision: 1 }, { revision: "9223372036854775808" }, { projectId: "x" }])
+    assert.equal(viewSchema.safeParse({ ...view, ...invalid }).success, false);
+});

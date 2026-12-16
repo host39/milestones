@@ -1,0 +1,98 @@
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::fields::{present, present_enum};
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub enum ViewLayoutDto {
+    Table,
+    Board,
+    Roadmap,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ViewDto {
+    #[schema(format = "uuid")]
+    pub id: String,
+    #[schema(format = "uuid")]
+    pub project_id: String,
+    #[schema(min_length = 1, max_length = 160)]
+    pub title: String,
+    pub layout: ViewLayoutDto,
+    #[schema(format = Int64, minimum = 0, maximum = 4_294_967_295u32)]
+    pub order: u32,
+    #[schema(pattern = "^[1-9][0-9]{0,18}$")]
+    pub revision: String,
+    #[schema(format = DateTime)]
+    pub created_at: String,
+    #[schema(format = DateTime)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, optional_fields))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateViewRequest {
+    #[schema(min_length = 1, max_length = 160)]
+    pub title: String,
+    #[serde(deserialize_with = "present_enum::required")]
+    #[cfg_attr(test, ts(as = "_"))]
+    pub layout: ViewLayoutDto,
+    #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false, format = Int64, minimum = 0, maximum = 4_294_967_295u32)]
+    pub order: Option<u32>,
+}
+
+#[derive(Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, optional_fields))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schema(min_properties = 1)]
+pub struct PatchViewRequest {
+    #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false, min_length = 1, max_length = 160)]
+    pub title: Option<String>,
+    #[serde(
+        default,
+        with = "present_enum",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false)]
+    pub layout: Option<ViewLayoutDto>,
+    #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false, format = Int64, minimum = 0, maximum = 4_294_967_295u32)]
+    pub order: Option<u32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_known_layout_strings_and_fields_are_accepted() {
+        for value in ["null", "0", r#""Board""#, r#"{"table":null}"#] {
+            let body = format!(r#"{{"title":"Plan","layout":{value}}}"#);
+            assert!(serde_json::from_str::<CreateViewRequest>(&body).is_err());
+            assert!(serde_json::from_str::<PatchViewRequest>(&body).is_err());
+        }
+        for body in [
+            r#"{"id":"x"}"#,
+            r#"{"ownerId":"x"}"#,
+            r#"{"revision":"1"}"#,
+            r#"{"order":-1}"#,
+            r#"{"order":4294967296}"#,
+            r#"{"order":null}"#,
+            r#"{"title":null}"#,
+            r#"{"title":"one","title":"two"}"#,
+        ] {
+            assert!(serde_json::from_str::<PatchViewRequest>(body).is_err());
+        }
+    }
+}
