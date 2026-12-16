@@ -4,7 +4,6 @@ import {
   errorResponseSchema,
   type MfaChallengeResponse,
   mfaVerifyRequestSchema,
-  REQUEST_ID_HEADER,
   retryAfterSecs,
   setupStatusBodySchema,
   signInResponseSchema,
@@ -14,6 +13,7 @@ import {
   webauthnRequestBodySchema,
   webauthnVerifyRequestSchema,
 } from "@rsauth/contracts";
+import { browserFetch } from "@web/api/browser";
 import { messages } from "@web/auth/messages";
 
 // The browser transport sets the session cookie and removes the bearer from the response.
@@ -35,21 +35,7 @@ export function explain(error: unknown) {
 }
 
 export async function request(path: string, body?: object) {
-  const headers = new Headers({ [REQUEST_ID_HEADER]: crypto.randomUUID() });
-  if (body) {
-    headers.set("Content-Type", "application/json");
-    headers.set("X-Milestones-CSRF", "1");
-  }
-  const response = await fetch(`/web/api${path}`, {
-    method: body ? "POST" : "GET",
-    headers,
-    body: JSON.stringify(body),
-    cache: "no-store",
-    credentials: "same-origin",
-    mode: "same-origin",
-    redirect: "error",
-    signal: AbortSignal.timeout(20000),
-  });
+  const response = await browserFetch(path, { body });
   if (!response.ok) {
     const { data } = errorResponseSchema.safeParse(await response.json().catch(() => null));
     const code = data?.code;
