@@ -4,11 +4,13 @@ use crate::{DomainError, DomainResult};
 
 mod attachment_service;
 mod goal_service;
+mod label_service;
 mod project_service;
 mod work_service;
 
 pub use crate::domains::hierarchy::services::attachment_service::AttachmentService;
 pub use crate::domains::hierarchy::services::goal_service::GoalService;
+pub use crate::domains::hierarchy::services::label_service::LabelService;
 pub use crate::domains::hierarchy::services::project_service::ProjectService;
 pub use crate::domains::hierarchy::services::work_service::WorkService;
 

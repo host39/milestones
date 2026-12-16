@@ -6,7 +6,7 @@ CREATE TABLE records (
         AND substr(hex(id), 17, 1) IN ('8', '9', 'A', 'B')
     ),
     owner_id BLOB NOT NULL CHECK (length(owner_id) = 16 AND owner_id <> zeroblob(16)),
-    kind TEXT NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask', 'attachment')),
+    kind TEXT NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask', 'attachment', 'label', 'label_assignment')),
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL CHECK (updated_at >= created_at),
     deleted_at INTEGER CHECK (deleted_at IS NULL OR deleted_at = updated_at),
@@ -116,3 +116,45 @@ CREATE TABLE attachments (
 ) STRICT;
 
 CREATE INDEX attachments_work_idx ON attachments (owner_id, project_id, work_id, id);
+
+CREATE TABLE labels (
+    id BLOB NOT NULL PRIMARY KEY,
+    owner_id BLOB NOT NULL,
+    project_id BLOB,
+    kind TEXT NOT NULL DEFAULT 'label' CHECK (kind = 'label'),
+    name TEXT NOT NULL CHECK (trim(name) <> '' AND instr(name, char(0)) = 0),
+    color INTEGER NOT NULL CHECK (color BETWEEN 0 AND 16777215),
+    description TEXT NOT NULL DEFAULT '' CHECK (instr(description, char(0)) = 0),
+    UNIQUE (owner_id, id),
+    FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+    FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id)
+) STRICT;
+
+CREATE INDEX labels_project_idx ON labels (owner_id, project_id, id);
+
+CREATE TABLE label_assignments (
+    id BLOB NOT NULL PRIMARY KEY,
+    owner_id BLOB NOT NULL,
+    project_id BLOB NOT NULL,
+    work_id BLOB NOT NULL,
+    label_id BLOB NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'label_assignment' CHECK (kind = 'label_assignment'),
+    work_kind TEXT NOT NULL CHECK (work_kind IN ('task', 'subtask')),
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+    FOREIGN KEY (owner_id, label_id) REFERENCES labels (owner_id, id),
+    FOREIGN KEY (owner_id, project_id, work_id, work_kind)
+        REFERENCES work_items (owner_id, project_id, id, kind)
+) STRICT;
+
+CREATE UNIQUE INDEX label_assignments_live_idx ON label_assignments (owner_id, work_id, label_id) WHERE active;
+CREATE INDEX label_assignments_work_idx ON label_assignments (owner_id, project_id, work_id, id) WHERE active;
+CREATE INDEX label_assignments_label_idx ON label_assignments (owner_id, label_id, id) WHERE active;
+
+-- Keep the partial index in sync on both individual and cascading tombstones.
+CREATE TRIGGER deactivate_label_assignment
+AFTER UPDATE OF deleted_at ON records
+FOR EACH ROW WHEN NEW.kind = 'label_assignment' AND OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL
+BEGIN
+    UPDATE label_assignments SET active = 0 WHERE id = NEW.id;
+END;

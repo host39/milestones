@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use crate::domains::hierarchy::services::instant;
 use crate::{
-    Attachment, AttachmentFields, AttachmentRepository, AttachmentScope, DomainError, DomainResult,
-    Edit, PaginatedResult, PaginationOptions, Record,
+    Attachment, AttachmentFields, AttachmentRepository, DomainError, DomainResult, Edit,
+    PaginatedResult, PaginationOptions, Record, WorkScope,
 };
 
 pub struct AttachmentService {
@@ -21,7 +21,7 @@ impl AttachmentService {
     pub async fn create(
         &self,
         owner: Uuid,
-        scope: AttachmentScope,
+        scope: WorkScope,
         client_id: Option<Uuid>,
         at: Timestamp,
         fields: AttachmentFields,
@@ -32,12 +32,7 @@ impl AttachmentService {
         Ok(item)
     }
 
-    pub async fn get(
-        &self,
-        owner: Uuid,
-        scope: AttachmentScope,
-        id: Uuid,
-    ) -> DomainResult<Attachment> {
+    pub async fn get(&self, owner: Uuid, scope: WorkScope, id: Uuid) -> DomainResult<Attachment> {
         self.attachments
             .get(owner, scope, id)
             .await?
@@ -47,7 +42,7 @@ impl AttachmentService {
     pub async fn list(
         &self,
         owner: Uuid,
-        scope: AttachmentScope,
+        scope: WorkScope,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Attachment>> {
         self.attachments.list(owner, scope, page).await
@@ -55,7 +50,7 @@ impl AttachmentService {
 
     pub async fn update(
         &self,
-        scope: AttachmentScope,
+        scope: WorkScope,
         edit: Edit,
         fields: AttachmentFields,
     ) -> DomainResult<Attachment> {
@@ -71,7 +66,7 @@ impl AttachmentService {
         Ok(item)
     }
 
-    pub async fn delete(&self, scope: AttachmentScope, edit: Edit) -> DomainResult<()> {
+    pub async fn delete(&self, scope: WorkScope, edit: Edit) -> DomainResult<()> {
         let edit = Edit {
             at: instant(edit.at)?,
             ..edit

@@ -1,5 +1,6 @@
 use uuid::Uuid;
 
+use crate::domains::hierarchy::entities::validate_text;
 use crate::{DomainError, DomainResult, Edit, Project, Record, Subtask, Task, WorkParent};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -8,13 +9,39 @@ pub enum LabelScope {
     Project(Uuid),
 }
 
-#[derive(Debug)]
+impl LabelScope {
+    pub fn project_id(self) -> Option<Uuid> {
+        match self {
+            Self::Shared => None,
+            Self::Project(id) => Some(id),
+        }
+    }
+
+    pub fn require_project(self, project_id: Uuid) -> DomainResult<()> {
+        if let Self::Project(id) = self
+            && id != project_id
+        {
+            return Err(DomainError::business_rule(
+                "The label is scoped to a different project.",
+                "LABEL_SCOPE",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct LabelFields {
+    pub name: String,
+    pub color: [u8; 3],
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Label {
     record: Record,
     scope: LabelScope,
-    name: String,
-    color: [u8; 3],
-    description: String,
+    fields: LabelFields,
 }
 
 impl Label {
@@ -25,23 +52,54 @@ impl Label {
         color: [u8; 3],
         description: String,
     ) -> DomainResult<Self> {
-        let name = name.trim();
-        if name.is_empty() || name.chars().any(char::is_control) {
-            return Err(DomainError::validation("Enter a valid label name.").with_field("name"));
-        }
         let scope = if let Some(project) = project {
             project.record().require_live(record.owner())?;
             LabelScope::Project(project.id())
         } else {
             LabelScope::Shared
         };
+        Self::restore(
+            record,
+            scope,
+            LabelFields {
+                name: name.into(),
+                color,
+                description,
+            },
+        )
+    }
+
+    pub fn restore(
+        record: Record,
+        scope: LabelScope,
+        mut fields: LabelFields,
+    ) -> DomainResult<Self> {
+        if fields.name.trim().is_empty() || fields.name.chars().any(char::is_control) {
+            return Err(DomainError::validation("Enter a valid label name.").with_field("name"));
+        }
+        validate_text("description", &fields.description)?;
+        fields.name = fields.name.trim().to_owned();
         Ok(Self {
             record,
             scope,
-            name: name.to_owned(),
-            color,
-            description,
+            fields,
         })
+    }
+
+    /// Scope is immutable. Sharing a local label requires creating a separate label.
+    pub fn update(&mut self, edit: Edit, fields: LabelFields) -> DomainResult<()> {
+        let mut next = Self::restore(self.record, self.scope, fields)?;
+        next.record = self.record.checked(edit, *self != next)?;
+        *self = next;
+        Ok(())
+    }
+
+    pub fn delete(&mut self, edit: Edit) -> DomainResult<()> {
+        self.record.delete(edit, std::iter::empty())
+    }
+
+    pub fn id(&self) -> Uuid {
+        self.record.id()
     }
 
     pub fn record(&self) -> &Record {
@@ -53,29 +111,60 @@ impl Label {
     }
 
     pub fn name(&self) -> &str {
-        &self.name
+        &self.fields.name
     }
 
     pub fn color(&self) -> [u8; 3] {
-        self.color
+        self.fields.color
     }
 
     pub fn description(&self) -> &str {
-        &self.description
+        &self.fields.description
     }
 
     pub fn require_project(&self, project: &Project) -> DomainResult<()> {
         self.record.require_live(project.record().owner())?;
         project.record().require_live(self.record.owner())?;
-        if let LabelScope::Project(id) = self.scope
-            && id != project.id()
-        {
-            return Err(DomainError::business_rule(
-                "The label is scoped to a different project.",
-                "LABEL_SCOPE",
-            ));
+        self.scope.require_project(project.id())
+    }
+}
+
+/// An assignment has its own version and identity. Reapplying a removed label
+/// creates a new assignment and retains the previous tombstone for sync.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LabelAssignment {
+    record: Record,
+    scope: WorkScope,
+    label_id: Uuid,
+}
+
+impl LabelAssignment {
+    pub fn new(record: Record, scope: WorkScope, label_id: Uuid) -> Self {
+        Self {
+            record,
+            scope,
+            label_id,
         }
-        Ok(())
+    }
+
+    pub fn id(&self) -> Uuid {
+        self.record.id()
+    }
+
+    pub fn record(&self) -> &Record {
+        &self.record
+    }
+
+    pub fn scope(&self) -> WorkScope {
+        self.scope
+    }
+
+    pub fn label_id(&self) -> Uuid {
+        self.label_id
+    }
+
+    pub fn delete(&mut self, edit: Edit) -> DomainResult<()> {
+        self.record.delete(edit, std::iter::empty())
     }
 }
 
@@ -87,12 +176,12 @@ pub enum AttachmentTarget {
 
 /// The complete owner-relative path to one task or leaf subtask.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AttachmentScope {
+pub struct WorkScope {
     pub parent: WorkParent,
     pub item_id: Uuid,
 }
 
-impl AttachmentScope {
+impl WorkScope {
     pub fn target(self) -> AttachmentTarget {
         match self.parent {
             WorkParent::Project(_) => AttachmentTarget::Task(self.item_id),
@@ -244,6 +333,59 @@ mod tests {
     use super::*;
 
     use jiff::Timestamp;
+
+    #[test]
+    fn label_edits_keep_scope_and_link_lifecycle_independent() -> DomainResult<()> {
+        let record = Record::sample();
+        let project = Uuid::now_v7();
+        let scope = LabelScope::Project(project);
+        let fields = LabelFields {
+            name: "Health".into(),
+            color: [0, 255, 0],
+            description: String::new(),
+        };
+        let mut label = Label::restore(record, scope, fields.clone())?;
+        let original = label.clone();
+        for invalid in [
+            LabelFields {
+                name: "Exercise\n".into(),
+                ..fields.clone()
+            },
+            LabelFields {
+                description: "Invalid\0".into(),
+                ..fields.clone()
+            },
+        ] {
+            assert!(label.update(record.edit(), invalid).is_err());
+            assert_eq!(label, original);
+        }
+        label.update(
+            record.edit(),
+            LabelFields {
+                name: " Health ".into(),
+                ..fields.clone()
+            },
+        )?;
+        assert_eq!(label, original);
+        label.update(
+            record.edit(),
+            LabelFields {
+                name: "Exercise".into(),
+                ..fields
+            },
+        )?;
+        assert_eq!(label.scope(), scope);
+        assert_eq!(label.record().revision(), 2);
+        let target = WorkScope {
+            parent: WorkParent::Project(project),
+            item_id: Uuid::now_v7(),
+        };
+        let mut link = LabelAssignment::new(Record::sample(), target, label.id());
+        link.delete(link.record().edit())?;
+        assert!(link.record().is_deleted());
+        assert!(!label.record().is_deleted());
+        Ok(())
+    }
 
     #[test]
     fn labels_are_shared_within_an_owner_or_scoped_to_one_live_project() -> DomainResult<()> {

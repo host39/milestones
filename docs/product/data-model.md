@@ -35,7 +35,9 @@ Deleting a project or task tombstones its live descendants after validating the 
 
 ## Relationships and File Metadata
 
-Labels have an account owner and can be shared within that account or scoped to one project. The core checks both ownership and project scope before a label can be applied.
+Labels have an account owner and can be shared within that account or scoped to one project. Both repositories persist the name, RGB color and description. A project can list its own labels together with the owner's shared labels. Applying a label requires a live task or subtask in the matching owner and project scope.
+
+A work item can have one live assignment for each label. Removing the assignment tombstones its record and frees the pair. Reassigning creates a new record with a new ID. Deleting a label tombstones its live assignments. Deleting a project also tombstones its project-scoped labels and work assignments. Shared labels and assignments in other projects remain available after that project deletion. Deleting tasks or subtasks tombstones the assignments on the affected work in the same transaction. If a dependent record cannot advance its timestamp or revision, the entire deletion rolls back.
 
 Dependency edges point from the blocker to the blocked project, task, or subtask. The core checks live endpoints, ownership, duplicate links, and cycles in the explicit graph. A deleted edge leaves its tombstone and frees the pair for a new edge. The database must validate and write within the same transaction to protect against concurrent changes.
 
@@ -45,7 +47,7 @@ File bytes, upload validation, quotas, download authorization and file cleanup a
 
 ## Database Baseline
 
-The planning schema has reversible PostgreSQL and SQLite migrations. A shared record table reserves UUIDv7 identifiers across goals, projects, tasks, subtasks, attachments and their tombstones. Owners are opaque account IDs until the auth integration. Composite foreign keys enforce ownership, matching project parents, one level of subtasks, and attachment references to typed work items.
+The planning schema has reversible PostgreSQL and SQLite migrations. A shared record table reserves UUIDv7 identifiers across goals, projects, tasks, subtasks, attachments, labels, label assignments and their tombstones. Owners are opaque account IDs until the auth integration. Composite foreign keys enforce ownership, matching project parents, one level of subtasks, and typed work references from attachments and label assignments. Both schemas use a unique index on live label assignments.
 
 Both schemas keep positive revisions, signed UTC microsecond timestamps and the same calendar range from year 0001 through 9999. The PostgreSQL migration uses native UUID and DATE values. The SQLite migration uses strict tables, UUID bytes and canonical date strings with foreign keys enabled for the connection. The isolated integration tests exercise both schema families.
 
@@ -62,10 +64,10 @@ The application migration command still targets PostgreSQL. Verify pre-1.0 basel
 | Area | Remaining Model and Verification |
 | --- | --- |
 | Identity, Revisions and Deletion | Verify delivery of tombstones and stale-write responses through the API. |
-| Labels, Dependencies and Progress | Persist labels and dependency edges, serialize graph writes and verify optional estimate-weighted progress. [Table #9](https://github.com/host39/milestones/issues/9) · [Kanban #11](https://github.com/host39/milestones/issues/11) · [Gantt #12](https://github.com/host39/milestones/issues/12) |
+| Dependencies and Progress | Persist dependency edges, serialize graph writes and verify optional estimate-weighted progress. [Table #9](https://github.com/host39/milestones/issues/9) · [Kanban #11](https://github.com/host39/milestones/issues/11) · [Gantt #12](https://github.com/host39/milestones/issues/12) |
 | Attachments, Fields and Order | Wire attachment metadata to file upload, download and cleanup in [#5](https://github.com/host39/milestones/issues/5). Persist view-specific order and defaults for new projects. Custom field values and iterations use the types in [#10](https://github.com/host39/milestones/issues/10). View and template behavior are tracked in [#9](https://github.com/host39/milestones/issues/9) and [#7](https://github.com/host39/milestones/issues/7). |
 | Recurrence and Activity | Record next occurrence, last completion and total count for recurring work through [#26](https://github.com/host39/milestones/issues/26). Record item changes with actor, time and field changes for the activity timeline through [#31](https://github.com/host39/milestones/issues/31). |
-| Persistence and API | Verify label and dependency persistence on PostgreSQL and SQLite, then exercise owner-scoped API CRUD for goals, projects, tasks, subtasks, labels, dependencies and attachments. rsauth currently provides a PostgreSQL adapter. SQLite repository verification can proceed ahead of authenticated SQLite deployment. [Backend #5](https://github.com/host39/milestones/issues/5) · [Authentication ADR](../adr/005-authentication-with-rsauth.md) |
+| Persistence and API | Verify dependency persistence on PostgreSQL and SQLite, then exercise owner-scoped API CRUD for goals, projects, tasks, subtasks, labels, label assignments, dependencies and attachments. rsauth currently provides a PostgreSQL adapter. SQLite repository verification can proceed ahead of authenticated SQLite deployment. [Backend #5](https://github.com/host39/milestones/issues/5) · [Authentication ADR](../adr/005-authentication-with-rsauth.md) |
 
 ## Proposed Taskies Field Mapping
 
