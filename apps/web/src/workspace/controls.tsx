@@ -9,7 +9,7 @@ import {
 import { Circle, CircleCheck, CircleDot, X } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useId, useRef } from "react";
 
-export function StatusPill({ status, blocked }: { status: Status; blocked?: boolean }) {
+export function StatusPill({ status, blocked }: { status: Status | "Icebox"; blocked?: boolean }) {
   const Icon =
     status === "Done" ? CircleCheck : status === "In Progress" || blocked ? CircleDot : Circle;
   return (

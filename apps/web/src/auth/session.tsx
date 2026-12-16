@@ -3,7 +3,9 @@ import { messages } from "@web/auth/messages";
 import { SignIn } from "@web/auth/sign-in";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { LogOut } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, useCallback, useEffect, useRef, useState } from "react";
+
+const Planning = lazy(() => import("@web/planning/page"));
 
 const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
 type State =
@@ -38,9 +40,13 @@ export function Session() {
   useEffect(() => {
     const events = new BroadcastChannel("milestones.session");
     channel.current = events;
-    events.onmessage = () => void refresh();
+    function recheck() {
+      setState({ kind: "loading" });
+      void refresh();
+    }
+    events.onmessage = recheck;
     const restore = (event: PageTransitionEvent) => {
-      if (event.persisted) void refresh();
+      if (event.persisted) recheck();
     };
     window.addEventListener("pageshow", restore);
     void refresh();
@@ -73,10 +79,23 @@ export function Session() {
       await logout();
       changed("logout");
     } catch {
+      await refresh();
       setError(true);
     } finally {
       setLeaving(false);
     }
+  }
+
+  if (state.kind === "account" && !state.user.pending && !state.user.disabled && !leaving) {
+    return (
+      <Planning
+        key={state.user.id}
+        name={state.user.displayName}
+        signOut={signOut}
+        logoutFailed={error}
+        recheck={refresh}
+      />
+    );
   }
 
   return (
@@ -86,7 +105,7 @@ export function Session() {
           <img src={logo} alt="" />
           Milestones
         </div>
-        {state.kind === "loading" && <p role="status">{messages.checking}</p>}
+        {(state.kind === "loading" || leaving) && <p role="status">{messages.checking}</p>}
         {state.kind === "error" && (
           <>
             <p role="alert">{state.message}</p>
@@ -105,7 +124,7 @@ export function Session() {
         {state.kind === "guest" && (
           <SignIn setup={state.setup} onSignedIn={() => changed("login")} />
         )}
-        {state.kind === "account" && (
+        {state.kind === "account" && !leaving && (
           <>
             <PageTitle page={messages.account} />
             <div>
@@ -113,13 +132,9 @@ export function Session() {
               <h1>{state.user.displayName}</h1>
               <p>@{state.user.username}</p>
             </div>
-            {state.user.disabled ? (
-              <p>{messages.disabled}</p>
-            ) : (
-              state.user.pending && <p>{messages.pending}</p>
-            )}
+            <p>{state.user.disabled ? messages.disabled : messages.pending}</p>
             {error && <p role="alert">{messages.logoutFailed}</p>}
-            <button type="button" className="control" disabled={leaving} onClick={signOut}>
+            <button type="button" className="control" onClick={signOut}>
               <LogOut size={16} aria-hidden />
               {messages.signOut}
             </button>

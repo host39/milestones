@@ -1,0 +1,91 @@
+import type { ListResponse } from "@milestones/contracts";
+import { ApiError } from "@web/api/errors";
+import { listGoals, listProjects, listTasks, PlanningDataError } from "@web/api/planning";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+type ReadPage<T> = (
+  page: { limit: number; offset: number },
+  signal: AbortSignal
+) => Promise<ListResponse<T>>;
+
+// Offset pagination can skip or repeat rows if another client changes the list.
+async function collect<T extends { id: string }>(read: ReadPage<T>, signal: AbortSignal) {
+  const rows = new Map<string, T>();
+  let total: number | undefined;
+  do {
+    const page = await read({ limit: 100, offset: rows.size }, signal);
+    total ??= page.total;
+    if (
+      page.total !== total ||
+      page.items.length > 100 ||
+      rows.size + page.items.length > total ||
+      (!page.items.length && rows.size < total)
+    )
+      throw new PlanningDataError();
+    for (const item of page.items) {
+      if (rows.has(item.id)) throw new PlanningDataError();
+      rows.set(item.id, item);
+    }
+  } while (rows.size < total);
+  return [...rows.values()];
+}
+
+async function load(projectId: string | undefined, signal: AbortSignal) {
+  const [goals, active, archived] = await Promise.all([
+    collect(listGoals, signal),
+    collect(listProjects, signal),
+    collect((page, signal) => listProjects({ ...page, archived: true }, signal), signal),
+  ]);
+  const projects = [...active, ...archived];
+  if (new Set(projects.map((item) => item.id)).size !== projects.length)
+    throw new PlanningDataError();
+  const project = projects.find((item) => item.id === projectId);
+  const tasks = project
+    ? await collect((page, signal) => listTasks(project.id, page, signal), signal)
+    : [];
+  return { goals, projects, project, tasks };
+}
+
+export function unauthorized(error: unknown) {
+  return error instanceof ApiError && [401, 403].includes(error.status);
+}
+
+export function usePlanning(projectId: string | undefined, recheck: () => void) {
+  const [data, setData] = useState<Awaited<ReturnType<typeof load>>>();
+  const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const pending = useRef<AbortController | null>(null);
+
+  const expire = useCallback(() => {
+    setData(undefined);
+    setStatus("failed");
+    recheck();
+  }, [recheck]);
+
+  const refresh = useCallback(async () => {
+    pending.current?.abort();
+    const request = new AbortController();
+    pending.current = request;
+    setStatus("loading");
+
+    try {
+      // Bound the entire paginated refresh, even if each page is individually fast.
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(60000)]);
+      const next = await load(projectId, signal);
+      if (request.signal.aborted) return;
+      setData(next);
+      setStatus("ready");
+    } catch (error) {
+      if (request.signal.aborted) return;
+      request.abort();
+      if (unauthorized(error)) expire();
+      else setStatus("failed");
+    }
+  }, [projectId, expire]);
+
+  useEffect(() => {
+    void refresh();
+    return () => pending.current?.abort();
+  }, [refresh]);
+
+  return { data, status, refresh, expire };
+}

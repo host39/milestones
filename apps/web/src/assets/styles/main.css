@@ -360,3 +360,22 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .auth small { margin-top: -0.6rem; }
 .auth [role="alert"] { color: var(--ms-at-risk); }
 .auth code { border-radius: 0.5rem; background: var(--pill); padding: 0.65rem; }
+
+.planning .content { overflow-wrap: anywhere; }
+.planning section + section { margin-top: 1.25rem; }
+.planning .tree-row { padding-left: 0.55rem; }
+.planning .project-card { padding-block: var(--row-padding); }
+.planning .sidebar .tree { overflow-y: auto; }
+.planning .goal-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 14.5rem), 1fr)); }
+.planning .goal-card > small:empty { display: none; }
+.planning .goal-counts { flex-wrap: wrap; }
+.planning .progress { width: 10rem; }
+.planning .progress small { white-space: nowrap; }
+.planning [role="alert"] { color: var(--ms-at-risk); margin-bottom: 0.75rem; }
+.planning .mobile-header .sidebar-footer { min-width: 0; padding: 0; margin: 0; }
+.planning .mobile-header .account-menu { inset: calc(3rem + var(--safe-top)) 0.8rem auto auto; }
+@media (max-width: 840px) {
+  .planning .tree { padding: 0.6rem; }
+  .planning .tree-link, .planning .tree-row a { min-height: 2.75rem; }
+  .planning .tree-row a { padding-block: 0.75rem; }
+}

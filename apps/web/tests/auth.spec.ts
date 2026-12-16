@@ -113,6 +113,7 @@ test("first administrator setup, session restoration and logout stay on the cook
         throw new Error(endpoint);
     }
   });
+  await page.route("**/web/api/v1/**", (route) => route.fulfill({ json: { items: [], total: 0 } }));
   await page.goto("/#/projects/offsite/board");
   const policy = page.locator('meta[http-equiv="Content-Security-Policy"]');
   await expect(policy).toHaveAttribute("content", /script-src 'self'; worker-src 'self';/);
@@ -127,13 +128,15 @@ test("first administrator setup, session restoration and logout stay on the cook
   expect(calls).toEqual(["me", "setup"]);
   await fill(page);
   await create.click();
-  const account = page.getByRole("heading", { name: user.displayName });
+  const account = page.getByRole("button", { name: `${user.displayName} menu` });
   await expect(account).toBeVisible();
   await page.reload();
   await expect(account).toBeVisible();
   const logout = page.getByRole("button", { name: "Sign Out" });
+  await account.click();
   await logout.click();
   await expect(page.getByRole("alert")).toContainText("sign-out");
+  await account.click();
   await logout.click();
   await expect(page.getByRole("button", { name: "Create Account" })).toHaveCount(0);
   await signIn(page, "wrong password");
@@ -318,10 +321,14 @@ test("another tab rechecks the account after sign-out", async ({ context, page }
     active = false;
     return route.fulfill({ status: 401 });
   });
+  await context.route("**/web/api/v1/**", (route) =>
+    route.fulfill({ json: { items: [], total: 0 } })
+  );
   const other = await context.newPage();
   await Promise.all([page.goto("/"), other.goto("/")]);
   for (const tab of [page, other])
-    await expect(tab.getByRole("heading", { name: user.displayName })).toBeVisible();
+    await expect(tab.getByRole("button", { name: `${user.displayName} menu` })).toBeVisible();
+  await other.getByRole("button", { name: `${user.displayName} menu` }).click();
   await other.getByRole("button", { name: "Sign Out" }).click();
   for (const tab of [page, other])
     await expect(tab.getByRole("heading", { name: "Sign In" })).toBeVisible();
