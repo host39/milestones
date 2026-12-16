@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   createProjectRequestSchema,
   createViewRequestSchema,
+  moveTaskRequestSchema,
   patchViewRequestSchema,
   viewSchema,
 } from "@milestones/contracts";
@@ -49,4 +50,26 @@ test("view identities and revisions retain their precision", () => {
   assert.deepEqual(viewSchema.parse(view), view);
   for (const invalid of [{ revision: 1 }, { revision: "9223372036854775808" }, { projectId: "x" }])
     assert.equal(viewSchema.safeParse({ ...view, ...invalid }).success, false);
+});
+
+test("task moves require both edges and a precise revision", () => {
+  const id = "018d0000-0000-7000-8000-000000000001";
+  const input = { taskRevision: "9223372036854775807", previousId: null, nextId: null };
+  assert.deepEqual(moveTaskRequestSchema.parse(input), input);
+  assert.ok(
+    moveTaskRequestSchema.safeParse({ ...input, previousId: id, status: "inProgress" }).success
+  );
+  for (const invalid of [
+    { previousId: undefined },
+    { nextId: undefined },
+    { previousId: id, nextId: id },
+    { nextId: "bad" },
+    { taskRevision: "0" },
+    { taskRevision: "9223372036854775808" },
+    { taskRevision: 1 },
+    { status: null },
+    { rank: 3 },
+  ]) {
+    assert.equal(moveTaskRequestSchema.safeParse({ ...input, ...invalid }).success, false);
+  }
 });

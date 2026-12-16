@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::TaskStatusDto;
 use crate::fields::{present, present_enum};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -71,9 +72,51 @@ pub struct PatchViewRequest {
     pub order: Option<u32>,
 }
 
+/// Supply both neighbors in the destination after removing the moving task.
+/// Null marks an edge. Omitted status keeps the task in its current lane.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MoveTaskRequest {
+    #[schema(pattern = "^[1-9][0-9]{0,18}$")]
+    pub task_revision: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(required, format = "uuid")]
+    pub previous_id: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(required, format = "uuid")]
+    pub next_id: Option<String>,
+    #[serde(
+        default,
+        with = "present_enum",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(test, ts(as = "_", optional))]
+    #[schema(nullable = false)]
+    pub status: Option<TaskStatusDto>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moves_require_explicit_boundaries_and_never_accept_ranks() {
+        let valid = r#"{"taskRevision":"1","previousId":null,"nextId":null}"#;
+        assert!(serde_json::from_str::<MoveTaskRequest>(valid).is_ok());
+        for body in [
+            r#"{"taskRevision":"1","nextId":null}"#,
+            r#"{"taskRevision":"1","previousId":null}"#,
+            r#"{"taskRevision":1,"previousId":null,"nextId":null}"#,
+            r#"{"taskRevision":"1","previousId":null,"nextId":null,"status":null}"#,
+            r#"{"taskRevision":"1","previousId":null,"nextId":null,"status":{"done":null}}"#,
+            r#"{"taskRevision":"1","previousId":null,"nextId":null,"rank":1}"#,
+        ] {
+            assert!(serde_json::from_str::<MoveTaskRequest>(body).is_err());
+        }
+    }
 
     #[test]
     fn only_known_layout_strings_and_fields_are_accepted() {

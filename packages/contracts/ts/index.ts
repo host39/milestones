@@ -18,6 +18,7 @@ import type { GoalDto } from "@contracts/generated/GoalDto";
 import type { HealthResponse } from "@contracts/generated/HealthResponse";
 import type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto";
 import type { LabelDto } from "@contracts/generated/LabelDto";
+import type { MoveTaskRequest } from "@contracts/generated/MoveTaskRequest";
 import type { PatchAttachmentRequest } from "@contracts/generated/PatchAttachmentRequest";
 import type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 import type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
@@ -53,6 +54,7 @@ export type { HealthResponse } from "@contracts/generated/HealthResponse";
 export type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto";
 export type { LabelDto } from "@contracts/generated/LabelDto";
 export type { ListResponse } from "@contracts/generated/ListResponse";
+export type { MoveTaskRequest } from "@contracts/generated/MoveTaskRequest";
 export type { PatchAttachmentRequest } from "@contracts/generated/PatchAttachmentRequest";
 export type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 export type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
@@ -305,6 +307,17 @@ const taskFields = presentation.pick({ title: true, description: true }).extend(
   end: civilDate,
 });
 const taskStatus = z.enum(["todo", "inProgress", "done"]);
+
+export const moveTaskRequestSchema = z
+  .strictObject({
+    taskRevision: record.revision,
+    previousId: record.id.nullable(),
+    nextId: record.id.nullable(),
+    status: taskStatus.optional(),
+  })
+  .refine(
+    ({ previousId, nextId }) => !previousId || previousId !== nextId
+  ) satisfies z.ZodType<MoveTaskRequest>;
 
 export const taskSchema = taskFields
   .extend({
