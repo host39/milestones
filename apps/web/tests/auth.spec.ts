@@ -280,6 +280,32 @@ test("fails closed on malformed setup and unsupported sign-in methods", async ({
   await expect(page.getByLabel("Password")).toHaveCount(0);
 });
 
+test("shows safe retry guidance when initial setup is rate limited", async ({ page }) => {
+  await page.route("**/web/api/auth/me", (route) => route.fulfill({ status: 401 }));
+  await page.route("**/web/api/auth/setup", (route) => route.fulfill({ json: { data: setup } }));
+  await page.route("**/web/api/auth/setup", (route) => route.abort(), { times: 1 });
+  await page.route(
+    "**/web/api/auth/setup",
+    (route) =>
+      route.fulfill({
+        status: 429,
+        json: {
+          error: "Provider diagnostic",
+          code: "RATE_LIMITED",
+          details: { retryAfterSecs: 30 },
+        },
+      }),
+    { times: 1 }
+  );
+
+  await page.goto("/");
+  await expect(page.getByRole("alert")).toHaveText("Too many attempts. Try again in 30 seconds.");
+  await page.getByRole("button", { name: "Try Again" }).click();
+  await expect(page.getByRole("alert")).toContainText("sign-in service");
+  await page.getByRole("button", { name: "Try Again" }).click();
+  await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
+});
+
 test("another tab rechecks the account after sign-out", async ({ context, page }) => {
   let active = true;
   await context.route("**/web/api/auth/me", (route) =>
