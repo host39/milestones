@@ -5,6 +5,7 @@ use milestones_core::{
     ViewService, WorkService,
 };
 use milestones_database::DbPool;
+use milestones_database::repositories::PgJobRepository;
 
 use crate::config::AppConfig;
 
@@ -17,6 +18,7 @@ pub struct AppState {
     pub db: DbPool,
     pub dependencies: Arc<DependencyService>,
     pub goals: Arc<GoalService>,
+    pub jobs: PgJobRepository,
     pub labels: Arc<LabelService>,
     pub projects: Arc<ProjectService>,
     pub search: Arc<SearchService>,

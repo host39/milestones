@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use axum::Router;
 use milestones_core::BoxError;
+use milestones_database::repositories::PgJobRepository;
 use milestones_database::{DbPool, Env, EnvParser};
 use milestones_logger::LoggerOptions;
 use rsauth::{AuthConfig, RsAuth};
@@ -12,6 +13,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::config::AppConfig;
+use crate::helpers::jobs::Runner;
 use crate::{AppDependencies, LocalAttachments, create_app};
 
 pub enum Runtime {
@@ -82,18 +84,13 @@ impl ApiContext {
         })
     }
 
-    /// Purge expired sessions and sign-in failures on long-running servers only.
-    pub fn purge_hourly(&self) -> JoinHandle<()> {
-        let service = self.auth.service().clone();
-        tokio::spawn(async move {
-            let mut hourly = tokio::time::interval(Duration::from_secs(3600));
-            loop {
-                hourly.tick().await;
-                if let Err(error) = service.purge().await {
-                    tracing::warn!(error = %error, "api.auth.purge-failed");
-                }
-            }
-        })
+    pub fn start_jobs(&self) -> Option<Runner> {
+        let shutdown = self.stream_shutdown.as_ref()?.subscribe();
+        Some(Runner::start(
+            PgJobRepository::new(self.db.clone()),
+            self.auth.service().clone(),
+            shutdown,
+        ))
     }
 
     pub fn collect_attachments(&self) -> Option<JoinHandle<()>> {

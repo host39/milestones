@@ -45,7 +45,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     );
 
     let collector = context.collect_attachments();
-    let purge = context.purge_hourly();
+    let jobs = context.start_jobs();
     let stream_shutdown = context.stream_shutdown.clone();
     let result = axum::serve(
         listener,
@@ -66,11 +66,8 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
         collector.abort();
         let _ = collector.await;
     }
-    purge.abort();
-    if let Err(error) = purge.await
-        && !error.is_cancelled()
-    {
-        tracing::warn!(error = %error, "api.auth.purge-stopped");
+    if let Some(jobs) = jobs {
+        jobs.stop().await;
     }
     context.close().await;
     result?;

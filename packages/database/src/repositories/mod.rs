@@ -9,6 +9,7 @@ mod attachments;
 mod changes;
 mod dependencies;
 mod goals;
+mod jobs;
 mod labels;
 mod projects;
 mod record;
@@ -23,6 +24,7 @@ pub use crate::repositories::attachments::{
 pub use crate::repositories::changes::{PgChangeRepository, SqliteChangeRepository};
 pub use crate::repositories::dependencies::{PgDependencyRepository, SqliteDependencyRepository};
 pub use crate::repositories::goals::{PgGoalRepository, SqliteGoalRepository};
+pub use crate::repositories::jobs::{JobClaim, JobStatus, PgJobRepository};
 pub use crate::repositories::labels::{PgLabelRepository, SqliteLabelRepository};
 pub use crate::repositories::projects::{PgProjectRepository, SqliteProjectRepository};
 pub use crate::repositories::search::{PgSearchRepository, SqliteSearchRepository};

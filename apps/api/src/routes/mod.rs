@@ -9,6 +9,7 @@ pub mod docs;
 mod goals;
 pub mod health;
 mod input;
+mod jobs;
 mod labels;
 mod ordering;
 mod progress;
@@ -23,7 +24,7 @@ use axum::http::header::{CACHE_CONTROL, HeaderValue};
 use axum::middleware::map_response;
 use axum::response::Response;
 use milestones_middleware::StreamVerifier;
-use rsauth::RsAuth;
+use rsauth::{Role, RsAuth};
 use tokio::sync::watch;
 use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
@@ -44,6 +45,11 @@ pub fn router(
     // utoipa fills `info.license` from the workspace `license` in Cargo.toml.
     OpenApiRouter::with_openapi(ApiDoc::openapi())
         .merge(health::router())
+        .merge(
+            jobs::router()
+                .route_layer(auth.guard().require(Role::Administrator))
+                .route_layer(map_response(private)),
+        )
         .merge(
             goals::router()
                 .merge(activity::router())

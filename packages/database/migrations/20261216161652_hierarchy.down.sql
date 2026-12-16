@@ -22,3 +22,4 @@ DROP FUNCTION reject_activity_change();
 DROP TABLE record_activity;
 DROP TABLE goals;
 DROP TABLE records;
+DROP TABLE scheduled_jobs;
