@@ -66,3 +66,7 @@ pub(crate) const UPDATE: &str =
 pub(crate) const ADVANCE: &str = "UPDATE records SET revision = revision + 1, updated_at = $1
      WHERE owner_id = $2 AND id = $3 AND kind = 'project' AND deleted_at IS NULL
        AND revision = $4 AND updated_at <= $1 AND revision < 9223372036854775807";
+
+pub(crate) const VIEW_ACTIVITY: &str =
+    "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, views)
+     VALUES ($1, $2, 'project', $3, $4, $5, TRUE)";

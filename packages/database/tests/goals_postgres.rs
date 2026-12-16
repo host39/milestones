@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    Edit, Goal, GoalAction, GoalPatch, GoalRepository, GoalService, PaginationOptions, Presentation,
+    ActivityAction, Edit, Goal, GoalPatch, GoalRepository, GoalService, PaginationOptions,
+    Presentation, ProjectRepository,
 };
-use milestones_database::repositories::PgGoalRepository;
+use milestones_database::repositories::{PgGoalRepository, PgProjectRepository};
 use sqlx::{PgPool, query, query_as};
 use uuid::Uuid;
 
@@ -147,7 +148,7 @@ async fn concurrent_writers_cannot_overwrite_the_winner(pool: PgPool) -> TestRes
         .activity(owner, goal.id(), PaginationOptions::default())
         .await?;
     assert_eq!(history.total, 2);
-    assert_eq!(history.items[1].action, GoalAction::Updated);
+    assert_eq!(history.items[1].action, ActivityAction::Updated);
     assert_eq!(history.items[1].changed_fields, ["title", "order"]);
     assert_eq!(history.items[1].user_id, owner);
     assert_eq!(
@@ -227,21 +228,41 @@ async fn deletion_and_detachment_commit_or_roll_back_together(pool: PgPool) -> T
         1
     );
     service.delete(edit(&goal, 4)).await?;
+    let projects = PgProjectRepository::new(pool.clone());
+    for id in [active, archived] {
+        let history = projects
+            .activity(owner, id, PaginationOptions::default())
+            .await?;
+        assert_eq!(history.total, 1);
+        assert_eq!(history.items[0].changed_fields, ["goalId"]);
+        assert_eq!(history.items[0].revision, 2);
+        assert_eq!(history.items[0].user_id, owner);
+        assert_eq!(history.items[0].occurred_at, at(4));
+    }
+    for id in [deleted, unrelated] {
+        assert_eq!(
+            projects
+                .activity(owner, id, PaginationOptions::default())
+                .await?
+                .total,
+            0
+        );
+    }
     let history = service
         .activity(owner, goal.id(), PaginationOptions::default())
         .await?;
     assert_eq!(history.total, 2);
-    assert_eq!(history.items[0].action, GoalAction::Created);
-    assert_eq!(history.items[1].action, GoalAction::Deleted);
+    assert_eq!(history.items[0].action, ActivityAction::Created);
+    assert_eq!(history.items[1].action, ActivityAction::Deleted);
     assert_eq!(history.items[1].occurred_at, at(4));
     assert!(
-        query("UPDATE goal_activity SET occurred_at = 5")
+        query("UPDATE record_activity SET occurred_at = 5")
             .execute(&pool)
             .await
             .is_err()
     );
     assert!(
-        query("DELETE FROM goal_activity")
+        query("DELETE FROM record_activity")
             .execute(&pool)
             .await
             .is_err()

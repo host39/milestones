@@ -7,6 +7,7 @@
 //! JSON fields are camelCase on the wire. This crate must not depend on core, database, or
 //! HTTP framework crates.
 
+pub mod activity;
 pub mod attachment;
 pub mod changes;
 pub mod dependency;
@@ -23,6 +24,7 @@ pub mod search;
 pub mod task;
 pub mod view;
 
+pub use crate::activity::{ActivityActionDto, ActivityDto};
 pub use crate::attachment::{AttachmentDto, PatchAttachmentRequest};
 pub use crate::changes::ChangesDto;
 pub use crate::dependency::{
@@ -30,9 +32,7 @@ pub use crate::dependency::{
 };
 pub use crate::envelopes::{DetailsResponse, ListResponse};
 pub use crate::error::ErrorResponse;
-pub use crate::goal::{
-    CreateGoalRequest, GoalActionDto, GoalActivityDto, GoalDto, PatchGoalRequest,
-};
+pub use crate::goal::{CreateGoalRequest, GoalDto, PatchGoalRequest};
 pub use crate::health::{HealthResponse, ReadyResponse, RootResponse};
 pub use crate::label::{
     AssignLabelRequest, CreateLabelRequest, LabelAssignmentDto, LabelDto, PatchLabelRequest,

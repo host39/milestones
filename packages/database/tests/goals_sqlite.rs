@@ -3,11 +3,11 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    Edit, Goal, GoalAction, GoalPatch, GoalRepository, GoalService, PaginationOptions,
-    Presentation, Record,
+    ActivityAction, Edit, Goal, GoalPatch, GoalRepository, GoalService, PaginationOptions,
+    Presentation, ProjectRepository, Record,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
-use milestones_database::repositories::SqliteGoalRepository;
+use milestones_database::repositories::{SqliteGoalRepository, SqliteProjectRepository};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::types::Uuid;
 use sqlx::{SqlitePool, query, query_as, query_scalar};
@@ -372,6 +372,26 @@ async fn sqlite_goal_delete_tombstones_and_detaches_only_live_linked_projects() 
     );
     assert_eq!(project_link(&pool, live).await?.goal_id, Some(goal.id()));
     service.delete(edit(&goal, 3)).await?;
+    let projects = SqliteProjectRepository::new(pool.clone());
+    for id in [live, archived] {
+        let history = projects
+            .activity(OWNER, id, PaginationOptions::default())
+            .await?;
+        assert_eq!(history.total, 1);
+        assert_eq!(history.items[0].changed_fields, ["goalId"]);
+        assert_eq!(history.items[0].revision, 2);
+        assert_eq!(history.items[0].user_id, OWNER);
+        assert_eq!(history.items[0].occurred_at, at(3));
+    }
+    for id in [deleted, unrelated] {
+        assert_eq!(
+            projects
+                .activity(OWNER, id, PaginationOptions::default())
+                .await?
+                .total,
+            0
+        );
+    }
     assert_eq!(
         service.get(OWNER, goal.id()).await.unwrap_err().code(),
         "ENTITY_NOT_FOUND"
@@ -452,7 +472,7 @@ async fn sqlite_goal_delete_rolls_back_if_any_linked_project_cannot_be_detached(
 }
 
 #[tokio::test]
-async fn goal_activity_survives_deletion_and_rejects_rewrites() -> TestResult {
+async fn record_activity_survives_deletion_and_rejects_rewrites() -> TestResult {
     let pool = database().await?;
     let service = GoalService::new(Arc::new(SqliteGoalRepository::new(pool.clone())));
     let goal = service
@@ -483,11 +503,11 @@ async fn goal_activity_survives_deletion_and_rejects_rewrites() -> TestResult {
     let history = service.activity(OWNER, id, page).await?;
     assert_eq!(history.total, 3);
     let items = history.items;
-    assert_eq!(items[0].action, GoalAction::Created);
+    assert_eq!(items[0].action, ActivityAction::Created);
     assert_eq!(items[0].occurred_at, at(1));
-    assert_eq!(items[1].action, GoalAction::Updated);
+    assert_eq!(items[1].action, ActivityAction::Updated);
     assert_eq!(items[1].changed_fields, ["color", "order"]);
-    assert_eq!(items[2].action, GoalAction::Deleted);
+    assert_eq!(items[2].action, ActivityAction::Deleted);
     assert_eq!(items[2].changed_fields, ["deletedAt"]);
     assert!(items.iter().all(|entry| entry.user_id == OWNER));
     assert_eq!(
@@ -506,19 +526,19 @@ async fn goal_activity_survives_deletion_and_rejects_rewrites() -> TestResult {
         assert_eq!(result.items.first(), items.get(offset as usize));
     }
     assert!(
-        query("UPDATE goal_activity SET occurred_at = 5")
+        query("UPDATE record_activity SET occurred_at = 5")
             .execute(&pool)
             .await
             .is_err()
     );
     assert!(
-        query("DELETE FROM goal_activity")
+        query("DELETE FROM record_activity")
             .execute(&pool)
             .await
             .is_err()
     );
     assert!(
-        query("INSERT OR REPLACE INTO goal_activity SELECT * FROM goal_activity")
+        query("INSERT OR REPLACE INTO record_activity SELECT * FROM record_activity")
             .execute(&pool)
             .await
             .is_err()

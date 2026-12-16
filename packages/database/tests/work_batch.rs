@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    DomainResult, Edit, GoalService, Priority, ProjectFields, ProjectHeader, ProjectPatch,
-    ProjectService, ProjectStatus, Record, TaskBatch, TaskStatus, WorkFields, WorkHeader,
-    WorkParent, WorkService,
+    DomainResult, Edit, GoalService, PaginationOptions, Priority, ProjectFields, ProjectHeader,
+    ProjectPatch, ProjectService, ProjectStatus, Record, TaskBatch, TaskStatus, WorkFields,
+    WorkHeader, WorkParent, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -169,6 +169,13 @@ async fn reject_subtasks_and_archived_projects(
     let parent = WorkParent::Project(id);
     let first = items[0].id();
     let second = items[1].id();
+    let history = projects
+        .activity(owner, id, PaginationOptions::default())
+        .await?;
+    assert_eq!(history.total, 4);
+    assert_eq!(history.items[1].changed_fields, ["progress"]);
+    assert_eq!(history.items[3].changed_fields, ["status", "progress"]);
+    assert_eq!(history.items[3].user_id, owner);
     let subtask = work
         .create(
             WorkParent::Task {

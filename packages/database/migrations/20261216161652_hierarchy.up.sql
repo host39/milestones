@@ -30,33 +30,43 @@ CREATE TABLE goals (
   FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind)
 );
 
--- The user performing a goal write is currently its only authorized owner.
--- Boolean flags retain field names without copying user content into history.
-CREATE TABLE goal_activity (
-  revision    bigint  NOT NULL CHECK (revision > 0),
-  occurred_at bigint  NOT NULL,
-  owner_id    uuid    NOT NULL,
-  goal_id     uuid    NOT NULL,
-  user_id     uuid    NOT NULL CHECK (user_id = owner_id),
-  title       boolean NOT NULL,
-  description boolean NOT NULL,
-  icon        boolean NOT NULL,
-  color       boolean NOT NULL,
-  sort_order  boolean NOT NULL,
-  deleted     boolean NOT NULL,
-  CHECK (title OR description OR icon OR color OR sort_order OR deleted),
-  PRIMARY KEY (owner_id, goal_id, revision),
-  FOREIGN KEY (owner_id, goal_id) REFERENCES goals (owner_id, id)
+-- Current writes are user-authored in that user's own namespace.
+-- Retain only field flags, never the user's content.
+CREATE TABLE record_activity (
+  revision    bigint NOT NULL CHECK (revision > 0),
+  occurred_at bigint NOT NULL,
+  owner_id    uuid NOT NULL,
+  record_id   uuid NOT NULL,
+  user_id     uuid NOT NULL CHECK (user_id = owner_id),
+  title       boolean NOT NULL DEFAULT FALSE,
+  description boolean NOT NULL DEFAULT FALSE,
+  icon        boolean NOT NULL DEFAULT FALSE,
+  color       boolean NOT NULL DEFAULT FALSE,
+  sort_order  boolean NOT NULL DEFAULT FALSE,
+  goal_link   boolean NOT NULL DEFAULT FALSE,
+  readme      boolean NOT NULL DEFAULT FALSE,
+  start_date  boolean NOT NULL DEFAULT FALSE,
+  end_date    boolean NOT NULL DEFAULT FALSE,
+  archived    boolean NOT NULL DEFAULT FALSE,
+  status      boolean NOT NULL DEFAULT FALSE,
+  progress    boolean NOT NULL DEFAULT FALSE,
+  views       boolean NOT NULL DEFAULT FALSE,
+  deleted     boolean NOT NULL DEFAULT FALSE,
+  kind        TEXT NOT NULL CHECK (kind IN ('goal', 'project')),
+  CHECK (title OR description OR icon OR color OR sort_order OR goal_link OR readme
+         OR start_date OR end_date OR archived OR status OR progress OR views OR deleted),
+  PRIMARY KEY (owner_id, record_id, revision),
+  FOREIGN KEY (owner_id, record_id, kind) REFERENCES records (owner_id, id, kind)
 );
 
 CREATE FUNCTION reject_activity_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  RAISE EXCEPTION 'Goal activity is append-only';
+  RAISE EXCEPTION 'Activity is append-only';
 END;
 $$;
 
-CREATE TRIGGER immutable_goal_activity
-BEFORE UPDATE OR DELETE OR TRUNCATE ON goal_activity
+CREATE TRIGGER immutable_record_activity
+BEFORE UPDATE OR DELETE OR TRUNCATE ON record_activity
 FOR EACH STATEMENT EXECUTE FUNCTION reject_activity_change();
 
 CREATE TABLE projects (

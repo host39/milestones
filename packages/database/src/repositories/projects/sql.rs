@@ -68,6 +68,11 @@ pub(crate) const WEIGHTED_PROGRESS: &str = concat!(
     "AND p.id = $2)"
 );
 
+pub(crate) const CREATED: &str = "INSERT INTO record_activity
+    (record_id, owner_id, kind, user_id, revision, occurred_at, goal_link, title, description,
+     readme, icon, color, archived, status, start_date, end_date)
+    VALUES ($1, $2, 'project', $2, 1, $3, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE)";
+
 macro_rules! project_queries {
     ($name:ident, $lock:literal, $read:literal, $start:literal, $end:literal) => {
         impl $name {
@@ -85,6 +90,17 @@ macro_rules! project_queries {
                 ", ",
                 $end,
                 ")"
+            );
+            pub(crate) const CHANGED: &'static str = concat!(
+                "INSERT INTO record_activity
+                 (record_id, owner_id, kind, user_id, revision, occurred_at, deleted, goal_link,
+                  title, description, readme, icon, color, archived, status, start_date, end_date)
+                 SELECT id, owner_id, kind, $2, $14, $15, $16, goal_id IS DISTINCT FROM $3,
+                        title IS DISTINCT FROM $4, short_description IS DISTINCT FROM $5,
+                        readme IS DISTINCT FROM $6, icon IS DISTINCT FROM $7, color IS DISTINCT FROM $8,
+                        archived IS DISTINCT FROM $9, status IS DISTINCT FROM $10,
+                        start_date IS DISTINCT FROM ", $start, ", end_date IS DISTINCT FROM ", $end,
+                " FROM projects WHERE id = $1 AND owner_id = $2 AND goal_id IS NOT DISTINCT FROM $13"
             );
             pub(crate) const UPDATE: &'static str = concat!(
                 "UPDATE projects SET goal_id = $3, title = $4, short_description = $5,

@@ -13,6 +13,7 @@ use milestones_core::{
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
 
+use crate::repositories::activity::activity_error;
 use crate::repositories::projects::ProjectRow;
 use crate::repositories::record::{stale, validate_create, validate_save};
 use crate::repositories::views::row::{ViewRow, direction, field, layout, order};
@@ -134,7 +135,17 @@ macro_rules! view_repository {
                     .execute(&mut **tx)
                     .await
                     .map_err(write_error)?;
-                check(result.rows_affected())
+                check(result.rows_affected())?;
+                sqlx::query(sql::VIEW_ACTIVITY)
+                    .bind(project.record().owner())
+                    .bind(project.id())
+                    .bind(edit.owner)
+                    .bind(project.record().revision() + 1)
+                    .bind(edit.at.as_microsecond())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(activity_error)?;
+                Ok(())
             }
 
             async fn save_record(

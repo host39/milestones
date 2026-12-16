@@ -5,9 +5,9 @@ use uuid::Uuid;
 
 use crate::domains::hierarchy::services::instant;
 use crate::{
-    DomainError, DomainResult, Edit, Goal, GoalService, PaginatedResult, PaginationOptions,
-    Presentation, ProjectCounts, ProjectFields, ProjectHeader, ProjectRepository, ProjectScope,
-    ProjectStatus, Record, Schedule, ViewLayout, WeightedProgress,
+    Activity, DomainError, DomainResult, Edit, Goal, GoalService, PaginatedResult,
+    PaginationOptions, Presentation, ProjectCounts, ProjectFields, ProjectHeader,
+    ProjectRepository, ProjectScope, ProjectStatus, Record, Schedule, ViewLayout, WeightedProgress,
 };
 
 /// An omitted field is retained. Explicitly clear a link, color or date with Some(None).
@@ -97,6 +97,15 @@ impl ProjectService {
             .get(owner, id)
             .await?
             .ok_or_else(|| DomainError::not_found("Project", id.to_string()))
+    }
+
+    pub async fn activity(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<Activity>> {
+        self.projects.activity(owner, id, page).await
     }
 
     pub async fn list(

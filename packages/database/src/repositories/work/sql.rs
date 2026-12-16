@@ -56,6 +56,10 @@ pub(crate) const MOVE_STATUS: &str =
     "UPDATE work_items SET status = $1 WHERE owner_id = $2 AND project_id = $3
      AND id = $4 AND kind = 'task' AND status = $5";
 
+pub(crate) const PROGRESS_ACTIVITY: &str =
+    "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, progress, status)
+     VALUES ($1, $2, 'project', $3, $4, $5, TRUE, $6)";
+
 pub(crate) const SET_STATUS: &str =
     "UPDATE projects SET status = $1 WHERE owner_id = $2 AND id = $3";
 

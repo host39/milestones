@@ -3,29 +3,6 @@ use utoipa::ToSchema;
 
 use crate::fields::{color, present};
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "camelCase")]
-pub enum GoalActionDto {
-    Created,
-    Updated,
-    Deleted,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct GoalActivityDto {
-    #[schema(pattern = "^[1-9][0-9]{0,18}$")]
-    pub revision: String,
-    #[schema(format = "uuid")]
-    pub actor_user_id: String,
-    #[schema(format = DateTime)]
-    pub occurred_at: String,
-    pub action: GoalActionDto,
-    pub changed_fields: Vec<String>,
-}
-
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

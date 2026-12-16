@@ -13,6 +13,7 @@ use milestones_core::{
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
 
+use crate::repositories::activity::activity_error;
 use crate::repositories::attachments::AttachmentCascade;
 use crate::repositories::dependencies::DependencyCascade;
 use crate::repositories::labels::LabelCascade;
@@ -147,7 +148,7 @@ macro_rules! work_repository {
                 }
                 if previous.changes_progress(next) {
                     let parent = WorkParent::Project(project.id());
-                    Self::advance(tx, parent, parent.advance(*project, edit)?).await?;
+                    Self::advance(tx, parent, parent.advance(*project, edit)?, edit.owner).await?;
                 }
                 Ok(())
             }
@@ -156,6 +157,7 @@ macro_rules! work_repository {
                 tx: &mut Transaction<'_, $db>,
                 parent: WorkParent,
                 next: Record,
+                actor: Uuid,
             ) -> DomainResult<()> {
                 let changed = sqlx::query(sql::ADVANCE)
                     .bind(next.updated_at().as_microsecond())
@@ -179,6 +181,16 @@ macro_rules! work_repository {
                     .map_err(write_error)?;
                     let current = projects::parse_status(&progress.status)?;
                     let derived = current.after_progress(Progress::try_from(progress.totals)?);
+                    sqlx::query(sql::PROGRESS_ACTIVITY)
+                        .bind(next.owner())
+                        .bind(id)
+                        .bind(actor)
+                        .bind(next.revision())
+                        .bind(next.updated_at().as_microsecond())
+                        .bind(current != derived)
+                        .execute(&mut **tx)
+                        .await
+                        .map_err(activity_error)?;
                     if current != derived {
                         sqlx::query(sql::SET_STATUS)
                             .bind(projects::status(derived))
@@ -298,7 +310,7 @@ macro_rules! work_repository {
                     .execute(&mut *tx)
                     .await
                     .map_err(write_error)?;
-                Self::advance(&mut tx, parent, next).await?;
+                Self::advance(&mut tx, parent, next, owner).await?;
                 tx.index_work(parent, item).await?;
                 tx.commit().await.map_err(write_error)
             }
@@ -402,7 +414,7 @@ macro_rules! work_repository {
                     items.push(item);
                 }
                 if let Some(edit) = progress {
-                    Self::advance(&mut tx, parent, parent.advance(project, edit)?).await?;
+                    Self::advance(&mut tx, parent, parent.advance(project, edit)?, edit.owner).await?;
                 }
                 tx.commit().await.map_err(write_error)?;
                 Ok(items)
@@ -430,7 +442,7 @@ macro_rules! work_repository {
                 Self::write_item(&mut tx, parent, edit, item).await?;
                 if record.is_deleted() || parse_status(&previous)?.changes_progress(item.status()) {
                     let next = parent.advance(row.record()?, edit)?;
-                    Self::advance(&mut tx, parent, next).await?;
+                    Self::advance(&mut tx, parent, next, edit.owner).await?;
                 }
                 tx.index_work(parent, item).await?;
                 tx.commit().await.map_err(write_error)
