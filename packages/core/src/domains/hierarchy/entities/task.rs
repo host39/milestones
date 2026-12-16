@@ -1,7 +1,7 @@
 use uuid::Uuid;
 
 use crate::domains::hierarchy::entities::title;
-use crate::{DomainError, DomainResult, TaskDetails};
+use crate::{DomainError, DomainResult, Edit, Record, TaskDetails};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TaskStatus {
@@ -29,7 +29,7 @@ impl Progress {
 
 #[derive(Debug)]
 pub struct Task {
-    id: Uuid,
+    record: Record,
     title: String,
     status: TaskStatus,
     details: TaskDetails,
@@ -39,16 +39,16 @@ pub struct Task {
 /// Subtasks are leaves. Checking them off never implicitly completes their parent.
 #[derive(Debug)]
 pub struct Subtask {
-    id: Uuid,
+    record: Record,
     title: String,
     status: TaskStatus,
     details: TaskDetails,
 }
 
 impl Task {
-    pub(crate) fn new(name: &str) -> DomainResult<Self> {
+    pub(crate) fn new(record: Record, name: &str) -> DomainResult<Self> {
         Ok(Self {
-            id: Uuid::now_v7(),
+            record,
             title: title(name)?,
             status: TaskStatus::Todo,
             details: TaskDetails::default(),
@@ -57,7 +57,11 @@ impl Task {
     }
 
     pub fn id(&self) -> Uuid {
-        self.id
+        self.record.id()
+    }
+
+    pub fn record(&self) -> &Record {
+        &self.record
     }
 
     pub fn title(&self) -> &str {
@@ -68,48 +72,101 @@ impl Task {
         self.status
     }
 
-    pub(crate) fn set_status(&mut self, status: TaskStatus) {
-        self.status = status;
+    pub(crate) fn set_status(&mut self, edit: Edit, status: TaskStatus) -> DomainResult<()> {
+        self.record.replace(edit, &mut self.status, status)
     }
 
     pub fn details(&self) -> &TaskDetails {
         &self.details
     }
 
-    pub(crate) fn set_details(&mut self, details: TaskDetails) {
-        self.details = details;
+    pub(crate) fn set_details(&mut self, edit: Edit, details: TaskDetails) -> DomainResult<()> {
+        self.record.replace(edit, &mut self.details, details)
     }
 
+    /// Includes tombstones for persistence and sync. Progress only counts live steps.
     pub fn subtasks(&self) -> &[Subtask] {
         &self.subtasks
     }
 
     pub fn progress(&self) -> Progress {
-        Progress::count(self.subtasks.iter().map(Subtask::status))
+        Progress::count(
+            self.subtasks
+                .iter()
+                .filter(|step| !step.record.is_deleted())
+                .map(Subtask::status),
+        )
     }
 
-    pub(crate) fn add_subtask(&mut self, name: &str) -> DomainResult<Uuid> {
-        let id = Uuid::now_v7();
-        self.subtasks.push(Subtask {
-            id,
+    pub(crate) fn add_subtask(
+        &mut self,
+        edit: Edit,
+        record: Record,
+        name: &str,
+    ) -> DomainResult<Uuid> {
+        let step = Subtask {
+            record,
             title: title(name)?,
             status: TaskStatus::Todo,
             details: TaskDetails::default(),
-        });
-        Ok(id)
+        };
+        self.record = self.record.checked(edit, true)?;
+        self.subtasks.push(step);
+        Ok(record.id())
+    }
+
+    pub(crate) fn set_subtask_status(
+        &mut self,
+        edit: Edit,
+        status: TaskStatus,
+    ) -> DomainResult<()> {
+        let parent = self.record;
+        let step = self.subtask_mut(edit.id)?;
+        let changes_progress = (step.status == TaskStatus::Done) != (status == TaskStatus::Done);
+        let next = if changes_progress {
+            parent.related(edit)?
+        } else {
+            parent
+        };
+        step.record.replace(edit, &mut step.status, status)?;
+        self.record = next;
+        Ok(())
+    }
+
+    pub(crate) fn remove_subtask(&mut self, edit: Edit) -> DomainResult<()> {
+        let next = self.record.related(edit)?;
+        self.subtask_mut(edit.id)?
+            .record
+            .delete(edit, std::iter::empty())?;
+        self.record = next;
+        Ok(())
+    }
+
+    pub(crate) fn remove(&mut self, edit: Edit) -> DomainResult<()> {
+        self.record
+            .delete(edit, self.subtasks.iter_mut().map(|step| &mut step.record))
+    }
+
+    pub(crate) fn records_mut(&mut self) -> impl Iterator<Item = &mut Record> {
+        std::iter::once(&mut self.record)
+            .chain(self.subtasks.iter_mut().map(|step| &mut step.record))
     }
 
     pub(crate) fn subtask_mut(&mut self, id: Uuid) -> DomainResult<&mut Subtask> {
         self.subtasks
             .iter_mut()
-            .find(|item| item.id == id)
+            .find(|item| item.id() == id)
             .ok_or_else(|| DomainError::not_found("Subtask", id.to_string()))
     }
 }
 
 impl Subtask {
     pub fn id(&self) -> Uuid {
-        self.id
+        self.record.id()
+    }
+
+    pub fn record(&self) -> &Record {
+        &self.record
     }
 
     pub fn title(&self) -> &str {
@@ -120,15 +177,11 @@ impl Subtask {
         self.status
     }
 
-    pub(crate) fn set_status(&mut self, status: TaskStatus) {
-        self.status = status;
-    }
-
     pub fn details(&self) -> &TaskDetails {
         &self.details
     }
 
-    pub(crate) fn set_details(&mut self, details: TaskDetails) {
-        self.details = details;
+    pub(crate) fn set_details(&mut self, edit: Edit, details: TaskDetails) -> DomainResult<()> {
+        self.record.replace(edit, &mut self.details, details)
     }
 }

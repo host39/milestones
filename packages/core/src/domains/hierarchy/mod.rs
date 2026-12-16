@@ -3,6 +3,6 @@
 mod entities;
 
 pub use crate::domains::hierarchy::entities::{
-    Estimate, Goal, Presentation, Priority, Progress, Project, ProjectCounts, ProjectStatus,
-    Schedule, Subtask, Task, TaskDetails, TaskStatus,
+    Edit, Estimate, Goal, Presentation, Priority, Progress, Project, ProjectCounts, ProjectStatus,
+    Record, Schedule, Subtask, Task, TaskDetails, TaskStatus,
 };
