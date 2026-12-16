@@ -24,6 +24,7 @@ const CSRF: &str = "x-milestones-csrf";
 const PROFILE: &str = "/web/api/auth/me";
 const LOGOUT: &str = "/web/api/auth/logout";
 const LOGIN: &str = "/web/api/auth/opaque/login/start";
+const LOGIN_FINISH: &str = "/web/api/auth/opaque/login/finish";
 const PROJECTS: &str = "/web/api/v1/projects?limit=0";
 
 async fn browser(mfa: bool) -> (Router, String, Arc<MemoryStore>) {
@@ -111,13 +112,7 @@ async fn register(router: &Router, setup: &str) -> Reply {
 }
 
 async fn login(router: &Router, password: &str) -> Reply {
-    opaque(
-        router,
-        password,
-        post(LOGIN),
-        post("/web/api/auth/opaque/login/finish"),
-    )
-    .await
+    opaque(router, password, post(LOGIN), post(LOGIN_FINISH)).await
 }
 
 async fn opaque(router: &Router, password: &str, start: Builder, finish: Builder) -> Reply {
@@ -180,11 +175,14 @@ impl Write for &Logs {
 
 #[tokio::test]
 async fn provider_issues_and_revokes_browser_sessions() {
+    const LOGIN_REQUEST_ID: &str = "browser-session-log-test-login";
     let logs = Arc::new(Logs::default());
     let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
         .with_writer(Arc::clone(&logs))
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    // A global subscriber keeps shared tracing callsites enabled across parallel auth tests.
+    tracing::subscriber::set_global_default(subscriber).expect("auth integration log subscriber");
     let (router, setup, store) = browser(false).await;
     let registration = register(&router, &setup).await;
     assert_eq!(registration.status, StatusCode::CREATED);
@@ -195,7 +193,13 @@ async fn provider_issues_and_revokes_browser_sessions() {
     assert_eq!(failed.body["code"], "INVALID_CREDENTIALS");
     assert!(!failed.headers.contains_key(SET_COOKIE));
 
-    let signed = login(&router, PASSWORD).await;
+    let signed = opaque(
+        &router,
+        PASSWORD,
+        post(LOGIN),
+        post(LOGIN_FINISH).header(REQUEST_ID_HEADER, LOGIN_REQUEST_ID),
+    )
+    .await;
     assert_eq!(signed.status, StatusCode::OK);
     let (cookie, token) = session(&signed);
     assert!(first != cookie);
@@ -246,7 +250,12 @@ async fn provider_issues_and_revokes_browser_sessions() {
 
     let bytes = logs.0.lock().expect("logs");
     let output = std::str::from_utf8(&bytes).expect("UTF-8 logs");
-    assert!(output.contains("/web/api/auth/opaque/login/finish"));
+    assert!(
+        output
+            .lines()
+            .any(|line| line.contains(LOGIN_FINISH) && line.contains(LOGIN_REQUEST_ID)),
+        "missing request log for the successful browser login"
+    );
     for secret in [token, first_token, &setup, PASSWORD] {
         assert!(!output.contains(secret));
     }
