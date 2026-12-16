@@ -174,13 +174,21 @@ async fn lifecycle(client: &Client<'_>, project: &str, task: &str, sibling: &str
     remove(client, project, "\"5\"").await;
     unavailable(client, &remaining).await;
     hidden(client, &child).await;
-    for (path, total) in [
-        (leaf, 5),
-        (earlier.as_str(), 2),
-        (child.as_str(), 2),
-        (task, 7),
-        (sibling, 3),
-    ] {
+    verify_deleted_activity(
+        client,
+        &[
+            (leaf, 5),
+            (earlier.as_str(), 2),
+            (child.as_str(), 2),
+            (task, 7),
+            (sibling, 3),
+        ],
+    )
+    .await;
+}
+
+async fn verify_deleted_activity(client: &Client<'_>, subjects: &[(&str, u64)]) {
+    for &(path, total) in subjects {
         let reply = client.get(&format!("{path}/activity")).await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.body["total"], total);
