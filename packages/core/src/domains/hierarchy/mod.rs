@@ -38,5 +38,5 @@ pub use crate::domains::hierarchy::resources::{
 };
 pub use crate::domains::hierarchy::services::{
     AttachmentService, DependencyService, GoalPatch, GoalService, LabelPatch, LabelService,
-    ProjectPatch, ProjectService, SearchService, ViewService, WorkPatch, WorkService,
+    ProjectPatch, ProjectService, SearchService, TaskBatch, ViewService, WorkPatch, WorkService,
 };

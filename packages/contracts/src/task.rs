@@ -142,6 +142,55 @@ pub struct PatchTaskRequest {
     pub status: Option<TaskStatusDto>,
 }
 
+#[derive(Debug, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct TaskTargetDto {
+    #[schema(format = "uuid")]
+    pub id: String,
+    #[schema(pattern = "^[1-9][0-9]{0,18}$")]
+    pub revision: String,
+}
+
+impl<'de> Deserialize<'de> for TaskTargetDto {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Target {
+            id: String,
+            revision: String,
+        }
+
+        let Target { id, revision } = crate::object::deserialize(deserializer)?;
+        Ok(Self { id, revision })
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, optional_fields))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schema(min_properties = 2)]
+pub struct PatchTasksRequest {
+    #[schema(min_items = 1, max_items = 50)]
+    pub items: Vec<TaskTargetDto>,
+    #[serde(
+        default,
+        with = "present_enum",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false)]
+    pub status: Option<TaskStatusDto>,
+    #[serde(
+        default,
+        with = "present_enum",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false)]
+    pub priority: Option<PriorityDto>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use jiff::civil::Date;
-use uuid::Uuid;
+use jiff::{Timestamp, civil::Date};
+use uuid::{Uuid, Variant, Version};
 
 use crate::domains::hierarchy::services::instant;
 use crate::{
@@ -25,6 +25,13 @@ pub struct WorkPatch {
 }
 
 impl WorkPatch {
+    fn apply(self, edit: Edit, item: &mut WorkHeader) -> DomainResult<()> {
+        item.record().checked(edit, false)?;
+        let status = self.status.unwrap_or(item.status());
+        let fields = self.merge(item.fields())?;
+        item.update(edit, fields, status)
+    }
+
     fn merge(self, current: &WorkFields) -> DomainResult<WorkFields> {
         let details = &current.details;
         Ok(WorkFields {
@@ -43,6 +50,88 @@ impl WorkPatch {
                 )?,
             },
         })
+    }
+}
+
+/// One shared patch, with distinct preconditions in database lock order.
+pub struct TaskBatch {
+    owner: Uuid,
+    edits: Vec<Edit>,
+    status: Option<TaskStatus>,
+    priority: Option<Priority>,
+}
+
+impl TaskBatch {
+    pub fn new(
+        owner: Uuid,
+        at: Timestamp,
+        mut targets: Vec<(Uuid, i64)>,
+        status: Option<TaskStatus>,
+        priority: Option<Priority>,
+    ) -> DomainResult<Self> {
+        if !(1..=50).contains(&targets.len()) {
+            return Err(DomainError::validation("Select 1 to 50 tasks.").with_field("items"));
+        }
+        if status.is_none() && priority.is_none() {
+            return Err(DomainError::validation("Provide a status or priority."));
+        }
+        targets.sort_unstable_by_key(|target| target.0);
+        if targets.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(DomainError::validation("Select each task once.").with_field("items"));
+        }
+        let at = instant(at)?;
+        let mut edits = Vec::with_capacity(targets.len());
+        for (id, expected_revision) in targets {
+            if id.get_variant() != Variant::RFC4122
+                || id.get_version() != Some(Version::SortRand)
+                || expected_revision < 1
+            {
+                return Err(DomainError::validation(
+                    "Each task needs a UUIDv7 and positive revision.",
+                )
+                .with_field("items"));
+            }
+            edits.push(Edit {
+                owner,
+                id,
+                at,
+                expected_revision,
+            });
+        }
+        Ok(Self {
+            owner,
+            edits,
+            status,
+            priority,
+        })
+    }
+
+    pub fn owner(&self) -> Uuid {
+        self.owner
+    }
+
+    pub fn edits(&self) -> &[Edit] {
+        &self.edits
+    }
+
+    pub fn require_project(&self, project: Record, archived: bool) -> DomainResult<()> {
+        project.require_live(self.owner)?;
+        if archived {
+            return Err(DomainError::business_rule(
+                "Restore this project before editing tasks.",
+                "PROJECT_ARCHIVED",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn apply(&self, edit: Edit, item: &mut WorkHeader) -> DomainResult<()> {
+        WorkPatch {
+            status: self.status,
+            priority: self.priority,
+            ..Default::default()
+        }
+        .apply(edit, item)
     }
 }
 
@@ -97,14 +186,19 @@ impl WorkService {
     ) -> DomainResult<WorkHeader> {
         let edit = normalized(edit)?;
         let mut item = self.get(edit.owner, parent, edit.id).await?;
-        item.record().checked(edit, false)?;
-        let status = patch.status.unwrap_or(item.status());
-        let fields = patch.merge(item.fields())?;
-        item.update(edit, fields, status)?;
+        patch.apply(edit, &mut item)?;
         if item.record().revision() != edit.expected_revision {
             self.work.save(parent, edit, &item).await?;
         }
         Ok(item)
+    }
+
+    pub async fn patch_tasks(
+        &self,
+        project: Uuid,
+        batch: TaskBatch,
+    ) -> DomainResult<Vec<WorkHeader>> {
+        self.work.patch_tasks(project, batch).await
     }
 
     pub async fn delete(&self, parent: WorkParent, edit: Edit) -> DomainResult<()> {
@@ -127,6 +221,30 @@ mod tests {
     use super::*;
 
     use jiff::civil::date;
+
+    #[test]
+    fn batches_require_distinct_versioned_tasks_and_changes() {
+        let id = Uuid::now_v7();
+        for targets in [
+            vec![],
+            vec![(id, 1), (id, 2)],
+            vec![(id, 0)],
+            vec![(Uuid::nil(), 1)],
+            vec![(id, 1); 51],
+        ] {
+            assert!(
+                TaskBatch::new(
+                    id,
+                    Timestamp::UNIX_EPOCH,
+                    targets,
+                    Some(TaskStatus::Done),
+                    None
+                )
+                .is_err()
+            );
+        }
+        assert!(TaskBatch::new(id, Timestamp::UNIX_EPOCH, vec![(id, 1)], None, None).is_err());
+    }
 
     #[test]
     fn patches_validate_retained_dates_and_distinguish_zero_from_unset() -> DomainResult<()> {

@@ -96,6 +96,11 @@ macro_rules! work_queries {
             pub(crate) const PREVIOUS:&'static str = concat!(
                 "SELECT w.status",siblings!(),"AND w.id = $4 ",$lock);
             pub(crate) const GET:&'static str =concat!(columns!($dates),"AND w.id = $4");
+            pub(crate) fn batch_query(count: usize) -> String {
+                // Only placeholder numbers are interpolated. Each task ID is bound below the project lock.
+                let ids = (4..4+count).map(|n| format!("${n}")).collect::<Vec<_>>().join(",");
+                format!(concat!(columns!($dates), "AND w.id IN ({}) ORDER BY r.id ", $lock), ids)
+            }
             pub(crate) const LIST:&'static str=concat!(columns!($dates),"ORDER BY w.sort_order, w.id LIMIT $4 OFFSET $5");
             pub(crate) const INSERT:&'static str=concat!(
                 "INSERT INTO work_items (owner_id, project_id, parent_id, id, kind, title, description,

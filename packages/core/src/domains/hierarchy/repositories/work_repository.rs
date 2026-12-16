@@ -2,7 +2,8 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::{
-    DomainResult, Edit, PaginatedResult, PaginationOptions, Progress, WorkHeader, WorkParent,
+    DomainResult, Edit, PaginatedResult, PaginationOptions, Progress, TaskBatch, WorkHeader,
+    WorkParent,
 };
 
 /// Reads and writes are bound to one owner and one sibling set. A transaction locks
@@ -28,5 +29,6 @@ pub trait WorkRepository: Send + Sync {
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<WorkHeader>>;
     async fn progress(&self, owner: Uuid, parent: WorkParent) -> DomainResult<Progress>;
+    async fn patch_tasks(&self, project: Uuid, batch: TaskBatch) -> DomainResult<Vec<WorkHeader>>;
     async fn save(&self, parent: WorkParent, edit: Edit, item: &WorkHeader) -> DomainResult<()>;
 }

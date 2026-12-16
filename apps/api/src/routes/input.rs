@@ -10,7 +10,7 @@ use milestones_core::{
 use milestones_middleware::HttpError;
 use serde::Deserialize;
 use utoipa::IntoParams;
-use uuid::Uuid;
+use uuid::{Uuid, Variant, Version, fmt::Hyphenated};
 
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -76,6 +76,40 @@ fn named_id(params: &RawPathParams, field: &str) -> DomainResult<Uuid> {
         .find(|(key, _)| *key == field)
         .ok_or_else(|| DomainError::validation("Enter a valid ID.").with_field(field))?;
     uuid(field, value)
+}
+
+pub fn record_id(field: &str, value: &str) -> DomainResult<Uuid> {
+    value
+        .parse::<Hyphenated>()
+        .ok()
+        .map(Hyphenated::into_uuid)
+        .filter(|id| {
+            id.get_variant() == Variant::RFC4122 && id.get_version() == Some(Version::SortRand)
+        })
+        .ok_or_else(|| DomainError::validation("Enter a UUIDv7 ID.").with_field(field))
+}
+
+pub fn task_revision(field: &str, value: &str) -> DomainResult<i64> {
+    value
+        .parse::<i64>()
+        .ok()
+        .filter(|n| *n > 0 && n.to_string() == value)
+        .ok_or_else(|| DomainError::validation("Enter a positive task revision.").with_field(field))
+}
+
+pub struct ProjectId(pub Uuid);
+
+impl<S: Send + Sync> FromRequestParts<S> for ProjectId {
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
+        let params = path_params(parts, state).await?;
+        let (_, value) = params
+            .iter()
+            .next()
+            .ok_or_else(|| DomainError::validation("Enter a project ID."))?;
+        Ok(Self(record_id("projectId", value)?))
+    }
 }
 
 pub struct ResourceId(pub Uuid);

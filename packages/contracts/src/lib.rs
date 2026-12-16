@@ -38,7 +38,10 @@ pub use crate::label::{
 pub use crate::progress::{ProgressDto, ProjectCountsDto, WeightedProgressDto};
 pub use crate::project::{CreateProjectRequest, PatchProjectRequest, ProjectDto, ProjectStatusDto};
 pub use crate::search::SearchHitDto;
-pub use crate::task::{CreateTaskRequest, PatchTaskRequest, PriorityDto, TaskDto, TaskStatusDto};
+pub use crate::task::{
+    CreateTaskRequest, PatchTaskRequest, PatchTasksRequest, PriorityDto, TaskDto, TaskStatusDto,
+    TaskTargetDto,
+};
 pub use crate::view::{
     CreateViewRequest, MoveTaskRequest, PatchViewRequest, SortDirectionDto, TaskSortDto,
     TaskSortFieldDto, ViewDto, ViewLayoutDto,

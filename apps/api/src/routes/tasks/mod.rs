@@ -7,8 +7,8 @@ use axum::http::StatusCode;
 use axum::http::header::{ETAG, LOCATION};
 use axum::response::IntoResponse;
 use milestones_contracts::{
-    CreateTaskRequest, DetailsResponse, ErrorResponse, ListResponse, PatchTaskRequest, PriorityDto,
-    TaskDto, TaskStatusDto,
+    CreateTaskRequest, DetailsResponse, ErrorResponse, ListResponse, PatchTaskRequest,
+    PatchTasksRequest, PriorityDto, TaskDto, TaskStatusDto,
 };
 use milestones_core::{DomainError, Estimate, Priority, TaskStatus, WorkHeader, WorkParent};
 use milestones_middleware::{Caller, HttpError, JsonBody};
@@ -16,13 +16,13 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
-use crate::routes::input::{IfMatch, Page, ResourceId, TaskIds};
+use crate::routes::input::{IfMatch, Page, ProjectId, ResourceId, TaskIds};
 pub(crate) use crate::routes::tasks::input::status;
 use crate::routes::tasks::input::{changes, fields};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
-        .routes(routes!(list, create))
+        .routes(routes!(list, create, patch_tasks))
         .routes(routes!(get, patch, delete))
         .merge(subtasks::router())
 }
@@ -273,4 +273,38 @@ async fn delete(
         .delete(WorkParent::Project(ids.project_id), edit)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    patch, path = "/api/v1/projects/{projectId}/tasks", tag = "tasks",
+    operation_id = "patchTasks",
+    security(("bearerAuth" = [])),
+    params(("projectId" = String, Path, format = "uuid")),
+    request_body = PatchTasksRequest,
+    responses(
+        (status = 200, description = "Selected tasks in ID order after one atomic update", body = ListResponse<TaskDto>),
+        (status = 400, description = "Invalid selection or changes", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Project or task not found", body = ErrorResponse),
+        (status = 412, description = "Stale task revision", body = ErrorResponse),
+        (status = 413, description = "Request too large", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 422, description = "Business rule violation", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn patch_tasks(
+    State(state): State<AppState>,
+    caller: Caller,
+    ProjectId(project_id): ProjectId,
+    JsonBody(request): JsonBody<PatchTasksRequest>,
+) -> Result<Json<ListResponse<TaskDto>>, HttpError> {
+    let batch = input::batch(caller.user_id, request)?;
+    let items = state.work.patch_tasks(project_id, batch).await?;
+    let parent = WorkParent::Project(project_id);
+    Ok(Json(ListResponse {
+        total: items.len() as u64,
+        items: items.iter().map(|item| dto(parent, item)).collect(),
+    }))
 }
