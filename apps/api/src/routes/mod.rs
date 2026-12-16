@@ -4,6 +4,7 @@ pub mod docs;
 mod goals;
 pub mod health;
 mod input;
+mod progress;
 mod projects;
 mod tasks;
 
@@ -27,6 +28,7 @@ pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
             goals::router()
                 .merge(projects::router())
                 .merge(tasks::router())
+                .merge(progress::router())
                 .route_layer(DefaultBodyLimit::max(64 * 1024))
                 .route_layer(auth.guard())
                 .route_layer(map_response(private)),

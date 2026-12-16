@@ -11,10 +11,13 @@ import type { HealthResponse } from "@contracts/generated/HealthResponse";
 import type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 import type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
 import type { PatchTaskRequest } from "@contracts/generated/PatchTaskRequest";
+import type { ProgressDto } from "@contracts/generated/ProgressDto";
+import type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 import type { ProjectDto } from "@contracts/generated/ProjectDto";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 import type { RootResponse } from "@contracts/generated/RootResponse";
 import type { TaskDto } from "@contracts/generated/TaskDto";
+import type { WeightedProgressDto } from "@contracts/generated/WeightedProgressDto";
 import { z } from "zod";
 
 export type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
@@ -29,12 +32,15 @@ export type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 export type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
 export type { PatchTaskRequest } from "@contracts/generated/PatchTaskRequest";
 export type { PriorityDto } from "@contracts/generated/PriorityDto";
+export type { ProgressDto } from "@contracts/generated/ProgressDto";
+export type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 export type { ProjectDto } from "@contracts/generated/ProjectDto";
 export type { ProjectStatusDto } from "@contracts/generated/ProjectStatusDto";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 export type { RootResponse } from "@contracts/generated/RootResponse";
 export type { TaskDto } from "@contracts/generated/TaskDto";
 export type { TaskStatusDto } from "@contracts/generated/TaskStatusDto";
+export type { WeightedProgressDto } from "@contracts/generated/WeightedProgressDto";
 
 export const REQUEST_ID_HEADER = "X-Request-Id";
 
@@ -195,3 +201,28 @@ export const patchTaskRequestSchema = taskFields
   .partial()
   .refine(hasChanges)
   .refine(orderedDates) satisfies z.ZodType<PatchTaskRequest>;
+
+const count = z.int().nonnegative();
+
+export const projectCountsSchema = z.strictObject({
+  open: count,
+  inProgress: count,
+  completed: count,
+}) satisfies z.ZodType<ProjectCountsDto>;
+
+export const progressSchema = z
+  .strictObject({
+    done: count,
+    total: count,
+  })
+  .refine(({ done, total }) => done <= total) satisfies z.ZodType<ProgressDto>;
+
+export const weightedProgressSchema = z
+  .strictObject({
+    donePoints: z.number().nonnegative(),
+    totalPoints: z.number().positive(),
+    fraction: z.number().min(0).max(1),
+  })
+  .refine(
+    ({ donePoints, totalPoints }) => donePoints <= totalPoints
+  ) satisfies z.ZodType<WeightedProgressDto>;

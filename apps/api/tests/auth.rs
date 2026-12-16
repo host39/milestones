@@ -2,6 +2,8 @@
 
 #[path = "auth/goals.rs"]
 mod goals;
+#[path = "auth/progress.rs"]
+mod progress;
 #[path = "auth/projects.rs"]
 mod projects;
 #[path = "auth/resources.rs"]
@@ -175,6 +177,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     projects::anonymous(&router, &openapi.body).await;
     tasks::anonymous(&router, &openapi.body).await;
     subtasks::anonymous(&router, &openapi.body).await;
+    progress::anonymous(&router, &openapi.body).await;
 
     let started = post(
         &router,

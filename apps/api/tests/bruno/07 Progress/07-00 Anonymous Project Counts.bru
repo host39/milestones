@@ -1,0 +1,29 @@
+meta {
+  name: 07-00 Anonymous Project Counts
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/goals/018d0000-0000-7000-8000-000000000001/project-counts
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-project-counts
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-project-counts
+}
+
+docs {
+  **Endpoint:** GET /api/v1/goals/{goalId}/project-counts
+
+  **This test verifies:** Only authenticated callers can read project counts. The response cannot be cached.
+}
