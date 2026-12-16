@@ -10,6 +10,7 @@ mod goals;
 mod labels;
 mod projects;
 mod record;
+mod search;
 mod views;
 mod work;
 mod work_scope;
@@ -21,5 +22,6 @@ pub use crate::repositories::dependencies::{PgDependencyRepository, SqliteDepend
 pub use crate::repositories::goals::{PgGoalRepository, SqliteGoalRepository};
 pub use crate::repositories::labels::{PgLabelRepository, SqliteLabelRepository};
 pub use crate::repositories::projects::{PgProjectRepository, SqliteProjectRepository};
+pub use crate::repositories::search::{PgSearchRepository, SqliteSearchRepository};
 pub use crate::repositories::views::{PgViewRepository, SqliteViewRepository};
 pub use crate::repositories::work::{PgWorkRepository, SqliteWorkRepository};

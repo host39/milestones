@@ -20,6 +20,8 @@ mod progress;
 mod projects;
 #[path = "auth/resources.rs"]
 mod resources;
+#[path = "auth/search.rs"]
+mod search;
 #[path = "auth/subtasks.rs"]
 mod subtasks;
 #[path = "auth/tasks.rs"]
@@ -216,6 +218,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     labels::anonymous(&router, &openapi.body).await;
     ordering::anonymous(&router, &openapi.body).await;
     projects::anonymous(&router, &openapi.body).await;
+    search::anonymous(&router, &openapi.body).await;
     tasks::anonymous(&router, &openapi.body).await;
     views::anonymous(&router, &openapi.body).await;
     subtasks::anonymous(&router, &openapi.body).await;
@@ -248,6 +251,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     labels::invalid(&router, token).await;
     ordering::invalid(&router, token).await;
     projects::invalid(&router, token).await;
+    search::invalid(&router, token).await;
     tasks::invalid(&router, token).await;
     views::invalid(&router, token).await;
     subtasks::invalid(&router, token).await;

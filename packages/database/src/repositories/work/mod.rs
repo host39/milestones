@@ -18,6 +18,7 @@ use crate::repositories::dependencies::DependencyCascade;
 use crate::repositories::labels::LabelCascade;
 use crate::repositories::projects;
 use crate::repositories::record::{HeaderRow, stale, validate_create, validate_save};
+use crate::repositories::search::SearchWriter;
 use crate::repositories::work::row::{ProjectProgress, Totals};
 pub(crate) use crate::repositories::work::row::{WorkRow, parse_status, priority, status};
 
@@ -255,6 +256,7 @@ macro_rules! work_repository {
                     .await
                     .map_err(write_error)?;
                 Self::advance(&mut tx, parent, next).await?;
+                tx.index_work(parent, item).await?;
                 tx.commit().await.map_err(write_error)
             }
 
@@ -363,6 +365,7 @@ macro_rules! work_repository {
                     let next = parent.advance(row.record()?, edit)?;
                     Self::advance(&mut tx, parent, next).await?;
                 }
+                tx.index_work(parent, item).await?;
                 tx.commit().await.map_err(write_error)
             }
         }

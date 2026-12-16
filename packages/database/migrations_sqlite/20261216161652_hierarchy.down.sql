@@ -1,3 +1,9 @@
+DROP TRIGGER forget_document;
+DROP TRIGGER reindex_document;
+DROP TRIGGER unindex_document;
+DROP TRIGGER index_document;
+DROP TABLE search_index;
+DROP TABLE search_documents;
 DROP TRIGGER deactivate_dependency;
 DROP TABLE dependencies;
 DROP TRIGGER deactivate_label_assignment;

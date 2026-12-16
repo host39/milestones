@@ -21,6 +21,7 @@ use crate::repositories::labels::LabelCascade;
 use crate::repositories::projects::row::{Counts, WeightedTotals};
 pub(crate) use crate::repositories::projects::row::{ProjectRow, parse_status, status};
 use crate::repositories::record::{color, stale, validate_create, validate_save};
+use crate::repositories::search::SearchWriter;
 use crate::repositories::views::ViewWriter;
 
 fn write_error(error: sqlx::Error) -> DomainError {
@@ -143,6 +144,7 @@ macro_rules! project_repository {
                 for view in ProjectView::defaults(project, first)? {
                     tx.insert_view(&view).await?;
                 }
+                tx.index_project(project).await?;
                 tx.commit().await.map_err(write_error)
             }
 
@@ -272,6 +274,7 @@ macro_rules! project_repository {
                     tx.delete_project_labels(edit).await?;
                     tx.delete_dependencies(edit, edit.id).await?;
                 }
+                tx.index_project(project).await?;
                 tx.commit().await.map_err(write_error)
             }
         }

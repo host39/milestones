@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::repositories::labels::row::{AssignmentRow, LabelRow, color, invalid, scope};
 use crate::repositories::record::{stale, validate_create, validate_save};
+use crate::repositories::search::SearchWriter;
 use crate::repositories::work_scope::{TARGET, scoped};
 
 fn write_error(error: sqlx::Error) -> DomainError {
@@ -285,6 +286,7 @@ macro_rules! label_repository {
                     .execute(&mut *tx)
                     .await
                     .map_err(write_error)?;
+                tx.index_label(label).await?;
                 tx.commit().await.map_err(write_error)
             }
 
@@ -329,6 +331,7 @@ macro_rules! label_repository {
                 if label.record().is_deleted() {
                     Self::remove_links(&mut tx, edit, Removal::Label).await?;
                 }
+                tx.index_label(label).await?;
                 tx.commit().await.map_err(write_error)
             }
 
