@@ -1,4 +1,4 @@
-import { current, logout } from "@web/auth/api";
+import { AuthError, current, logout } from "@web/auth/api";
 import { messages } from "@web/auth/messages";
 import { SignIn } from "@web/auth/sign-in";
 import { PageTitle } from "@web/components/Layout/PageTitle";
@@ -27,8 +27,11 @@ export function Session() {
           ? { kind: "error", message: messages.unconfirmed }
           : result
       );
-    } catch {
-      if (version === revision.current) setState({ kind: "error", message: messages.unavailable });
+    } catch (error) {
+      if (version !== revision.current) return;
+      const message =
+        error instanceof AuthError && error.status === 429 ? error.message : messages.unavailable;
+      setState({ kind: "error", message });
     }
   }, []);
 
