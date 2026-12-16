@@ -1,11 +1,8 @@
-import type { MoveTaskRequest, TaskDto, ViewDto } from "@milestones/contracts";
-import { ApiError } from "@web/api/errors";
-import type { usePlanning } from "@web/planning/data";
+import type { TaskDto } from "@milestones/contracts";
 import { taskStatus } from "@web/planning/lists";
-import type { TaskEdit } from "@web/planning/task-editor";
-import { Board, type Placement } from "@web/workspace/board";
+import { type OrderProps, useTaskOrder } from "@web/planning/task-order";
+import { Board } from "@web/workspace/board";
 import { formatDate, type Status } from "@web/workspace/model";
-import { useState } from "react";
 
 const statuses = {
   Todo: "todo",
@@ -13,50 +10,9 @@ const statuses = {
   Done: "done",
 } satisfies Record<Status, TaskDto["status"]>;
 
-type Props = {
-  view: ViewDto;
-  tasks: TaskDto[];
-  edit: (draft: TaskEdit) => void;
-  moveTask: ReturnType<typeof usePlanning>["moveTask"];
-  refresh: () => void;
-  archived: boolean;
-  disabled: boolean;
-};
-
-type BoardItem = {
-  id: string;
-  title: string;
-  status: Status;
-  task: TaskDto;
-  view: ViewDto;
-  tasks: TaskDto[];
-};
-
-function moveInput(
-  { task, tasks }: BoardItem,
-  lane: Status,
-  { before }: Placement
-): MoveTaskRequest | null | undefined {
-  const status = statuses[lane];
-  const target = tasks.filter((item) => item.status === status);
-  const from = target.findIndex((item) => item.id === task.id);
-  const neighbors = target.filter((item) => item.id !== task.id);
-  const index = before ? neighbors.findIndex((item) => item.id === before) : neighbors.length;
-  if (index < 0) return null;
-  if (from === index) return;
-  return {
-    taskRevision: task.revision,
-    previousId: neighbors[index - 1]?.id ?? null,
-    nextId: neighbors[index]?.id ?? null,
-    ...(status !== task.status && { status }),
-  };
-}
-
-const staleMove = "The board changed. Refresh to review the current order.";
-
-export function ProjectBoard({ view, tasks, edit, moveTask, refresh, archived, disabled }: Props) {
-  const [failure, setFailure] = useState<{ tasks: TaskDto[]; message: string }>();
-  const issue = failure?.tasks === tasks ? failure.message : undefined;
+export function ProjectBoard(props: OrderProps) {
+  const { view, tasks, edit, archived, disabled } = props;
+  const { busy, move, notice } = useTaskOrder(props);
   const items = tasks.map((task) => ({
     id: task.id,
     title: task.title,
@@ -66,37 +22,13 @@ export function ProjectBoard({ view, tasks, edit, moveTask, refresh, archived, d
     tasks,
   }));
 
-  async function move(item: BoardItem, lane: Status, place: Placement) {
-    const input = moveInput(item, lane, place);
-    if (input === null) return setFailure({ tasks, message: staleMove });
-    if (!input) return;
-    const failed = await moveTask(item.view, item.task, input);
-    if (failed) {
-      const { error } = failed;
-      const stale = error instanceof ApiError && [404, 409, 412].includes(error.status);
-      setFailure({
-        tasks,
-        message: stale
-          ? staleMove
-          : "Couldn’t confirm the move. Refresh to check the current order.",
-      });
-    }
-  }
-
   return (
     <>
-      {issue && (
-        <div role="alert" className="empty">
-          {issue}
-          <button type="button" className="control" disabled={disabled} onClick={refresh}>
-            Refresh Board
-          </button>
-        </div>
-      )}
+      {notice}
       <Board
         items={items}
-        busy={disabled || Boolean(issue)}
-        move={archived ? undefined : move}
+        busy={busy}
+        move={archived ? undefined : (item, lane, { before }) => move(item, before, statuses[lane])}
         card={({ task }, drag) => {
           const details = (
             <>

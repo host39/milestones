@@ -225,6 +225,7 @@ function Page({
           entries={[
             ["Home", "H"],
             ["Keyboard Shortcuts", "Shift ?"],
+            ["Move a Table Row", "↑ / ↓ on the grip"],
             ["Move or Resize a Roadmap Bar", "← / → (Shift for 7 days)"],
           ]}
           close={close}

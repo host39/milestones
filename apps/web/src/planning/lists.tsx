@@ -1,8 +1,7 @@
-import type { GoalDto, ProjectDto, TaskDto } from "@milestones/contracts";
+import type { GoalDto, ProjectDto } from "@milestones/contracts";
 import { planningProjectUrl } from "@web/planning/view-path";
-import { Progress, StatusPill } from "@web/workspace/controls";
+import { StatusPill } from "@web/workspace/controls";
 import { GoalCards } from "@web/workspace/home";
-import { formatDate } from "@web/workspace/model";
 import { goalUrl } from "@web/workspace/navigation";
 import { ChevronDown, ChevronRight, Folder, House } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -90,54 +89,5 @@ export function Projects({ goals, projects, goal }: Props) {
         </Link>
       ))}
     </div>
-  );
-}
-
-type TaskListProps = {
-  tasks: TaskDto[];
-  edit?: (task: TaskDto) => void;
-  disabled: boolean;
-};
-
-export function Tasks({ tasks, edit, disabled }: TaskListProps) {
-  if (!tasks.length) return <p className="empty">No tasks yet</p>;
-  return (
-    <>
-      <div className="section-heading">
-        <h2>Tasks</h2>
-        <Progress
-          done={tasks.filter((item) => item.status === "done").length}
-          total={tasks.length}
-        />
-      </div>
-      <div className="dashboard-tasks">
-        <div className="dashboard-row dashboard-labels">
-          <span>Task</span>
-          <span>Priority</span>
-          <span>Status</span>
-          <span>Due</span>
-        </div>
-        {tasks.map((task) => (
-          <div className="dashboard-row" key={task.id}>
-            {edit ? (
-              <button
-                type="button"
-                className="task-cell task-name"
-                aria-haspopup="dialog"
-                disabled={disabled}
-                onClick={() => edit(task)}
-              >
-                {task.title}
-              </button>
-            ) : (
-              <strong className="task-cell">{task.title}</strong>
-            )}
-            <small className="capitalize">{task.priority}</small>
-            <StatusPill status={taskStatus[task.status]} />
-            <small>{formatDate(task.end ?? "")}</small>
-          </div>
-        ))}
-      </div>
-    </>
   );
 }

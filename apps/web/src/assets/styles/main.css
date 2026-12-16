@@ -390,3 +390,20 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
   .planning .tree-link, .planning .tree-row a { min-height: 2.75rem; }
   .planning .tree-row a { padding-block: 0.75rem; }
 }
+
+.project-table { --grip-size: 2rem; }
+.project-table[data-movable="true"] .dashboard-row { position: relative; padding-left: calc(var(--grip-size) + 0.75rem); }
+.project-table[data-movable="true"] [data-task-row] { min-height: 2.5rem; }
+.project-table .task-cell { flex-wrap: wrap; gap: 0.25rem; }
+.project-table .task-name { flex: 1; min-width: 0; }
+.project-table .row-grip { position: absolute; left: 0.35rem; top: 50%; transform: translateY(-50%); min-width: var(--grip-size); min-height: var(--grip-size); cursor: grab; touch-action: none; color: var(--ms-muted); user-select: none; }
+.project-table .row-grip[aria-disabled] { cursor: default; opacity: 0.55; }
+.project-table [data-moving="true"] { opacity: 0.55; }
+.project-table [data-before="true"] { box-shadow: inset 0 2px var(--ms-accent); }
+.project-table [data-after="true"] { box-shadow: inset 0 -2px var(--ms-accent); }
+.row-moves { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.row-preview { max-width: min(20rem, 74vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 840px) {
+  .project-table { --grip-size: 2.75rem; }
+  .row-moves button { min-height: 2.75rem; }
+}
