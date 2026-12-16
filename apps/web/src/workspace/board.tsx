@@ -1,7 +1,7 @@
 import { type Status, statuses } from "@web/workspace/model";
 import { type DragHandlers, type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
 import { ChevronLeft, ChevronRight, GripVertical, Plus } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 type Card = { id: string; title: string; status: Status };
 export type Placement = { before?: string };
@@ -79,6 +79,21 @@ export function Board<T extends Card>({
   const [preview, setPreview] = useState<Preview>();
   const [moveMenu, setMoveMenu] = useState<string>();
   const lastShift = useRef(0);
+  const focusRequest = useRef<AbortController | null>(null);
+  const [returnFocus, setReturnFocus] = useState<{
+    id: string;
+    status: Status;
+    request: AbortController;
+  }>();
+
+  useLayoutEffect(() => () => focusRequest.current?.abort(), []);
+  useLayoutEffect(() => {
+    if (busy || !returnFocus || returnFocus.request.signal.aborted) return;
+    returnFocus.request.abort();
+    const column = `[data-board-column="${CSS.escape(returnFocus.status)}"]`;
+    const grip = `[data-board-grip="${CSS.escape(returnFocus.id)}"]`;
+    board.current?.querySelector<HTMLButtonElement>(`${column} ${grip}`)?.focus();
+  }, [busy, returnFocus]);
 
   function dropTarget(item: T, point: DragPosition) {
     if (!move || busy) return;
@@ -119,14 +134,41 @@ export function Board<T extends Card>({
 
   async function applyMove(item: T, target: Target) {
     if (!move || busy) return;
+    focusRequest.current?.abort();
+    const origin = document.activeElement;
+    const ownsFocus =
+      origin?.closest("[data-board-card]")?.getAttribute("data-board-card") === item.id;
+    const request = ownsFocus ? new AbortController() : null;
+    if (request) {
+      focusRequest.current = request;
+      const options = { signal: request.signal, capture: true };
+      document.addEventListener(
+        "focusin",
+        (event) => {
+          if (event.target !== origin) request.abort();
+        },
+        options
+      );
+      document.addEventListener("pointerdown", () => request.abort(), options);
+      window.addEventListener("blur", () => request.abort(), { signal: request.signal });
+      document.addEventListener(
+        "keydown",
+        (event) => {
+          if (event.key === "Tab") request.abort();
+        },
+        options
+      );
+    }
     setMoveMenu(undefined);
-    await move(item, target.status, { before: target.before });
-    requestAnimationFrame(() => {
-      const grip = Array.from(
-        board.current?.querySelectorAll<HTMLButtonElement>("[data-board-grip]") ?? []
-      ).find((button) => button.dataset.boardGrip === item.id);
-      grip?.focus();
-    });
+    try {
+      await move(item, target.status, { before: target.before });
+      // Wait for React to commit the new lane before looking up the replacement button.
+      if (request && !request.signal.aborted)
+        setReturnFocus({ id: item.id, status: target.status, request });
+    } catch (error) {
+      request?.abort();
+      throw error;
+    }
   }
 
   return (
