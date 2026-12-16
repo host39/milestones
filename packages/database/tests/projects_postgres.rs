@@ -1,0 +1,302 @@
+//! Each test runs against a private database on the disposable PostgreSQL test service.
+
+use std::sync::Arc;
+
+use jiff::{Timestamp, civil::date};
+use milestones_core::{
+    DomainResult, Edit, Goal, GoalService, PaginationOptions, Presentation, ProjectCounts,
+    ProjectFields, ProjectHeader, ProjectRepository, ProjectScope, ProjectService, ProjectStatus,
+    Record, Schedule,
+};
+use milestones_database::repositories::{PgGoalRepository, PgProjectRepository};
+use sqlx::{PgPool, query, query_as};
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const OWNER: Uuid = Uuid::from_u128(1);
+const OTHER: Uuid = Uuid::from_u128(2);
+
+fn at(microseconds: i64) -> Timestamp {
+    Timestamp::from_microsecond(microseconds).expect("valid fixture timestamp")
+}
+
+fn edit(record: &Record, microseconds: i64) -> Edit {
+    Edit {
+        owner: record.owner(),
+        id: record.id(),
+        expected_revision: record.revision(),
+        at: at(microseconds),
+    }
+}
+
+fn fields(title: &str) -> ProjectFields {
+    ProjectFields {
+        title: title.into(),
+        ..ProjectFields::default()
+    }
+}
+
+fn service(pool: &PgPool) -> ProjectService {
+    ProjectService::new(Arc::new(PgProjectRepository::new(pool.clone())))
+}
+
+async fn goal(pool: &PgPool) -> DomainResult<Goal> {
+    GoalService::new(Arc::new(PgGoalRepository::new(pool.clone())))
+        .create(OWNER, None, at(0), "Health", Presentation::default(), 0)
+        .await
+}
+
+#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn metadata_pages_and_counts_preserve_scope_and_calendar_days(pool: PgPool) -> TestResult {
+    let projects = service(&pool);
+    let goal = goal(&pool).await?;
+    assert_eq!(
+        projects.counts(OWNER, goal.id()).await?,
+        ProjectCounts::default()
+    );
+    assert_eq!(
+        projects.counts(OTHER, goal.id()).await.unwrap_err().code(),
+        "ENTITY_NOT_FOUND"
+    );
+    let id = Uuid::now_v7();
+    let metadata = ProjectFields {
+        title: "Garden".into(),
+        presentation: Presentation {
+            description: "Grow".into(),
+            icon: "🍀".into(),
+            color: Some([255, 0, 91]),
+        },
+        schedule: Schedule::new(Some(date(1, 1, 1)), Some(date(9999, 12, 31)))?,
+        readme: "## Sow\n- Carrots".into(),
+        archived: false,
+    };
+    let project = projects
+        .create(OWNER, Some(id), at(-1), Some(&goal), metadata.clone())
+        .await?;
+    assert_eq!(projects.get(OWNER, id).await?, project);
+    assert_eq!(
+        projects.get(OTHER, id).await.unwrap_err().code(),
+        "ENTITY_NOT_FOUND"
+    );
+    let first = edit(project.record(), 1);
+    assert_eq!(
+        projects
+            .update(first, Some(&goal), metadata.clone(), ProjectStatus::Open)
+            .await?,
+        project
+    );
+    let active = projects
+        .update(
+            first,
+            Some(&goal),
+            metadata.clone(),
+            ProjectStatus::InProgress,
+        )
+        .await?;
+    let unassigned = projects
+        .create(OWNER, None, at(0), None, fields("No goal"))
+        .await?;
+    projects
+        .create(OTHER, None, at(0), None, fields("Other"))
+        .await?;
+    let page = PaginationOptions::default();
+    assert_eq!(
+        projects
+            .list(OWNER, ProjectScope::Goal(goal.id()), false, page)
+            .await?
+            .items,
+        std::slice::from_ref(&active)
+    );
+    assert_eq!(
+        projects
+            .list(OWNER, ProjectScope::Unassigned, false, page)
+            .await?
+            .items,
+        [unassigned]
+    );
+    assert_eq!(
+        projects
+            .list(OWNER, ProjectScope::All, false, page)
+            .await?
+            .total,
+        2
+    );
+    assert_eq!(
+        projects.counts(OWNER, goal.id()).await?,
+        ProjectCounts {
+            in_progress: 1,
+            ..Default::default()
+        }
+    );
+    let archived = projects
+        .update(
+            edit(active.record(), 2),
+            Some(&goal),
+            ProjectFields {
+                archived: true,
+                ..metadata
+            },
+            ProjectStatus::InProgress,
+        )
+        .await?;
+    assert_eq!(
+        projects
+            .list(OWNER, ProjectScope::All, true, page)
+            .await?
+            .items,
+        [archived]
+    );
+    assert_eq!(
+        projects.counts(OWNER, goal.id()).await?,
+        ProjectCounts::default()
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn project_writes_require_open_creation_and_matching_parent_and_revision(
+    pool: PgPool,
+) -> TestResult {
+    let repo = PgProjectRepository::new(pool.clone());
+    let record = Record::new(OWNER, None, at(0))?;
+    for status in [ProjectStatus::InProgress, ProjectStatus::Completed] {
+        let invalid = ProjectHeader::restore(record, None, fields("Bad"), status)?;
+        assert!(repo.create(OWNER, &invalid).await.is_err());
+    }
+    let old = goal(&pool).await?;
+    let new = goal(&pool).await?;
+    let project = ProjectHeader::new(record, Some(&old), fields("Start"))?;
+    repo.create(OWNER, &project).await?;
+    let edit = edit(&record, 1);
+    let mut left = project.clone();
+    let mut right = project.clone();
+    left.update(edit, Some(&new), fields("Left"), ProjectStatus::InProgress)?;
+    right.update(edit, None, fields("Right"), ProjectStatus::Open)?;
+    assert_eq!(
+        repo.save(edit, None, &left).await.unwrap_err().code(),
+        "STALE_REVISION"
+    );
+    assert_eq!(repo.get(OWNER, record.id()).await?, Some(project));
+    let results = tokio::join!(
+        repo.save(edit, Some(old.id()), &left),
+        repo.save(edit, Some(old.id()), &right)
+    );
+    let (winner, conflict) = match results {
+        (Ok(()), Err(err)) => (left, err),
+        (Err(err), Ok(())) => (right, err),
+        other => panic!("expected one winner, got {other:?}"),
+    };
+    assert_eq!(conflict.code(), "STALE_REVISION");
+    assert_eq!(repo.get(OWNER, record.id()).await?, Some(winner));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn deleting_a_goal_serializes_with_linking_a_project(pool: PgPool) -> TestResult {
+    let goals = GoalService::new(Arc::new(PgGoalRepository::new(pool.clone())));
+    let projects = service(&pool);
+    let goal = goal(&pool).await?;
+    let project = projects
+        .create(OWNER, None, at(0), None, fields("Run"))
+        .await?;
+    let (deleted, linked) = tokio::join!(
+        goals.delete(edit(goal.record(), 2)),
+        projects.update(
+            edit(project.record(), 1),
+            Some(&goal),
+            fields("Race"),
+            ProjectStatus::Open
+        )
+    );
+    deleted?;
+    let loaded = projects.get(OWNER, project.id()).await?;
+    assert_eq!(loaded.goal_id(), None);
+    match linked {
+        Ok(_) => {
+            assert_eq!(loaded.record().revision(), 3);
+            assert_eq!(loaded.fields().title, "Race");
+        }
+        Err(err) => {
+            assert_eq!(err.code(), "ENTITY_NOT_FOUND");
+            assert_eq!(loaded, project);
+        }
+    }
+    // A caller may still hold a previously loaded, live Goal after the commit.
+    let rejected = projects
+        .create(OWNER, None, at(3), Some(&goal), fields("Stale"))
+        .await;
+    assert_eq!(rejected.unwrap_err().code(), "ENTITY_NOT_FOUND");
+    Ok(())
+}
+
+async fn child(
+    pool: &PgPool,
+    project: Uuid,
+    parent: Option<Uuid>,
+    updated: i64,
+    deleted: bool,
+) -> sqlx::Result<Uuid> {
+    let id = Uuid::now_v7();
+    query(
+        "WITH child AS (
+           INSERT INTO records (id, owner_id, kind, created_at, updated_at, deleted_at)
+           VALUES ($1,$2,$3,0,$4,$5) RETURNING id,owner_id,kind
+         )
+         INSERT INTO work_items (id, owner_id, kind, project_id, parent_id, title)
+         SELECT id, owner_id, kind, $6, $7, 'Work' FROM child",
+    )
+    .bind(id)
+    .bind(OWNER)
+    .bind(if parent.is_some() { "subtask" } else { "task" })
+    .bind(updated)
+    .bind(deleted.then_some(updated))
+    .bind(project)
+    .bind(parent)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn state(pool: &PgPool, id: Uuid) -> sqlx::Result<(i64, i64, Option<i64>)> {
+    query_as("SELECT revision,updated_at,deleted_at FROM records WHERE id=$1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+}
+
+#[sqlx::test(migrator = "milestones_database::operations::migrate::MIGRATOR")]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn cascade_rolls_back_newer_work_and_skips_existing_tombstones(pool: PgPool) -> TestResult {
+    let projects = service(&pool);
+    let goal = goal(&pool).await?;
+    let project = projects
+        .create(OWNER, None, at(0), Some(&goal), fields("Race"))
+        .await?;
+    let task = child(&pool, project.id(), None, 1, false).await?;
+    let leaf = child(&pool, project.id(), Some(task), 3, false).await?;
+    let deleted = child(&pool, project.id(), Some(task), 1, true).await?;
+    let failed = projects.delete(edit(project.record(), 2)).await;
+    assert_eq!(failed.unwrap_err().code(), "STALE_REVISION");
+    assert_eq!(projects.get(OWNER, project.id()).await?, project);
+    assert_eq!(state(&pool, task).await?, (1, 1, None));
+    assert_eq!(state(&pool, leaf).await?, (1, 3, None));
+    assert_eq!(projects.counts(OWNER, goal.id()).await?.open, 1);
+    projects.delete(edit(project.record(), 4)).await?;
+    for id in [project.id(), task, leaf] {
+        assert_eq!(state(&pool, id).await?, (2, 4, Some(4)));
+    }
+    assert_eq!(state(&pool, deleted).await?, (1, 1, Some(1)));
+    assert_eq!(
+        projects.counts(OWNER, goal.id()).await?,
+        ProjectCounts::default()
+    );
+    assert_eq!(
+        projects.get(OWNER, project.id()).await.unwrap_err().code(),
+        "ENTITY_NOT_FOUND"
+    );
+    Ok(())
+}

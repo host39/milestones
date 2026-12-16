@@ -1,0 +1,245 @@
+//! Project writers lock the old and new live goals in ID order before the project.
+//! PostgreSQL FOR SHARE conflicts with the goal tombstone UPDATE. SQLite takes the
+//! writer lock before reading either parent. Child writers must likewise lock the
+//! live project through commit so a cascade cannot miss a child.
+
+mod row;
+mod sql;
+
+use async_trait::async_trait;
+use milestones_core::{
+    DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts,
+    ProjectHeader, ProjectRepository, ProjectScope, ProjectStatus,
+};
+use sqlx::{Pool, Postgres, Sqlite, Transaction};
+use uuid::Uuid;
+
+use crate::repositories::projects::row::{Counts, ProjectRow, status};
+use crate::repositories::record::{color, validate_create, validate_save};
+
+fn write_error(error: sqlx::Error) -> DomainError {
+    if error
+        .as_database_error()
+        .is_some_and(|err| err.is_unique_violation())
+    {
+        DomainError::business_rule("The record ID is already in use.", "DUPLICATE_ID")
+    } else {
+        DomainError::internal("database.projects.write.failed", error)
+    }
+}
+
+fn stale() -> DomainError {
+    DomainError::business_rule(
+        "The record has changed. Reload it before editing.",
+        "STALE_REVISION",
+    )
+}
+
+macro_rules! bind_project {
+    ($query:expr, $project:ident) => {{
+        let fields = $project.fields();
+        $query
+            .bind($project.id())
+            .bind($project.record().owner())
+            .bind($project.goal_id())
+            .bind(&fields.title)
+            .bind(&fields.presentation.description)
+            .bind(&fields.readme)
+            .bind(&fields.presentation.icon)
+            .bind(color(&fields.presentation))
+            .bind(fields.archived)
+            .bind(status($project.status()))
+            .bind(fields.schedule.start().map(|d| d.to_string()))
+            .bind(fields.schedule.end().map(|d| d.to_string()))
+    }};
+}
+
+// Keep native UUID bindings and driver-specific date SQL while sharing the write protocol.
+macro_rules! project_repository {
+    ($name:ident, $db:ty, $begin:literal) => {
+        #[derive(Clone, Debug)]
+        pub struct $name {
+            pool: Pool<$db>,
+        }
+
+        impl $name {
+            pub fn new(pool: Pool<$db>) -> Self {
+                Self { pool }
+            }
+
+            async fn begin(
+                &self,
+                owner: Uuid,
+                old: Option<Uuid>,
+                new: Option<Uuid>,
+            ) -> DomainResult<Transaction<'static, $db>> {
+                let mut tx = self.pool.begin_with($begin).await.map_err(write_error)?;
+                if old.is_some() || new.is_some() {
+                    let live = sqlx::query_scalar::<_, Uuid>(Self::PARENTS)
+                        .bind(owner)
+                        .bind(old)
+                        .bind(new)
+                        .fetch_all(&mut *tx)
+                        .await
+                        .map_err(write_error)?;
+                    if old.is_some_and(|id| !live.contains(&id)) {
+                        return Err(stale());
+                    }
+                    if let Some(id) = new
+                        && !live.contains(&id)
+                    {
+                        return Err(DomainError::not_found("Goal", id.to_string()));
+                    }
+                }
+                Ok(tx)
+            }
+
+            async fn cascade(tx: &mut Transaction<'_, $db>, edit: Edit) -> DomainResult<()> {
+                let live = sqlx::query_scalar::<_, i64>(sql::LIVE_CHILDREN)
+                    .bind(edit.owner)
+                    .bind(edit.id)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(write_error)?;
+                let deleted = sqlx::query(sql::DELETE_CHILDREN)
+                    .bind(edit.owner)
+                    .bind(edit.id)
+                    .bind(edit.at.as_microsecond())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(write_error)?;
+                // A newer timestamp or exhausted revision on any live descendant
+                // invalidates the entire change, including the project's tombstone.
+                if u64::try_from(live).ok() != Some(deleted.rows_affected()) {
+                    return Err(stale());
+                }
+                Ok(())
+            }
+        }
+
+        #[async_trait]
+        impl ProjectRepository for $name {
+            async fn create(&self, owner: Uuid, project: &ProjectHeader) -> DomainResult<()> {
+                validate_create(owner, project.record(), "project")?;
+                if project.status() != ProjectStatus::Open {
+                    return Err(DomainError::validation("A new project must be open."));
+                }
+                let mut tx = self.begin(owner, None, project.goal_id()).await?;
+                sqlx::query(sql::INSERT_RECORD)
+                    .bind(project.id())
+                    .bind(owner)
+                    .bind(project.record().created_at().as_microsecond())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(write_error)?;
+                bind_project!(sqlx::query(Self::INSERT), project)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(write_error)?;
+                tx.commit().await.map_err(write_error)
+            }
+
+            async fn get(&self, owner: Uuid, id: Uuid) -> DomainResult<Option<ProjectHeader>> {
+                let row = sqlx::query_as::<_, ProjectRow>(Self::GET)
+                    .bind(owner)
+                    .bind(id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|err| DomainError::internal("database.projects.get.failed", err))?;
+                row.map(ProjectHeader::try_from).transpose()
+            }
+
+            async fn list(
+                &self,
+                owner: Uuid,
+                scope: ProjectScope,
+                archived: bool,
+                page: PaginationOptions,
+            ) -> DomainResult<PaginatedResult<ProjectHeader>> {
+                let all = scope == ProjectScope::All;
+                let goal = match scope {
+                    ProjectScope::Goal(id) => Some(id),
+                    ProjectScope::All | ProjectScope::Unassigned => None,
+                };
+                let rows = sqlx::query_as::<_, ProjectRow>(Self::LIST)
+                    .bind(owner)
+                    .bind(archived)
+                    .bind(all)
+                    .bind(goal)
+                    .bind(i64::from(page.limit))
+                    .bind(i64::from(page.offset));
+                let count = sqlx::query_scalar::<_, i64>(sql::TOTAL)
+                    .bind(owner)
+                    .bind(archived)
+                    .bind(all)
+                    .bind(goal);
+                let (rows, total) =
+                    tokio::try_join!(rows.fetch_all(&self.pool), count.fetch_one(&self.pool))
+                        .map_err(|err| {
+                            DomainError::internal("database.projects.list.failed", err)
+                        })?;
+                Ok(PaginatedResult {
+                    items: rows
+                        .into_iter()
+                        .map(ProjectHeader::try_from)
+                        .collect::<DomainResult<_>>()?,
+                    total: u64::try_from(total).map_err(|err| {
+                        DomainError::internal("database.projects.count.invalid", err)
+                    })?,
+                })
+            }
+
+            async fn counts(&self, owner: Uuid, goal_id: Uuid) -> DomainResult<ProjectCounts> {
+                let row = sqlx::query_as::<_, Counts>(sql::COUNTS)
+                    .bind(owner)
+                    .bind(goal_id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|err| DomainError::internal("database.projects.counts.failed", err))?
+                    .ok_or_else(|| DomainError::not_found("Goal", goal_id.to_string()))?;
+                ProjectCounts::try_from(row)
+            }
+
+            async fn save(
+                &self,
+                edit: Edit,
+                previous_goal_id: Option<Uuid>,
+                project: &ProjectHeader,
+            ) -> DomainResult<()> {
+                let record = project.record();
+                validate_save(edit, record, "project")?;
+                let mut tx = self
+                    .begin(edit.owner, previous_goal_id, project.goal_id())
+                    .await?;
+                let updated = sqlx::query(sql::UPDATE_RECORD)
+                    .bind(edit.at.as_microsecond())
+                    .bind(record.deleted_at().map(|at| at.as_microsecond()))
+                    .bind(edit.owner)
+                    .bind(edit.id)
+                    .bind(edit.expected_revision)
+                    .bind(record.created_at().as_microsecond())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(write_error)?;
+                if updated.rows_affected() != 1 {
+                    return Err(stale());
+                }
+                let changed = bind_project!(sqlx::query(Self::UPDATE), project)
+                    .bind(previous_goal_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(write_error)?;
+                if changed.rows_affected() != 1 {
+                    return Err(stale());
+                }
+                if record.is_deleted() {
+                    Self::cascade(&mut tx, edit).await?;
+                }
+                tx.commit().await.map_err(write_error)
+            }
+        }
+    };
+}
+
+project_repository!(PgProjectRepository, Postgres, "BEGIN");
+project_repository!(SqliteProjectRepository, Sqlite, "BEGIN IMMEDIATE");

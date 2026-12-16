@@ -49,13 +49,15 @@ Both schemas keep positive revisions, signed UTC microsecond timestamps and the 
 
 Both engines support owner-scoped goal creation, reading, editing and deletion through the goal service. The list orders goals by manual order and UUID, and excludes tombstones. A revision check guards each edit. Goal deletion rolls back if detaching a project would move its update time backward or exceed its revision limit.
 
-The application migration command still targets PostgreSQL. The SQLite migration and goal repository are verified with disposable databases. Persisted project and work item writes, live-parent checks and rsauth integration are required before the API can persist workspace data.
+The project service persists metadata and manual status changes, with pages across the account, under one goal or under No Goal. Project pages load metadata directly. Goal counts use live, unarchived projects and return separate totals for Open, In Progress and Completed. Linking a project checks that the goal is live in the same transaction that writes the project. Deleting a project tombstones its live tasks and subtasks atomically.
+
+The application migration command still targets PostgreSQL. The SQLite migration and repositories are verified with disposable databases. Work item CRUD and rsauth integration are required before the API can persist workspace data.
 
 ## Model Work Remaining
 
 | Area | Remaining Model and Verification |
 | --- | --- |
-| Identity, Revisions and Deletion | Extend repository tests for scoped reads, stale revisions and deletion to projects, tasks and subtasks. Verify delivery of tombstones through the API. |
+| Identity, Revisions and Deletion | Extend repository tests for scoped reads, stale revisions and deletion to tasks and subtasks. Verify delivery of tombstones through the API. |
 | Labels, Dependencies and Progress | Persist labels and dependency edges, serialize graph writes and verify unweighted task-count progress and optional estimate-weighted progress. [Table #9](https://github.com/host39/milestones/issues/9) · [Kanban #11](https://github.com/host39/milestones/issues/11) · [Gantt #12](https://github.com/host39/milestones/issues/12) |
 | Attachments, Fields and Order | Persist attachment references and add manual order within projects and views and defaults for new projects. Custom field values and iterations use the types in [#10](https://github.com/host39/milestones/issues/10). View and template behavior are tracked in [#9](https://github.com/host39/milestones/issues/9) and [#7](https://github.com/host39/milestones/issues/7). |
 | Recurrence and Activity | Record next occurrence, last completion and total count for recurring work through [#26](https://github.com/host39/milestones/issues/26). Record item changes with actor, time and field changes for the activity timeline through [#31](https://github.com/host39/milestones/issues/31). |

@@ -1,7 +1,7 @@
 use uuid::Uuid;
 
-use crate::domains::hierarchy::entities::title;
-use crate::{DomainError, DomainResult, Edit, Presentation, Project, ProjectStatus, Record};
+use crate::domains::hierarchy::entities::{title, validate_presentation, validate_text};
+use crate::{DomainResult, Edit, Presentation, Project, ProjectStatus, Record};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Goal {
@@ -108,20 +108,6 @@ impl Goal {
         }
         counts
     }
-}
-
-fn validate_text(field: &str, text: &str) -> DomainResult<()> {
-    if text.contains('\0') {
-        return Err(
-            DomainError::validation("Remove null characters from the text.").with_field(field),
-        );
-    }
-    Ok(())
-}
-
-fn validate_presentation(presentation: &Presentation) -> DomainResult<()> {
-    validate_text("description", &presentation.description)?;
-    validate_text("icon", &presentation.icon)
 }
 
 #[cfg(test)]

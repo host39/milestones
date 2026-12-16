@@ -1,6 +1,6 @@
 use uuid::Uuid;
 
-use crate::domains::hierarchy::entities::title;
+use crate::domains::hierarchy::entities::{title, validate_presentation, validate_text};
 use crate::{
     DomainError, DomainResult, Edit, Goal, Presentation, Progress, Record, Schedule, Task,
     TaskDetails, TaskStatus,
@@ -13,114 +13,217 @@ pub enum ProjectStatus {
     Completed,
 }
 
-#[derive(Debug)]
-pub struct Project {
-    record: Record,
-    goal_id: Option<Uuid>,
-    title: String,
-    presentation: Presentation,
-    readme: String,
-    schedule: Schedule,
-    archived: bool,
-    status: ProjectStatus,
-    tasks: Vec<Task>,
+impl ProjectStatus {
+    fn check_move(self, next: Self) -> DomainResult<()> {
+        if self != next && (self == Self::Completed || next == Self::Completed) {
+            return Err(DomainError::business_rule(
+                "Complete all tasks to finish a project, or add or reopen a task to resume it.",
+                "PROJECT_COMPLETION",
+            ));
+        }
+        Ok(())
+    }
+
+    fn after_progress(self, progress: Progress) -> Self {
+        match (progress.done, progress.total) {
+            (0, 0) if self == Self::Completed => Self::Open,
+            (done, total) if total > 0 && done == total => Self::Completed,
+            _ if self == Self::Completed => Self::InProgress,
+            _ => self,
+        }
+    }
 }
 
-impl Project {
-    pub fn new(record: Record, name: &str, goal: Option<&Goal>) -> DomainResult<Self> {
-        if let Some(goal) = goal {
-            goal.record().require_live(record.owner())?;
-        }
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ProjectFields {
+    pub title: String,
+    pub presentation: Presentation,
+    pub readme: String,
+    pub schedule: Schedule,
+    pub archived: bool,
+}
+
+/// A persisted project can be edited without claiming its tasks have been loaded.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectHeader {
+    record: Record,
+    goal_id: Option<Uuid>,
+    fields: ProjectFields,
+    status: ProjectStatus,
+}
+
+fn live_goal(owner: Uuid, goal: Option<&Goal>) -> DomainResult<Option<Uuid>> {
+    if let Some(goal) = goal {
+        goal.record().require_live(owner)?;
+    }
+    Ok(goal.map(Goal::id))
+}
+
+impl ProjectHeader {
+    pub fn new(record: Record, goal: Option<&Goal>, fields: ProjectFields) -> DomainResult<Self> {
+        Self::restore(
+            record,
+            live_goal(record.owner(), goal)?,
+            fields,
+            ProjectStatus::Open,
+        )
+    }
+
+    /// Restore a stored status, including automatic completion, without a manual move.
+    pub fn restore(
+        record: Record,
+        goal_id: Option<Uuid>,
+        mut fields: ProjectFields,
+        status: ProjectStatus,
+    ) -> DomainResult<Self> {
+        validate_text("title", &fields.title)?;
+        fields.title = title(&fields.title)?;
+        validate_presentation(&fields.presentation)?;
+        validate_text("readme", &fields.readme)?;
         Ok(Self {
             record,
-            goal_id: goal.map(Goal::id),
-            title: title(name)?,
-            presentation: Presentation::default(),
-            readme: String::new(),
-            schedule: Schedule::default(),
-            archived: false,
-            status: ProjectStatus::Open,
-            tasks: Vec::new(),
+            goal_id,
+            fields,
+            status,
         })
     }
 
     pub fn id(&self) -> Uuid {
         self.record.id()
     }
-
     pub fn record(&self) -> &Record {
         &self.record
     }
-
-    pub fn delete(&mut self, edit: Edit) -> DomainResult<()> {
-        self.record
-            .delete(edit, self.tasks.iter_mut().flat_map(Task::records_mut))
-    }
-
-    pub fn set_goal(&mut self, edit: Edit, goal: Option<&Goal>) -> DomainResult<()> {
-        if let Some(goal) = goal {
-            goal.record().require_live(self.record.owner())?;
-        }
-        self.record
-            .replace(edit, &mut self.goal_id, goal.map(Goal::id))
-    }
-
     pub fn goal_id(&self) -> Option<Uuid> {
         self.goal_id
     }
-
-    pub fn title(&self) -> &str {
-        &self.title
+    pub fn fields(&self) -> &ProjectFields {
+        &self.fields
     }
-
-    pub fn presentation(&self) -> &Presentation {
-        &self.presentation
-    }
-
-    pub fn set_presentation(&mut self, edit: Edit, presentation: Presentation) -> DomainResult<()> {
-        self.record
-            .replace(edit, &mut self.presentation, presentation)
-    }
-
-    pub fn readme(&self) -> &str {
-        &self.readme
-    }
-
-    pub fn set_readme(&mut self, edit: Edit, readme: String) -> DomainResult<()> {
-        self.record.replace(edit, &mut self.readme, readme)
-    }
-
-    pub fn schedule(&self) -> Schedule {
-        self.schedule
-    }
-
-    pub fn set_schedule(&mut self, edit: Edit, schedule: Schedule) -> DomainResult<()> {
-        self.record.replace(edit, &mut self.schedule, schedule)
-    }
-
-    pub fn is_archived(&self) -> bool {
-        self.archived
-    }
-
-    pub fn set_archived(&mut self, edit: Edit, archived: bool) -> DomainResult<()> {
-        self.record.replace(edit, &mut self.archived, archived)
-    }
-
     pub fn status(&self) -> ProjectStatus {
         self.status
     }
 
+    pub fn update(
+        &mut self,
+        edit: Edit,
+        goal: Option<&Goal>,
+        fields: ProjectFields,
+        status: ProjectStatus,
+    ) -> DomainResult<()> {
+        self.status.check_move(status)?;
+        let goal_id = live_goal(self.record.owner(), goal)?;
+        let mut next = Self::restore(self.record, goal_id, fields, status)?;
+        next.record = self.record.checked(edit, *self != next)?;
+        *self = next;
+        Ok(())
+    }
+
+    /// The repository must tombstone live descendants in the same transaction.
+    pub fn delete(&mut self, edit: Edit) -> DomainResult<()> {
+        self.record.delete(edit, std::iter::empty())
+    }
+}
+
+#[derive(Debug)]
+pub struct Project {
+    header: ProjectHeader,
+    tasks: Vec<Task>,
+}
+
+impl Project {
+    pub fn new(record: Record, name: &str, goal: Option<&Goal>) -> DomainResult<Self> {
+        let fields = ProjectFields {
+            title: name.to_owned(),
+            ..ProjectFields::default()
+        };
+        Ok(Self {
+            header: ProjectHeader::new(record, goal, fields)?,
+            tasks: Vec::new(),
+        })
+    }
+
+    pub fn id(&self) -> Uuid {
+        self.header.record.id()
+    }
+
+    pub fn record(&self) -> &Record {
+        &self.header.record
+    }
+
+    pub fn delete(&mut self, edit: Edit) -> DomainResult<()> {
+        self.header
+            .record
+            .delete(edit, self.tasks.iter_mut().flat_map(Task::records_mut))
+    }
+
+    pub fn set_goal(&mut self, edit: Edit, goal: Option<&Goal>) -> DomainResult<()> {
+        let goal_id = live_goal(self.header.record.owner(), goal)?;
+        self.header
+            .record
+            .replace(edit, &mut self.header.goal_id, goal_id)
+    }
+
+    pub fn goal_id(&self) -> Option<Uuid> {
+        self.header.goal_id
+    }
+
+    pub fn title(&self) -> &str {
+        &self.header.fields.title
+    }
+
+    pub fn presentation(&self) -> &Presentation {
+        &self.header.fields.presentation
+    }
+
+    pub fn set_presentation(&mut self, edit: Edit, presentation: Presentation) -> DomainResult<()> {
+        validate_presentation(&presentation)?;
+        self.header
+            .record
+            .replace(edit, &mut self.header.fields.presentation, presentation)
+    }
+
+    pub fn readme(&self) -> &str {
+        &self.header.fields.readme
+    }
+
+    pub fn set_readme(&mut self, edit: Edit, readme: String) -> DomainResult<()> {
+        validate_text("readme", &readme)?;
+        self.header
+            .record
+            .replace(edit, &mut self.header.fields.readme, readme)
+    }
+
+    pub fn schedule(&self) -> Schedule {
+        self.header.fields.schedule
+    }
+
+    pub fn set_schedule(&mut self, edit: Edit, schedule: Schedule) -> DomainResult<()> {
+        self.header
+            .record
+            .replace(edit, &mut self.header.fields.schedule, schedule)
+    }
+
+    pub fn is_archived(&self) -> bool {
+        self.header.fields.archived
+    }
+
+    pub fn set_archived(&mut self, edit: Edit, archived: bool) -> DomainResult<()> {
+        self.header
+            .record
+            .replace(edit, &mut self.header.fields.archived, archived)
+    }
+
+    pub fn status(&self) -> ProjectStatus {
+        self.header.status
+    }
+
     /// Moving a project between planning columns never changes any task.
     pub fn move_to(&mut self, edit: Edit, status: ProjectStatus) -> DomainResult<()> {
-        if self.status != status
-            && (status == ProjectStatus::Completed || self.status == ProjectStatus::Completed)
-        {
-            return Err(DomainError::business_rule(
-                "Complete all tasks to finish a project, or add or reopen a task to resume it.",
-                "PROJECT_COMPLETION",
-            ));
-        }
-        self.record.replace(edit, &mut self.status, status)
+        self.header.status.check_move(status)?;
+        self.header
+            .record
+            .replace(edit, &mut self.header.status, status)
     }
 
     /// Includes tombstones for persistence and sync. Progress only counts live work.
@@ -146,23 +249,23 @@ impl Project {
     ) -> DomainResult<Uuid> {
         let record = self.new_child(edit, client_id)?;
         let task = Task::new(record, name)?;
-        self.record = self.record.checked(edit, true)?;
+        self.header.record = self.header.record.checked(edit, true)?;
         self.tasks.push(task);
         self.update_status();
         Ok(record.id())
     }
 
     pub fn remove_task(&mut self, edit: Edit) -> DomainResult<()> {
-        let next = self.record.related(edit)?;
+        let next = self.header.record.related(edit)?;
         self.task_mut(edit.id)?.remove(edit)?;
-        self.record = next;
+        self.header.record = next;
         self.update_status();
         Ok(())
     }
 
     /// Only membership and changes to done/total advance the immediate parent's revision.
     pub fn set_task_status(&mut self, edit: Edit, status: TaskStatus) -> DomainResult<()> {
-        let parent = self.record;
+        let parent = self.header.record;
         let task = self.task_mut(edit.id)?;
         let changes_progress = (task.status() == TaskStatus::Done) != (status == TaskStatus::Done);
         let next = if changes_progress {
@@ -171,7 +274,7 @@ impl Project {
             parent
         };
         task.set_status(edit, status)?;
-        self.record = next;
+        self.header.record = next;
         self.update_status();
         Ok(())
     }
@@ -215,11 +318,11 @@ impl Project {
     }
 
     fn new_child(&self, edit: Edit, client_id: Option<Uuid>) -> DomainResult<Record> {
-        self.record.require_live(edit.owner)?;
+        self.header.record.require_live(edit.owner)?;
         let record = Record::new(edit.owner, client_id, edit.at)?;
         if let Some(id) = client_id
             && (id == self.id()
-                || self.goal_id == Some(id)
+                || self.header.goal_id == Some(id)
                 || self.tasks.iter().any(|task| {
                     task.id() == id || task.subtasks().iter().any(|step| step.id() == id)
                 }))
@@ -239,16 +342,7 @@ impl Project {
     }
 
     fn update_status(&mut self) {
-        let progress = self.progress();
-        if progress.total > 0 && progress.done == progress.total {
-            self.status = ProjectStatus::Completed;
-        } else if self.status == ProjectStatus::Completed {
-            self.status = if progress.total == 0 {
-                ProjectStatus::Open
-            } else {
-                ProjectStatus::InProgress
-            };
-        }
+        self.header.status = self.header.status.after_progress(self.progress());
     }
 }
 
@@ -275,6 +369,78 @@ mod tests {
     use jiff::civil::date;
 
     use crate::{Estimate, Priority};
+
+    #[test]
+    fn header_edits_are_atomic_and_preserve_automatic_completion() -> DomainResult<()> {
+        let record = Record::sample();
+        let fields = ProjectFields {
+            title: "Walk".into(),
+            ..Default::default()
+        };
+        let mut header =
+            ProjectHeader::restore(record, None, fields.clone(), ProjectStatus::Completed)?;
+        let original = header.clone();
+        let edit = record.edit();
+        assert!(
+            header
+                .update(edit, None, fields.clone(), ProjectStatus::Open)
+                .is_err()
+        );
+        let mut invalid = fields.clone();
+        invalid.readme = "No\0".into();
+        assert!(
+            header
+                .update(edit, None, invalid, ProjectStatus::Completed)
+                .is_err()
+        );
+        assert_eq!(header, original);
+
+        let goal = Goal::new(Record::sample(), "Fitness")?;
+        let fields = ProjectFields {
+            title: "  Run  ".into(),
+            archived: true,
+            ..fields
+        };
+        header.update(edit, Some(&goal), fields.clone(), ProjectStatus::Completed)?;
+        assert_eq!(header.record().revision(), 2);
+        assert_eq!(header.goal_id(), Some(goal.id()));
+        assert_eq!(header.fields().title, "Run");
+        let saved = header.clone();
+        header.update(
+            header.record().edit(),
+            Some(&goal),
+            fields,
+            ProjectStatus::Completed,
+        )?;
+        assert_eq!(header, saved);
+        Ok(())
+    }
+
+    #[test]
+    fn headers_require_live_goals_and_portable_text() -> DomainResult<()> {
+        let fields = ProjectFields {
+            title: "Run".into(),
+            ..Default::default()
+        };
+        let mut goal = Goal::new(Record::sample(), "Fitness")?;
+        let foreign = Record::new(Uuid::from_u128(2), None, Timestamp::UNIX_EPOCH)?;
+        assert!(ProjectHeader::new(foreign, Some(&goal), fields.clone()).is_err());
+        goal.delete(goal.record().edit())?;
+        assert!(ProjectHeader::new(Record::sample(), Some(&goal), fields).is_err());
+        for (title, description, icon) in [("A\0", "", ""), ("A", "B\0", ""), ("A", "", "C\0")] {
+            let fields = ProjectFields {
+                title: title.into(),
+                presentation: Presentation {
+                    description: description.into(),
+                    icon: icon.into(),
+                    color: None,
+                },
+                ..Default::default()
+            };
+            assert!(ProjectHeader::new(Record::sample(), None, fields).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn child_edits_advance_only_the_rows_whose_values_or_progress_change() -> DomainResult<()> {
