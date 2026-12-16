@@ -34,6 +34,45 @@ impl ProjectStatus {
     }
 }
 
+/// Estimated points completed and planned across a project's live top-level tasks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WeightedProgress {
+    done_points: f64,
+    total_points: f64,
+}
+
+impl WeightedProgress {
+    pub fn new(done_points: f64, total_points: f64) -> DomainResult<Option<Self>> {
+        if !total_points.is_finite() || !(0.0..=total_points).contains(&done_points) {
+            return Err(DomainError::validation(
+                "Invalid estimated progress totals.",
+            ));
+        }
+        Ok(Self {
+            done_points,
+            total_points,
+        }
+        .present())
+    }
+
+    pub fn done_points(self) -> f64 {
+        self.done_points
+    }
+
+    pub fn total_points(self) -> f64 {
+        self.total_points
+    }
+
+    /// The share of estimated points completed, between 0 and 1.
+    pub fn fraction(self) -> f64 {
+        self.done_points / self.total_points
+    }
+
+    fn present(self) -> Option<Self> {
+        (self.total_points > 0.0).then_some(self)
+    }
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ProjectFields {
     pub title: String,
@@ -238,6 +277,22 @@ impl Project {
                 .filter(|task| !task.record().is_deleted())
                 .map(Task::status),
         )
+    }
+
+    pub fn weighted_progress(&self) -> Option<WeightedProgress> {
+        let mut progress = WeightedProgress {
+            done_points: 0.0,
+            total_points: 0.0,
+        };
+        for task in self.tasks.iter().filter(|task| !task.record().is_deleted()) {
+            if let Some(estimate) = task.details().estimate {
+                progress.total_points += estimate.points();
+                if task.status() == TaskStatus::Done {
+                    progress.done_points += estimate.points();
+                }
+            }
+        }
+        progress.present()
     }
 
     /// Additions check the parent's revision. Other edits target the child row.
@@ -653,6 +708,64 @@ mod tests {
         assert_eq!(project.schedule().start(), None);
         assert_eq!(project.tasks()[0].details().schedule.end(), None);
         assert_eq!(project.tasks()[0].subtasks()[0].details(), &warmup);
+        Ok(())
+    }
+
+    #[test]
+    fn weighted_progress_uses_positive_estimates_of_live_top_level_tasks() -> DomainResult<()> {
+        let mut project = Project::new(Record::sample(), "Race", None)?;
+        assert_eq!(project.weighted_progress(), None);
+        let unset = project.add_task(project.record().edit(), None, "Check route")?;
+        let zero = project.add_task(project.record().edit(), None, "Pack")?;
+        let details = |points| -> DomainResult<TaskDetails> {
+            Ok(TaskDetails {
+                estimate: Some(Estimate::new(points)?),
+                ..TaskDetails::default()
+            })
+        };
+        project.set_task_details(project.edit(zero), details(0.0)?)?;
+        let step = project.add_subtask(project.edit(unset), None, "Open map")?;
+        project.set_subtask_details(unset, project.edit(step), details(30.0)?)?;
+        project.set_subtask_status(unset, project.edit(step), TaskStatus::Done)?;
+        assert_eq!(project.weighted_progress(), None);
+
+        let done = project.add_task(project.record().edit(), None, "Warm up")?;
+        project.set_task_details(project.edit(done), details(1.25)?)?;
+        project.set_task_status(project.edit(done), TaskStatus::Done)?;
+        let todo = project.add_task(project.record().edit(), None, "Training run")?;
+        project.set_task_details(project.edit(todo), details(3.75)?)?;
+        let progress = project.weighted_progress().expect("positive estimates");
+        assert_eq!(progress.done_points(), 1.25);
+        assert_eq!(progress.total_points(), 5.0);
+        assert_eq!(progress.fraction(), 0.25);
+
+        project.remove_task(project.edit(todo))?;
+        assert_eq!(
+            project.weighted_progress(),
+            WeightedProgress::new(1.25, 1.25)?
+        );
+        assert_eq!(project.progress(), Progress { done: 1, total: 3 });
+        assert_eq!(project.status(), ProjectStatus::Open);
+        Ok(())
+    }
+
+    #[test]
+    fn weighted_progress_rejects_invalid_totals() -> DomainResult<()> {
+        for (done, total) in [
+            (-1.0, 1.0),
+            (1.0, 0.0),
+            (0.0, -1.0),
+            (0.0, f64::INFINITY),
+            (f64::NAN, 1.0),
+            (0.0, f64::NAN),
+        ] {
+            assert!(WeightedProgress::new(done, total).is_err());
+        }
+        assert_eq!(WeightedProgress::new(0.0, 0.0)?, None);
+        assert_eq!(
+            WeightedProgress::new(0.0, 1.25)?.map(WeightedProgress::fraction),
+            Some(0.0)
+        );
         Ok(())
     }
 

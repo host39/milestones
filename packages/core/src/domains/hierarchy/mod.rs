@@ -5,7 +5,7 @@ mod entities;
 pub use crate::domains::hierarchy::entities::{
     Edit, Estimate, Goal, Presentation, Priority, Progress, Project, ProjectCounts, ProjectFields,
     ProjectHeader, ProjectStatus, Record, Schedule, Subtask, Task, TaskDetails, TaskStatus,
-    WorkFields, WorkHeader, WorkParent,
+    WeightedProgress, WorkFields, WorkHeader, WorkParent,
 };
 
 mod dependencies;

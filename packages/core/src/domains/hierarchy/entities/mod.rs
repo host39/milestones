@@ -9,7 +9,7 @@ pub use crate::domains::hierarchy::entities::planning::{
     Estimate, Presentation, Priority, Schedule, TaskDetails,
 };
 pub use crate::domains::hierarchy::entities::project::{
-    Project, ProjectFields, ProjectHeader, ProjectStatus,
+    Project, ProjectFields, ProjectHeader, ProjectStatus, WeightedProgress,
 };
 pub use crate::domains::hierarchy::entities::record::{Edit, Record};
 pub use crate::domains::hierarchy::entities::task::{
