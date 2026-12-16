@@ -1,0 +1,83 @@
+// An update can move an edge between projects. Include its old endpoints so
+// neither cascade can select that edge while it is being redirected.
+macro_rules! projects {
+    () => {
+        "WITH previous(id) AS (
+             SELECT blocker_id FROM dependencies WHERE owner_id = $1 AND id = $4 AND active
+             UNION ALL
+             SELECT blocked_id FROM dependencies WHERE owner_id = $1 AND id = $4 AND active
+         )
+         SELECT r.id FROM projects p JOIN records r USING (owner_id, id, kind)
+         WHERE r.owner_id = $1 AND r.deleted_at IS NULL
+           AND (r.id IN ($2, $3) OR r.id IN (
+                SELECT COALESCE(w.project_id, previous.id) FROM previous
+                LEFT JOIN work_items w ON w.owner_id = $1 AND w.id = previous.id))
+         ORDER BY r.id "
+    };
+}
+pub(crate) use projects;
+
+macro_rules! live {
+    () => {
+        " FROM dependencies d JOIN records r USING (owner_id, id, kind)
+          JOIN records src ON src.owner_id = d.owner_id AND src.id = d.blocker_id
+          JOIN records dst ON dst.owner_id = d.owner_id AND dst.id = d.blocked_id
+          WHERE d.owner_id = $1 AND d.active AND r.deleted_at IS NULL
+            AND src.deleted_at IS NULL AND dst.deleted_at IS NULL "
+    };
+}
+
+macro_rules! edges {
+    () => {
+        concat!(
+            "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision,
+                    d.blocker_id, d.blocker_kind, d.blocked_id, d.blocked_kind",
+            live!()
+        )
+    };
+}
+
+pub(crate) const GET: &str = concat!(edges!(), "AND r.id = $2");
+pub(crate) const GRAPH: &str = edges!();
+pub(crate) const LIST: &str = concat!(edges!(), "ORDER BY r.id LIMIT $2 OFFSET $3");
+pub(crate) const COUNT: &str = concat!("SELECT COUNT(*)", live!());
+
+pub(crate) const INSERT_RECORD: &str =
+    "INSERT INTO records (owner_id, id, kind, created_at, updated_at)
+     VALUES ($1, $2, 'dependency', $3, $3)";
+pub(crate) const ADVANCE: &str =
+    "UPDATE records SET revision = revision + 1, updated_at = $4, deleted_at = $5
+     WHERE owner_id = $1 AND id = $2 AND kind = 'dependency' AND deleted_at IS NULL
+       AND revision = $3 AND updated_at <= $4";
+
+pub(crate) const INSERT: &str =
+    "INSERT INTO dependencies (owner_id, id, blocker_id, blocker_kind, blocked_id, blocked_kind)
+     VALUES ($1, $2, $3, $4, $5, $6)";
+pub(crate) const UPDATE: &str =
+    "UPDATE dependencies SET blocker_id = $3, blocker_kind = $4, blocked_id = $5, blocked_kind = $6
+     WHERE owner_id = $1 AND id = $2 AND active";
+
+// The deleted item plus all of its descendants. Include both directions and
+// count an internal edge once, even if both of its endpoints are removed.
+macro_rules! incident {
+    () => {
+        "WITH removed(id) AS (
+            SELECT id FROM records WHERE owner_id = $1 AND id = $2
+            UNION ALL
+            SELECT id FROM work_items WHERE owner_id = $1 AND project_id = $3
+              AND (project_id = $2 OR parent_id = $2)
+         )
+         SELECT id FROM dependencies WHERE owner_id = $1 AND active
+           AND (blocker_id IN (SELECT id FROM removed) OR blocked_id IN (SELECT id FROM removed))"
+    };
+}
+pub(crate) use incident;
+
+pub(crate) const CASCADE: &str = concat!(
+    "UPDATE records SET revision = revision + 1, updated_at = $4, deleted_at = $4
+     WHERE owner_id = $1 AND kind = 'dependency' AND deleted_at IS NULL
+       AND updated_at <= $4 AND revision < 9223372036854775807
+       AND id IN (",
+    incident!(),
+    ")"
+);

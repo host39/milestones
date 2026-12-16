@@ -7,7 +7,9 @@ use std::collections::{HashMap, HashSet};
 
 use uuid::Uuid;
 
-use crate::{DomainError, DomainResult, Edit, Project, Record, Subtask, Task};
+use crate::{
+    DomainError, DomainResult, Edit, Project, Record, Subtask, Task, WorkParent, WorkScope,
+};
 
 /// Resolve both endpoints from the current entities before changing an edge.
 #[derive(Clone, Copy, Debug)]
@@ -15,6 +17,32 @@ pub enum DependencyTarget<'a> {
     Project(&'a Project),
     Task(&'a Task),
     Subtask(&'a Subtask),
+}
+
+/// The complete path used to resolve a live endpoint before writing an edge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DependencyScope {
+    Project(Uuid),
+    Work(WorkScope),
+}
+
+impl DependencyScope {
+    pub fn project_id(self) -> Uuid {
+        match self {
+            Self::Project(id) => id,
+            Self::Work(work) => work.parent.project_id(),
+        }
+    }
+
+    pub fn target(self) -> DependencyId {
+        match self {
+            Self::Project(id) => DependencyId::Project(id),
+            Self::Work(work) => match work.parent {
+                WorkParent::Project(_) => DependencyId::Task(work.item_id),
+                WorkParent::Task { .. } => DependencyId::Subtask(work.item_id),
+            },
+        }
+    }
 }
 
 /// The item identity retained by an edge after validation.
@@ -51,14 +79,44 @@ impl Dependency {
         blocked: DependencyTarget<'_>,
         existing: &[Self],
     ) -> DomainResult<Self> {
-        record.require_live(record.owner())?;
-        let edge = Self {
+        Self::link(
             record,
-            blocker: blocker.resolve(record.owner())?,
-            blocked: blocked.resolve(record.owner())?,
-        };
+            blocker.resolve(record.owner())?,
+            blocked.resolve(record.owner())?,
+            existing,
+        )
+    }
+
+    pub fn restore(
+        record: Record,
+        blocker: DependencyId,
+        blocked: DependencyId,
+    ) -> DomainResult<Self> {
+        if blocker == blocked {
+            return Err(DomainError::validation("An item cannot block itself."));
+        }
+        Ok(Self {
+            record,
+            blocker,
+            blocked,
+        })
+    }
+
+    /// For storage adapters that have resolved both live endpoints under lock.
+    pub fn link(
+        record: Record,
+        blocker: DependencyId,
+        blocked: DependencyId,
+        existing: &[Self],
+    ) -> DomainResult<Self> {
+        record.require_live(record.owner())?;
+        let edge = Self::restore(record, blocker, blocked)?;
         edge.validate(existing, None)?;
         Ok(edge)
+    }
+
+    pub fn id(&self) -> Uuid {
+        self.record.id()
     }
 
     pub fn record(&self) -> &Record {
@@ -81,14 +139,24 @@ impl Dependency {
         blocked: DependencyTarget<'_>,
         existing: &[Self],
     ) -> DomainResult<()> {
-        let blocker = blocker.resolve(edit.owner)?;
-        let blocked = blocked.resolve(edit.owner)?;
+        self.retarget(
+            edit,
+            blocker.resolve(edit.owner)?,
+            blocked.resolve(edit.owner)?,
+            existing,
+        )
+    }
+
+    /// Use the current edge and owner graph from the same locked snapshot.
+    pub fn retarget(
+        &mut self,
+        edit: Edit,
+        blocker: DependencyId,
+        blocked: DependencyId,
+        existing: &[Self],
+    ) -> DomainResult<()> {
         let changed = self.blocker != blocker || self.blocked != blocked;
-        let next = Self {
-            record: self.record.checked(edit, changed)?,
-            blocker,
-            blocked,
-        };
+        let next = Self::restore(self.record.checked(edit, changed)?, blocker, blocked)?;
         next.validate(existing, Some(self))?;
         *self = next;
         Ok(())
@@ -99,10 +167,6 @@ impl Dependency {
     }
 
     fn validate(&self, existing: &[Self], previous: Option<&Self>) -> DomainResult<()> {
-        if self.blocker == self.blocked {
-            return Err(DomainError::validation("An item cannot block itself."));
-        }
-
         let mut outgoing: HashMap<DependencyId, Vec<DependencyId>> = HashMap::new();
         for edge in existing {
             if edge.record.owner() != self.record.owner() {

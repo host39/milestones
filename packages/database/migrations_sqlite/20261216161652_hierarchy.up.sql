@@ -6,7 +6,7 @@ CREATE TABLE records (
         AND substr(hex(id), 17, 1) IN ('8', '9', 'A', 'B')
     ),
     owner_id BLOB NOT NULL CHECK (length(owner_id) = 16 AND owner_id <> zeroblob(16)),
-    kind TEXT NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask', 'attachment', 'label', 'label_assignment')),
+    kind TEXT NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask', 'attachment', 'label', 'label_assignment', 'dependency')),
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL CHECK (updated_at >= created_at),
     deleted_at INTEGER CHECK (deleted_at IS NULL OR deleted_at = updated_at),
@@ -157,4 +157,29 @@ AFTER UPDATE OF deleted_at ON records
 FOR EACH ROW WHEN NEW.kind = 'label_assignment' AND OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL
 BEGIN
     UPDATE label_assignments SET active = 0 WHERE id = NEW.id;
+END;
+
+CREATE TABLE dependencies (
+    id BLOB NOT NULL PRIMARY KEY,
+    owner_id BLOB NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'dependency' CHECK (kind = 'dependency'),
+    blocker_id BLOB NOT NULL,
+    blocker_kind TEXT NOT NULL CHECK (blocker_kind IN ('project', 'task', 'subtask')),
+    blocked_id BLOB NOT NULL,
+    blocked_kind TEXT NOT NULL CHECK (blocked_kind IN ('project', 'task', 'subtask')),
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    CHECK (blocker_id <> blocked_id),
+    FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+    FOREIGN KEY (owner_id, blocker_id, blocker_kind) REFERENCES records (owner_id, id, kind),
+    FOREIGN KEY (owner_id, blocked_id, blocked_kind) REFERENCES records (owner_id, id, kind)
+) STRICT;
+
+CREATE UNIQUE INDEX dependencies_live_idx ON dependencies (owner_id, blocker_id, blocked_id) WHERE active;
+CREATE INDEX dependencies_blocked_idx ON dependencies (owner_id, blocked_id) WHERE active;
+
+CREATE TRIGGER deactivate_dependency
+AFTER UPDATE OF deleted_at ON records
+FOR EACH ROW WHEN NEW.kind = 'dependency' AND OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL
+BEGIN
+    UPDATE dependencies SET active = 0 WHERE owner_id = NEW.owner_id AND id = NEW.id;
 END;
