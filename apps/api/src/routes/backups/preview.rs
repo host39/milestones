@@ -1,3 +1,5 @@
+mod encrypted;
+
 use std::fs::File;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -24,6 +26,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(preview))
         .routes(routes!(merge))
+        .merge(encrypted::router())
 }
 
 fn invalid(error: PreviewError) -> HttpError {
@@ -146,6 +149,7 @@ async fn preview(
 }
 
 /// Add an unencrypted backup without replacing any existing record.
+/// Encrypted uploads are supported only by the encrypted preview endpoint.
 /// Accepts goals, projects, saved views, tasks, subtasks, attachments, labels,
 /// assignments, direct dependencies, manual view order, project fields,
 /// their options, iterations, task values and planning activity. Full archives
@@ -203,22 +207,8 @@ async fn verify<T: Send + 'static>(
     request: Request,
     check: impl FnOnce(File) -> Result<T, PreviewError> + Send + 'static,
 ) -> Result<(T, OwnedSemaphorePermit), HttpError> {
-    let permit = exporter
-        .uploads
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| HttpError::Status {
-            status: StatusCode::TOO_MANY_REQUESTS,
-            code: "PREVIEW_BUSY",
-            message: "A backup upload is already being processed. Try again later.",
-        })?;
-    let file = tokio::time::timeout(Duration::from_secs(300), receive(exporter, request))
-        .await
-        .map_err(|_| HttpError::Status {
-            status: StatusCode::REQUEST_TIMEOUT,
-            code: "UPLOAD_TIMEOUT",
-            message: "The backup upload took too long.",
-        })??;
+    let permit = acquire(exporter)?;
+    let file = upload(receive(exporter, request)).await?;
     tokio::task::spawn_blocking(move || {
         // Keep the slot through validation even after disconnection. A
         // cancelled handler drops the plan without starting a transaction.
@@ -246,4 +236,27 @@ fn summary(result: backup::Preview) -> Json<DetailsResponse<BackupPreviewDto>> {
             attachments: result.attachments,
         },
     })
+}
+
+// All preview and merge uploads share the same bounded scratch and parser slot.
+fn acquire(exporter: &Exporter) -> Result<OwnedSemaphorePermit, HttpError> {
+    exporter
+        .uploads
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| HttpError::Status {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "PREVIEW_BUSY",
+            message: "A backup upload is already being processed. Try again later.",
+        })
+}
+
+async fn upload<T>(receive: impl Future<Output = Result<T, HttpError>>) -> Result<T, HttpError> {
+    tokio::time::timeout(Duration::from_secs(300), receive)
+        .await
+        .map_err(|_| HttpError::Status {
+            status: StatusCode::REQUEST_TIMEOUT,
+            code: "UPLOAD_TIMEOUT",
+            message: "The backup upload took too long.",
+        })?
 }

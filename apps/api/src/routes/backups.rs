@@ -1,7 +1,6 @@
 mod preview;
 mod protected;
 
-use age::secrecy::{ExposeSecret, SecretString};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, RawQuery, State};
 use axum::http::StatusCode;
@@ -234,7 +233,7 @@ async fn ready(
         (status = 409, description = "Backup is not ready", body = ErrorResponse),
         (status = 413, description = "Request body too large", body = ErrorResponse),
         (status = 415, description = "Expected JSON", body = ErrorResponse),
-        (status = 429, description = "Another encrypted download is in progress", body = ErrorResponse),
+        (status = 429, description = "Another encrypted backup operation is in progress", body = ErrorResponse),
         (status = 503, description = "Storage disabled", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse)
     )
@@ -246,14 +245,7 @@ async fn encrypted(
     RawQuery(query): RawQuery,
     JsonBody(input): JsonBody<BackupPasswordRequest>,
 ) -> Result<impl IntoResponse, HttpError> {
-    let password = SecretString::from(input.password);
-    if !(1..=1024).contains(&password.expose_secret().chars().count()) {
-        return Err(
-            DomainError::validation("Enter a backup password of 1 to 1024 characters.")
-                .with_field("password")
-                .into(),
-        );
-    }
+    let password = protected::password(input.password)?;
     let (row, size, file) = ready(exporter(&state, query)?, caller.user_id, id).await?;
     let body = protected::download(file, size as u64, password).await?;
     Ok((
