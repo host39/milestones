@@ -580,3 +580,71 @@ test("Android keeps the draft when the stream alone is denied and stops reconnec
   expect(await stream(page)).toMatchObject({ bindings: 1, watches: 1 });
   expect(restores).toBe(2);
 });
+
+test("Android filters projects by goal and keeps an uncertain quick-add draft for review", async ({
+  page,
+}) => {
+  const goal = { id: "01994860-38b2-7123-8316-78234be12233", title: "Travel" };
+  const projectScopes: (string | undefined)[] = [];
+  const created: typeof task = { ...task, title: "Book a hotel", status: "todo", end: null };
+  const calls: object[] = [];
+  const malformed = Promise.withResolvers<{ code: string }>();
+  let verification: Promise<unknown> = Promise.resolve(account);
+  let tasks = [task];
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return verification;
+      case "plugin:reader|goals":
+        expect(args).toEqual({ origin, owner, offset: 0 });
+        return { items: [goal], total: 1 };
+      case "plugin:reader|projects":
+        projectScopes.push(args.goal);
+        return args.goal === "unassigned"
+          ? { items: [], total: 0 }
+          : { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        expect(args.project).toBe(project.id);
+        return { items: tasks, total: tasks.length };
+      case "plugin:reader|create":
+        calls.push(args);
+        if (calls.length === 1) return malformed.promise;
+        tasks = [created];
+        return created;
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Goals", exact: true }).click();
+  await page.getByRole("button", { name: goal.title }).click();
+  await expect(page.getByRole("heading", { name: goal.title })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Lisbon/ })).toBeVisible();
+  await page.getByRole("button", { name: "Unassigned", exact: true }).click();
+  await expect(page.getByText("No active projects")).toBeVisible();
+  await page.getByRole("button", { name: "All Projects", exact: true }).click();
+  await page.getByRole("button", { name: /Lisbon/ }).click();
+  await page.getByRole("button", { name: "New Task" }).click();
+  await page.getByLabel("Task Name").fill(created.title);
+  await page.getByRole("button", { name: "Create Task" }).click();
+  await expect.poll(() => calls.length).toBe(1);
+  const check = Promise.withResolvers<unknown>();
+  verification = check.promise;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.getByRole("status")).toContainText("Checking your session");
+  await expect(page.getByLabel("Task Name")).toHaveCount(0);
+  // Native revision validation can fail with INVALID after the server commits.
+  malformed.resolve({ code: "INVALID" });
+  check.resolve(account);
+  await expect(page.getByRole("alert")).toContainText("Couldn’t confirm the save");
+  await expect(page.getByLabel("Task Name")).toHaveValue(created.title);
+  await expect(page.getByRole("button", { name: "Create Task" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Review Tasks", exact: true }).click();
+  await page.getByRole("button", { name: "Review Task Draft" }).click();
+  await expect(page.getByLabel("Task Name")).toHaveValue(created.title);
+  expect(calls).toEqual([{ origin, owner, project: project.id, title: created.title }]);
+  await page.getByRole("button", { name: "Create Again" }).click();
+  await expect(page.getByRole("heading", { name: created.title })).toBeVisible();
+  expect(calls).toHaveLength(2);
+  expect(projectScopes).toEqual(expect.arrayContaining([undefined, "unassigned", goal.id]));
+});

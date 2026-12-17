@@ -233,6 +233,11 @@ public final class ReaderPlugin extends Plugin {
     }
 
     @Command
+    public void goals(Invoke invoke) {
+        run(invoke, args -> page(args, Server.Route.GOALS));
+    }
+
+    @Command
     public void projects(Invoke invoke) {
         run(invoke, args -> page(args, Server.Route.PROJECTS));
     }
@@ -266,20 +271,59 @@ public final class ReaderPlugin extends Plugin {
         return row;
     }
 
+    private static JSObject goal(Session session, JSONObject item) throws Exception {
+        return new JSObject().put("id", session.display(text(item, "id", 36)))
+                .put("title", session.display(text(item, "title", 1024)));
+    }
+
     private JSObject page(JSONObject args, Server.Route route) throws Exception {
         Server server = selected(args);
         Session session = session(server, args);
         boolean tasks = route == Server.Route.TASKS;
         String project = tasks ? text(args, "project", 36) : null;
-        JSONObject page = new JSONObject(server.request(route, session, null, project, args.getInt("offset")));
+        String goal = route == Server.Route.PROJECTS && args.has("goal") ? text(args, "goal", 36) : null;
+        JSONObject page = new JSONObject(server.page(route, session, project, args.getInt("offset"), goal));
         session.check(server.origin, session.owner);
         JSONArray items = page.getJSONArray("items");
         if (items.length() > 20) throw new Server.Failure("RESPONSE");
         JSONArray rows = new JSONArray();
         for (int i = 0; i < items.length(); i++) {
-            rows.put(row(session, items.getJSONObject(i), project));
+            JSONObject item = items.getJSONObject(i);
+            if (goal != null && !(goal.equals("unassigned") ? JSONObject.NULL.equals(item.get("goalId"))
+                    : goal.equals(item.get("goalId")))) throw new Server.Failure("RESPONSE");
+            rows.put(route == Server.Route.GOALS ? goal(session, item) : row(session, item, project));
         }
         return new JSObject().put("items", rows).put("total", page.getInt("total"));
+    }
+
+    @Command
+    public void create(Invoke invoke) {
+        long started = lifecycle;
+        run(invoke, args -> {
+            if (paused || started != lifecycle) throw new Server.Failure("BUSY");
+            Server server = selected(args);
+            Session session = session(server, args);
+            String project = text(args, "project", 36);
+            String title = text(args, "title", 320);
+            if (title.codePointCount(0, title.length()) > 160 || title.trim().isEmpty()
+                    || title.codePoints().anyMatch(Character::isISOControl))
+                throw new Server.Failure("TITLE");
+            Server.Reply current = server.project(session, project);
+            JSONObject parent = new JSONObject(current.body).getJSONObject("data");
+            if (!project.equals(parent.get("id"))) throw new Server.Failure("RESPONSE");
+            if (!Boolean.FALSE.equals(parent.get("archived"))) throw new Server.Failure("CONFLICT");
+            String revision = text(parent, "revision", 19);
+            current.check(revision);
+            String body = new JSONObject().put("title", title).toString();
+            if (paused || started != lifecycle) throw new Server.Failure("BUSY");
+            Server.Reply created = server.create(session, project, body, revision);
+            session.check(server.origin, session.owner);
+            JSONObject data = new JSONObject(created.body).getJSONObject("data");
+            created.checkCreated(project, text(data, "id", 36), text(data, "revision", 19));
+            if (!title.equals(data.get("title")) || !"todo".equals(data.get("status")))
+                throw new Server.Failure("RESPONSE");
+            return row(session, data, project);
+        });
     }
 
     @Command
