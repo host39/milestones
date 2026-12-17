@@ -6,11 +6,11 @@ use std::io::{Read, Seek};
 use jiff::civil::Date;
 use milestones_core::{
     Attachment, AttachmentFields, AttachmentTarget, BackupEvent, BackupField, BackupRank,
-    Dependency, DependencyId, Estimate, FieldOption, Goal, Label, LabelAssignment, LabelFields,
-    LabelScope, MergeDraft, MergePlan, Presentation, Priority, ProjectField, ProjectFields,
-    ProjectHeader, ProjectStatus, ProjectView, Record, Schedule, SortDirection, TaskDetails,
-    TaskSort, TaskSortField, TaskStatus, ViewLayout, ViewSort, WorkFields, WorkHeader, WorkParent,
-    WorkScope,
+    BackupTombstone, Dependency, DependencyId, Estimate, FieldOption, Goal, Label, LabelAssignment,
+    LabelFields, LabelScope, MergeDraft, MergePlan, Presentation, Priority, ProjectField,
+    ProjectFields, ProjectHeader, ProjectStatus, ProjectView, Record, Schedule, SortDirection,
+    TaskDetails, TaskSort, TaskSortField, TaskStatus, ViewLayout, ViewSort, WorkFields, WorkHeader,
+    WorkParent, WorkScope,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -38,6 +38,7 @@ pub(crate) fn plan(
         "tasks",
         "viewTaskOrder",
         "activity",
+        "tombstones",
         "labels",
         "labelAssignments",
         "dependencies",
@@ -71,13 +72,11 @@ pub(crate) fn plan(
             {
                 return Err(Error::Limit);
             }
-            // Never drop a deleted target or a board setting that this
-            // transaction cannot yet persist, even as preview evolves.
-            if (name == "activity" && row["deleted"] == true)
-                || (name == "views"
-                    && row
-                        .get("boardColumnFieldId")
-                        .is_some_and(|id| !id.is_null()))
+            // Never drop a board setting that this transaction cannot yet persist.
+            if name == "views"
+                && row
+                    .get("boardColumnFieldId")
+                    .is_some_and(|id| !id.is_null())
             {
                 return Err(Error::Unsupported);
             }
@@ -150,6 +149,7 @@ fn append(
             rank: number(&row["rank"])?,
         }),
         "attachments" => draft.attachments.push(attachment(owner, row)?),
+        "tombstones" => draft.tombstones.push(tombstone(owner, row)?),
         "activity" => draft.history.push(event(row)?),
         _ => return None,
     }
@@ -293,7 +293,7 @@ fn header(owner: Uuid, row: &Row) -> Option<Record> {
         row["createdAt"].as_str()?.parse().ok()?,
         row["updatedAt"].as_str()?.parse().ok()?,
         number(&row["revision"])?,
-        None,
+        row.get("deletedAt").and_then(|t| t.as_str()?.parse().ok()),
     )
     .ok()
 }
@@ -456,6 +456,25 @@ fn sort(row: &Row) -> Option<ViewSort> {
         levels.push(TaskSort { field, direction });
     }
     ViewSort::new(levels).ok()
+}
+
+fn tombstone(owner: Uuid, row: &Row) -> Option<BackupTombstone> {
+    let record = header(owner, row)?;
+    Some(match row["kind"].as_str()? {
+        "goal" => BackupTombstone::Goal(record),
+        "project" => BackupTombstone::Project(record),
+        "task" => {
+            BackupTombstone::Work(WorkParent::Project(id(row["projectId"].as_str()?)?), record)
+        }
+        "subtask" => BackupTombstone::Work(
+            WorkParent::Task {
+                project_id: id(row["projectId"].as_str()?)?,
+                task_id: id(row["parentId"].as_str()?)?,
+            },
+            record,
+        ),
+        _ => return None,
+    })
 }
 
 fn event(row: &Row) -> Option<BackupEvent> {

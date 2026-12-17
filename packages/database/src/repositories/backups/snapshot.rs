@@ -157,6 +157,22 @@ const COLLECTIONS: &[(&str, &str)] = &[
         JOIN records r ON r.owner_id = v.owner_id AND r.id = v.view_id AND r.deleted_at IS NULL
         WHERE v.owner_id = $1 AND ($2::uuid[] IS NULL OR v.project_id = ANY($2)) ORDER BY v.view_id, v.rank, v.task_id) item"#,
     ),
+    // Only full exports include deleted history. Use native scope where
+    // present, otherwise retain the imported path without any deleted text.
+    (
+        "tombstones",
+        r#"SELECT row_to_json(item)::text FROM (
+        SELECT r.id, r.kind, r.revision::text, r.created_at AS "createdAt",
+          r.updated_at AS "updatedAt", r.deleted_at AS "deletedAt",
+          COALESCE(w.project_id,d.project_id) AS "projectId",
+          COALESCE(w.parent_id,d.parent_id) AS "parentId"
+        FROM records r
+        LEFT JOIN work_items w USING (owner_id,id,kind)
+        LEFT JOIN deleted_work_scope d USING (owner_id,id,kind)
+        WHERE r.owner_id = $1 AND $2::uuid[] IS NULL AND r.deleted_at IS NOT NULL
+          AND r.kind IN ('goal','project','task','subtask')
+        ORDER BY r.id) item"#,
+    ),
     (
         "activity",
         r#"SELECT row_to_json(item)::text FROM (

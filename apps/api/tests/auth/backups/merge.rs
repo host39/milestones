@@ -19,7 +19,7 @@ use crate::attachments::{downloaded, upload};
 use crate::backups::{
     AUDIT, IMAGE, PATH, inspect_fields, project_id, run_export, sprints, team_options,
 };
-use crate::resources::{Client, FIRST, sessions_with_storage};
+use crate::resources::{Client, FIRST, hidden, sessions_with_storage};
 use crate::tasks::{SECOND, create_item};
 use crate::{Reply, data, request, send};
 
@@ -50,11 +50,44 @@ async fn fixture(owner: &Client<'_>) -> String {
         json!({"title":"Water"}),
     )
     .await;
+    deleted_fixture(owner, &project).await;
     graph(owner, &project, &task, &leaf).await;
     custom_fields(owner, &project, &task).await;
     let file = upload(owner, &format!("{leaf}/attachments"), "photo.png", IMAGE).await;
     assert_eq!(file.status, StatusCode::CREATED);
     file.headers[LOCATION].to_str().unwrap().to_owned()
+}
+
+async fn deleted_fixture(owner: &Client<'_>, live_project: &str) {
+    let goal = crate::projects::goal(owner).await;
+    let project = crate::tasks::project(owner).await;
+    let (task, _) = create_item(
+        owner,
+        &format!("{project}/tasks"),
+        FIRST,
+        json!({"title":"PrivateDiscardedTask","description":"DiscardedNotes"}),
+    )
+    .await;
+    create_item(
+        owner,
+        &format!("{task}/subtasks"),
+        FIRST,
+        json!({"title":"PrivateDiscardedSubtask"}),
+    )
+    .await;
+    let tag = revision(owner, live_project).await;
+    let (removed, _) = create_item(
+        owner,
+        &format!("{live_project}/tasks"),
+        &tag,
+        json!({"title":"DiscardedSibling"}),
+    )
+    .await;
+    for path in [format!("/api/v1/goals/{goal}"), project, removed] {
+        let tag = revision(owner, &path).await;
+        let reply = owner.write("DELETE", &path, Some(&tag), Value::Null).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    }
 }
 
 async fn revision(owner: &Client<'_>, path: &str) -> String {
@@ -279,12 +312,85 @@ async fn reject_invalid_graph(destination: &Client<'_>, original: &[u8]) -> Resu
             .unwrap();
         value["iterationId"] = missing;
     })?;
-    for bytes in [cycle, dangling, wrong_field] {
+    let (wrong_parent, _) = independent(original, |rows| {
+        let other_project = rows["projects"][0]["id"].clone();
+        let leaf = rows["tombstones"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["kind"] == "subtask")
+            .unwrap();
+        leaf["projectId"] = other_project;
+    })?;
+    let (missing_deletion, _) = independent(original, |rows| {
+        let last = rows["activity"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["deleted"] == true)
+            .unwrap();
+        last["deleted"] = json!(false);
+        last["title"] = json!(true);
+    })?;
+    for bytes in [cycle, dangling, wrong_field, wrong_parent, missing_deletion] {
         let reply = merge(destination, &bytes).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
         assert_eq!(reply.body["code"], "INVALID_BACKUP_DATA");
     }
     Ok(())
+}
+
+async fn deleted_history(owner: &Client<'_>, other: &Client<'_>, actor: Uuid, rows: &Value) {
+    let items = rows["tombstones"].as_array().unwrap();
+    assert_eq!(items.len(), 5);
+    let text = rows.to_string();
+    for secret in [
+        "PrivateDiscardedTask",
+        "PrivateDiscardedSubtask",
+        "DiscardedNotes",
+        "DiscardedSibling",
+    ] {
+        assert!(!text.contains(secret));
+    }
+    for item in items {
+        let id = item["id"].as_str().unwrap();
+        let project = item["projectId"].as_str();
+        let path = match item["kind"].as_str().unwrap() {
+            "goal" => format!("/api/v1/goals/{id}"),
+            "project" => format!("/api/v1/projects/{id}"),
+            "task" => format!("/api/v1/projects/{}/tasks/{id}", project.unwrap()),
+            "subtask" => {
+                let task = item["parentId"].as_str().unwrap();
+                let wrong = format!(
+                    "/api/v1/projects/{}/tasks/{task}/subtasks/{id}/activity",
+                    rows["projects"][0]["id"].as_str().unwrap()
+                );
+                assert_eq!(owner.get(&wrong).await.status, StatusCode::NOT_FOUND);
+                format!(
+                    "/api/v1/projects/{}/tasks/{task}/subtasks/{id}",
+                    project.unwrap()
+                )
+            }
+            _ => panic!("unexpected deleted kind"),
+        };
+        hidden(owner, &path).await;
+        let history = format!("{path}/activity");
+        assert_eq!(other.get(&history).await.status, StatusCode::NOT_FOUND);
+        let reply = owner.get(&history).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        let events = reply.body["items"].as_array().unwrap();
+        assert_eq!(events.len().to_string(), item["revision"].as_str().unwrap());
+        assert_eq!(events[0]["action"], "created");
+        let last = events.last().unwrap();
+        assert_eq!(last["actorUserId"], actor.to_string());
+        assert_eq!(last["action"], "deleted");
+        assert_eq!(last["occurredAt"], item["deletedAt"]);
+        assert_eq!(last["changedFields"], json!(["deletedAt"]));
+    }
+    assert_eq!(
+        owner.get("/api/v1/search?q=discarded").await.body["total"],
+        0
+    );
 }
 
 async fn visible_fields(destination: &Client<'_>, rows: &Value) {
@@ -424,6 +530,8 @@ async fn merge_preserves_records_relations_history_and_search(
     assert_eq!(destination.get(&audit).await.body["total"], 0);
     let empty: bool = sqlx::query_scalar(
         "SELECT NOT EXISTS (SELECT FROM records WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM deleted_work_scope WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM record_activity WHERE owner_id=$1)
         AND NOT EXISTS (SELECT FROM project_fields WHERE owner_id=$1)
         AND NOT EXISTS (SELECT FROM project_field_options WHERE owner_id=$1)
         AND NOT EXISTS (SELECT FROM project_field_iterations WHERE owner_id=$1)
@@ -456,6 +564,7 @@ async fn merge_preserves_records_relations_history_and_search(
     storage.reconcile().await?;
     assert!(target.exists() && !pending.exists());
     downloaded(&destination, &restored_path, IMAGE, FIRST, "photo%2Epng").await;
+    deleted_history(&destination, &source, actor, &expected).await;
     visible_graph(&destination, &expected).await;
     visible_fields(&destination, &expected).await;
     let after = destination.get("/api/v1/changes").await.body;

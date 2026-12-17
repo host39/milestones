@@ -25,6 +25,7 @@ DROP TRIGGER immutable_record_activity ON record_activity;
 DROP FUNCTION reject_activity_change();
 DROP TABLE record_activity;
 DROP TABLE goals;
+DROP TABLE deleted_work_scope;
 DROP TABLE records;
 DROP TABLE scheduled_jobs;
 DROP TABLE backup_exports;

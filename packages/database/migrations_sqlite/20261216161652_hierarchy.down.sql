@@ -26,4 +26,5 @@ DROP TRIGGER immutable_activity_delete;
 DROP TRIGGER immutable_activity_update;
 DROP TABLE record_activity;
 DROP TABLE goals;
+DROP TABLE deleted_work_scope;
 DROP TABLE records;

@@ -528,6 +528,20 @@ async fn scoped_fixture(owner: &Client<'_>, first: &str, second: &str, excluded:
     .await;
     let photo = upload(owner, &format!("{task}/attachments"), "photo.png", IMAGE).await;
     assert_eq!(photo.status, StatusCode::CREATED);
+    let (removed, _) = create_item(
+        owner,
+        &format!("{second}/tasks"),
+        FIRST,
+        json!({"title":"removed-selected-task"}),
+    )
+    .await;
+    assert_eq!(
+        owner
+            .write("DELETE", &removed, Some(FIRST), Value::Null)
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
     let shared = crate::labels::create(owner, None).await;
     let link = owner
         .write(
@@ -654,6 +668,14 @@ async fn inspect_selection(
     assert_eq!(manifest["attachments"], json!([]));
     let rows: Value = serde_json::from_reader(zip.by_name("data.json")?)?;
     assert_eq!(rows["attachments"], json!([]));
+    assert_eq!(rows["tombstones"], json!([]));
+    assert!(
+        rows["activity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["deleted"] == false)
+    );
     assert_eq!(rows["goals"][0]["id"], goal);
     assert_eq!(rows["labels"][0]["name"], "Review");
     assert_eq!(

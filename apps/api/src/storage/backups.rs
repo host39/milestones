@@ -176,7 +176,7 @@ impl Serialize for Rows<'_> {
         let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
         for row in self.0 {
             let mut item: Value = serde_json::from_str(row).map_err(S::Error::custom)?;
-            for key in ["createdAt", "updatedAt", "occurredAt"] {
+            for key in ["createdAt", "updatedAt", "deletedAt", "occurredAt"] {
                 if let Some(time) = item.get_mut(key) {
                     let micros = time
                         .as_i64()

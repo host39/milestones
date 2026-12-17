@@ -5,7 +5,7 @@ mod fields;
 use std::net::IpAddr;
 
 use milestones_core::{
-    AttachmentTarget, DomainError, DomainResult, MergeDraft, MergePlan, title_key,
+    AttachmentTarget, BackupTombstone, DomainError, DomainResult, MergeDraft, MergePlan, title_key,
 };
 use sqlx::{Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
@@ -109,7 +109,7 @@ impl PgBackupRepository {
         let records = plan.records().collect::<Vec<_>>();
         for batch in records.chunks(BATCH) {
             let mut insert = QueryBuilder::<Postgres>::new(
-                "INSERT INTO records (owner_id, id, kind, revision, created_at, updated_at) ",
+                "INSERT INTO records (owner_id, id, kind, revision, created_at, updated_at, deleted_at) ",
             );
             insert.push_values(batch, |mut row, (kind, record)| {
                 row.push_bind(owner)
@@ -117,7 +117,8 @@ impl PgBackupRepository {
                     .push_bind(*kind)
                     .push_bind(record.revision())
                     .push_bind(record.created_at().as_microsecond())
-                    .push_bind(record.updated_at().as_microsecond());
+                    .push_bind(record.updated_at().as_microsecond())
+                    .push_bind(record.deleted_at().map(|at| at.as_microsecond()));
             });
             insert.push(" ON CONFLICT (id) DO NOTHING");
             if insert.build().execute(&mut *tx).await?.rows_affected() != batch.len() as u64 {
@@ -130,6 +131,7 @@ impl PgBackupRepository {
         fields::insert(&mut tx, owner, data).await?;
         links(&mut tx, owner, data).await?;
         attachments(&mut tx, owner, data).await?;
+        deleted_paths(&mut tx, owner, data).await?;
         history(&mut tx, owner, data).await?;
         index(&mut tx, owner, &prepared.documents).await?;
         // The authenticated caller owns the validated plan. The upload
@@ -339,12 +341,37 @@ async fn work_items(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result
     Ok(())
 }
 
+async fn deleted_paths(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> {
+    let paths = data
+        .tombstones
+        .iter()
+        .filter_map(|item| match item {
+            BackupTombstone::Work(parent, record) => Some((*parent, record.id(), item.header().0)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    for batch in paths.chunks(BATCH) {
+        let mut insert = QueryBuilder::<Postgres>::new(
+            "INSERT INTO deleted_work_scope (owner_id,id,kind,project_id,parent_id) ",
+        );
+        insert.push_values(batch.iter().copied(), |mut row, (parent, id, kind)| {
+            row.push_bind(owner)
+                .push_bind(id)
+                .push_bind(kind)
+                .push_bind(parent.project_id())
+                .push_bind(parent.task_id());
+        });
+        insert.build().execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
 async fn history(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> {
     for batch in data.history.chunks(BATCH) {
         let mut insert = QueryBuilder::<Postgres>::new(
             "INSERT INTO record_activity (owner_id, user_id, record_id, kind, revision, occurred_at,
              title,description,icon,color,sort_order,goal_link,readme,start_date,end_date,archived,
-             status,progress,views,priority,estimate,tracked_minutes,fields,custom_fields) "
+             status,progress,views,priority,estimate,tracked_minutes,fields,custom_fields,deleted) "
         );
         insert.push_values(batch, |mut row, event| {
             row.push_bind(owner)
@@ -372,6 +399,7 @@ async fn history(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()
                 "trackedMinutes",
                 "fields",
                 "customFields",
+                "deleted",
             ] {
                 row.push_bind(event.changes.contains(&field));
             }

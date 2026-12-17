@@ -17,6 +17,22 @@ CREATE TABLE records (
   FOREIGN KEY (owner_id) REFERENCES auth.users (id) ON DELETE NO ACTION NOT DEFERRABLE
 );
 
+-- Imported deletion history has no work_items content. Retain only the
+-- scoped activity path, with references to live or deleted identities.
+CREATE TABLE deleted_work_scope (
+    id uuid PRIMARY KEY NOT NULL,
+    owner_id uuid NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('task', 'subtask')),
+    project_id uuid NOT NULL,
+    project_kind TEXT NOT NULL DEFAULT 'project' CHECK (project_kind = 'project'),
+    parent_id uuid,
+    parent_kind TEXT NOT NULL DEFAULT 'task' CHECK (parent_kind = 'task'),
+    CHECK ((kind = 'task') = (parent_id IS NULL)),
+    FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+    FOREIGN KEY (owner_id, project_id, project_kind) REFERENCES records (owner_id, id, kind),
+    FOREIGN KEY (owner_id, parent_id, parent_kind) REFERENCES records (owner_id, id, kind)
+);
+
 CREATE TABLE goals (
   sort_order  bigint  NOT NULL DEFAULT 0 CHECK (sort_order BETWEEN 0 AND 4294967295),
   color       integer CHECK (color BETWEEN 0 AND 16777215),

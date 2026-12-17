@@ -95,6 +95,14 @@ impl FieldIndex {
         Some(())
     }
 
+    pub(super) fn has_project(&self, id: Uuid) -> bool {
+        self.projects.contains(&id)
+    }
+
+    pub(super) fn has_task(&self, id: Uuid, project: Uuid) -> bool {
+        self.tasks.get(&id) == Some(&project)
+    }
+
     pub(super) fn valid_subtask_parents(&self) -> bool {
         self.subtasks
             .iter()

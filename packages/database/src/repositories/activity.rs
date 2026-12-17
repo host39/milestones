@@ -12,7 +12,12 @@ const ACTIVITY_COUNT: &str = "SELECT
     FROM records WHERE owner_id = $1 AND id = $2 AND kind = $3
       AND (kind NOT IN ('task','subtask') OR EXISTS (
           SELECT 1 FROM work_items w WHERE w.owner_id = $1 AND w.id = $2
-            AND w.project_id = $4 AND w.parent_id IS NOT DISTINCT FROM $5))";
+            AND w.project_id = $4 AND w.parent_id IS NOT DISTINCT FROM $5)
+        OR (deleted_at IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM work_items w WHERE w.owner_id = $1 AND w.id = $2)
+          AND EXISTS (
+          SELECT 1 FROM deleted_work_scope d WHERE d.owner_id = $1 AND d.id = $2
+            AND d.kind = $3 AND d.project_id = $4 AND d.parent_id IS NOT DISTINCT FROM $5)))";
 const ACTIVITY: &str = "SELECT revision, occurred_at, user_id, title, description, icon,
     color, sort_order, goal_link, readme, start_date, end_date, archived, status, progress, views, deleted,
     priority, estimate, tracked_minutes, fields, custom_fields

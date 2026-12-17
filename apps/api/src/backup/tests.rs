@@ -445,7 +445,7 @@ fn merge_requires_complete_scoped_references_and_history() {
     }
     let mut deleted = rows.clone();
     deleted["activity"][0]["deleted"] = json!(true);
-    assert!(matches!(check(&deleted), Err(PreviewError::Unsupported)));
+    assert!(matches!(check(&deleted), Err(PreviewError::Data)));
     let mut large = rows;
     large["tasks"][0]["description"] = json!("a".repeat(64 * 1024 + 1));
     assert!(matches!(check(&large), Err(PreviewError::Limit)));
@@ -600,4 +600,57 @@ fn merge_resolves_only_live_values_in_the_declared_field() {
         *invalid.pointer_mut(path).unwrap() = value;
         assert!(matches!(check(&invalid), Err(PreviewError::Data)), "{path}");
     }
+}
+
+#[test]
+fn deleted_task_preserves_terminal_history_without_joining_live_work() {
+    let owner = Uuid::now_v7();
+    let check = |rows: &Value| {
+        merge::plan(Cursor::new(package(rows, |_| {}, None)), owner, |_, _| {
+            Ok(None)
+        })
+    };
+    let mut rows = merge_rows();
+    let at = "2024-02-01T00:00:00Z";
+    let later = "2024-02-02T00:00:00Z";
+    rows["tombstones"] = json!([{
+        "id":key(4),"kind":"task","projectId":key(1),"parentId":null,
+        "revision":"2","createdAt":at,"updatedAt":later,"deletedAt":later
+    }]);
+    let mut created = rows["activity"][1].clone();
+    created["recordId"] = json!(key(4));
+    let mut deleted = created.clone();
+    deleted["occurredAt"] = json!(later);
+    deleted["revision"] = json!("2");
+    deleted["deleted"] = json!(true);
+    deleted["title"] = json!(false);
+    deleted["description"] = json!(false);
+    rows["activity"]
+        .as_array_mut()
+        .unwrap()
+        .extend([created, deleted]);
+    let (summary, plan) = check(&rows).unwrap();
+    assert_eq!(summary.tasks, 1);
+    assert_eq!(plan.data().work.len(), 1);
+    assert_eq!(plan.records().filter(|(_, r)| r.is_deleted()).count(), 1);
+    for (path, value) in [
+        ("/tombstones", json!([])),
+        ("/tombstones/0/id", json!(key(2))),
+        ("/tombstones/0/kind", json!("subtask")),
+        ("/tombstones/0/projectId", json!(key(2))),
+        ("/tombstones/0/revision", json!("3")),
+        ("/tombstones/0/deletedAt", json!(at)),
+        ("/activity/3/deleted", json!(false)),
+        ("/activity/3/title", json!(true)),
+        ("/activity/3/occurredAt", json!(at)),
+        ("/viewTaskOrder/0/taskId", json!(key(4))),
+    ] {
+        let mut invalid = rows.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        assert!(matches!(check(&invalid), Err(PreviewError::Data)), "{path}");
+    }
+    let selected = package(&rows, |m| m["projects"] = json!([key(1)]), None);
+    assert_eq!(preview(Cursor::new(selected)), Err(PreviewError::Data));
+    rows["tombstones"][0]["title"] = json!("not an archive field");
+    assert!(matches!(check(&rows), Err(PreviewError::Data)));
 }

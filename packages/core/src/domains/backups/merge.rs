@@ -18,6 +18,23 @@ pub struct BackupRank {
     pub rank: i64,
 }
 
+pub enum BackupTombstone {
+    Goal(Record),
+    Project(Record),
+    Work(WorkParent, Record),
+}
+
+impl BackupTombstone {
+    pub fn header(&self) -> (&'static str, Record) {
+        match *self {
+            Self::Goal(record) => ("goal", record),
+            Self::Project(record) => ("project", record),
+            Self::Work(WorkParent::Project(_), record) => ("task", record),
+            Self::Work(WorkParent::Task { .. }, record) => ("subtask", record),
+        }
+    }
+}
+
 pub struct BackupEvent {
     pub id: Uuid,
     pub kind: &'static str,
@@ -91,6 +108,7 @@ pub struct MergeDraft {
     pub attachments: Vec<(Uuid, Attachment)>,
     pub ranks: Vec<BackupRank>,
     pub history: Vec<BackupEvent>,
+    pub tombstones: Vec<BackupTombstone>,
 }
 
 pub struct MergePlan {
@@ -166,6 +184,7 @@ impl MergeDraft {
         }
         self.references()?;
         self.validate_dependencies()?;
+        self.validate_tombstones(owner, &mut records)?;
         self.activity(&records)?;
         Some(MergePlan {
             owner,
@@ -336,6 +355,56 @@ impl MergeDraft {
         outgoing.is_empty().then_some(())
     }
 
+    // Tombstones may only participate in historical paths. All references
+    // from the live graph have already been resolved against live entities.
+    fn validate_tombstones(
+        &self,
+        owner: Uuid,
+        records: &mut BTreeMap<Uuid, (&'static str, Record)>,
+    ) -> Option<()> {
+        let mut tasks: HashMap<_, _> = self
+            .work
+            .iter()
+            .filter_map(|(parent, item)| {
+                parent
+                    .task_id()
+                    .is_none()
+                    .then_some((item.id(), parent.project_id()))
+            })
+            .collect();
+        for tombstone in &self.tombstones {
+            let (kind, record) = tombstone.header();
+            if record.owner() != owner
+                || !record.is_deleted()
+                || record.revision() < 2
+                || !precise(record.created_at())
+                || !precise(record.updated_at())
+                || records.insert(record.id(), (kind, record)).is_some()
+            {
+                return None;
+            }
+            if let BackupTombstone::Work(WorkParent::Project(project), _) = tombstone {
+                tasks.insert(record.id(), *project);
+            }
+        }
+        for item in &self.tombstones {
+            if let BackupTombstone::Work(parent, record) = item {
+                let project = parent.project_id();
+                let (kind, container) = records.get(&project)?;
+                if *kind != "project" || !contains_time(container, record) {
+                    return None;
+                }
+                if let Some(task) = parent.task_id()
+                    && (tasks.get(&task) != Some(&project)
+                        || !contains_time(&records.get(&task)?.1, record))
+                {
+                    return None;
+                }
+            }
+        }
+        Some(())
+    }
+
     fn activity(&mut self, records: &BTreeMap<Uuid, (&str, Record)>) -> Option<()> {
         self.history
             .sort_unstable_by_key(|entry| (entry.id, entry.revision));
@@ -353,6 +422,8 @@ impl MergeDraft {
                     || !precise(event.at)
                     || event.at < at
                     || (revision == 1 && event.at != at)
+                    || event.changes.contains(&"deleted")
+                        != (record.is_deleted() && revision == record.revision())
                     || !event.valid_changes()
                 {
                     return None;
@@ -367,10 +438,18 @@ impl MergeDraft {
     }
 }
 
+fn contains_time(parent: &Record, child: &Record) -> bool {
+    parent.created_at() <= child.created_at()
+        && parent
+            .deleted_at()
+            .is_none_or(|at| child.updated_at() <= at)
+}
+
 impl BackupEvent {
     fn valid_changes(&self) -> bool {
         !self.changes.is_empty()
             && self.changes.iter().all(|&field| match field {
+                "deleted" => self.changes.len() == 1,
                 "title" | "description" => true,
                 "icon" | "color" => matches!(self.kind, "goal" | "project"),
                 "sortOrder" => self.kind != "project",
