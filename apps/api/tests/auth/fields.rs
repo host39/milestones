@@ -496,6 +496,8 @@ async fn iteration_batches_are_append_only_and_assignable(pool: DbPool) {
     assert_eq!(page.headers[ETAG], THIRD);
     assert_eq!(page.body, json!({"items":items,"total":3}));
     assert_eq!(owner.get(&value_path).await.body, json!({"data":value}));
+    rename_and_reset(&owner, &other, &path, &items[0]).await;
+    assert_eq!(owner.get(&value_path).await.body, json!({"data":value}));
     filter_next_iteration(&owner, &parent, &path, &value_path, &task).await;
 }
 
@@ -506,11 +508,14 @@ async fn filter_next_iteration(
     value_path: &str,
     task: &str,
 ) {
+    let existing = owner.get(calendar).await;
+    assert_eq!(existing.status, StatusCode::OK);
+    let revision = existing.headers[ETAG].to_str().expect("field ETag");
     let choices = owner
         .write(
             "POST",
             calendar,
-            Some(THIRD),
+            Some(revision),
             json!({"firstDate":"9999-12-31","count":1,"durationDays":1}),
         )
         .await;
@@ -541,4 +546,43 @@ async fn filter_next_iteration(
         .get(&format!("{list}?filter=-iteration%3A%40next"))
         .await;
     assert_eq!(complement.body["total"], 0);
+}
+
+async fn rename_and_reset(
+    owner: &Client<'_>,
+    other: &Client<'_>,
+    calendar: &str,
+    original: &Value,
+) {
+    let id = original["id"].as_str().expect("cycle ID");
+    let path = format!("{calendar}/{id}");
+    failure(
+        &other
+            .write("PUT", &path, Some(THIRD), json!({"name":"Private"}))
+            .await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    assert_eq!(
+        owner
+            .write("PUT", &path, Some(THIRD), json!({}))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    let named = owner
+        .write("PUT", &path, Some(THIRD), json!({"name":"  Sprint 1  "}))
+        .await;
+    assert_eq!(named.status, StatusCode::OK);
+    assert_eq!(named.headers[ETAG], FOURTH);
+    let mut expected = original.clone();
+    expected["name"] = json!("Sprint 1");
+    assert_eq!(named.body, json!({"data":expected}));
+    assert_eq!(owner.get(calendar).await.body["items"][0], expected);
+    let reset = owner
+        .write("PUT", &path, Some(FOURTH), json!({"name":null}))
+        .await;
+    assert_eq!(reset.status, StatusCode::OK);
+    assert_eq!(reset.headers[ETAG], "\"5\"");
+    assert_eq!(reset.body, json!({"data":original}));
 }

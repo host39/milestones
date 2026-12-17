@@ -41,6 +41,22 @@ impl FieldService {
         self.fields.append_iterations(project, edit, batch).await
     }
 
+    pub async fn rename_iteration(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        iteration: Uuid,
+        name: Option<&str>,
+    ) -> DomainResult<(i64, Iteration)> {
+        let edit = Edit {
+            at: instant(edit.at)?,
+            ..edit
+        };
+        self.fields
+            .rename_iteration(project, edit, iteration, name)
+            .await
+    }
+
     pub async fn options(
         &self,
         owner: Uuid,

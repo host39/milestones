@@ -149,6 +149,7 @@ CREATE TABLE project_field_options (
 
 -- Link each cycle to its predecessor's inclusive end, ruling out overlaps and missing cycles.
 CREATE TABLE project_field_iterations (
+    name TEXT CHECK (length(name) BETWEEN 1 AND 64 AND name = trim(name) AND instr(name, char(0)) = 0),
     ordinal INTEGER NOT NULL CHECK (ordinal BETWEEN 1 AND 3652059),
     previous_ordinal INTEGER GENERATED ALWAYS AS (NULLIF(ordinal - 1, 0)) STORED,
     duration_days INTEGER NOT NULL CHECK (duration_days BETWEEN 1 AND 366),

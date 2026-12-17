@@ -166,6 +166,18 @@ pub struct IterationDto {
     pub last_date: String,
     #[schema(minimum = 1, maximum = 366)]
     pub duration_days: i32,
+    #[schema(required, min_length = 1, max_length = 64)]
+    pub name: Option<String>,
+}
+
+/// Set a custom display name or use null to restore the ordinal label.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct RenameIterationRequest {
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schema(required, min_length = 1, max_length = 64)]
+    pub name: Option<String>,
 }
 
 /// Append cycles after the last saved one. The first date is inclusive.

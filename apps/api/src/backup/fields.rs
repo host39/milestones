@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use jiff::{Span, civil::Date};
-use milestones_core::{FieldType, FieldValue};
+use milestones_core::{FieldType, FieldValue, Iteration};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -133,6 +133,11 @@ impl FieldIndex {
         let start = row["firstDate"].as_str()?.parse::<Date>().ok()?;
         let end = row["lastDate"].as_str()?.parse::<Date>().ok()?;
         let days = row["durationDays"].as_u64()?;
+        if let Some(name) = row["name"].as_str()
+            && Iteration::normalize_name(name).ok() != Some(name)
+        {
+            return None;
+        }
         if start.year() < 1
             || !(1..=366).contains(&days)
             || start.checked_add(Span::new().days(days as i32 - 1)).ok()? != end

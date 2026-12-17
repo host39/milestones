@@ -998,6 +998,7 @@ async fn iterations(
     let initial = edit(field.record(), 3);
     let items = start_calendar(fields, id, initial, other).await?;
     assert_iteration_assignment(
+        projects,
         fields,
         id,
         edit(task.record(), 4),
@@ -1006,7 +1007,7 @@ async fn iterations(
         &items,
     )
     .await?;
-    assert_archived_calendar(projects, fields, id, initial).await
+    assert_archived_calendar(projects, fields, id, initial, items[0].id).await
 }
 
 async fn start_calendar(
@@ -1051,6 +1052,7 @@ async fn start_calendar(
 }
 
 async fn assert_iteration_assignment(
+    projects: &ProjectService,
     fields: &FieldService,
     id: Uuid,
     set: Edit,
@@ -1071,6 +1073,7 @@ async fn assert_iteration_assignment(
     );
     assert_eq!(fields.set_value(id, field, set, Some(&selected)).await?, 2);
     extend_calendar(fields, id, initial, items).await?;
+    assert_iteration_names(projects, fields, id, initial, &items[0]).await?;
     assert_eq!(
         fields.value(owner, id, set.id, field).await?,
         (2, Some(selected))
@@ -1098,6 +1101,7 @@ async fn assert_archived_calendar(
     fields: &FieldService,
     id: Uuid,
     initial: Edit,
+    cycle: Uuid,
 ) -> DomainResult<()> {
     let owner = initial.owner;
     let current = projects.get(owner, id).await?;
@@ -1110,6 +1114,14 @@ async fn assert_archived_calendar(
             },
         )
         .await?;
+    assert_eq!(
+        fields
+            .rename_iteration(id, initial, cycle, None)
+            .await
+            .unwrap_err()
+            .code(),
+        "PROJECT_ARCHIVED"
+    );
     let next = Edit {
         expected_revision: 3,
         at: at(8),
@@ -1195,5 +1207,79 @@ async fn extend_calendar(
         )
         .await?;
     assert_eq!(tail.items, appended);
+    Ok(())
+}
+
+async fn assert_iteration_names(
+    projects: &ProjectService,
+    fields: &FieldService,
+    project: Uuid,
+    field: Edit,
+    original: &Iteration,
+) -> DomainResult<()> {
+    let before = projects.get(field.owner, project).await?;
+    let change = Edit {
+        expected_revision: 3,
+        at: at(6),
+        ..field
+    };
+    let fail = Edit {
+        at: at(99),
+        ..change
+    };
+    assert_eq!(
+        fields
+            .rename_iteration(project, fail, original.id, Some("Rollback"))
+            .await
+            .unwrap_err()
+            .code(),
+        "INTERNAL_ERROR"
+    );
+    let (revision, unchanged) = fields
+        .iterations(field.owner, project, field.id, PaginationOptions::default())
+        .await?;
+    assert_eq!(revision, 3);
+    assert_eq!(&unchanged.items[0], original);
+
+    let (revision, named) = fields
+        .rename_iteration(project, change, original.id, Some("  Launch  "))
+        .await?;
+    let expected = Iteration {
+        name: Some("Launch".into()),
+        ..(*original).clone()
+    };
+    assert_eq!((revision, &named), (4, &expected));
+    assert_eq!(
+        fields
+            .rename_iteration(project, change, original.id, None)
+            .await
+            .unwrap_err()
+            .code(),
+        "STALE_REVISION"
+    );
+    let current = Edit {
+        expected_revision: 4,
+        ..change
+    };
+    assert_eq!(
+        fields
+            .rename_iteration(project, current, original.id, Some("Launch"))
+            .await?,
+        (4, named)
+    );
+    let after = projects.get(field.owner, project).await?;
+    assert_eq!(after.record().revision(), before.record().revision() + 1);
+    let history = projects
+        .activity(field.owner, project, PaginationOptions::default())
+        .await?;
+    let last = history.items.last().expect("rename history");
+    assert_eq!(last.revision, after.record().revision());
+    assert_eq!(last.changed_fields, ["fields"]);
+    assert_eq!(
+        fields
+            .rename_iteration(project, current, original.id, None)
+            .await?,
+        (5, (*original).clone())
+    );
     Ok(())
 }

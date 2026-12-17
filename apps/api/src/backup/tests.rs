@@ -191,13 +191,14 @@ fn scoped_fields() -> Value {
     let cycle = |n, ordinal, start: &str, end: &str| {
         json!({
             "id":key(n),"projectId":key(1),"fieldId":key(5),"fieldType":"iteration",
-            "ordinal":ordinal,"firstDate":start,"lastDate":end,"durationDays":2
+            "ordinal":ordinal,"firstDate":start,"lastDate":end,"durationDays":2,"name":null
         })
     };
     rows["fieldIterations"] = json!([
         cycle(9, 1, "2024-02-28", "2024-02-29"),
         cycle(10, 2, "2024-03-02", "2024-03-03")
     ]);
+    rows["fieldIterations"][0]["name"] = json!("First sprint");
     rows["fieldValues"] = json!([
         {"projectId":key(1),"taskId":key(2),"fieldId":key(3),"fieldType":"single_select",
          "textValue":null,"dateValue":null,"numberValue":null,"optionId":key(7),"iterationId":null},
@@ -222,6 +223,7 @@ fn choices_and_iterations_must_belong_to_the_exported_project_and_field() {
         ("/fieldIterations/0/ordinal", json!(0)),
         ("/fieldIterations/0/firstDate", json!("2023-02-29")),
         ("/fieldIterations/0/durationDays", json!(1)),
+        ("/fieldIterations/0/name", json!(" leading")),
         ("/fieldIterations/1/ordinal", json!(3)),
         ("/fieldIterations/1/firstDate", json!("2024-02-29")),
         ("/tasks/0/projectId", json!(key(14))),

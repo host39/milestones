@@ -49,7 +49,7 @@ pub use crate::project::{CreateProjectRequest, PatchProjectRequest, ProjectDto, 
 pub use crate::project_field::{
     AppendIterationsRequest, CreateFieldRequest, FieldDto, FieldOptionDto, FieldOptionInput,
     FieldOptionsDto, FieldTypeDto, FieldValueDto, IterationBatchDto, IterationDto,
-    PatchFieldRequest, ReplaceFieldOptionsRequest,
+    PatchFieldRequest, RenameIterationRequest, ReplaceFieldOptionsRequest,
 };
 pub use crate::search::SearchHitDto;
 pub use crate::task::{

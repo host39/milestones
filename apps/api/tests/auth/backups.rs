@@ -107,6 +107,15 @@ async fn sprints(client: &Client<'_>, parent: &str, revision: &str) -> (String, 
     let selected = cycles.body["data"]["iterations"][0]["id"]
         .as_str()
         .expect("iteration ID");
+    let renamed = client
+        .write(
+            "PUT",
+            &format!("{path}/iterations/{selected}"),
+            Some(SECOND),
+            json!({"name":"Seed sprint"}),
+        )
+        .await;
+    assert_eq!(renamed.status, StatusCode::OK);
     (data(&field, "id").to_owned(), selected.to_owned())
 }
 
@@ -183,10 +192,11 @@ fn inspect_fields(data: &Value) {
         data["fieldIterations"][0],
         json!({
             "id":assignment["iterationId"],"projectId":sprint["projectId"],"fieldId":sprint["id"],
-            "fieldType":"iteration","ordinal":1,"firstDate":"2024-02-28","lastDate":"2024-02-29","durationDays":2
+            "fieldType":"iteration","ordinal":1,"firstDate":"2024-02-28","lastDate":"2024-02-29","durationDays":2,"name":"Seed sprint"
         })
     );
     assert_eq!(data["fieldIterations"][1]["firstDate"], "2024-03-02");
+    assert!(data["fieldIterations"][1]["name"].is_null());
     let team = lookup("fields", "single_select");
     let selected = lookup("fieldValues", "single_select");
     assert_eq!(selected["taskId"], data["tasks"][0]["id"]);

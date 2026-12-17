@@ -68,7 +68,7 @@ const COLLECTIONS: &[(&str, &str)] = &[
         "fieldIterations",
         r#"SELECT row_to_json(item)::text FROM (
         SELECT i.id, i.project_id AS "projectId", i.field_id AS "fieldId", i.field_type AS "fieldType",
-          i.ordinal, i.first_date AS "firstDate", i.last_date AS "lastDate", i.duration_days AS "durationDays"
+          i.ordinal, i.first_date AS "firstDate", i.last_date AS "lastDate", i.duration_days AS "durationDays", i.name
         FROM project_field_iterations i
         JOIN records f ON f.owner_id = i.owner_id AND f.id = i.field_id
           AND f.kind = 'project_field' AND f.deleted_at IS NULL

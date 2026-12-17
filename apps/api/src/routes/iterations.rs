@@ -6,17 +6,19 @@ use axum::{
 };
 use milestones_contracts::{
     AppendIterationsRequest, DetailsResponse, ErrorResponse, IterationBatchDto, IterationDto,
-    ListResponse,
+    ListResponse, RenameIterationRequest,
 };
 use milestones_core::{DomainError, Iteration, IterationBatch};
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::config::AppState;
-use crate::routes::input::{FieldIds, IfMatch, Page, calendar_date};
+use crate::routes::input::{FieldIds, IfMatch, IterationIds, Page, calendar_date};
 
 pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(list, append))
+    OpenApiRouter::new()
+        .routes(routes!(list, append))
+        .routes(routes!(rename))
 }
 
 fn dto(item: Iteration) -> IterationDto {
@@ -26,6 +28,7 @@ fn dto(item: Iteration) -> IterationDto {
         first_date: item.first_date.to_string(),
         last_date: item.last_date.to_string(),
         duration_days: item.duration_days,
+        name: item.name,
     }
 }
 
@@ -121,5 +124,53 @@ async fn append(
         StatusCode::CREATED,
         [(ETAG, format!("\"{revision}\""))],
         Json(DetailsResponse { data }),
+    ))
+}
+
+#[utoipa::path(
+    put, path = "/api/v1/projects/{projectId}/fields/{fieldId}/iterations/{iterationId}", tag = "fields",
+    operation_id = "renameFieldIteration",
+    security(("bearerAuth" = [])),
+    params(
+        ("projectId" = String, Path, format = "uuid"),
+        ("fieldId" = String, Path, format = "uuid"),
+        ("iterationId" = String, Path, format = "uuid"),
+        ("If-Match" = String, Header, description = "Current field ETag")
+    ),
+    request_body = RenameIterationRequest,
+    responses(
+        (status = 200, description = "Cycle with the current field ETag. A null name uses its ordinal label.", body = DetailsResponse<IterationDto>, headers(("ETag" = String))),
+        (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Project, field or cycle not found", body = ErrorResponse),
+        (status = 412, description = "Stale field revision", body = ErrorResponse),
+        (status = 422, description = "Business rule violation", body = ErrorResponse),
+        (status = 428, description = "If-Match required", body = ErrorResponse),
+        (status = 413, description = "Request too large", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn rename(
+    State(state): State<AppState>,
+    caller: Caller,
+    ids: IterationIds,
+    condition: IfMatch,
+    JsonBody(input): JsonBody<RenameIterationRequest>,
+) -> Result<impl IntoResponse, HttpError> {
+    let edit = condition.edit(caller.user_id, ids.field_id);
+    let (revision, item) = state
+        .fields
+        .rename_iteration(
+            ids.project_id,
+            edit,
+            ids.iteration_id,
+            input.name.as_deref(),
+        )
+        .await?;
+    Ok((
+        [(ETAG, format!("\"{revision}\""))],
+        Json(DetailsResponse { data: dto(item) }),
     ))
 }
