@@ -32,6 +32,7 @@ import {
   OwnerMismatch,
   PlanningDataError,
   patchTask,
+  patchTasks,
   replaceWipLimits,
   setRoadmapTaskDates,
   type TaskSelection,
@@ -560,25 +561,38 @@ export function usePlanning(
     );
   }
 
-  async function saveChange(operation: (signal: AbortSignal) => Promise<unknown>) {
-    if (!canSaveChanges()) return;
-    const request = new AbortController();
-    const verified = getConnection();
+  async function write(
+    request: AbortController,
+    operation: (signal: AbortSignal) => Promise<unknown>
+  ) {
     writing.current = request;
     setStatus("saving");
-    let failure: { error: unknown } | undefined;
     try {
       await operation(request.signal);
     } catch (error) {
-      failure = { error };
+      return { error };
     } finally {
       writing.current = null;
     }
+  }
+
+  async function saveChange(
+    operation: (signal: AbortSignal) => Promise<unknown>,
+    { requireRefresh = false } = {}
+  ) {
+    if (!canSaveChanges()) return;
+    const request = new AbortController();
+    const verified = getConnection();
+    const failure = await write(request, operation);
     if (request.signal.aborted) return;
     if (failure && unauthorized(failure.error)) return expire();
-    if (failure) setStatus("ready");
-    if (!failure || verified !== getConnection()) await refresh();
-    return failure;
+    if (failure) {
+      setStatus("ready");
+      if (verified !== getConnection()) await refresh();
+      return failure;
+    }
+    const refreshed = await refresh();
+    if (requireRefresh && !refreshed) return { error: new PlanningDataError() };
   }
 
   function saveTaskChange(task: TaskDto, operation: (signal: AbortSignal) => Promise<unknown>) {
@@ -605,6 +619,37 @@ export function usePlanning(
   async function changeTask(task: TaskDto, changes: PatchTaskRequest) {
     const failure = await saveTaskChange(task, (signal) => patchTask(task, changes, signal));
     if (failure) return { initial: task, failure: { changes, error: failure.error } };
+  }
+
+  async function changeTasks(
+    view: ViewDto,
+    selected: TaskDto[],
+    changes: Partial<Pick<TaskDto, "status" | "priority">>
+  ) {
+    if (
+      !canSaveChanges() ||
+      !data ||
+      data.view?.id !== view.id ||
+      data.view.revision !== view.revision ||
+      view.id !== viewId ||
+      view.layout !== "table" ||
+      view.projectId !== projectId
+    )
+      return { error: new PlanningDataError() };
+
+    const current = new Map(data.tasks.map((row) => [row.id, row.revision]));
+    if (
+      selected.some(
+        (row) =>
+          row.projectId !== projectId ||
+          row.parentTaskId !== null ||
+          current.get(row.id) !== row.revision
+      )
+    )
+      return { error: new PlanningDataError() };
+    return saveChange((signal) => patchTasks(projectId, selected, changes, signal), {
+      requireRefresh: true,
+    });
   }
 
   function changeRoadmapDates(
@@ -661,6 +706,7 @@ export function usePlanning(
     refresh,
     expire,
     changeTask,
+    changeTasks,
     changeRoadmapDates,
     moveTask,
     moveColumn,

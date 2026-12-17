@@ -36,6 +36,7 @@ type Props = {
   editingView?: "new" | ViewDto;
   editView: (view?: "new" | ViewDto) => void;
   changeTask: ReturnType<typeof usePlanning>["changeTask"];
+  changeTasks: ReturnType<typeof usePlanning>["changeTasks"];
   changeRoadmapDates: ReturnType<typeof usePlanning>["changeRoadmapDates"];
   moveTask: ReturnType<typeof usePlanning>["moveTask"];
   moveColumn: ReturnType<typeof usePlanning>["moveColumn"];
@@ -81,6 +82,7 @@ export function ProjectViews({
   editingView,
   editView,
   changeTask,
+  changeTasks,
   changeRoadmapDates,
   moveTask,
   moveColumn,
@@ -144,6 +146,8 @@ export function ProjectViews({
           <p className="empty">No tasks match this filter.</p>
         ) : (
           <ProjectLayout
+            key={filter}
+            changeTasks={changeTasks}
             view={view}
             archived={project.archived}
             disabled={disabled}
@@ -195,6 +199,7 @@ function ProjectLayout({
   roadmapDependencies,
   edit,
   changeTask,
+  changeTasks,
   changeRoadmapDates,
   moveTask,
   moveColumn,
@@ -206,6 +211,7 @@ function ProjectLayout({
   | "writeAccess"
   | "edit"
   | "changeTask"
+  | "changeTasks"
   | "changeRoadmapDates"
   | "moveTask"
   | "moveColumn"
@@ -316,6 +322,9 @@ function ProjectLayout({
   }
   return (
     <ProjectTable
+      key={String(archived)}
+      writeAccess={writeAccess}
+      changeTasks={changeTasks}
       view={view}
       tasks={tasks}
       edit={edit}

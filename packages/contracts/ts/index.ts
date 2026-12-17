@@ -37,6 +37,7 @@ import type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 import type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
 import type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
 import type { PatchTaskRequest } from "@contracts/generated/PatchTaskRequest";
+import type { PatchTasksRequest } from "@contracts/generated/PatchTasksRequest";
 import type { PatchViewRequest } from "@contracts/generated/PatchViewRequest";
 import type { ProgressDto } from "@contracts/generated/ProgressDto";
 import type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
@@ -92,6 +93,7 @@ export type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 export type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
 export type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
 export type { PatchTaskRequest } from "@contracts/generated/PatchTaskRequest";
+export type { PatchTasksRequest } from "@contracts/generated/PatchTasksRequest";
 export type { PatchViewRequest } from "@contracts/generated/PatchViewRequest";
 export type { PriorityDto } from "@contracts/generated/PriorityDto";
 export type { ProgressDto } from "@contracts/generated/ProgressDto";
@@ -598,6 +600,21 @@ export const patchTaskRequestSchema = taskFields
   .partial()
   .refine(hasChanges)
   .refine(orderedDates) satisfies z.ZodType<PatchTaskRequest>;
+
+export const taskBatchLimit = 50;
+export const patchTasksRequestSchema = z
+  .strictObject({
+    items: z
+      .array(z.strictObject({ id: record.id, revision: record.revision }))
+      .min(1)
+      .max(taskBatchLimit)
+      .refine((items) => new Set(items.map(({ id }) => id.toLowerCase())).size === items.length),
+    status: taskStatus.optional(),
+    priority: taskFields.shape.priority.optional(),
+  })
+  .refine(
+    ({ status, priority }) => status !== undefined || priority !== undefined
+  ) satisfies z.ZodType<PatchTasksRequest>;
 
 const count = z.int().nonnegative();
 export const numberStatsSchema = z
