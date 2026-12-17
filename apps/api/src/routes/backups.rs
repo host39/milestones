@@ -1,5 +1,7 @@
 mod preview;
+mod protected;
 
+use age::secrecy::{ExposeSecret, SecretString};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, RawQuery, State};
 use axum::http::StatusCode;
@@ -10,7 +12,8 @@ use axum::response::IntoResponse;
 use axum::{Extension, Json};
 use futures_util::stream;
 use milestones_contracts::{
-    BackupDto, BackupStatusDto, DetailsResponse, ErrorResponse, ExportRequest,
+    BackupDto, BackupPasswordRequest, BackupStatusDto, DetailsResponse, ErrorResponse,
+    ExportRequest,
 };
 use milestones_core::{BackupProjects, DomainError};
 use milestones_database::repositories::Backup;
@@ -29,7 +32,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(enqueue))
         .merge(preview::router())
         .routes(routes!(status))
-        .routes(routes!(download))
+        .routes(routes!(download, encrypted))
 }
 
 fn exporter(state: &AppState, query: Option<String>) -> Result<&Exporter, HttpError> {
@@ -168,24 +171,7 @@ async fn download(
     BackupId(id): BackupId,
     RawQuery(query): RawQuery,
 ) -> Result<impl IntoResponse, HttpError> {
-    let exporter = exporter(&state, query)?;
-    let row = exporter.repository.get(caller.user_id, id).await?;
-    let (Some(artifact), Some(size)) = (row.artifact, row.size_bytes) else {
-        return Err(HttpError::Status {
-            status: StatusCode::CONFLICT,
-            message: "The backup is not ready.",
-            code: "BACKUP_NOT_READY",
-        });
-    };
-    let file = match exporter.open(artifact, size).await {
-        Ok(file) => file,
-        Err(error) => {
-            // A replacement may have retired the row and unlinked the file
-            // between lookup and open. Keep actual storage failures distinct.
-            exporter.repository.get(caller.user_id, id).await?;
-            return Err(error.into());
-        }
-    };
+    let (row, size, file) = ready(exporter(&state, query)?, caller.user_id, id).await?;
     let bytes = stream::try_unfold(file, |mut file| async move {
         let mut buffer = Vec::with_capacity(64 * 1024);
         let count = file.read_buf(&mut buffer).await?;
@@ -205,5 +191,83 @@ async fn download(
             (X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
         ],
         Body::from_stream(bytes),
+    ))
+}
+
+async fn ready(
+    exporter: &Exporter,
+    owner: Uuid,
+    id: Uuid,
+) -> Result<(Backup, i64, tokio::fs::File), HttpError> {
+    let row = exporter.repository.get(owner, id).await?;
+    let (Some(artifact), Some(size)) = (row.artifact, row.size_bytes) else {
+        return Err(HttpError::Status {
+            status: StatusCode::CONFLICT,
+            message: "The backup is not ready.",
+            code: "BACKUP_NOT_READY",
+        });
+    };
+    let file = match exporter.open(artifact, size).await {
+        Ok(file) => file,
+        Err(error) => {
+            // A replacement may have retired the row and unlinked the file
+            // between lookup and open. Keep actual storage failures distinct.
+            exporter.repository.get(owner, id).await?;
+            return Err(error.into());
+        }
+    };
+    Ok((row, size, file))
+}
+
+/// Encrypt an existing ready ZIP for this download only. The server retains
+/// its original ZIP. Losing the password makes the downloaded file unreadable.
+#[utoipa::path(
+    post, path = "/api/v1/backups/{backupId}/download", tag = "backups", operation_id = "downloadEncryptedBackup",
+    security(("bearerAuth" = [])), params(("backupId" = String, Path, format = "uuid")),
+    request_body = BackupPasswordRequest,
+    responses(
+        (status = 200, description = "Binary age file", body = [u8], content_type = "application/octet-stream"),
+        (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Backup not found", body = ErrorResponse),
+        (status = 409, description = "Backup is not ready", body = ErrorResponse),
+        (status = 413, description = "Request body too large", body = ErrorResponse),
+        (status = 415, description = "Expected JSON", body = ErrorResponse),
+        (status = 429, description = "Another encrypted download is in progress", body = ErrorResponse),
+        (status = 503, description = "Storage disabled", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn encrypted(
+    State(state): State<AppState>,
+    caller: Caller,
+    BackupId(id): BackupId,
+    RawQuery(query): RawQuery,
+    JsonBody(input): JsonBody<BackupPasswordRequest>,
+) -> Result<impl IntoResponse, HttpError> {
+    let password = SecretString::from(input.password);
+    if !(1..=1024).contains(&password.expose_secret().chars().count()) {
+        return Err(
+            DomainError::validation("Enter a backup password of 1 to 1024 characters.")
+                .with_field("password")
+                .into(),
+        );
+    }
+    let (row, size, file) = ready(exporter(&state, query)?, caller.user_id, id).await?;
+    let body = protected::download(file, size as u64, password).await?;
+    Ok((
+        [
+            (CONTENT_TYPE, "application/octet-stream".to_owned()),
+            (
+                CONTENT_DISPOSITION,
+                format!(
+                    "attachment; filename=\"milestones-backup-{}.zip.age\"",
+                    row.date
+                ),
+            ),
+            (X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+        ],
+        body,
     ))
 }
