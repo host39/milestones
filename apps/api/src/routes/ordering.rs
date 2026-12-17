@@ -70,6 +70,8 @@ struct Filters {
     /// During a break there is no current cycle.
     /// Number fields use number.<field-uuid>:>=3, with =, <, <=, > or >=.
     /// The field must be a live Number field in this project. An unset value only matches a negated clause.
+    /// Date fields use date.<field-uuid>:<=@today+7d with the same comparisons as start and due.
+    /// Use has:date.<field-uuid> and no:date.<field-uuid> to test whether a Date field is set.
     /// Label names and project goal titles match exactly, including case.
     /// Quote spaces and commas. Use has:label, no:label, has:goal or no:goal for presence.
     #[param(

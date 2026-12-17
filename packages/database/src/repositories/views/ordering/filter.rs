@@ -114,6 +114,59 @@ const NUMBER_VALUE: &str = "EXISTS (
     WHERE v.owner_id = w.owner_id AND v.project_id = w.project_id
       AND v.task_id = w.id AND v.field_type = 'number' AND v.field_id = ";
 
+const DATE_VALUE: &str = "EXISTS (
+    SELECT 1 FROM task_field_values v
+    WHERE v.owner_id = w.owner_id AND v.project_id = w.project_id
+      AND v.task_id = w.id AND v.field_type = 'date' AND v.field_id = ";
+
+fn date<DB: Database>(
+    query: &mut QueryBuilder<DB>,
+    field: TaskDateField,
+    test: TaskDateTest,
+    date_cast: &'static str,
+) where
+    String: Encode<'static, DB> + Type<DB>,
+    Uuid: Encode<'static, DB> + Type<DB>,
+{
+    let column = match field {
+        TaskDateField::Start => "w.start_date",
+        TaskDateField::Due => "w.due_date",
+        TaskDateField::Custom(id) => {
+            if test == TaskDateTest::Present(false) {
+                query.push("NOT ");
+            }
+            query.push(DATE_VALUE).push_bind(id).push(" AND ");
+            "v.date_value"
+        }
+    };
+    let custom = matches!(field, TaskDateField::Custom(_));
+    match test {
+        TaskDateTest::Present(present) => {
+            query.push(column).push(if present || custom {
+                " IS NOT NULL"
+            } else {
+                " IS NULL"
+            });
+        }
+        TaskDateTest::Compare {
+            comparison: op,
+            date,
+        } => {
+            // NULL must be false before applying the outer NOT.
+            query
+                .push("COALESCE(")
+                .push(column)
+                .push(comparison(op))
+                .push_bind(date.to_string())
+                .push(date_cast)
+                .push(", FALSE)");
+        }
+    }
+    if custom {
+        query.push(")");
+    }
+}
+
 // Only typed column/operator choices become SQL. Date values are canonical ISO
 // text on both drivers, with an explicit cast for PostgreSQL's native dates.
 pub(super) fn apply<DB: Database>(
@@ -167,32 +220,7 @@ pub(super) fn apply<DB: Database>(
                     iteration(query, relative, today, date_cast);
                 }
                 TaskFilterPredicate::Date { field, test } => {
-                    let column = match field {
-                        TaskDateField::Start => "w.start_date",
-                        TaskDateField::Due => "w.due_date",
-                    };
-                    match test {
-                        TaskDateTest::Present(present) => {
-                            query.push(column).push(if present {
-                                " IS NOT NULL"
-                            } else {
-                                " IS NULL"
-                            });
-                        }
-                        TaskDateTest::Compare {
-                            comparison: op,
-                            date,
-                        } => {
-                            // NULL must be false before applying the outer NOT.
-                            query
-                                .push("COALESCE(")
-                                .push(column)
-                                .push(comparison(op))
-                                .push_bind(date.to_string())
-                                .push(date_cast)
-                                .push(", FALSE)");
-                        }
-                    }
+                    date(query, field, test, date_cast);
                 }
             }
         }

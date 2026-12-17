@@ -314,11 +314,9 @@ impl MergeDraft {
 
     fn validate_view_filters(&self) -> Option<()> {
         for view in &self.views {
-            for id in view.parsed_filter().ok()?.number_fields() {
+            for (id, kind) in view.parsed_filter().ok()?.field_references() {
                 let field = &self.fields.get(&id)?.definition;
-                if field.project_id() != view.project_id()
-                    || field.field_type() != FieldType::Number
-                {
+                if field.project_id() != view.project_id() || field.field_type() != kind {
                     return None;
                 }
             }

@@ -86,7 +86,7 @@ macro_rules! wip {
                 let filter = filter
                     .resolve(current.filter())
                     .map_err(|err| DomainError::internal("database.views.filter.invalid", err))?;
-                Self::validate_number_fields(&mut tx, owner, project, &filter).await?;
+                Self::validate_filter_fields(&mut tx, owner, project, &filter).await?;
                 let limits = Self::wip_limits(&mut tx, owner, project, view).await?;
                 let mut query = QueryBuilder::<$db>::new(MEMBERS);
                 query

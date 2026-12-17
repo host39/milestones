@@ -16,7 +16,11 @@ fn saved(source: impl Into<String>) -> ViewChange {
 }
 
 impl Store {
-    async fn make_field(&self, project: Uuid, kind: FieldType) -> DomainResult<ProjectField> {
+    pub(super) async fn make_field(
+        &self,
+        project: Uuid,
+        kind: FieldType,
+    ) -> DomainResult<ProjectField> {
         let current = self.projects.get(self.owner, project).await?;
         self.fields
             .create(
