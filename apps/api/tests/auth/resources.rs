@@ -91,7 +91,7 @@ impl Client<'_> {
         for &(name, value) in headers {
             req = req.header(name, value);
         }
-        let body = if method == "DELETE" {
+        let body = if method == "DELETE" && body.is_null() {
             Body::empty()
         } else {
             req = req.header(CONTENT_TYPE, "application/json");

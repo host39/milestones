@@ -11,9 +11,9 @@ use async_trait::async_trait;
 use futures_util::TryStreamExt;
 use jiff::Timestamp;
 use milestones_core::{
-    CapturedTasks, DomainError, DomainResult, Edit, FieldChange, FieldOption, FieldRepository,
-    FieldType, FieldValue, Iteration, IterationBatch, IterationSchedule, NewField, OptionInput,
-    PaginatedResult, PaginationOptions, ProjectField, Record, TaskFilter,
+    CapturedTasks, DomainError, DomainResult, Edit, FieldChange, FieldImpact, FieldOption,
+    FieldRepository, FieldType, FieldValue, Iteration, IterationBatch, IterationSchedule, NewField,
+    OptionInput, PaginatedResult, PaginationOptions, ProjectField, Record, TaskFilter,
 };
 use sqlx::{Pool, Postgres, QueryBuilder, Sqlite, Transaction};
 use std::collections::HashSet;
@@ -224,6 +224,22 @@ macro_rules! field_repository {
                     .map_err(write_error)?
                     .ok_or_else(|| DomainError::not_found("Field", id.to_string()))?;
                 ProjectField::try_from(row)
+            }
+
+            async fn value_counts(
+                tx: &mut Transaction<'_, $db>,
+                owner: Uuid,
+                project: Uuid,
+                field: Uuid,
+            ) -> DomainResult<(u64, u64)> {
+                let (live, stored) = sqlx::query_as::<_, (i64, i64)>(sql::VALUE_COUNTS)
+                    .bind(owner)
+                    .bind(project)
+                    .bind(field)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(|err| DomainError::internal("database.fields.count.failed", err))?;
+                Ok((u64::try_from(live).map_err(invalid)?, u64::try_from(stored).map_err(invalid)?))
             }
 
             async fn load_schedule(
@@ -570,6 +586,39 @@ macro_rules! field_repository {
 
         #[async_trait]
         impl FieldRepository for $name {
+            async fn impact(
+                &self,
+                owner: Uuid,
+                project: Uuid,
+                id: Uuid,
+            ) -> DomainResult<FieldImpact> {
+                let read_error = |err| DomainError::internal("database.fields.impact.failed", err);
+                let mut tx = self.pool.begin_with($read).await.map_err(read_error)?;
+                let field = Self::load_field(&mut tx, owner, project, id).await?;
+                let (task_count, stored) = Self::value_counts(&mut tx, owner, project, id).await?;
+                // The same read snapshot bounds this query, including retained values.
+                let conversion_tasks = if field.can_capture(stored) {
+                    let mut tasks = sqlx::query_as::<_, (Uuid, i64)>(sql::CONVERSION_TASKS)
+                        .bind(owner)
+                        .bind(project)
+                        .bind(id)
+                        .fetch_all(&mut *tx)
+                        .await
+                        .map_err(read_error)?;
+                    // Ordering in SQL makes SQLite scan the owner's records instead of this field.
+                    tasks.sort_unstable();
+                    Some(tasks)
+                } else {
+                    None
+                };
+                tx.commit().await.map_err(read_error)?;
+                Ok(FieldImpact {
+                    revision: field.record().revision(),
+                    task_count,
+                    conversion_tasks,
+                })
+            }
+
             async fn convert_text(
                 &self,
                 project: Uuid,
@@ -927,7 +976,14 @@ macro_rules! field_repository {
             ) -> DomainResult<ProjectField> {
                 let (mut tx, parent) = self.begin(edit.owner, project).await?;
                 let mut field = Self::load_field(&mut tx, edit.owner, project, edit.id).await?;
-                field.apply(parent, edit, change)?;
+                let live_count = match change {
+                    FieldChange::Delete { .. } => {
+                        let (live, _) = Self::value_counts(&mut tx, edit.owner, project, edit.id).await?;
+                        Some(live)
+                    }
+                    FieldChange::Update(_) => None,
+                };
+                field.apply(parent, edit, change, live_count)?;
                 let record = field.record();
                 if record.revision() != edit.expected_revision {
                     if record.is_deleted() {

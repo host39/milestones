@@ -18,7 +18,7 @@ pub use crate::domains::hierarchy::entities::conversion::{
     CapturedTasks, FieldConversion, MAX_CONVERSION_VALUES,
 };
 pub use crate::domains::hierarchy::entities::field::{
-    FieldChange, FieldPatch, FieldType, FieldValue, NewField, ProjectField,
+    FieldChange, FieldImpact, FieldPatch, FieldType, FieldValue, NewField, ProjectField,
 };
 pub use crate::domains::hierarchy::entities::goal::{Goal, ProjectCounts};
 pub use crate::domains::hierarchy::entities::iteration::{

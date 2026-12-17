@@ -55,9 +55,9 @@ pub use crate::link::{AppLinkDto, LinkAppDto};
 pub use crate::progress::{ProgressDto, ProjectCountsDto, WeightedProgressDto};
 pub use crate::project::{CreateProjectRequest, PatchProjectRequest, ProjectDto, ProjectStatusDto};
 pub use crate::project_field::{
-    AppendIterationsRequest, ConvertFieldRequest, CreateFieldRequest, FieldDto, FieldOptionDto,
-    FieldOptionInput, FieldOptionsDto, FieldTypeDto, FieldValueDto, IterationBatchDto,
-    IterationCadenceDto, IterationDto, IterationScheduleDto, PatchFieldRequest,
+    AppendIterationsRequest, ConvertFieldRequest, CreateFieldRequest, DeleteFieldRequest, FieldDto,
+    FieldImpactDto, FieldOptionDto, FieldOptionInput, FieldOptionsDto, FieldTypeDto, FieldValueDto,
+    IterationBatchDto, IterationCadenceDto, IterationDto, IterationScheduleDto, PatchFieldRequest,
     RenameIterationRequest, ReplaceFieldOptionsRequest,
 };
 pub use crate::provider::{ProviderChatRequest, ProviderDto, PutProviderRequest};

@@ -167,7 +167,11 @@ impl Store {
         ] {
             assert_eq!(
                 self.fields
-                    .change(project, self.edit(field, 1), FieldChange::Delete)
+                    .change(
+                        project,
+                        self.edit(field, 1),
+                        FieldChange::Delete { task_count: 2 }
+                    )
                     .await
                     .unwrap_err()
                     .code(),
@@ -178,7 +182,11 @@ impl Store {
                 .await?;
         }
         self.fields
-            .change(project, self.edit(field, 1), FieldChange::Delete)
+            .change(
+                project,
+                self.edit(field, 1),
+                FieldChange::Delete { task_count: 2 },
+            )
             .await?;
         assert_eq!(
             self.views

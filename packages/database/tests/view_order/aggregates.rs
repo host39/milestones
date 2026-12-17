@@ -222,7 +222,11 @@ impl Store {
             assert_eq!(error.code(), code);
         }
         self.fields
-            .change(project, self.edit(id, 1), FieldChange::Delete)
+            .change(
+                project,
+                self.edit(id, 1),
+                FieldChange::Delete { task_count: 2 },
+            )
             .await?;
         for invalid in [id, foreign, wrong, Uuid::now_v7()] {
             let error = self

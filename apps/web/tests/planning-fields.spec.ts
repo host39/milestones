@@ -12,6 +12,8 @@ const id = (index: number) => `01994860-38b2-7123-8316-78234be122${index}`;
 const tag = (revision: string) => `"${revision}"`;
 const next = (revision: string) => String(BigInt(revision) + 1n);
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const refreshFields = (page: Page) =>
+  page.getByRole("dialog", { name: "Project Fields" }).getByRole("button", { name: "Refresh" });
 const label = (page: Page, name: string) => page.getByLabel(name, { exact: true });
 const choice = (page: Page, name: string) => page.getByRole("combobox", { name, exact: true });
 const stages = [{ id: id(63), name: "Draft", color: [0, 1, 2], description: "" }];
@@ -424,6 +426,8 @@ test("an archived project keeps open field controls locked and dismissible", asy
     .locator('main button[aria-label="Refresh"]')
     .evaluate((element: HTMLButtonElement) => element.click());
   await expect(button(page, "Save Field")).toBeDisabled();
+  await expect(button(page, "Delete Field")).toBeDisabled();
+  await expect(button(page, "Convert to Single Select")).toBeDisabled();
   await page
     .locator(".field-editor form")
     .evaluate((form: HTMLFormElement) => form.requestSubmit());
@@ -463,4 +467,337 @@ test("switching fields discards the previous draft and rejects a value with a di
   await expect(page.getByRole("alert")).toContainText("Refresh");
   await expect(button(page, "Save Value")).toHaveCount(0);
   expect(writes).toEqual([]);
+});
+
+test("requires a fresh live count and explicit keyboard confirmation before deleting", async ({
+  page,
+}) => {
+  const { rows } = await fixture(page);
+  const target = rows[1];
+  const path = `${fields}/${target.id}`;
+  const inspected: number[] = [];
+  const deleted: number[] = [];
+  let count = 2;
+  await page.route(`${path}/impact`, (route) => {
+    expect(route.request().method()).toBe("GET");
+    inspected.push(count);
+    return route.fulfill({
+      headers: { ETag: tag(target.revision) },
+      json: { data: { taskCount: count, conversionTasks: null } },
+    });
+  });
+  await page.route(path, (route) => {
+    checkWrite(route, "DELETE", target.revision);
+    const { taskCount } = route.request().postDataJSON();
+    deleted.push(taskCount);
+    if (taskCount !== count) return route.fulfill({ status: 412 });
+    rows.splice(rows.indexOf(target), 1);
+    return route.fulfill({ status: 204 });
+  });
+
+  await page.goto(board);
+  await button(page, "Project Fields").press("Enter");
+  const picker = choice(page, "Field");
+  await picker.selectOption(target.id);
+  expect(inspected).toEqual([]);
+  await expect(button(page, "Convert to Single Select")).toHaveCount(0);
+  const remove = button(page, "Delete Field");
+  await remove.press("Enter");
+  await expect(
+    page.getByText("2 tasks have a value for “Distance”.", { exact: false })
+  ).toBeVisible();
+  const cancel = button(page, "Cancel");
+  await expect(cancel).toBeFocused();
+  await cancel.press("Enter");
+  await expect(remove).toBeFocused();
+  expect(deleted).toEqual([]);
+
+  await remove.press("Enter");
+  const confirm = button(page, "Confirm Deletion");
+  await expect(confirm).toBeVisible();
+  count = 0;
+  await confirm.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("The field or task changed.");
+  await expect(confirm).toHaveCount(0);
+  await expect(remove).toBeDisabled();
+  expect(deleted).toEqual([2]);
+
+  await refreshFields(page).press("Enter");
+  await expect(picker).toBeFocused();
+  await expect(picker).toHaveValue(target.id);
+  expect(inspected).toEqual([2, 2]);
+  await remove.press("Enter");
+  await expect(
+    page.getByText("0 tasks have a value for “Distance”.", { exact: false })
+  ).toBeVisible();
+  await confirm.press("Enter");
+  await expect(picker).toBeFocused();
+  await expect(picker).toHaveValue("");
+  await expect(picker.locator(`option[value="${target.id}"]`)).toHaveCount(0);
+  expect(inspected).toEqual([2, 2, 0]);
+  expect(deleted).toEqual([2, 0]);
+});
+
+test.describe("phone field conversion", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  test("converts captured values to choices and keeps the new type and options in the editor", async ({
+    page,
+  }) => {
+    const { rows, values, server } = await fixture(page);
+    const target = rows[0];
+    const path = `${fields}/${target.id}`;
+    const captured = { id: task.id, revision: task.revision };
+    const retained = { ...stages[0], name: "Keep" };
+    let converted = false;
+    await page.route(`${path}/impact`, (route) =>
+      route.fulfill({
+        headers: { ETag: tag(target.revision) },
+        json: { data: { taskCount: 1, conversionTasks: [captured] } },
+      })
+    );
+    await page.route(`${path}/convert`, (route) => {
+      checkWrite(route, "POST", target.revision);
+      expect(converted).toBe(false);
+      expect(route.request().postDataJSON()).toEqual({ type: "singleSelect", tasks: [captured] });
+      converted = true;
+      Object.assign(target, { type: "singleSelect", revision: next(target.revision) });
+      server.task = { ...server.task, revision: next(server.task.revision) };
+      values.set(target.id, { type: "singleSelect", value: retained.id });
+      return route.fulfill({ headers: { ETag: tag(target.revision) }, json: { data: target } });
+    });
+    await page.route(`${path}/options`, (route) =>
+      route.fulfill({
+        headers: { ETag: tag(target.revision) },
+        json: { data: { options: [retained] } },
+      })
+    );
+    await page.goto(board);
+    await button(page, "Project Fields").tap();
+    await choice(page, "Field").selectOption(target.id);
+    const convert = button(page, "Convert to Single Select");
+    expect((await convert.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    await convert.tap();
+    await expect(page.getByText("1 task has a value for “Notes”.", { exact: false })).toBeVisible();
+    const confirm = button(page, "Confirm Conversion");
+    expect((await confirm.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    expect((await new AxeBuilder({ page }).include(".field-editor").analyze()).violations).toEqual(
+      []
+    );
+    expect(converted).toBe(false);
+    await confirm.tap();
+    await expect(choice(page, "Field")).toBeFocused();
+    await expect(choice(page, "Field Type")).toHaveValue("singleSelect");
+    await expect(convert).toHaveCount(0);
+    await button(page, "Options").tap();
+    await expect(label(page, "Option Name")).toHaveValue(retained.name);
+    await button(page, "Close Project Fields").tap();
+    await button(page, task.title).tap();
+    await button(page, "Custom Fields").tap();
+    await choice(page, "Field").selectOption(target.id);
+    await expect(choice(page, "Value")).toHaveValue(retained.id);
+  });
+});
+
+test("rejects malformed and mixed impact snapshots before confirmation", async ({ page }) => {
+  const { rows } = await fixture(page);
+  const target = rows[0];
+  const captured = { id: task.id, revision: task.revision };
+  let snapshot: unknown;
+  let revision = target.revision;
+  await page.route(`${fields}/*/impact`, (route) =>
+    route.fulfill({ headers: { ETag: tag(revision) }, json: { data: snapshot } })
+  );
+  const writes: string[] = [];
+  await page.route(`${fields}/${target.id}/convert`, (route) => {
+    writes.push(route.request().method());
+    return route.fulfill({ status: 500 });
+  });
+  await page.goto(board);
+  await button(page, "Project Fields").click();
+  const picker = choice(page, "Field");
+  await picker.selectOption(target.id);
+  for (const invalid of [
+    { taskCount: 2, conversionTasks: [captured] },
+    { taskCount: 2, conversionTasks: [captured, captured] },
+    { taskCount: 1, conversionTasks: [{ ...captured, projectId: id(82) }] },
+    { taskCount: 1, conversionTasks: [{ ...captured, revision: "0" }] },
+  ]) {
+    snapshot = invalid;
+    await button(page, "Convert to Single Select").click();
+    await expect(page.getByRole("alert")).toContainText("Couldn’t check the field values.");
+    await expect(button(page, "Confirm Conversion")).toHaveCount(0);
+    await refreshFields(page).click();
+    await expect(picker).toBeFocused();
+  }
+  snapshot = { taskCount: 1, conversionTasks: [captured] };
+  revision = next(target.revision);
+  await button(page, "Convert to Single Select").click();
+  await expect(page.getByRole("alert")).toContainText("Couldn’t check the field values.");
+  await refreshFields(page).click();
+  await expect(picker).toBeFocused();
+  revision = rows[1].revision;
+  await picker.selectOption(rows[1].id);
+  await button(page, "Delete Field").click();
+  await expect(page.getByRole("alert")).toContainText("Couldn’t check the field values.");
+  await expect(button(page, "Confirm Deletion")).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test("discards an impact read after dismissal and a confirmation after going offline", async ({
+  page,
+}) => {
+  const { rows } = await fixture(page);
+  const target = rows[0];
+  const path = `${fields}/${target.id}`;
+  let release = () => {};
+  const delayed = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let reads = 0;
+  await page.route(`${path}/impact`, async (route) => {
+    if (++reads === 1) await delayed;
+    return route.fulfill({
+      headers: { ETag: tag(target.revision) },
+      json: { data: { taskCount: 0, conversionTasks: [] } },
+    });
+  });
+  let writes = 0;
+  await page.route(path, (route) => {
+    writes++;
+    return route.fulfill({ status: 500 });
+  });
+  await page.goto(board);
+  await button(page, "Project Fields").click();
+  await choice(page, "Field").selectOption(target.id);
+  await button(page, "Delete Field").click();
+  await expect.poll(() => reads).toBe(1);
+  await expect(page.getByText("Checking field values…")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  release();
+  await button(page, "Project Fields").click();
+  await choice(page, "Field").selectOption(target.id);
+  await expect(button(page, "Confirm Deletion")).toHaveCount(0);
+  await button(page, "Delete Field").click();
+  await expect(button(page, "Confirm Deletion")).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  await expect(button(page, "Confirm Deletion")).toHaveCount(0);
+  await expect(button(page, "Delete Field")).toBeDisabled();
+  expect(reads).toBe(2);
+  expect(writes).toBe(0);
+});
+
+test("refreshes after uncertain conversion without trusting a mixed-scope response", async ({
+  page,
+}) => {
+  const { rows } = await fixture(page);
+  const target = rows[0];
+  const path = `${fields}/${target.id}`;
+  let writes = 0;
+  await page.route(`${path}/impact`, (route) =>
+    route.fulfill({
+      headers: { ETag: tag(target.revision) },
+      json: { data: { taskCount: 0, conversionTasks: [] } },
+    })
+  );
+  await page.route(`${path}/convert`, (route) => {
+    writes++;
+    Object.assign(target, { type: "singleSelect", revision: next(target.revision) });
+    return route.fulfill({
+      headers: { ETag: tag(target.revision) },
+      json: { data: { ...target, projectId: id(82) } },
+    });
+  });
+  await page.goto(board);
+  await button(page, "Project Fields").click();
+  await choice(page, "Field").selectOption(target.id);
+  await button(page, "Convert to Single Select").click();
+  await button(page, "Confirm Conversion").click();
+  await expect(page.getByRole("alert")).toContainText("Couldn’t confirm the change.");
+  await expect(choice(page, "Field Type")).toHaveValue("text");
+  await expect(button(page, "Confirm Conversion")).toHaveCount(0);
+  await refreshFields(page).click();
+  await expect(choice(page, "Field Type")).toHaveValue("singleSelect");
+  expect(writes).toBe(1);
+});
+
+test("withholds unsupported conversion and closes the editor on denied impact", async ({
+  page,
+}) => {
+  const { rows } = await fixture(page);
+  const target = rows[0];
+  let denied = false;
+  await page.route(`${fields}/${target.id}/impact`, (route) =>
+    denied
+      ? route.fulfill({ status: 403 })
+      : route.fulfill({
+          headers: { ETag: tag(target.revision) },
+          json: { data: { taskCount: 1, conversionTasks: null } },
+        })
+  );
+  await page.goto(board);
+  await button(page, "Project Fields").click();
+  await choice(page, "Field").selectOption(target.id);
+  await button(page, "Convert to Single Select").click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "too many stored values" })
+  ).toBeVisible();
+  await expect(button(page, "Confirm Conversion")).toHaveCount(0);
+  await button(page, "Cancel").click();
+  denied = true;
+  await button(page, "Delete Field").click();
+  await expect(page.getByRole("dialog", { name: "Project Fields" })).toHaveCount(0);
+});
+
+test("handles stale captured tasks and saved-view references without an implicit retry", async ({
+  page,
+}) => {
+  const { rows } = await fixture(page);
+  const target = rows[0];
+  const path = `${fields}/${target.id}`;
+  let captured = { id: task.id, revision: task.revision };
+  const conversions: unknown[] = [];
+  let reads = 0;
+  let deletions = 0;
+  await page.route(`${path}/impact`, (route) => {
+    reads++;
+    return route.fulfill({
+      headers: { ETag: tag(target.revision) },
+      json: { data: { taskCount: 1, conversionTasks: [captured] } },
+    });
+  });
+  await page.route(`${path}/convert`, (route) => {
+    checkWrite(route, "POST", target.revision);
+    conversions.push(route.request().postDataJSON());
+    return route.fulfill({ status: 412 });
+  });
+  await page.route(path, (route) => {
+    deletions++;
+    return route.fulfill({
+      status: 422,
+      json: { error: "This field is in use", code: "FIELD_IN_USE" },
+    });
+  });
+  await page.goto(board);
+  await button(page, "Project Fields").click();
+  await choice(page, "Field").selectOption(target.id);
+  await button(page, "Convert to Single Select").click();
+  await button(page, "Confirm Conversion").click();
+  await expect(page.getByRole("alert")).toContainText("The field or task changed.");
+  await expect(button(page, "Confirm Conversion")).toHaveCount(0);
+  await refreshFields(page).click();
+  await expect(choice(page, "Field")).toBeFocused();
+  expect(reads).toBe(1);
+  expect(conversions).toEqual([{ type: "singleSelect", tasks: [captured] }]);
+  captured = { ...captured, revision: next(captured.revision) };
+  await button(page, "Convert to Single Select").click();
+  await button(page, "Confirm Conversion").click();
+  await expect(page.getByRole("alert")).toContainText("The field or task changed.");
+  expect(conversions[1]).toEqual({ type: "singleSelect", tasks: [captured] });
+  await refreshFields(page).click();
+  await button(page, "Delete Field").click();
+  await button(page, "Confirm Deletion").click();
+  await expect(page.getByRole("alert")).toContainText("This field is in use by a view.");
+  expect(reads).toBe(3);
+  expect(deletions).toBe(1);
 });

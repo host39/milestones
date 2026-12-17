@@ -154,7 +154,11 @@ impl Store {
         );
         assert_eq!(
             self.fields
-                .change(plan.project, self.edit(id, 2), FieldChange::Delete)
+                .change(
+                    plan.project,
+                    self.edit(id, 2),
+                    FieldChange::Delete { task_count: 2 }
+                )
                 .await
                 .unwrap_err()
                 .code(),
@@ -169,7 +173,11 @@ impl Store {
             )
             .await?;
         self.fields
-            .change(plan.project, self.edit(id, 2), FieldChange::Delete)
+            .change(
+                plan.project,
+                self.edit(id, 2),
+                FieldChange::Delete { task_count: 2 },
+            )
             .await?;
         let query = format!("number.{id}:0");
         assert_eq!(
@@ -192,8 +200,11 @@ impl Store {
                 self.edit(plan.table, 1),
                 saved(format!("number.{}:0", field.id()))
             ),
-            self.fields
-                .change(plan.project, self.edit(field.id(), 1), FieldChange::Delete),
+            self.fields.change(
+                plan.project,
+                self.edit(field.id(), 1),
+                FieldChange::Delete { task_count: 0 }
+            ),
         );
         match (save, delete) {
             (Ok(_), Err(error)) => assert_eq!(error.code(), "FIELD_IN_USE"),

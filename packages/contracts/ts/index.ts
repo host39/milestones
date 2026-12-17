@@ -12,12 +12,14 @@ import type { BackupPasswordRequest } from "@contracts/generated/BackupPasswordR
 import type { BackupPreviewDto } from "@contracts/generated/BackupPreviewDto";
 import type { BoardTaskDto } from "@contracts/generated/BoardTaskDto";
 import type { BoardTasksDto } from "@contracts/generated/BoardTasksDto";
+import type { ConvertFieldRequest } from "@contracts/generated/ConvertFieldRequest";
 import type { CreateFieldRequest } from "@contracts/generated/CreateFieldRequest";
 import type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 import type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
 import type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
 import type { CreateTaskRequest } from "@contracts/generated/CreateTaskRequest";
 import type { CreateViewRequest } from "@contracts/generated/CreateViewRequest";
+import type { DeleteFieldRequest } from "@contracts/generated/DeleteFieldRequest";
 import type { DependencyDto } from "@contracts/generated/DependencyDto";
 import type { DependencyEndpoint } from "@contracts/generated/DependencyEndpoint";
 import type { DependencyPath } from "@contracts/generated/DependencyPath";
@@ -25,6 +27,7 @@ import type { DependencyRequest } from "@contracts/generated/DependencyRequest";
 import type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 import type { ExportRequest } from "@contracts/generated/ExportRequest";
 import type { FieldDto } from "@contracts/generated/FieldDto";
+import type { FieldImpactDto } from "@contracts/generated/FieldImpactDto";
 import type { FieldOptionDto } from "@contracts/generated/FieldOptionDto";
 import type { FieldOptionInput } from "@contracts/generated/FieldOptionInput";
 import type { FieldOptionsDto } from "@contracts/generated/FieldOptionsDto";
@@ -77,12 +80,14 @@ export type { BackupPreviewDto } from "@contracts/generated/BackupPreviewDto";
 export type { BoardSwimlaneDto } from "@contracts/generated/BoardSwimlaneDto";
 export type { BoardTaskDto } from "@contracts/generated/BoardTaskDto";
 export type { BoardTasksDto } from "@contracts/generated/BoardTasksDto";
+export type { ConvertFieldRequest } from "@contracts/generated/ConvertFieldRequest";
 export type { CreateFieldRequest } from "@contracts/generated/CreateFieldRequest";
 export type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 export type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
 export type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
 export type { CreateTaskRequest } from "@contracts/generated/CreateTaskRequest";
 export type { CreateViewRequest } from "@contracts/generated/CreateViewRequest";
+export type { DeleteFieldRequest } from "@contracts/generated/DeleteFieldRequest";
 export type { DependencyDto } from "@contracts/generated/DependencyDto";
 export type { DependencyEndpoint } from "@contracts/generated/DependencyEndpoint";
 export type { DependencyKind } from "@contracts/generated/DependencyKind";
@@ -92,6 +97,7 @@ export type { DetailsResponse } from "@contracts/generated/DetailsResponse";
 export type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 export type { ExportRequest } from "@contracts/generated/ExportRequest";
 export type { FieldDto } from "@contracts/generated/FieldDto";
+export type { FieldImpactDto } from "@contracts/generated/FieldImpactDto";
 export type { FieldOptionDto } from "@contracts/generated/FieldOptionDto";
 export type { FieldOptionInput } from "@contracts/generated/FieldOptionInput";
 export type { FieldOptionsDto } from "@contracts/generated/FieldOptionsDto";
@@ -716,6 +722,27 @@ export const patchTasksRequestSchema = z
   ) satisfies z.ZodType<PatchTasksRequest>;
 
 const count = z.int().nonnegative();
+const conversionTasks = z
+  .array(z.strictObject({ id: record.id, revision: record.revision }))
+  .max(1024)
+  .refine((items) => new Set(items.map(({ id }) => id.toLowerCase())).size === items.length);
+
+export const fieldImpactSchema = z
+  .strictObject({ taskCount: count, conversionTasks: conversionTasks.nullable() })
+  .refine(
+    ({ taskCount, conversionTasks }) =>
+      conversionTasks === null || taskCount === conversionTasks.length
+  ) satisfies z.ZodType<FieldImpactDto>;
+
+export const deleteFieldRequestSchema = z.strictObject({
+  taskCount: count,
+}) satisfies z.ZodType<DeleteFieldRequest>;
+
+export const convertFieldRequestSchema = z.strictObject({
+  type: z.literal("singleSelect"),
+  tasks: conversionTasks,
+}) satisfies z.ZodType<ConvertFieldRequest>;
+
 export const numberStatsSchema = z
   .strictObject({
     taskCount: count,

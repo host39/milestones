@@ -82,7 +82,11 @@ pub(super) async fn verify(
     assert_eq!(chosen.record().revision(), 2);
     assert_eq!(
         fields
-            .change(id, edit(select_field.record(), 3), FieldChange::Delete)
+            .change(
+                id,
+                edit(select_field.record(), 3),
+                FieldChange::Delete { task_count: 0 }
+            )
             .await
             .unwrap_err()
             .code(),
@@ -165,7 +169,11 @@ async fn check_relayout(
     );
     let field = fields.get(owner, id, iteration).await?;
     fields
-        .change(id, edit(field.record(), 5), FieldChange::Delete)
+        .change(
+            id,
+            edit(field.record(), 5),
+            FieldChange::Delete { task_count: 0 },
+        )
         .await?;
     let parent = projects.get(owner, id).await?;
     projects

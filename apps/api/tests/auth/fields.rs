@@ -51,17 +51,25 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
             );
         }
     }
-    let req = request("POST", &format!("{ITEM}/convert"))
-        .body(axum::body::Body::empty())
-        .expect("request");
-    unauthorized(&send(router, req).await);
-    assert_eq!(
-        openapi["paths"][format!("{TEMPLATE}/convert")]["post"]["security"],
-        json!([{"bearerAuth":[]}])
-    );
+    for (method, suffix) in [("post", "convert"), ("get", "impact")] {
+        let req = request(&method.to_uppercase(), &format!("{ITEM}/{suffix}"))
+            .body(axum::body::Body::empty())
+            .expect("request");
+        unauthorized(&send(router, req).await);
+        assert_eq!(
+            openapi["paths"][format!("{TEMPLATE}/{suffix}")][method]["security"],
+            json!([{"bearerAuth":[]}])
+        );
+    }
     guarded(router, openapi, COLLECTION, ITEM, TEMPLATE).await;
     conditional_writes(openapi, LIST, TEMPLATE, &["projectId", "fieldId"]);
     let schemas = &openapi["components"]["schemas"];
+    assert_eq!(
+        schemas["DeleteFieldRequest"]["required"],
+        json!(["taskCount"])
+    );
+    assert_eq!(schemas["DeleteFieldRequest"]["additionalProperties"], false);
+    assert!(openapi["paths"][format!("{TEMPLATE}/impact")]["get"]["responses"]["200"]["headers"]["ETag"].is_object());
     assert_eq!(
         schemas["FieldTypeDto"]["enum"],
         json!(["text", "number", "date", "singleSelect", "iteration"])
@@ -81,6 +89,27 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
 pub async fn invalid(router: &Router, token: &str) {
     let client = Client { router, token };
     invalid_conversion(&client).await;
+    for body in [
+        json!({}),
+        json!([0]),
+        json!({"taskCount": null}),
+        json!({"taskCount": "0"}),
+        json!({"taskCount": -1}),
+        json!({"taskCount": 1.5}),
+        json!({"taskCount": 9_007_199_254_740_992u64}),
+        json!({"taskCount": 0, "ownerId": "other"}),
+    ] {
+        failure(
+            &client.write("DELETE", ITEM, Some(FIRST), body).await,
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+        );
+    }
+    failure(
+        &client.write("DELETE", ITEM, Some(FIRST), Value::Null).await,
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "UNSUPPORTED_MEDIA_TYPE",
+    );
     let cycles = format!("{ITEM}/iterations");
     failure(
         &client.write("POST", &cycles, None, json!({})).await,
@@ -250,10 +279,13 @@ async fn fields_follow_the_project_and_field_etags(pool: DbPool) {
     for (client, item) in [(&other, &path), (&owner, &misplaced)] {
         for reply in [
             client.get(item).await,
+            client.get(&format!("{item}/impact")).await,
             client
                 .write("PATCH", item, Some(FIRST), json!({"title":"Other"}))
                 .await,
-            client.write("DELETE", item, Some(FIRST), Value::Null).await,
+            client
+                .write("DELETE", item, Some(FIRST), json!({"taskCount":0}))
+                .await,
         ] {
             failure(&reply, StatusCode::NOT_FOUND, "ENTITY_NOT_FOUND");
         }
@@ -294,13 +326,15 @@ async fn fields_follow_the_project_and_field_etags(pool: DbPool) {
         json!({"items":[changed.body["data"]],"total":2})
     );
     failure(
-        &owner.write("DELETE", &path, Some(FIRST), Value::Null).await,
+        &owner
+            .write("DELETE", &path, Some(FIRST), json!({"taskCount":0}))
+            .await,
         StatusCode::PRECONDITION_FAILED,
         "STALE_REVISION",
     );
     assert_eq!(
         owner
-            .write("DELETE", &path, Some(SECOND), Value::Null)
+            .write("DELETE", &path, Some(SECOND), json!({"taskCount":0}))
             .await
             .status,
         StatusCode::NO_CONTENT
@@ -311,12 +345,30 @@ async fn fields_follow_the_project_and_field_etags(pool: DbPool) {
         "ENTITY_NOT_FOUND",
     );
 
+    failure(
+        &owner.get(&format!("{path}/impact")).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
     let archived = owner
         .write("PATCH", &parent, Some(FOURTH), json!({"archived":true}))
         .await;
     assert_eq!(archived.status, StatusCode::OK);
     let text_path = format!("{collection}/{}", data(&text, "id"));
     assert_eq!(owner.get(&text_path).await.status, StatusCode::OK);
+    let impact = owner.get(&format!("{text_path}/impact")).await;
+    assert_eq!(impact.headers[ETAG], FIRST);
+    assert_eq!(
+        impact.body,
+        json!({"data":{"taskCount":0,"conversionTasks":[]}})
+    );
+    failure(
+        &owner
+            .write("DELETE", &text_path, Some(FIRST), json!({"taskCount":0}))
+            .await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "PROJECT_ARCHIVED",
+    );
     let denied = owner
         .write("PATCH", &text_path, Some(FIRST), json!({"title":"Hidden"}))
         .await;
@@ -375,12 +427,35 @@ async fn task_values_use_task_revisions_and_live_fields(pool: DbPool) {
         StatusCode::BAD_REQUEST,
         "VALIDATION_ERROR",
     );
+    let preview = format!("{field}/impact");
+    let before = owner.get(&preview).await;
+    assert_eq!(before.headers[ETAG], FIRST);
+    assert_eq!(
+        before.body,
+        json!({"data":{"taskCount":0,"conversionTasks":null}})
+    );
     let set = owner
         .write_value("PUT", &path, FIRST, "1", value.clone())
         .await;
     assert_eq!(set.status, StatusCode::OK);
     assert_eq!(set.headers[ETAG], SECOND);
     assert_eq!(set.body, json!({"data":value}));
+    let stale = owner
+        .write(
+            "DELETE",
+            &field,
+            Some(FIRST),
+            json!({"taskCount":before.body["data"]["taskCount"]}),
+        )
+        .await;
+    failure(&stale, StatusCode::PRECONDITION_FAILED, "STALE_REVISION");
+    let after = owner.get(&preview).await;
+    assert_eq!(after.headers[ETAG], FIRST);
+    assert_eq!(
+        after.body,
+        json!({"data":{"taskCount":1,"conversionTasks":null}})
+    );
+    assert_eq!(owner.get(&parent).await.headers[ETAG], THIRD);
     assert_eq!(owner.get(&path).await.body, set.body);
     assert_eq!(owner.get(&task).await.headers[ETAG], SECOND);
     failure(
@@ -428,7 +503,7 @@ async fn task_values_use_task_revisions_and_live_fields(pool: DbPool) {
     );
     assert_eq!(
         owner
-            .write("DELETE", &field, Some(SECOND), Value::Null)
+            .write("DELETE", &field, Some(SECOND), json!({"taskCount":1}))
             .await
             .status,
         StatusCode::NO_CONTENT
@@ -752,7 +827,8 @@ async fn conversion_checks_live_values_and_is_idempotent(pool: DbPool) {
     .await;
     let path = format!("{field}/convert");
     let value_path = format!("{task}/fields/{}", data(&created, "id"));
-    let request = |revision: &str| json!({"type":"singleSelect","tasks":[{"id":data(&item,"id"),"revision":revision}]});
+    let preview = format!("{field}/impact");
+    check_conversion_limit(&owner, &path).await;
     let text = |value: &str| json!({"type":"text","value":value});
     assert_eq!(
         owner
@@ -761,13 +837,25 @@ async fn conversion_checks_live_values_and_is_idempotent(pool: DbPool) {
             .status,
         StatusCode::OK
     );
+    let impact = owner.get(&preview).await;
+    assert_eq!(impact.headers[ETAG], FIRST);
+    assert_eq!(
+        impact.body,
+        json!({"data":{"taskCount":1,"conversionTasks":[{"id":data(&item,"id"),"revision":"2"}]}})
+    );
+    let request =
+        |body: &Value| json!({"type":"singleSelect","tasks":body["data"]["conversionTasks"]});
     failure(
-        &other.write("POST", &path, Some(FIRST), request("2")).await,
+        &other
+            .write("POST", &path, Some(FIRST), request(&impact.body))
+            .await,
         StatusCode::NOT_FOUND,
         "ENTITY_NOT_FOUND",
     );
     failure(
-        &owner.write("POST", &path, Some(FIRST), request("2")).await,
+        &owner
+            .write("POST", &path, Some(FIRST), request(&impact.body))
+            .await,
         StatusCode::BAD_REQUEST,
         "VALIDATION_ERROR",
     );
@@ -783,15 +871,32 @@ async fn conversion_checks_live_values_and_is_idempotent(pool: DbPool) {
         StatusCode::OK
     );
     failure(
-        &owner.write("POST", &path, Some(FIRST), request("2")).await,
+        &owner
+            .write("POST", &path, Some(FIRST), request(&impact.body))
+            .await,
         StatusCode::PRECONDITION_FAILED,
         "STALE_REVISION",
     );
-    let converted = owner.write("POST", &path, Some(FIRST), request("3")).await;
+    let refreshed = owner.get(&preview).await;
+    assert_eq!(refreshed.headers[ETAG], FIRST);
+    assert_eq!(
+        refreshed.body["data"]["conversionTasks"][0]["revision"],
+        "3"
+    );
+    let converted = owner
+        .write("POST", &path, Some(FIRST), request(&refreshed.body))
+        .await;
     assert_eq!(converted.status, StatusCode::OK);
     assert_eq!(converted.headers[ETAG], SECOND);
     assert_eq!(converted.body["data"]["type"], "singleSelect");
-    let noop = owner.write("POST", &path, Some(SECOND), request("4")).await;
+    let latest = owner.get(&preview).await;
+    assert_eq!(latest.headers[ETAG], SECOND);
+    assert_eq!(
+        latest.body,
+        json!({"data":{"taskCount":1,"conversionTasks":null}})
+    );
+    let retry = json!({"type":"singleSelect","tasks":[{"id":data(&item,"id"),"revision":"4"}]});
+    let noop = owner.write("POST", &path, Some(SECOND), retry).await;
     assert_eq!(noop.body, converted.body);
     assert_eq!(owner.get(&parent).await.headers[ETAG], FOURTH);
     let options = owner.get(&format!("{field}/options")).await;
@@ -802,6 +907,30 @@ async fn conversion_checks_live_values_and_is_idempotent(pool: DbPool) {
     assert_eq!(
         selected.body,
         json!({"data":{"type":"singleSelect","value":blue["id"]}})
+    );
+}
+
+async fn check_conversion_limit(owner: &Client<'_>, path: &str) {
+    let task = || json!({"id":uuid::Uuid::now_v7().to_string(),"revision":i64::MAX.to_string()});
+    let mut tasks: Vec<_> = (0..1024).map(|_| task()).collect();
+    // A full capture reaches revision validation even with 19-digit revisions.
+    let body = |tasks: &[Value]| json!({"type":"singleSelect","tasks":tasks});
+    failure(
+        &owner.write("POST", path, Some(FIRST), body(&tasks)).await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    tasks.push(task());
+    failure(
+        &owner.write("POST", path, Some(FIRST), body(&tasks)).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "FIELD_CONVERSION_LIMIT",
+    );
+    tasks.extend((0..16).map(|_| task()));
+    failure(
+        &owner.write("POST", path, Some(FIRST), body(&tasks)).await,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "PAYLOAD_TOO_LARGE",
     );
 }
 
@@ -987,7 +1116,7 @@ async fn retired_and_disabled_calendars_do_not_generate(pool: DbPool) {
         if retire {
             assert_eq!(
                 owner
-                    .write("DELETE", &field, Some(THIRD), Value::Null)
+                    .write("DELETE", &field, Some(THIRD), json!({"taskCount":0}))
                     .await
                     .status,
                 StatusCode::NO_CONTENT

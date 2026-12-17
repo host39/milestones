@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   appendIterationsSchema,
+  convertFieldRequestSchema,
   createFieldRequestSchema,
+  deleteFieldRequestSchema,
+  fieldImpactSchema,
   fieldOptionsSchema,
   fieldSchema,
   fieldValueSchema,
@@ -55,6 +58,27 @@ test("typed values validate civil dates, finite numbers, reference IDs and text 
     assert.deepEqual(fieldValueSchema.parse({ type, value }), { type, value });
     assert.equal(fieldValueSchema.safeParse({ type, value: bad }).success, false);
   }
+});
+
+test("field impact preserves safe counts and exact, unique task revisions", () => {
+  const task = { id, revision: "9223372036854775807" };
+  const impact = { taskCount: 1, conversionTasks: [task] };
+  assert.deepEqual(fieldImpactSchema.parse(impact), impact);
+  assert.deepEqual(fieldImpactSchema.parse({ taskCount: 0, conversionTasks: [] }), {
+    taskCount: 0,
+    conversionTasks: [],
+  });
+  assert.deepEqual(deleteFieldRequestSchema.parse({ taskCount: 0 }), { taskCount: 0 });
+  for (const taskCount of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1])
+    assert.equal(deleteFieldRequestSchema.safeParse({ taskCount }).success, false);
+  assert.equal(fieldImpactSchema.safeParse({ ...impact, taskCount: 2 }).success, false);
+  assert.equal(
+    convertFieldRequestSchema.safeParse({
+      type: "singleSelect",
+      tasks: [task, { ...task, id: id.toUpperCase() }],
+    }).success,
+    false
+  );
 });
 
 test("option replacement distinguishes new options and rejects duplicate IDs and names", () => {

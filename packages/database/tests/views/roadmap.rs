@@ -29,7 +29,11 @@ pub(super) async fn verify(
     let removed = field(projects, fields, owner, id, FieldType::Date).await?;
     let foreign = field(projects, fields, other, private, FieldType::Date).await?;
     fields
-        .change(id, edit(removed.record(), 2), FieldChange::Delete)
+        .change(
+            id,
+            edit(removed.record(), 2),
+            FieldChange::Delete { task_count: 0 },
+        )
         .await?;
 
     let defaults = views.list(owner, id, PaginationOptions::default()).await?;
@@ -149,7 +153,11 @@ async fn clear_dates(
     );
     assert_eq!(
         fields
-            .change(id, edit(field.record(), 6), FieldChange::Delete)
+            .change(
+                id,
+                edit(field.record(), 6),
+                FieldChange::Delete { task_count: 0 }
+            )
             .await
             .unwrap_err()
             .code(),
@@ -178,7 +186,11 @@ async fn clear_dates(
         .await;
     assert_eq!(wrong_layout.unwrap_err().code(), "VALIDATION_ERROR");
     fields
-        .change(id, edit(field.record(), 7), FieldChange::Delete)
+        .change(
+            id,
+            edit(field.record(), 7),
+            FieldChange::Delete { task_count: 0 },
+        )
         .await?;
     let parent = projects.get(owner, id).await?;
     projects

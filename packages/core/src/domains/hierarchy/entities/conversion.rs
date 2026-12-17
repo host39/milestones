@@ -3,8 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use unicode_normalization::UnicodeNormalization;
 use uuid::{Uuid, Variant, Version};
 
-// One captured UUID and revision takes at least 60 JSON bytes in the 64 KiB request.
-// Reading retained rows under lock is also bounded to 16 MiB of source text (4096 scalars each).
+// Reading retained rows under lock is bounded to 16 MiB of source text (4096 scalars each).
 pub const MAX_CONVERSION_VALUES: usize = 1024;
 
 pub struct CapturedTasks(HashMap<Uuid, i64>);

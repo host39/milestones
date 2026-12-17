@@ -2,10 +2,14 @@ import {
   type AppendIterationsRequest,
   appendIterationsSchema,
   type CreateFieldRequest,
+  convertFieldRequestSchema,
   createFieldRequestSchema,
+  deleteFieldRequestSchema,
   detailsResponseSchema,
   type FieldDto,
+  type FieldImpactDto,
   type FieldValueDto,
+  fieldImpactSchema,
   fieldOptionsSchema,
   fieldSchema,
   fieldValueSchema,
@@ -32,6 +36,7 @@ import {
 } from "@web/api/planning";
 
 const fieldDetails = detailsResponseSchema(fieldSchema);
+const impactDetails = detailsResponseSchema(fieldImpactSchema);
 const optionDetails = detailsResponseSchema(fieldOptionsSchema);
 const scheduleDetails = detailsResponseSchema(iterationScheduleSchema);
 const iterationDetails = detailsResponseSchema(iterationSchema);
@@ -94,6 +99,53 @@ export async function patchField(field: FieldDto, input: PatchFieldRequest, sign
   )
     throw new PlanningDataError();
   return data;
+}
+
+export async function fieldImpact(field: FieldDto, signal: AbortSignal) {
+  const response = await planningResponse(`${fieldPath(field)}/impact`, { signal });
+  const { data } = await decode(response, impactDetails);
+  if (
+    response.headers.get("ETag") !== tag(field.revision) ||
+    (field.type !== "text" && data.conversionTasks !== null)
+  )
+    throw new PlanningDataError();
+  return data;
+}
+
+export async function deleteField(field: FieldDto, taskCount: number, signal: AbortSignal) {
+  await planningResponse(fieldPath(field), {
+    method: "DELETE",
+    body: deleteFieldRequestSchema.parse({ taskCount }),
+    ifMatch: tag(field.revision),
+    signal,
+  });
+}
+
+export async function convertField(
+  field: FieldDto,
+  tasks: NonNullable<FieldImpactDto["conversionTasks"]>,
+  signal: AbortSignal
+) {
+  if (field.type !== "text") throw new PlanningDataError();
+  const response = await planningResponse(
+    `${fieldPath(field)}/convert`,
+    {
+      method: "POST",
+      body: convertFieldRequestSchema.parse({ type: "singleSelect", tasks }),
+      ifMatch: tag(field.revision),
+      signal,
+    },
+    200
+  );
+  const { data } = await decode(response, fieldDetails);
+  if (
+    data.projectId !== field.projectId ||
+    data.id !== field.id ||
+    data.type !== "singleSelect" ||
+    data.revision === field.revision ||
+    writtenRevision(response, field.revision) !== data.revision
+  )
+    throw new PlanningDataError();
 }
 
 async function fieldRequest(

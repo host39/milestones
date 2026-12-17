@@ -1,11 +1,11 @@
 use axum::Json;
-use axum::extract::{Query, State, rejection::QueryRejection};
+use axum::extract::{DefaultBodyLimit, Query, State, rejection::QueryRejection};
 use axum::http::StatusCode;
 use axum::http::header::{ETAG, LOCATION};
 use axum::response::IntoResponse;
 use milestones_contracts::{
-    ConvertFieldRequest, CreateFieldRequest, DetailsResponse, ErrorResponse, FieldDto,
-    FieldTypeDto, ListResponse, PatchFieldRequest,
+    ConvertFieldRequest, CreateFieldRequest, DeleteFieldRequest, DetailsResponse, ErrorResponse,
+    FieldDto, FieldImpactDto, FieldTypeDto, ListResponse, PatchFieldRequest, TaskTargetDto,
 };
 use milestones_core::{DomainError, FieldChange, FieldPatch, FieldType, NewField, ProjectField};
 use milestones_middleware::{Caller, HttpError, JsonBody};
@@ -19,7 +19,13 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list, create))
         .routes(routes!(get, patch, delete))
-        .routes(routes!(convert))
+        .routes(routes!(impact))
+        // 1,024 compact UUID and 19-digit revision pairs can take 80,929 bytes.
+        .merge(
+            OpenApiRouter::new()
+                .routes(routes!(convert))
+                .route_layer(DefaultBodyLimit::max(80 * 1024)),
+        )
 }
 
 fn dto(field: &ProjectField) -> FieldDto {
@@ -162,6 +168,58 @@ async fn get(
     Ok(details(&field))
 }
 
+const MAX_TASK_COUNT: u64 = (1 << 53) - 1;
+
+#[utoipa::path(
+    get, path = "/api/v1/projects/{projectId}/fields/{fieldId}/impact", tag = "fields",
+    operation_id = "getFieldImpact",
+    security(("bearerAuth" = [])),
+    params(("projectId" = String, Path, format = "uuid"),
+        ("fieldId" = String, Path, format = "uuid")),
+    responses(
+        (status = 200, description = "Live task count. Conversion targets are null for non-text fields or over 1,024 stored values including deleted tasks.",
+            body = DetailsResponse<FieldImpactDto>, headers(("ETag" = String, description = "Current field ETag"))),
+        (status = 400, description = "Invalid ID", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Field not found", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn impact(
+    State(state): State<AppState>,
+    caller: Caller,
+    ids: FieldIds,
+) -> Result<impl IntoResponse, HttpError> {
+    let impact = state
+        .fields
+        .impact(caller.user_id, ids.project_id, ids.field_id)
+        .await?;
+    if impact.task_count > MAX_TASK_COUNT {
+        return Err(DomainError::internal(
+            "fields.count.overflow",
+            "Count exceeds Number.MAX_SAFE_INTEGER",
+        )
+        .into());
+    }
+    let data = FieldImpactDto {
+        task_count: impact.task_count,
+        conversion_tasks: impact.conversion_tasks.map(|tasks| {
+            tasks
+                .into_iter()
+                .map(|(id, revision)| TaskTargetDto {
+                    id: id.to_string(),
+                    revision: revision.to_string(),
+                })
+                .collect()
+        }),
+    };
+    Ok((
+        [(ETAG, format!("\"{}\"", impact.revision))],
+        Json(DetailsResponse { data }),
+    ))
+}
+
 #[utoipa::path(
     patch, path = "/api/v1/projects/{projectId}/fields/{fieldId}", tag = "fields",
     operation_id = "patchField",
@@ -218,13 +276,16 @@ async fn patch(
         ("fieldId" = String, Path, format = "uuid"),
         ("If-Match" = String, Header, description = "Current field ETag")
     ),
+    request_body = DeleteFieldRequest,
     responses(
         (status = 204, description = "Field deleted"),
-        (status = 400, description = "Invalid ID or If-Match", body = ErrorResponse),
+        (status = 400, description = "Invalid ID, task count or If-Match", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
         (status = 403, description = "Account pending approval", body = ErrorResponse),
         (status = 404, description = "Field not found", body = ErrorResponse),
-        (status = 412, description = "Stale revision", body = ErrorResponse),
+        (status = 412, description = "Stale field revision or task count", body = ErrorResponse),
+        (status = 413, description = "Request too large", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
         (status = 422, description = "Business rule violation", body = ErrorResponse),
         (status = 428, description = "If-Match required", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse)
@@ -235,11 +296,18 @@ async fn delete(
     caller: Caller,
     ids: FieldIds,
     condition: IfMatch,
+    JsonBody(input): JsonBody<DeleteFieldRequest>,
 ) -> Result<StatusCode, HttpError> {
+    let task_count = input.task_count;
+    if task_count > MAX_TASK_COUNT {
+        return Err(DomainError::validation("Enter a safe integer task count.")
+            .with_field("taskCount")
+            .into());
+    }
     let edit = condition.edit(caller.user_id, ids.field_id);
     state
         .fields
-        .change(ids.project_id, edit, FieldChange::Delete)
+        .change(ids.project_id, edit, FieldChange::Delete { task_count })
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

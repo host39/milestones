@@ -178,6 +178,7 @@ export function ProjectViews({
       )}
       {editingView === "fields" && (
         <CustomFields
+          key={project.id}
           project={project}
           close={() => editView()}
           writeAccess={writeAccess}
