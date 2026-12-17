@@ -115,6 +115,12 @@ pub(crate) const PLANNING_SCOPE: &str =
       WHERE r.deleted_at IS NULL AND pr.deleted_at IS NULL AND rr.deleted_at IS NULL
         AND NOT p.archived AND w.owner_id = ";
 
+pub(crate) const OPEN_TASKS: &str =
+    " AND w.kind = 'task' AND w.parent_id IS NULL AND w.status IN ('todo', 'in_progress')";
+
+pub(crate) const OPEN_ORDER: &str =
+    " ORDER BY w.due_date ASC NULLS LAST, w.project_id, w.sort_order, w.id LIMIT ";
+
 pub(crate) const PLANNING_GOAL: &str =
     " AND EXISTS (SELECT 1 FROM records gr WHERE gr.owner_id = p.owner_id
       AND gr.id = p.goal_id AND gr.kind = 'goal' AND gr.deleted_at IS NULL))";

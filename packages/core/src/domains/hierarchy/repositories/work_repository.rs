@@ -6,6 +6,15 @@ use crate::{
     Progress, TaskBatch, WorkHeader, WorkParent, WorkScope,
 };
 
+#[derive(Clone, Copy, Debug)]
+pub enum PlanningScope<'a> {
+    Open,
+    Selected {
+        projects: &'a [Uuid],
+        goals: &'a [Uuid],
+    },
+}
+
 /// Reads and writes are bound to one owner and one sibling set. A transaction locks
 /// the live project before its tasks and applies all derived revisions together.
 #[async_trait]
@@ -44,8 +53,7 @@ pub trait WorkRepository: Send + Sync {
     async fn planning_tasks(
         &self,
         owner: Uuid,
-        projects: &[Uuid],
-        goals: &[Uuid],
+        scope: PlanningScope<'_>,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<(WorkParent, WorkHeader)>>;
     async fn progress(&self, owner: Uuid, parent: WorkParent) -> DomainResult<Progress>;

@@ -21,6 +21,7 @@ export type TaskEdit = {
 };
 
 type Props = TaskEdit & {
+  home: boolean;
   close: () => void;
   refresh: ReturnType<typeof usePlanning>["refresh"];
   expire: () => void;
@@ -85,6 +86,7 @@ function refreshedRoadmap(
 
 function useTaskEditor({
   initial,
+  home,
   roadmap,
   failure,
   close,
@@ -211,15 +213,16 @@ function useTaskEditor({
     }
   }
 
-  function scopedReloadFailed(error: unknown) {
+  function unavailable() {
+    setState("unavailable");
+    setError("This task is no longer available to edit.");
+  }
+
+  function reloadFailed(error?: unknown) {
     if (unauthorized(error)) return expire();
-    if (error instanceof ApiError && error.status === 404) {
-      setState("unavailable");
-      setError("This task is no longer available to edit.");
-    } else {
-      setState(task.parentTaskId === null ? "parent-stale" : "stale");
-      setError("Couldn’t refresh the task. Try again.");
-    }
+    if (error instanceof ApiError && error.status === 404) return unavailable();
+    setState(state === "parent-stale" ? "parent-stale" : "stale");
+    setError("Couldn’t refresh the task. Try again.");
   }
 
   async function reloadScoped() {
@@ -230,28 +233,18 @@ function useTaskEditor({
       if (request.signal.aborted) return;
       setTask(latest);
       setDraft({ ...latest, ...patch });
-      setState(task.parentTaskId === null ? "ready" : "review");
+      setState(state === "parent-stale" ? "ready" : "review");
     } catch (error) {
-      if (!request.signal.aborted) scopedReloadFailed(error);
+      if (!request.signal.aborted) reloadFailed(error);
     } finally {
       pending.current = null;
     }
   }
 
-  async function reloadView() {
-    const data = await refresh();
-    if (!data) {
-      setState("stale");
-      setError("Couldn’t refresh the task. Try again.");
-      return;
-    }
+  function reviewView(data: NonNullable<ReturnType<typeof usePlanning>["data"]>) {
     const row = data.roadmapTasks?.find((item) => item.task.id === task.id);
     const latest = source ? row?.task : data.tasks.find((item) => item.id === task.id);
-    if (!latest || data.project?.archived) {
-      setState("unavailable");
-      setError("This task is no longer available to edit.");
-      return;
-    }
+    if (!latest || data.project?.archived) return unavailable();
     const next = source && row ? refreshedRoadmap(source, data.view, row) : undefined;
     if (source && !next) {
       setState("unavailable");
@@ -268,7 +261,14 @@ function useTaskEditor({
     if (availability || pending.current) return;
     setState("refreshing");
     setError("");
-    return task.parentTaskId !== null || state === "parent-stale" ? reloadScoped() : reloadView();
+    if (!home && (task.parentTaskId !== null || state === "parent-stale")) return reloadScoped();
+    const data = await refresh();
+    if (!data) return reloadFailed();
+    if (!home) return reviewView(data);
+
+    // A changed due date can move this task off the displayed Home page.
+    const current = data.projects.find((item) => item.id === task.projectId);
+    return current && !current.archived ? reloadScoped() : unavailable();
   }
 
   function failed(error: unknown, parentToken = false) {

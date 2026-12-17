@@ -1,18 +1,22 @@
 use axum::Json;
 use axum::extract::{Query, State, rejection::QueryRejection};
+use axum::response::IntoResponse;
 use milestones_contracts::{ErrorResponse, ListResponse, TaskDto};
-use milestones_core::DomainError;
+use milestones_core::{DomainError, PaginatedResult, WorkHeader, WorkParent};
 use milestones_middleware::{Caller, HttpError};
 use serde::Deserialize;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
+use crate::routes::OWNER_HEADER;
 use crate::routes::input::{Page, selectors};
 use crate::routes::tasks::dto;
 
 pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(list))
+    OpenApiRouter::new()
+        .routes(routes!(list))
+        .routes(routes!(open_tasks))
 }
 
 #[derive(Deserialize)]
@@ -59,12 +63,47 @@ async fn list(
         .work
         .planning_tasks(caller.user_id, &projects, &goals, page)
         .await?;
-    Ok(Json(ListResponse {
+    Ok(task_page(&result))
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/planning/open-tasks", tag = "tasks",
+    operation_id = "listOpenTasks",
+    security(("bearerAuth" = [])),
+    params(Page),
+    responses(
+        (status = 200, description = "Open top-level tasks in active projects, earliest due first, undated last. Ties use project ID, task order and ID.", body = ListResponse<TaskDto>,
+            headers(("X-Milestones-Owner" = String, description = "Authenticated account UUID for this page"))),
+        (status = 400, description = "Invalid pagination", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn open_tasks(
+    State(state): State<AppState>,
+    caller: Caller,
+    query: Result<Query<Page>, QueryRejection>,
+) -> Result<impl IntoResponse, HttpError> {
+    let Query(page) =
+        query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
+    let result = state
+        .work
+        .open_tasks(caller.user_id, page.options()?)
+        .await?;
+    Ok((
+        [(OWNER_HEADER, caller.user_id.to_string())],
+        task_page(&result),
+    ))
+}
+
+fn task_page(result: &PaginatedResult<(WorkParent, WorkHeader)>) -> Json<ListResponse<TaskDto>> {
+    Json(ListResponse {
         items: result
             .items
             .iter()
             .map(|(parent, item)| dto(*parent, item))
             .collect(),
         total: result.total,
-    }))
+    })
 }

@@ -1,3 +1,4 @@
+import type { TaskDto } from "@milestones/contracts";
 import { expect, type Page, test } from "@playwright/test";
 
 const date = "2026-03-25T00:00:00Z";
@@ -37,6 +38,23 @@ const project = {
   start: null,
   end: null,
 };
+const task: TaskDto = {
+  id: "01994860-38b2-7123-8316-78234be12233",
+  projectId: project.id,
+  parentTaskId: null,
+  createdAt: date,
+  updatedAt: date,
+  revision: "12",
+  title: "Book a train",
+  status: "todo",
+  order: 0,
+  priority: "medium",
+  description: "",
+  start: null,
+  end: null,
+  estimate: null,
+  trackedMinutes: null,
+};
 const me = "**/web/api/auth/me";
 const goals = "**/web/api/v1/goals?*";
 const projects = "**/web/api/v1/projects?*";
@@ -65,6 +83,9 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/web/api/v1/changes/stream", (route) =>
     route.fulfill({ contentType: "text/event-stream", body: "retry: 60000\n\n" })
   );
+  await page.route("**/web/api/v1/planning/open-tasks?*", (route) =>
+    route.fulfill({ headers: proof, json: { items: [task], total: 1 } })
+  );
   await page.route(goals, (route) =>
     route.fulfill({ headers: proof, json: { items: [goal], total: 1 } })
   );
@@ -92,6 +113,7 @@ test("shows only a verified recent directory until the complete home refresh rep
     if (request.method() !== "GET") writes.push(request.url());
   });
   await warm(page);
+  await expect(button(page, task.title)).toBeVisible();
   await button(page, "New Goal").click();
   await page.getByLabel("Goal Name").fill("Private draft");
   const raw = await snapshot(page);
@@ -102,6 +124,7 @@ test("shows only a verified recent directory until the complete home refresh rep
     ],
   });
   expect(raw).not.toMatch(/Private|Casey/);
+  expect(raw).not.toContain(task.title);
 
   const check = Promise.withResolvers<void>();
   const load = Promise.withResolvers<void>();
@@ -130,11 +153,12 @@ test("shows only a verified recent directory until the complete home refresh rep
     await expect(page.getByText("Showing recent items.", { exact: false })).toBeVisible();
     await expect(page.locator("main").getByText(project.title)).toBeVisible();
     await expect(page.getByText("Private notes")).toHaveCount(0);
+    await expect(button(page, task.title)).toHaveCount(0);
     await expect(button(page, "New Project")).toBeDisabled();
     await expect(button(page, "New Goal")).toBeDisabled();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     load.resolve();
-    await expect(page.getByText("Porto")).toBeVisible();
+    await expect(page.locator(".project-card").getByText("Porto")).toBeVisible();
     await expect(page.getByText(project.title)).toHaveCount(0);
     await expect(page.getByText("Private notes")).toBeVisible();
     await expect(button(page, "New Project")).toBeEnabled();
@@ -269,7 +293,7 @@ for (const mode of ["denied", "blocked"]) {
     }, mode);
     await page.goto("/");
     await expect(button(page, "New Project")).toBeEnabled();
-    await expect(page.getByText(project.title)).toBeVisible();
+    await expect(page.locator(".project-card").getByText(project.title)).toBeVisible();
   });
 }
 

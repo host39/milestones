@@ -29,6 +29,7 @@ import {
   listWipLimits,
   moveViewColumn,
   moveViewTask,
+  OwnerMismatch,
   PlanningDataError,
   patchTask,
   replaceWipLimits,
@@ -107,8 +108,6 @@ export async function readProjectFields(projectId: string, signal: AbortSignal) 
 export async function readNumberFields(projectId: string, signal: AbortSignal) {
   return (await readProjectFields(projectId, signal)).filter((field) => field.type === "number");
 }
-
-class OwnerMismatch extends Error {}
 
 async function load(
   owner: string,

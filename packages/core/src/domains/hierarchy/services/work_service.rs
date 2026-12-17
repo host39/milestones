@@ -6,8 +6,8 @@ use uuid::{Uuid, Variant, Version};
 use crate::domains::hierarchy::services::instant;
 use crate::{
     Activity, AppLinks, DomainError, DomainResult, Edit, Estimate, LinkChange, PaginatedResult,
-    PaginationOptions, Priority, Progress, Record, Schedule, TaskDetails, TaskStatus, WorkFields,
-    WorkHeader, WorkParent, WorkRepository, WorkScope,
+    PaginationOptions, PlanningScope, Priority, Progress, Record, Schedule, TaskDetails,
+    TaskStatus, WorkFields, WorkHeader, WorkParent, WorkRepository, WorkScope,
 };
 
 /// Omitted fields are retained. Some(None) clears an optional value.
@@ -199,7 +199,19 @@ impl WorkService {
         if !(1..=50).contains(&projects.len().saturating_add(goals.len())) {
             return Err(DomainError::validation("Select 1 to 50 projects or goals."));
         }
-        self.work.planning_tasks(owner, projects, goals, page).await
+        self.work
+            .planning_tasks(owner, PlanningScope::Selected { projects, goals }, page)
+            .await
+    }
+
+    pub async fn open_tasks(
+        &self,
+        owner: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<(WorkParent, WorkHeader)>> {
+        self.work
+            .planning_tasks(owner, PlanningScope::Open, page)
+            .await
     }
 
     pub async fn list(

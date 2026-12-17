@@ -9,8 +9,8 @@ mod sql;
 use async_trait::async_trait;
 use milestones_core::{
     Activity, AppLinks, DomainError, DomainResult, Edit, LinkChange, PaginatedResult,
-    PaginationOptions, Progress, Record, TaskBatch, TaskStatus, WorkHeader, WorkParent,
-    WorkRepository, WorkScope, title_key,
+    PaginationOptions, PlanningScope, Progress, Record, TaskBatch, TaskStatus, WorkHeader,
+    WorkParent, WorkRepository, WorkScope, title_key,
 };
 use sqlx::{Pool, Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
@@ -93,11 +93,14 @@ macro_rules! work_repository {
             fn planning_query(
                 select: &'static str,
                 owner: Uuid,
-                projects: &[Uuid],
-                goals: &[Uuid],
+                scope: PlanningScope<'_>,
             ) -> QueryBuilder<$db> {
                 let mut query = QueryBuilder::new(select);
                 query.push(sql::PLANNING_SCOPE).push_bind(owner);
+                let PlanningScope::Selected { projects, goals } = scope else {
+                    query.push(sql::OPEN_TASKS);
+                    return query;
+                };
                 query.push(" AND (FALSE");
                 if !projects.is_empty() {
                     query.push(" OR p.id IN (");
@@ -475,19 +478,22 @@ macro_rules! work_repository {
             async fn planning_tasks(
                 &self,
                 owner: Uuid,
-                projects: &[Uuid],
-                goals: &[Uuid],
+                scope: PlanningScope<'_>,
                 page: PaginationOptions,
             ) -> DomainResult<PaginatedResult<(WorkParent, WorkHeader)>> {
                 let error = |err| DomainError::internal("database.work.planning.failed", err);
                 let mut tx = self.pool.begin_with($read).await.map_err(error)?;
-                let total: i64 = Self::planning_query("SELECT COUNT(*)", owner, projects, goals)
+                let total: i64 = Self::planning_query("SELECT COUNT(*)", owner, scope)
                     .build_query_scalar()
                     .fetch_one(&mut *tx)
                     .await
                     .map_err(error)?;
-                let rows = Self::planning_query(Self::PLANNING_COLUMNS, owner, projects, goals)
-                    .push(sql::PLANNING_ORDER)
+                let order = match scope {
+                    PlanningScope::Open => sql::OPEN_ORDER,
+                    PlanningScope::Selected { .. } => sql::PLANNING_ORDER,
+                };
+                let rows = Self::planning_query(Self::PLANNING_COLUMNS, owner, scope)
+                    .push(order)
                     .push_bind(i64::from(page.limit))
                     .push(" OFFSET ")
                     .push_bind(i64::from(page.offset))
