@@ -1,12 +1,14 @@
 use std::io::{self, Write};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::StatusCode;
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_ORIGIN, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, COOKIE, ORIGIN,
-    SET_COOKIE,
+    RETRY_AFTER, SET_COOKIE,
 };
 use axum::http::request::Builder;
 use milestones_api::{AppDependencies, create_app};
@@ -80,6 +82,72 @@ fn post(path: &str) -> Builder {
 
 async fn empty(router: &Router, builder: Builder) -> Reply {
     send(router, builder.body(Body::empty()).expect("request")).await
+}
+
+#[tokio::test]
+async fn native_and_browser_setup_share_the_provider_rate_limit() {
+    const NATIVE: &str = "/api/auth/setup";
+    const BROWSER: &str = "/web/api/auth/setup";
+
+    let fakes = Fakes::new();
+    fakes
+        .clock
+        .set("2026-03-01T12:00:00Z".parse().expect("start time"));
+    let config = AuthConfig::builder()
+        .setup_token("test-only-setup-token")
+        .opaque_setup(Fakes::SETUP)
+        .trusted_proxies(vec!["10.0.0.1".parse().expect("trusted proxy address")])
+        .rate_limit_per_minute(2)
+        .build()
+        .expect("provider configuration");
+    let router = browser_with(config, &fakes).await;
+    let setup = |path: &str, peer: [u8; 4], forwarded: &str| {
+        request("GET", path)
+            .extension(ConnectInfo(SocketAddr::from((peer, 3000))))
+            .header("x-forwarded-for", forwarded)
+    };
+    let direct = [192, 0, 2, 1];
+    let proxy = [10, 0, 0, 1];
+
+    assert_eq!(
+        empty(&router, setup(NATIVE, direct, "198.51.100.1"))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        empty(&router, setup(BROWSER, proxy, "203.0.113.1, 192.0.2.1"))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let limited = empty(&router, setup(BROWSER, direct, "198.51.100.2")).await;
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(limited.headers[RETRY_AFTER], "30");
+    assert_eq!(limited.body["code"], "RATE_LIMITED");
+    assert_eq!(limited.body["details"]["retryAfterSecs"], 30);
+    assert_eq!(
+        empty(&router, setup(NATIVE, proxy, "192.0.2.2"))
+            .await
+            .status,
+        StatusCode::OK
+    );
+
+    fakes
+        .clock
+        .set("2026-03-01T12:00:30Z".parse().expect("refill time"));
+    assert_eq!(
+        empty(&router, setup(NATIVE, direct, "198.51.100.3"))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        empty(&router, setup(BROWSER, proxy, "192.0.2.1"))
+            .await
+            .status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
 }
 
 async fn submit(router: &Router, builder: Builder, body: Value) -> Reply {
