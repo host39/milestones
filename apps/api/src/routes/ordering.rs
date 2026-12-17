@@ -3,9 +3,12 @@ use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::response::IntoResponse;
 use jiff::{Timestamp, tz::Offset};
 use milestones_contracts::{
-    DetailsResponse, ErrorResponse, ListResponse, MoveTaskRequest, TaskDto, ViewDto,
+    BoardColumnValueDto, DetailsResponse, ErrorResponse, ListResponse, MoveBoardTaskRequest,
+    MoveTaskRequest, TaskDto, ViewDto,
 };
-use milestones_core::{DomainError, DomainResult, TaskMove, ViewFilter, WorkParent};
+use milestones_core::{
+    ColumnLane, ColumnValue, DomainError, DomainResult, TaskMove, ViewFilter, WorkParent,
+};
 use milestones_middleware::{Caller, HttpError, JsonBody, VIEW_REVISION_HEADER};
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -21,6 +24,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list))
         .routes(routes!(move_task))
+        .routes(routes!(move_column))
 }
 
 fn movement(task_id: Uuid, input: MoveTaskRequest) -> DomainResult<TaskMove> {
@@ -152,6 +156,71 @@ async fn move_task(
     let view = state
         .views
         .move_task(ids.project_id, edit, movement(task_id, input)?)
+        .await?;
+    Ok(views::details(&view))
+}
+
+/// Move within or between columns of the Board's selected custom field.
+#[utoipa::path(
+    post, path = "/api/v1/projects/{projectId}/views/{viewId}/tasks/{taskId}/move-column", tag = "views",
+    operation_id = "moveViewTaskColumn",
+    security(("bearerAuth" = [])),
+    params(
+        ("projectId" = String, Path, format = "uuid"),
+        ("viewId" = String, Path, format = "uuid"),
+        ("taskId" = String, Path, format = "uuid"),
+        ("If-Match" = String, Header, description = "Current view ETag")
+    ),
+    request_body = MoveBoardTaskRequest,
+    responses(
+        (status = 200, description = "View after the atomic column and order change", body = DetailsResponse<ViewDto>, headers(("ETag" = String))),
+        (status = 400, description = "Invalid destination, value type, ID, revision or If-Match", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "View, task or destination value not found", body = ErrorResponse),
+        (status = 412, description = "Stale view, selected field, task or destination neighbors", body = ErrorResponse),
+        (status = 413, description = "Request too large", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 422, description = "The view or project does not allow moves", body = ErrorResponse),
+        (status = 428, description = "If-Match required", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn move_column(
+    State(state): State<AppState>,
+    caller: Caller,
+    ids: ViewIds,
+    TaskId(task_id): TaskId,
+    condition: IfMatch,
+    JsonBody(input): JsonBody<MoveBoardTaskRequest>,
+) -> Result<impl IntoResponse, HttpError> {
+    let edit = condition.edit(caller.user_id, ids.view_id);
+    let lane = ColumnLane {
+        field_id: record_id("fieldId", &input.field_id)?,
+        value: input
+            .value
+            .map(|value| match value {
+                BoardColumnValueDto::SingleSelect { value } => {
+                    record_id("value", &value).map(ColumnValue::Option)
+                }
+                BoardColumnValueDto::Iteration { value } => {
+                    record_id("value", &value).map(ColumnValue::Iteration)
+                }
+            })
+            .transpose()?,
+    };
+    let movement = movement(
+        task_id,
+        MoveTaskRequest {
+            task_revision: input.task_revision,
+            previous_id: input.previous_id,
+            next_id: input.next_id,
+            status: None,
+        },
+    )?;
+    let view = state
+        .views
+        .move_column(ids.project_id, edit, movement, lane)
         .await?;
     Ok(views::details(&view))
 }

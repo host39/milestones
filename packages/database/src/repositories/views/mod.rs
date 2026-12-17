@@ -7,8 +7,8 @@ mod sql;
 
 use async_trait::async_trait;
 use milestones_core::{
-    DomainError, DomainResult, Edit, NewView, PaginatedResult, PaginationOptions, ProjectHeader,
-    ProjectView, TaskMove, ViewChange, ViewFilter, ViewRepository, WorkHeader,
+    ColumnLane, DomainError, DomainResult, Edit, NewView, PaginatedResult, PaginationOptions,
+    ProjectHeader, ProjectView, TaskMove, ViewChange, ViewFilter, ViewRepository, WorkHeader,
 };
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
@@ -231,7 +231,17 @@ macro_rules! view_repository {
             }
 
             async fn move_task(&self, project: Uuid, edit: Edit, movement: TaskMove) -> DomainResult<ProjectView> {
-                self.place_task(project, edit, movement).await
+                self.place_task(project, edit, movement, None).await
+            }
+
+            async fn move_column(
+                &self,
+                project: Uuid,
+                edit: Edit,
+                movement: TaskMove,
+                lane: ColumnLane,
+            ) -> DomainResult<ProjectView> {
+                self.place_task(project, edit, movement, Some(lane)).await
             }
 
             async fn list(

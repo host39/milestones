@@ -15,6 +15,8 @@ macro_rules! joins {
 macro_rules! tasks {
     () => {
         concat!(joins!(), "$3 AND o.task_id = w.id
+          LEFT JOIN task_field_values v ON v.owner_id = w.owner_id AND v.project_id = w.project_id
+            AND v.task_id = w.id AND v.field_id = $5
           WHERE w.owner_id = $1 AND w.project_id = $2 AND w.kind = 'task' AND r.deleted_at IS NULL ")
     };
 }
@@ -34,7 +36,9 @@ macro_rules! lane {
             manual!(),
             ") AS slot",
             tasks!(),
-            "AND (CAST($4 AS TEXT) IS NULL OR w.status = $4) "
+            "AND (CAST($4 AS TEXT) IS NULL OR w.status = $4)
+             AND ($5 IS NULL OR (v.option_id IS NOT DISTINCT FROM $6
+                 AND v.iteration_id IS NOT DISTINCT FROM $7)) "
         )
     };
 }
@@ -45,12 +49,12 @@ pub(super) const POSITIONS: &str = concat!(
     "WITH lane AS (",
     lane!(),
     ")
-     SELECT COUNT(*) FILTER (WHERE id <> $5),
-            MAX(slot) FILTER (WHERE id = $5),
-            MAX(slot) FILTER (WHERE id = $6),
-            MAX(slot) FILTER (WHERE id = $7),
-            MAX(rank) FILTER (WHERE id = $6),
-            MAX(rank) FILTER (WHERE id = $7)
+     SELECT COUNT(*) FILTER (WHERE id <> $8),
+            MAX(slot) FILTER (WHERE id = $8),
+            MAX(slot) FILTER (WHERE id = $9),
+            MAX(slot) FILTER (WHERE id = $10),
+            MAX(rank) FILTER (WHERE id = $9),
+            MAX(rank) FILTER (WHERE id = $10)
      FROM lane"
 );
 
@@ -63,9 +67,9 @@ macro_rules! upsert {
 pub(super) const SPACE: &str = concat!(
     "WITH lane AS (",
     lane!(),
-    "AND w.id <> $5)
+    "AND w.id <> $8)
      INSERT INTO view_task_order (owner_id, project_id, view_id, task_id, rank)
-     SELECT $1, $2, $3, id, slot * $6 FROM lane WHERE TRUE",
+     SELECT $1, $2, $3, id, slot * $9 FROM lane WHERE TRUE",
     upsert!()
 );
 

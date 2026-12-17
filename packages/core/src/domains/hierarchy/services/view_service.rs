@@ -4,8 +4,8 @@ use uuid::Uuid;
 
 use crate::domains::hierarchy::services::instant;
 use crate::{
-    DomainError, DomainResult, Edit, NewView, PaginatedResult, PaginationOptions, ProjectView,
-    TaskMove, ViewChange, ViewFilter, ViewRepository, WorkHeader,
+    ColumnLane, DomainError, DomainResult, Edit, NewView, PaginatedResult, PaginationOptions,
+    ProjectView, TaskMove, ViewChange, ViewFilter, ViewRepository, WorkHeader,
 };
 
 pub struct ViewService {
@@ -40,6 +40,21 @@ impl ViewService {
             ..edit
         };
         self.views.move_task(project, edit, movement).await
+    }
+
+    pub async fn move_column(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        movement: TaskMove,
+        lane: ColumnLane,
+    ) -> DomainResult<ProjectView> {
+        movement.validate()?;
+        let edit = Edit {
+            at: instant(edit.at)?,
+            ..edit
+        };
+        self.views.move_column(project, edit, movement, lane).await
     }
 
     pub async fn list(
