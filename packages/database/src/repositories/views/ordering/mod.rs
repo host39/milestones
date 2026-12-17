@@ -117,6 +117,7 @@ macro_rules! ordering {
                 let sort = ViewSort::try_from(view_settings.sort)?;
                 let filter = filter.resolve(&view_settings.task_filter)
                     .map_err(|err| DomainError::internal("database.views.filter.invalid", err))?;
+                Self::validate_number_fields(&mut tx, owner, project, &filter).await?;
                 let cache = filter.clauses().is_empty();
                 let mut count = QueryBuilder::<$db>::new(sql::COUNT);
                 count.push_bind(owner).push(" AND w.project_id = ").push_bind(project);

@@ -7,6 +7,8 @@ mod common;
 mod filters;
 #[path = "view_order/iterations.rs"]
 mod iterations;
+#[path = "view_order/numbers.rs"]
+mod numbers;
 #[path = "view_order/sort.rs"]
 mod sort;
 
@@ -501,6 +503,7 @@ macro_rules! verify {
         $store.leaves().await?;
         $store.race().await?;
         $store.filters().await?;
+        $store.number_filters().await?;
         $store.iteration_filters().await?;
         $store.associations().await?;
         $store.saved_filter().await?;

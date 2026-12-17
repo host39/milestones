@@ -1,28 +1,36 @@
 //! Task filters parsed independently of storage and the system clock.
 
-use jiff::{Span, civil::Date};
+use std::collections::BTreeSet;
+
+use jiff::{Span, Timestamp, civil::Date, tz::Offset};
+use uuid::{Uuid, Variant, Version};
 
 use crate::{DomainError, DomainResult, Priority, TaskStatus};
 
 const MAX_QUERY_CHARS: usize = 2048;
 const MAX_RELATIVE_DAYS: u32 = 10_000;
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TaskFilter(Vec<TaskFilterClause>);
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TaskFilterClause {
     /// Negates the entire OR group.
     pub negated: bool,
     pub any: Vec<TaskFilterPredicate>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum TaskFilterPredicate {
     Label(TaskNameTest),
     Goal(TaskNameTest),
     Status(TaskStatus),
     Priority(Priority),
+    Number {
+        field: Uuid,
+        comparison: TaskComparison,
+        value: f64,
+    },
     Iteration {
         relative: TaskIteration,
         today: Date,
@@ -58,13 +66,13 @@ pub enum TaskDateTest {
     Present(bool),
     /// A missing date does not match a comparison, before any clause negation.
     Compare {
-        comparison: TaskDateComparison,
+        comparison: TaskComparison,
         date: Date,
     },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TaskDateComparison {
+pub enum TaskComparison {
     Equal,
     Less,
     LessOrEqual,
@@ -91,7 +99,7 @@ impl From<TaskFilterError> for DomainError {
 }
 
 /// Only omission uses the saved expression. An explicit blank overrides it.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum ViewFilter {
     Saved(Date),
     Override(TaskFilter),
@@ -140,6 +148,21 @@ impl TaskFilter {
         Ok(Self(clauses))
     }
 
+    pub fn parse_at(query: &str, at: Timestamp) -> Result<Self, TaskFilterError> {
+        Self::parse(query, Offset::UTC.to_datetime(at).date())
+    }
+
+    pub fn number_fields(&self) -> BTreeSet<Uuid> {
+        self.0
+            .iter()
+            .flat_map(|clause| &clause.any)
+            .filter_map(|predicate| match predicate {
+                TaskFilterPredicate::Number { field, .. } => Some(*field),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Every clause must match.
     pub fn clauses(&self) -> &[TaskFilterClause] {
         &self.0
@@ -154,6 +177,7 @@ enum Field {
     Label,
     Goal,
     Iteration,
+    Number(Uuid),
     Date(TaskDateField),
     Presence(bool),
 }
@@ -171,7 +195,14 @@ impl Field {
             "due" => Some(Self::Date(TaskDateField::Due)),
             "has" => Some(Self::Presence(true)),
             "no" => Some(Self::Presence(false)),
-            _ => None,
+            field => {
+                let value = field.strip_prefix("number.")?;
+                let id = Uuid::try_parse(value).ok()?;
+                (id.get_variant() == Variant::RFC4122
+                    && id.get_version() == Some(Version::SortRand)
+                    && id.to_string() == value)
+                    .then_some(Self::Number(id))
+            }
         }
     }
 
@@ -232,6 +263,19 @@ impl Field {
                 "urgent" => Priority::Urgent,
                 _ => return Err("Choose low, medium, high or urgent."),
             }),
+            Self::Number(field) => {
+                let (comparison, numeric) = comparison(&value);
+                let value = numeric
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite())
+                    .ok_or("Enter a finite number with an optional comparison operator.")?;
+                TaskFilterPredicate::Number {
+                    field,
+                    comparison,
+                    value,
+                }
+            }
             Self::Iteration => TaskFilterPredicate::Iteration {
                 relative: match value.as_str() {
                     "@current" => TaskIteration::Current,
@@ -357,18 +401,21 @@ impl Parser {
     }
 }
 
-fn date_test(value: &str, today: Date) -> Result<TaskDateTest, &'static str> {
-    let (comparison, value) = [
-        ("<=", TaskDateComparison::LessOrEqual),
-        (">=", TaskDateComparison::GreaterOrEqual),
-        ("<", TaskDateComparison::Less),
-        (">", TaskDateComparison::Greater),
-        ("=", TaskDateComparison::Equal),
+fn comparison(value: &str) -> (TaskComparison, &str) {
+    [
+        ("<=", TaskComparison::LessOrEqual),
+        (">=", TaskComparison::GreaterOrEqual),
+        ("<", TaskComparison::Less),
+        (">", TaskComparison::Greater),
+        ("=", TaskComparison::Equal),
     ]
     .into_iter()
     .find_map(|(prefix, comparison)| value.strip_prefix(prefix).map(|value| (comparison, value)))
-    .unwrap_or((TaskDateComparison::Equal, value));
+    .unwrap_or((TaskComparison::Equal, value))
+}
 
+fn date_test(value: &str, today: Date) -> Result<TaskDateTest, &'static str> {
+    let (comparison, value) = comparison(value);
     let date = match value.strip_prefix("@today") {
         Some("") => today,
         Some(offset) => relative_date(today, offset)?,
@@ -421,6 +468,41 @@ mod tests {
     use super::*;
 
     use jiff::civil::date;
+
+    #[test]
+    fn number_filters_use_stable_field_ids_and_finite_values() -> Result<(), TaskFilterError> {
+        let today = date(2028, 2, 29);
+        let id = "018D0000-0000-7000-8000-0000000000A1";
+        let field = Uuid::parse_str(id).expect("field UUID");
+        let filter = TaskFilter::parse(&format!("-NUMBER.{id}:>=3,<-0.25"), today)?;
+        let clause = &filter.clauses()[0];
+        assert!(clause.negated);
+        assert_eq!(
+            clause.any,
+            [
+                TaskFilterPredicate::Number {
+                    field,
+                    comparison: TaskComparison::GreaterOrEqual,
+                    value: 3.0
+                },
+                TaskFilterPredicate::Number {
+                    field,
+                    comparison: TaskComparison::Less,
+                    value: -0.25
+                },
+            ]
+        );
+        assert_eq!(filter.number_fields(), BTreeSet::from([field]));
+        for query in [
+            format!("number.{id}:NaN"),
+            format!("number.{id}:>=1e999"),
+            format!("number.{}:0", id.replace('-', "")),
+            "number.018d0000-0000-4000-8000-0000000000a1:3".into(),
+        ] {
+            assert!(TaskFilter::parse(&query, today).is_err(), "{query}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn iteration_clauses_use_the_supplied_day_and_reject_unknown_choices()
@@ -561,7 +643,7 @@ mod tests {
                     any: vec![TaskFilterPredicate::Date {
                         field: TaskDateField::Due,
                         test: TaskDateTest::Compare {
-                            comparison: TaskDateComparison::LessOrEqual,
+                            comparison: TaskComparison::LessOrEqual,
                             date: date(2028, 2, 29),
                         },
                     }],
@@ -571,7 +653,7 @@ mod tests {
                     any: vec![TaskFilterPredicate::Date {
                         field: TaskDateField::Start,
                         test: TaskDateTest::Compare {
-                            comparison: TaskDateComparison::GreaterOrEqual,
+                            comparison: TaskComparison::GreaterOrEqual,
                             date: date(2028, 2, 29),
                         },
                     }],
@@ -585,24 +667,12 @@ mod tests {
     fn resolves_civil_dates_and_checks_bounds() -> Result<(), TaskFilterError> {
         let leap_day = date(2028, 2, 29);
         for (query, comparison, expected) in [
-            ("due:2028-02-29", TaskDateComparison::Equal, leap_day),
-            ("due:=@today", TaskDateComparison::Equal, leap_day),
-            (
-                "due:>@today+1d",
-                TaskDateComparison::Greater,
-                date(2028, 3, 1),
-            ),
-            (
-                "due:<@today-1d",
-                TaskDateComparison::Less,
-                date(2028, 2, 28),
-            ),
-            ("due:0001-01-01", TaskDateComparison::Equal, date(1, 1, 1)),
-            (
-                "due:9999-12-31",
-                TaskDateComparison::Equal,
-                date(9999, 12, 31),
-            ),
+            ("due:2028-02-29", TaskComparison::Equal, leap_day),
+            ("due:=@today", TaskComparison::Equal, leap_day),
+            ("due:>@today+1d", TaskComparison::Greater, date(2028, 3, 1)),
+            ("due:<@today-1d", TaskComparison::Less, date(2028, 2, 28)),
+            ("due:0001-01-01", TaskComparison::Equal, date(1, 1, 1)),
+            ("due:9999-12-31", TaskComparison::Equal, date(9999, 12, 31)),
         ] {
             let parsed = TaskFilter::parse(query, leap_day)?;
             assert_eq!(

@@ -61,11 +61,13 @@ struct Filters {
     /// Use iteration:@current for a cycle containing today (both dates inclusive),
     /// iteration:@next for the first future cycle, or iteration:@previous for the latest ended cycle.
     /// During a break there is no current cycle.
+    /// Number fields use number.<field-uuid>:>=3, with =, <, <=, > or >=.
+    /// The field must be a live Number field in this project. An unset value only matches a negated clause.
     /// Label names and project goal titles match exactly, including case.
     /// Quote spaces and commas. Use has:label, no:label, has:goal or no:goal for presence.
     #[param(
         max_length = 2048,
-        example = "is:open priority:high,urgent iteration:@current,@next"
+        example = "is:open number.018d0000-0000-7000-8000-000000000001:>=3"
     )]
     filter: Option<String>,
 }

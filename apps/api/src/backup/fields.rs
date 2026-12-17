@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use milestones_core::{FieldType, FieldValue, Iteration};
+use milestones_core::{FieldType, FieldValue, Iteration, TaskFilter};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -103,7 +103,18 @@ impl FieldIndex {
                 }
             }
         }
-        Some(())
+        self.view_filter(row)
+    }
+
+    fn view_filter(&self, row: &Row) -> Option<()> {
+        let project = id(row["projectId"].as_str()?)?;
+        let at = row["updatedAt"].as_str()?.parse().ok()?;
+        let filter = TaskFilter::parse_at(row["taskFilter"].as_str()?, at).ok()?;
+        filter
+            .number_fields()
+            .iter()
+            .all(|field| self.fields.get(field) == Some(&(project, FieldType::Number)))
+            .then_some(())
     }
 
     fn task(&mut self, row: &Row) -> Option<()> {

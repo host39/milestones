@@ -1,4 +1,4 @@
-use jiff::{Timestamp, tz::Offset};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::domains::hierarchy::entities::{title, validate_text};
@@ -70,7 +70,7 @@ fn view_title(value: &str) -> DomainResult<String> {
 }
 
 fn view_filter(source: &str, at: Timestamp) -> DomainResult<String> {
-    TaskFilter::parse(source, Offset::UTC.to_datetime(at).date())?;
+    TaskFilter::parse_at(source, at)?;
     Ok(source.trim().to_owned())
 }
 
@@ -186,6 +186,13 @@ impl ProjectView {
 
     pub fn filter(&self) -> &str {
         &self.filter
+    }
+
+    pub fn parsed_filter(&self) -> DomainResult<TaskFilter> {
+        Ok(TaskFilter::parse_at(
+            &self.filter,
+            self.record.updated_at(),
+        )?)
     }
 
     pub fn sort(&self) -> &ViewSort {
