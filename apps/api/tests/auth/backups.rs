@@ -23,7 +23,7 @@ use zip::ZipArchive;
 
 use crate::attachments::upload;
 use crate::resources::{Client, FIRST, sessions_with_storage};
-use crate::tasks::{SECOND, create_item, project};
+use crate::tasks::{SECOND, THIRD, create_item, project};
 use crate::{PASSWORD, data, request, send, unauthorized};
 
 const PATH: &str = "/api/v1/backups";
@@ -46,6 +46,34 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
             .expect("request");
         unauthorized(&send(router, req).await);
     }
+}
+
+async fn team_options(client: &Client<'_>, parent: &str, revision: &str) -> (String, String) {
+    let (path, field) = create_item(
+        client,
+        &format!("{parent}/fields"),
+        revision,
+        json!({"title":"Team","type":"singleSelect"}),
+    )
+    .await;
+    let options = client
+        .write(
+            "PUT",
+            &format!("{path}/options"),
+            Some(FIRST),
+            json!({
+                "options":[
+                    {"name":"Red","color":[255,0,0],"description":""},
+                    {"name":"Blue","color":[0,0,255],"description":"Support"}
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(options.status, StatusCode::OK);
+    let selected = options.body["data"]["options"][1]["id"]
+        .as_str()
+        .expect("option ID");
+    (data(&field, "id").to_owned(), selected.to_owned())
 }
 
 async fn fixture(owner: &Client<'_>) {
@@ -74,8 +102,47 @@ async fn fixture(owner: &Client<'_>) {
         )
         .await;
     assert_eq!(saved.status, StatusCode::OK);
+    let (field_id, option_id) = team_options(owner, &parent, THIRD).await;
+    let selected = owner
+        .write(
+            "PUT",
+            &format!("{task}/fields/{field_id}"),
+            Some(SECOND),
+            json!({"type":"singleSelect","value":option_id}),
+        )
+        .await;
+    assert_eq!(selected.status, StatusCode::OK);
     let photo = upload(owner, &format!("{task}/attachments"), "photo.png", IMAGE).await;
     assert_eq!(photo.status, StatusCode::CREATED);
+}
+
+fn inspect_fields(data: &Value) {
+    let lookup = |collection: &str, kind: &str| {
+        data[collection]
+            .as_array()
+            .expect("collection")
+            .iter()
+            .find(|item| item["fieldType"] == kind)
+            .expect("field type")
+    };
+    assert_eq!(lookup("fields", "number")["title"], "Cost");
+    let cost = lookup("fieldValues", "number");
+    assert_eq!(cost["numberValue"], 2.5);
+    assert_eq!(cost.get("optionId"), Some(&Value::Null));
+    let team = lookup("fields", "single_select");
+    let selected = lookup("fieldValues", "single_select");
+    assert_eq!(selected["taskId"], data["tasks"][0]["id"]);
+    assert_eq!(selected["fieldId"], team["id"]);
+    let options = &data["fieldOptions"];
+    assert_eq!(options[0]["name"], "Red");
+    assert!(selected["optionId"].is_string());
+    assert_eq!(
+        options[1],
+        json!({
+            "id":selected["optionId"], "projectId":team["projectId"], "fieldId":team["id"],
+            "fieldType":"single_select", "sortOrder":1, "name":"Blue", "color":255, "description":"Support"
+        })
+    );
 }
 
 fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
@@ -85,6 +152,8 @@ fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
     assert_eq!(manifest["format"], "milestones-backup");
     assert_eq!(manifest["version"], 1);
     assert_eq!(manifest["counts"]["projects"], 1);
+    assert_eq!(manifest["counts"]["fieldOptions"], 2);
+    assert_eq!(manifest["counts"]["fieldValues"], 2);
     let mut text = String::new();
     zip.by_name("data.json")?.read_to_string(&mut text)?;
     assert!(text.starts_with("{\n  \""));
@@ -106,8 +175,7 @@ fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
     assert_eq!(manifest["data"]["size"], text.len());
     let data: Value = serde_json::from_str(&text)?;
     assert_eq!(data["tasks"][0]["title"], "Seedlings");
-    assert_eq!(data["fields"][0]["title"], "Cost");
-    assert_eq!(data["fieldValues"][0]["numberValue"], 2.5);
+    inspect_fields(&data);
     assert!(
         data["activity"]
             .as_array()
@@ -151,6 +219,7 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
         )
         .await;
     assert_eq!(private.status, StatusCode::CREATED);
+    team_options(&other, private.headers[LOCATION].to_str()?, FIRST).await;
     let invalid = owner
         .write("POST", PATH, None, json!({"ownerId":"other"}))
         .await;
