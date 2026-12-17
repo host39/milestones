@@ -2,7 +2,7 @@ import type { TaskDto, ViewDto } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import type { LaneLimit } from "@web/planning/board-limits";
 import type { BoardColumns, usePlanning } from "@web/planning/data";
-import { taskStatus } from "@web/planning/lists";
+import { taskPriority, taskStatus } from "@web/planning/lists";
 import { type OrderProps, taskPlacement, useTaskOrder } from "@web/planning/task-order";
 import { Board, LaneBoard } from "@web/workspace/board";
 import { formatDate, type Status } from "@web/workspace/model";
@@ -14,6 +14,11 @@ const statuses = {
   "In Progress": "inProgress",
   Done: "done",
 } satisfies Record<Status, TaskDto["status"]>;
+
+const priorityGroups = {
+  labels: Object.values(taskPriority).reverse(),
+  name: ({ task }: { task: TaskDto }) => taskPriority[task.priority],
+};
 
 function taskCard(
   { archived, disabled, edit }: Pick<OrderProps, "archived" | "disabled" | "edit">,
@@ -44,6 +49,7 @@ function taskCard(
 
 export function ProjectBoard(props: OrderProps & { laneLimit: LaneLimit }) {
   const { view, tasks, archived, filtered } = props;
+  const groups = view.boardSwimlane === "priority" ? priorityGroups : undefined;
   const { busy, move, notice } = useTaskOrder(props);
   const items = tasks.map((task) => ({
     id: task.id,
@@ -59,13 +65,14 @@ export function ProjectBoard(props: OrderProps & { laneLimit: LaneLimit }) {
       {notice}
       <Board
         items={items}
+        groups={groups}
         busy={busy}
         laneLimit={(lane, name) =>
           props.laneLimit({ kind: "status", status: statuses[lane] }, name)
         }
         sorted={view.sort.length > 0}
         move={
-          archived || filtered
+          archived || filtered || groups
             ? undefined
             : (item, lane, { before }) => move(item, before, statuses[lane])
         }
@@ -101,6 +108,7 @@ export function CustomColumnBoard(
   }
 ) {
   const { view, board, archived, disabled, filtered, refresh, moveColumn } = props;
+  const groups = view.boardSwimlane === "priority" ? priorityGroups : undefined;
   const [failure, setFailure] = useState<{ board: BoardColumns; message: string }>();
   const issue = failure?.board === board ? failure.message : undefined;
   const busy = disabled || Boolean(issue);
@@ -149,6 +157,7 @@ export function CustomColumnBoard(
       <LaneBoard
         items={items}
         columns={columns}
+        groups={groups}
         columnOf={(item) => item.columnId ?? noValue}
         label={(id) => names.get(id) ?? "No Value"}
         laneLimit={(id, name) =>
@@ -156,7 +165,7 @@ export function CustomColumnBoard(
         }
         busy={busy}
         move={
-          archived || filtered || view.sort.length
+          archived || filtered || groups || view.sort.length
             ? undefined
             : (item, lane, { before }) => move(item, lane, before)
         }

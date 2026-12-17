@@ -71,6 +71,7 @@ export async function setup(page: Page, layout: "board" | "table" = "board") {
     archived: false,
     beforeTaskPage: Promise.resolve(),
     sort: [] as ViewDto["sort"],
+    boardSwimlane: "none" as ViewDto["boardSwimlane"],
     statusWrites: [] as { ifMatch: string; input: PatchTaskRequest }[],
     writes: [] as { ifMatch: string; input: MoveTaskRequest }[],
   };
@@ -112,7 +113,14 @@ export async function setup(page: Page, layout: "board" | "table" = "board") {
   });
   await page.route(`${projectPath}/views?*`, (route) => {
     const items = projectViews(project.id).map((view) =>
-      view.id === viewId ? { ...view, revision: server.revision, sort: server.sort } : view
+      view.id === viewId
+        ? {
+            ...view,
+            revision: server.revision,
+            sort: server.sort,
+            boardSwimlane: server.boardSwimlane,
+          }
+        : view
     );
     return route.fulfill({ json: { items, total: items.length } });
   });
@@ -127,6 +135,7 @@ export async function setup(page: Page, layout: "board" | "table" = "board") {
     server.task = {
       ...server.task,
       status: input.status ?? server.task.status,
+      priority: input.priority ?? server.task.priority,
       revision: (BigInt(server.task.revision) + 1n).toString(),
     };
     return route.fulfill({ json: { data: server.task } });

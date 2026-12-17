@@ -13,10 +13,17 @@ export type BoardLaneLimit = {
   edit?: () => void;
 };
 
+type Groups<T> = { labels: readonly string[]; name: (item: T) => string };
+type Columns<T, Column extends string> = {
+  columns: readonly Column[];
+  columnOf: (item: T) => Column;
+};
+
 type Props<T extends Card, Column extends string> = {
   items: T[];
   label?: (column: Column) => string;
   addLabel?: string;
+  groups?: Groups<T>;
   sorted?: boolean;
   busy?: boolean;
   limit?: number;
@@ -91,6 +98,7 @@ export function LaneBoard<T extends Card, Column extends string>({
   columnOf,
   label,
   addLabel,
+  groups,
   moveTo = "column",
   sorted = false,
   busy = false,
@@ -102,12 +110,11 @@ export function LaneBoard<T extends Card, Column extends string>({
   add,
   move,
   card,
-}: Props<T, Column> & {
-  columns: readonly Column[];
-  columnOf: (item: T) => Column;
-  limitColumn?: Column;
-  moveTo?: "status" | "column";
-}) {
+}: Props<T, Column> &
+  Columns<T, Column> & {
+    limitColumn?: Column;
+    moveTo?: "status" | "column";
+  }) {
   const board = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<Preview<Column>>();
   const [moveMenu, setMoveMenu] = useState<string>();
@@ -205,40 +212,33 @@ export function LaneBoard<T extends Card, Column extends string>({
     }
   }
 
+  if (groups) {
+    return (
+      <>
+        <BoardArrows visible={scrollColumns} scroll={scroll} />
+        <div className="swimlane-scroll" ref={board}>
+          <SwimlaneBoard
+            groups={groups}
+            items={items}
+            columns={columns}
+            columnOf={columnOf}
+            label={label}
+            laneLimit={laneLimit}
+            busy={busy}
+            card={card}
+          />
+        </div>
+      </>
+    );
+  }
+
   return (
     <>
-      <div className="board-arrows" data-scroll-columns={scrollColumns}>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label="Previous column"
-          onClick={() => scroll(-1)}
-        >
-          <ChevronLeft size={18} />
-        </button>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label="Next column"
-          onClick={() => scroll(1)}
-        >
-          <ChevronRight size={18} />
-        </button>
-      </div>
+      <BoardArrows visible={scrollColumns} scroll={scroll} />
       <div className="board" ref={board} data-scroll-columns={scrollColumns}>
         {columns.map((columnId) => {
           const column = items.filter((item) => columnOf(item) === columnId);
           const name = label?.(columnId) ?? columnId;
-          const configured = laneLimit?.(columnId, name);
-          const capped = configured?.status;
-          const heading = (
-            <h2>
-              {name}{" "}
-              <span className="count">
-                {capped ? `${capped.count} / ${capped.maxItems}` : column.length}
-              </span>
-            </h2>
-          );
           const highlighted = Boolean(move && !busy && preview?.target?.column === columnId);
           return (
             <section
@@ -248,25 +248,12 @@ export function LaneBoard<T extends Card, Column extends string>({
               data-board-column={columnId}
               data-drop={highlighted}
             >
-              {configured?.edit ? (
-                <div className="board-lane-heading">
-                  {heading}
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label={`Edit Limit for ${name}`}
-                    disabled={busy}
-                    onClick={configured.edit}
-                  >
-                    <SlidersHorizontal size={15} aria-hidden />
-                  </button>
-                </div>
-              ) : (
-                heading
-              )}
-              {capped?.warning && (
-                <p className="risk wip">Over the work-in-progress limit of {capped.maxItems}.</p>
-              )}
+              <LaneHeading
+                name={name}
+                count={column.length}
+                limit={laneLimit?.(columnId, name)}
+                busy={busy}
+              />
               {columnId === limitColumn && limit && column.length > limit && (
                 <p className="risk wip">Over the work-in-progress limit of {limit}.</p>
               )}
@@ -401,4 +388,149 @@ export function placeCard<T extends Card & { status: Status }>(
       : last + 1;
   next.splice(index < 0 ? next.length : index, 0, moved);
   return next;
+}
+
+function BoardArrows({
+  visible,
+  scroll,
+}: {
+  visible: boolean;
+  scroll: (direction: number) => void;
+}) {
+  return (
+    <div className="board-arrows" data-scroll-columns={visible}>
+      <button
+        type="button"
+        className="icon-button"
+        aria-label="Previous column"
+        onClick={() => scroll(-1)}
+      >
+        <ChevronLeft size={18} />
+      </button>
+      <button
+        type="button"
+        className="icon-button"
+        aria-label="Next column"
+        onClick={() => scroll(1)}
+      >
+        <ChevronRight size={18} />
+      </button>
+    </div>
+  );
+}
+
+function LaneHeading({
+  name,
+  count,
+  limit,
+  busy,
+  table,
+}: {
+  name: string;
+  count: number;
+  limit?: BoardLaneLimit;
+  busy?: boolean;
+  table?: boolean;
+}) {
+  const Heading = table ? "div" : "h2";
+  const capped = limit?.status;
+  const title = (
+    <Heading className="lane-title">
+      {name}{" "}
+      <span className="count">{capped ? `${capped.count} / ${capped.maxItems}` : count}</span>
+    </Heading>
+  );
+  return (
+    <>
+      {limit?.edit ? (
+        <div className="board-lane-heading">
+          {title}
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={`Edit Limit for ${name}`}
+            disabled={busy}
+            onClick={limit.edit}
+          >
+            <SlidersHorizontal size={15} aria-hidden />
+          </button>
+        </div>
+      ) : (
+        title
+      )}
+      {capped?.warning && (
+        <p className="risk wip">Over the work-in-progress limit of {capped.maxItems}.</p>
+      )}
+    </>
+  );
+}
+
+function SwimlaneBoard<T extends Card, Column extends string>({
+  groups,
+  items,
+  columns,
+  columnOf,
+  label,
+  laneLimit,
+  busy,
+  card,
+}: Pick<Props<T, Column>, "items" | "label" | "laneLimit" | "busy" | "card"> &
+  Columns<T, Column> & { groups: Groups<T> }) {
+  const rows = new Map(groups.labels.map((name) => [name, new Map<Column, T[]>()]));
+  const counts = new Map<Column, number>();
+  for (const item of items) {
+    const row = rows.get(groups.name(item));
+    if (!row) continue;
+    const column = columnOf(item);
+    const cards = row.get(column);
+    if (cards) cards.push(item);
+    else row.set(column, [item]);
+    counts.set(column, (counts.get(column) ?? 0) + 1);
+  }
+
+  return (
+    <table
+      className="swimlane-board"
+      aria-label="Board by Priority"
+      style={{ minWidth: `${columns.length * 12 + 6}rem` }}
+    >
+      <thead>
+        <tr>
+          <th scope="col">Priority</th>
+          {columns.map((column) => {
+            const name = label?.(column) ?? column;
+            return (
+              <th scope="col" key={column} aria-label={name}>
+                <LaneHeading
+                  name={name}
+                  count={counts.get(column) ?? 0}
+                  limit={laneLimit?.(column, name)}
+                  busy={busy}
+                  table
+                />
+              </th>
+            );
+          })}
+        </tr>
+      </thead>
+      <tbody>
+        {[...rows].map(([name, row]) => (
+          <tr key={name}>
+            <th scope="row">{name}</th>
+            {columns.map((column) => (
+              <td key={column}>
+                <div className="board-stack">
+                  {row.get(column)?.map((item) => (
+                    <div key={item.id} className="board-card" data-board-card={item.id}>
+                      {card(item, {})}
+                    </div>
+                  ))}
+                </div>
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
 }

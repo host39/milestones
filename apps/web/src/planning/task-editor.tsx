@@ -2,7 +2,7 @@ import { type RoadmapTaskDto, type TaskDto, taskSchema, type ViewDto } from "@mi
 import { ApiError } from "@web/api/errors";
 import { patchTask, setRoadmapTaskDates } from "@web/api/planning";
 import { unauthorized, type usePlanning } from "@web/planning/data";
-import { taskStatus } from "@web/planning/lists";
+import { taskPriority, taskStatus } from "@web/planning/lists";
 import { Modal } from "@web/workspace/controls";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
@@ -28,12 +28,11 @@ const labels = {
   start: "Start",
   end: "Due",
 };
-const priorities = { low: "Low", medium: "Medium", high: "High", urgent: "Urgent" };
 type State = "ready" | "saving" | "stale" | "refreshing" | "review" | "unavailable";
 
 function display(task: TaskDto, field: Field) {
   if (field === "status") return taskStatus[task.status];
-  if (field === "priority") return priorities[task.priority];
+  if (field === "priority") return taskPriority[task.priority];
   return task[field] ?? "None";
 }
 
@@ -211,7 +210,7 @@ export function TaskEditor({ initial, roadmap, failure, close, refresh, expire }
                     update("priority", taskSchema.shape.priority.parse(event.currentTarget.value))
                   }
                 >
-                  {Object.entries(priorities).map(([value, label]) => (
+                  {Object.entries(taskPriority).map(([value, label]) => (
                     <option key={value} value={value}>
                       {label}
                     </option>

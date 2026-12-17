@@ -54,6 +54,18 @@ test("saved views accept only live layouts and the writable fields", () => {
   );
 });
 
+test("saved Board grouping can be set or cleared with an explicit mode", () => {
+  for (const boardSwimlane of ["none", "priority"]) {
+    assert.deepEqual(patchViewRequestSchema.parse({ boardSwimlane }), { boardSwimlane });
+    assert.equal(
+      createViewRequestSchema.safeParse({ title: "Board", layout: "board", boardSwimlane }).success,
+      false
+    );
+  }
+  for (const boardSwimlane of [null, "status", false])
+    assert.equal(patchViewRequestSchema.safeParse({ boardSwimlane }).success, false);
+});
+
 test("view filters can be omitted, set, or explicitly cleared", () => {
   const input = { title: "Plan", layout: "table" };
   for (const filter of ["", " priority:high ", "😀".repeat(2048)]) {
@@ -94,6 +106,7 @@ test("view identities and revisions retain their precision", () => {
     title: "Board",
     layout: "board",
     boardColumnFieldId: null,
+    boardSwimlane: "none",
     roadmapStartFieldId: null,
     roadmapEndFieldId: null,
     filter: "",
@@ -110,6 +123,8 @@ test("view identities and revisions retain their precision", () => {
     { projectId: "x" },
     { filter: undefined },
     { sort: undefined },
+    { boardSwimlane: undefined },
+    { boardSwimlane: null },
   ])
     assert.equal(viewSchema.safeParse({ ...view, ...invalid }).success, false);
 });

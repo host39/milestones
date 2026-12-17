@@ -540,7 +540,13 @@ export function usePlanning(
   const filter = override ?? savedFilter;
 
   function moveTask(view: ViewDto, task: TaskDto, input: MoveTaskRequest) {
-    if (filter || data?.view?.sort.length || view.projectId !== projectId || view.id !== viewId)
+    if (
+      filter ||
+      data?.view?.sort.length ||
+      data?.view?.boardSwimlane === "priority" ||
+      view.projectId !== projectId ||
+      view.id !== viewId
+    )
       return;
     return saveTaskChange(task, (signal) => moveViewTask(view, task.id, input, signal));
   }
@@ -552,6 +558,7 @@ export function usePlanning(
       view.projectId !== projectId ||
       view.id !== viewId ||
       view.layout !== "board" ||
+      data?.view?.boardSwimlane === "priority" ||
       data?.view?.boardColumnFieldId !== input.fieldId
     )
       return;
