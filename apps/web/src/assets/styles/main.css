@@ -170,6 +170,10 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .status[data-state="blocked"] { color: var(--ms-at-risk); background: var(--danger-bg); }
 .add-row { justify-content: flex-start; color: var(--muted-on-tint); width: fit-content; padding: 0.2rem 0.62rem; }
 .board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.62rem; }
+@media (min-width: 841px) {
+  .board[data-scroll-columns="true"] { display: flex; overflow-x: auto; }
+  .planning .board[data-scroll-columns="true"] > .board-column { flex: 1 0 16rem; margin-top: 0; }
+}
 .board-column { min-height: 23rem; display: flex; flex-direction: column; gap: 0.54rem; background: var(--side); border: 1px solid var(--ms-line); border-radius: 9px; padding: 0.56rem; }
 .board-column h2 { display: flex; gap: 0.36rem; align-items: center; font-size: 0.9rem; padding: 0.15rem 0.28rem; }
 .wip { margin: 0; }
@@ -178,6 +182,7 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .card-meta, .label-row { display: flex; flex-wrap: wrap; gap: 0.32rem; align-items: center; font-size: 0.73rem; color: var(--ms-muted); }
 .project-list { display: grid; gap: 0.5rem; }
 .board-arrows, .mobile-cards, .mobile-header, .mobile-nav { display: none; }
+.board-arrows[data-scroll-columns="true"] { display: flex; justify-content: space-between; }
 .timeline-tools, .segmented, .undated { display: flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.55rem; }
 .segmented { gap: 0; margin: 0; border: 1px solid var(--ms-line); border-radius: 8px; overflow: hidden; }
 .segmented button { padding: 0.35rem 0.63rem; min-height: 2rem; font-size: 0.76rem; }

@@ -3,10 +3,28 @@ import { test } from "node:test";
 import {
   createProjectRequestSchema,
   createViewRequestSchema,
+  moveBoardTaskRequestSchema,
   moveTaskRequestSchema,
   patchViewRequestSchema,
   viewSchema,
 } from "@milestones/contracts";
+
+test("custom Board moves require a lossless field revision even when clearing a choice", () => {
+  const input = {
+    fieldId: "01994860-38b2-7123-8316-78234be12253",
+    taskRevision: "12",
+    previousId: null,
+    nextId: null,
+    value: null,
+  };
+  const fieldRevision = "9007199254741993";
+  assert.deepEqual(moveBoardTaskRequestSchema.parse({ ...input, fieldRevision }), {
+    ...input,
+    fieldRevision,
+  });
+  assert.equal(moveBoardTaskRequestSchema.safeParse(input).success, false);
+  assert.equal(moveBoardTaskRequestSchema.safeParse({ ...input, fieldRevision: 1 }).success, false);
+});
 
 test("saved views accept only live layouts and the writable fields", () => {
   for (const layout of ["table", "board", "roadmap"]) {
