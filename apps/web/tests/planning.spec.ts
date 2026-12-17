@@ -53,6 +53,8 @@ const task: TaskDto = {
   status: "todo",
 };
 const projectPath = `/web/api/v1/projects/${project.id}`;
+const openTasks = "**/web/api/v1/planning/open-tasks?*";
+const owner = { "X-Milestones-Owner": user.id };
 const viewTasksPath = `${projectPath}/views/*/tasks?*`;
 const viewRevision = { "X-View-Revision": "1" };
 const view = `/#/projects/${project.id}/views/${viewIds.table}`;
@@ -92,6 +94,7 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/web/api/v1/projects?*", (route) =>
     route.fulfill(list(route.request().url().includes("archived=true") ? [] : [project]))
   );
+  await page.route(openTasks, (route) => route.fulfill({ headers: owner, ...list([]) }));
   await page.route(projectPath, (route) =>
     route.fulfill({ headers: { ETag: '"12"' }, json: { data: project } })
   );
@@ -813,6 +816,154 @@ test("archives are read-only and a new account never inherits the old project", 
 });
 
 const taskPath = `${projectPath}/tasks/${task.id}`;
+
+test("Home pages open tasks across projects and moves back after completing the last row", async ({
+  page,
+}) => {
+  const other = {
+    ...project,
+    id: "01994860-38b2-7123-8316-78234be12236",
+    goalId: null,
+    title: "Garden",
+  };
+  const rows: TaskDto[] = Array.from({ length: 8 }, (_, index) => ({
+    ...task,
+    id: `01994860-38b2-7123-8316-78234be1224${index}`,
+    projectId: other.id,
+    title: `Plant ${index}`,
+    status: "inProgress",
+    end: "2028-02-01",
+  }));
+  rows.push(task);
+  const offsets: number[] = [];
+  await page.route("**/web/api/v1/projects?*", (route) =>
+    route.fulfill(list(route.request().url().includes("archived=true") ? [] : [project, other]))
+  );
+  await page.route(openTasks, (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get("limit")).toBe("8");
+    const offset = Number(params.get("offset"));
+    offsets.push(offset);
+    return route.fulfill({
+      headers: owner,
+      json: { items: rows.slice(offset, offset + 8), total: rows.length },
+    });
+  });
+  await page.route(taskPath, (route) => {
+    expect(route.request().headers()["if-match"]).toBe('"12"');
+    expect(route.request().postDataJSON()).toEqual({ status: "done" });
+    rows.pop();
+    return route.fulfill({ json: { data: { ...task, status: "done", revision: "13" } } });
+  });
+  await page.goto("/");
+  const section = page.getByRole("region", { name: "Open Tasks" });
+  await expect(button(page, "Plant 0")).toBeVisible();
+  await expect(section.getByRole("link", { name: "Garden" }).first()).toHaveAttribute(
+    "href",
+    `#/projects/${other.id}`
+  );
+  await expect(section.getByText("1 Feb").first()).toBeVisible();
+  expect((await new AxeBuilder({ page }).include(".home-tasks").analyze()).violations).toEqual([]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await button(page, "Next tasks").press("Enter");
+  await button(page, task.title).press("Enter");
+  await page.getByRole("combobox", { name: "Status" }).selectOption("done");
+  await button(page, "Save Changes").click();
+  await expect(button(page, "Plant 0")).toBeVisible();
+  await expect(button(page, "Next tasks")).toHaveCount(0);
+  await expect(button(page, task.title)).toHaveCount(0);
+  expect(offsets).toEqual([0, 8, 8, 0]);
+  await section.getByRole("link", { name: "Garden" }).first().click();
+  await expect(page).toHaveURL(new RegExp(`#/projects/${other.id}`));
+  await expect(section).toHaveCount(0);
+});
+
+test("Home refreshes a moved task by ID and keeps the draft for explicit review", async ({
+  page,
+}) => {
+  const writes: string[] = [];
+  const latest = { ...task, title: "New server title", revision: "19" };
+  await page.route(openTasks, (route) =>
+    route.fulfill({ headers: owner, ...list(writes.length ? [] : [task]) })
+  );
+  await page.route(taskPath, (route) => {
+    const request = route.request();
+    if (request.method() === "GET")
+      return route.fulfill({ headers: { ETag: '"19"' }, json: { data: latest } });
+    writes.push(request.headers()["if-match"]);
+    expect(request.postDataJSON()).toEqual({ title: "Draft title" });
+    return route.fulfill(
+      writes.length === 1
+        ? { status: 412 }
+        : { json: { data: { ...latest, title: "Draft title", revision: "20" } } }
+    );
+  });
+  await page.goto("/");
+  await button(page, task.title).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Task title").fill("Draft title");
+  await button(page, "Save Changes").click();
+  await dialog.getByRole("button", { name: "Refresh" }).click();
+  await expect(dialog.getByRole("status")).toContainText(latest.title);
+  await expect(dialog.getByLabel("Task title")).toHaveValue("Draft title");
+  expect(writes).toEqual(['"12"']);
+  await button(page, "Save Changes").click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes).toEqual(['"12"', '"19"']);
+});
+
+test("Home isolates a task list failure but expires a foreign owner response", async ({ page }) => {
+  const release = Promise.withResolvers<void>();
+  await page.route(openTasks, async (route) => {
+    await release.promise;
+    await route.fulfill({ status: 503 });
+  });
+  try {
+    await page.goto("/");
+    await expect(button(page, "New Goal")).toBeEnabled();
+    await expect(page.getByText("Loading open tasks…")).toBeVisible();
+  } finally {
+    release.resolve();
+  }
+  await expect(page.getByText("Couldn’t load open tasks.", { exact: false })).toBeVisible();
+  await page.route("**/web/api/auth/me", (route) => route.fulfill({ status: 403 }));
+  await page.route(openTasks, (route) =>
+    route.fulfill({ headers: { "X-Milestones-Owner": goal.id }, ...list([task]) })
+  );
+  await button(page, "Retry").click();
+  await expect(page.getByRole("alert")).toContainText("sign-in service");
+  await expect(page.getByText(goal.title)).toHaveCount(0);
+  await expect(button(page, task.title)).toHaveCount(0);
+});
+
+test("Home keeps an offline draft locked if the project is archived on reconnect", async ({
+  page,
+}) => {
+  await page.route(openTasks, (route) => route.fulfill({ headers: owner, ...list([task]) }));
+  let writes = 0;
+  await page.route(taskPath, (route) => {
+    writes++;
+    return route.fulfill({ status: 412 });
+  });
+  await page.goto("/");
+  await button(page, task.title).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Task title").fill("Unsaved");
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  await expect(dialog.getByText(/^Offline/)).toBeVisible();
+  await expect(button(page, "Save Changes")).toBeDisabled();
+  await page.route("**/web/api/v1/projects?*", (route) =>
+    route.fulfill(
+      list(route.request().url().includes("archived=true") ? [{ ...project, archived: true }] : [])
+    )
+  );
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(page.getByText("No open tasks")).toHaveCount(1);
+  await expect(dialog.getByLabel("Task title")).toHaveValue("Unsaved");
+  await expect(button(page, "Save Changes")).toBeDisabled();
+  await dialog.locator("form").evaluate((form: HTMLFormElement) => form.requestSubmit());
+  expect(writes).toBe(0);
+});
 
 test("edits a task by keyboard, reloads completion and clears dates on a phone", async ({
   page,

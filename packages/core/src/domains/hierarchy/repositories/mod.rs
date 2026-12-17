@@ -20,4 +20,4 @@ pub use crate::domains::hierarchy::repositories::project_repository::{
 };
 pub use crate::domains::hierarchy::repositories::search_repository::SearchRepository;
 pub use crate::domains::hierarchy::repositories::view_repository::ViewRepository;
-pub use crate::domains::hierarchy::repositories::work_repository::WorkRepository;
+pub use crate::domains::hierarchy::repositories::work_repository::{PlanningScope, WorkRepository};

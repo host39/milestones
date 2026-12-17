@@ -39,8 +39,8 @@ pub use crate::domains::hierarchy::filter::{
 };
 pub use crate::domains::hierarchy::repositories::{
     AttachmentRepository, ChangeRepository, DependencyRepository, FieldRepository, GoalRepository,
-    LabelRepository, ProjectRepository, ProjectScope, SearchRepository, ViewRepository,
-    WorkRepository,
+    LabelRepository, PlanningScope, ProjectRepository, ProjectScope, SearchRepository,
+    ViewRepository, WorkRepository,
 };
 pub use crate::domains::hierarchy::resources::{
     Attachment, AttachmentFields, AttachmentTarget, Label, LabelAssignment, LabelFields,

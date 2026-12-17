@@ -12,6 +12,7 @@ import { Create, type Kind } from "@web/planning/create";
 import { type ComparisonScope, type PlanningConnection, usePlanning } from "@web/planning/data";
 import { type HomeDirectory, type HomeLease, readHome, saveHome } from "@web/planning/home-cache";
 import { Goals, Projects, Tree } from "@web/planning/lists";
+import { OpenTasks } from "@web/planning/open-tasks";
 import { ProjectViews } from "@web/planning/project-views";
 import { type TaskEdit, TaskEditor } from "@web/planning/task-editor";
 import { Modal } from "@web/workspace/controls";
@@ -64,6 +65,7 @@ export default function Planning(props: Props) {
       projectId={projectId}
       viewId={viewRoute?.viewId}
       goalId={goalId}
+      home={pathname === "/"}
       comparing={pathname === "/selection"}
       appearance={appearance}
       setAppearance={setAppearance}
@@ -106,6 +108,7 @@ function Page({
   projectId,
   viewId,
   goalId,
+  home,
   comparing,
   appearance,
   setAppearance,
@@ -113,6 +116,7 @@ function Page({
   projectId?: string;
   viewId?: string;
   goalId?: string;
+  home: boolean;
   comparing: boolean;
   changes: ReturnType<typeof usePlanningChanges>;
   appearance: AppearanceSettings;
@@ -278,6 +282,15 @@ function Page({
             <Goals {...tree} />
           </section>
         )}
+        {home && data && (
+          <OpenTasks
+            owner={owner}
+            projects={projects}
+            disabled={disabled}
+            expire={expire}
+            edit={setEditing}
+          />
+        )}
         <section>
           <header className="section-heading">
             <h2>Projects</h2>
@@ -373,7 +386,8 @@ function Page({
       {editing && (
         <TaskEditor
           {...editing}
-          project={project}
+          home={home}
+          project={projects.find((item) => item.id === (projectId ?? editing.initial.projectId))}
           writeAccess={writeAccess}
           close={() => setEditing(undefined)}
           refresh={refresh}

@@ -17,11 +17,15 @@ pub const THIRD: &str = "\"3\"";
 pub const FOURTH: &str = "\"4\"";
 
 pub async fn anonymous(router: &Router, openapi: &Value) {
-    unauthorized(&read(router, PLANNING, None).await);
-    assert_eq!(
-        openapi["paths"][PLANNING]["get"]["security"],
-        json!([{"bearerAuth":[]} ])
-    );
+    for path in [PLANNING, OPEN] {
+        let reply = read(router, path, None).await;
+        unauthorized(&reply);
+        assert!(!reply.headers.contains_key("X-Milestones-Owner"));
+        assert_eq!(
+            openapi["paths"][path]["get"]["security"],
+            json!([{"bearerAuth":[]}])
+        );
+    }
     unauthorized(&read(router, &format!("{ITEM}/activity"), None).await);
     assert_eq!(
         openapi["paths"][format!("{TEMPLATE}/activity")]["get"]["security"],
@@ -453,6 +457,7 @@ async fn batch(owner: &Client<'_>, other: &Client<'_>) {
 }
 
 const PLANNING: &str = "/api/v1/planning/tasks";
+const OPEN: &str = "/api/v1/planning/open-tasks";
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
@@ -473,7 +478,7 @@ async fn planning_tasks_are_owner_scoped_and_paginated(pool: DbPool) {
         &owner,
         &format!("{first}/tasks"),
         FIRST,
-        json!({"title":"Dated", "start":"2028-02-01"}),
+        json!({"title":"Dated", "start":"2028-02-01", "end":"2028-02-03"}),
     )
     .await;
     create_item(
@@ -508,6 +513,25 @@ async fn planning_tasks_are_owner_scoped_and_paginated(pool: DbPool) {
     assert_eq!(page.status, StatusCode::OK);
     assert_eq!(page.body, json!({"items":[items[1]], "total":2}));
     assert_planning_selectors(&owner, first, private).await;
+
+    let open = owner.get(&format!("{OPEN}?limit=1&offset=1")).await;
+    assert_eq!(open.status, StatusCode::OK);
+    assert_eq!(open.headers[CACHE_CONTROL], "private, no-store");
+    assert_eq!(
+        open.headers["X-Milestones-Owner"],
+        user["data"]["user"]["id"].as_str().expect("owner")
+    );
+    assert_eq!(open.body["total"], 2);
+    assert_eq!(open.body["items"].as_array().expect("page").len(), 1);
+    assert_eq!(open.body["items"][0]["projectId"], second);
+    assert_eq!(other.get(OPEN).await.body["total"], 1);
+    for invalid in ["limit=101", "offset=-1", &format!("projectIds={first}")] {
+        failure(
+            &owner.get(&format!("{OPEN}?{invalid}")).await,
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+        );
+    }
 }
 
 fn project_id(path: &str) -> &str {

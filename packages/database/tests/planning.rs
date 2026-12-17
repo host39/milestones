@@ -2,10 +2,11 @@ mod common;
 
 use std::sync::Arc;
 
-use jiff::Timestamp;
+use jiff::{Timestamp, civil::date};
 use milestones_core::{
     DomainResult, Edit, GoalService, PaginationOptions, Presentation, ProjectFields, ProjectPatch,
-    ProjectScope, ProjectService, Record, WorkFields, WorkHeader, WorkParent, WorkService,
+    ProjectScope, ProjectService, Record, Schedule, TaskDetails, TaskStatus, WorkFields,
+    WorkHeader, WorkParent, WorkPatch, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -189,7 +190,97 @@ async fn exercise(
         [first.project_id(), second.project_id()],
         archived.project_id(),
     )
-    .await
+    .await?;
+    let latest = work.get(owner, first, task.id()).await?;
+    work.update(
+        first,
+        edit(latest.record(), 7),
+        WorkPatch {
+            status: Some(TaskStatus::Done),
+            ..Default::default()
+        },
+    )
+    .await?;
+    // The done task still has an open child. Neither belongs on Home.
+    assert_open_tasks(projects, work, owner, second).await
+}
+
+async fn assert_open_tasks(
+    projects: &ProjectService,
+    work: &WorkService,
+    owner: Uuid,
+    undated: WorkParent,
+) -> DomainResult<()> {
+    let project = projects
+        .create(
+            owner,
+            None,
+            at(8),
+            None,
+            ProjectFields {
+                title: "No goal".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let parent = WorkParent::Project(project.id());
+    for (index, (title, day, order)) in [
+        ("Later", 5, 0),
+        ("Second", 2, 1),
+        ("First", 2, 0),
+        ("Deleted", 1, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let current = projects.get(owner, project.id()).await?;
+        let time = 10 + index as i64 * 2;
+        let item = work
+            .create(
+                parent,
+                edit(current.record(), time),
+                None,
+                WorkFields {
+                    title: title.into(),
+                    order,
+                    details: TaskDetails {
+                        schedule: Schedule::new(None, Some(date(2028, 2, day)))?,
+                        ..Default::default()
+                    },
+                },
+            )
+            .await?;
+        if title == "Deleted" {
+            work.delete(parent, edit(item.record(), time + 1)).await?;
+        } else if title == "First" {
+            work.update(
+                parent,
+                edit(item.record(), time + 1),
+                WorkPatch {
+                    status: Some(TaskStatus::InProgress),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        }
+    }
+    let page = work.open_tasks(owner, PaginationOptions::default()).await?;
+    assert_eq!(page.total, 4);
+    let titles: Vec<_> = page
+        .items
+        .iter()
+        .map(|(_, item)| item.fields().title.as_str())
+        .collect();
+    assert_eq!(titles, ["First", "Second", "Later", "Task"]);
+    assert_eq!(page.items[3].0, undated);
+    for offset in [1, 4] {
+        let slice = work
+            .open_tasks(owner, PaginationOptions { limit: 1, offset })
+            .await?;
+        assert_eq!(slice.total, 4);
+        assert_eq!(slice.items.first(), page.items.get(offset as usize));
+    }
+    Ok(())
 }
 
 async fn assert_paging(

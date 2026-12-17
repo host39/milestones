@@ -48,6 +48,8 @@ type Page = {
 export type TaskSelection = { goalIds: string[]; projectIds: string[] };
 export const taskSelectionLimit = 50;
 
+export class OwnerMismatch extends Error {}
+
 export class PlanningDataError extends Error {
   constructor() {
     super("The server returned invalid planning data.");
@@ -144,6 +146,22 @@ export async function listTasks(projectId: string, page: Page, signal?: AbortSig
     signal,
   });
   return decode(response, taskList);
+}
+
+export async function listOpenTasks(owner: string, page: Page, signal: AbortSignal) {
+  const response = await planningResponse(`/v1/planning/open-tasks?${pageQuery(page)}`, { signal });
+  const account = response.headers.get("X-Milestones-Owner");
+  if (account === null) throw new PlanningDataError();
+  if (account !== owner) throw new OwnerMismatch();
+  const result = await decode(response, taskList);
+  const { items, total } = result;
+  if (
+    items.length !== Math.max(0, Math.min(page.limit, total - page.offset)) ||
+    new Set(items.map(({ id }) => id)).size !== items.length ||
+    items.some(({ status, parentTaskId }) => status === "done" || parentTaskId !== null)
+  )
+    throw new PlanningDataError();
+  return result;
 }
 
 export async function listPlanningTasks(
