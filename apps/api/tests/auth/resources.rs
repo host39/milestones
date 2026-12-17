@@ -100,6 +100,14 @@ pub async fn sessions_with_storage(
     pool: DbPool,
     files: Option<(Arc<LocalAttachments>, u64)>,
 ) -> (Router, Value, Value) {
+    sessions_with_config(pool, files, crate::config()).await
+}
+
+pub async fn sessions_with_config(
+    pool: DbPool,
+    files: Option<(Arc<LocalAttachments>, u64)>,
+    app_config: milestones_api::AppConfig,
+) -> (Router, Value, Value) {
     let setup = RandomTokens.issue().0;
     let name_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
@@ -116,7 +124,7 @@ pub async fn sessions_with_storage(
         .build()
         .await
         .expect("provider");
-    let router = app_with_storage(pool, &auth, files);
+    let router = app_with_storage(pool, &auth, files, app_config);
     let root = register(&router, "root", Some(setup.expose())).await;
     let user = register(&router, "gardener", None).await;
     (router, user, root)

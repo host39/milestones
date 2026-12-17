@@ -21,6 +21,7 @@ mod ordering;
 mod planning;
 mod progress;
 mod projects;
+mod providers;
 mod search;
 mod stream;
 mod tasks;
@@ -74,6 +75,7 @@ pub fn router(
                 .merge(planning::router())
                 .merge(progress::router())
                 .merge(projects::router())
+                .merge(providers::router())
                 .merge(search::router())
                 .merge(tasks::router())
                 .merge(views::router())

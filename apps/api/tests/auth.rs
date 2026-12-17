@@ -26,6 +26,8 @@ mod ordering;
 mod progress;
 #[path = "auth/projects.rs"]
 mod projects;
+#[path = "auth/providers.rs"]
+mod providers;
 #[path = "auth/resources.rs"]
 mod resources;
 #[path = "auth/search.rs"]
@@ -78,15 +80,15 @@ fn config() -> AppConfig {
 }
 
 fn app(db: DbPool, auth: &RsAuth) -> Router {
-    app_with_storage(db, auth, None)
+    app_with_storage(db, auth, None, config())
 }
 
 fn app_with_storage(
     db: DbPool,
     auth: &RsAuth,
     files: Option<(Arc<LocalAttachments>, u64)>,
+    mut config: AppConfig,
 ) -> Router {
-    let mut config = config();
     let attachments = files.map(|(storage, limit)| {
         config.attachment_max_bytes = limit;
         storage
@@ -233,6 +235,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     jobs::anonymous(&router, &openapi.body).await;
     labels::anonymous(&router, &openapi.body).await;
     ordering::anonymous(&router, &openapi.body).await;
+    providers::anonymous(&router, &openapi.body).await;
     projects::anonymous(&router, &openapi.body).await;
     search::anonymous(&router, &openapi.body).await;
     stream::anonymous(&router, &openapi.body).await;

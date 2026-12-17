@@ -257,6 +257,12 @@ fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
         "ownerId",
         "scheduled_jobs",
         "attachment_storage",
+        "ai_providers",
+        "sealed_key",
+        "sealedKey",
+        crate::providers::MODEL,
+        crate::providers::SECRET,
+        crate::providers::SERVER_KEY,
     ] {
         assert!(!text.contains(secret));
         assert!(!manifest.to_string().contains(secret));
@@ -293,8 +299,12 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
     migrate::run(&pool).await?;
     let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
     let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
-    let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+    let (router, user, admin) = crate::resources::sessions_with_config(
+        pool.clone(),
+        Some((storage.clone(), 1024)),
+        crate::providers::configured(),
+    )
+    .await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
@@ -322,6 +332,7 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
         )
         .await;
     assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    crate::providers::store(&owner).await;
     let private = other
         .write(
             "POST",

@@ -518,3 +518,14 @@ END;
 $$;
 CREATE TRIGGER retire_archive AFTER DELETE OR UPDATE ON backup_exports
 FOR EACH ROW EXECUTE FUNCTION retire_archive();
+
+-- Standalone settings are never part of a planning snapshot or its change feed.
+CREATE TABLE ai_providers (
+  owner_id   uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  provider   text NOT NULL CHECK (provider IN ('openai', 'anthropic', 'openai-compatible')),
+  model      text NOT NULL CHECK (octet_length(model) BETWEEN 1 AND 128),
+  base_url   text CHECK (octet_length(base_url) BETWEEN 1 AND 512),
+  sealed_key bytea CHECK (octet_length(sealed_key) BETWEEN 42 AND 2089),
+  PRIMARY KEY (owner_id, provider),
+  CHECK ((provider = 'openai-compatible') = (base_url IS NOT NULL))
+);

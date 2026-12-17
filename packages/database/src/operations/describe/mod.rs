@@ -21,6 +21,28 @@ pub const SCHEMA_OVERVIEW: &str = "Planning items, attachments, labels, assignme
 
 pub const SCHEMA_TABLES: &[TableDoc] = &[
     TableDoc {
+        name: "ai_providers",
+        summary: "Private owner provider settings",
+        omitted_columns: &[
+            OmittedColumn {
+                name: "owner_id",
+                reason: "Private provider owner",
+            },
+            OmittedColumn {
+                name: "model",
+                reason: "Private model",
+            },
+            OmittedColumn {
+                name: "base_url",
+                reason: "Private service address",
+            },
+            OmittedColumn {
+                name: "sealed_key",
+                reason: "Encrypted API credentials",
+            },
+        ],
+    },
+    TableDoc {
         name: "security_audit",
         summary: "Administrator-only security event history",
         omitted_columns: &[
