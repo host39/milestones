@@ -4,12 +4,12 @@ use axum::http::StatusCode;
 use axum::http::header::{ETAG, LOCATION};
 use axum::response::IntoResponse;
 use milestones_contracts::{
-    CreateViewRequest, DetailsResponse, ErrorResponse, ListResponse, PatchViewRequest,
-    SortDirectionDto, TaskSortDto, TaskSortFieldDto, ViewDto, ViewLayoutDto,
+    BoardSwimlaneDto, CreateViewRequest, DetailsResponse, ErrorResponse, ListResponse,
+    PatchViewRequest, SortDirectionDto, TaskSortDto, TaskSortFieldDto, ViewDto, ViewLayoutDto,
 };
 use milestones_core::{
-    DomainError, DomainResult, NewView, ProjectView, SortDirection, TaskSort, TaskSortField,
-    ViewChange, ViewLayout, ViewPatch, ViewSort,
+    BoardSwimlane, DomainError, DomainResult, NewView, ProjectView, SortDirection, TaskSort,
+    TaskSortField, ViewChange, ViewLayout, ViewPatch, ViewSort,
 };
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use utoipa_axum::router::OpenApiRouter;
@@ -87,6 +87,10 @@ fn dto(view: &ProjectView) -> ViewDto {
             ViewLayout::Roadmap => ViewLayoutDto::Roadmap,
         },
         board_column_field_id: view.board_column_field_id().map(|id| id.to_string()),
+        board_swimlane: match view.board_swimlane() {
+            BoardSwimlane::None => BoardSwimlaneDto::None,
+            BoardSwimlane::Priority => BoardSwimlaneDto::Priority,
+        },
         roadmap_start_field_id: view.roadmap_start_field_id().map(|id| id.to_string()),
         roadmap_end_field_id: view.roadmap_end_field_id().map(|id| id.to_string()),
         filter: view.filter().to_owned(),
@@ -252,6 +256,10 @@ async fn patch(
         title: input.title,
         layout: input.layout.map(layout),
         board_column_field_id: source_id("boardColumnFieldId", input.board_column_field_id)?,
+        board_swimlane: input.board_swimlane.map(|value| match value {
+            BoardSwimlaneDto::None => BoardSwimlane::None,
+            BoardSwimlaneDto::Priority => BoardSwimlane::Priority,
+        }),
         roadmap_start_field_id: source_id("roadmapStartFieldId", input.roadmap_start_field_id)?,
         roadmap_end_field_id: source_id("roadmapEndFieldId", input.roadmap_end_field_id)?,
         filter: input.filter,

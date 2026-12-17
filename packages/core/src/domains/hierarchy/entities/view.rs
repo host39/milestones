@@ -12,6 +12,13 @@ pub enum ViewLayout {
     Roadmap,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BoardSwimlane {
+    #[default]
+    None,
+    Priority,
+}
+
 pub struct NewView {
     pub title: String,
     pub layout: ViewLayout,
@@ -27,6 +34,7 @@ pub struct ViewPatch {
     pub filter: Option<String>,
     pub sort: Option<ViewSort>,
     pub board_column_field_id: Option<Option<Uuid>>,
+    pub board_swimlane: Option<BoardSwimlane>,
     pub roadmap_start_field_id: Option<Option<Uuid>>,
     pub roadmap_end_field_id: Option<Option<Uuid>>,
     pub order: Option<u32>,
@@ -46,6 +54,7 @@ pub struct ProjectView {
     filter: String,
     sort: ViewSort,
     board_column_field_id: Option<Uuid>,
+    board_swimlane: BoardSwimlane,
     roadmap_start_field_id: Option<Uuid>,
     roadmap_end_field_id: Option<Uuid>,
     order: u32,
@@ -89,6 +98,23 @@ fn board_column(
         );
     }
     Ok(None)
+}
+
+fn board_swimlane(
+    layout: ViewLayout,
+    previous: BoardSwimlane,
+    patch: Option<BoardSwimlane>,
+) -> DomainResult<BoardSwimlane> {
+    if layout == ViewLayout::Board {
+        return Ok(patch.unwrap_or(previous));
+    }
+    if patch == Some(BoardSwimlane::Priority) {
+        return Err(
+            DomainError::validation("Group by priority on a Board view.")
+                .with_field("boardSwimlane"),
+        );
+    }
+    Ok(BoardSwimlane::None)
 }
 
 fn roadmap_date(
@@ -157,6 +183,7 @@ impl ProjectView {
             filter: view_filter(filter, record.updated_at())?,
             sort,
             board_column_field_id: None,
+            board_swimlane: BoardSwimlane::None,
             roadmap_start_field_id: None,
             roadmap_end_field_id: None,
             layout,
@@ -205,6 +232,15 @@ impl ProjectView {
 
     pub fn restore_board_column(mut self, value: Option<Uuid>) -> DomainResult<Self> {
         self.board_column_field_id = board_column(self.layout, None, Some(value))?;
+        Ok(self)
+    }
+
+    pub fn board_swimlane(&self) -> BoardSwimlane {
+        self.board_swimlane
+    }
+
+    pub fn restore_board_swimlane(mut self, value: BoardSwimlane) -> DomainResult<Self> {
+        self.board_swimlane = board_swimlane(self.layout, BoardSwimlane::None, Some(value))?;
         Ok(self)
     }
 
@@ -325,6 +361,7 @@ impl ProjectView {
                     self.board_column_field_id,
                     patch.board_column_field_id,
                 )?;
+                let swimlane = board_swimlane(layout, self.board_swimlane, patch.board_swimlane)?;
                 let start = roadmap_date(
                     layout,
                     self.roadmap_start_field_id,
@@ -349,6 +386,7 @@ impl ProjectView {
                 }
                 let changed = project_changed
                     || layout != self.layout
+                    || swimlane != self.board_swimlane
                     || patch.sort.as_ref().is_some_and(|s| *s != self.sort)
                     || filter.as_ref().is_some_and(|s| *s != self.filter)
                     || name.as_ref().is_some_and(|s| *s != self.title);
@@ -365,6 +403,7 @@ impl ProjectView {
                 self.layout = layout;
                 self.order = order;
                 self.board_column_field_id = column;
+                self.board_swimlane = swimlane;
                 self.roadmap_start_field_id = start;
                 self.roadmap_end_field_id = end;
                 Ok(project_changed)
@@ -406,11 +445,82 @@ mod tests {
                 assert_eq!(view.order(), order);
                 assert_eq!(view.filter(), "");
                 assert!(view.sort().is_manual());
+                assert_eq!(view.board_swimlane(), BoardSwimlane::None);
                 assert_eq!(view.record().revision(), 1);
                 assert_eq!(view.record().owner(), project.record().owner());
                 assert_eq!(view.record().created_at(), project.record().created_at());
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn priority_swimlane_only_advances_the_view_and_checks_stale_no_ops() -> DomainResult<()> {
+        let project = project()?;
+        let [mut view, ..] = ProjectView::defaults(&project, ViewLayout::Board)?;
+        let patch = || {
+            ViewChange::Update(ViewPatch {
+                board_swimlane: Some(BoardSwimlane::Priority),
+                ..ViewPatch::default()
+            })
+        };
+        let original = view.record().edit();
+        assert!(!view.apply(&project, original, patch(), 3)?);
+        assert_eq!(view.board_swimlane(), BoardSwimlane::Priority);
+        assert_eq!(view.record().revision(), 2);
+        assert_eq!(
+            view.apply(&project, original, patch(), 3)
+                .unwrap_err()
+                .code(),
+            "STALE_REVISION"
+        );
+        let current = view.record().edit();
+        assert!(!view.apply(&project, current, patch(), 3)?);
+        assert_eq!(view.record().revision(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn priority_swimlane_uses_the_effective_layout_and_resets_when_leaving_board()
+    -> DomainResult<()> {
+        let project = project()?;
+        let [mut view, ..] = ProjectView::defaults(&project, ViewLayout::Table)?;
+        let original = view.clone();
+        let patch = |layout, board_swimlane| {
+            ViewChange::Update(ViewPatch {
+                layout,
+                board_swimlane,
+                ..ViewPatch::default()
+            })
+        };
+        let priority = Some(BoardSwimlane::Priority);
+        let edit = view.record().edit();
+        assert!(
+            view.apply(&project, edit, patch(None, priority), 3)
+                .is_err()
+        );
+        assert_eq!(view, original);
+        assert!(
+            original
+                .restore_board_swimlane(BoardSwimlane::Priority)
+                .is_err()
+        );
+
+        assert!(!view.apply(&project, edit, patch(Some(ViewLayout::Board), priority), 3)?);
+        assert_eq!(view.board_swimlane(), BoardSwimlane::Priority);
+        let edit = view.record().edit();
+        assert!(
+            view.apply(
+                &project,
+                edit,
+                patch(Some(ViewLayout::Roadmap), priority),
+                3
+            )
+            .is_err()
+        );
+        assert!(!view.apply(&project, edit, patch(Some(ViewLayout::Roadmap), None), 3)?);
+        assert_eq!(view.board_swimlane(), BoardSwimlane::None);
+        assert_eq!(view.record().revision(), 3);
         Ok(())
     }
 

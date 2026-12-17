@@ -16,6 +16,14 @@ pub enum ViewLayoutDto {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
+pub enum BoardSwimlaneDto {
+    None,
+    Priority,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
 pub enum TaskSortFieldDto {
     Title,
     Status,
@@ -71,6 +79,7 @@ pub struct ViewDto {
     pub layout: ViewLayoutDto,
     #[schema(required, format = "uuid")]
     pub board_column_field_id: Option<String>,
+    pub board_swimlane: BoardSwimlaneDto,
     #[schema(required, format = "uuid")]
     pub roadmap_start_field_id: Option<String>,
     #[schema(required, format = "uuid")]
@@ -116,6 +125,7 @@ pub struct CreateViewRequest {
 
 /// On a Board, select a single-select or iteration field with boardColumnFieldId.
 /// Omit it to keep the selection or send null to use Status. Changing layout away from Board clears it.
+/// Use boardSwimlane to group a Board by priority or select none. Leaving Board clears grouping.
 /// On a Roadmap, select Date fields with roadmapStartFieldId and roadmapEndFieldId.
 /// Omit either to keep it or send null to use its built-in date. Leaving Roadmap clears both.
 #[derive(Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -127,6 +137,14 @@ pub struct PatchViewRequest {
     #[cfg_attr(test, ts(as = "_", optional = nullable))]
     #[schema(format = "uuid")]
     pub board_column_field_id: Option<Option<String>>,
+    #[serde(
+        default,
+        with = "present_enum",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false)]
+    pub board_swimlane: Option<BoardSwimlaneDto>,
     #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "_", optional = nullable))]
     #[schema(format = "uuid")]
@@ -351,6 +369,33 @@ pub struct WipStatusDto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn board_swimlane_patch_accepts_only_known_strings() {
+        let absent = serde_json::from_str::<PatchViewRequest>("{}").expect("optional grouping");
+        assert_eq!(absent.board_swimlane, None);
+        for (body, grouping) in [
+            (r#"{"boardSwimlane":"none"}"#, BoardSwimlaneDto::None),
+            (
+                r#"{"boardSwimlane":"priority"}"#,
+                BoardSwimlaneDto::Priority,
+            ),
+        ] {
+            let patch = serde_json::from_str::<PatchViewRequest>(body).expect("valid grouping");
+            assert_eq!(patch.board_swimlane, Some(grouping));
+            assert_eq!(
+                serde_json::to_string(&patch).expect("serialize grouping"),
+                body
+            );
+        }
+        for body in [
+            r#"{"boardSwimlane":null}"#,
+            r#"{"boardSwimlane":"status"}"#,
+            r#"{"boardSwimlane":{"priority":null}}"#,
+        ] {
+            assert!(serde_json::from_str::<PatchViewRequest>(body).is_err());
+        }
+    }
 
     #[test]
     fn unassigned_wip_lane_requires_only_its_kind() {

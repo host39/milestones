@@ -16,8 +16,8 @@ pub use crate::domains::backups::{
 pub use crate::domains::hierarchy::{
     Activity, ActivityAction, AggregateBy, AggregateField, AggregateGroup, AppLink, AppLinks,
     Attachment, AttachmentFields, AttachmentRepository, AttachmentService, AttachmentTarget,
-    BoardSource, BoardTask, BoardTasks, CapturedTasks, ColumnLane, ColumnValue, Dependency,
-    DependencyId, DependencyRepository, DependencyScheduleWarning, DependencyScope,
+    BoardSource, BoardSwimlane, BoardTask, BoardTasks, CapturedTasks, ColumnLane, ColumnValue,
+    Dependency, DependencyId, DependencyRepository, DependencyScheduleWarning, DependencyScope,
     DependencyService, DependencyTarget, Edit, Estimate, FieldChange, FieldConversion, FieldOption,
     FieldPatch, FieldRepository, FieldService, FieldType, FieldValue, Goal, GoalPatch,
     GoalRepository, GoalService, Iteration, IterationBatch, IterationSchedule, Label,

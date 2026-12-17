@@ -28,6 +28,16 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
         schemas["ViewLayoutDto"]["enum"],
         json!(["table", "board", "roadmap"])
     );
+    assert_eq!(
+        schemas["BoardSwimlaneDto"]["enum"],
+        json!(["none", "priority"])
+    );
+    assert!(
+        schemas["ViewDto"]["required"]
+            .as_array()
+            .expect("required view fields")
+            .contains(&json!("boardSwimlane"))
+    );
     for name in ["ViewDto", "CreateViewRequest", "PatchViewRequest"] {
         let sort = &schemas[name]["properties"]["sort"];
         assert_eq!(sort["type"], "array");
@@ -132,6 +142,7 @@ async fn project_views_are_scoped_conditional_and_persistent(pool: DbPool) {
     let input = json!({"title":" Work ", "layout":"board", "filter":" due:<@today ", "sort":sort});
     let (path, body) = create_item(&owner, &list, FIRST, input.clone()).await;
     assert_eq!(data(&body, "title"), "Work");
+    assert_eq!(data(&body, "boardSwimlane"), "none");
     assert_eq!(data(&body, "filter"), "due:<@today");
     assert_eq!(body["data"]["sort"], sort);
     assert_eq!(data(&body, "projectId"), data(&created.body, "id"));
@@ -215,6 +226,58 @@ async fn project_views_are_scoped_conditional_and_persistent(pool: DbPool) {
         StatusCode::UNPROCESSABLE_ENTITY,
         "PROJECT_ARCHIVED",
     );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn board_swimlane_is_conditional_view_only_and_resets_on_layout_change(pool: DbPool) {
+    let (router, user, _) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let parent = project(&owner).await;
+    let views = format!("{parent}/views");
+    let page = owner.get(&views).await;
+    let board = format!(
+        "{views}/{}",
+        page.body["items"][1]["id"].as_str().expect("Board ID")
+    );
+    let change = json!({"boardSwimlane":"priority"});
+    assert_eq!(page.body["items"][1]["boardSwimlane"], "none");
+    let updated = owner
+        .write("PATCH", &board, Some(FIRST), change.clone())
+        .await;
+    assert_eq!(updated.status, StatusCode::OK);
+    assert_eq!(updated.headers[ETAG], SECOND);
+    assert_eq!(data(&updated.body, "boardSwimlane"), "priority");
+    assert_eq!(owner.get(&board).await.body, updated.body);
+    assert_eq!(owner.get(&parent).await.headers[ETAG], FIRST);
+    failure(
+        &owner
+            .write("PATCH", &board, Some(FIRST), change.clone())
+            .await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    let no_op = owner.write("PATCH", &board, Some(SECOND), change).await;
+    assert_eq!(no_op.headers[ETAG], SECOND);
+    assert_eq!(no_op.body, updated.body);
+
+    let wrong_layout = json!({"layout":"table", "boardSwimlane":"priority"});
+    let rejected = owner
+        .write("PATCH", &board, Some(SECOND), wrong_layout)
+        .await;
+    failure(&rejected, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    assert_eq!(rejected.body["field"], "boardSwimlane");
+    let left_board = owner
+        .write("PATCH", &board, Some(SECOND), json!({"layout":"table"}))
+        .await;
+    assert_eq!(left_board.status, StatusCode::OK);
+    assert_eq!(left_board.headers[ETAG], THIRD);
+    assert_eq!(data(&left_board.body, "boardSwimlane"), "none");
+    assert_eq!(owner.get(&board).await.body, left_board.body);
+    assert_eq!(owner.get(&parent).await.headers[ETAG], FIRST);
 }
 
 #[sqlx::test(migrations = false)]
