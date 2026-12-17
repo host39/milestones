@@ -400,7 +400,13 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
     assert_eq!(decrypted.as_slice(), &bytes[..]);
     inspect(&bytes, owner.token)?;
     preview_upload(&owner, &root, &bytes).await?;
-    encrypted::restore(&other, &bytes, &admin["data"]["user"]["id"]).await?;
+    encrypted::restore(
+        &other,
+        &bytes,
+        &admin["data"]["user"]["id"],
+        &user["data"]["user"]["id"],
+    )
+    .await?;
     tokio::fs::remove_dir_all(root).await?;
     Ok(())
 }
