@@ -34,6 +34,7 @@ import {
   setRoadmapTaskDates,
   type TaskSelection,
 } from "@web/api/planning";
+import type { usePlanningChanges } from "@web/planning/changes";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
 type ReadPage<T> = (
@@ -389,6 +390,7 @@ export type PlanningConnection = { phase: "verified" | "offline" | "checking" };
 type Connectivity = {
   connection: PlanningConnection;
   getConnection: () => PlanningConnection;
+  changes: ReturnType<typeof usePlanningChanges>;
 };
 
 export function usePlanning(
@@ -398,33 +400,26 @@ export function usePlanning(
   recheck: () => void,
   comparison: ComparisonScope | undefined,
   pauseLiveRefresh: boolean,
-  { connection, getConnection }: Connectivity
+  { connection, getConnection, changes: { generation, latest: received } }: Connectivity
 ) {
   const [data, setData] = useState<Awaited<ReturnType<typeof load>>>();
   const [status, setStatus] = useState<"loading" | "ready" | "saving" | "failed">("loading");
-  const [invalidated, setInvalidated] = useState(false);
   const [failedReads, setFailedReads] = useState(0);
   const pending = useRef<AbortController | null>(null);
   const writing = useRef<AbortController | null>(null);
   const previousConnection = useRef(connection);
   const loadedConnection = useRef<PlanningConnection | undefined>(undefined);
-  const received = useRef(0);
-  const covered = useRef(0);
-  const invalidate = useCallback(() => {
-    received.current++;
-    setInvalidated(true);
-  }, []);
+  const covered = useRef(generation);
 
   const expire = useCallback(() => {
     pending.current?.abort();
     covered.current = received.current;
-    setInvalidated(false);
     setFailedReads(0);
     loadedConnection.current = undefined;
     setData(undefined);
     setStatus("failed");
     recheck();
-  }, [recheck]);
+  }, [recheck, received]);
 
   const failedRead = useCallback(
     (error: unknown, request: AbortController, verified: PlanningConnection) => {
@@ -436,7 +431,7 @@ export function usePlanning(
       setFailedReads((count) => (needsRetry ? count + 1 : 0));
       setStatus("failed");
     },
-    [expire, getConnection]
+    [expire, getConnection, received]
   );
 
   const refresh = useCallback(async () => {
@@ -455,7 +450,6 @@ export function usePlanning(
       if (request.signal.aborted || getConnection() !== verified) return;
       loadedConnection.current = verified;
       covered.current = generation;
-      setInvalidated(received.current > generation);
       setFailedReads(0);
       setData(next);
       setStatus("ready");
@@ -465,8 +459,9 @@ export function usePlanning(
     } finally {
       if (pending.current === request) pending.current = null;
     }
-  }, [projectId, viewId, override, comparison, failedRead, getConnection]);
+  }, [projectId, viewId, override, comparison, failedRead, getConnection, received]);
 
+  const invalidated = generation > covered.current;
   useEffect(() => {
     void refresh();
     return () => {
@@ -635,7 +630,6 @@ export function usePlanning(
     reconnecting,
     disabled: status !== "ready" || reconnecting || connection.phase === "offline",
     refresh,
-    invalidate,
     expire,
     changeTask,
     changeRoadmapDates,
