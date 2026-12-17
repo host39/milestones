@@ -6,12 +6,14 @@ use axum::body::Body;
 use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
 use milestones_core::BoxError;
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::backups::{PASSPHRASE, merge};
-use crate::resources::Client;
+use crate::attachments::downloaded;
+use crate::backups::{AUDIT, IMAGE, PASSPHRASE, merge};
+use crate::resources::{Client, FIRST};
 use crate::{Reply, request, send};
 
+const MERGE: &str = "/api/v1/backups/merge/encrypted";
 const PATH: &str = "/api/v1/backups/preview/encrypted";
 
 fn form(bytes: &[u8], password: &str) -> Vec<u8> {
@@ -25,29 +27,34 @@ fn form(bytes: &[u8], password: &str) -> Vec<u8> {
     data
 }
 
-async fn upload(owner: &Client<'_>, bytes: Vec<u8>) -> Reply {
+async fn upload(owner: &Client<'_>, path: &str, bytes: Vec<u8>) -> Reply {
     let frames = bytes
         .chunks(131)
         .map(|part| Ok::<_, std::io::Error>(part.to_vec()))
         .collect::<Vec<_>>();
-    let req = request("POST", PATH)
+    let req = request("POST", path)
         .header(AUTHORIZATION, format!("Bearer {}", owner.token))
         .header(CONTENT_TYPE, "multipart/form-data; boundary=preview")
+        .header("x-forwarded-for", "203.0.113.17")
         .body(Body::from_stream(futures_util::stream::iter(frames)))
         .unwrap();
     send(owner.router, req).await
 }
 
 pub(super) async fn disabled(owner: &Client<'_>) {
-    let result = upload(owner, form(b"pending", PASSPHRASE)).await;
-    assert_eq!(result.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(result.body["code"], "BACKUPS_UNAVAILABLE");
+    for path in [PATH, MERGE] {
+        let result = upload(owner, path, form(b"pending", PASSPHRASE)).await;
+        assert_eq!(result.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(result.body["code"], "BACKUPS_UNAVAILABLE");
+    }
 }
 
 pub(super) async fn busy(owner: &Client<'_>) {
-    let result = upload(owner, form(b"pending", PASSPHRASE)).await;
-    assert_eq!(result.status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(result.body["code"], "BACKUP_ENCRYPTION_BUSY");
+    for path in [PATH, MERGE] {
+        let result = upload(owner, path, form(b"pending", PASSPHRASE)).await;
+        assert_eq!(result.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(result.body["code"], "BACKUP_ENCRYPTION_BUSY");
+    }
 }
 
 // A second standard age fixture at low test-only cost covers both rejected
@@ -64,7 +71,7 @@ fn fixture(zip: &[u8]) -> Result<Vec<u8>, BoxError> {
 
 pub(super) async fn preview(owner: &Client<'_>, age: &[u8], zip: &[u8]) -> Result<(), BoxError> {
     let before = owner.get("/api/v1/changes").await.body;
-    let valid = upload(owner, form(age, PASSPHRASE)).await;
+    let valid = upload(owner, PATH, form(age, PASSPHRASE)).await;
     assert_eq!(valid.status, StatusCode::OK, "{}", valid.body);
     assert_eq!(valid.headers[CACHE_CONTROL], "private, no-store");
     for field in ["projects", "tasks", "attachments"] {
@@ -75,11 +82,42 @@ pub(super) async fn preview(owner: &Client<'_>, age: &[u8], zip: &[u8]) -> Resul
     let rejected = merge::merge(owner, age).await;
     assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
     assert_eq!(rejected.body["code"], "INVALID_ARCHIVE");
-    let mut other = fixture(zip)?;
-    let wrong = upload(owner, form(&other, "wrong-private-value")).await;
+    reject_envelopes(owner, PATH, &fixture(zip)?).await;
+    let mut duplicate = form(age, PASSPHRASE);
+    duplicate.truncate(duplicate.len() - b"--preview--\r\n".len());
+    duplicate.extend_from_slice(b"--preview\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nsecond\r\n--preview--\r\n");
+    assert_eq!(
+        upload(owner, PATH, duplicate).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    let wrong_type = owner.write("POST", PATH, None, json!({})).await;
+    assert_eq!(wrong_type.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(
+        upload(owner, PATH, form(age, "")).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        upload(owner, PATH, form(age, &"a".repeat(4097)))
+            .await
+            .status,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(
+        upload(owner, PATH, vec![b'x'; 512 * 1024]).await.status,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(owner.get("/api/v1/changes").await.body, before);
+    Ok(())
+}
+
+async fn reject_envelopes(owner: &Client<'_>, path: &str, age: &[u8]) {
+    let mut other = age.to_vec();
+    let wrong = upload(owner, path, form(&other, "wrong-private-value")).await;
+    *other.last_mut().unwrap() ^= 1;
+    let damaged = upload(owner, path, form(&other, PASSPHRASE)).await;
     other.pop();
-    let damaged = upload(owner, form(&other, PASSPHRASE)).await;
-    for response in [wrong, damaged] {
+    let truncated = upload(owner, path, form(&other, PASSPHRASE)).await;
+    for response in [wrong, damaged, truncated] {
         assert_eq!(response.status, StatusCode::BAD_REQUEST);
         assert_eq!(response.body["code"], "BACKUP_DECRYPTION_FAILED");
         for private in [
@@ -91,27 +129,51 @@ pub(super) async fn preview(owner: &Client<'_>, age: &[u8], zip: &[u8]) -> Resul
             assert!(!response.body.to_string().contains(private));
         }
     }
-    let mut duplicate = form(age, PASSPHRASE);
-    duplicate.truncate(duplicate.len() - b"--preview--\r\n".len());
-    duplicate.extend_from_slice(b"--preview\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nsecond\r\n--preview--\r\n");
-    assert_eq!(
-        upload(owner, duplicate).await.status,
-        StatusCode::BAD_REQUEST
+}
+
+// Reuse the download test's process-wide KDF slot sequentially. Remap only the
+// synthetic fixture's identities to represent a separate installation.
+pub(super) async fn restore(owner: &Client<'_>, zip: &[u8], actor: &Value) -> Result<(), BoxError> {
+    let (independent, rows) = merge::independent(zip, |_| {})?;
+    let age = fixture(&independent)?;
+    let attachment = &rows["attachments"][0];
+    let path = format!(
+        "/api/v1/projects/{}/tasks/{}/attachments/{}",
+        attachment["projectId"].as_str().unwrap(),
+        attachment["workId"].as_str().unwrap(),
+        attachment["id"].as_str().unwrap(),
     );
-    let wrong_type = owner.write("POST", PATH, None, json!({})).await;
-    assert_eq!(wrong_type.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    assert_eq!(
-        upload(owner, form(age, "")).await.status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        upload(owner, form(age, &"a".repeat(4097))).await.status,
-        StatusCode::PAYLOAD_TOO_LARGE
-    );
-    assert_eq!(
-        upload(owner, vec![b'x'; 512 * 1024]).await.status,
-        StatusCode::PAYLOAD_TOO_LARGE
-    );
+    let audit = format!("{AUDIT}?eventType=backup.restore");
+    let before = owner.get("/api/v1/changes").await.body;
+    reject_envelopes(owner, MERGE, &age).await;
+    let invalid = fixture(b"private invalid zip")?;
+    let rejected = upload(owner, MERGE, form(&invalid, PASSPHRASE)).await;
+    assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
+    assert_eq!(rejected.body["code"], "INVALID_ARCHIVE");
+    assert!(!rejected.body.to_string().contains("private invalid zip"));
+    assert_eq!(owner.get(&path).await.status, StatusCode::NOT_FOUND);
     assert_eq!(owner.get("/api/v1/changes").await.body, before);
+    assert_eq!(owner.get(&audit).await.body["total"], 0);
+
+    let applied = upload(owner, MERGE, form(&age, PASSPHRASE)).await;
+    assert_eq!(applied.status, StatusCode::OK, "{}", applied.body);
+    assert_eq!(applied.headers[CACHE_CONTROL], "private, no-store");
+    for field in ["projects", "tasks", "attachments"] {
+        assert_eq!(applied.body["data"][field], 1);
+    }
+    let after = owner.get("/api/v1/changes").await.body;
+    assert_ne!(after, before);
+    downloaded(owner, &path, IMAGE, FIRST, "photo%2Epng").await;
+    let duplicate = upload(owner, MERGE, form(&age, PASSPHRASE)).await;
+    assert_eq!(duplicate.status, StatusCode::CONFLICT);
+    assert_eq!(duplicate.body["code"], "BACKUP_CONFLICT");
+    assert_eq!(owner.get("/api/v1/changes").await.body, after);
+    let events = owner.get(&audit).await.body;
+    assert_eq!(events["total"], 1);
+    let event = &events["items"][0];
+    assert_eq!(&event["actorId"], actor);
+    assert_eq!(event["peerAddress"], "192.0.2.1");
+    assert_eq!(event["outcome"], "succeeded");
+    assert!(!events.to_string().contains(PASSPHRASE));
     Ok(())
 }
