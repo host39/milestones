@@ -143,7 +143,7 @@ async fn list(
     ))
 }
 
-/// Read the ordered live choices and a page of tasks from the Board's selected single-select field.
+/// Read a page of Board tasks and the selected custom column source.
 #[utoipa::path(
     get, path = "/api/v1/projects/{projectId}/views/{viewId}/board-tasks", tag = "views",
     operation_id = "listBoardTasks",
