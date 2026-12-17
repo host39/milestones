@@ -38,7 +38,7 @@ public final class ReaderPlugin extends Plugin {
         try {
             if (!text(invoke.getArgs(), "events", 32).matches("__CHANNEL__:[0-9]{1,10}"))
                 throw new Server.Failure("INVALID");
-            channel = invoke.parseArgs(Binding.class).events;
+            channel = ReaderChannels.bind(invoke);
             invoke.resolve();
         } catch (Exception invalid) {
             invoke.reject("Invalid channel", "INVALID");
