@@ -2,6 +2,7 @@ mod links;
 
 use std::io::{Cursor, Write};
 
+use milestones_core::BoardSwimlane;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
@@ -411,7 +412,7 @@ fn merge_rows() -> Value {
     let at = "2024-02-01T00:00:00Z";
     rows["views"] = json!([{
         "id":key(3),"createdAt":at,"updatedAt":at,"revision":"1","projectId":key(1),
-        "title":"Table","layout":"table","taskFilter":"","sortOrder":0,"boardColumnFieldId":null,
+        "title":"Table","layout":"table","taskFilter":"","sortOrder":0,"boardColumnFieldId":null,"boardSwimlane":"none",
         "roadmapStartFieldId":null,"roadmapEndFieldId":null,
         "sortField":null,"sortDirection":null,"thenField":null,"thenDirection":null
     }]);
@@ -774,7 +775,7 @@ fn board_columns_refer_to_an_eligible_field_in_the_exported_project() {
         "id":key(16), "revision":"1", "createdAt":date, "updatedAt":date,
         "projectId":key(1), "title":"Board", "layout":"board", "taskFilter":"",
         "sortOrder":0, "sortField":null, "sortDirection":null, "thenField":null,
-        "thenDirection":null, "boardColumnFieldId":key(3),
+        "thenDirection":null, "boardColumnFieldId":key(3), "boardSwimlane":"none",
         "roadmapStartFieldId":null,"roadmapEndFieldId":null
     }]);
     let check = |data: &Value| preview(Cursor::new(package(data, |_| {}, None)));
@@ -917,4 +918,64 @@ fn check_backup_filter(kind: &str, comparison: &str) {
         invalid["fields"] = json!([]);
         assert!(matches!(check(&invalid), Err(PreviewError::Data)));
     }
+}
+
+#[test]
+fn full_and_selected_archives_restore_board_swimlanes() {
+    let owner = Uuid::now_v7();
+    for scope in [Value::Null, json!([key(1)])] {
+        for (layout, value, expected) in [
+            ("table", "none", BoardSwimlane::None),
+            ("board", "none", BoardSwimlane::None),
+            ("board", "priority", BoardSwimlane::Priority),
+            ("roadmap", "none", BoardSwimlane::None),
+        ] {
+            let mut rows = merge_rows();
+            rows["views"][0]["layout"] = json!(layout);
+            rows["views"][0]["boardSwimlane"] = json!(value);
+            let bytes = package(&rows, |manifest| manifest["projects"] = scope.clone(), None);
+            let summary = preview(Cursor::new(&bytes)).unwrap();
+            let (merged, plan) = merge::plan(Cursor::new(bytes), owner, |_, _| Ok(None)).unwrap();
+            assert_eq!(merged, summary);
+            assert_eq!(plan.data().views[0].board_swimlane(), expected);
+        }
+    }
+}
+
+#[test]
+fn board_swimlane_is_required_canonical_and_restricted_to_boards() {
+    let reject = |rows: &Value| {
+        for scope in [Value::Null, json!([key(1)])] {
+            let bytes = package(rows, |manifest| manifest["projects"] = scope, None);
+            assert_eq!(preview(Cursor::new(&bytes)), Err(PreviewError::Data));
+            assert!(matches!(
+                merge::plan(Cursor::new(bytes), Uuid::now_v7(), |_, _| Ok(None)),
+                Err(PreviewError::Data)
+            ));
+        }
+    };
+    let mut rows = merge_rows();
+    for layout in ["table", "roadmap"] {
+        rows["views"][0]["layout"] = json!(layout);
+        rows["views"][0]["boardSwimlane"] = json!("priority");
+        reject(&rows);
+    }
+    rows["views"][0]["layout"] = json!("board");
+    for invalid in [
+        Value::Null,
+        json!(false),
+        json!("Priority"),
+        json!("status"),
+        json!(" none"),
+    ] {
+        rows["views"][0]["boardSwimlane"] = invalid;
+        reject(&rows);
+    }
+    rows["views"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("boardSwimlane");
+    reject(&rows);
+    rows["views"][0]["board_swimlane"] = json!("priority");
+    reject(&rows);
 }

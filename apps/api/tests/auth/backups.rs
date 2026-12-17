@@ -614,6 +614,26 @@ async fn app_link(pool: &DbPool, path: &str, app: LinkApp, remote: &str) {
         .unwrap();
 }
 
+async fn group_selected_board(owner: &Client<'_>, project: &str) {
+    let page = owner.get(&format!("{project}/views")).await;
+    let board = page.body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["layout"] == "board")
+        .unwrap();
+    let path = format!("{project}/views/{}", board["id"].as_str().unwrap());
+    let saved = owner
+        .write(
+            "PATCH",
+            &path,
+            Some(FIRST),
+            json!({"boardSwimlane":"priority"}),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK);
+}
+
 async fn scoped_fixture(
     pool: &DbPool,
     owner: &Client<'_>,
@@ -794,16 +814,29 @@ async fn inspect_selection(
         rows["labels"][0]["id"]
     );
     assert_eq!(rows["dependencies"].as_array().unwrap().len(), 1);
-    assert_eq!(rows["tasks"][0]["title"], "Selected");
-    assert_eq!(rows["workLinks"].as_array().unwrap().len(), 1);
-    assert_eq!(rows["workLinks"][0]["remoteId"], "selected-link");
-    assert_eq!(rows["workLinks"][0]["workId"], rows["tasks"][0]["id"]);
+    assert_selected_task(&rows);
     let text = rows.to_string();
     for &private in excluded {
         assert!(!text.contains(private));
         assert!(!manifest.to_string().contains(private));
     }
     Ok(())
+}
+
+fn assert_selected_task(rows: &Value) {
+    assert_eq!(rows["tasks"][0]["title"], "Selected");
+    let board = rows["views"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| {
+            view["layout"] == "board" && view["projectId"] == rows["tasks"][0]["projectId"]
+        })
+        .expect("selected Board");
+    assert_eq!(board["boardSwimlane"], "priority");
+    assert_eq!(rows["workLinks"].as_array().unwrap().len(), 1);
+    assert_eq!(rows["workLinks"][0]["remoteId"], "selected-link");
+    assert_eq!(rows["workLinks"][0]["workId"], rows["tasks"][0]["id"]);
 }
 
 async fn disappearing_project(
@@ -852,6 +885,7 @@ async fn selected_archive_survives_reclaim_and_omits_attachment_data(
     let excluded = project(&owner).await;
     let foreign = project(&other).await;
     scoped_fixture(&pool, &owner, &first, &second, &excluded).await;
+    group_selected_board(&owner, &first).await;
     let mut selected = [project_id(&first), project_id(&second)];
     selected.sort_unstable();
     let path = queue_selection(&owner, &selected, project_id(&foreign)).await;

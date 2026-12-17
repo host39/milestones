@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use milestones_core::{
-    AppLink, AppLinks, FieldType, FieldValue, Iteration, IterationSchedule, MAX_WIP_COLUMNS,
-    MAX_WIP_ITEMS, TaskFilter, WipLane, WipLimit,
+    AppLink, AppLinks, BoardSwimlane, FieldType, FieldValue, Iteration, IterationSchedule,
+    MAX_WIP_COLUMNS, MAX_WIP_ITEMS, TaskFilter, WipLane, WipLimit,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -46,6 +46,14 @@ pub(super) fn kind(row: &Row) -> Option<FieldType> {
         "date" => Some(FieldType::Date),
         "single_select" => Some(FieldType::SingleSelect),
         "iteration" => Some(FieldType::Iteration),
+        _ => None,
+    }
+}
+
+pub(super) fn parse_swimlane(row: &Row) -> Option<BoardSwimlane> {
+    match row["boardSwimlane"].as_str()? {
+        "none" => Some(BoardSwimlane::None),
+        "priority" if row["layout"] == "board" => Some(BoardSwimlane::Priority),
         _ => None,
     }
 }
@@ -117,6 +125,7 @@ impl FieldIndex {
     fn view(&mut self, row: &Row) -> Option<()> {
         let project = id(row["projectId"].as_str()?)?;
         let layout = row["layout"].as_str()?;
+        parse_swimlane(row)?;
         for (key, required_layout, kinds) in [
             (
                 "boardColumnFieldId",
