@@ -1,5 +1,8 @@
 //! Long-running HTTP server (the default entrypoint).
 
+#[path = "server/web.rs"]
+mod web;
+
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
@@ -36,6 +39,10 @@ async fn main() -> ExitCode {
 async fn serve(context: ApiContext) -> Result<(), BoxError> {
     let host = context.config.host.clone();
     let port = context.config.port;
+    let app = match std::env::var_os("WEB_ROOT") {
+        Some(root) => crate::web::mount(context.app.clone(), root.into()).await?,
+        None => context.app.clone(),
+    };
     let listener = TcpListener::bind((host.as_str(), port)).await?;
     tracing::info!(
         host,
@@ -49,10 +56,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     let stream_shutdown = context.stream_shutdown.clone();
     let result = axum::serve(
         listener,
-        context
-            .app
-            .clone()
-            .into_make_service_with_connect_info::<SocketAddr>(),
+        app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
         shutdown().await;
