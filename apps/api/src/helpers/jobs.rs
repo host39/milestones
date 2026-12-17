@@ -4,7 +4,7 @@ use std::time::Duration;
 use milestones_core::BoxError;
 use milestones_core::domains::jobs::{Job, JobFailure};
 use milestones_database::DbPool;
-use milestones_database::repositories::PgJobRepository;
+use milestones_database::repositories::{PgAuditRepository, PgJobRepository};
 use rsauth::AuthService;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -20,15 +20,17 @@ impl Runner {
         db: DbPool,
         auth: Arc<AuthService>,
         storage: Option<Arc<LocalAttachments>>,
+        audit_retention_days: u16,
         mut shutdown: watch::Receiver<bool>,
     ) -> Self {
         let backups = storage.map(|storage| Exporter::new(storage, db.clone()));
+        let audit = PgAuditRepository::new(db.clone());
         let jobs = PgJobRepository::new(db);
         Self(tokio::spawn(async move {
             tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|stopping| *stopping) => {}
-                () = poll(jobs, auth, backups) => {}
+                () = poll(jobs, auth, backups, audit, audit_retention_days) => {}
             }
         }))
     }
@@ -44,28 +46,42 @@ impl Runner {
     }
 }
 
-async fn poll(jobs: PgJobRepository, auth: Arc<AuthService>, backups: Option<Exporter>) {
+async fn poll(
+    jobs: PgJobRepository,
+    auth: Arc<AuthService>,
+    backups: Option<Exporter>,
+    audit: PgAuditRepository,
+    days: u16,
+) {
+    let audit = &audit;
     let (jobs, auth, backups) = (&jobs, auth.as_ref(), backups.as_ref());
     let worker = |job: Job| async move {
         loop {
-            match timeout(Duration::from_secs(330), run(jobs, auth, backups, job)).await {
+            match timeout(
+                Duration::from_secs(330),
+                run(jobs, auth, backups, audit, days, job),
+            )
+            .await
+            {
                 Ok(Ok(())) => {}
                 _ => tracing::warn!(job = job.name(), "api.jobs.poll.failed"),
             }
             sleep(Duration::from_secs(15)).await;
         }
     };
-    if backups.is_some() {
-        tokio::join!(worker(Job::PurgeAuth), worker(Job::ExportBackup));
-    } else {
-        worker(Job::PurgeAuth).await;
-    }
+    tokio::join!(worker(Job::PurgeAuth), worker(Job::PurgeAudit), async {
+        if backups.is_some() {
+            worker(Job::ExportBackup).await;
+        }
+    });
 }
 
 async fn run(
     jobs: &PgJobRepository,
     auth: &AuthService,
     backups: Option<&Exporter>,
+    audit: &PgAuditRepository,
+    days: u16,
     job: Job,
 ) -> Result<(), BoxError> {
     jobs.register(job).await?;
@@ -78,6 +94,11 @@ async fn run(
                 .ok_or(JobFailure::Handler)?
                 .run()
                 .await
+                .map_err(|_| JobFailure::Handler),
+            Job::PurgeAudit => audit
+                .purge(days)
+                .await
+                .map(|_| ())
                 .map_err(|_| JobFailure::Handler),
             Job::PurgeAuth => auth
                 .purge()
@@ -126,15 +147,14 @@ mod tests {
             .await?;
         let jobs = PgJobRepository::new(pool.clone());
         let (stop, shutdown) = watch::channel(false);
-        let mut runner = Runner::start(pool, auth.service().clone(), None, shutdown);
+        let mut runner = Runner::start(pool, auth.service().clone(), None, 90, shutdown);
         timeout(Duration::from_secs(5), async {
             loop {
                 let rows = jobs.list().await.expect("schedules");
-                if let Some(row) = rows.first()
-                    && row.last_finished_at.is_some()
-                {
-                    assert_eq!(row.name, "auth.purge");
-                    assert_eq!(row.last_error, None);
+                if rows.len() == 2 && rows.iter().all(|row| row.last_finished_at.is_some()) {
+                    assert_eq!(rows[0].name, "audit.purge");
+                    assert_eq!(rows[1].name, "auth.purge");
+                    assert!(rows.iter().all(|row| row.last_error.is_none()));
                     break;
                 }
                 sleep(Duration::from_millis(10)).await;
@@ -144,6 +164,7 @@ mod tests {
         stop.send_replace(true);
         timeout(Duration::from_secs(1), &mut runner.0).await??;
         assert!(jobs.claim(Job::PurgeAuth).await?.is_none());
+        assert!(jobs.claim(Job::PurgeAudit).await?.is_none());
         Ok(())
     }
 

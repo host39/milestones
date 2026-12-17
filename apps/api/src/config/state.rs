@@ -5,7 +5,7 @@ use milestones_core::{
     SearchService, ViewService, WorkService,
 };
 use milestones_database::DbPool;
-use milestones_database::repositories::PgJobRepository;
+use milestones_database::repositories::{PgAuditRepository, PgJobRepository};
 
 use crate::config::AppConfig;
 
@@ -13,6 +13,7 @@ use crate::config::AppConfig;
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) backups: Option<crate::storage::backups::Exporter>,
+    pub audit: PgAuditRepository,
     pub attachments: Option<Arc<crate::LocalAttachments>>,
     pub changes: Arc<dyn ChangeRepository>,
     pub config: Arc<AppConfig>,

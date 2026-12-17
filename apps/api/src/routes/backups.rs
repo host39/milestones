@@ -1,13 +1,13 @@
 mod preview;
 
-use axum::Json;
 use axum::body::Body;
-use axum::extract::{RawQuery, State};
+use axum::extract::{ConnectInfo, RawQuery, State};
 use axum::http::StatusCode;
 use axum::http::header::{
     CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, LOCATION, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::response::IntoResponse;
+use axum::{Extension, Json};
 use futures_util::stream;
 use milestones_contracts::{
     BackupDto, BackupStatusDto, DetailsResponse, ErrorResponse, ExportRequest,
@@ -15,10 +15,10 @@ use milestones_contracts::{
 use milestones_core::{BackupProjects, DomainError};
 use milestones_database::repositories::Backup;
 use milestones_middleware::{Caller, HttpError, JsonBody};
+use std::net::SocketAddr;
 use tokio::io::AsyncReadExt;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
-use uuid::Uuid;
 
 use crate::config::AppState;
 use crate::routes::input::{BackupId, record_id};
@@ -87,6 +87,7 @@ async fn enqueue(
     State(state): State<AppState>,
     caller: Caller,
     RawQuery(query): RawQuery,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     JsonBody(request): JsonBody<ExportRequest>,
 ) -> Result<impl IntoResponse, HttpError> {
     let projects = request
@@ -104,7 +105,7 @@ async fn enqueue(
         .repository
         .enqueue(
             caller.user_id,
-            Uuid::now_v7(),
+            peer.map(|Extension(ConnectInfo(address))| address.ip()),
             projects.as_ref(),
             request.include_attachments.unwrap_or(true),
         )

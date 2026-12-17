@@ -2,6 +2,7 @@ mod snapshot;
 
 use milestones_core::{BackupProjects, DomainError, DomainResult};
 use sqlx::PgPool;
+use std::net::IpAddr;
 use uuid::Uuid;
 
 pub use crate::repositories::backups::snapshot::Snapshot;
@@ -37,7 +38,7 @@ impl PgBackupRepository {
     pub async fn enqueue(
         &self,
         owner: Uuid,
-        id: Uuid,
+        peer: Option<IpAddr>,
         projects: Option<&BackupProjects>,
         include_attachments: bool,
     ) -> DomainResult<Option<Backup>> {
@@ -58,7 +59,10 @@ impl PgBackupRepository {
                     .with_field("projectIds"));
             }
         }
-        sqlx::query_as(
+        let id = Uuid::now_v7();
+        let failed = |err| DomainError::internal("database.backups.enqueue.failed", err);
+        let mut tx = self.0.begin().await.map_err(failed)?;
+        let backup = sqlx::query_as::<_, Backup>(
             "INSERT INTO backup_exports (owner_id, id, project_ids, include_attachments) VALUES ($1, $2, $3, $4)
              ON CONFLICT (owner_id) WHERE state <> 'ready' DO UPDATE SET
                id = CASE WHEN backup_exports.state = 'failed' THEN excluded.id ELSE backup_exports.id END,
@@ -76,9 +80,27 @@ impl PgBackupRepository {
         .bind(id)
         .bind(ids)
         .bind(include_attachments)
-        .fetch_optional(&self.0)
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(|err| DomainError::internal("database.backups.enqueue.failed", err))
+        .map_err(failed)?;
+        // An active export retains its ID. Do not append a second acceptance or change its peer.
+        if backup.as_ref().is_some_and(|row| row.id == id) {
+            sqlx::query(
+                "WITH event AS (
+                INSERT INTO security_audit (actor_id, peer_address, event_type, outcome)
+                VALUES ($1,$2::text::inet,'backup.export.requested','accepted') RETURNING id
+            ) UPDATE backup_exports SET request_event=event.id FROM event
+              WHERE backup_exports.owner_id=$1 AND backup_exports.id=$3",
+            )
+            .bind(owner)
+            .bind(peer.map(|ip| ip.to_string()))
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        }
+        tx.commit().await.map_err(failed)?;
+        Ok(backup)
     }
 
     pub async fn get(&self, owner: Uuid, id: Uuid) -> DomainResult<Backup> {
@@ -107,13 +129,19 @@ impl PgBackupRepository {
 
     pub async fn fail(&self, attempt: &BackupAttempt) -> sqlx::Result<()> {
         sqlx::query(
-            "UPDATE backup_exports SET artifact = NULL,
+            "WITH finished AS (UPDATE backup_exports SET artifact = NULL,
                state = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'queued' END,
                next_attempt = now() + least(attempts, 2) * interval '1 minute'
-             WHERE id = $1 AND artifact = $2 AND state = 'running'",
+             WHERE id = $1 AND artifact = $2 AND state = 'running' AND owner_id = $3
+             RETURNING owner_id, state, request_event)
+             INSERT INTO security_audit (actor_id, peer_address, event_type, outcome)
+             SELECT f.owner_id, e.peer_address, 'backup.export', 'failed'
+             FROM finished f LEFT JOIN security_audit e ON e.id = f.request_event AND e.actor_id = f.owner_id
+             WHERE f.state = 'failed'",
         )
         .bind(attempt.id)
         .bind(attempt.artifact)
+        .bind(attempt.owner_id)
         .execute(&self.0)
         .await?;
         Ok(())
@@ -126,8 +154,12 @@ impl PgBackupRepository {
             .execute(&mut *tx)
             .await?;
         let result = sqlx::query(
-            "UPDATE backup_exports SET state = 'ready', size_bytes = $4
-             WHERE owner_id = $1 AND id = $2 AND artifact = $3 AND state = 'running'",
+            "WITH finished AS (UPDATE backup_exports SET state = 'ready', size_bytes = $4
+             WHERE owner_id = $1 AND id = $2 AND artifact = $3 AND state = 'running'
+             RETURNING owner_id, request_event)
+             INSERT INTO security_audit (actor_id, peer_address, event_type, outcome)
+             SELECT f.owner_id, e.peer_address, 'backup.export', 'succeeded'
+             FROM finished f LEFT JOIN security_audit e ON e.id = f.request_event AND e.actor_id = f.owner_id",
         )
         .bind(attempt.owner_id)
         .bind(attempt.id)

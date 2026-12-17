@@ -14,6 +14,7 @@ pub struct AppConfig {
     pub log_level: LogLevel,
     /// Hostnames (or `.suffix` patterns) browsers may call the API from, besides localhost.
     pub cors_allowed_origins: Vec<String>,
+    pub audit_retention_days: u16,
     pub attachment_storage_root: Option<PathBuf>,
     pub attachment_max_bytes: u64,
     pub web_origin: Option<WebOrigin>,
@@ -34,6 +35,10 @@ impl AppConfig {
             .map(|value| comma_list(&value))
             .unwrap_or_default();
 
+        let audit_retention_days = parser.parse_or("AUDIT_RETENTION_DAYS", 90u16);
+        if !(1..=3650).contains(&audit_retention_days) {
+            parser.reject("AUDIT_RETENTION_DAYS");
+        }
         let attachment_storage_root = parser
             .optional("ATTACHMENT_STORAGE_ROOT")
             .map(PathBuf::from);
@@ -61,6 +66,7 @@ impl AppConfig {
             port,
             log_level,
             cors_allowed_origins,
+            audit_retention_days,
             attachment_storage_root,
             attachment_max_bytes,
             web_origin,
@@ -104,6 +110,7 @@ mod tests {
         assert_eq!(config.port, 3000);
         assert_eq!(config.log_level, LogLevel::Info);
         assert!(config.cors_allowed_origins.is_empty());
+        assert_eq!(config.audit_retention_days, 90);
         assert_eq!(config.attachment_storage_root, None);
         assert_eq!(config.attachment_max_bytes, 25 * 1024 * 1024);
         assert_eq!(config.web_origin, None);
@@ -121,6 +128,23 @@ mod tests {
             error.fields,
             vec!["ATTACHMENT_STORAGE_ROOT", "ATTACHMENT_MAX_BYTES"]
         );
+    }
+
+    #[test]
+    fn validates_audit_retention() {
+        let parse = |value| {
+            AppConfig::parse(&env(&[
+                ("ENVIRONMENT", "local"),
+                ("AUDIT_RETENTION_DAYS", value),
+            ]))
+        };
+        for bad in ["0", "3651", "daily"] {
+            assert_eq!(
+                parse(bad).expect_err("invalid").fields,
+                ["AUDIT_RETENTION_DAYS"]
+            );
+        }
+        assert_eq!(parse("14").expect("two weeks").audit_retention_days, 14);
     }
 
     #[test]

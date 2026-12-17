@@ -25,6 +25,7 @@ pub fn config() -> AppConfig {
         port: 3000,
         log_level: LogLevel::Error,
         cors_allowed_origins: Vec::new(),
+        audit_retention_days: 90,
         attachment_storage_root: None,
         attachment_max_bytes: 25 * 1024 * 1024,
         web_origin: None,

@@ -428,11 +428,46 @@ CREATE TABLE scheduled_jobs (
   CHECK ((failures = 0) = (last_error IS NULL))
 );
 
+-- Audit actors survive account removal. Only the initiating authenticated user ID,
+-- event, outcome, observation time and transport peer are retained.
+CREATE TABLE security_audit (
+  id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  occurred_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
+  actor_id     uuid NOT NULL,
+  peer_address inet,
+  event_type   text NOT NULL,
+  outcome      text NOT NULL,
+  CHECK ((event_type = 'backup.export.requested' AND outcome = 'accepted')
+      OR (event_type = 'backup.export' AND outcome IN ('succeeded','failed')))
+);
+CREATE INDEX security_audit_page ON security_audit (occurred_at, id);
+CREATE INDEX security_audit_filter ON security_audit (event_type, occurred_at, id);
+
+-- Only the retention worker sets the transaction-local expiration policy.
+CREATE FUNCTION protect_security_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  days integer;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    days := NULLIF(current_setting('milestones.audit_retention_days', true), '')::integer;
+    IF days BETWEEN 1 AND 3650 AND OLD.occurred_at < now() - days * interval '24 hours' THEN
+      RETURN OLD;
+    END IF;
+  END IF;
+  RAISE EXCEPTION 'Security audit is append-only';
+END;
+$$;
+CREATE TRIGGER security_audit_immutable BEFORE UPDATE OR TRUNCATE ON security_audit
+FOR EACH STATEMENT EXECUTE FUNCTION protect_security_audit();
+CREATE TRIGGER security_audit_expiry BEFORE DELETE ON security_audit
+FOR EACH ROW EXECUTE FUNCTION protect_security_audit();
+
 -- A ready archive remains available while its successor is built.
 CREATE TABLE backup_exports (
   requested_at timestamptz NOT NULL DEFAULT now(),
   next_attempt timestamptz NOT NULL DEFAULT now(),
   size_bytes   bigint CHECK (size_bytes BETWEEN 1 AND 1073741824),
+  request_event bigint REFERENCES security_audit (id) ON DELETE SET NULL,
   attempts     integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
   owner_id     uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
   id           uuid PRIMARY KEY,
@@ -443,6 +478,7 @@ CREATE TABLE backup_exports (
   CHECK ((state = 'ready') = (size_bytes IS NOT NULL)),
   CHECK ((state IN ('running','ready')) = (artifact IS NOT NULL))
 );
+CREATE INDEX backup_request_event ON backup_exports (request_event);
 CREATE UNIQUE INDEX backup_ready ON backup_exports (owner_id) WHERE state = 'ready';
 CREATE UNIQUE INDEX backup_pending ON backup_exports (owner_id) WHERE state <> 'ready';
 

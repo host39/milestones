@@ -89,6 +89,7 @@ impl ApiContext {
             self.db.clone(),
             self.auth.service().clone(),
             self.attachments.clone(),
+            self.config.audit_retention_days,
             shutdown,
         ))
     }

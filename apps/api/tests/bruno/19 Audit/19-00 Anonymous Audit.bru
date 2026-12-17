@@ -1,0 +1,29 @@
+meta {
+  name: 19-00 Anonymous Audit
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/admin/audit
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-audit
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-audit
+}
+
+docs {
+  **Endpoint:** GET /api/v1/admin/audit
+
+  **This test verifies:** Reading the security audit requires authentication.
+}
