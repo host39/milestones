@@ -1,4 +1,5 @@
 import { messages } from "@web/auth/messages";
+import { useInstall } from "@web/pwa/controls";
 import type { Goal, Project, Workspace } from "@web/workspace/model";
 import {
   ChevronDown,
@@ -185,6 +186,7 @@ export function AccountMenu({
   help,
   signOut,
 }: Pick<Props, "settings" | "help"> & { name: string; signOut?: () => void }) {
+  const install = useInstall();
   const initials = name
     .trim()
     .split(/\s+/)
@@ -221,6 +223,11 @@ export function AccountMenu({
         <button type="button" className="tree-link" onClick={() => openAccountAction(help)}>
           <CircleHelp size={15} /> Help
         </button>
+        {install && (
+          <button type="button" className="tree-link" onClick={() => openAccountAction(install)}>
+            Install Milestones
+          </button>
+        )}
         {signOut && (
           <button type="button" className="tree-link" onClick={() => openAccountAction(signOut)}>
             <LogOut size={15} /> {messages.signOut}
