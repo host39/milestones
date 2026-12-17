@@ -33,12 +33,11 @@ function shift<T extends TimelineTask>(task: T, edge: Edge, days: number): T {
 }
 
 function dateConflict(task: TimelineTask, tasks: ReadonlyMap<string, TimelineTask>) {
-  const start = task.start || task.due;
+  const start = task.start;
   return Boolean(
     start &&
       task.dependencies?.some((id) => {
-        const dependency = tasks.get(id);
-        const due = dependency?.due || dependency?.start;
+        const due = tasks.get(id)?.due;
         return due && due > start;
       })
   );
