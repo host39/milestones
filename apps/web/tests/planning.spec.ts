@@ -268,8 +268,8 @@ test("compares selected goal and project tasks with keyboard disclosure in signe
     return route.fulfill({ json: { items: items.slice(offset, offset + 1), total: items.length } });
   });
   await page.goto("/#/");
-  await page.getByRole("link", { name: "Compare tasks" }).click();
-  await expect(page.getByRole("heading", { name: "Compare tasks" })).toBeVisible();
+  await page.getByRole("link", { name: "Compare work" }).click();
+  await expect(page.getByRole("heading", { name: "Compare work" })).toBeVisible();
   expect(union).toEqual([]);
   await page.getByRole("checkbox", { name: goal.title, exact: true }).check();
   await page.getByRole("checkbox", { name: /Madrid/ }).check();
@@ -326,6 +326,66 @@ test("an aggregate 403 clears task results before rechecking the signed-in accou
   await expect(page.getByRole("checkbox", { name: /Lisbon/ })).toHaveCount(0);
   check.resolve();
   await expect(page.getByText(/account is disabled/)).toBeVisible();
+});
+
+test("compares active projects from two goals on a read-only Board", async ({ page }) => {
+  const secondGoal = { ...goal, id: "01994860-38b2-7123-8316-78234be12251", title: "Home" };
+  const empty = {
+    ...project,
+    id: "01994860-38b2-7123-8316-78234be12252",
+    goalId: secondGoal.id,
+    title: "Empty project",
+  };
+  const active = { ...project, status: "inProgress" } as const;
+  const archive = {
+    ...project,
+    id: "01994860-38b2-7123-8316-78234be12253",
+    title: "Archived project",
+    archived: true,
+  };
+  const requests: { goals: string; offset: number }[] = [];
+  let taskRequests = 0;
+  await page.route("**/web/api/v1/goals?*", (route) => route.fulfill(list([goal, secondGoal])));
+  await page.route("**/web/api/v1/planning/tasks?*", (route) => {
+    taskRequests++;
+    return route.fulfill(list([]));
+  });
+  await page.route("**/web/api/v1/projects?*", (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const goals = query.get("goalIds");
+    if (!goals) return route.fulfill(list(query.has("archived") ? [archive] : [empty, active]));
+    expect(query.has("archived")).toBe(false);
+    const offset = Number(query.get("offset"));
+    requests.push({ goals, offset });
+    const rows = [active, empty].filter((item) => goals.split(",").includes(item.goalId ?? ""));
+    return route.fulfill({ json: { items: rows.slice(offset, offset + 1), total: rows.length } });
+  });
+  await page.goto("/#/selection?layout=roadmap");
+  await button(page, "Projects").click();
+  await expect(page).toHaveURL(/layout=roadmap&mode=projects/);
+  expect(requests).toEqual([]);
+  await page.getByRole("checkbox", { name: goal.title, exact: true }).check();
+  await page.getByRole("checkbox", { name: secondGoal.title, exact: true }).check();
+  const icebox = page.getByRole("region", { name: "Icebox" });
+  const inProgress = page.getByRole("region", { name: "In Progress" });
+  await expect(icebox.getByRole("link", { name: "Empty project Home" })).toHaveAttribute(
+    "href",
+    `#/projects/${empty.id}`
+  );
+  await expect(inProgress.getByRole("link", { name: `Lisbon ${goal.title}` })).toBeVisible();
+  await expect(page.locator(".board").getByText(archive.title)).toHaveCount(0);
+  await expect(page.locator(".board").getByRole("button", { name: /^Move/ })).toHaveCount(0);
+  const goals = `${goal.id},${secondGoal.id}`;
+  expect(requests.filter((request) => request.goals === goals)).toEqual(
+    [0, 1].map((offset) => ({ goals, offset }))
+  );
+  await page.reload();
+  await expect(button(page, "Projects")).toHaveAttribute("aria-pressed", "true");
+  await expect(icebox.getByText(empty.title)).toBeVisible();
+  expect(taskRequests).toBe(0);
+  await button(page, "Tasks").click();
+  await expect(button(page, "Roadmap")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("checkbox", { name: secondGoal.title, exact: true })).toBeChecked();
 });
 
 test("archives are read-only and a new account never inherits the old project", async ({

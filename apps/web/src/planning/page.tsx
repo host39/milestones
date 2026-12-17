@@ -2,7 +2,7 @@ import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { Comparison, readTaskSelection } from "@web/planning/comparison";
 import { Create, type Kind } from "@web/planning/create";
-import { usePlanning } from "@web/planning/data";
+import { type ComparisonScope, usePlanning } from "@web/planning/data";
 import { Goals, Projects, Tree } from "@web/planning/lists";
 import { ProjectViews } from "@web/planning/project-views";
 import { type TaskEdit, TaskEditor } from "@web/planning/task-editor";
@@ -78,9 +78,16 @@ function Page({
   const [search, setSearch] = useSearchParams();
   const goalIds = search.get("goalIds");
   const projectIds = search.get("projectIds");
-  const selection = useMemo(
-    () => (comparing ? readTaskSelection(goalIds, projectIds) : undefined),
-    [comparing, goalIds, projectIds]
+  const mode = search.get("mode");
+  const comparison = useMemo<ComparisonScope | undefined>(
+    () =>
+      comparing
+        ? {
+            mode: mode === "projects" ? "projects" : "tasks",
+            selection: readTaskSelection(goalIds, projectIds),
+          }
+        : undefined,
+    [comparing, goalIds, projectIds, mode]
   );
   const override = viewId ? search.get("filter")?.trim() : undefined;
   const [editing, setEditing] = useState<TaskEdit>();
@@ -96,12 +103,12 @@ function Page({
     viewId,
     override,
     recheckAccount,
-    selection
+    comparison
   );
   const { goals = [], projects = [], project, views = [] } = data ?? {};
   const currentData = data?.override === override ? data : undefined;
   const goal = goals.find((item) => item.id === (goalId ?? project?.goalId));
-  const title = comparing ? "Compare tasks" : (project?.title ?? goal?.title ?? "Home");
+  const title = comparing ? "Compare work" : (project?.title ?? goal?.title ?? "Home");
   useShortcuts(setDialog);
   const menu = {
     name,
@@ -144,17 +151,20 @@ function Page({
   }
 
   function content() {
-    if (selection)
+    if (comparison) {
+      const activeComparison = data?.comparison === comparison ? data : undefined;
       return (
         <Comparison
           goals={goals}
           projects={projects}
-          selection={selection}
-          tasks={data?.selection === selection ? data.tasks : undefined}
+          scope={comparison}
+          tasks={activeComparison?.tasks}
+          selectedProjects={activeComparison?.selectedProjects}
           search={search}
           setSearch={setSearch}
         />
       );
+    }
     if ((projectId && !project) || (goalId && !goal))
       return (
         <p className="empty">

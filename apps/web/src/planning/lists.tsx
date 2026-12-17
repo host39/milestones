@@ -6,7 +6,11 @@ import { goalUrl } from "@web/workspace/navigation";
 import { ChevronDown, ChevronRight, Folder, House, Layers } from "lucide-react";
 import { Link, NavLink } from "react-router-dom";
 
-const projectStatus = { open: "Todo", inProgress: "In Progress", completed: "Done" } as const;
+export const projectStatus = {
+  open: "Todo",
+  inProgress: "In Progress",
+  completed: "Done",
+} as const;
 export const taskStatus = { todo: "Todo", inProgress: "In Progress", done: "Done" } as const;
 
 type Props = {
@@ -53,7 +57,7 @@ export function Tree({
       </Link>
       <NavLink to="/selection" className="tree-link" end onClick={close}>
         <Layers size={15} aria-hidden />
-        Compare tasks
+        Compare work
       </NavLink>
       {goals.map((item) => (
         <div key={item.id}>

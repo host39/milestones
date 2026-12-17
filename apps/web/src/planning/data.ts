@@ -1,4 +1,5 @@
 import type {
+  GoalDto,
   ListResponse,
   MoveTaskRequest,
   PatchTaskRequest,
@@ -24,6 +25,8 @@ type ReadPage<T> = (
   page: { limit: number; offset: number },
   signal: AbortSignal
 ) => Promise<ListResponse<T>>;
+
+export type ComparisonScope = { mode: "tasks" | "projects"; selection: TaskSelection };
 
 // Offset pagination can skip or repeat rows if another client changes the list.
 async function collect<T extends { id: string }>(read: ReadPage<T>, signal: AbortSignal) {
@@ -52,7 +55,7 @@ async function load(
   viewId: string | undefined,
   override: string | undefined,
   signal: AbortSignal,
-  selection: TaskSelection | undefined
+  comparison: ComparisonScope | undefined
 ) {
   const [goals, active, archived] = await Promise.all([
     collect(listGoals, signal),
@@ -62,9 +65,18 @@ async function load(
   const projects = [...active, ...archived];
   if (new Set(projects.map((item) => item.id)).size !== projects.length)
     throw new PlanningDataError();
-  if (selection) {
-    const tasks = await compareTasks(selection, active, signal);
-    return { goals, projects, tasks, views: [], selection, override };
+  if (comparison?.mode === "projects") {
+    const selectedProjects = await compareProjects(
+      comparison.selection.goalIds,
+      goals,
+      active,
+      signal
+    );
+    return { goals, projects, selectedProjects, tasks: [], views: [], comparison, override };
+  }
+  if (comparison) {
+    const tasks = await compareTasks(comparison.selection, active, signal);
+    return { goals, projects, tasks, views: [], comparison, override };
   }
   const project = projects.find((item) => item.id === projectId);
   const views = project
@@ -75,7 +87,33 @@ async function load(
   const { tasks, filterError } = view ? await loadTasks(view, override, signal) : { tasks: [] };
   if (tasks.some((task) => task.projectId !== projectId || task.parentTaskId !== null))
     throw new PlanningDataError();
-  return { goals, projects, project, tasks, views, view, override, filterError, selection };
+  return { goals, projects, project, tasks, views, view, override, filterError, comparison };
+}
+
+async function compareProjects(
+  goalIds: string[],
+  goals: GoalDto[],
+  active: ProjectDto[],
+  signal: AbortSignal
+) {
+  if (!goalIds.length) return [];
+  const selected = new Set(goalIds);
+  const allowed = new Set(goals.map(({ id }) => id).filter((id) => selected.has(id)));
+  const candidates = new Map(
+    active.filter((project) => !project.archived).map((project) => [project.id, project.goalId])
+  );
+  const projects = await collect(
+    (page, signal) => listProjects({ ...page, goalIds }, signal),
+    signal
+  );
+  if (
+    projects.some(
+      ({ archived, goalId, id }) =>
+        archived || !goalId || !allowed.has(goalId) || candidates.get(id) !== goalId
+    )
+  )
+    throw new PlanningDataError();
+  return projects;
 }
 
 async function compareTasks(selection: TaskSelection, active: ProjectDto[], signal: AbortSignal) {
@@ -139,7 +177,7 @@ export function usePlanning(
   viewId: string | undefined,
   override: string | undefined,
   recheck: () => void,
-  selection?: TaskSelection
+  comparison?: ComparisonScope
 ) {
   const [data, setData] = useState<Awaited<ReturnType<typeof load>>>();
   const [status, setStatus] = useState<"loading" | "ready" | "saving" | "failed">("loading");
@@ -160,7 +198,7 @@ export function usePlanning(
     try {
       // Bound the entire paginated refresh, even if each page is individually fast.
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(60000)]);
-      const next = await load(projectId, viewId, override, signal, selection);
+      const next = await load(projectId, viewId, override, signal, comparison);
       if (request.signal.aborted) return;
       setData(next);
       setStatus("ready");
@@ -173,7 +211,7 @@ export function usePlanning(
     } finally {
       if (pending.current === request) pending.current = null;
     }
-  }, [projectId, viewId, override, selection, expire]);
+  }, [projectId, viewId, override, comparison, expire]);
 
   useEffect(() => {
     void refresh();

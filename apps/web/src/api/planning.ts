@@ -93,9 +93,21 @@ export async function listGoals(page: Page, signal?: AbortSignal) {
   return decode(response, goalList);
 }
 
-export async function listProjects(page: Page & { archived?: boolean }, signal?: AbortSignal) {
+function selectedIds(ids: string[], schema: ZodType<string>) {
+  if (!ids.length || ids.length > taskSelectionLimit) throw new PlanningDataError();
+  const values = ids.map((id) => schema.parse(id).toLowerCase());
+  if (new Set(values).size !== values.length) throw new PlanningDataError();
+  return values.join(",");
+}
+
+export async function listProjects(
+  page: Page & { archived?: boolean; goalIds?: string[] },
+  signal?: AbortSignal
+) {
   const query = pageQuery(page);
   if (page.archived !== undefined) query.set("archived", String(page.archived));
+  if (page.goalIds !== undefined)
+    query.set("goalIds", selectedIds(page.goalIds, goalSchema.shape.id));
   const response = await planningResponse(`${projects}?${query}`, { signal });
   return decode(response, projectList);
 }
@@ -115,17 +127,9 @@ export async function listPlanningTasks(
   const query = pageQuery(page);
   const { goalIds, projectIds } = selection;
   const count = goalIds.length + projectIds.length;
-  if (
-    !count ||
-    count > taskSelectionLimit ||
-    new Set(goalIds).size !== goalIds.length ||
-    new Set(projectIds).size !== projectIds.length
-  )
-    throw new PlanningDataError();
-  if (goalIds.length)
-    query.set("goalIds", goalIds.map((id) => goalSchema.shape.id.parse(id)).join(","));
-  if (projectIds.length)
-    query.set("projectIds", projectIds.map((id) => projectSchema.shape.id.parse(id)).join(","));
+  if (!count || count > taskSelectionLimit) throw new PlanningDataError();
+  if (goalIds.length) query.set("goalIds", selectedIds(goalIds, goalSchema.shape.id));
+  if (projectIds.length) query.set("projectIds", selectedIds(projectIds, projectSchema.shape.id));
   return decode(await planningResponse(`/v1/planning/tasks?${query}`, { signal }), taskList);
 }
 

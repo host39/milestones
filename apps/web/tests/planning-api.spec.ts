@@ -132,6 +132,21 @@ test("sends one aggregate task request for both selectors and decodes subtasks",
   done();
 });
 
+test("lists projects for multiple goals in the default active scope", async () => {
+  const secondGoal = "01994860-38b2-7123-8316-78234be12235";
+  const item = { ...project, goalId: secondGoal };
+  const response = { items: [item], total: 41 };
+  const done = expectFetch({
+    url: `/web/api/v1/projects${query}&goalIds=${goal.id}%2C${secondGoal}`,
+    response: Response.json(response),
+  });
+  expect(await listProjects({ ...page, goalIds: [goal.id, secondGoal] })).toEqual(response);
+  await expect(listProjects({ ...page, goalIds: [secondGoal, secondGoal] })).rejects.toBeInstanceOf(
+    PlanningDataError
+  );
+  done();
+});
+
 test("creates records and sends the current strong project ETag when creating a task", async () => {
   const goalInput = { title: goal.title };
   const projectInput = { title: project.title, goalId: goal.id };
