@@ -1,0 +1,371 @@
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+
+use jiff::Timestamp;
+use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use serde_json::{Value, value::RawValue};
+use uuid::{Uuid, Variant, Version};
+
+use crate::backup::{AttachmentEntry, Manifest, Preview, PreviewError};
+
+pub(super) fn id(value: &str) -> Option<Uuid> {
+    Uuid::parse_str(value).ok().filter(|id| {
+        id.get_variant() == Variant::RFC4122
+            && id.get_version() == Some(Version::SortRand)
+            && id.to_string() == value
+    })
+}
+
+const RECORD: &[&str] = &["id", "revision", "createdAt", "updatedAt"];
+pub(super) const COLLECTIONS: &[(&str, &[&str])] = &[
+    (
+        "goals",
+        &["title", "description", "icon", "color", "sortOrder"],
+    ),
+    (
+        "projects",
+        &[
+            "title",
+            "goalId",
+            "shortDescription",
+            "readme",
+            "icon",
+            "color",
+            "startDate",
+            "endDate",
+            "archived",
+            "status",
+        ],
+    ),
+    (
+        "fields",
+        &["projectId", "title", "fieldType", "sortOrder", "unit"],
+    ),
+    (
+        "views",
+        &[
+            "projectId",
+            "title",
+            "layout",
+            "taskFilter",
+            "sortOrder",
+            "sortField",
+            "sortDirection",
+            "thenField",
+            "thenDirection",
+        ],
+    ),
+    (
+        "tasks",
+        &[
+            "projectId",
+            "parentId",
+            "title",
+            "description",
+            "status",
+            "priority",
+            "sortOrder",
+            "startDate",
+            "dueDate",
+            "estimatePoints",
+            "trackedMinutes",
+        ],
+    ),
+    ("labels", &["projectId", "name", "description", "color"]),
+    (
+        "labelAssignments",
+        &["projectId", "workId", "workKind", "labelId"],
+    ),
+    (
+        "dependencies",
+        &["blockerId", "blockerKind", "blockedId", "blockedKind"],
+    ),
+    (
+        "attachments",
+        &[
+            "projectId",
+            "workId",
+            "workKind",
+            "name",
+            "mimeType",
+            "size",
+            "path",
+            "sha256",
+        ],
+    ),
+    (
+        "fieldValues",
+        &[
+            "projectId",
+            "taskId",
+            "fieldId",
+            "fieldType",
+            "textValue",
+            "dateValue",
+            "numberValue",
+        ],
+    ),
+    ("viewTaskOrder", &["projectId", "viewId", "taskId", "rank"]),
+    (
+        "activity",
+        &[
+            "recordId",
+            "kind",
+            "revision",
+            "occurredAt",
+            "title",
+            "description",
+            "icon",
+            "color",
+            "sortOrder",
+            "goalLink",
+            "readme",
+            "startDate",
+            "endDate",
+            "archived",
+            "status",
+            "progress",
+            "views",
+            "deleted",
+            "priority",
+            "estimate",
+            "trackedMinutes",
+            "fields",
+            "customFields",
+        ],
+    ),
+];
+
+// v1 emits flat objects. Reject duplicate keys before collecting a map and
+// never materialize untrusted nested arrays or an entire collection of rows.
+pub(super) struct Fields(BTreeMap<String, Value>);
+
+impl<'de> Deserialize<'de> for Fields {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        input.deserialize_map(Flat)
+    }
+}
+
+struct Flat;
+
+impl<'de> Visitor<'de> for Flat {
+    type Value = Fields;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a flat record")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Fields, A::Error> {
+        let mut values = BTreeMap::new();
+        while let Some(key) = map.next_key::<String>()? {
+            let raw = map.next_value::<&RawValue>()?.get();
+            if values.len() >= 32 || key.len() > 64 || raw.starts_with(['[', '{']) {
+                return Err(A::Error::custom("invalid field"));
+            }
+            let value = serde_json::from_str(raw).map_err(A::Error::custom)?;
+            if values.insert(key, value).is_some() {
+                return Err(A::Error::custom("duplicate field"));
+            }
+        }
+        Ok(Fields(values))
+    }
+}
+
+fn valid_field(collection: &str, key: &str, value: &Value) -> bool {
+    if key == "revision" {
+        return value
+            .as_str()
+            .and_then(|s| s.parse::<i64>().ok())
+            .is_some_and(|n| n > 0);
+    }
+    if collection == "activity" && key != "kind" {
+        return value.is_boolean();
+    }
+    match key {
+        "title" | "name" => value.as_str().is_some_and(|s| !s.trim().is_empty()),
+        "archived" => value.is_boolean(),
+        "size" | "sortOrder" => value.as_u64().is_some(),
+        "rank" => value.as_str().is_some_and(|s| s.parse::<i64>().is_ok()),
+        "color" | "trackedMinutes" => value.is_null() || value.as_u64().is_some(),
+        "estimatePoints" | "numberValue" => value.is_null() || value.is_number(),
+        "startDate" | "endDate" | "dueDate" | "dateValue" => {
+            value.is_null()
+                || value.as_str().is_some_and(|s| {
+                    s.parse::<jiff::civil::Date>()
+                        .is_ok_and(|d| d.to_string() == s)
+                })
+        }
+        "unit" | "textValue" | "sortField" | "sortDirection" | "thenField" | "thenDirection" => {
+            value.is_null() || value.is_string()
+        }
+        _ => value.is_string(),
+    }
+}
+
+struct State<'a> {
+    files: BTreeMap<&'a str, &'a AttachmentEntry>,
+    ids: HashSet<Uuid>,
+    subtasks: u32,
+}
+
+impl State<'_> {
+    fn validate(&mut self, name: &str, keys: &[&str], Fields(row): Fields) -> Option<()> {
+        let record = !matches!(name, "fieldValues" | "viewTaskOrder" | "activity");
+        let common = if record { RECORD } else { &[] };
+        if row.len() != common.len() + keys.len()
+            || !common.iter().chain(keys).all(|key| row.contains_key(*key))
+        {
+            return None;
+        }
+        for (key, value) in &row {
+            if key == "id" || key.ends_with("Id") {
+                if value.is_null()
+                    && (matches!(key.as_str(), "parentId" | "goalId")
+                        || (name == "labels" && key == "projectId"))
+                {
+                    continue;
+                }
+                let uuid = id(value.as_str()?)?;
+                if key == "id" && !self.ids.insert(uuid) {
+                    return None;
+                }
+            } else if key.ends_with("At") {
+                value.as_str()?.parse::<Timestamp>().ok()?;
+            } else if !valid_field(name, key, value) {
+                return None;
+            }
+        }
+        if name == "tasks" && !row["parentId"].is_null() {
+            self.subtasks += 1;
+        }
+        if name == "attachments" {
+            let file = self.files.remove(row["id"].as_str()?)?;
+            if row["path"] != file.path
+                || row["name"] != file.name
+                || row["mimeType"] != file.mime_type
+                || row["sha256"] != file.sha256
+                || row["size"].as_u64()? != file.size
+            {
+                return None;
+            }
+        }
+        Some(())
+    }
+}
+
+struct Rows<'a, 'b> {
+    name: &'a str,
+    keys: &'a [&'a str],
+    expected: u32,
+    state: &'a mut State<'b>,
+}
+
+impl<'de> Visitor<'de> for Rows<'_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an array of records")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        let mut count = 0;
+        while let Some(row) = seq.next_element::<Fields>()? {
+            count += 1;
+            if count > self.expected || self.state.validate(self.name, self.keys, row).is_none() {
+                return Err(A::Error::custom("invalid row"));
+            }
+        }
+        if count != self.expected {
+            return Err(A::Error::custom("count mismatch"));
+        }
+        Ok(())
+    }
+}
+
+struct Collections<'a, 'b> {
+    expected: &'a BTreeMap<String, u32>,
+    state: &'a mut State<'b>,
+}
+
+impl<'de> Visitor<'de> for Collections<'_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the planning collections")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let mut seen = HashSet::new();
+        while let Some(name) = map.next_key::<String>()? {
+            let (_, keys) = COLLECTIONS
+                .iter()
+                .find(|(key, _)| *key == name)
+                .ok_or_else(|| A::Error::custom("unknown collection"))?;
+            if !seen.insert(name.clone()) {
+                return Err(A::Error::custom("duplicate collection"));
+            }
+            let raw = map.next_value::<&RawValue>()?;
+            let mut parser = serde_json::Deserializer::from_str(raw.get());
+            parser
+                .deserialize_seq(Rows {
+                    name: &name,
+                    keys,
+                    expected: self.expected[&name],
+                    state: self.state,
+                })
+                .map_err(A::Error::custom)?;
+        }
+        if seen.len() != COLLECTIONS.len() {
+            return Err(A::Error::custom("missing collection"));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn check<'a>(
+    bytes: &[u8],
+    manifest: &Manifest,
+    files: BTreeMap<&'a str, &'a AttachmentEntry>,
+) -> Result<Preview, PreviewError> {
+    let mut counts = BTreeMap::new();
+    let mut remaining = 100_000u64;
+    if manifest.counts.0.len() != COLLECTIONS.len() {
+        return Err(PreviewError::Manifest);
+    }
+    for &(name, _) in COLLECTIONS {
+        let value = manifest
+            .counts
+            .0
+            .get(name)
+            .and_then(Value::as_u64)
+            .ok_or(PreviewError::Manifest)?;
+        remaining = remaining.checked_sub(value).ok_or(PreviewError::Limit)?;
+        counts.insert(name.to_owned(), value as u32);
+    }
+    let mut state = State {
+        files,
+        ids: HashSet::new(),
+        subtasks: 0,
+    };
+    let mut parser = serde_json::Deserializer::from_slice(bytes);
+    parser
+        .deserialize_map(Collections {
+            expected: &counts,
+            state: &mut state,
+        })
+        .map_err(|_| PreviewError::Data)?;
+    parser.end().map_err(|_| PreviewError::Data)?;
+    if !state.files.is_empty() {
+        return Err(PreviewError::Data);
+    }
+    Ok(Preview {
+        version: manifest.version,
+        created_at: manifest.created_at.clone(),
+        projects: counts["projects"],
+        goals: counts["goals"],
+        tasks: counts["tasks"] - state.subtasks,
+        subtasks: state.subtasks,
+        attachments: counts["attachments"],
+    })
+}

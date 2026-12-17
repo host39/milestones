@@ -4,6 +4,7 @@
 //! get their dependencies from [`helpers::bootstrap::ApiContext::create`], the composition root.
 //! Route handlers never wire services themselves.
 
+pub mod backup;
 pub mod config;
 pub mod helpers;
 pub mod routes;
