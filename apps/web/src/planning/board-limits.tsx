@@ -5,6 +5,7 @@ import {
   wipLimitSize,
 } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
+import { ConnectionStatus, type PlanningAvailability } from "@web/planning/connection";
 import { sameWipConfig, type usePlanning, type WipData, wipLaneKey } from "@web/planning/data";
 import type { BoardLaneLimit } from "@web/workspace/board";
 import { Modal } from "@web/workspace/controls";
@@ -16,6 +17,7 @@ type Props = {
   view: ViewDto;
   wip?: WipData;
   disabled: boolean;
+  availability?: PlanningAvailability;
   archived: boolean;
   refresh: ReturnType<typeof usePlanning>["refresh"];
   saveLimits: ReturnType<typeof usePlanning>["saveLimits"];
@@ -47,6 +49,7 @@ export function BoardLimits({
   view,
   wip,
   disabled,
+  availability,
   archived,
   refresh,
   saveLimits,
@@ -98,7 +101,7 @@ export function BoardLimits({
   }
 
   async function reload() {
-    if (!draft || busy) return;
+    if (!draft || busy || availability) return;
     setBusy(true);
     setReview(false);
     try {
@@ -140,6 +143,7 @@ export function BoardLimits({
       {draft && (
         <Modal title={`Limit for ${draft.name}`} close={() => !busy && setDraft(undefined)}>
           <form className="dialog-form" onSubmit={save}>
+            <ConnectionStatus availability={availability} />
             <label>
               Work-in-Progress Limit
               <input
@@ -162,7 +166,12 @@ export function BoardLimits({
             {review && !message && <p role="status">Review the current limit before saving.</p>}
             <div className="form-actions">
               {message ? (
-                <button type="button" className="primary" disabled={busy} onClick={reload}>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busy || Boolean(availability)}
+                  onClick={reload}
+                >
                   Reload Board
                 </button>
               ) : (

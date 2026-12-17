@@ -7,6 +7,7 @@ import {
 import { ApiError } from "@web/api/errors";
 import { createView, deleteView, PlanningProjectArchivedError, patchView } from "@web/api/planning";
 import { BoardColumnField } from "@web/planning/board-column-field";
+import { ConnectionStatus, type PlanningWriteAccess } from "@web/planning/connection";
 import { unauthorized, type usePlanning } from "@web/planning/data";
 import { ViewLayoutField } from "@web/planning/view-layout";
 import { ViewSortFields } from "@web/planning/view-sort";
@@ -21,6 +22,7 @@ type Props = {
   saved: (id?: string, filterChanged?: boolean) => void;
   refresh: ReturnType<typeof usePlanning>["refresh"];
   expire: () => void;
+  writeAccess: PlanningWriteAccess;
 };
 
 type State = "editing" | "saving" | "stale" | "refreshing" | "review" | "unavailable";
@@ -68,7 +70,16 @@ function viewChanges(view: ViewDto | undefined, draft: ViewDraft, showBoardSetti
   };
 }
 
-function useViewEditor({ project, initial, canDelete, close, saved, refresh, expire }: Props) {
+function useViewEditor({
+  project,
+  initial,
+  canDelete,
+  close,
+  saved,
+  refresh,
+  expire,
+  writeAccess,
+}: Props) {
   const [view, setView] = useState(initial);
   const [title, setTitle] = useState(initial?.title ?? "");
   const [filter, setFilter] = useState(initial?.filter ?? "");
@@ -88,7 +99,8 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
   useEffect(() => () => pending.current?.abort(), []);
 
   const busy = state === "saving" || state === "refreshing";
-  const editable = !project.archived && ["editing", "review"].includes(state);
+  const editable =
+    !writeAccess.availability && !project.archived && ["editing", "review"].includes(state);
   const trimmed = title.trim();
   const showBoardSettings = view?.layout === "board" && layout === "board";
   const patch = viewChanges(
@@ -145,7 +157,7 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
     operation: (signal: AbortSignal) => Promise<string | undefined>,
     filterChanged = false
   ) {
-    if (!editable || pending.current) return;
+    if (!editable || pending.current || !writeAccess.canWrite()) return;
     const request = new AbortController();
     pending.current = request;
     setState("saving");
@@ -278,6 +290,7 @@ export function ViewEditor(props: Props) {
   );
   return (
     <Modal title={name} variant="small-dialog" close={() => !busy && close()}>
+      <ConnectionStatus availability={props.writeAccess.availability} />
       {confirm ? (
         <div className="dialog-form">
           <p>Delete “{view?.title}” from this project?</p>
@@ -294,7 +307,7 @@ export function ViewEditor(props: Props) {
               type="button"
               className="primary"
               onClick={remove}
-              disabled={busy || !canDelete}
+              disabled={busy || !canDelete || Boolean(props.writeAccess.availability)}
             >
               {busy ? "Deleting…" : "Delete View"}
             </button>
@@ -336,11 +349,16 @@ export function ViewEditor(props: Props) {
               Discard
             </button>
             {state === "stale" && (
-              <button type="button" className="control" onClick={reload}>
+              <button
+                type="button"
+                className="control"
+                onClick={reload}
+                disabled={Boolean(props.writeAccess.availability)}
+              >
                 Refresh
               </button>
             )}
-            {(editable || state === "saving") && (
+            {(editable || state === "saving" || props.writeAccess.availability) && (
               <button type="submit" className="primary" disabled={!editable || !changed}>
                 {busy ? "Saving…" : saveLabel}
               </button>

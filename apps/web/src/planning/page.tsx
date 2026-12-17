@@ -3,8 +3,13 @@ import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { usePlanningChanges } from "@web/planning/changes";
 import { Comparison, readTaskSelection } from "@web/planning/comparison";
+import {
+  ConnectionStatus,
+  type PlanningAvailability,
+  planningAvailability,
+} from "@web/planning/connection";
 import { Create, type Kind } from "@web/planning/create";
-import { type ComparisonScope, usePlanning } from "@web/planning/data";
+import { type ComparisonScope, type PlanningConnection, usePlanning } from "@web/planning/data";
 import { Goals, Projects, Tree } from "@web/planning/lists";
 import { ProjectViews } from "@web/planning/project-views";
 import { type TaskEdit, TaskEditor } from "@web/planning/task-editor";
@@ -23,6 +28,8 @@ type Props = {
   signOut: () => void;
   recheck: () => void;
   recheckStream: () => void;
+  connection: PlanningConnection;
+  getConnection: () => PlanningConnection;
 };
 
 export default function Planning(props: Props) {
@@ -64,6 +71,8 @@ function Page({
   logoutFailed,
   recheck,
   recheckStream,
+  connection,
+  getConnection,
   projectId,
   viewId,
   goalId,
@@ -109,6 +118,9 @@ function Page({
     filter,
     savedFilter,
     status,
+    canWrite,
+    reconnecting,
+    disabled,
     refresh,
     invalidate,
     expire,
@@ -124,9 +136,12 @@ function Page({
     override,
     recheckAccount,
     comparison,
-    [editing, create, editingView].some(Boolean)
+    [editing, create, editingView].some(Boolean),
+    { connection, getConnection }
   );
-  usePlanningChanges(invalidate, recheckStream);
+  usePlanningChanges(invalidate, recheckStream, connection.phase === "verified");
+  const availability = planningAvailability(connection.phase, reconnecting, recheckStream, refresh);
+  const writeAccess = { availability, canWrite };
   const { goals = [], projects = [], project, views = [] } = data ?? {};
   const currentData = data?.override === override ? data : undefined;
   const goal = goals.find((item) => item.id === (goalId ?? project?.goalId));
@@ -160,12 +175,7 @@ function Page({
 
   function add(kind: Kind) {
     return (
-      <button
-        type="button"
-        className="primary"
-        disabled={status !== "ready"}
-        onClick={() => setCreate(kind)}
-      >
+      <button type="button" className="primary" disabled={disabled} onClick={() => setCreate(kind)}>
         <Plus size={16} />
         New {kind}
       </button>
@@ -221,7 +231,8 @@ function Page({
           changeRoadmapDates={changeRoadmapDates}
           moveTask={moveTask}
           moveColumn={moveColumn}
-          disabled={status !== "ready"}
+          disabled={disabled}
+          writeAccess={writeAccess}
           refresh={refresh}
           expire={expire}
         />
@@ -289,20 +300,17 @@ function Page({
             {project?.archived && <span className="status">Archived</span>}
           </div>
           <div className="header-actions">
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="Refresh"
-              onClick={refresh}
-              disabled={["loading", "saving"].includes(status)}
-            >
-              <RefreshCw size={16} />
-            </button>
+            <PlanningRefresh status={status} refresh={refresh} availability={availability} />
             {project && !project.archived && add("Task")}
           </div>
         </header>
         {logoutFailed && <p role="alert">{messages.logoutFailed}</p>}
-        <PlanningStatus status={status} loaded={Boolean(data)} refresh={refresh} />
+        <PlanningStatus
+          status={status}
+          loaded={Boolean(data)}
+          refresh={refresh}
+          availability={availability}
+        />
         {data && content()}
       </main>
       {dialog === "picker" && (
@@ -334,6 +342,7 @@ function Page({
       {editing && (
         <TaskEditor
           {...editing}
+          writeAccess={writeAccess}
           close={() => setEditing(undefined)}
           refresh={refresh}
           expire={expire}
@@ -342,6 +351,7 @@ function Page({
       {create && (
         <Create
           kind={create}
+          writeAccess={writeAccess}
           goals={goals}
           goal={goal}
           project={project}
@@ -381,15 +391,40 @@ function useShortcuts(setDialog: (dialog: "help") => void) {
   }, [setDialog, navigate]);
 }
 
+function PlanningRefresh({
+  status,
+  refresh,
+  availability,
+}: {
+  status: ReturnType<typeof usePlanning>["status"];
+  refresh: () => void;
+  availability?: PlanningAvailability;
+}) {
+  return (
+    <button
+      type="button"
+      className="icon-button"
+      aria-label="Refresh"
+      onClick={refresh}
+      disabled={Boolean(availability) || ["loading", "saving"].includes(status)}
+    >
+      <RefreshCw size={16} />
+    </button>
+  );
+}
+
 function PlanningStatus({
   status,
   loaded,
   refresh,
+  availability,
 }: {
   status: ReturnType<typeof usePlanning>["status"];
   loaded: boolean;
   refresh: () => void;
+  availability?: PlanningAvailability;
 }) {
+  if (availability) return <ConnectionStatus availability={availability} />;
   if (status === "ready") return null;
   if (status === "failed")
     return (

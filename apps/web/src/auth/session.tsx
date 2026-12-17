@@ -2,6 +2,7 @@ import { AuthError, current, logout } from "@web/auth/api";
 import { messages } from "@web/auth/messages";
 import { SignIn } from "@web/auth/sign-in";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import type { PlanningConnection } from "@web/planning/data";
 import { LogOut } from "lucide-react";
 import { lazy, useCallback, useEffect, useRef, useState } from "react";
 
@@ -21,6 +22,16 @@ function sessionState(result: Verified, confirm: boolean): State {
     : result;
 }
 
+function failedSession(
+  state: State,
+  error: unknown,
+  connection: PlanningConnection,
+  denied: boolean
+): State {
+  if (!denied && state.kind === "account" && connection.phase !== "verified") return state;
+  return { kind: "error", message: sessionError(error) };
+}
+
 export function Session() {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [leaving, setLeaving] = useState(false);
@@ -28,32 +39,80 @@ export function Session() {
   const channel = useRef<BroadcastChannel | null>(null);
   const revision = useRef(0);
   const foreground = useRef<number | undefined>(undefined);
-
-  const refresh = useCallback(async ({ confirm = false, background = false } = {}) => {
-    const version = ++revision.current;
-    if (!background) {
-      foreground.current = version;
-      setError(false);
-    }
-    let denied = false;
-    try {
-      const result = await current(() => {
-        if (version !== revision.current) return false;
-        denied = true;
-        setState({ kind: "loading" });
-        return true;
-      });
-      if (result && version === revision.current) setState(sessionState(result, confirm));
-    } catch (error) {
-      if (version !== revision.current || (background && !denied)) return;
-      setState({ kind: "error", message: sessionError(error) });
-    } finally {
-      if (foreground.current === version) foreground.current = undefined;
-    }
+  const [connection, setConnection] = useState<PlanningConnection>(() => ({
+    phase: navigator.onLine ? "verified" : "offline",
+  }));
+  const connectionRef = useRef(connection);
+  const getConnection = useCallback(() => connectionRef.current, []);
+  const changeConnection = useCallback((phase: PlanningConnection["phase"]) => {
+    const next = { phase };
+    connectionRef.current = next;
+    setConnection(next);
   }, []);
+
+  const acceptVerification = useCallback(
+    (
+      result: Awaited<ReturnType<typeof current>>,
+      version: number,
+      confirm: boolean,
+      checking: PlanningConnection
+    ) => {
+      if (!result || version !== revision.current) return;
+      setState(sessionState(result, confirm));
+      if (
+        result.kind === "account" &&
+        checking.phase === "checking" &&
+        checking === getConnection()
+      )
+        changeConnection("verified");
+    },
+    [changeConnection, getConnection]
+  );
+
+  const refresh = useCallback(
+    async ({ confirm = false, background = false } = {}) => {
+      const version = ++revision.current;
+      const checking = getConnection();
+      if (!background) {
+        foreground.current = version;
+        setError(false);
+      }
+      let denied = false;
+      try {
+        const result = await current(() => {
+          if (version !== revision.current) return false;
+          denied = true;
+          setState({ kind: "loading" });
+          return true;
+        });
+        acceptVerification(result, version, confirm, checking);
+      } catch (error) {
+        if (version !== revision.current || (background && !denied)) return;
+        const connection = getConnection();
+        setState((previous) => failedSession(previous, error, connection, denied));
+      } finally {
+        if (foreground.current === version) foreground.current = undefined;
+      }
+    },
+    [acceptVerification, getConnection]
+  );
   const recheckStream = useCallback(() => {
     if (foreground.current === undefined) void refresh({ background: true });
   }, [refresh]);
+
+  useEffect(() => {
+    const offline = () => changeConnection("offline");
+    function online() {
+      changeConnection("checking");
+      void refresh();
+    }
+    window.addEventListener("offline", offline);
+    window.addEventListener("online", online);
+    return () => {
+      window.removeEventListener("offline", offline);
+      window.removeEventListener("online", online);
+    };
+  }, [changeConnection, refresh]);
 
   useEffect(() => {
     const events = new BroadcastChannel("milestones.session");
@@ -108,6 +167,8 @@ export function Session() {
     return (
       <Planning
         key={state.user.id}
+        connection={connection}
+        getConnection={getConnection}
         name={state.user.displayName}
         signOut={signOut}
         logoutFailed={error}

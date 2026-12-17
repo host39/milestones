@@ -1,6 +1,7 @@
 import type { ProjectDto, RoadmapTaskDto, TaskDto, ViewDto } from "@milestones/contracts";
 import type { ApiError } from "@web/api/errors";
 import { BoardLimits } from "@web/planning/board-limits";
+import type { PlanningWriteAccess } from "@web/planning/connection";
 import type { BoardData, usePlanning, WipData } from "@web/planning/data";
 import { taskStatus } from "@web/planning/lists";
 import { CustomColumnBoard, ProjectBoard } from "@web/planning/project-board";
@@ -39,6 +40,7 @@ type Props = {
   moveTask: ReturnType<typeof usePlanning>["moveTask"];
   moveColumn: ReturnType<typeof usePlanning>["moveColumn"];
   disabled: boolean;
+  writeAccess: PlanningWriteAccess;
   refresh: ReturnType<typeof usePlanning>["refresh"];
   expire: () => void;
 };
@@ -83,6 +85,7 @@ export function ProjectViews({
   moveTask,
   moveColumn,
   disabled,
+  writeAccess,
   refresh,
   expire,
 }: Props) {
@@ -144,6 +147,7 @@ export function ProjectViews({
             view={view}
             archived={project.archived}
             disabled={disabled}
+            writeAccess={writeAccess}
             tasks={tasks}
             board={board}
             wip={wip}
@@ -167,6 +171,7 @@ export function ProjectViews({
           project={project}
           initial={editingView === "new" ? undefined : editingView}
           canDelete={views.length > 1}
+          writeAccess={writeAccess}
           close={() => editView()}
           saved={saved}
           refresh={refresh}
@@ -181,6 +186,7 @@ function ProjectLayout({
   view,
   archived,
   disabled,
+  writeAccess,
   tasks,
   board,
   wip,
@@ -197,6 +203,7 @@ function ProjectLayout({
 }: Pick<
   Props,
   | "disabled"
+  | "writeAccess"
   | "edit"
   | "changeTask"
   | "changeRoadmapDates"
@@ -273,6 +280,7 @@ function ProjectLayout({
         saveLimits={saveLimits}
         archived={archived}
         disabled={disabled}
+        availability={writeAccess.availability}
         refresh={refresh}
       >
         {(laneLimit) =>
