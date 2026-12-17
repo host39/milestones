@@ -54,10 +54,14 @@ CREATE TABLE record_activity (
     priority    INTEGER NOT NULL DEFAULT 0 CHECK (priority IN (0, 1)),
     estimate    INTEGER NOT NULL DEFAULT 0 CHECK (estimate IN (0, 1)),
     tracked_minutes INTEGER NOT NULL DEFAULT 0 CHECK (tracked_minutes IN (0, 1)),
+    fields          INTEGER NOT NULL DEFAULT 0 CHECK (fields IN (0, 1)),
+    custom_fields   INTEGER NOT NULL DEFAULT 0 CHECK (custom_fields IN (0, 1)),
     kind        TEXT NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask')),
     CHECK (title OR description OR icon OR color OR sort_order OR goal_link OR readme
            OR start_date OR end_date OR archived OR status OR progress OR views OR deleted
-           OR priority OR estimate OR tracked_minutes),
+           OR priority OR estimate OR tracked_minutes OR fields OR custom_fields),
+    CHECK (NOT fields OR kind = 'project'),
+    CHECK (NOT custom_fields OR kind = 'task'),
     PRIMARY KEY (owner_id, record_id, revision),
     FOREIGN KEY (owner_id, record_id, kind) REFERENCES records (owner_id, id, kind)
 ) STRICT;

@@ -15,7 +15,7 @@ const ACTIVITY_COUNT: &str = "SELECT
             AND w.project_id = $4 AND w.parent_id IS NOT DISTINCT FROM $5))";
 const ACTIVITY: &str = "SELECT revision, occurred_at, user_id, title, description, icon,
     color, sort_order, goal_link, readme, start_date, end_date, archived, status, progress, views, deleted,
-    priority, estimate, tracked_minutes
+    priority, estimate, tracked_minutes, fields, custom_fields
     FROM record_activity WHERE owner_id = $1 AND record_id = $2 AND kind = $3
     ORDER BY revision LIMIT $4 OFFSET $5";
 
@@ -51,6 +51,8 @@ struct ActivityRow {
     status: bool,
     progress: bool,
     views: bool,
+    fields: bool,
+    custom_fields: bool,
     priority: bool,
     estimate: bool,
     tracked_minutes: bool,
@@ -82,6 +84,8 @@ impl TryFrom<ActivityRow> for Activity {
             (row.status, "status"),
             (row.progress, "progress"),
             (row.views, "views"),
+            (row.fields, "fields"),
+            (row.custom_fields, "customFields"),
             (row.priority, "priority"),
             (row.estimate, "estimate"),
             (row.tracked_minutes, "trackedMinutes"),
