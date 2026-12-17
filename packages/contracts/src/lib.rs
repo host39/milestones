@@ -21,6 +21,7 @@ pub mod label;
 pub mod object;
 pub mod progress;
 pub mod project;
+pub mod project_field;
 pub mod search;
 pub mod task;
 pub mod view;
@@ -41,6 +42,7 @@ pub use crate::label::{
 };
 pub use crate::progress::{ProgressDto, ProjectCountsDto, WeightedProgressDto};
 pub use crate::project::{CreateProjectRequest, PatchProjectRequest, ProjectDto, ProjectStatusDto};
+pub use crate::project_field::{CreateFieldRequest, FieldDto, FieldTypeDto, PatchFieldRequest};
 pub use crate::search::SearchHitDto;
 pub use crate::task::{
     CreateTaskRequest, PatchTaskRequest, PatchTasksRequest, PriorityDto, TaskDto, TaskStatusDto,

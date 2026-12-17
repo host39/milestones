@@ -127,6 +127,29 @@ impl<S: Send + Sync> FromRequestParts<S> for ResourceId {
     }
 }
 
+pub struct FieldIds {
+    pub project_id: Uuid,
+    pub field_id: Uuid,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for FieldIds {
+    type Rejection = HttpError;
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
+        let params = path_params(parts, state).await?;
+        let id = |field: &str| {
+            let (_, value) = params
+                .iter()
+                .find(|(key, _)| *key == field)
+                .ok_or_else(|| DomainError::validation("Enter a valid ID.").with_field(field))?;
+            record_id(field, value)
+        };
+        Ok(Self {
+            project_id: id("projectId")?,
+            field_id: id("fieldId")?,
+        })
+    }
+}
+
 pub struct ViewIds {
     pub project_id: Uuid,
     pub view_id: Uuid,
