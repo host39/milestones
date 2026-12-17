@@ -110,8 +110,11 @@ async function decode<T>(response: Response, schema: ZodType<T>): Promise<T> {
   return result.data;
 }
 
-export async function listGoals(page: Page, signal?: AbortSignal) {
+type CheckOwner = (owner: string | null) => void;
+
+export async function listGoals(page: Page, signal?: AbortSignal, checkOwner?: CheckOwner) {
   const response = await planningResponse(`${goals}?${pageQuery(page)}`, { signal });
+  checkOwner?.(response.headers.get("X-Milestones-Owner"));
   return decode(response, goalList);
 }
 
@@ -124,13 +127,15 @@ function selectedIds(ids: string[], schema: ZodType<string>) {
 
 export async function listProjects(
   page: Page & { archived?: boolean; goalIds?: string[] },
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  checkOwner?: CheckOwner
 ) {
   const query = pageQuery(page);
   if (page.archived !== undefined) query.set("archived", String(page.archived));
   if (page.goalIds !== undefined)
     query.set("goalIds", selectedIds(page.goalIds, goalSchema.shape.id));
   const response = await planningResponse(`${projects}?${query}`, { signal });
+  checkOwner?.(response.headers.get("X-Milestones-Owner"));
   return decode(response, projectList);
 }
 

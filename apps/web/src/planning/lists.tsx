@@ -1,4 +1,4 @@
-import type { GoalDto, ProjectDto } from "@milestones/contracts";
+import type { HomeDirectory } from "@web/planning/home-cache";
 import { planningProjectUrl } from "@web/planning/view-path";
 import { StatusPill } from "@web/workspace/controls";
 import { GoalCards } from "@web/workspace/home";
@@ -19,12 +19,9 @@ export const taskPriority = {
   urgent: "Urgent",
 } as const;
 
-type Props = {
-  goals: GoalDto[];
-  projects: ProjectDto[];
-  goal?: GoalDto;
-  project?: ProjectDto;
-};
+type Goal = HomeDirectory["goals"][number] & { description?: string };
+type Project = HomeDirectory["projects"][number];
+type Props = { goals: Goal[]; projects: Project[]; goal?: Goal; project?: Project };
 
 export function Tree({
   goals,
@@ -38,7 +35,7 @@ export function Tree({
   close?: () => void;
 }) {
   const visible = projects.filter((item) => item.goalId === (goal?.id ?? null));
-  function projectLink(item: ProjectDto) {
+  function projectLink(item: Project) {
     return (
       <div
         key={item.id}
@@ -87,7 +84,7 @@ export function Goals({ goals, projects }: Props) {
     goals: goals.map(({ id, title, description, color }) => ({
       id,
       title,
-      description,
+      description: description ?? "",
       color: color ? `rgb(${color.join(",")})` : undefined,
     })),
     projects: projects.flatMap(({ goalId, status, archived }) =>
