@@ -38,7 +38,7 @@ zeroize = "1.9.2"
 hex = "0.4.3"
 hyper = { version = "1.13.1", features = ["client", "http1"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 webpki-roots = "1.0.12"
 jiff = { workspace = true }
 lambda_http = { workspace = true, optional = true }
