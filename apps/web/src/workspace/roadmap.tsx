@@ -1,10 +1,19 @@
 import { formatDate, today } from "@web/workspace/model";
 import { type DragHandlers, type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
+import { useRoadmapTouch } from "@web/workspace/roadmap-touch";
 import { TimelineLinks, type TimelineTask } from "@web/workspace/timeline-links";
 import { ArrowDownRight, ChevronLeft, ChevronRight } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 const scales = { Day: 1, Week: 7, Month: 31, Quarter: 92, Year: 365 };
+const scaleNames = Object.keys(scales) as (keyof typeof scales)[];
 const dayMs = 86_400_000;
 
 function time(date: string) {
@@ -68,6 +77,7 @@ export function Roadmap<T extends TimelineTask>({
   const [offset, setOffset] = useState(0);
   const [preview, setPreview] = useState<T>();
   const [ghost, setGhost] = useState<{ title: string; point: DragPosition }>();
+  const roadmap = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const datesHeader = useRef<HTMLDivElement>(null);
   const controls = { disabled, "aria-disabled": busy || disabled };
@@ -104,7 +114,7 @@ export function Roadmap<T extends TimelineTask>({
     return { ...item.task, due: dateAt(origin + day * dayMs) };
   }
 
-  const drag = usePointerDrag<DragItem<T>>({
+  const { handlers: drag, cancel } = usePointerDrag<DragItem<T>>({
     preview(item, point) {
       setPreview(changed(item, point));
       if (item.edge === "schedule") setGhost({ title: item.task.title, point });
@@ -117,6 +127,33 @@ export function Roadmap<T extends TimelineTask>({
       setPreview(undefined);
       setGhost(undefined);
     },
+  });
+
+  const cancelDrag = useEffectEvent(cancel);
+  useLayoutEffect(() => {
+    if (disabled) cancelDrag();
+    // A mouse drag retains its captured revision across a refresh.
+    else if (busy) cancelDrag("touch");
+  }, [busy, disabled]);
+
+  function selectScale(entry: keyof typeof scales) {
+    setScale(entry);
+    setOffset(0);
+  }
+
+  useRoadmapTouch(roadmap, scroll, cancel, ({ direction, midpoint }) => {
+    const entry = scaleNames[scaleNames.indexOf(scale) + direction];
+    const header = datesHeader.current?.getBoundingClientRect();
+    if (!entry || !header?.width) return;
+    const anchor = Math.min(1, Math.max(0, (midpoint - header.left) / header.width)) * 6;
+    const focus = ((offset - 2 + anchor) * scales[scale]) / scales[entry];
+    // The toolbar moves in whole intervals, so keep the focus date inside the rounded range.
+    const first = Math.min(
+      Math.floor(focus),
+      Math.max(Math.ceil(focus - 6), Math.round(focus - anchor))
+    );
+    setScale(entry);
+    setOffset(first + 2);
   });
 
   function barDrag(task: T, edge: Edge): DragHandlers {
@@ -198,18 +235,15 @@ export function Roadmap<T extends TimelineTask>({
   }
 
   return (
-    <div className="roadmap">
+    <div className="roadmap" ref={roadmap}>
       <div className="timeline-tools">
         <fieldset className="segmented" aria-label="Roadmap scale">
-          {(Object.keys(scales) as (keyof typeof scales)[]).map((entry) => (
+          {scaleNames.map((entry) => (
             <button
               type="button"
               key={entry}
               aria-pressed={scale === entry}
-              onClick={() => {
-                setScale(entry);
-                setOffset(0);
-              }}
+              onClick={() => selectScale(entry)}
             >
               {entry}
             </button>

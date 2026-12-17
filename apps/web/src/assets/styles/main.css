@@ -196,7 +196,7 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .segmented { gap: 0; margin: 0; border: 1px solid var(--ms-line); border-radius: 8px; overflow: hidden; }
 .segmented button { padding: 0.35rem 0.63rem; min-height: 2rem; font-size: 0.76rem; }
 .segmented button[aria-pressed="true"] { background: var(--ms-fg); color: var(--ms-canvas); }
-.timeline-scroll { overflow-x: auto; border: 1px solid var(--ms-line); border-radius: 8px; }
+.timeline-scroll { overflow-x: auto; border: 1px solid var(--ms-line); border-radius: 8px; touch-action: pan-x pan-y; }
 .timeline { min-width: 36rem; background: var(--ms-surface); }
 .timeline-row { display: grid; grid-template-columns: minmax(10rem, 1.1fr) minmax(0, 3fr); border-bottom: 1px solid var(--pill); min-height: 2.35rem; font-size: 0.78rem; }
 .timeline-row:last-child { border-bottom: 0; }
@@ -464,9 +464,22 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 }
 
 .android-reader { max-width: 42rem; margin-inline: auto; overflow-wrap: anywhere; padding-block: calc(1rem + var(--safe-top)) calc(1rem + var(--safe-bottom)); }
-.android-reader button { min-height: 2.75rem; }
+.android-reader button, .reader-dialog select { min-height: 2.75rem; }
+.reader-header { margin-bottom: 1rem; }
+.reader-header-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.reader-header .wordmark { margin: 0; }
+.reader-header .sidebar-footer { flex: 1 1 9rem; min-width: 0; justify-content: flex-end; margin: 0; padding: 0; }
+.reader-header .avatar { flex: none; }
+.reader-server { margin-top: 0.25rem; color: var(--ms-muted); }
+.reader-header .account-menu { inset: calc(4rem + var(--safe-top)) max(0.78rem, (100% - 39rem) / 2) auto auto; width: min(11rem, calc(100vw - 1.56rem)); max-height: calc(100dvh - 5rem - var(--safe-top) - var(--safe-bottom)); overflow: auto; }
+@supports (position-area: block-end span-inline-start) {
+  .reader-header .account-menu { inset: auto; position-area: block-end span-inline-start; justify-self: end; position-try-fallbacks: flip-block; }
+}
+.android-reader :is(.reader-header, .reader-dialog) .icon-button { min-width: 2.75rem; flex: none; }
+.reader-dialog .form-actions { flex-wrap: wrap; }
+.reader-dialog section p { margin-top: 0.25rem; }
 .android-reader .section-heading { gap: 0.75rem; flex-wrap: wrap; }
 .android-reader .timeline-body .timeline-row { height: 2.875rem; }
 .android-reader .timeline-resize { top: 50%; transform: translateY(-50%); bottom: auto; }
-.android-reader .project-card, .android-reader .task-card { flex-flow: row wrap; align-items: center; gap: 0.6rem; width: 100%; margin-bottom: 0.6rem; }
+.android-reader .project-card, .android-reader .task-card { flex-flow: row wrap; align-items: center; gap: 0.6rem; width: 100%; margin-bottom: 0.6rem; padding-block: var(--row-padding); }
 .android-reader .project-card strong, .android-reader .task-card h2 { flex: 1 1 10rem; font-size: 1rem; }

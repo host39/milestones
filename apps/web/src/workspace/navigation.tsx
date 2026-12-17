@@ -196,14 +196,16 @@ export function AccountMenu({
     .toUpperCase();
   const accountMenuId = useId();
   const accountMenu = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
 
   function openAccountAction(action: () => void) {
     accountMenu.current?.hidePopover();
+    trigger.current?.focus();
     action();
   }
 
   return (
-    <footer className="sidebar-footer">
+    <div className="sidebar-footer">
       <span className="avatar" aria-hidden="true">
         {initials}
       </span>
@@ -213,6 +215,7 @@ export function AccountMenu({
         className="icon-button"
         aria-label={`${name} menu`}
         popoverTarget={accountMenuId}
+        ref={trigger}
       >
         <Ellipsis size={17} />
       </button>
@@ -234,6 +237,6 @@ export function AccountMenu({
           </button>
         )}
       </div>
-    </footer>
+    </div>
   );
 }

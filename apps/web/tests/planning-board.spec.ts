@@ -157,6 +157,43 @@ test("requires the ordered page and view metadata to agree on revision", async (
 test.describe("phone Board", () => {
   test.use({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } });
 
+  test("opens on tap and moves by holding the card itself", async ({ page, context }) => {
+    const server = await setup(page);
+    await page.goto(url);
+    const card = lane(page, "Todo").getByRole("button", { name: task.title, exact: true });
+    const dialog = page.getByRole("dialog", { name: "Task Details" });
+    await card.tap();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+
+    const session = await context.newCDPSession(page);
+    const source = await center(card);
+    const frame = await page.locator(".board").boundingBox();
+    if (!frame) throw new Error("Missing Board");
+    const progress = lane(page, "In Progress");
+    await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [source] });
+    await expect(page.locator(".drag-preview")).toHaveText(task.title);
+    await session.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x: frame.x + frame.width - 12, y: source.y }],
+    });
+    await expect(progress.getByRole("heading")).toBeInViewport({ ratio: 0.9 });
+    await session.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [await center(progress.getByRole("heading"))],
+    });
+    await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(progress.getByRole("button", { name: task.title, exact: true })).toBeInViewport();
+    await expect(dialog).toHaveCount(0);
+    expect(server.writes).toEqual([
+      {
+        ifMatch: `"${initialRevision}"`,
+        input: { taskRevision: "12", previousId: null, nextId: companion.id, status: "inProgress" },
+      },
+    ]);
+  });
+
   test("touch drags a card and leaves archived boards read-only", async ({ page, context }) => {
     const server = await setup(page);
     const session = await context.newCDPSession(page);

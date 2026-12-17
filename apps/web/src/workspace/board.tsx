@@ -1,3 +1,4 @@
+import { useBoardTouch } from "@web/workspace/board-touch";
 import { type Status, statuses } from "@web/workspace/model";
 import { type DragHandlers, type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
 import { ChevronLeft, ChevronRight, GripVertical, Plus, SlidersHorizontal } from "lucide-react";
@@ -142,7 +143,28 @@ export function LaneBoard<T extends Card, Column extends string>({
     if (target && canMove?.(item, target.column) !== false) return target;
   }
 
-  const drag = usePointerDrag<T>({
+  useBoardTouch(board, Boolean(move && !busy && !groups), {
+    begin: (id) => items.find((item) => item.id === id),
+    preview(item, point) {
+      setMoveMenu(undefined);
+      setPreview({ item, point, target: dropTarget(item, point) });
+    },
+    drop(item, point) {
+      if (!items.includes(item)) return;
+      const target = dropTarget(item, point);
+      if (!target) return;
+      const column = columnOf(item);
+      if (target.column === column) {
+        const index = items.indexOf(item);
+        const next = items.slice(index + 1).find((entry) => columnOf(entry) === column);
+        if (next?.id === target.before) return;
+      }
+      void move?.(item, target.column, { before: target.before });
+    },
+    clear: () => setPreview(undefined),
+  });
+
+  const { handlers: drag } = usePointerDrag<T>({
     preview(item, point) {
       const scroller = board.current;
       if (scroller && scroller.scrollWidth > scroller.clientWidth) {
