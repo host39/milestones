@@ -1,5 +1,6 @@
 import { taskSchema } from "@milestones/contracts";
 import { type Account, code, createTask, needsSession } from "@web/android/api";
+import { ConnectionStatus } from "@web/planning/connection";
 import { Modal } from "@web/workspace/controls";
 import { type SubmitEvent, useEffect, useRef, useState } from "react";
 
@@ -7,6 +8,9 @@ type Props = {
   account: Account;
   project: string;
   verified: boolean;
+  online: boolean;
+  ready: boolean;
+  retry?: () => void;
   draft: string;
   update: (title: string) => void;
   review: boolean;
@@ -18,6 +22,9 @@ export function QuickAdd({
   account,
   project,
   verified,
+  online,
+  ready,
+  retry,
   draft,
   update,
   review,
@@ -28,6 +35,7 @@ export function QuickAdd({
   const [error, setError] = useState("");
   const [uncertain, setUncertain] = useState(false);
   const pending = useRef(false);
+  const locked = !online || !ready || saving || uncertain;
   useEffect(
     () => () => {
       pending.current = false;
@@ -52,8 +60,7 @@ export function QuickAdd({
 
   async function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!verified || pending.current || uncertain) return;
-    if (!navigator.onLine) return setError("Connect to the internet before creating a task.");
+    if (!verified || pending.current || locked || !navigator.onLine || document.hidden) return;
     const title = draft.trim();
     if (!taskSchema.shape.title.safeParse(title).success)
       return setError("Enter a title between 1 and 160 characters.");
@@ -75,12 +82,17 @@ export function QuickAdd({
   return (
     <Modal title="New Task" variant="small-dialog" close={cancel}>
       <form className="dialog-form" onSubmit={submit}>
+        {!online ? (
+          <ConnectionStatus availability={{ status: "offline" }} />
+        ) : (
+          !ready && <ConnectionStatus availability={{ status: "reconnecting", retry }} />
+        )}
         <label>
           Task Name
           <input
             value={draft}
             required
-            disabled={saving || uncertain}
+            disabled={locked}
             onChange={(event) => update(event.currentTarget.value)}
           />
         </label>
@@ -98,7 +110,7 @@ export function QuickAdd({
               <button type="button" className="control" disabled={saving} onClick={cancel}>
                 Cancel
               </button>
-              <button type="submit" className="primary" disabled={saving}>
+              <button type="submit" className="primary" disabled={locked}>
                 {saving ? "Saving…" : review ? "Create Again" : "Create Task"}
               </button>
             </>

@@ -19,34 +19,42 @@ type Props = {
   project: string;
   initial: Task;
   verified: boolean;
+  network: { online: boolean };
   recheck: () => void;
   close: () => void;
 };
 
-export function StatusEditor({ account, project, initial, verified, recheck, close }: Props) {
+export function StatusEditor({
+  account,
+  project,
+  initial,
+  verified,
+  network,
+  recheck,
+  close,
+}: Props) {
   const [task, setTask] = useState(initial);
   const [draft, setDraft] = useState(initial.status);
   const [state, setState] = useState<keyof typeof actions>("ready");
   const [error, setError] = useState("");
-  const [online, setOnline] = useState(navigator.onLine);
+  const { online } = network;
+  // A refresh that started before another disconnect cannot unlock this draft.
+  const [checked, setChecked] = useState(network);
   const pending = useRef(false);
-  useEffect(() => {
-    const update = () => setOnline(navigator.onLine);
-    window.addEventListener("offline", update);
-    window.addEventListener("online", update);
-    return () => {
+  useEffect(
+    () => () => {
       pending.current = false;
-      window.removeEventListener("offline", update);
-      window.removeEventListener("online", update);
-    };
-  }, []);
+    },
+    []
+  );
 
   const busy = state === "saving" || state === "refreshing";
-  const refresh = state === "stale" || state === "refreshing";
+  const reconnected = online && checked !== network;
+  const refresh = reconnected || state === "stale" || state === "refreshing";
   const changed = draft !== task.status;
   const locked = !online || busy || state === "missing";
   const disabled = locked || (!refresh && !changed);
-  const action = actions[state];
+  const action = reconnected && !busy && state !== "missing" ? actions.stale : actions[state];
 
   function cancel() {
     if (!pending.current) close();
@@ -69,7 +77,7 @@ export function StatusEditor({ account, project, initial, verified, recheck, clo
   }
 
   async function submit() {
-    if (pending.current || disabled || !navigator.onLine) return;
+    if (!verified || pending.current || disabled || !navigator.onLine || document.hidden) return;
     pending.current = true;
     setState(refresh ? "refreshing" : "saving");
     setError("");
@@ -77,6 +85,7 @@ export function StatusEditor({ account, project, initial, verified, recheck, clo
       const latest = await taskDetails(account, project, task, refresh ? undefined : draft);
       if (!pending.current) return;
       if (!refresh) return close();
+      setChecked(network);
       setTask(latest);
       setState("review");
     } catch (error) {
@@ -107,7 +116,7 @@ export function StatusEditor({ account, project, initial, verified, recheck, clo
           </select>
         </label>
         {error && <p role="alert">{error}</p>}
-        {state === "review" && (
+        {!reconnected && state === "review" && (
           <p role="status">
             {changed
               ? `Current status on the server is ${taskStatus[task.status]}. Review your edit before saving.`

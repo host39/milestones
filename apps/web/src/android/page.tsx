@@ -31,9 +31,11 @@ import {
   type SubmitEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 
 const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
 
@@ -76,7 +78,7 @@ export default function Android() {
   const recheck = useCallback(() => void update(restore, true), [update]);
   const verify = useCallback(() => void update(restore), [update]);
   useEffect(() => {
-    const hide = () => setHidden(true);
+    const hide = () => flushSync(() => setHidden(true));
     const visible = () => {
       if (document.hidden) return hide();
       if (account) verify();
@@ -322,11 +324,24 @@ function stale(page: Page, { revision, saved }: Selection) {
   );
 }
 
+function sameScope(previous: Selection, current: Selection) {
+  return (
+    previous.goals === current.goals &&
+    previous.goal?.id === current.goal?.id &&
+    previous.project?.id === current.project?.id &&
+    previous.layout === current.layout &&
+    previous.view === current.view &&
+    previous.offset === current.offset
+  );
+}
+
 function useReaderPage({
   account,
   selection,
   select,
   verified,
+  online,
+  editing,
   drafting,
   moving,
   recheck,
@@ -336,6 +351,8 @@ function useReaderPage({
   selection: Selection;
   select: Dispatch<SetStateAction<Selection>>;
   verified: boolean;
+  online: boolean;
+  editing: boolean;
   drafting: boolean;
   moving: boolean;
   recheck: () => void;
@@ -351,35 +368,43 @@ function useReaderPage({
     snapshot?.selection === selection && snapshot.account === account ? snapshot.page : undefined;
   const [unavailable, setUnavailable] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const connected = verified && online;
   const failures = useRef(0);
+  const mounted = useRef<Account | undefined>(undefined);
+  useLayoutEffect(() => {
+    mounted.current = account;
+    return () => {
+      mounted.current = undefined;
+    };
+  }, [account]);
   useEffect(() => {
-    if (verified && !unavailable)
+    if (connected && !unavailable)
       return watch(
         account,
         () => setDirty(true),
         verify,
         () => setUnavailable(true)
       );
-  }, [account, verified, unavailable, verify]);
+  }, [account, connected, unavailable, verify]);
 
   // A page read covers only changes received before it began. Coalesce newer
   // events until the read settles and any conditional edit has closed.
   useEffect(() => {
-    if (!verified || drafting || moving || page === undefined || (!dirty && page !== null)) return;
+    if (!connected || drafting || moving || page === undefined || (!dirty && page !== null)) return;
     if (selection.layout && !page) return;
     const reload = () => select((current) => ({ ...current }));
     if (page) return reload();
     const timer = window.setTimeout(reload, Math.min(30000, 1000 * 2 ** failures.current));
     return () => window.clearTimeout(timer);
-  }, [dirty, drafting, moving, page, select, selection.layout, verified]);
+  }, [dirty, drafting, moving, page, select, selection.layout, connected]);
 
   useEffect(() => {
     let active = true;
-    if (!verified || drafting) {
+    if (!verified) {
       setSnapshot(undefined);
       return;
     }
-    if (moving) return;
+    if (!online || editing || moving) return;
     setDirty(false);
     const { project, goal, goals, offset, layout, view } = selection;
     void read(account, { offset, project: project?.id, goal: goal?.id, goals, layout, view }).then(
@@ -391,18 +416,18 @@ function useReaderPage({
         else setSnapshot({ account, selection, page: result });
       },
       (error: unknown) => {
+        // Native may have cleared this session even after we stopped reading.
+        if (mounted.current !== account) return;
+        if (needsSession(error)) return recheck();
         if (!active) return;
-        if (needsSession(error)) recheck();
-        else {
-          failures.current++;
-          setSnapshot({ account, selection, page: null, large: code(error) === "LARGE" });
-        }
+        failures.current++;
+        setSnapshot({ account, selection, page: null, large: code(error) === "LARGE" });
       }
     );
     return () => {
       active = false;
     };
-  }, [account, drafting, moving, recheck, select, selection, verified]);
+  }, [account, editing, moving, online, recheck, select, selection, verified]);
 
   // Keep the view mounted during reloads to preserve scroll and focus.
   const savedView =
@@ -416,12 +441,16 @@ function useReaderPage({
   const currentRoadmap =
     page === null ? null : !dirty && page?.kind === "roadmap" ? page : undefined;
   return {
-    page,
+    page:
+      !online && snapshot?.account === account && sameScope(snapshot.selection, selection)
+        ? snapshot.page
+        : page,
+    ready: connected && page?.kind === "tasks",
     unavailable,
     savedView,
     currentRoadmap,
     large: page === null && snapshot?.large,
-    busy: moving || page !== savedView || dirty,
+    busy: moving || !online || page !== savedView || dirty,
   };
 }
 
@@ -611,18 +640,26 @@ function useViewActions(
       current === selection ? { ...current, revision, saved: saved ?? current.saved } : current
     );
   });
-  const moving = boardMove || dates.saving;
-  const [online, setOnline] = useState(navigator.onLine);
+  return { moving: boardMove || dates.saving, move, dates };
+}
+
+function useNetwork(verify: () => void) {
+  const [network, setNetwork] = useState({ online: navigator.onLine });
   useEffect(() => {
-    const update = () => setOnline(navigator.onLine);
+    function update() {
+      flushSync(() => {
+        setNetwork({ online: navigator.onLine });
+        if (navigator.onLine) verify();
+      });
+    }
     window.addEventListener("offline", update);
     window.addEventListener("online", update);
     return () => {
       window.removeEventListener("offline", update);
       window.removeEventListener("online", update);
     };
-  }, []);
-  return { moving, move, dates, online };
+  }, [verify]);
+  return network;
 }
 
 function Reader({
@@ -641,24 +678,29 @@ function Reader({
   const [selection, select] = useState<Selection>({ offset: 0 });
   const [editing, edit] = useState<Edit>();
   const [adding, add] = useState(false);
-  const { moving, move, dates, online } = useViewActions(account, recheck, selection, select);
+  const network = useNetwork(verify);
+  const { online } = network;
+  const { moving, move, dates } = useViewActions(account, recheck, selection, select);
   const [draft, setDraft] = useState("");
   const [review, setReview] = useState(false);
   const verified = !checking;
-  const { page, unavailable, savedView, currentRoadmap, large, busy } = useReaderPage({
+  const { page, ready, unavailable, savedView, currentRoadmap, large, busy } = useReaderPage({
     moving,
     account,
     selection,
     select,
     verified,
+    online,
+    editing: Boolean(editing),
     drafting: Boolean(editing || adding),
     recheck,
     verify,
   });
   const { project, goal, goals } = selection;
   const title = project?.title ?? goal?.title ?? (goals ? "Goals" : "Projects");
-  const locked = busy || !online;
-  const refresh = () => select((current) => ({ ...current, notice: undefined }));
+  function refreshPage() {
+    if (online) select((current) => ({ ...current, notice: undefined }));
+  }
 
   function backToProjects() {
     setDraft("");
@@ -678,44 +720,46 @@ function Reader({
           {messages.signOut}
         </button>
       </header>
-      {project && (
-        <button type="button" className="text-button" disabled={moving} onClick={backToProjects}>
-          Back to Projects
-        </button>
-      )}
-      {!project && <DirectoryNav selection={selection} select={select} />}
-      <div className="section-heading">
-        <h1>{title}</h1>
-        <button
-          type="button"
-          className="control"
-          disabled={page === undefined || moving}
-          onClick={refresh}
-        >
-          Refresh
-        </button>
-      </div>
-      <ProjectViews
-        selection={selection}
-        select={select}
-        page={page}
-        moving={moving}
-        review={review}
-        add={() => add(true)}
-      />
-      {selection.notice && !moving && <p role="alert">{selection.notice}</p>}
-      <PageStatus page={page} selection={selection} unavailable={unavailable} large={large} />
-      {savedView && !online && <ConnectionStatus availability={{ status: "offline" }} />}
-      {savedView?.kind === "board" && <StatusBoard board={savedView} busy={locked} move={move} />}
-      {savedView?.kind === "roadmap" && (
-        <ProjectRoadmap roadmap={savedView} busy={locked} editor={dates} />
-      )}
+      {!online && <ConnectionStatus availability={{ status: "offline" }} />}
+      <fieldset disabled={!online} className="contents">
+        {project && (
+          <button type="button" className="text-button" disabled={moving} onClick={backToProjects}>
+            Back to Projects
+          </button>
+        )}
+        {!project && <DirectoryNav selection={selection} select={select} />}
+        <div className="section-heading">
+          <h1>{title}</h1>
+          <button
+            type="button"
+            className="control"
+            disabled={page === undefined || moving}
+            onClick={refreshPage}
+          >
+            Refresh
+          </button>
+        </div>
+        <ProjectViews
+          selection={selection}
+          select={select}
+          page={page}
+          moving={moving}
+          review={review}
+          add={() => add(true)}
+        />
+        {selection.notice && !moving && <p role="alert">{selection.notice}</p>}
+        <PageStatus page={page} selection={selection} unavailable={unavailable} large={large} />
+        {savedView?.kind === "board" && <StatusBoard board={savedView} busy={busy} move={move} />}
+        {savedView?.kind === "roadmap" && (
+          <ProjectRoadmap roadmap={savedView} busy={busy} editor={dates} />
+        )}
+        <DirectoryCards page={page} goal={goal} select={select} />
+        <TaskCards page={page} edit={edit} />
+        {page && !selection.layout && (
+          <Pagination total={page.total} selection={selection} select={select} />
+        )}
+      </fieldset>
       <RoadmapEditor current={currentRoadmap} editor={dates} online={online} />
-      <DirectoryCards page={page} goal={goal} select={select} />
-      <TaskCards page={page} edit={edit} />
-      {page && !selection.layout && (
-        <Pagination total={page.total} selection={selection} select={select} />
-      )}
     </main>
   );
   return (
@@ -726,12 +770,16 @@ function Reader({
           account={account}
           project={project.id}
           verified={verified}
+          online={online}
+          ready={ready}
+          retry={page === null ? refreshPage : undefined}
           draft={draft}
           update={setDraft}
           review={review}
           recheck={verify}
           close={(keep) => {
             add(false);
+            refreshPage();
             setReview(keep);
             if (!keep) setDraft("");
           }}
@@ -742,9 +790,13 @@ function Reader({
           account={account}
           project={editing.project}
           initial={editing.task}
+          network={network}
           verified={verified}
           recheck={recheck}
-          close={() => edit(undefined)}
+          close={() => {
+            edit(undefined);
+            refreshPage();
+          }}
         />
       )}
     </>

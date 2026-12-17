@@ -63,6 +63,7 @@ export type Account = z.infer<typeof account>;
 export type Connection = Account | z.infer<typeof guest>;
 
 export async function restore() {
+  if (!navigator.onLine) throw new Error();
   z.object({ platform: z.literal("android") }).parse(await invoke("app_info"));
   return z.union([guest, account]).parse(await invoke("plugin:reader|restore"));
 }
@@ -438,14 +439,10 @@ export function watch(
       changed();
     }
   };
-  window.addEventListener("offline", stop);
-  window.addEventListener("online", start);
   void start();
   return () => {
     active = false;
     receive = undefined;
-    window.removeEventListener("offline", stop);
-    window.removeEventListener("online", start);
     stop();
   };
 }
