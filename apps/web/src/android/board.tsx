@@ -6,12 +6,11 @@ import {
   type SavedBoard,
   type Task,
 } from "@web/android/api";
-import { ConnectionStatus } from "@web/planning/connection";
 import { taskStatus } from "@web/planning/lists";
 import { taskPlacement } from "@web/planning/task-order";
 import { Board } from "@web/workspace/board";
 import { formatDate, type Status } from "@web/workspace/model";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 const lanes = {
   Todo: "todo",
@@ -82,17 +81,6 @@ type Props = {
 };
 
 export function StatusBoard({ board, busy, move }: Props) {
-  const [online, setOnline] = useState(navigator.onLine);
-  useEffect(() => {
-    const update = () => setOnline(navigator.onLine);
-    window.addEventListener("offline", update);
-    window.addEventListener("online", update);
-    return () => {
-      window.removeEventListener("offline", update);
-      window.removeEventListener("online", update);
-    };
-  }, []);
-
   const items = board.items.map((task) => ({
     ...task,
     status: taskStatus[task.status],
@@ -102,10 +90,9 @@ export function StatusBoard({ board, busy, move }: Props) {
   return (
     <>
       <h2>{board.view.title}</h2>
-      {!online && <ConnectionStatus availability={{ status: "offline" }} />}
       <Board
         items={items}
-        busy={busy || !online}
+        busy={busy}
         laneLimit={(lane) => ({
           status: board.limits.find(
             ({ lane: limit }) => limit.kind === "status" && limit.status === lanes[lane]

@@ -4,6 +4,7 @@ import {
   moveTaskRequestSchema,
   patchTaskRequestSchema,
   projectSchema,
+  roadmapDatesSchema,
   taskSchema,
   viewSchema,
   wipStatusSchema,
@@ -33,6 +34,9 @@ type Command =
   | "boards"
   | "board"
   | "move"
+  | "roadmaps"
+  | "roadmap"
+  | "dates"
   | "bind"
   | "watch"
   | "stop"
@@ -105,7 +109,7 @@ export type Task = z.infer<typeof task>;
 const tasks = listResponseSchema(task);
 
 const summary = viewSchema.pick({ id: true, projectId: true, title: true }).strict();
-const boards = z.strictObject({ items: z.array(summary).max(100) });
+const views = z.strictObject({ items: z.array(summary).max(100) });
 const view = summary.extend({ revision: viewSchema.shape.revision });
 const board = z.strictObject({
   view,
@@ -114,25 +118,55 @@ const board = z.strictObject({
 });
 export type SavedBoard = z.infer<typeof board>;
 
-async function readBoard(origin: string, owner: string, project: string, selected: true | string) {
-  const args = { origin, owner, project };
-  if (selected === true) {
-    const { items } = boards.parse(await invoke("plugin:reader|boards", args));
+const roadmap = z.strictObject({
+  view: view.extend({
+    roadmapStartFieldId: viewSchema.shape.roadmapStartFieldId,
+    roadmapEndFieldId: viewSchema.shape.roadmapEndFieldId,
+  }),
+  items: z.array(task.extend({ start: taskSchema.shape.start })).max(100),
+});
+export type SavedRoadmap = z.infer<typeof roadmap>;
+export type Schedule = Pick<z.infer<typeof roadmapDatesSchema>, "start" | "end">;
+export type Acknowledgement = z.infer<typeof roadmapDatesSchema> & {
+  id: string;
+  viewRevision: string;
+};
+export type Layout = "board" | "roadmap";
+
+function unique(items: { id: string }[]) {
+  return new Set(items.map((row) => row.id)).size === items.length;
+}
+
+async function readView(
+  args: { origin: string; owner: string; project: string },
+  layout: Layout,
+  selected?: string
+) {
+  if (!selected) {
+    const kind = layout === "board" ? "boards" : "roadmaps";
+    const { items } = views.parse(await invoke(`plugin:reader|${kind}`, args));
+    if (items.some((row) => row.projectId !== args.project) || !unique(items)) throw new Error();
+    return { kind, items, total: items.length } as const;
+  }
+  const response = await invoke(`plugin:reader|${layout}`, { ...args, view: selected });
+  const result = layout === "roadmap" ? roadmap.parse(response) : board.parse(response);
+  const { items, view } = result;
+  if (view.projectId !== args.project || view.id !== selected || !unique(items)) throw new Error();
+  if (!("limits" in result)) {
+    const { roadmapStartFieldId, roadmapEndFieldId } = result.view;
     if (
-      items.some((row) => row.projectId !== project) ||
-      new Set(items.map((row) => row.id)).size !== items.length
+      roadmapStartFieldId &&
+      roadmapStartFieldId === roadmapEndFieldId &&
+      result.items.some((row) => row.start !== row.end)
     )
       throw new Error();
-    return { kind: "boards" as const, items, total: items.length };
+    return { kind: "roadmap" as const, ...result, total: items.length };
   }
-  const result = board.parse(await invoke("plugin:reader|board", { ...args, view: selected }));
-  const { items, limits, view } = result;
-  if (
-    view.projectId !== project ||
-    view.id !== selected ||
-    new Set(items.map((row) => row.id)).size !== items.length
-  )
-    throw new Error();
+  checkLimits(result);
+  return { kind: "board" as const, ...result, total: items.length };
+}
+
+function checkLimits({ items, limits }: SavedBoard) {
   const lanes = new Set<Task["status"]>();
   for (const { lane, count } of limits) {
     if (
@@ -143,7 +177,6 @@ async function readBoard(origin: string, owner: string, project: string, selecte
       throw new Error();
     lanes.add(lane.status);
   }
-  return { kind: "board" as const, ...result, total: items.length };
 }
 
 export async function moveCard(
@@ -178,19 +211,51 @@ export async function moveCard(
   return result.revision;
 }
 
+export async function saveDates(
+  { origin, owner }: Account,
+  { id, projectId, revision }: SavedRoadmap["view"],
+  row: Task,
+  dates: Schedule
+): Promise<Acknowledgement> {
+  const input = roadmapDatesSchema.parse({
+    taskRevision: row.revision,
+    start: dates.start,
+    end: dates.end,
+  });
+  const result = roadmapDatesSchema.parse(
+    await invoke("plugin:reader|dates", {
+      origin,
+      owner,
+      project: projectId,
+      view: id,
+      revision,
+      task: row.id,
+      ...input,
+    })
+  );
+  if (
+    BigInt(result.taskRevision) !== BigInt(row.revision) + 1n ||
+    result.start !== input.start ||
+    result.end !== input.end
+  )
+    throw new Error();
+  return { id: row.id, viewRevision: revision, ...result };
+}
+
 type Scope = {
   offset: number;
   project?: string;
   goal?: string;
   goals?: boolean;
-  board?: true | string;
+  layout?: Layout;
+  view?: string;
 };
 
 export async function read(
   { origin, owner }: Account,
-  { offset, project, goal, goals: directory, board }: Scope
+  { offset, project, goal, goals: directory, layout, view }: Scope
 ) {
-  if (project && board) return readBoard(origin, owner, project, board);
+  if (project && layout) return readView({ origin, owner, project }, layout, view);
   const args = { origin, owner, offset };
   const page = project
     ? {
@@ -206,10 +271,7 @@ export async function read(
             await invoke("plugin:reader|projects", goal ? { ...args, goal } : args)
           ),
         };
-  if (
-    page.items.length !== Math.max(0, Math.min(20, page.total - offset)) ||
-    new Set(page.items.map(({ id }) => id)).size !== page.items.length
-  )
+  if (page.items.length !== Math.max(0, Math.min(20, page.total - offset)) || !unique(page.items))
     throw new Error();
   return page;
 }

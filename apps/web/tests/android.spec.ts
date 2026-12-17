@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { ProjectDto, TaskDto } from "@milestones/contracts";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { client, ready, server } from "@serenity-kit/opaque";
 
 const origin = "https://planner.example.com";
@@ -843,3 +843,334 @@ for (const outcome of ["CONFLICT", "UNAVAILABLE", "saved"]) {
     expect(writes).toBe(1);
   });
 }
+
+const roadmap = {
+  id: "01994860-38b2-7123-8316-78234be12239",
+  projectId: project.id,
+  title: "Trip Roadmap",
+};
+const timeline = {
+  ...roadmap,
+  revision: "9007199254740997",
+  roadmapStartFieldId: null,
+  roadmapEndFieldId: "01994860-38b2-7123-8316-78234be12240",
+};
+const scheduled = { ...task, start: "2026-12-14", end: "2026-12-19" };
+const dateScope = { ...scope, view: timeline.id, revision: timeline.revision };
+
+async function openRoadmap(
+  page: Page,
+  read: () => unknown,
+  save: (input: Record<string, string>) => unknown,
+  restore: () => unknown = () => account
+) {
+  const args = { origin, owner, project: project.id };
+  await bridge(page, (name, input) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return restore();
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        return { items: [task], total: 1 };
+      case "plugin:reader|roadmaps":
+        expect(input).toEqual(args);
+        return { items: [roadmap] };
+      case "plugin:reader|roadmap":
+        expect(input).toEqual({ ...args, view: roadmap.id });
+        return read();
+      case "plugin:reader|dates":
+        return save(input);
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: /Lisbon/ }).click();
+  await page.getByRole("button", { name: "Roadmaps" }).click();
+  await page.getByRole("button", { name: roadmap.title }).click();
+  return page.getByRole("button", { name: task.title, exact: true });
+}
+
+test.describe("Android Roadmap touch", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  test("moves, resizes and clears effective dates with exact, independent revisions", async ({
+    page,
+    context,
+  }) => {
+    await page.clock.setFixedTime(new Date("2026-12-14T12:00:00Z"));
+    let current: typeof task & { start: string | null } = scheduled;
+    const writes: object[] = [];
+    const row = await openRoadmap(
+      page,
+      () => ({ view: timeline, items: [current] }),
+      (args) => {
+        writes.push(args);
+        const { start, end } = args;
+        const taskRevision = String(BigInt(current.revision) + 1n);
+        current = { ...current, start, end, revision: taskRevision };
+        return { taskRevision, start, end };
+      },
+      () => ({ ...account, expires: Date.parse("2027-01-01T00:00:00Z") })
+    );
+    await expect(row).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true
+    );
+    await page.getByRole("button", { name: "Day", exact: true }).tap();
+    const week = page.getByRole("button", { name: "Week", exact: true });
+    await expect(week).toHaveAttribute("aria-pressed", "false");
+    await week.tap();
+    await expect(week).toHaveAttribute("aria-pressed", "true");
+    const scroll = page.locator(".timeline-scroll");
+    expect(
+      await scroll.evaluate((el) => {
+        el.scrollLeft = el.scrollWidth;
+        return el.scrollLeft;
+      })
+    ).toBeGreaterThan(0);
+    const session = await context.newCDPSession(page);
+    const day = await page
+      .locator(".timeline-track")
+      .evaluate((el) => el.getBoundingClientRect().width / 42);
+    async function swipe(control: Locator, days: number) {
+      await expect(control).toBeEnabled();
+      await expect(control).toBeInViewport();
+      const { x, y } = await control.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      });
+      await session.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x, y }],
+      });
+      await session.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x: x + days * day, y }],
+      });
+      await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    }
+    const bar = page.getByRole("button", { name: /^Open Book the train/ });
+    await swipe(bar, 2);
+    await expect(bar).toHaveAccessibleName(/16 Dec to 21 Dec/);
+    await swipe(page.getByRole("button", { name: "Change start date for Book the train" }), 1);
+    await expect(bar).toHaveAccessibleName(/17 Dec to 21 Dec/);
+    await bar.tap();
+    const dialog = page.getByRole("dialog", { name: "Roadmap Dates" });
+    const start = dialog.getByLabel("Start");
+    const due = dialog.getByLabel("Due");
+    await expect(start).toHaveValue("2026-12-17");
+    await expect(due).toHaveValue("2026-12-21");
+    await due.fill("2026-12-16");
+    const save = dialog.getByRole("button", { name: "Save Changes" });
+    await expect(save).toBeDisabled();
+    await start.fill("");
+    await due.fill("");
+    await save.tap();
+    await expect(page.getByRole("button", { name: "Schedule Book the train" })).toBeVisible();
+    expect(writes).toEqual([
+      { ...dateScope, taskRevision: task.revision, start: "2026-12-16", end: "2026-12-21" },
+      { ...dateScope, taskRevision: "9007199254740994", start: "2026-12-17", end: "2026-12-21" },
+      { ...dateScope, taskRevision: "9007199254740995", start: null, end: null },
+    ]);
+  });
+});
+
+test("Android retains a pending date acknowledgement through foreground verification and refuses stale reloads", async ({
+  page,
+}) => {
+  const saved = { taskRevision: "9007199254740994", start: null, end: "2027-01-10" };
+  const current = { ...task, start: null, end: null };
+  const latest = { ...current, revision: saved.taskRevision, end: saved.end };
+  const responses = [current, current, { ...latest, end: null }, latest];
+  const pending = Promise.withResolvers<typeof saved>();
+  const verified = Promise.withResolvers<typeof account>();
+  const writes: object[] = [];
+  let checks = 0;
+  const row = await openRoadmap(
+    page,
+    () => ({ view: timeline, items: [responses.shift()] }),
+    (input) => {
+      writes.push(input);
+      return pending.promise;
+    },
+    () => (++checks === 1 ? account : verified.promise)
+  );
+  const schedule = page.getByRole("button", { name: "Schedule Book the train" });
+  await schedule.click();
+  await page.getByLabel("Due", { exact: true }).fill(saved.end);
+  await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect.poll(() => writes.length).toBe(1);
+  await signal(page, { cursor: "22" });
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.getByRole("status")).toContainText("Checking your session");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByText(roadmap.title)).toHaveCount(0);
+  expect(responses).toHaveLength(3);
+  pending.resolve(saved);
+  verified.resolve(account);
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("Couldn’t load roadmaps");
+  await expect(schedule).toHaveCount(0);
+  const refresh = page.getByRole("button", { name: "Refresh" });
+  await refresh.click();
+  await expect.poll(() => responses.length).toBe(1);
+  await expect(alert).toContainText("Couldn’t load roadmaps");
+  await refresh.click();
+  await row.click();
+  await expect(page.getByLabel("Due", { exact: true })).toHaveValue(saved.end);
+  expect(writes).toEqual([
+    { ...dateScope, taskRevision: task.revision, start: null, end: saved.end },
+  ]);
+});
+
+test("Android keeps date drafts through changes and requires review of conflicts and uncertain writes", async ({
+  page,
+}) => {
+  const row = { ...scheduled, end: null };
+  const moved = { ...row, revision: "9007199254740994", start: "2026-12-16" };
+  const responses = [row, moved, moved, moved];
+  const writes: object[] = [];
+  const reload = Promise.withResolvers<void>();
+  const name = await openRoadmap(
+    page,
+    async () => {
+      if (responses.length === 2) await reload.promise;
+      return { view: timeline, items: [responses.shift()] };
+    },
+    (args) => {
+      writes.push(args);
+      return writes.length === 1
+        ? { code: "CONFLICT" }
+        : { taskRevision: "9007199254740995", start: null, end: null };
+    }
+  );
+  await name.click();
+  const dialog = page.getByRole("dialog");
+  const input = dialog.getByLabel("Start");
+  await input.fill("2026-12-24");
+  await signal(page, { cursor: "25" });
+  await expect(dialog.getByRole("status")).toContainText(moved.start);
+  await expect(input).toHaveValue("2026-12-24");
+  const save = dialog.getByRole("button", { name: "Save Draft" });
+  await save.click();
+  await expect(dialog.getByRole("alert")).toContainText("Roadmap changed");
+  await expect(save).toBeDisabled();
+  expect(writes).toHaveLength(1);
+  reload.resolve();
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(dialog.getByRole("alert")).toContainText("Couldn’t confirm the save");
+  await expect(input).toBeEnabled();
+  await expect(input).toHaveValue("2026-12-24");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  const write = { ...dateScope, taskRevision: moved.revision, start: "2026-12-24", end: null };
+  expect(writes).toEqual([write, write]);
+});
+
+test("Android protects a single-field draft when the owner or source changes", async ({ page }) => {
+  const view = { ...timeline, roadmapStartFieldId: timeline.roadmapEndFieldId };
+  let checks = 0;
+  const writes: object[] = [];
+  let source = view.roadmapStartFieldId;
+  await openRoadmap(
+    page,
+    () => ({
+      view: { ...view, roadmapStartFieldId: source },
+      items: [{ ...task, start: null, end: null }],
+    }),
+    (args) => writes.push(args),
+    () => (++checks === 1 ? account : { ...account, owner: task.id })
+  );
+  await page.getByRole("button", { name: "Schedule Book the train" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Due").fill("2026-12-25");
+  await expect(dialog.getByLabel("Start")).toHaveValue("2026-12-25");
+  source = board.id;
+  await signal(page, { cursor: "39" });
+  await expect(dialog.getByRole("status")).toContainText("no longer available");
+  await expect(dialog.getByRole("button", { name: "Save Draft" })).toBeDisabled();
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText(roadmap.title)).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test("Android rejects mismatched, duplicate and oversized Roadmaps and offers Tasks", async ({
+  page,
+}) => {
+  const responses = [
+    { view: { ...timeline, projectId: task.id }, items: [scheduled] },
+    { view: timeline, items: [scheduled, scheduled] },
+    { code: "LARGE" },
+  ];
+  const row = await openRoadmap(
+    page,
+    () => responses.shift(),
+    () => {
+      throw new Error("Unexpected date write");
+    }
+  );
+  const alert = page.getByRole("alert");
+  const refresh = page.getByRole("button", { name: "Refresh" });
+  await expect(alert).toContainText("Couldn’t load roadmaps");
+  await refresh.click();
+  await expect.poll(() => responses.length).toBe(1);
+  await expect(alert).toContainText("Couldn’t load roadmaps");
+  await refresh.click();
+  await expect(alert).toContainText("more than 100 tasks");
+  await expect(row).toHaveCount(0);
+  await page.getByRole("button", { name: "Tasks", exact: true }).click();
+  await expect(page.getByRole("heading", { name: task.title })).toBeVisible();
+});
+
+test("Android compares an earlier date acknowledgement only against its original sources", async ({
+  page,
+}) => {
+  const saved = { taskRevision: "9007199254740994", start: null, end: "2027-01-10" };
+  const current = { ...task, start: null, end: null };
+  const latest = { ...current, revision: saved.taskRevision, end: saved.end };
+  const newView = { ...timeline, revision: "9007199254740998", roadmapEndFieldId: null };
+  const changed = { ...latest, end: task.end };
+  const responses = [
+    { view: timeline, items: [current] },
+    { view: timeline, items: [latest] },
+    { view: newView, items: [changed] },
+    { view: newView, items: [changed] },
+  ];
+  const writes: object[] = [];
+  const row = await openRoadmap(
+    page,
+    () => responses.shift(),
+    (args) => {
+      writes.push(args);
+      return writes.length === 1 ? saved : { code: "UNAVAILABLE" };
+    }
+  );
+  const dialog = page.getByRole("dialog");
+  const due = dialog.getByLabel("Due");
+  const save = dialog.getByRole("button", { name: "Save Changes" });
+  await page.getByRole("button", { name: "Schedule Book the train" }).click();
+  await due.fill(saved.end);
+  await save.click();
+  await expect(row).toBeEnabled();
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await row.click();
+  await expect(due).toHaveValue("2030-10-10");
+  await due.fill("");
+  await save.click();
+  await expect(dialog.getByRole("alert")).toContainText("Couldn’t confirm the save");
+  await expect(dialog.getByRole("status")).toContainText("2030-10-10");
+  await expect(dialog.getByRole("button", { name: "Save Draft" })).toBeEnabled();
+  expect(writes).toEqual([
+    { ...dateScope, taskRevision: task.revision, start: null, end: saved.end },
+    {
+      ...dateScope,
+      revision: newView.revision,
+      taskRevision: saved.taskRevision,
+      start: null,
+      end: null,
+    },
+  ]);
+});

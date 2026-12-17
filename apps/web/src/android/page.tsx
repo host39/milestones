@@ -1,8 +1,10 @@
 import {
   type Account,
+  type Acknowledgement,
   type Connection,
   code,
   connect,
+  type Layout,
   logout,
   message,
   needsSession,
@@ -14,9 +16,11 @@ import {
 } from "@web/android/api";
 import { StatusBoard, useBoardMove } from "@web/android/board";
 import { QuickAdd } from "@web/android/quick-add";
+import { ProjectRoadmap, RoadmapEditor, useRoadmapDates } from "@web/android/roadmap";
 import { StatusEditor } from "@web/android/status";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { ConnectionStatus } from "@web/planning/connection";
 import { projectStatus, taskStatus } from "@web/planning/lists";
 import { StatusPill } from "@web/workspace/controls";
 import { formatDate } from "@web/workspace/model";
@@ -217,7 +221,9 @@ type Selection = {
   goal?: Item;
   goals?: boolean;
   offset: number;
-  board?: true | string;
+  layout?: Layout;
+  view?: string;
+  saved?: Acknowledgement;
   revision?: string;
   notice?: string;
 };
@@ -301,6 +307,21 @@ function DirectoryCards({
   );
 }
 
+function stale(page: Page, { revision, saved }: Selection) {
+  if (!revision || (page.kind !== "board" && page.kind !== "roadmap")) return false;
+  if (BigInt(page.view.revision) < BigInt(revision)) return true;
+  if (page.kind !== "roadmap" || !saved) return false;
+  // A date filter can legitimately remove the edited task from this view.
+  const row = page.items.find((item) => item.id === saved.id);
+  if (!row) return false;
+  return (
+    BigInt(row.revision) < BigInt(saved.taskRevision) ||
+    (row.revision === saved.taskRevision &&
+      page.view.revision === saved.viewRevision &&
+      (row.start !== saved.start || row.end !== saved.end))
+  );
+}
+
 function useReaderPage({
   account,
   selection,
@@ -345,12 +366,12 @@ function useReaderPage({
   // events until the read settles and any conditional edit has closed.
   useEffect(() => {
     if (!verified || drafting || moving || page === undefined || (!dirty && page !== null)) return;
-    if (selection.board && !page) return;
+    if (selection.layout && !page) return;
     const reload = () => select((current) => ({ ...current }));
     if (page) return reload();
     const timer = window.setTimeout(reload, Math.min(30000, 1000 * 2 ** failures.current));
     return () => window.clearTimeout(timer);
-  }, [dirty, drafting, moving, page, select, selection.board, verified]);
+  }, [dirty, drafting, moving, page, select, selection.layout, verified]);
 
   useEffect(() => {
     let active = true;
@@ -360,12 +381,11 @@ function useReaderPage({
     }
     if (moving) return;
     setDirty(false);
-    const { project, goal, goals, offset, board, revision } = selection;
-    void read(account, { offset, project: project?.id, goal: goal?.id, goals, board }).then(
+    const { project, goal, goals, offset, layout, view } = selection;
+    void read(account, { offset, project: project?.id, goal: goal?.id, goals, layout, view }).then(
       (result) => {
         if (!active) return;
-        if (result.kind === "board" && revision && BigInt(result.view.revision) < BigInt(revision))
-          return setSnapshot({ account, selection, page: null });
+        if (stale(result, selection)) return setSnapshot({ account, selection, page: null });
         failures.current = 0;
         if (offset > 0 && !result.items.length) select({ ...selection, offset: 0 });
         else setSnapshot({ account, selection, page: result });
@@ -384,15 +404,25 @@ function useReaderPage({
     };
   }, [account, drafting, moving, recheck, select, selection, verified]);
 
-  // Keep the shared Board mounted during a reload to preserve scroll and grip focus.
-  const board =
+  // Keep the view mounted during reloads to preserve scroll and focus.
+  const savedView =
     snapshot?.account === account &&
-    snapshot.page?.kind === "board" &&
-    snapshot.page.view.id === selection.board &&
+    (snapshot.page?.kind === "board" || snapshot.page?.kind === "roadmap") &&
+    snapshot.page.kind === selection.layout &&
+    snapshot.page.view.id === selection.view &&
     snapshot.page.view.projectId === selection.project?.id
       ? snapshot.page
       : undefined;
-  return { page, unavailable, board, large: page === null && snapshot?.large, dirty };
+  const currentRoadmap =
+    page === null ? null : !dirty && page?.kind === "roadmap" ? page : undefined;
+  return {
+    page,
+    unavailable,
+    savedView,
+    currentRoadmap,
+    large: page === null && snapshot?.large,
+    busy: moving || page !== savedView || dirty,
+  };
 }
 
 type Edit = { project: string; task: Task };
@@ -456,6 +486,7 @@ function Pagination({
 }
 
 const empty = {
+  roadmaps: "No saved Roadmaps. Use Tasks to see this project.",
   boards: "No unfiltered Status Boards with manual order. Use Tasks to see this project.",
   goals: "No goals yet",
   projects: "No active projects",
@@ -482,7 +513,7 @@ function ProjectViews({
     <>
       {project && (
         <nav aria-label="Project Views" className="section-heading">
-          {selection.board && (
+          {selection.layout && (
             <button
               type="button"
               className="control"
@@ -492,15 +523,19 @@ function ProjectViews({
               Tasks
             </button>
           )}
-          {selection.board !== true && (
-            <button
-              type="button"
-              className="control"
-              disabled={moving}
-              onClick={() => select({ project, goal, board: true, offset: 0 })}
-            >
-              Boards
-            </button>
+          {(["board", "roadmap"] as const).map(
+            (layout) =>
+              (selection.layout !== layout || selection.view) && (
+                <button
+                  type="button"
+                  className="control"
+                  disabled={moving}
+                  key={layout}
+                  onClick={() => select({ project, goal, layout, offset: 0 })}
+                >
+                  {layout === "board" ? "Boards" : "Roadmaps"}
+                </button>
+              )
           )}
           {page?.kind === "tasks" && (
             <button type="button" className="primary" onClick={add}>
@@ -509,13 +544,13 @@ function ProjectViews({
           )}
         </nav>
       )}
-      {page?.kind === "boards" &&
+      {(page?.kind === "boards" || page?.kind === "roadmaps") &&
         page.items.map((row) => (
           <button
             type="button"
             className="project-card"
             key={row.id}
-            onClick={() => select({ ...selection, board: row.id })}
+            onClick={() => select({ ...selection, view: row.id })}
           >
             <strong>{row.title}</strong>
           </button>
@@ -538,11 +573,13 @@ function PageStatus({
   if (large)
     return (
       <p role="alert">
-        Use Tasks for projects with more than 100 views or Boards with more than 100 tasks.
+        Use Tasks for projects with more than 100 views or views with more than 100 tasks.
       </p>
     );
-  const list = selection.board
-    ? "boards"
+  const list = selection.layout
+    ? selection.layout === "board"
+      ? "boards"
+      : "roadmaps"
     : selection.project
       ? "tasks"
       : selection.goals
@@ -555,9 +592,37 @@ function PageStatus({
       )}
       {page === undefined && <p role="status">Loading…</p>}
       {page === null && <p role="alert">Couldn’t load {list}. Try refreshing.</p>}
-      {page?.kind !== "board" && page?.total === 0 && <p className="empty">{empty[list]}</p>}
+      {!selection.view && page?.total === 0 && <p className="empty">{empty[list]}</p>}
     </>
   );
+}
+
+function useViewActions(
+  account: Account,
+  recheck: () => void,
+  selection: Selection,
+  select: Dispatch<SetStateAction<Selection>>
+) {
+  const { moving: boardMove, move } = useBoardMove(account, recheck, (revision, notice) => {
+    select((current) => (current === selection ? { ...current, revision, notice } : current));
+  });
+  const dates = useRoadmapDates(account, recheck, (revision, saved) => {
+    select((current) =>
+      current === selection ? { ...current, revision, saved: saved ?? current.saved } : current
+    );
+  });
+  const moving = boardMove || dates.saving;
+  const [online, setOnline] = useState(navigator.onLine);
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine);
+    window.addEventListener("offline", update);
+    window.addEventListener("online", update);
+    return () => {
+      window.removeEventListener("offline", update);
+      window.removeEventListener("online", update);
+    };
+  }, []);
+  return { moving, move, dates, online };
 }
 
 function Reader({
@@ -576,13 +641,11 @@ function Reader({
   const [selection, select] = useState<Selection>({ offset: 0 });
   const [editing, edit] = useState<Edit>();
   const [adding, add] = useState(false);
-  const { moving, move } = useBoardMove(account, recheck, (revision, notice) => {
-    select((current) => (current === selection ? { ...current, revision, notice } : current));
-  });
+  const { moving, move, dates, online } = useViewActions(account, recheck, selection, select);
   const [draft, setDraft] = useState("");
   const [review, setReview] = useState(false);
   const verified = !checking;
-  const { page, unavailable, board, large, dirty } = useReaderPage({
+  const { page, unavailable, savedView, currentRoadmap, large, busy } = useReaderPage({
     moving,
     account,
     selection,
@@ -594,6 +657,7 @@ function Reader({
   });
   const { project, goal, goals } = selection;
   const title = project?.title ?? goal?.title ?? (goals ? "Goals" : "Projects");
+  const locked = busy || !online;
   const refresh = () => select((current) => ({ ...current, notice: undefined }));
 
   function backToProjects() {
@@ -641,10 +705,15 @@ function Reader({
       />
       {selection.notice && !moving && <p role="alert">{selection.notice}</p>}
       <PageStatus page={page} selection={selection} unavailable={unavailable} large={large} />
-      {board && <StatusBoard board={board} busy={moving || page !== board || dirty} move={move} />}
+      {savedView && !online && <ConnectionStatus availability={{ status: "offline" }} />}
+      {savedView?.kind === "board" && <StatusBoard board={savedView} busy={locked} move={move} />}
+      {savedView?.kind === "roadmap" && (
+        <ProjectRoadmap roadmap={savedView} busy={locked} editor={dates} />
+      )}
+      <RoadmapEditor current={currentRoadmap} editor={dates} online={online} />
       <DirectoryCards page={page} goal={goal} select={select} />
       <TaskCards page={page} edit={edit} />
-      {page && !selection.board && (
+      {page && !selection.layout && (
         <Pagination total={page.total} selection={selection} select={select} />
       )}
     </main>
