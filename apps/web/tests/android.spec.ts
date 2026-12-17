@@ -683,7 +683,12 @@ test("Android edits all four fields and verifies an uncertain save without repla
 }) => {
   const writes: object[] = [];
   let current = details();
-  const patch = { title: "Reserve tickets", description: "", priority: "urgent", status: "done" };
+  const patch = {
+    title: "Reserve tickets",
+    description: "",
+    priority: "urgent",
+    status: "done",
+  } as const;
   await bridge(page, (name, args) => {
     switch (name) {
       case "plugin:reader|restore":
@@ -1491,41 +1496,80 @@ test.describe("Android Board touch", () => {
     const done = page.getByRole("region", { name: "Done" });
     const card = progress.getByText(task.title, { exact: true });
     const preview = page.locator(".drag-preview");
+    const scroller = page.locator(".board");
+
+    async function expectSnap(lane: Locator) {
+      await expect
+        .poll(() =>
+          lane.evaluate((column) => {
+            const board = column.closest(".board");
+            if (!board) throw new Error("Missing Board");
+            return Math.abs(
+              column.getBoundingClientRect().left - board.getBoundingClientRect().left
+            );
+          })
+        )
+        .toBeLessThanOrEqual(1);
+    }
+
+    async function hit(target: Locator) {
+      const point = await center(target);
+      expect(
+        await target.evaluate(
+          (element, { x, y }) => element.contains(document.elementFromPoint(x, y)),
+          point
+        )
+      ).toBe(true);
+      return point;
+    }
+
+    async function holdCard() {
+      await expectSnap(progress);
+      const point = await hit(card);
+      await touch("touchStart", point);
+      await expect(preview).toHaveText(task.title);
+      return point;
+    }
+
+    async function dragToDone(y: number) {
+      const frame = await scroller.boundingBox();
+      if (!frame) throw new Error("Missing Board");
+      await touch("touchMove", { x: frame.x + frame.width - 12, y });
+      await expectSnap(done);
+      await expect(done.getByRole("heading")).toBeInViewport({ ratio: 0.9 });
+    }
+
     const first = todo.locator(".task-card").first();
     await expect(first).toBeInViewport();
     const { y } = await center(first);
+    await scroller.evaluate((element) => {
+      element.addEventListener("scrollend", () => element.setAttribute("data-swipe-ended", ""), {
+        once: true,
+      });
+    });
     await touch("touchStart", { x: 278, y });
     for (const x of [234, 187, 136, 88, 42]) await touch("touchMove", { x, y });
     await touch("touchEnd");
+    await expect(scroller).toHaveAttribute("data-swipe-ended", "");
+    await expectSnap(progress);
     await expect(card).toBeInViewport({ ratio: 0.9 });
     await expect(preview).toHaveCount(0);
 
-    const point = await center(card);
-    await touch("touchStart", point);
-    await expect(preview).toHaveText(task.title);
+    await holdCard();
     await touch("touchEnd");
     await expect(preview).toHaveCount(0);
     expect(writes).toEqual([]);
 
-    await touch("touchStart", point);
-    await expect(preview).toHaveText(task.title);
-    const boardBox = await page.locator(".board").boundingBox();
-    if (!boardBox) throw new Error("Missing Board");
-    const edge = { x: boardBox.x + boardBox.width - 12, y: point.y };
-    await touch("touchMove", edge);
-    await expect(done.getByRole("heading")).toBeInViewport({ ratio: 0.9 });
+    await dragToDone((await holdCard()).y);
     await touch("touchCancel");
     await expect(preview).toHaveCount(0);
     expect(writes).toEqual([]);
 
     await page.getByRole("button", { name: "Previous column" }).tap();
     await expect(card).toBeInViewport({ ratio: 0.9 });
-    await touch("touchStart", await center(card));
-    await expect(preview).toHaveText(task.title);
-    await touch("touchMove", edge);
-    await expect(done.getByRole("heading")).toBeInViewport({ ratio: 0.9 });
+    await dragToDone((await holdCard()).y);
     expect(writes).toEqual([]);
-    await touch("touchMove", { x: point.x, y: point.y });
+    await touch("touchMove", await hit(done.getByRole("heading")));
     await touch("touchEnd");
     await expect(done.getByText(task.title, { exact: true })).toBeInViewport();
     expect(writes).toEqual([
@@ -1542,10 +1586,12 @@ test.describe("Android Board touch", () => {
 
     const previous = page.getByRole("button", { name: "Previous column" });
     await previous.tap();
+    await expectSnap(progress);
     await previous.tap();
+    await expectSnap(todo);
     const peer = todo.getByText("Task 2", { exact: true });
     await expect(peer).toBeInViewport({ ratio: 0.9 });
-    const start = await center(peer);
+    const start = await hit(peer);
     const scrollTop = await page.evaluate(() => window.scrollY);
     await touch("touchStart", start);
     for (const dy of [35, 80, 125]) await touch("touchMove", { x: start.x, y: start.y - dy });
