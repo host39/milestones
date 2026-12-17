@@ -9,6 +9,8 @@ license.workspace = true
 default-run = "server"
 
 [features]
+# Optional official ID token exchange. Runtime activation requires AUTH_METHODS including oidc.
+oidc = ["rsauth/oidc"]
 # Builds the optional AWS Lambda entrypoint (`src/bin/lambda.rs`). See docs/deployment-lambda.md.
 lambda = ["dep:lambda_http"]
 

@@ -28,9 +28,6 @@ const LOGIN_FINISH: &str = "/web/api/auth/opaque/login/finish";
 const PROJECTS: &str = "/web/api/v1/projects?limit=0";
 
 async fn browser(mfa: bool) -> (Router, String, Arc<MemoryStore>) {
-    let mut config = config();
-    config.web_origin = Some(SITE.parse().expect("origin"));
-    config.cors_allowed_origins.push(".example.org".to_owned());
     let setup = RandomTokens.issue().0;
     let mut builder = AuthConfig::builder()
         .setup_token(setup.expose())
@@ -49,26 +46,30 @@ async fn browser(mfa: bool) -> (Router, String, Arc<MemoryStore>) {
         );
     }
     let fakes = Fakes::new();
+    let router = browser_with(builder.build().expect("test config"), &fakes).await;
+    (router, setup.expose().to_owned(), fakes.store)
+}
+
+async fn browser_with(settings: AuthConfig, fakes: &Fakes) -> Router {
+    let mut config = config();
+    config.web_origin = Some(SITE.parse().expect("origin"));
+    config.cors_allowed_origins.push(".example.org".to_owned());
     let mut ports = fakes.ports();
     ports.tokens = Arc::new(RandomTokens);
     let auth = RsAuth::builder()
         .ports(ports)
-        .config(builder.build().expect("test config"))
+        .config(settings)
         .build()
         .await
         .expect("provider");
     let db = DbPool::connect_lazy("postgres://postgres:test@127.0.0.1:1/test").expect("test pool");
-    (
-        create_app(AppDependencies {
-            stream_shutdown: Some(Default::default()),
-            config,
-            db,
-            auth,
-            attachments: None,
-        }),
-        setup.expose().to_owned(),
-        fakes.store,
-    )
+    create_app(AppDependencies {
+        stream_shutdown: Some(Default::default()),
+        config,
+        db,
+        auth,
+        attachments: None,
+    })
 }
 
 fn post(path: &str) -> Builder {
@@ -445,6 +446,8 @@ async fn unknown_browser_routes_stay_private() {
         request("GET", "/web/api/auth/sessions"),
         request("GET", "/web/api/v1/unknown"),
         post("/web/api/auth/unknown"),
+        post("/web/api/auth/oidc/session"),
+        post("/web/api/auth/oidc/setup"),
         post("/web/api/auth/opaque/login/finish/"),
         post("/web/api/auth/logout/"),
     ] {
@@ -545,3 +548,7 @@ async fn rejects_ambiguous_or_malformed_credentials() {
             .contains("Max-Age=0")
     );
 }
+
+#[cfg(feature = "oidc")]
+#[path = "oidc.rs"]
+mod oidc;

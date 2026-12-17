@@ -90,12 +90,15 @@ enum Endpoint {
 }
 
 impl Endpoint {
-    fn select(path: &str) -> Option<Self> {
+    fn select(path: &str, method: &Method) -> Option<Self> {
         if path.starts_with("/api/v1/") {
             return Some(Self::Forward);
         }
         match path.strip_prefix("/api/auth/")? {
             "opaque/login/finish" => Some(Self::Login),
+            // RSAuth mounts this route only for an enabled issuer. Its sole success is a
+            // 200 SignInResponse. In particular the first-admin setup route stays private.
+            "oidc/session" if *method == Method::POST => Some(Self::Verify),
             "opaque/register/finish" => Some(Self::Register),
             "mfa/verify" | "mfa/webauthn/finish" => Some(Self::Verify),
             "mfa/totp/confirm" => Some(Self::Confirm),
@@ -116,7 +119,7 @@ impl Endpoint {
 }
 
 async fn dispatch(mut request: Request, next: Next) -> Response {
-    let Some(endpoint) = Endpoint::select(request.uri().path()) else {
+    let Some(endpoint) = Endpoint::select(request.uri().path(), request.method()) else {
         return not_found().await;
     };
     if request.headers().contains_key(AUTHORIZATION) {
