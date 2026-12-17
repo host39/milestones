@@ -87,6 +87,20 @@ const COLLECTIONS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "viewWipLimits",
+        r#"SELECT row_to_json(item)::text FROM (
+        SELECT l.project_id AS "projectId", l.view_id AS "viewId", l.lane_kind AS "laneKind",
+          NULLIF(l.lane_id, '00000000-0000-0000-0000-000000000000'::uuid) AS "laneId",
+          l.max_items AS "maxItems"
+        FROM board_wip_limits l
+        JOIN records v ON v.owner_id = l.owner_id AND v.id = l.view_id
+          AND v.kind = 'project_view' AND v.deleted_at IS NULL
+        JOIN records p ON p.owner_id = l.owner_id AND p.id = l.project_id
+          AND p.kind = 'project' AND p.deleted_at IS NULL
+        WHERE l.owner_id = $1 AND ($2::uuid[] IS NULL OR l.project_id = ANY($2))
+        ORDER BY l.view_id, l.lane_kind, l.lane_id) item"#,
+    ),
+    (
         "tasks",
         records!(
             "work_items",

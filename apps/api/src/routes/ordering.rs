@@ -1,3 +1,5 @@
+mod wip;
+
 use axum::Json;
 use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::response::IntoResponse;
@@ -25,6 +27,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(list))
         .routes(routes!(move_task))
         .routes(routes!(move_column))
+        .merge(wip::router())
 }
 
 fn movement(task_id: Uuid, input: MoveTaskRequest) -> DomainResult<TaskMove> {

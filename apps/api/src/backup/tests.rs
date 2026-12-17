@@ -717,6 +717,35 @@ fn board_columns_refer_to_an_eligible_field_in_the_exported_project() {
 }
 
 #[test]
+fn board_wip_rejects_duplicate_lanes_and_nonlocal_boards() {
+    let mut rows = merge_rows();
+    rows["views"][0]["layout"] = json!("board");
+    rows["viewWipLimits"] = json!([{
+        "projectId":key(1), "viewId":rows["views"][0]["id"],
+        "laneKind":"todo", "laneId":null, "maxItems":0,
+    }]);
+    let check = |rows: &Value| preview(Cursor::new(package(rows, |_| {}, None)));
+    assert!(check(&rows).is_ok());
+    for (path, value) in [
+        ("/viewWipLimits/0/projectId", json!(key(60))),
+        ("/viewWipLimits/0/viewId", json!(key(60))),
+        ("/viewWipLimits/0/maxItems", json!(100001)),
+        ("/viewWipLimits/0/laneKind", json!("unassigned")),
+        ("/views/0/layout", json!("table")),
+    ] {
+        let mut invalid = rows.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        assert_eq!(check(&invalid), Err(PreviewError::Data), "{path}");
+    }
+    let duplicate = rows["viewWipLimits"][0].clone();
+    rows["viewWipLimits"]
+        .as_array_mut()
+        .unwrap()
+        .push(duplicate);
+    assert_eq!(check(&rows), Err(PreviewError::Data));
+}
+
+#[test]
 fn roadmap_sources_require_scoped_date_fields() {
     let mut rows = merge_rows();
     let at = "2024-02-01T00:00:00Z";

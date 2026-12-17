@@ -10,7 +10,8 @@ pub mod ports;
 pub mod shared;
 
 pub use crate::domains::backups::{
-    BackupEvent, BackupField, BackupProjects, BackupRank, BackupTombstone, MergeDraft, MergePlan,
+    BackupEvent, BackupField, BackupProjects, BackupRank, BackupTombstone, BackupWipLimit,
+    MergeDraft, MergePlan,
 };
 pub use crate::domains::hierarchy::{
     Activity, ActivityAction, Attachment, AttachmentFields, AttachmentRepository,
@@ -19,16 +20,17 @@ pub use crate::domains::hierarchy::{
     DependencyService, DependencyTarget, Edit, Estimate, FieldChange, FieldConversion, FieldOption,
     FieldPatch, FieldRepository, FieldService, FieldType, FieldValue, Goal, GoalPatch,
     GoalRepository, GoalService, Iteration, IterationBatch, Label, LabelAssignment, LabelFields,
-    LabelPatch, LabelRepository, LabelScope, LabelService, MAX_CONVERSION_VALUES, NewField,
-    NewView, OptionInput, Placement, Presentation, Priority, Progress, Project, ProjectCounts,
-    ProjectField, ProjectFields, ProjectHeader, ProjectPatch, ProjectRepository, ProjectScope,
-    ProjectService, ProjectStatus, ProjectView, Record, Schedule, SearchHit, SearchQuery,
-    SearchRepository, SearchService, SearchTarget, Subtask, Task, TaskBatch, TaskComparison,
-    TaskDateField, TaskDateTest, TaskDetails, TaskFilter, TaskFilterClause, TaskFilterError,
-    TaskFilterPredicate, TaskIteration, TaskMove, TaskNameTest, TaskPositions, TaskSort,
-    TaskSortField, TaskStatus, ViewChange, ViewFilter, ViewLayout, ViewPatch, ViewRepository,
-    ViewService, ViewSort, WeightedProgress, WorkFields, WorkHeader, WorkParent, WorkPatch,
-    WorkRepository, WorkScope, WorkService, search_words, title_key,
+    LabelPatch, LabelRepository, LabelScope, LabelService, MAX_CONVERSION_VALUES, MAX_WIP_COLUMNS,
+    MAX_WIP_ITEMS, NewField, NewView, OptionInput, Placement, Presentation, Priority, Progress,
+    Project, ProjectCounts, ProjectField, ProjectFields, ProjectHeader, ProjectPatch,
+    ProjectRepository, ProjectScope, ProjectService, ProjectStatus, ProjectView, Record, Schedule,
+    SearchHit, SearchQuery, SearchRepository, SearchService, SearchTarget, Subtask, Task,
+    TaskBatch, TaskComparison, TaskDateField, TaskDateTest, TaskDetails, TaskFilter,
+    TaskFilterClause, TaskFilterError, TaskFilterPredicate, TaskIteration, TaskMove, TaskNameTest,
+    TaskPositions, TaskSort, TaskSortField, TaskStatus, ViewChange, ViewFilter, ViewLayout,
+    ViewPatch, ViewRepository, ViewService, ViewSort, WeightedProgress, WipLane, WipLimit,
+    WorkFields, WorkHeader, WorkParent, WorkPatch, WorkRepository, WorkScope, WorkService,
+    search_words, title_key,
 };
 // Ports (interfaces implemented by adapters in other crates)
 pub use crate::domains::hierarchy::ChangeRepository;

@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use crate::{
     ColumnLane, DomainResult, Edit, NewView, PaginatedResult, PaginationOptions, ProjectView,
-    TaskMove, ViewChange, ViewFilter, WorkHeader,
+    TaskMove, ViewChange, ViewFilter, WipLimit, WorkHeader,
 };
 
 #[async_trait]
@@ -30,6 +30,20 @@ pub trait ViewRepository: Send + Sync {
         movement: TaskMove,
         lane: ColumnLane,
     ) -> DomainResult<ProjectView>;
+
+    async fn wip_status(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        filter: ViewFilter,
+    ) -> DomainResult<(i64, Vec<(WipLimit, u64)>)>;
+    async fn replace_wip(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        limits: Vec<WipLimit>,
+    ) -> DomainResult<i64>;
 
     async fn list(
         &self,

@@ -260,7 +260,22 @@ impl ProjectView {
         )
     }
 
-    pub fn advance_order(&mut self, edit: Edit) -> DomainResult<()> {
+    pub fn require_board(&self) -> DomainResult<()> {
+        if self.layout != ViewLayout::Board {
+            return Err(DomainError::business_rule(
+                "Choose a Board view for column limits.",
+                "VIEW_LAYOUT",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn check_revision(&self, edit: Edit) -> DomainResult<()> {
+        self.record.checked(edit, false)?;
+        Ok(())
+    }
+
+    pub fn advance_revision(&mut self, edit: Edit) -> DomainResult<()> {
         self.record = self.record.checked(edit, true)?;
         Ok(())
     }

@@ -5,6 +5,7 @@
 mod filter;
 mod sort;
 mod sql;
+pub(super) mod wip;
 
 use milestones_core::{
     ColumnLane, ColumnValue, DomainError, DomainResult, Edit, FieldValue, PaginatedResult,
@@ -258,7 +259,7 @@ macro_rules! ordering {
                 };
                 let status = lane.status;
                 if Self::write_order(&mut tx, project, edit, movement, lane).await? {
-                    view.advance_order(edit)?;
+                    view.advance_revision(edit)?;
                     Self::save_record(&mut tx, edit, &view).await?;
                     if let Some(column) = column {
                         let value = column_value(column);

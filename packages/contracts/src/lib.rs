@@ -63,5 +63,6 @@ pub use crate::task::{
 };
 pub use crate::view::{
     BoardColumnValueDto, CreateViewRequest, MoveBoardTaskRequest, MoveTaskRequest,
-    PatchViewRequest, SortDirectionDto, TaskSortDto, TaskSortFieldDto, ViewDto, ViewLayoutDto,
+    PatchViewRequest, ReplaceWipLimitsRequest, SortDirectionDto, TaskSortDto, TaskSortFieldDto,
+    ViewDto, ViewLayoutDto, WipLaneDto, WipLimitDto, WipStatusDto,
 };

@@ -5,7 +5,7 @@ use uuid::Uuid;
 use crate::domains::hierarchy::services::instant;
 use crate::{
     ColumnLane, DomainError, DomainResult, Edit, NewView, PaginatedResult, PaginationOptions,
-    ProjectView, TaskMove, ViewChange, ViewFilter, ViewRepository, WorkHeader,
+    ProjectView, TaskMove, ViewChange, ViewFilter, ViewRepository, WipLimit, WorkHeader,
 };
 
 pub struct ViewService {
@@ -55,6 +55,30 @@ impl ViewService {
             ..edit
         };
         self.views.move_column(project, edit, movement, lane).await
+    }
+
+    pub async fn wip_status(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        filter: ViewFilter,
+    ) -> DomainResult<(i64, Vec<(WipLimit, u64)>)> {
+        self.views.wip_status(owner, project, view, filter).await
+    }
+
+    pub async fn replace_wip(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        mut limits: Vec<WipLimit>,
+    ) -> DomainResult<i64> {
+        WipLimit::validate(&mut limits)?;
+        let edit = Edit {
+            at: instant(edit.at)?,
+            ..edit
+        };
+        self.views.replace_wip(project, edit, limits).await
     }
 
     pub async fn list(

@@ -1,7 +1,7 @@
 //! Serialize membership and definition changes on the live project record.
 //! Read archive state in a fresh statement after waiting for the project lock.
 mod conversion;
-mod sql;
+pub(crate) mod sql;
 
 use crate::repositories::activity::activity_error;
 use crate::repositories::record::{HeaderRow, rgb, stale};
@@ -388,6 +388,39 @@ macro_rules! field_repository {
                 Ok(())
             }
 
+            async fn check_wip_options(
+                tx: &mut Transaction<'_, $db>,
+                owner: Uuid,
+                project: Uuid,
+                field: Uuid,
+                current: &[FieldOption],
+                next: &[FieldOption],
+            ) -> DomainResult<()> {
+                let removed = current.iter()
+                    .filter(|option| !next.iter().any(|choice| choice.id == option.id))
+                    .map(|option| option.id).collect::<Vec<_>>();
+                if removed.is_empty() {
+                    return Ok(());
+                }
+                let mut query = QueryBuilder::<$db>::new(
+                    "SELECT EXISTS (SELECT 1 FROM board_wip_limits l
+                    JOIN project_views v ON v.owner_id=l.owner_id AND v.project_id=l.project_id AND v.id=l.view_id
+                    JOIN records r ON r.owner_id=v.owner_id AND r.id=v.id AND r.kind=v.kind AND r.deleted_at IS NULL
+                    WHERE l.lane_kind='single_select' AND l.owner_id=",
+                );
+                query.push_bind(owner).push(" AND l.project_id=").push_bind(project)
+                    .push(" AND v.board_column_field_id=").push_bind(field).push(" AND l.lane_id IN (");
+                let mut ids = query.separated(", ");
+                for id in removed {
+                    ids.push_bind(id);
+                }
+                ids.push_unseparated("))");
+                if query.build_query_scalar::<bool>().persistent(false).fetch_one(&mut **tx).await.map_err(write_error)? {
+                    return Err(DomainError::business_rule("Clear the column's WIP limit before removing the option.", "FIELD_IN_USE"));
+                }
+                Ok(())
+            }
+
             async fn save_field(
                 tx: &mut Transaction<'_, $db>,
                 edit: Edit,
@@ -603,6 +636,7 @@ macro_rules! field_repository {
                     Self::load_options(&mut tx, edit.owner, project, edit.id).await?;
                 let (next, options) = field.replace_options(edit, &current, &used, input)?;
                 if next.revision() != edit.expected_revision {
+                    Self::check_wip_options(&mut tx, edit.owner, project, edit.id, &current, &options).await?;
                     Self::save_field(&mut tx, edit, &next).await?;
                     sqlx::query(sql::RETIRE)
                         .bind(edit.owner)

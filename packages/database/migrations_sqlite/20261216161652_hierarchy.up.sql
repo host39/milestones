@@ -227,6 +227,18 @@ CREATE INDEX project_views_order_idx ON project_views (owner_id, project_id, sor
 CREATE INDEX project_views_board_field_idx ON project_views (owner_id, project_id, board_column_field_id)
   WHERE board_column_field_id IS NOT NULL;
 
+CREATE TABLE board_wip_limits (
+  max_items integer NOT NULL CHECK (max_items BETWEEN 0 AND 100000),
+  owner_id BLOB NOT NULL,
+  project_id BLOB NOT NULL,
+  view_id BLOB NOT NULL,
+  lane_id BLOB NOT NULL,
+  lane_kind text NOT NULL CHECK (lane_kind IN ('todo','in_progress','done','single_select','iteration','unassigned')),
+  CHECK ((lane_id <> zeroblob(16)) = (lane_kind IN ('single_select','iteration'))),
+  PRIMARY KEY (owner_id, project_id, view_id, lane_kind, lane_id),
+  FOREIGN KEY (owner_id, project_id, view_id) REFERENCES project_views (owner_id, project_id, id)
+) STRICT;
+
 CREATE TABLE work_items (
     id BLOB NOT NULL PRIMARY KEY,
     owner_id BLOB NOT NULL,

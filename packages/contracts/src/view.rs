@@ -229,6 +229,57 @@ pub struct MoveBoardTaskRequest {
     pub value: Option<BoardColumnValueDto>,
 }
 
+/// A lane in a default Status Board or in its selected custom field.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum WipLaneDto {
+    #[schema(max_properties = 2)]
+    Status { status: crate::TaskStatusDto },
+    #[schema(max_properties = 2)]
+    SingleSelect {
+        #[schema(format = "uuid")]
+        id: String,
+    },
+    #[schema(max_properties = 2)]
+    Iteration {
+        #[schema(format = "uuid")]
+        id: String,
+    },
+    #[schema(max_properties = 1)]
+    Unassigned,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WipLimitDto {
+    #[serde(with = "crate::object")]
+    #[cfg_attr(test, ts(as = "_"))]
+    pub lane: WipLaneDto,
+    #[schema(maximum = 100_000)]
+    pub max_items: u32,
+}
+
+/// Replace configured column limits. Omitted lanes are uncapped.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceWipLimitsRequest {
+    #[schema(max_items = 100)]
+    pub limits: Vec<WipLimitDto>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WipStatusDto {
+    pub lane: WipLaneDto,
+    pub max_items: u32,
+    pub count: u64,
+    pub warning: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

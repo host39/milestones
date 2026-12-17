@@ -3,7 +3,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use milestones_core::{FieldType, FieldValue, Iteration, TaskFilter};
+use milestones_core::{
+    FieldType, FieldValue, Iteration, MAX_WIP_COLUMNS, MAX_WIP_ITEMS, TaskFilter, WipLane, WipLimit,
+};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -20,10 +22,14 @@ pub(super) struct FieldIndex {
     values: HashSet<(Uuid, Uuid)>,
     options: HashMap<Uuid, Uuid>,
     iterations: HashMap<Uuid, Uuid>,
+    boards: HashMap<Uuid, (Uuid, Option<Uuid>)>,
+    limits: HashMap<Uuid, LaneKeys>,
     calendar: Option<Calendar>,
     last_group: Option<(Uuid, Uuid)>,
     names: HashSet<String>,
 }
+
+type LaneKeys = HashSet<(&'static str, Uuid)>;
 
 struct Calendar {
     group: (Uuid, Uuid),
@@ -59,6 +65,7 @@ impl FieldIndex {
                 self.fields.insert(field, (project, field_type));
             }
             "views" => self.view(row)?,
+            "viewWipLimits" => self.wip(row)?,
             "tasks" => self.task(row)?,
             "fieldOptions" | "fieldIterations" | "fieldValues" => {
                 let project = id(row["projectId"].as_str()?)?;
@@ -83,7 +90,7 @@ impl FieldIndex {
         Some(())
     }
 
-    fn view(&self, row: &Row) -> Option<()> {
+    fn view(&mut self, row: &Row) -> Option<()> {
         let project = id(row["projectId"].as_str()?)?;
         let layout = row["layout"].as_str()?;
         for (key, required_layout, kinds) in [
@@ -103,6 +110,14 @@ impl FieldIndex {
                 }
             }
         }
+        if layout == "board" {
+            let selected = match row["boardColumnFieldId"].as_str() {
+                Some(field) => Some(id(field)?),
+                None => None,
+            };
+            self.boards
+                .insert(id(row["id"].as_str()?)?, (project, selected));
+        }
         self.view_filter(row)
     }
 
@@ -114,6 +129,23 @@ impl FieldIndex {
             .number_fields()
             .iter()
             .all(|field| self.fields.get(field) == Some(&(project, FieldType::Number)))
+            .then_some(())
+    }
+
+    fn wip(&mut self, row: &Row) -> Option<()> {
+        let view = id(row["viewId"].as_str()?)?;
+        let &(project, selected) = self.boards.get(&view)?;
+        let lane = parse_wip(row)?.lane;
+        if id(row["projectId"].as_str()?)? != project || !lane.supports(selected.is_some()) {
+            return None;
+        }
+        let field = match lane {
+            WipLane::SingleSelect(option) => Some(*self.options.get(&option)?),
+            WipLane::Iteration(cycle) => Some(*self.iterations.get(&cycle)?),
+            _ => selected,
+        };
+        let limits = self.limits.entry(view).or_default();
+        (field == selected && limits.len() < MAX_WIP_COLUMNS && limits.insert(lane.key()))
             .then_some(())
     }
 
@@ -196,6 +228,18 @@ impl FieldIndex {
             _ => Some(()),
         }
     }
+}
+
+pub(super) fn parse_wip(row: &Row) -> Option<WipLimit> {
+    let lane_id = match row["laneId"].as_str() {
+        Some(value) => id(value)?,
+        None => Uuid::nil(),
+    };
+    let max_items = u32::try_from(row["maxItems"].as_u64()?).ok()?;
+    (max_items <= MAX_WIP_ITEMS).then_some(WipLimit {
+        lane: WipLane::from_key(row["laneKind"].as_str()?, lane_id)?,
+        max_items,
+    })
 }
 
 pub(super) fn parse_iteration(row: &Row) -> Option<Iteration> {

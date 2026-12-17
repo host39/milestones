@@ -209,6 +209,18 @@ CREATE INDEX project_views_board_field_idx ON project_views (owner_id, project_i
   WHERE board_column_field_id IS NOT NULL;
 
 -- Only a task in this project can be a parent. A subtask can never be the parent of a row.
+CREATE TABLE board_wip_limits (
+  max_items integer NOT NULL CHECK (max_items BETWEEN 0 AND 100000),
+  owner_id uuid NOT NULL,
+  project_id uuid NOT NULL,
+  view_id uuid NOT NULL,
+  lane_id uuid NOT NULL,
+  lane_kind text NOT NULL CHECK (lane_kind IN ('todo','in_progress','done','single_select','iteration','unassigned')),
+  CHECK ((lane_id <> '00000000-0000-0000-0000-000000000000') = (lane_kind IN ('single_select','iteration'))),
+  PRIMARY KEY (owner_id, project_id, view_id, lane_kind, lane_id),
+  FOREIGN KEY (owner_id, project_id, view_id) REFERENCES project_views (owner_id, project_id, id)
+);
+
 CREATE TABLE work_items (
   estimate_points double precision CHECK (estimate_points BETWEEN 0 AND 100000),
   tracked_minutes bigint CHECK (tracked_minutes BETWEEN 0 AND 4294967295),
