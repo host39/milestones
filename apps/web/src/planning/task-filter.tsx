@@ -33,7 +33,7 @@ export function TaskFilter({ query, error, disabled, apply }: Props) {
   const hint = useId();
   if (lastQuery !== query) {
     setLastQuery(query);
-    setDraft(query);
+    if (draft === lastQuery) setDraft(query);
   }
 
   useEffect(() => {
@@ -50,7 +50,10 @@ export function TaskFilter({ query, error, disabled, apply }: Props) {
         className="filter-row"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!disabled && draft.trim() !== query) apply(draft.trim());
+          const next = draft.trim();
+          if (disabled || next === query) return;
+          setDraft(next);
+          apply(next);
         }}
       >
         <label className="filter-bar">

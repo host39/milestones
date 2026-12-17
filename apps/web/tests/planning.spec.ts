@@ -120,11 +120,26 @@ test("refreshes signed-in planning from streamed changes without replacing draft
     const root = page.locator("html");
     let stored = task;
     let reads = 0;
+    let failNextRead = false;
+    let savedFilter = "";
     await page.route(viewTasksPath, async (route) => {
       const snapshot = stored;
       if (++reads === 1) await releaseRead.promise;
+      if (failNextRead) {
+        failNextRead = false;
+        return route.fulfill({ status: 503 });
+      }
       await route.fulfill(taskList([snapshot]));
     });
+    await page.route(`${projectPath}/views?*`, (route) =>
+      route.fulfill(
+        list(
+          projectViews(project.id).map((item) =>
+            item.id === viewIds.table ? { ...item, filter: savedFilter } : item
+          )
+        )
+      )
+    );
     const write = Promise.withResolvers<string | undefined>();
     await page.route(`${projectPath}/tasks/${task.id}`, async (route) => {
       expect(route.request().method()).toBe("PATCH");
@@ -149,6 +164,8 @@ test("refreshes signed-in planning from streamed changes without replacing draft
       "event: cursor\ndata: 9007199254740992\n\nevent: cursor\ndata: invalid\n\n"
     );
     await expect(root).toHaveAttribute("data-stream-deliveries", "3");
+    const filter = page.getByRole("searchbox", { name: "Filter tasks" });
+    await filter.fill("status:done");
     await button(page, stored.title).click();
     expect(reads).toBe(2);
 
@@ -157,6 +174,7 @@ test("refreshes signed-in planning from streamed changes without replacing draft
     await button(page, "Save Changes").click();
     expect(await write.promise).toBe('"13"');
     stored = { ...stored, title: "Tickets confirmed", revision: "14" };
+    savedFilter = "status:todo";
     connections[1].write("event: cursor\ndata: 9007199254740993\n\n");
     await expect(root).toHaveAttribute("data-stream-deliveries", "4");
     await expect(dialog.getByLabel("Task title")).toHaveValue("Private unsaved title");
@@ -164,13 +182,25 @@ test("refreshes signed-in planning from streamed changes without replacing draft
     releaseWrite.resolve();
     await expect(dialog.getByRole("alert")).toContainText("task changed");
     await expect(dialog.getByLabel("Task title")).toHaveValue("Private unsaved title");
+    failNextRead = true;
     await button(page, "Cancel").click();
+    await expect(page.getByRole("alert")).toContainText("items may be out of date");
+    connections[1].write("event: cursor\ndata: 9007199254740993\n\n");
+    await expect(root).toHaveAttribute("data-stream-deliveries", "5");
     await expect(button(page, stored.title)).toBeVisible();
-    expect(reads).toBe(3);
+    expect(reads).toBe(4);
+    await expect(filter).toHaveValue("status:done");
+
+    await button(page, "Apply").click();
+    await expect(page).toHaveURL(/filter=status%3Adone/);
+    await button(page, "Clear").click();
+    await expect(filter).toHaveValue("");
+    await filter.fill("status:done");
 
     await page.getByRole("link", { name: "Board" }).click();
     await expect.poll(() => connections[1].destroyed).toBe(true);
     await expect.poll(() => connections.length).toBe(3);
+    await expect(filter).toHaveValue("");
     await button(page, "Casey Chen menu").click();
     await page.route("**/web/api/auth/me", (route) => route.fulfill({ status: 401 }));
     await page.route("**/web/api/auth/logout", (route) => route.fulfill({ status: 204 }));
@@ -197,7 +227,7 @@ test("refreshes signed-in planning from streamed changes without replacing draft
   }
 });
 
-test("a terminal stream error rechecks the session without dropping the signed-in workspace", async ({
+test("recovers from terminal stream errors without dropping the signed-in workspace", async ({
   page,
 }) => {
   let checks = 0;
@@ -205,15 +235,23 @@ test("a terminal stream error rechecks the session without dropping the signed-i
     route.fulfill(++checks === 1 ? { json: { data: user } } : { status: 503 })
   );
   let connections = 0;
+  let stored = task;
   await page.route("**/web/api/v1/changes/stream", (route) => {
-    connections++;
-    return route.fulfill({ status: 429 });
+    if (++connections === 1) return route.fulfill({ status: 429 });
+    if (connections === 2) return route.fulfill({ status: 503 });
+    stored = { ...task, title: "Train booking updated", revision: "13" };
+    return route.fulfill({
+      contentType: "text/event-stream",
+      body: "retry: 60000\n\nevent: cursor\ndata: 42\n\n",
+    });
   });
-  await page.route(viewTasksPath, (route) => route.fulfill(taskList([task])));
+  await page.route(viewTasksPath, (route) => route.fulfill(taskList([stored])));
   await page.goto(view);
   await expect.poll(() => checks).toBe(2);
   await expect(button(page, task.title)).toBeVisible();
-  expect(connections).toBe(1);
+  await expect(button(page, "Train booking updated")).toBeVisible();
+  expect(connections).toBe(3);
+  expect(checks).toBe(2);
 });
 
 test("creates linked items, reopens the project on reload and signs out on a phone", async ({
