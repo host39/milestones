@@ -24,7 +24,7 @@ import {
   setRoadmapTaskDates,
   type TaskSelection,
 } from "@web/api/planning";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
 type ReadPage<T> = (
   page: { limit: number; offset: number },
@@ -240,11 +240,19 @@ export function usePlanning(
   const [data, setData] = useState<Awaited<ReturnType<typeof load>>>();
   const [status, setStatus] = useState<"loading" | "ready" | "saving" | "failed">("loading");
   const [invalidated, setInvalidated] = useState(false);
+  const [failedReads, setFailedReads] = useState(0);
   const pending = useRef<AbortController | null>(null);
-  const invalidate = useCallback(() => setInvalidated(true), []);
+  const received = useRef(0);
+  const covered = useRef(0);
+  const invalidate = useCallback(() => {
+    received.current++;
+    setInvalidated(true);
+  }, []);
 
   const expire = useCallback(() => {
+    covered.current = received.current;
     setInvalidated(false);
+    setFailedReads(0);
     setData(undefined);
     setStatus("failed");
     recheck();
@@ -254,7 +262,7 @@ export function usePlanning(
     pending.current?.abort();
     const request = new AbortController();
     pending.current = request;
-    setInvalidated(false);
+    const generation = received.current;
     setStatus("loading");
 
     try {
@@ -262,14 +270,19 @@ export function usePlanning(
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(60000)]);
       const next = await load(projectId, viewId, override, signal, comparison);
       if (request.signal.aborted) return;
+      covered.current = generation;
+      setInvalidated(received.current > generation);
+      setFailedReads(0);
       setData(next);
       setStatus("ready");
       return next;
     } catch (error) {
       if (request.signal.aborted) return;
       request.abort();
-      if (unauthorized(error)) expire();
-      else setStatus("failed");
+      if (unauthorized(error)) return expire();
+      const needsRetry = received.current > covered.current;
+      setFailedReads((count) => (needsRetry ? count + 1 : 0));
+      setStatus("failed");
     } finally {
       if (pending.current === request) pending.current = null;
     }
@@ -280,17 +293,31 @@ export function usePlanning(
     return () => pending.current?.abort();
   }, [refresh]);
 
-  useEffect(() => {
-    // Wait for the current read or write and preserve all editor snapshots.
+  const retryLive = useEffectEvent(() => {
     if (
-      invalidated &&
+      !document.hidden &&
       !pauseLiveRefresh &&
-      status !== "loading" &&
-      status !== "saving" &&
-      !pending.current
+      !pending.current &&
+      received.current > covered.current
     )
       void refresh();
-  }, [invalidated, pauseLiveRefresh, refresh, status]);
+  });
+
+  useEffect(() => {
+    if (!invalidated || pauseLiveRefresh || status === "loading" || status === "saving") return;
+    const delay = failedReads ? Math.min(30_000, 1000 * 2 ** (failedReads - 1)) : 0;
+    let retry: number | undefined;
+    function schedule() {
+      window.clearTimeout(retry);
+      if (!document.hidden) retry = window.setTimeout(retryLive, delay);
+    }
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      window.clearTimeout(retry);
+      document.removeEventListener("visibilitychange", schedule);
+    };
+  }, [failedReads, invalidated, pauseLiveRefresh, status]);
 
   async function saveTaskChange(
     task: TaskDto,
