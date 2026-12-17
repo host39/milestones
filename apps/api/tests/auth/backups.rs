@@ -28,6 +28,7 @@ use rsauth::testing::Fakes;
 use rsauth::{AuthConfig, RsAuth};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -41,6 +42,10 @@ use crate::{PASSWORD, data, request, send, unauthorized};
 const PATH: &str = "/api/v1/backups";
 const AUDIT: &str = "/api/v1/admin/audit";
 const IMAGE: &[u8] = b"raw\0image\xff";
+
+// Separate test routers share one process-wide encryption slot. Lock once per
+// fixture so intentional busy checks can still run inside the protected download.
+static ENCRYPTION_FIXTURE: Mutex<()> = Mutex::const_new(());
 
 pub async fn anonymous(router: &Router, openapi: &Value) {
     assert_eq!(
@@ -388,6 +393,7 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[CONTENT_TYPE], "application/zip");
     assert_eq!(response.headers()[CACHE_CONTROL], "private, no-store");
+    let _encryption = ENCRYPTION_FIXTURE.lock().await;
     let encrypted = protected_download(&owner, &download).await?;
     // Simulate retirement between opening the streams and consuming them.
     retire(&pool, &root, &repo, interrupted.id).await?;
