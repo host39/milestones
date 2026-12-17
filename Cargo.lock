@@ -1371,6 +1371,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "futures-util",
+ "hex",
  "http-body-util",
  "jiff",
  "lambda_http",

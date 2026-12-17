@@ -101,7 +101,7 @@ fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
     }
     assert_eq!(
         manifest["data"]["sha256"],
-        format!("{:x}", Sha256::digest(text.as_bytes()))
+        hex::encode(Sha256::digest(text.as_bytes()))
     );
     assert_eq!(manifest["data"]["size"], text.len());
     let data: Value = serde_json::from_str(&text)?;
@@ -118,7 +118,7 @@ fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
     let photo = &data["attachments"][0];
     let path = format!("attachments/{}.png", photo["id"].as_str().expect("id"));
     assert_eq!(manifest["attachments"][0]["path"], path);
-    assert_eq!(photo["sha256"], format!("{:x}", Sha256::digest(IMAGE)));
+    assert_eq!(photo["sha256"], hex::encode(Sha256::digest(IMAGE)));
     let mut image = Vec::new();
     zip.by_name(&path)?.read_to_end(&mut image)?;
     assert_eq!(image, IMAGE);
