@@ -1,0 +1,284 @@
+//! A merge must consume every collection. Reuse the exact, duplicate-free
+//! preview validation before constructing any domain entities.
+use std::collections::BTreeMap;
+use std::io::{Read, Seek};
+
+use jiff::civil::Date;
+use milestones_core::{
+    BackupEvent, BackupRank, Estimate, Goal, MergeDraft, MergePlan, Presentation, Priority,
+    ProjectFields, ProjectHeader, ProjectStatus, ProjectView, Record, Schedule, SortDirection,
+    TaskDetails, TaskSort, TaskSortField, TaskStatus, ViewLayout, ViewSort, WorkFields, WorkHeader,
+    WorkParent,
+};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::backup::data::{COLLECTIONS, Fields, id};
+use crate::backup::{Preview, PreviewError as Error, checked};
+
+type Row = BTreeMap<String, Value>;
+
+pub(crate) fn plan(input: impl Read + Seek, owner: Uuid) -> Result<(Preview, MergePlan), Error> {
+    let (summary, counts, bytes) = checked(input)?;
+    let supported = [
+        "goals",
+        "projects",
+        "views",
+        "tasks",
+        "viewTaskOrder",
+        "activity",
+    ];
+    let mut total = 0;
+    for (name, count) in counts.0 {
+        let count = count.as_u64().ok_or(Error::Data)?;
+        if count > 0 && !supported.contains(&name.as_str()) {
+            return Err(Error::Unsupported);
+        }
+        total += count;
+    }
+    // Unlike streaming preview, the additive transaction retains its typed
+    // working set and creates search documents for the imported text.
+    if total > 10_000 || bytes.len() > 16 * 1024 * 1024 {
+        return Err(Error::Limit);
+    }
+    let rows: BTreeMap<String, Vec<Fields>> =
+        serde_json::from_slice(&bytes).map_err(|_| Error::Data)?;
+    drop(bytes);
+    let mut draft = MergeDraft::default();
+    for (name, collection) in rows {
+        for Fields(row) in collection {
+            // Match the API's planning input bound before search tokenization.
+            if row
+                .values()
+                .any(|value| value.as_str().is_some_and(|s| s.len() > 64 * 1024))
+            {
+                return Err(Error::Limit);
+            }
+            if name == "activity" && row["deleted"] == true {
+                // v1 does not carry the deleted entity needed by this event.
+                return Err(Error::Unsupported);
+            }
+            append(&mut draft, owner, &name, &row).ok_or(Error::Data)?;
+        }
+    }
+    Ok((summary, draft.validate(owner).ok_or(Error::Data)?))
+}
+
+fn append(draft: &mut MergeDraft, owner: Uuid, name: &str, row: &Row) -> Option<()> {
+    match name {
+        "goals" => draft.goals.push(
+            Goal::restore(
+                header(owner, row)?,
+                title(row)?,
+                presentation(row, "description")?,
+                order(row)?,
+            )
+            .ok()?,
+        ),
+        "projects" => draft.projects.push(project(owner, row)?),
+        "views" => draft.views.push(view(owner, row)?),
+        "tasks" => draft.work.push(work(owner, row)?),
+        "viewTaskOrder" => draft.ranks.push(BackupRank {
+            project: id(row["projectId"].as_str()?)?,
+            view: id(row["viewId"].as_str()?)?,
+            task: id(row["taskId"].as_str()?)?,
+            rank: number(&row["rank"])?,
+        }),
+        "activity" => draft.history.push(event(row)?),
+        _ => return None,
+    }
+    Some(())
+}
+
+fn number(value: &Value) -> Option<i64> {
+    let raw = value.as_str()?;
+    let n = raw.parse::<i64>().ok()?;
+    (n.to_string() == raw).then_some(n)
+}
+
+fn header(owner: Uuid, row: &Row) -> Option<Record> {
+    Record::restore(
+        owner,
+        id(row["id"].as_str()?)?,
+        row["createdAt"].as_str()?.parse().ok()?,
+        row["updatedAt"].as_str()?.parse().ok()?,
+        number(&row["revision"])?,
+        None,
+    )
+    .ok()
+}
+
+fn title(row: &Row) -> Option<&str> {
+    let raw = row["title"].as_str()?;
+    (raw.trim() == raw).then_some(raw)
+}
+
+fn order(row: &Row) -> Option<u32> {
+    row["sortOrder"].as_u64()?.try_into().ok()
+}
+
+fn presentation(row: &Row, description: &str) -> Option<Presentation> {
+    let color = if row["color"].is_null() {
+        None
+    } else {
+        let [0, r, g, b] = u32::try_from(row["color"].as_u64()?).ok()?.to_be_bytes() else {
+            return None;
+        };
+        Some([r, g, b])
+    };
+    Some(Presentation {
+        description: row[description].as_str()?.to_owned(),
+        icon: row["icon"].as_str()?.to_owned(),
+        color,
+    })
+}
+
+fn schedule(row: &Row, end: &str) -> Option<Schedule> {
+    let date = |key: &str| row[key].as_str().map(str::parse::<Date>).transpose().ok();
+    Schedule::new(date("startDate")?, date(end)?).ok()
+}
+
+fn project(owner: Uuid, row: &Row) -> Option<ProjectHeader> {
+    let status = match row["status"].as_str()? {
+        "open" => ProjectStatus::Open,
+        "in_progress" => ProjectStatus::InProgress,
+        "completed" => ProjectStatus::Completed,
+        _ => return None,
+    };
+    let goal = row["goalId"]
+        .as_str()
+        .map(str::parse::<Uuid>)
+        .transpose()
+        .ok()?;
+    let fields = ProjectFields {
+        title: title(row)?.to_owned(),
+        presentation: presentation(row, "shortDescription")?,
+        readme: row["readme"].as_str()?.to_owned(),
+        schedule: schedule(row, "endDate")?,
+        archived: row["archived"].as_bool()?,
+    };
+    ProjectHeader::restore(header(owner, row)?, goal, fields, status).ok()
+}
+
+fn work(owner: Uuid, row: &Row) -> Option<(WorkParent, WorkHeader)> {
+    let project_id = id(row["projectId"].as_str()?)?;
+    let parent = match row["parentId"].as_str() {
+        Some(task) => WorkParent::Task {
+            project_id,
+            task_id: id(task)?,
+        },
+        None => WorkParent::Project(project_id),
+    };
+    let status = match row["status"].as_str()? {
+        "todo" => TaskStatus::Todo,
+        "in_progress" => TaskStatus::InProgress,
+        "done" => TaskStatus::Done,
+        _ => return None,
+    };
+    let priority = match row["priority"].as_str()? {
+        "low" => Priority::Low,
+        "medium" => Priority::Medium,
+        "high" => Priority::High,
+        "urgent" => Priority::Urgent,
+        _ => return None,
+    };
+    let details = TaskDetails {
+        description: row["description"].as_str()?.to_owned(),
+        priority,
+        schedule: schedule(row, "dueDate")?,
+        estimate: row["estimatePoints"]
+            .as_f64()
+            .map(Estimate::new)
+            .transpose()
+            .ok()?,
+        tracked_minutes: row["trackedMinutes"]
+            .as_u64()
+            .map(u32::try_from)
+            .transpose()
+            .ok()?,
+    };
+    let fields = WorkFields {
+        title: title(row)?.to_owned(),
+        details,
+        order: order(row)?,
+    };
+    Some((
+        parent,
+        WorkHeader::restore(header(owner, row)?, fields, status).ok()?,
+    ))
+}
+
+fn view(owner: Uuid, row: &Row) -> Option<ProjectView> {
+    let layout = match row["layout"].as_str()? {
+        "table" => ViewLayout::Table,
+        "board" => ViewLayout::Board,
+        "roadmap" => ViewLayout::Roadmap,
+        _ => return None,
+    };
+    let filter = row["taskFilter"].as_str()?;
+    if filter.trim() != filter || filter.contains('\0') {
+        return None;
+    }
+    ProjectView::restore(
+        header(owner, row)?,
+        id(row["projectId"].as_str()?)?,
+        title(row)?,
+        layout,
+        filter,
+        sort(row)?,
+        order(row)?,
+    )
+    .ok()
+}
+
+fn sort(row: &Row) -> Option<ViewSort> {
+    let mut levels = Vec::new();
+    for (index, (field, direction)) in [
+        ("sortField", "sortDirection"),
+        ("thenField", "thenDirection"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if row[field].is_null() && row[direction].is_null() {
+            continue;
+        }
+        if index != levels.len() {
+            return None;
+        }
+        let field = match row[field].as_str()? {
+            "title" => TaskSortField::Title,
+            "status" => TaskSortField::Status,
+            "priority" => TaskSortField::Priority,
+            "start" => TaskSortField::Start,
+            "due" => TaskSortField::Due,
+            _ => return None,
+        };
+        let direction = match row[direction].as_str()? {
+            "asc" => SortDirection::Asc,
+            "desc" => SortDirection::Desc,
+            _ => return None,
+        };
+        levels.push(TaskSort { field, direction });
+    }
+    ViewSort::new(levels).ok()
+}
+
+fn event(row: &Row) -> Option<BackupEvent> {
+    let kind = ["goal", "project", "task", "subtask"]
+        .into_iter()
+        .find(|&k| row["kind"] == k)?;
+    let (_, keys) = COLLECTIONS.iter().find(|(name, _)| *name == "activity")?;
+    let changes = keys
+        .iter()
+        .copied()
+        .filter(|key| row[*key] == true)
+        .collect();
+    Some(BackupEvent {
+        id: id(row["recordId"].as_str()?)?,
+        kind,
+        revision: number(&row["revision"])?,
+        at: row["occurredAt"].as_str()?.parse().ok()?,
+        changes,
+    })
+}

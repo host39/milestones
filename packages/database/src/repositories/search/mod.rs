@@ -9,7 +9,7 @@ use milestones_core::{
 use sqlx::{Pool, Postgres, QueryBuilder, Sqlite};
 use uuid::Uuid;
 
-pub(crate) use crate::repositories::search::index::SearchWriter;
+pub(crate) use crate::repositories::search::index::{SearchWriter, terms};
 
 #[derive(sqlx::FromRow)]
 struct Row {

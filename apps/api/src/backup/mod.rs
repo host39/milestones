@@ -3,6 +3,7 @@
 
 mod data;
 mod fields;
+pub(crate) mod merge;
 mod reader;
 mod selection;
 #[cfg(test)]
@@ -25,6 +26,7 @@ pub(crate) const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 pub enum PreviewError {
     Archive,
     Limit,
+    Unsupported,
     Manifest,
     Version,
     Integrity,
@@ -130,6 +132,10 @@ fn manifest(bytes: &[u8]) -> Result<Manifest, PreviewError> {
 }
 
 pub fn preview(input: impl Read + Seek) -> Result<Preview, PreviewError> {
+    checked(input).map(|(summary, _, _)| summary)
+}
+
+fn checked(input: impl Read + Seek) -> Result<(Preview, Fields, Vec<u8>), PreviewError> {
     let mut archive = Archive::open(input)?;
     let manifest = manifest(&archive.manifest()?)?;
     if archive.len() != manifest.attachments.len() + 2 {
@@ -144,9 +150,8 @@ pub fn preview(input: impl Read + Seek) -> Result<Preview, PreviewError> {
     }
     let bytes = archive.data(manifest.data.size, &manifest.data.sha256)?;
     let summary = data::check(&bytes, &manifest, files)?;
-    drop(bytes);
     for AttachmentObject(item) in &manifest.attachments {
         archive.check(&item.path, item.size, &item.sha256)?;
     }
-    Ok(summary)
+    Ok((summary, manifest.counts, bytes))
 }

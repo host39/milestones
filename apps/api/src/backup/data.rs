@@ -170,7 +170,7 @@ pub(super) const COLLECTIONS: &[(&str, &[&str])] = &[
 
 // v1 emits flat objects. Reject duplicate keys before collecting a map and
 // never materialize untrusted nested arrays or an entire collection of rows.
-pub(super) struct Fields(BTreeMap<String, Value>);
+pub(super) struct Fields(pub(super) BTreeMap<String, Value>);
 
 impl<'de> Deserialize<'de> for Fields {
     fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {

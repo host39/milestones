@@ -1,3 +1,6 @@
+#[path = "backups/merge.rs"]
+mod merge;
+
 use std::io::{Cursor, Read};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -41,6 +44,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
     for (method, suffix) in [
         ("post", ""),
         ("post", "/preview"),
+        ("post", "/merge"),
         ("get", "/{backupId}"),
         ("get", "/{backupId}/download"),
     ] {
@@ -356,6 +360,9 @@ async fn preview_upload(
     bytes: &[u8],
 ) -> Result<(), BoxError> {
     let before = owner.get("/api/v1/changes").await.body;
+    let unsupported = merge::merge(owner, bytes).await;
+    assert_eq!(unsupported.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(unsupported.body["code"], "UNSUPPORTED_BACKUP_CONTENT");
     let request_zip = || {
         request("POST", "/api/v1/backups/preview")
             .header(AUTHORIZATION, format!("Bearer {}", owner.token))

@@ -25,7 +25,9 @@ pub use crate::repositories::attachments::{
     AttachmentState, PgAttachmentRepository, SqliteAttachmentRepository,
 };
 pub use crate::repositories::audit::{AuditEntry, PgAuditRepository};
-pub use crate::repositories::backups::{Backup, BackupAttempt, PgBackupRepository, Snapshot};
+pub use crate::repositories::backups::{
+    Backup, BackupAttempt, PgBackupRepository, PreparedMerge, Snapshot,
+};
 pub use crate::repositories::changes::{PgChangeRepository, SqliteChangeRepository};
 pub use crate::repositories::dependencies::{PgDependencyRepository, SqliteDependencyRepository};
 pub use crate::repositories::fields::{PgFieldRepository, SqliteFieldRepository};

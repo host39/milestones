@@ -10,7 +10,7 @@ use milestones_contracts::{BackupPreviewDto, DetailsResponse, ErrorResponse};
 use milestones_core::DomainError;
 use milestones_middleware::{Caller, HttpError};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::Semaphore;
+use tokio::sync::OwnedSemaphorePermit;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -19,10 +19,10 @@ use crate::config::AppState;
 use crate::routes::backups::exporter;
 use crate::storage::backups::Exporter;
 
-static PREVIEW: Semaphore = Semaphore::const_new(1);
-
 pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(preview))
+    OpenApiRouter::new()
+        .routes(routes!(preview))
+        .routes(routes!(merge))
 }
 
 fn invalid(error: PreviewError) -> HttpError {
@@ -47,11 +47,18 @@ fn invalid(error: PreviewError) -> HttpError {
             "INVALID_BACKUP_DATA",
             "The backup records do not match the expected format or counts.",
         ),
+        PreviewError::Unsupported => {
+            return HttpError::Status {
+                status: StatusCode::UNPROCESSABLE_ENTITY,
+                code: "UNSUPPORTED_BACKUP_CONTENT",
+                message: "Merge accepts only goals, projects, views, tasks, subtasks, view order and their live history. No records were imported.",
+            };
+        }
         PreviewError::Limit => {
             return HttpError::Status {
                 status: StatusCode::PAYLOAD_TOO_LARGE,
                 code: "PAYLOAD_TOO_LARGE",
-                message: "The backup exceeds the preview limits.",
+                message: "The backup exceeds the upload or processing limits.",
             };
         }
     };
@@ -126,11 +133,69 @@ async fn preview(
     request: Request,
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let exporter = exporter(&state, query)?;
-    let permit = PREVIEW.try_acquire().map_err(|_| HttpError::Status {
-        status: StatusCode::TOO_MANY_REQUESTS,
-        code: "PREVIEW_BUSY",
-        message: "A backup preview is already in progress. Try again later.",
-    })?;
+    let (result, _permit) = verify(exporter, request, backup::preview).await?;
+    Ok(summary(result))
+}
+
+/// Add an unencrypted backup without replacing any existing record.
+/// Accepts goals, projects, saved views, tasks, subtasks, manual view order and
+/// their activity. Other populated collections and deleted history reject the
+/// entire merge. Maximum 10,000 rows and 16 MiB of uncompressed data.json,
+/// and 64 KiB per text field.
+#[utoipa::path(
+    post, path = "/api/v1/backups/merge", tag = "backups", operation_id = "mergeBackup",
+    security(("bearerAuth" = [])),
+    request_body(content = [u8], content_type = "application/zip"),
+    responses(
+        (status = 200, description = "Committed archive counts", body = DetailsResponse<BackupPreviewDto>),
+        (status = 400, description = "Invalid backup or query", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 408, description = "Upload timeout", body = ErrorResponse),
+        (status = 409, description = "Overlapping record identities", body = ErrorResponse),
+        (status = 413, description = "Merge exceeds size limits", body = ErrorResponse),
+        (status = 415, description = "Expected application/zip", body = ErrorResponse),
+        (status = 422, description = "Unsupported backup content", body = ErrorResponse),
+        (status = 429, description = "Backup upload already in progress", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse),
+        (status = 503, description = "Storage disabled", body = ErrorResponse)
+    )
+)]
+async fn merge(
+    State(state): State<AppState>,
+    caller: Caller,
+    RawQuery(query): RawQuery,
+    request: Request,
+) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
+    let exporter = exporter(&state, query)?;
+    let ((result, plan), _permit) = verify(exporter, request, move |file| {
+        backup::merge::plan(file, caller.user_id).map(|(counts, plan)| (counts, plan.into()))
+    })
+    .await?;
+    if !exporter.repository.merge(&plan).await? {
+        return Err(HttpError::Status {
+            status: StatusCode::CONFLICT,
+            code: "BACKUP_CONFLICT",
+            message: "The backup overlaps existing records. No records were imported.",
+        });
+    }
+    Ok(summary(result))
+}
+
+async fn verify<T: Send + 'static>(
+    exporter: &Exporter,
+    request: Request,
+    check: impl FnOnce(File) -> Result<T, PreviewError> + Send + 'static,
+) -> Result<(T, OwnedSemaphorePermit), HttpError> {
+    let permit = exporter
+        .uploads
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| HttpError::Status {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "PREVIEW_BUSY",
+            message: "A backup upload is already being processed. Try again later.",
+        })?;
     let file = tokio::time::timeout(Duration::from_secs(300), receive(exporter, request))
         .await
         .map_err(|_| HttpError::Status {
@@ -138,15 +203,23 @@ async fn preview(
             code: "UPLOAD_TIMEOUT",
             message: "The backup upload took too long.",
         })??;
-    let result = tokio::task::spawn_blocking(move || {
-        // The worker keeps the slot even if the client disconnects.
-        let _permit = permit;
-        backup::preview(file)
+    tokio::task::spawn_blocking(move || {
+        // Keep the slot through validation even after disconnection. A
+        // cancelled handler drops the plan without starting a transaction.
+        check(file).map(|value| (value, permit))
     })
     .await
-    .map_err(|error| DomainError::internal("api.backups.preview.worker.failed", error))?
-    .map_err(invalid)?;
-    Ok(Json(DetailsResponse {
+    .map_err(|_| {
+        DomainError::internal(
+            "api.backups.preview.worker.failed",
+            "Backup validation failed",
+        )
+    })?
+    .map_err(invalid)
+}
+
+fn summary(result: backup::Preview) -> Json<DetailsResponse<BackupPreviewDto>> {
+    Json(DetailsResponse {
         data: BackupPreviewDto {
             version: result.version,
             created_at: result.created_at,
@@ -156,5 +229,5 @@ async fn preview(
             subtasks: result.subtasks,
             attachments: result.attachments,
         },
-    }))
+    })
 }

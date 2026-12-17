@@ -142,6 +142,11 @@ fn verifies_actual_file_bytes_and_metadata_against_both_json_entries() {
         )))
     };
     assert_eq!(check(&rows, &file).unwrap().attachments, 1);
+    let with_file = package(&rows, |m| m["attachments"] = json!([file]), Some(&path));
+    assert!(matches!(
+        merge::plan(Cursor::new(with_file), Uuid::now_v7()),
+        Err(PreviewError::Unsupported)
+    ));
     let mut mismatch = file.clone();
     mismatch["name"] = json!("changed");
     assert_eq!(check(&rows, &mismatch), Err(PreviewError::Data));
@@ -339,4 +344,74 @@ fn selection_rejects_dangling_goals_and_dependencies() {
     assert!(check(&rows).is_ok());
     rows["dependencies"][0]["blockedId"] = json!(key(51));
     assert_eq!(check(&rows), Err(PreviewError::Data));
+}
+
+fn merge_rows() -> Value {
+    let mut rows = scoped_fields();
+    for name in ["fields", "fieldOptions", "fieldIterations", "fieldValues"] {
+        rows[name] = json!([]);
+    }
+    let at = "2024-02-01T00:00:00Z";
+    rows["views"] = json!([{
+        "id":key(3),"createdAt":at,"updatedAt":at,"revision":"1","projectId":key(1),
+        "title":"Table","layout":"table","taskFilter":"","sortOrder":0,
+        "sortField":null,"sortDirection":null,"thenField":null,"thenDirection":null
+    }]);
+    rows["viewTaskOrder"] =
+        json!([{"projectId":key(1),"viewId":key(3),"taskId":key(2),"rank":"-12"}]);
+    let event = |n, kind: &str| {
+        json!({"recordId":key(n),"kind":kind,"revision":"1","occurredAt":at,"title":true,
+            "description":true,"icon":false,"color":false,"sortOrder":false,"goalLink":false,
+            "readme":false,"startDate":false,"endDate":false,"archived":false,"status":false,
+            "progress":false,"views":false,"deleted":false,"priority":false,"estimate":false,
+            "trackedMinutes":false,"fields":false,"customFields":false})
+    };
+    rows["activity"] = json!([event(1, "project"), event(2, "task")]);
+    rows
+}
+
+#[test]
+fn merge_requires_complete_scoped_references_and_history() {
+    let owner = Uuid::now_v7();
+    let check = |rows: &Value| {
+        merge::plan(Cursor::new(package(rows, |_| {}, None)), owner).map(|(_, plan)| plan)
+    };
+    let rows = merge_rows();
+    let plan = check(&rows).unwrap();
+    assert!(plan.records().all(|(_, record)| record.owner() == owner));
+    assert_eq!(plan.data().ranks[0].rank, -12);
+    assert!(matches!(
+        check(&scoped_fields()),
+        Err(PreviewError::Unsupported)
+    ));
+    for (name, key, value) in [
+        ("tasks", "status", json!("other")),
+        ("tasks", "estimatePoints", json!(-1)),
+        ("projects", "goalId", json!(key(50))),
+        ("projects", "title", json!(" Trim ")),
+        ("views", "projectId", json!(key(50))),
+        ("views", "sortDirection", json!("desc")),
+        ("viewTaskOrder", "taskId", json!(key(50))),
+        ("activity", "revision", json!("2")),
+        ("activity", "kind", json!("task")),
+        ("activity", "occurredAt", json!("2024-01-01T00:00:00Z")),
+    ] {
+        let mut invalid = rows.clone();
+        invalid[name][0][key] = value;
+        assert!(
+            matches!(check(&invalid), Err(PreviewError::Data)),
+            "{name}.{key}"
+        );
+    }
+    for name in ["activity", "views"] {
+        let mut invalid = rows.clone();
+        invalid[name] = json!([]);
+        assert!(matches!(check(&invalid), Err(PreviewError::Data)));
+    }
+    let mut deleted = rows.clone();
+    deleted["activity"][0]["deleted"] = json!(true);
+    assert!(matches!(check(&deleted), Err(PreviewError::Unsupported)));
+    let mut large = rows;
+    large["tasks"][0]["description"] = json!("a".repeat(64 * 1024 + 1));
+    assert!(matches!(check(&large), Err(PreviewError::Limit)));
 }

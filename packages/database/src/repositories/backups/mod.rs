@@ -1,3 +1,4 @@
+mod merge;
 mod snapshot;
 
 use milestones_core::{BackupProjects, DomainError, DomainResult};
@@ -5,6 +6,7 @@ use sqlx::PgPool;
 use std::net::IpAddr;
 use uuid::Uuid;
 
+pub use crate::repositories::backups::merge::PreparedMerge;
 pub use crate::repositories::backups::snapshot::Snapshot;
 
 #[derive(Clone)]
