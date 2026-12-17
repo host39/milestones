@@ -87,6 +87,7 @@ pub(super) const COLLECTIONS: &[(&str, &[&str])] = &[
             "title",
             "layout",
             "boardColumnFieldId",
+            "boardSwimlane",
             "roadmapStartFieldId",
             "roadmapEndFieldId",
             "taskFilter",

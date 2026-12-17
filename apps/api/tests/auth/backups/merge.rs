@@ -60,7 +60,7 @@ async fn fixture(pool: &DbPool, owner: &Client<'_>) -> String {
             "PATCH",
             &board,
             Some(FIRST),
-            json!({"boardColumnFieldId":team}),
+            json!({"boardColumnFieldId":team,"boardSwimlane":"priority"}),
         )
         .await;
     assert_eq!(selected.status, StatusCode::OK, "{}", selected.body);
@@ -790,6 +790,15 @@ async fn merge_preserves_records_relations_history_and_search(
     let again = export(&pool, &storage, &destination).await?;
     let mut zip = ZipArchive::new(Cursor::new(again))?;
     let rows: Value = serde_json::from_reader(zip.by_name("data.json")?)?;
+    assert_reexported_board(&rows);
+    assert_reexported_roadmap(&rows);
+    assert_reexported_links(&rows);
+    assert_eq!(rows, expected);
+    tokio::fs::remove_dir_all(root).await?;
+    Ok(())
+}
+
+fn assert_reexported_board(rows: &Value) {
     let board = rows["views"]
         .as_array()
         .unwrap()
@@ -803,6 +812,7 @@ async fn merge_preserves_records_relations_history_and_search(
         .find(|field| field["fieldType"] == "single_select")
         .expect("re-exported field");
     assert_eq!(board["boardColumnFieldId"], team["id"]);
+    assert_eq!(board["boardSwimlane"], "priority");
     assert_eq!(
         rows["viewWipLimits"],
         json!([{
@@ -810,11 +820,6 @@ async fn merge_preserves_records_relations_history_and_search(
             "laneKind": "unassigned", "laneId": null, "maxItems": 0
         }])
     );
-    assert_reexported_roadmap(&rows);
-    assert_reexported_links(&rows);
-    assert_eq!(rows, expected);
-    tokio::fs::remove_dir_all(root).await?;
-    Ok(())
 }
 
 fn assert_reexported_links(rows: &Value) {
