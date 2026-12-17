@@ -1,3 +1,4 @@
+mod aggregates;
 mod wip;
 
 use axum::Json;
@@ -32,6 +33,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(move_column))
         .routes(routes!(set_dates))
         .merge(wip::router())
+        .merge(aggregates::router())
 }
 
 fn movement(task_id: Uuid, input: MoveTaskRequest) -> DomainResult<TaskMove> {

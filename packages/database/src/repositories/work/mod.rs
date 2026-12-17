@@ -24,7 +24,9 @@ use crate::repositories::projects;
 use crate::repositories::record::{HeaderRow, stale, validate_create, validate_save};
 use crate::repositories::search::SearchWriter;
 use crate::repositories::work::row::{PlanningRow, ProjectProgress, Totals};
-pub(crate) use crate::repositories::work::row::{WorkRow, parse_status, priority, status};
+pub(crate) use crate::repositories::work::row::{
+    WorkRow, parse_priority, parse_status, priority, status,
+};
 
 fn write_error(error: sqlx::Error) -> DomainError {
     if error

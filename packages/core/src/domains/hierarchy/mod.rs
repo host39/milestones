@@ -13,6 +13,7 @@ pub use crate::domains::hierarchy::entities::{
     WipLane, WipLimit, WorkFields, WorkHeader, WorkParent,
 };
 
+mod aggregates;
 mod dependencies;
 mod filter;
 mod repositories;
@@ -25,6 +26,9 @@ pub use crate::domains::hierarchy::search::{SearchHit, SearchQuery, SearchTarget
 
 pub use crate::domains::hierarchy::sort::{TaskSort, TaskSortField, ViewSort, title_key};
 
+pub use crate::domains::hierarchy::aggregates::{
+    AggregateBy, AggregateField, AggregateGroup, NumberStats, ViewAggregates,
+};
 pub use crate::domains::hierarchy::dependencies::{
     Dependency, DependencyId, DependencyScheduleWarning, DependencyScope, DependencyTarget,
 };

@@ -60,17 +60,21 @@ pub(crate) fn priority(value: Priority) -> &'static str {
     }
 }
 
+pub(crate) fn parse_priority(value: &str) -> DomainResult<Priority> {
+    match value {
+        "low" => Ok(Priority::Low),
+        "medium" => Ok(Priority::Medium),
+        "high" => Ok(Priority::High),
+        "urgent" => Ok(Priority::Urgent),
+        _ => Err(invalid("priority")),
+    }
+}
+
 impl TryFrom<WorkRow> for WorkHeader {
     type Error = DomainError;
 
     fn try_from(row: WorkRow) -> DomainResult<Self> {
-        let priority = match row.priority.as_str() {
-            "low" => Priority::Low,
-            "medium" => Priority::Medium,
-            "high" => Priority::High,
-            "urgent" => Priority::Urgent,
-            _ => return Err(invalid("priority")),
-        };
+        let priority = parse_priority(&row.priority)?;
         let schedule = Schedule::new(
             row.start_date
                 .as_deref()

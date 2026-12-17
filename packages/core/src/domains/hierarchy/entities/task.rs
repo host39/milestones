@@ -3,7 +3,7 @@ use uuid::Uuid;
 use crate::domains::hierarchy::entities::{title, validate_text};
 use crate::{DomainError, DomainResult, Edit, Record, TaskDetails};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum TaskStatus {
     Todo,
     InProgress,

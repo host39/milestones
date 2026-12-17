@@ -4,9 +4,9 @@ use uuid::Uuid;
 
 use crate::domains::hierarchy::services::instant;
 use crate::{
-    ColumnLane, DomainError, DomainResult, Edit, NewView, PaginatedResult, PaginationOptions,
-    ProjectView, RoadmapEdit, TaskMove, ViewChange, ViewFilter, ViewRepository, WipLimit,
-    WorkHeader,
+    AggregateBy, AggregateField, ColumnLane, DomainError, DomainResult, Edit, NewView,
+    PaginatedResult, PaginationOptions, ProjectView, RoadmapEdit, TaskMove, ViewAggregates,
+    ViewChange, ViewFilter, ViewRepository, WipLimit, WorkHeader,
 };
 
 pub struct ViewService {
@@ -27,6 +27,20 @@ impl ViewService {
         page: PaginationOptions,
     ) -> DomainResult<(i64, PaginatedResult<WorkHeader>)> {
         self.views.tasks(owner, project, view, filter, page).await
+    }
+
+    pub async fn aggregates(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        filter: ViewFilter,
+        field: AggregateField,
+        group_by: Option<AggregateBy>,
+    ) -> DomainResult<(i64, ViewAggregates)> {
+        self.views
+            .aggregates(owner, project, view, filter, field, group_by)
+            .await
     }
 
     pub async fn set_dates(
