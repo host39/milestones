@@ -800,13 +800,22 @@ fn roadmap_sources_require_scoped_date_fields() {
 
 #[test]
 fn full_and_selected_backups_require_the_saved_number_field_in_the_view_project() {
+    check_backup_filter("number", ">=3");
+}
+
+#[test]
+fn full_and_selected_backups_require_the_saved_date_field_in_the_view_project() {
+    check_backup_filter("date", "<=@today+7d");
+}
+
+fn check_backup_filter(kind: &str, comparison: &str) {
     let mut rows = merge_rows();
     let at = "2024-02-01T00:00:00Z";
     rows["fields"] = json!([{
         "id":key(21),"projectId":key(1),"createdAt":at,"updatedAt":at,"revision":"1",
-        "title":"Points","fieldType":"number","sortOrder":0,"unit":null
+        "title":"Custom field","fieldType":kind,"sortOrder":0,"unit":null
     }]);
-    let query = format!("number.{}:>=3", key(21));
+    let query = format!("{kind}.{}:{comparison}", key(21));
     rows["views"][0]["taskFilter"] = json!(query);
     let owner = Uuid::now_v7();
     for scope in [Value::Null, json!([key(1)])] {

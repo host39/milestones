@@ -391,13 +391,24 @@ macro_rules! field_repository {
                 Ok(())
             }
 
-            async fn check_number_filter(
+            async fn check_saved_filter(
                 tx: &mut Transaction<'_, $db>,
                 project: Uuid,
                 edit: Edit,
+                kind: FieldType,
             ) -> DomainResult<()> {
-                let pattern = format!("%number.{}:%", edit.id);
-                let mut rows = sqlx::query_as::<_, (String, i64)>(sql::NUMBER_FILTER_CANDIDATES)
+                let (pattern, message) = match kind {
+                    FieldType::Number => (
+                        format!("%number.{}:%", edit.id),
+                        "Clear this Number field from saved view filters before deleting it.",
+                    ),
+                    FieldType::Date => (
+                        format!("%date.{}%", edit.id),
+                        "Clear this Date field from saved view filters before deleting it.",
+                    ),
+                    _ => return Ok(()),
+                };
+                let mut rows = sqlx::query_as::<_, (String, i64)>(sql::FILTER_CANDIDATES)
                     .bind(edit.owner)
                     .bind(project)
                     .bind(pattern)
@@ -406,11 +417,8 @@ macro_rules! field_repository {
                     // The needle can appear in another qualifier's quoted value.
                     let at = Timestamp::from_microsecond(micros).map_err(invalid)?;
                     let filter = TaskFilter::parse_at(&source, at).map_err(invalid)?;
-                    if filter.number_fields().contains(&edit.id) {
-                        return Err(DomainError::business_rule(
-                            "Clear this Number field from saved view filters before deleting it.",
-                            "FIELD_IN_USE",
-                        ));
+                    if filter.field_references().any(|reference| reference == (edit.id, kind)) {
+                        return Err(DomainError::business_rule(message, "FIELD_IN_USE"));
                     }
                 }
                 Ok(())
@@ -839,8 +847,8 @@ macro_rules! field_repository {
                 field.apply(parent, edit, change)?;
                 let record = field.record();
                 if record.revision() != edit.expected_revision {
-                    if record.is_deleted() && field.field_type() == FieldType::Number {
-                        Self::check_number_filter(&mut tx, project, edit).await?;
+                    if record.is_deleted() {
+                        Self::check_saved_filter(&mut tx, project, edit, field.field_type()).await?;
                     }
                     Self::save_field(&mut tx, edit, record).await?;
                     if record.is_deleted() {

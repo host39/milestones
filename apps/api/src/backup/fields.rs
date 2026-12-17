@@ -126,9 +126,8 @@ impl FieldIndex {
         let at = row["updatedAt"].as_str()?.parse().ok()?;
         let filter = TaskFilter::parse_at(row["taskFilter"].as_str()?, at).ok()?;
         filter
-            .number_fields()
-            .iter()
-            .all(|field| self.fields.get(field) == Some(&(project, FieldType::Number)))
+            .field_references()
+            .all(|(field, kind)| self.fields.get(&field) == Some(&(project, kind)))
             .then_some(())
     }
 

@@ -1,10 +1,12 @@
 use jiff::{Timestamp, civil::date};
 use milestones_core::{
-    DomainResult, Edit, FieldType, FieldValue, NewField, PaginationOptions, RoadmapEdit, Schedule,
-    TaskStatus, ViewChange, ViewPatch, WorkParent, WorkScope,
+    DomainResult, Edit, FieldChange, FieldType, FieldValue, NewField, PaginationOptions,
+    RoadmapEdit, Schedule, TaskStatus, ViewChange, ViewFilter, ViewPatch, WipLane, WipLimit,
+    WorkParent, WorkScope,
 };
 use uuid::Uuid;
 
+use crate::common::TestResult;
 use crate::{Plan, Store, done};
 
 fn range(task_id: Uuid, task_revision: i64) -> RoadmapEdit {
@@ -14,6 +16,13 @@ fn range(task_id: Uuid, task_revision: i64) -> RoadmapEdit {
         start: Some(date(2028, 2, 20)),
         end: Some(date(2028, 2, 29)),
     }
+}
+
+fn date_filter(source: String) -> ViewChange {
+    ViewChange::Update(ViewPatch {
+        filter: Some(source),
+        ..ViewPatch::default()
+    })
 }
 
 impl Store {
@@ -32,6 +41,157 @@ impl Store {
             )
             .await?
             .id())
+    }
+
+    pub(super) async fn date_filters(&self) -> TestResult {
+        let plan = self.plan().await?;
+        let Plan {
+            project,
+            table,
+            board,
+            a,
+            b,
+            c,
+            ..
+        } = plan;
+        let field = self.date_field(project, "Target").await?;
+        let day = date(2028, 2, 29);
+        for (task, value) in [(a, day), (b, date(2028, 3, 1))] {
+            self.fields
+                .set_value(
+                    project,
+                    field,
+                    self.edit(task, 1),
+                    Some(&FieldValue::Date(value)),
+                )
+                .await?;
+        }
+        let saved = format!("date.{field}:>=@today");
+        self.views
+            .change(project, self.edit(table, 1), date_filter(saved))
+            .await?;
+        let (_, page) = self
+            .views
+            .tasks(
+                self.owner,
+                project,
+                table,
+                ViewFilter::Saved(day),
+                PaginationOptions {
+                    limit: 1,
+                    offset: 1,
+                },
+            )
+            .await?;
+        assert_eq!((page.total, page.items[0].id()), (2, b));
+
+        for (query, items) in [
+            (format!("date.{field}:<=@today"), vec![a]),
+            (format!("date.{field}:@today,@today+1d"), vec![a, b]),
+            (format!("-date.{field}:<@today+1d"), vec![b, c]),
+            (format!("has:date.{field}"), vec![a, b]),
+            (format!("no:date.{field}"), vec![c]),
+        ] {
+            assert_eq!(
+                self.filtered(plan, &query, 10, 0).await?,
+                (items.len() as u64, items),
+                "{query}",
+            );
+        }
+
+        let limit = WipLimit {
+            lane: WipLane::Status(TaskStatus::Todo),
+            max_items: 1,
+        };
+        self.views
+            .replace_wip(project, self.edit(board, 1), vec![limit])
+            .await?;
+        let only_a = ViewFilter::parse(Some(&format!("date.{field}:<=@today")), day)?;
+        assert_eq!(
+            self.views
+                .wip_status(self.owner, project, board, only_a)
+                .await?,
+            (2, vec![(limit, 1)]),
+        );
+        self.check_date_filter_scope(plan, field, day).await?;
+        self.check_date_filter_deletion(plan, field).await
+    }
+
+    async fn check_date_filter_scope(
+        &self,
+        plan: Plan,
+        field: Uuid,
+        day: jiff::civil::Date,
+    ) -> TestResult {
+        let other = self.plan().await?;
+        let outside = self.date_field(other.project, "Foreign target").await?;
+        let wrong = self.make_field(plan.project, FieldType::Number).await?.id();
+        for source in [
+            format!("date.{outside}:@today"),
+            format!("date.{wrong}:@today"),
+            format!("date.{}:@today", Uuid::now_v7()),
+            format!("number.{field}:0"),
+        ] {
+            let error = self
+                .views
+                .change(
+                    plan.project,
+                    self.edit(plan.table, 2),
+                    date_filter(source.clone()),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), "VALIDATION_ERROR");
+            let filter = ViewFilter::parse(Some(&source), day)?;
+            assert_eq!(
+                self.views
+                    .wip_status(self.owner, plan.project, plan.board, filter)
+                    .await
+                    .unwrap_err()
+                    .code(),
+                "VALIDATION_ERROR",
+            );
+        }
+        Ok(())
+    }
+
+    async fn check_date_filter_deletion(&self, plan: Plan, field: Uuid) -> TestResult {
+        let Plan { project, table, .. } = plan;
+        for (revision, source) in [
+            (
+                2,
+                format!("HAS:DATE.{}", field.to_string().to_ascii_uppercase()),
+            ),
+            (3, format!("label:\"date.{field}\"")),
+        ] {
+            assert_eq!(
+                self.fields
+                    .change(project, self.edit(field, 1), FieldChange::Delete)
+                    .await
+                    .unwrap_err()
+                    .code(),
+                "FIELD_IN_USE",
+            );
+            self.views
+                .change(project, self.edit(table, revision), date_filter(source))
+                .await?;
+        }
+        self.fields
+            .change(project, self.edit(field, 1), FieldChange::Delete)
+            .await?;
+        assert_eq!(
+            self.views
+                .change(
+                    project,
+                    self.edit(table, 4),
+                    date_filter(format!("no:date.{field}"))
+                )
+                .await
+                .unwrap_err()
+                .code(),
+            "VALIDATION_ERROR",
+        );
+        Ok(())
     }
 
     async fn date_sources(

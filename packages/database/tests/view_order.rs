@@ -511,6 +511,7 @@ macro_rules! verify {
         $store.race().await?;
         $store.filters().await?;
         $store.number_filters().await?;
+        $store.date_filters().await?;
         $store.iteration_filters().await?;
         $store.associations().await?;
         $store.saved_filter().await?;

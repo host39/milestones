@@ -1,11 +1,9 @@
 //! Task filters parsed independently of storage and the system clock.
 
-use std::collections::BTreeSet;
-
 use jiff::{Span, Timestamp, civil::Date, tz::Offset};
 use uuid::{Uuid, Variant, Version};
 
-use crate::{DomainError, DomainResult, Priority, TaskStatus};
+use crate::{DomainError, DomainResult, FieldType, Priority, TaskStatus};
 
 const MAX_QUERY_CHARS: usize = 2048;
 const MAX_RELATIVE_DAYS: u32 = 10_000;
@@ -59,6 +57,7 @@ pub enum TaskNameTest {
 pub enum TaskDateField {
     Start,
     Due,
+    Custom(Uuid),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -152,15 +151,18 @@ impl TaskFilter {
         Self::parse(query, Offset::UTC.to_datetime(at).date())
     }
 
-    pub fn number_fields(&self) -> BTreeSet<Uuid> {
+    pub fn field_references(&self) -> impl Iterator<Item = (Uuid, FieldType)> + '_ {
         self.0
             .iter()
             .flat_map(|clause| &clause.any)
-            .filter_map(|predicate| match predicate {
-                TaskFilterPredicate::Number { field, .. } => Some(*field),
+            .filter_map(|predicate| match *predicate {
+                TaskFilterPredicate::Number { field, .. } => Some((field, FieldType::Number)),
+                TaskFilterPredicate::Date {
+                    field: TaskDateField::Custom(field),
+                    ..
+                } => Some((field, FieldType::Date)),
                 _ => None,
             })
-            .collect()
     }
 
     /// Every clause must match.
@@ -196,12 +198,13 @@ impl Field {
             "has" => Some(Self::Presence(true)),
             "no" => Some(Self::Presence(false)),
             field => {
-                let value = field.strip_prefix("number.")?;
-                let id = Uuid::try_parse(value).ok()?;
-                (id.get_variant() == Variant::RFC4122
-                    && id.get_version() == Some(Version::SortRand)
-                    && id.to_string() == value)
-                    .then_some(Self::Number(id))
+                let (kind, value) = field.split_once('.')?;
+                let id = field_id(value)?;
+                match kind {
+                    "number" => Some(Self::Number(id)),
+                    "date" => Some(Self::Date(TaskDateField::Custom(id))),
+                    _ => None,
+                }
             }
         }
     }
@@ -300,7 +303,15 @@ impl Field {
                     },
                     test: TaskDateTest::Present(present),
                 },
-                _ => return Err("Choose start, due, label or goal for a presence check."),
+                field => {
+                    let id = field.strip_prefix("date.").and_then(field_id).ok_or(
+                        "Choose start, due, label, goal or date.<field-uuid> for a presence check.",
+                    )?;
+                    TaskFilterPredicate::Date {
+                        field: TaskDateField::Custom(id),
+                        test: TaskDateTest::Present(present),
+                    }
+                }
             },
         };
         predicates.push(predicate);
@@ -401,6 +412,14 @@ impl Parser {
     }
 }
 
+fn field_id(value: &str) -> Option<Uuid> {
+    let id = Uuid::try_parse(value).ok()?;
+    (id.get_variant() == Variant::RFC4122
+        && id.get_version() == Some(Version::SortRand)
+        && id.to_string() == value)
+        .then_some(id)
+}
+
 fn comparison(value: &str) -> (TaskComparison, &str) {
     [
         ("<=", TaskComparison::LessOrEqual),
@@ -492,7 +511,10 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(filter.number_fields(), BTreeSet::from([field]));
+        assert_eq!(
+            filter.field_references().collect::<Vec<_>>(),
+            [(field, FieldType::Number); 2]
+        );
         for query in [
             format!("number.{id}:NaN"),
             format!("number.{id}:>=1e999"),
@@ -500,6 +522,56 @@ mod tests {
             "number.018d0000-0000-4000-8000-0000000000a1:3".into(),
         ] {
             assert!(TaskFilter::parse(&query, today).is_err(), "{query}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn custom_date_filters_share_utc_comparisons_and_presence() -> Result<(), TaskFilterError> {
+        let at: Timestamp = "2028-03-01T00:30:00+01:00".parse().expect("timestamp");
+        let id = "018D0000-0000-7000-8000-0000000000A1";
+        let field = Uuid::parse_str(id).expect("field UUID");
+        let filter =
+            TaskFilter::parse_at(&format!("-DATE.{id}:<@today,>=@today+1d no:DATE.{id}"), at)?;
+        let clauses = filter.clauses();
+        assert!(clauses[0].negated);
+        assert_eq!(
+            clauses[0].any,
+            [
+                TaskFilterPredicate::Date {
+                    field: TaskDateField::Custom(field),
+                    test: TaskDateTest::Compare {
+                        comparison: TaskComparison::Less,
+                        date: date(2028, 2, 29),
+                    },
+                },
+                TaskFilterPredicate::Date {
+                    field: TaskDateField::Custom(field),
+                    test: TaskDateTest::Compare {
+                        comparison: TaskComparison::GreaterOrEqual,
+                        date: date(2028, 3, 1),
+                    },
+                },
+            ]
+        );
+        assert_eq!(
+            clauses[1].any,
+            [TaskFilterPredicate::Date {
+                field: TaskDateField::Custom(field),
+                test: TaskDateTest::Present(false),
+            }]
+        );
+        assert_eq!(
+            filter.field_references().collect::<Vec<_>>(),
+            [(field, FieldType::Date); 3]
+        );
+        for query in [
+            format!("date.{id}:2027-02-29"),
+            format!("date.{id}:>@today+10001d"),
+            format!("has:date.{}", id.replace('-', "")),
+            "date.018d0000-0000-4000-8000-0000000000a1:2028-02-29".into(),
+        ] {
+            assert!(TaskFilter::parse_at(&query, at).is_err(), "{query}");
         }
         Ok(())
     }

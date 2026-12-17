@@ -353,6 +353,29 @@ async fn authenticated_moves_use_view_and_task_preconditions(pool: DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn saved_number_filter_and_override_use_a_project_field_id(pool: DbPool) {
+    saved_custom_filter(pool, "number", json!(3.5), ">=3.5", "%3C0").await;
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn saved_date_filter_and_override_use_a_project_field_id(pool: DbPool) {
+    saved_custom_filter(
+        pool,
+        "date",
+        json!("2028-02-29"),
+        ">=2028-02-29",
+        "%3C2028-02-29",
+    )
+    .await;
+}
+
+async fn saved_custom_filter(
+    pool: DbPool,
+    kind: &str,
+    field_value: Value,
+    comparison: &str,
+    override_comparison: &str,
+) {
     let (router, user, _) = sessions(pool).await;
     let owner = Client {
         router: &router,
@@ -363,7 +386,7 @@ async fn saved_number_filter_and_override_use_a_project_field_id(pool: DbPool) {
         &owner,
         &format!("{project}/fields"),
         FIRST,
-        json!({"title":"Points","type":"number"}),
+        json!({"title":"Custom field","type":kind}),
     )
     .await;
     let field = data(&field, "id");
@@ -379,7 +402,7 @@ async fn saved_number_filter_and_override_use_a_project_field_id(pool: DbPool) {
             "PUT",
             &format!("{task}/fields/{field}"),
             Some(FIRST),
-            json!({"type":"number","value":3.5}),
+            json!({"type":kind,"value":field_value}),
         )
         .await;
     assert_eq!(value.status, StatusCode::OK);
@@ -387,7 +410,7 @@ async fn saved_number_filter_and_override_use_a_project_field_id(pool: DbPool) {
     let page = owner.get(&format!("{project}/views")).await;
     let id = page.body["items"][0]["id"].as_str().expect("view ID");
     let view = format!("{project}/views/{id}");
-    let filter = format!("number.{field}:>=3.5");
+    let filter = format!("{kind}.{field}:{comparison}");
     let saved = owner
         .write("PATCH", &view, Some(FIRST), json!({"filter":filter}))
         .await;
@@ -399,7 +422,9 @@ async fn saved_number_filter_and_override_use_a_project_field_id(pool: DbPool) {
     assert_eq!(result.body["total"], 1);
     assert_eq!(result.body["items"][0]["id"], data(&created, "id"));
     let other = owner
-        .get(&format!("{path}?filter=number.{field}%3A%3C0"))
+        .get(&format!(
+            "{path}?filter={kind}.{field}%3A{override_comparison}"
+        ))
         .await;
     assert_eq!(other.status, StatusCode::OK);
     assert_eq!(other.body, json!({"items":[], "total":0}));
