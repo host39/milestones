@@ -227,6 +227,21 @@ test("a planning 401 hides private data before the account recheck completes", a
   await expect(button(page, "New Task")).toHaveCount(0);
 });
 
+async function selectComparisonItem(
+  page: Page,
+  name: string | RegExp,
+  field: "goalIds" | "projectIds",
+  id: string
+) {
+  const checkbox = page.getByRole("checkbox", { name, exact: true });
+  await checkbox.click();
+  await expect(page).toHaveURL((url) => {
+    const query = new URLSearchParams(url.hash.split("?")[1]);
+    return query.get(field)?.split(",").includes(id) ?? false;
+  });
+  await expect(checkbox).toBeChecked();
+}
+
 test("compares selected goal and project tasks with keyboard disclosure in signed-in layouts", async ({
   page,
 }) => {
@@ -271,8 +286,8 @@ test("compares selected goal and project tasks with keyboard disclosure in signe
   await page.getByRole("link", { name: "Compare work" }).click();
   await expect(page.getByRole("heading", { name: "Compare work" })).toBeVisible();
   expect(union).toEqual([]);
-  await page.getByRole("checkbox", { name: goal.title, exact: true }).check();
-  await page.getByRole("checkbox", { name: /Madrid/ }).check();
+  await selectComparisonItem(page, goal.title, "goalIds", goal.id);
+  await selectComparisonItem(page, /Madrid/, "projectIds", second.id);
   const table = page.getByRole("table", { name: "Selected tasks" });
   await expect(table.getByText(other.title)).toBeVisible();
   expect(union.filter((request) => request.project === second.id)).toEqual(
@@ -364,8 +379,8 @@ test("compares active projects from two goals on a read-only Board", async ({ pa
   await button(page, "Projects").click();
   await expect(page).toHaveURL(/layout=roadmap&mode=projects/);
   expect(requests).toEqual([]);
-  await page.getByRole("checkbox", { name: goal.title, exact: true }).check();
-  await page.getByRole("checkbox", { name: secondGoal.title, exact: true }).check();
+  await selectComparisonItem(page, goal.title, "goalIds", goal.id);
+  await selectComparisonItem(page, secondGoal.title, "goalIds", secondGoal.id);
   const icebox = page.getByRole("region", { name: "Icebox" });
   const inProgress = page.getByRole("region", { name: "In Progress" });
   await expect(icebox.getByRole("link", { name: "Empty project Home" })).toHaveAttribute(
