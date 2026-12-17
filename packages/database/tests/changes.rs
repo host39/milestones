@@ -30,6 +30,9 @@ const KINDS: [&str; 10] = [
 macro_rules! lifecycle {
     ($pool:ident, $changes:ident, $owner:ident, $other:ident) => {{
         assert_eq!($changes.cursor($owner).await?, 0);
+        for (after, limit) in [(-1, 1), (0, 0), (0, 1001)] {
+            assert!($changes.page($owner, after, limit).await.is_err());
+        }
         let mut tx = $pool.begin().await?;
         for kind in KINDS {
             query(INSERT)
@@ -43,6 +46,22 @@ macro_rules! lifecycle {
         let count = KINDS.len() as i64;
         assert_eq!($changes.cursor($owner).await?, count);
         assert_eq!($changes.cursor($other).await?, 0);
+
+        let first = $changes.page($owner, 0, 3).await?;
+        assert_eq!(first.cursor, 3);
+        assert!(first.more);
+        assert_eq!(first.items.len(), 3);
+        for (item, kind) in first.items.iter().zip(KINDS) {
+            assert_eq!(item.kind, kind);
+            assert_eq!(item.record.owner(), $owner);
+            assert_eq!(item.record.revision(), 1);
+            assert!(!item.record.is_deleted());
+        }
+        let next = $changes.page($owner, first.cursor, 7).await?;
+        assert!(!next.more);
+        assert_eq!(next.items.len(), 7);
+        assert_eq!(next.items[0].seq, 4);
+        assert_eq!(next.cursor, count);
 
         query("UPDATE records SET revision = revision WHERE owner_id = $1")
             .bind($owner)
@@ -64,7 +83,20 @@ macro_rules! lifecycle {
         assert_eq!($changes.cursor($owner).await?, count);
         assert_eq!($changes.cursor($other).await?, 0);
 
+        assert_eq!($changes.page($owner, 0, 3).await?, first);
+        assert!($changes.page($other, 0, 1000).await?.items.is_empty());
+
         query(EDIT).bind($owner).execute(&$pool).await?;
+        // Every earlier position was superseded, including unseen rows.
+        let moved = $changes.page($owner, first.cursor, 1000).await?;
+        assert_eq!(moved.cursor, 2 * count);
+        assert_eq!(moved.items.len(), KINDS.len());
+        assert!(
+            moved
+                .items
+                .iter()
+                .all(|item| item.seq > count && item.record.revision() == 2)
+        );
         assert_eq!($changes.cursor($owner).await?, 2 * count);
         query("UPDATE records SET revision = revision + 1, deleted_at = 0 WHERE owner_id = $1")
             .bind($owner)
@@ -72,6 +104,20 @@ macro_rules! lifecycle {
             .await?;
         assert_eq!($changes.cursor($owner).await?, 3 * count);
         assert_eq!($changes.cursor($other).await?, 0);
+
+        let deleted = $changes.page($owner, moved.cursor, 1000).await?;
+        assert_eq!(deleted.items.len(), KINDS.len());
+        assert_eq!(deleted.cursor, 3 * count);
+        assert!(!deleted.more);
+        assert!(
+            deleted
+                .items
+                .iter()
+                .all(|item| item.record.is_deleted() && item.record.revision() == 3)
+        );
+        let empty = $changes.page($owner, deleted.cursor, 1).await?;
+        assert_eq!(empty.cursor, deleted.cursor);
+        assert!(empty.items.is_empty() && !empty.more);
 
         // Exhaustion must abort the mutation, never wrap, saturate or round.
         query("UPDATE owner_changes SET revision = $1 WHERE owner_id = $2")
@@ -92,6 +138,7 @@ macro_rules! lifecycle {
             .fetch_one(&$pool)
             .await?;
         assert_eq!(remaining, count);
+        assert_eq!($changes.page($owner, 0, 1000).await?, deleted);
     }};
 }
 
@@ -126,10 +173,11 @@ async fn postgres_committed_changes(pool: PgPool) -> TestResult {
     query("SET LOCAL lock_timeout = '2s'")
         .execute(&mut *second)
         .await?;
-    for tx in [&mut first, &mut second] {
+    let ids = [Uuid::now_v7(), Uuid::now_v7()];
+    for (tx, id) in [&mut first, &mut second].into_iter().zip(ids) {
         query(INSERT)
             .bind(other)
-            .bind(Uuid::now_v7())
+            .bind(id)
             .bind("goal")
             .execute(&mut **tx)
             .await?;
@@ -139,9 +187,18 @@ async fn postgres_committed_changes(pool: PgPool) -> TestResult {
         .fetch_optional(&mut *second)
         .await?;
     assert_eq!(before, None);
+    assert!(changes.page(other, 0, 1).await?.items.is_empty());
     second.commit().await?;
     assert_eq!(changes.cursor(other).await?, 1);
+    let visible = changes.page(other, 0, 1).await?;
+    assert_eq!(visible.items[0].record.id(), ids[1]);
+    assert_eq!(visible.cursor, 1);
+    assert!(!visible.more);
     first.commit().await?;
+    let next = changes.page(other, visible.cursor, 1).await?;
+    assert_eq!(next.items[0].record.id(), ids[0]);
+    assert_eq!(next.cursor, 2);
+    assert!(!next.more);
     assert_eq!(changes.cursor(other).await?, 2);
     assert_eq!(changes.cursor(owner).await?, i64::MAX);
     Ok(())
