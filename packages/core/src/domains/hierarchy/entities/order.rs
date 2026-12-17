@@ -6,19 +6,25 @@ use crate::{
     Record, Schedule, TaskStatus, ViewLayout, WorkHeader,
 };
 
-/// A task paired with its live option in the Board's selected field.
+/// A task paired with its live column in the Board's selected field.
 #[derive(Debug)]
 pub struct BoardTask {
     pub task: WorkHeader,
-    pub option_id: Option<Uuid>,
+    pub column_id: Option<Uuid>,
 }
 
-/// Single-select columns and one ordered page of assignments from the same view snapshot.
+#[derive(Debug)]
+pub enum BoardSource {
+    SingleSelect(Vec<FieldOption>),
+    Iteration,
+}
+
+/// Column source and one ordered page of assignments from the same view snapshot.
 #[derive(Debug)]
 pub struct BoardTasks {
     pub field_id: Uuid,
     pub field_revision: i64,
-    pub options: Vec<FieldOption>,
+    pub source: BoardSource,
     pub page: PaginatedResult<BoardTask>,
 }
 
