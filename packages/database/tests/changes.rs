@@ -12,10 +12,11 @@ use crate::common::{TestResult, owners};
 const INSERT: &str = "INSERT INTO records (owner_id, id, kind, created_at, updated_at)
                       VALUES ($1, $2, $3, 0, 0)";
 const EDIT: &str = "UPDATE records SET revision = revision + 1 WHERE owner_id = $1";
-const KINDS: [&str; 9] = [
+const KINDS: [&str; 10] = [
     "goal",
     "project",
     "project_view",
+    "project_field",
     "task",
     "subtask",
     "label",

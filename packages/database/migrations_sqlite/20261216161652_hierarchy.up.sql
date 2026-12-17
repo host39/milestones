@@ -6,7 +6,7 @@ CREATE TABLE records (
         AND substr(hex(id), 17, 1) IN ('8', '9', 'A', 'B')
     ),
     owner_id BLOB NOT NULL CHECK (length(owner_id) = 16 AND owner_id <> zeroblob(16)),
-    kind TEXT NOT NULL CHECK (kind IN ('goal', 'project', 'project_view', 'task', 'subtask', 'attachment', 'label', 'label_assignment', 'dependency')),
+    kind TEXT NOT NULL CHECK (kind IN ('goal', 'project', 'project_view', 'project_field', 'task', 'subtask', 'attachment', 'label', 'label_assignment', 'dependency')),
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL CHECK (updated_at >= created_at),
     deleted_at INTEGER CHECK (deleted_at IS NULL OR deleted_at = updated_at),
@@ -109,6 +109,22 @@ CREATE TABLE projects (
 ) STRICT;
 
 CREATE INDEX projects_goal_idx ON projects (owner_id, goal_id);
+
+CREATE TABLE project_fields (
+    sort_order INTEGER NOT NULL CHECK (sort_order BETWEEN 0 AND 4294967295),
+    id         BLOB NOT NULL PRIMARY KEY,
+    owner_id   BLOB NOT NULL,
+    project_id BLOB NOT NULL,
+    kind       TEXT NOT NULL DEFAULT 'project_field' CHECK (kind = 'project_field'),
+    title      TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 160 AND trim(title) <> '' AND instr(title, char(0)) = 0),
+    field_type TEXT NOT NULL CHECK (field_type IN ('text', 'number', 'date')),
+    unit       TEXT CHECK (unit IS NULL OR field_type = 'number' AND length(unit) BETWEEN 1 AND 16 AND trim(unit) <> '' AND instr(unit, char(0)) = 0),
+    UNIQUE (owner_id, project_id, id),
+    FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+    FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id)
+) STRICT;
+
+CREATE INDEX project_fields_order_idx ON project_fields (owner_id, project_id, sort_order, id);
 
 CREATE TABLE project_views (
     id BLOB NOT NULL PRIMARY KEY,

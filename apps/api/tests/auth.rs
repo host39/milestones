@@ -10,6 +10,8 @@ mod browser;
 mod changes;
 #[path = "auth/dependencies.rs"]
 mod dependencies;
+#[path = "auth/fields.rs"]
+mod fields;
 #[path = "auth/goals.rs"]
 mod goals;
 #[path = "auth/jobs.rs"]
@@ -223,6 +225,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     attachments::anonymous(&router, &openapi.body).await;
     changes::anonymous(&router, &openapi.body).await;
     dependencies::anonymous(&router, &openapi.body).await;
+    fields::anonymous(&router, &openapi.body).await;
     goals::anonymous(&router, &openapi.body).await;
     jobs::anonymous(&router, &openapi.body).await;
     labels::anonymous(&router, &openapi.body).await;
@@ -258,6 +261,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     assignments::invalid(&router, token).await;
     attachments::disabled(&router, token).await;
     dependencies::invalid(&router, token).await;
+    fields::invalid(&router, token).await;
     goals::invalid(&router, token).await;
     labels::invalid(&router, token).await;
     ordering::invalid(&router, token).await;

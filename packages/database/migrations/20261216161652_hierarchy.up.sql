@@ -8,7 +8,7 @@ CREATE TABLE records (
   revision   bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
   id         uuid   PRIMARY KEY,
   owner_id   uuid   NOT NULL CHECK (owner_id <> '00000000-0000-0000-0000-000000000000'),
-  kind       text   NOT NULL CHECK (kind IN ('goal', 'project', 'project_view', 'task', 'subtask', 'attachment', 'label', 'label_assignment', 'dependency')),
+  kind       text   NOT NULL CHECK (kind IN ('goal', 'project', 'project_view', 'project_field', 'task', 'subtask', 'attachment', 'label', 'label_assignment', 'dependency')),
   CHECK ((get_byte(uuid_send(id), 6) >> 4) = 7 AND (get_byte(uuid_send(id), 8) & 192) = 128),
   CHECK (created_at <= updated_at),
   CHECK (deleted_at IS NULL OR deleted_at = updated_at),
@@ -94,6 +94,22 @@ CREATE TABLE projects (
 );
 
 CREATE INDEX projects_goal_idx ON projects (owner_id, goal_id);
+
+CREATE TABLE project_fields (
+  sort_order bigint NOT NULL CHECK (sort_order BETWEEN 0 AND 4294967295),
+  id         uuid PRIMARY KEY,
+  owner_id   uuid NOT NULL,
+  project_id uuid NOT NULL,
+  kind       text NOT NULL DEFAULT 'project_field' CHECK (kind = 'project_field'),
+  title      text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 160 AND btrim(title) <> ''),
+  field_type text NOT NULL CHECK (field_type IN ('text', 'number', 'date')),
+  unit       text CHECK (unit IS NULL OR field_type = 'number' AND char_length(unit) BETWEEN 1 AND 16 AND btrim(unit) <> ''),
+  UNIQUE (owner_id, project_id, id),
+  FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+  FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id)
+);
+
+CREATE INDEX project_fields_order_idx ON project_fields (owner_id, project_id, sort_order, id);
 
 CREATE TABLE project_views (
   sort_order bigint NOT NULL CHECK (sort_order BETWEEN 0 AND 4294967295),

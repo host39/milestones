@@ -56,6 +56,11 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
+        name: "project_fields",
+        summary: "Typed custom field definitions in project order",
+        omitted_columns: &[],
+    },
+    TableDoc {
         name: "project_views",
         summary: "Ordered saved task views for each project",
         omitted_columns: &[],

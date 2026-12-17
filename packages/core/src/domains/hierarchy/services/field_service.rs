@@ -1,0 +1,56 @@
+use std::sync::Arc;
+
+use uuid::Uuid;
+
+use crate::domains::hierarchy::services::instant;
+use crate::{
+    DomainError, DomainResult, Edit, FieldChange, FieldRepository, NewField, PaginatedResult,
+    PaginationOptions, ProjectField,
+};
+
+pub struct FieldService {
+    fields: Arc<dyn FieldRepository>,
+}
+
+impl FieldService {
+    pub fn new(fields: Arc<dyn FieldRepository>) -> Self {
+        Self { fields }
+    }
+
+    pub async fn list(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<ProjectField>> {
+        self.fields.list(owner, project, page).await
+    }
+
+    pub async fn get(&self, owner: Uuid, project: Uuid, id: Uuid) -> DomainResult<ProjectField> {
+        self.fields
+            .get(owner, project, id)
+            .await?
+            .ok_or_else(|| DomainError::not_found("Field", id.to_string()))
+    }
+
+    pub async fn create(&self, edit: Edit, input: NewField) -> DomainResult<ProjectField> {
+        let edit = Edit {
+            at: instant(edit.at)?,
+            ..edit
+        };
+        self.fields.create(edit, input).await
+    }
+
+    pub async fn change(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        change: FieldChange,
+    ) -> DomainResult<ProjectField> {
+        let edit = Edit {
+            at: instant(edit.at)?,
+            ..edit
+        };
+        self.fields.change(project, edit, change).await
+    }
+}

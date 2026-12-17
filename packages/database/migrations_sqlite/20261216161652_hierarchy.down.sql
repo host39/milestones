@@ -16,6 +16,7 @@ DROP TABLE attachments;
 DROP TABLE view_task_order;
 DROP TABLE work_items;
 DROP TABLE project_views;
+DROP TABLE project_fields;
 DROP TABLE projects;
 DROP TRIGGER immutable_activity_replace;
 DROP TRIGGER immutable_activity_delete;

@@ -3,10 +3,11 @@
 mod entities;
 
 pub use crate::domains::hierarchy::entities::{
-    Activity, ActivityAction, Edit, Estimate, Goal, NewView, Placement, Presentation, Priority,
-    Progress, Project, ProjectCounts, ProjectFields, ProjectHeader, ProjectStatus, ProjectView,
-    Record, Schedule, Subtask, Task, TaskDetails, TaskMove, TaskPositions, TaskStatus, ViewChange,
-    ViewLayout, ViewPatch, WeightedProgress, WorkFields, WorkHeader, WorkParent,
+    Activity, ActivityAction, Edit, Estimate, FieldChange, FieldPatch, FieldType, Goal, NewField,
+    NewView, Placement, Presentation, Priority, Progress, Project, ProjectCounts, ProjectField,
+    ProjectFields, ProjectHeader, ProjectStatus, ProjectView, Record, Schedule, Subtask, Task,
+    TaskDetails, TaskMove, TaskPositions, TaskStatus, ViewChange, ViewLayout, ViewPatch,
+    WeightedProgress, WorkFields, WorkHeader, WorkParent,
 };
 
 mod dependencies;
@@ -29,14 +30,16 @@ pub use crate::domains::hierarchy::filter::{
     TaskFilterPredicate, TaskNameTest, ViewFilter,
 };
 pub use crate::domains::hierarchy::repositories::{
-    AttachmentRepository, ChangeRepository, DependencyRepository, GoalRepository, LabelRepository,
-    ProjectRepository, ProjectScope, SearchRepository, ViewRepository, WorkRepository,
+    AttachmentRepository, ChangeRepository, DependencyRepository, FieldRepository, GoalRepository,
+    LabelRepository, ProjectRepository, ProjectScope, SearchRepository, ViewRepository,
+    WorkRepository,
 };
 pub use crate::domains::hierarchy::resources::{
     Attachment, AttachmentFields, AttachmentTarget, Label, LabelAssignment, LabelFields,
     LabelScope, WorkScope,
 };
 pub use crate::domains::hierarchy::services::{
-    AttachmentService, DependencyService, GoalPatch, GoalService, LabelPatch, LabelService,
-    ProjectPatch, ProjectService, SearchService, TaskBatch, ViewService, WorkPatch, WorkService,
+    AttachmentService, DependencyService, FieldService, GoalPatch, GoalService, LabelPatch,
+    LabelService, ProjectPatch, ProjectService, SearchService, TaskBatch, ViewService, WorkPatch,
+    WorkService,
 };

@@ -15,13 +15,14 @@ use std::sync::Arc;
 use axum::Router;
 use axum::middleware::{from_fn, from_fn_with_state};
 use milestones_core::{
-    DependencyService, GoalService, LabelService, ProjectService, SearchService, ViewService,
-    WorkService,
+    DependencyService, FieldService, GoalService, LabelService, ProjectService, SearchService,
+    ViewService, WorkService,
 };
 use milestones_database::DbPool;
 use milestones_database::repositories::{
-    PgChangeRepository, PgDependencyRepository, PgGoalRepository, PgJobRepository,
-    PgLabelRepository, PgProjectRepository, PgSearchRepository, PgViewRepository, PgWorkRepository,
+    PgChangeRepository, PgDependencyRepository, PgFieldRepository, PgGoalRepository,
+    PgJobRepository, PgLabelRepository, PgProjectRepository, PgSearchRepository, PgViewRepository,
+    PgWorkRepository,
 };
 use milestones_middleware::{
     CorsOptions, browser_session, cors, not_found, request_id, request_logger,
@@ -80,6 +81,9 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         jobs: PgJobRepository::new(db.clone()),
         config: Arc::new(config),
         dependencies,
+        fields: Arc::new(FieldService::new(Arc::new(PgFieldRepository::new(
+            db.clone(),
+        )))),
         goals,
         labels,
         projects,

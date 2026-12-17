@@ -1,0 +1,181 @@
+use axum::Router;
+use axum::http::StatusCode;
+use axum::http::header::ETAG;
+use milestones_database::DbPool;
+use serde_json::{Value, json};
+
+use crate::data;
+use crate::resources::{Client, FIRST, failure, guarded, sessions};
+use crate::tasks::{
+    FOURTH, SECOND, THIRD, conditional_writes, create_item, invalid_requests, project,
+};
+
+pub const COLLECTION: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/fields";
+const ITEM: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/fields/018d0000-0000-7000-8000-000000000002";
+const LIST: &str = "/api/v1/projects/{projectId}/fields";
+const TEMPLATE: &str = "/api/v1/projects/{projectId}/fields/{fieldId}";
+
+pub async fn anonymous(router: &Router, openapi: &Value) {
+    guarded(router, openapi, COLLECTION, ITEM, TEMPLATE).await;
+    conditional_writes(openapi, LIST, TEMPLATE, &["projectId", "fieldId"]);
+    let schemas = &openapi["components"]["schemas"];
+    assert_eq!(
+        schemas["FieldTypeDto"]["enum"],
+        json!(["text", "number", "date"])
+    );
+    assert_eq!(schemas["PatchFieldRequest"]["additionalProperties"], false);
+    assert!(
+        schemas["PatchFieldRequest"]["properties"]
+            .get("type")
+            .is_none()
+    );
+    assert_eq!(
+        schemas["CreateFieldRequest"]["properties"]["unit"]["maxLength"],
+        16
+    );
+}
+
+pub async fn invalid(router: &Router, token: &str) {
+    let client = Client { router, token };
+    invalid_requests(&client, COLLECTION, ITEM).await;
+    for body in [
+        json!({"title":"Weight","type":"checkbox"}),
+        json!({"title":"Weight","type":{"number":null}}),
+        json!({"title":"Weight","type":"number","unit":null}),
+        json!({"title":"Weight","type":"text","ownerId":"other"}),
+        json!({"title":"Weight","type":"text","order":null}),
+        json!({"title":"Weight","type":"date","projectId":"other"}),
+    ] {
+        failure(
+            &client.write("POST", COLLECTION, Some(FIRST), body).await,
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+        );
+    }
+    for body in [
+        json!({"type":"text"}),
+        json!({"order":null}),
+        json!({"title":null}),
+        json!({"unit":12}),
+    ] {
+        failure(
+            &client.write("PATCH", ITEM, Some(FIRST), body).await,
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+        );
+    }
+    for path in [
+        "/api/v1/projects/not-a-project/fields",
+        &format!("{COLLECTION}/invalid"),
+    ] {
+        failure(
+            &client.get(path).await,
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+        );
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn fields_follow_the_project_and_field_etags(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let parent = project(&owner).await;
+    let collection = format!("{parent}/fields");
+    let wrong = project(&owner).await;
+    let input = json!({"type":"number","title":" Weight ","unit":" kg "});
+    let (path, created) = create_item(&owner, &collection, FIRST, input.clone()).await;
+    assert_eq!(created["data"]["type"], "number");
+    assert_eq!(created["data"]["unit"], "kg");
+    assert_eq!(created["data"]["title"], "Weight");
+    assert_eq!(owner.get(&parent).await.headers[ETAG], SECOND);
+    let stale = owner.write("POST", &collection, Some(FIRST), input).await;
+    failure(&stale, StatusCode::PRECONDITION_FAILED, "STALE_REVISION");
+    let misplaced = format!("{wrong}/fields/{}", data(&created, "id"));
+    for (client, item) in [(&other, &path), (&owner, &misplaced)] {
+        for reply in [
+            client.get(item).await,
+            client
+                .write("PATCH", item, Some(FIRST), json!({"title":"Other"}))
+                .await,
+            client.write("DELETE", item, Some(FIRST), Value::Null).await,
+        ] {
+            failure(&reply, StatusCode::NOT_FOUND, "ENTITY_NOT_FOUND");
+        }
+    }
+    let invalid = owner
+        .write(
+            "POST",
+            &collection,
+            Some(SECOND),
+            json!({"type":"text","title":"Notes","unit":"kg"}),
+        )
+        .await;
+    failure(&invalid, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    let (_, text) = create_item(
+        &owner,
+        &collection,
+        SECOND,
+        json!({"type":"text","title":"Notes"}),
+    )
+    .await;
+    assert_eq!(text["data"]["unit"], Value::Null);
+    let changed = owner
+        .write(
+            "PATCH",
+            &path,
+            Some(FIRST),
+            json!({"unit":null,"title":"Mass","order":5}),
+        )
+        .await;
+    assert_eq!(changed.headers[ETAG], SECOND);
+    assert_eq!(changed.body["data"]["unit"], Value::Null);
+    assert_eq!(owner.get(&parent).await.headers[ETAG], THIRD);
+    assert_eq!(
+        owner
+            .get(&format!("{collection}?limit=1&offset=1"))
+            .await
+            .body,
+        json!({"items":[changed.body["data"]],"total":2})
+    );
+    failure(
+        &owner.write("DELETE", &path, Some(FIRST), Value::Null).await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    assert_eq!(
+        owner
+            .write("DELETE", &path, Some(SECOND), Value::Null)
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    failure(
+        &owner.get(&path).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+
+    let archived = owner
+        .write("PATCH", &parent, Some(FOURTH), json!({"archived":true}))
+        .await;
+    assert_eq!(archived.status, StatusCode::OK);
+    let text_path = format!("{collection}/{}", data(&text, "id"));
+    assert_eq!(owner.get(&text_path).await.status, StatusCode::OK);
+    let denied = owner
+        .write("PATCH", &text_path, Some(FIRST), json!({"title":"Hidden"}))
+        .await;
+    failure(
+        &denied,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "PROJECT_ARCHIVED",
+    );
+}
