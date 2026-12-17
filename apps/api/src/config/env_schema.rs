@@ -214,7 +214,7 @@ mod tests {
             ("ENVIRONMENT", "local"),
             (
                 "CORS_ALLOWED_ORIGINS",
-                "app.example.com, .example.com, https://app.example.org:8443,",
+                "app.example.com, .example.com, https://app.example.com:8443,",
             ),
         ]))
         .expect("valid");
@@ -223,7 +223,7 @@ mod tests {
             [
                 "app.example.com",
                 ".example.com",
-                "https://app.example.org:8443"
+                "https://app.example.com:8443"
             ]
             .map(|entry| entry.parse::<CorsOrigin>().expect("valid CORS rule"))
         );
@@ -231,7 +231,7 @@ mod tests {
             ("ENVIRONMENT", "local"),
             (
                 "CORS_ALLOWED_ORIGINS",
-                "app.example.com,https://app.example.org/path",
+                "app.example.com,https://app.example.com/path",
             ),
         ]))
         .expect_err("invalid CORS rule");
