@@ -22,6 +22,7 @@ scope() (
       *.md) markdown=true ;;
       apps/api/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*) ;;
       packages/contracts/src/*|packages/contracts/Cargo.toml) ;;
+      packages/tools/*.rs|packages/tools/Cargo.toml) ;;
       Cargo.toml|Cargo.lock|rust-toolchain.toml|rustfmt.toml|.cargo/config.toml) ;;
       *) exit 1 ;;
     esac
