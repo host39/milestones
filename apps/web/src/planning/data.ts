@@ -9,6 +9,7 @@ import type {
 } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import {
+  listFields,
   listGoals,
   listPlanningTasks,
   listProjects,
@@ -48,6 +49,12 @@ async function collect<T extends { id: string }>(read: ReadPage<T>, signal: Abor
     }
   } while (rows.size < total);
   return [...rows.values()];
+}
+
+export async function readNumberFields(projectId: string, signal: AbortSignal) {
+  const fields = await collect((page, signal) => listFields(projectId, page, signal), signal);
+  if (fields.some((field) => field.projectId !== projectId)) throw new PlanningDataError();
+  return fields.filter((field) => field.type === "number");
 }
 
 async function load(

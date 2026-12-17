@@ -87,6 +87,7 @@ async function serve(page: Page) {
     return route.fulfill(list(items));
   });
   await page.route(`${projectPath}/views?*`, (route) => route.fulfill(list(server.views)));
+  await page.route(`${projectPath}/fields?*`, (route) => route.fulfill(list([])));
   await page.route(`${projectPath}/views/*`, async (route) => {
     const request = route.request();
     if (request.method() !== "PATCH") return route.fallback();
@@ -254,6 +255,67 @@ test("Table summary discards a superseded request and clears private data on den
     recheck.resolve();
   }
   await expect(page.getByText(/account is disabled/)).toBeVisible();
+});
+
+test("Table summary discovers live Number fields on demand and checks the view revision", async ({
+  page,
+}) => {
+  const server = await serve(page);
+  server.views = server.views.map((view) =>
+    view.layout === "table" ? { ...view, revision: "9" } : view
+  );
+  const fields = [
+    { id: "01994860-38b2-7123-8316-78234be12236", title: "Notes", type: "text" },
+    { id: "01994860-38b2-7123-8316-78234be12237", title: "Cost", type: "number" },
+  ].map((field, order) => ({ ...record, ...field, projectId: project.id, order, unit: null }));
+  const retiredField = "01994860-38b2-7123-8316-78234be12238";
+  const pages: number[] = [];
+  const reads: string[] = [];
+  await page.route(`${projectPath}/fields?*`, (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const offset = Number(params.get("offset"));
+    expect([...params.keys()]).toEqual(["limit", "offset"]);
+    pages.push(offset);
+    // This endpoint returns only live fields, so the retired Number is absent.
+    return route.fulfill(list(fields.slice(offset, offset + 1), fields.length));
+  });
+  await page.route(aggregatePath, (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    reads.push(params.toString());
+    return route.fulfill({
+      headers: { "X-View-Revision": params.has("groupBy") ? "8" : "9" },
+      json: { data: { overall: twoEstimates, groups: [] } },
+    });
+  });
+  await page.goto(url("table", query));
+  await expect(button(page, task.title)).toBeVisible();
+  expect(pages).toEqual([]);
+  expect(reads).toEqual([]);
+  const selector = page.getByLabel("Summarize");
+  await selector.selectOption("number");
+  const field = `number.${fields[1].id}`;
+  await expect(selector.locator(`option[value="${field}"]`)).toHaveText("Cost");
+  await expect(selector.locator(`option[value="number.${retiredField}"]`)).toHaveCount(0);
+  await expect(selector.locator("option")).toHaveText(["Off", "Estimate", "Number field", "Cost"]);
+  expect(pages).toEqual([0, 1]);
+  expect(reads).toEqual([]);
+  await selector.selectOption(field);
+  const summary = page.getByRole("table", { name: "Cost summary" });
+  await expect(summary.getByRole("row", { name: /^Overall/ }).getByRole("cell")).toHaveText([
+    "2",
+    "2",
+    "12",
+    "6",
+    "4",
+    "8",
+  ]);
+  expect(reads).toEqual([new URLSearchParams({ field, filter: query }).toString()]);
+  await page.getByLabel("Group by").selectOption("priority");
+  await expect(page.getByRole("alert")).toHaveText("Couldn’t load the summary.");
+  await expect(summary).toHaveCount(0);
+  expect(reads.at(-1)).toBe(
+    new URLSearchParams({ field, groupBy: "priority", filter: query }).toString()
+  );
 });
 
 test("applies on Enter, requests each filtered page, and keeps the query in the view link", async ({
