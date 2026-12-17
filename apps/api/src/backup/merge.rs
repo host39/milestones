@@ -405,10 +405,13 @@ fn view(owner: Uuid, row: &Row) -> Option<ProjectView> {
     if filter.trim() != filter || filter.contains('\0') {
         return None;
     }
-    let column = match row["boardColumnFieldId"].as_str() {
-        Some(value) => Some(id(value)?),
-        None => None,
+    let source = |key: &str| match row[key].as_str() {
+        Some(value) => Some(Some(id(value)?)),
+        None => Some(None),
     };
+    let column = source("boardColumnFieldId")?;
+    let start = source("roadmapStartFieldId")?;
+    let end = source("roadmapEndFieldId")?;
     ProjectView::restore(
         header(owner, row)?,
         id(row["projectId"].as_str()?)?,
@@ -419,6 +422,7 @@ fn view(owner: Uuid, row: &Row) -> Option<ProjectView> {
         order(row)?,
     )
     .and_then(|view| view.restore_board_column(column))
+    .and_then(|view| view.restore_roadmap_dates(start, end))
     .ok()
 }
 

@@ -76,6 +76,8 @@ test("view identities and revisions retain their precision", () => {
     title: "Board",
     layout: "board",
     boardColumnFieldId: null,
+    roadmapStartFieldId: null,
+    roadmapEndFieldId: null,
     filter: "",
     sort: [],
     order: 4294967295,

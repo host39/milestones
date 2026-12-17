@@ -15,6 +15,8 @@ export function projectViews(projectId: string): ViewDto[] {
     title: layout[0].toUpperCase() + layout.slice(1),
     projectId,
     boardColumnFieldId: null,
+    roadmapStartFieldId: null,
+    roadmapEndFieldId: null,
     filter: "",
     sort: [],
     order,

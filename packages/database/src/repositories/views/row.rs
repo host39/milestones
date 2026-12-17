@@ -14,6 +14,8 @@ pub(crate) struct ViewRow {
     title: String,
     layout: String,
     board_column_field_id: Option<Uuid>,
+    roadmap_start_field_id: Option<Uuid>,
+    roadmap_end_field_id: Option<Uuid>,
     task_filter: String,
     #[sqlx(flatten)]
     sort: SortRow,
@@ -118,6 +120,9 @@ impl TryFrom<ViewRow> for ProjectView {
             order(row.sort_order)?,
         )
         .and_then(|view| view.restore_board_column(row.board_column_field_id))
+        .and_then(|view| {
+            view.restore_roadmap_dates(row.roadmap_start_field_id, row.roadmap_end_field_id)
+        })
         .map_err(invalid)
     }
 }

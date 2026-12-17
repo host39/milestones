@@ -355,6 +355,7 @@ fn merge_rows() -> Value {
     rows["views"] = json!([{
         "id":key(3),"createdAt":at,"updatedAt":at,"revision":"1","projectId":key(1),
         "title":"Table","layout":"table","taskFilter":"","sortOrder":0,"boardColumnFieldId":null,
+        "roadmapStartFieldId":null,"roadmapEndFieldId":null,
         "sortField":null,"sortDirection":null,"thenField":null,"thenDirection":null
     }]);
     rows["viewTaskOrder"] =
@@ -694,7 +695,8 @@ fn board_columns_refer_to_an_eligible_field_in_the_exported_project() {
         "id":key(16), "revision":"1", "createdAt":date, "updatedAt":date,
         "projectId":key(1), "title":"Board", "layout":"board", "taskFilter":"",
         "sortOrder":0, "sortField":null, "sortDirection":null, "thenField":null,
-        "thenDirection":null, "boardColumnFieldId":key(3)
+        "thenDirection":null, "boardColumnFieldId":key(3),
+        "roadmapStartFieldId":null,"roadmapEndFieldId":null
     }]);
     let check = |data: &Value| preview(Cursor::new(package(data, |_| {}, None)));
     assert!(check(&rows).is_ok());
@@ -712,4 +714,44 @@ fn board_columns_refer_to_an_eligible_field_in_the_exported_project() {
     rows["views"][0]["projectId"] = json!(key(18));
     rows["views"][0]["boardColumnFieldId"] = json!(key(3));
     assert_eq!(check(&rows), Err(PreviewError::Data));
+}
+
+#[test]
+fn roadmap_sources_require_scoped_date_fields() {
+    let mut rows = merge_rows();
+    let at = "2024-02-01T00:00:00Z";
+    rows["fields"] = json!([
+        {"id":key(21),"projectId":key(1),"createdAt":at,"updatedAt":at,"revision":"1",
+         "title":"Kickoff","fieldType":"date","sortOrder":0,"unit":null},
+        {"id":key(22),"projectId":key(1),"createdAt":at,"updatedAt":at,"revision":"1",
+         "title":"Launch","fieldType":"date","sortOrder":1,"unit":null}
+    ]);
+    rows["views"][0]["layout"] = json!("roadmap");
+    rows["views"][0]["roadmapStartFieldId"] = json!(key(21));
+    rows["views"][0]["roadmapEndFieldId"] = json!(key(22));
+    let owner = Uuid::now_v7();
+    let check = |rows: &Value| {
+        merge::plan(Cursor::new(package(rows, |_| {}, None)), owner, |_, _| {
+            Ok(None)
+        })
+    };
+    let (_, plan) = check(&rows).unwrap();
+    assert_eq!(
+        plan.data().views[0].roadmap_start_field_id(),
+        data::id(&key(21))
+    );
+    assert_eq!(
+        plan.data().views[0].roadmap_end_field_id(),
+        data::id(&key(22))
+    );
+
+    for (path, value) in [
+        ("/views/0/layout", json!("table")),
+        ("/views/0/roadmapEndFieldId", json!(key(23))),
+        ("/fields/1/fieldType", json!("number")),
+    ] {
+        let mut invalid = rows.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        assert!(matches!(check(&invalid), Err(PreviewError::Data)), "{path}");
+    }
 }

@@ -312,7 +312,7 @@ async fn views(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> 
     for batch in data.views.chunks(BATCH) {
         let mut insert = QueryBuilder::<Postgres>::new(
             "INSERT INTO project_views (owner_id,id,project_id,title,layout,sort_order,task_filter,
-             sort_field,sort_direction,then_field,then_direction,board_column_field_id) ",
+             sort_field,sort_direction,then_field,then_direction,board_column_field_id,roadmap_start_field_id,roadmap_end_field_id) ",
         );
         insert.push_values(batch, |mut row, view| {
             let sort = view.sort().levels();
@@ -327,7 +327,9 @@ async fn views(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> 
                 .push_bind(sort.first().map(direction))
                 .push_bind(sort.get(1).map(field))
                 .push_bind(sort.get(1).map(direction))
-                .push_bind(view.board_column_field_id());
+                .push_bind(view.board_column_field_id())
+                .push_bind(view.roadmap_start_field_id())
+                .push_bind(view.roadmap_end_field_id());
         });
         insert.build().execute(&mut **tx).await?;
     }
