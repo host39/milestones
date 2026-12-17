@@ -505,6 +505,7 @@ async fn planning_tasks_are_owner_scoped_and_paginated(pool: DbPool) {
             .any(|item| item["title"] == "Undated" && item["start"].is_null())
     );
     let page = owner.get(&format!("{path}&limit=1&offset=1")).await;
+    assert_eq!(page.status, StatusCode::OK);
     assert_eq!(page.body, json!({"items":[items[1]], "total":2}));
     assert_planning_selectors(&owner, first, private).await;
 }
@@ -520,6 +521,8 @@ async fn assert_planning_selectors(owner: &Client<'_>, project: &str, private: &
         format!("{PLANNING}?projectIds={project},{project}"),
         format!("{PLANNING}?projectIds=invalid"),
         format!("{PLANNING}?projectIds={project}&limit=0"),
+        format!("{PLANNING}?projectIds={project}&offset=-1"),
+        format!("{PLANNING}?projectIds={project}&unknown=1"),
     ] {
         failure(
             &owner.get(&path).await,
