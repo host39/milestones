@@ -5,10 +5,10 @@ use std::io::{Read, Seek};
 
 use jiff::civil::Date;
 use milestones_core::{
-    BackupEvent, BackupRank, Estimate, Goal, MergeDraft, MergePlan, Presentation, Priority,
-    ProjectFields, ProjectHeader, ProjectStatus, ProjectView, Record, Schedule, SortDirection,
-    TaskDetails, TaskSort, TaskSortField, TaskStatus, ViewLayout, ViewSort, WorkFields, WorkHeader,
-    WorkParent,
+    Attachment, AttachmentFields, AttachmentTarget, BackupEvent, BackupRank, Estimate, Goal,
+    MergeDraft, MergePlan, Presentation, Priority, ProjectFields, ProjectHeader, ProjectStatus,
+    ProjectView, Record, Schedule, SortDirection, TaskDetails, TaskSort, TaskSortField, TaskStatus,
+    ViewLayout, ViewSort, WorkFields, WorkHeader, WorkParent,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -18,8 +18,12 @@ use crate::backup::{Preview, PreviewError as Error, checked};
 
 type Row = BTreeMap<String, Value>;
 
-pub(crate) fn plan(input: impl Read + Seek, owner: Uuid) -> Result<(Preview, MergePlan), Error> {
-    let (summary, counts, bytes) = checked(input)?;
+pub(crate) fn plan(
+    input: impl Read + Seek,
+    owner: Uuid,
+    stage: impl FnMut(Uuid, u64) -> Result<Option<std::fs::File>, Error>,
+) -> Result<(Preview, MergePlan), Error> {
+    let (summary, counts, bytes) = checked(input, stage)?;
     let supported = [
         "goals",
         "projects",
@@ -27,6 +31,7 @@ pub(crate) fn plan(input: impl Read + Seek, owner: Uuid) -> Result<(Preview, Mer
         "tasks",
         "viewTaskOrder",
         "activity",
+        "attachments",
     ];
     let mut total = 0;
     for (name, count) in counts.0 {
@@ -84,10 +89,35 @@ fn append(draft: &mut MergeDraft, owner: Uuid, name: &str, row: &Row) -> Option<
             task: id(row["taskId"].as_str()?)?,
             rank: number(&row["rank"])?,
         }),
+        "attachments" => draft.attachments.push(attachment(owner, row)?),
         "activity" => draft.history.push(event(row)?),
         _ => return None,
     }
     Some(())
+}
+
+fn attachment(owner: Uuid, row: &Row) -> Option<(Uuid, Attachment)> {
+    let work = id(row["workId"].as_str()?)?;
+    let target = match row["workKind"].as_str()? {
+        "task" => AttachmentTarget::Task(work),
+        "subtask" => AttachmentTarget::Subtask(work),
+        _ => return None,
+    };
+    let media_type = row["mimeType"].as_str()?;
+    if media_type.trim() != media_type {
+        return None;
+    }
+    let name = row["name"].as_str()?;
+    Attachment::validate_upload_name(name).ok()?;
+    let fields = AttachmentFields {
+        file_name: name.to_owned(),
+        media_type: media_type.to_owned(),
+        byte_size: row["size"].as_u64()?,
+    };
+    Some((
+        id(row["projectId"].as_str()?)?,
+        Attachment::restore(header(owner, row)?, target, fields).ok()?,
+    ))
 }
 
 fn number(value: &Value) -> Option<i64> {

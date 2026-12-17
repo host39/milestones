@@ -93,7 +93,13 @@ pub async fn upload(client: &Client<'_>, path: &str, name: &str, bytes: &[u8]) -
     multipart(client, path, part(name, bytes)).await
 }
 
-async fn downloaded(client: &Client<'_>, path: &str, bytes: &[u8], tag: &str, encoded: &str) {
+pub(crate) async fn downloaded(
+    client: &Client<'_>,
+    path: &str,
+    bytes: &[u8],
+    tag: &str,
+    encoded: &str,
+) {
     let req = request("GET", path)
         .header(AUTHORIZATION, format!("Bearer {}", client.token))
         .body(Body::empty())

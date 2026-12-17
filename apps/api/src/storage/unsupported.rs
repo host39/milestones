@@ -16,6 +16,9 @@ pub fn open(_: &File, _: &str) -> io::Result<File> {
 pub fn remove(_: &File, _: &str) -> io::Result<()> {
     Err(ErrorKind::Unsupported.into())
 }
+pub fn link_pending(_: &File, _: &str, _: &str) -> io::Result<()> {
+    Err(ErrorKind::Unsupported.into())
+}
 pub fn publish(_: &File, _: &str) -> io::Result<()> {
     Err(ErrorKind::Unsupported.into())
 }

@@ -115,16 +115,12 @@ impl<R: Read + Seek> Archive<R> {
         Ok(bytes)
     }
 
-    pub(super) fn check(&mut self, path: &str, size: u64, digest: &str) -> Result<(), Error> {
-        self.read(path, size, digest, None)
-    }
-
-    fn read(
+    pub(super) fn read(
         &mut self,
         path: &str,
         size: u64,
         digest: &str,
-        mut output: Option<&mut Vec<u8>>,
+        mut output: Option<&mut dyn std::io::Write>,
     ) -> Result<(), Error> {
         let mut file = self.0.by_name(path).map_err(|_| Error::Archive)?;
         if file.size() != size || file.name_raw() != path.as_bytes() {
@@ -141,7 +137,7 @@ impl<R: Read + Seek> Archive<R> {
             remaining = remaining.checked_sub(n as u64).ok_or(Error::Integrity)?;
             hash.update(&buffer[..n]);
             if let Some(bytes) = &mut output {
-                bytes.extend_from_slice(&buffer[..n]);
+                bytes.write_all(&buffer[..n]).map_err(|_| Error::Storage)?;
             }
         }
         if remaining != 0 || hex::encode(hash.finalize()) != digest {

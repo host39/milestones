@@ -15,12 +15,13 @@ use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::backups::{AUDIT, PATH, run_export};
+use crate::attachments::{downloaded, upload};
+use crate::backups::{AUDIT, IMAGE, PATH, run_export};
 use crate::resources::{Client, FIRST, sessions_with_storage};
 use crate::tasks::{SECOND, create_item};
 use crate::{Reply, data, request, send};
 
-async fn fixture(owner: &Client<'_>) {
+async fn fixture(owner: &Client<'_>) -> String {
     let goal = crate::projects::goal(owner).await;
     let project = crate::projects::create(owner, &goal).await;
     create_item(
@@ -40,13 +41,16 @@ async fn fixture(owner: &Client<'_>) {
         json!({"title":"Seedlings","priority":"high","estimate":1.5}),
     )
     .await;
-    create_item(
+    let (leaf, _) = create_item(
         owner,
         &format!("{task}/subtasks"),
         FIRST,
         json!({"title":"Water"}),
     )
     .await;
+    let file = upload(owner, &format!("{leaf}/attachments"), "photo.png", IMAGE).await;
+    assert_eq!(file.status, StatusCode::CREATED);
+    file.headers[LOCATION].to_str().unwrap().to_owned()
 }
 
 async fn export(
@@ -95,6 +99,12 @@ fn independent(bytes: &[u8]) -> Result<(Vec<u8>, Value), BoxError> {
             }
         }
     }
+    let file = &mut rows["attachments"][0];
+    let old = file["path"].as_str().unwrap().to_owned();
+    file["path"] = json!(format!("attachments/{}.png", file["id"].as_str().unwrap()));
+    for key in ["id", "path"] {
+        manifest["attachments"][0][key] = file[key].clone();
+    }
     let data = serde_json::to_vec_pretty(&rows)?;
     manifest["data"]["sha256"] = json!(hex::encode(Sha256::digest(&data)));
     manifest["data"]["size"] = json!(data.len());
@@ -104,7 +114,26 @@ fn independent(bytes: &[u8]) -> Result<(Vec<u8>, Value), BoxError> {
     serde_json::to_writer_pretty(&mut writer, &manifest)?;
     writer.start_file("data.json", options)?;
     writer.write_all(&data)?;
+    writer.start_file(rows["attachments"][0]["path"].as_str().unwrap(), options)?;
+    std::io::copy(&mut zip.by_name(old.as_str())?, &mut writer)?;
     Ok((writer.finish()?.into_inner(), rows))
+}
+
+fn restored_url(rows: &Value) -> String {
+    let file = &rows["attachments"][0];
+    let leaf = rows["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == file["workId"])
+        .unwrap();
+    format!(
+        "/api/v1/projects/{}/tasks/{}/subtasks/{}/attachments/{}",
+        file["projectId"].as_str().unwrap(),
+        leaf["parentId"].as_str().unwrap(),
+        file["workId"].as_str().unwrap(),
+        file["id"].as_str().unwrap()
+    )
 }
 
 #[sqlx::test(migrations = false)]
@@ -125,7 +154,7 @@ async fn merge_preserves_records_relations_history_and_search(
         router: &router,
         token: data(&admin, "token"),
     };
-    fixture(&source).await;
+    let original_path = fixture(&source).await;
     let original = export(&pool, &storage, &source).await?;
     let before = destination.get("/api/v1/changes").await.body;
     for caller in [&source, &destination] {
@@ -140,9 +169,66 @@ async fn merge_preserves_records_relations_history_and_search(
         json!({"total":0,"items":[]})
     );
     let (fixture, expected) = independent(&original)?;
+    let actor = Uuid::parse_str(admin["data"]["user"]["id"].as_str().unwrap())?;
+    let file = &expected["attachments"][0];
+    let restored_path = restored_url(&expected);
+    let target = root.join(format!("{actor}.{}", file["id"].as_str().unwrap()));
+    let pending = root.join(format!("{actor}.{}.pending", file["id"].as_str().unwrap()));
+    // An interrupted attempt or an unrelated file must never be overwritten.
+    for path in [&pending, &target] {
+        tokio::fs::write(path, b"preserve").await?;
+        assert_eq!(
+            merge(&destination, &fixture).await.status,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(tokio::fs::read(path).await?, b"preserve");
+        tokio::fs::remove_file(path).await?;
+    }
+    // Force a deferred trigger failure after every insert and file sync.
+    sqlx::query("ALTER TABLE owner_changes ADD CONSTRAINT reject_merge CHECK (false) NOT VALID")
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        merge(&destination, &fixture).await.status,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    sqlx::query("ALTER TABLE owner_changes DROP CONSTRAINT reject_merge")
+        .execute(&pool)
+        .await?;
+    assert_eq!(tokio::fs::read(&pending).await?, IMAGE);
+    assert_eq!(
+        destination.get(&restored_path).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(destination.get("/api/v1/changes").await.body, before);
+    assert_eq!(destination.get(&audit).await.body["total"], 0);
+    let empty: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT FROM records WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM attachments WHERE owner_id=$1)",
+    )
+    .bind(actor)
+    .fetch_one(&pool)
+    .await?;
+    assert!(empty);
+    storage.reconcile().await?;
+    assert!(!pending.exists() && !target.exists());
+    downloaded(&source, &original_path, IMAGE, FIRST, "photo%2Epng").await;
     let result = merge(&destination, &fixture).await;
     assert_eq!(result.status, StatusCode::OK, "{}", result.body);
     assert_eq!(result.body["data"]["subtasks"], 1);
+    assert_eq!(result.body["data"]["attachments"], 1);
+    downloaded(&destination, &restored_path, IMAGE, FIRST, "photo%2Epng").await;
+    assert_eq!(
+        source.get(&restored_path).await.status,
+        StatusCode::NOT_FOUND
+    );
+    // A lost commit reply leaves only the pending name. Committed metadata
+    // keeps the bytes readable before and after reconciliation.
+    tokio::fs::rename(&target, &pending).await?;
+    downloaded(&destination, &restored_path, IMAGE, FIRST, "photo%2Epng").await;
+    storage.reconcile().await?;
+    assert!(target.exists() && !pending.exists());
+    downloaded(&destination, &restored_path, IMAGE, FIRST, "photo%2Epng").await;
     let after = destination.get("/api/v1/changes").await.body;
     assert_ne!(before, after);
     assert_eq!(

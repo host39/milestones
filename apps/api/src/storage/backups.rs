@@ -1,6 +1,8 @@
 //! Only a committed ready row exposes a file. Each attempt writes a fresh,
 //! private inode; a cancelled blocking writer cannot publish its own output.
 
+mod restore;
+
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
