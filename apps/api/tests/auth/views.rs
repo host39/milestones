@@ -538,29 +538,7 @@ async fn edit_roadmap_dates(owner: &Client<'_>, project: &str, view: &str, start
     .await;
     let path = format!("{view}/tasks/{}/dates", data(&created, "id"));
     let input = json!({"taskRevision":"1","start":"2028-02-29","end":"2028-03-02"});
-    for invalid in [
-        json!({"taskRevision":"1","start":null}),
-        json!({"taskRevision":1,"start":null,"end":null}),
-        json!({"taskRevision":"1","start":"2027-02-29","end":null}),
-        json!({"taskRevision":"1","start":null,"end":null,"fieldId":start}),
-    ] {
-        assert_eq!(
-            owner
-                .write("PUT", &path, Some(SECOND), invalid)
-                .await
-                .status,
-            StatusCode::BAD_REQUEST
-        );
-    }
-    assert_eq!(
-        owner.write("PUT", &path, None, input.clone()).await.status,
-        StatusCode::PRECONDITION_REQUIRED
-    );
-    failure(
-        &owner.write("PUT", &path, Some(FIRST), input.clone()).await,
-        StatusCode::PRECONDITION_FAILED,
-        "STALE_REVISION",
-    );
+    reject_invalid_roadmap_dates(owner, &path, start, &input).await;
     let edited = owner.write("PUT", &path, Some(SECOND), input.clone()).await;
     assert_eq!(edited.status, StatusCode::OK);
     assert_eq!(edited.headers[VIEW_REVISION_HEADER], "2");
@@ -571,20 +549,7 @@ async fn edit_roadmap_dates(owner: &Client<'_>, project: &str, view: &str, start
         assert_eq!(value.headers[ETAG], SECOND);
         assert_eq!(value.body["data"]["value"], input[key]);
     }
-    let listing = format!("{view}/roadmap-tasks");
-    let saved = owner.get(&listing).await;
-    assert_eq!(saved.status, StatusCode::OK);
-    assert_eq!(saved.body, json!({"items":[],"total":0}));
-    let page = owner.get(&format!("{listing}?limit=1&filter=")).await;
-    assert_eq!(page.status, StatusCode::OK);
-    assert_eq!(page.headers[VIEW_REVISION_HEADER], "2");
-    assert_eq!(page.body["total"], 1);
-    let row = &page.body["items"][0];
-    assert_eq!(row["task"], owner.get(&task).await.body["data"]);
-    assert_eq!(row["task"]["start"], "2028-02-18");
-    assert_eq!(row["task"]["end"], "2028-03-01");
-    assert_eq!(row["start"], input["start"]);
-    assert_eq!(row["end"], input["end"]);
+    assert_effective_roadmap_dates(owner, view, &task, &input).await;
     failure(
         &owner.write("PUT", &path, Some(SECOND), input).await,
         StatusCode::PRECONDITION_FAILED,
@@ -595,9 +560,49 @@ async fn edit_roadmap_dates(owner: &Client<'_>, project: &str, view: &str, start
     assert_eq!(cleared.status, StatusCode::OK);
     assert_eq!(cleared.body["data"]["taskRevision"], "3");
     assert_eq!(owner.get(view).await.headers[ETAG], SECOND);
-    let page = owner.get(&format!("{listing}?filter=")).await;
+    let page = owner.get(&format!("{view}/roadmap-tasks?filter=")).await;
     let row = &page.body["items"][0];
     assert_eq!(row["start"], Value::Null);
     assert_eq!(row["end"], Value::Null);
     assert_eq!(row["task"]["revision"], "3");
+}
+
+async fn reject_invalid_roadmap_dates(owner: &Client<'_>, path: &str, field: &str, input: &Value) {
+    for invalid in [
+        json!({"taskRevision":"1","start":null}),
+        json!({"taskRevision":1,"start":null,"end":null}),
+        json!({"taskRevision":"1","start":"2027-02-29","end":null}),
+        json!({"taskRevision":"1","start":null,"end":null,"fieldId":field}),
+    ] {
+        assert_eq!(
+            owner.write("PUT", path, Some(SECOND), invalid).await.status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        owner.write("PUT", path, None, input.clone()).await.status,
+        StatusCode::PRECONDITION_REQUIRED
+    );
+    failure(
+        &owner.write("PUT", path, Some(FIRST), input.clone()).await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+}
+
+async fn assert_effective_roadmap_dates(owner: &Client<'_>, view: &str, task: &str, input: &Value) {
+    let listing = format!("{view}/roadmap-tasks");
+    let saved = owner.get(&listing).await;
+    assert_eq!(saved.status, StatusCode::OK);
+    assert_eq!(saved.body, json!({"items":[],"total":0}));
+    let page = owner.get(&format!("{listing}?limit=1&filter=")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.headers[VIEW_REVISION_HEADER], "2");
+    assert_eq!(page.body["total"], 1);
+    let row = &page.body["items"][0];
+    assert_eq!(row["task"], owner.get(task).await.body["data"]);
+    assert_eq!(row["task"]["start"], "2028-02-18");
+    assert_eq!(row["task"]["end"], "2028-03-01");
+    assert_eq!(row["start"], input["start"]);
+    assert_eq!(row["end"], input["end"]);
 }
