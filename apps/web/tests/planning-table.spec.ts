@@ -1,4 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
+import type { TaskDto } from "@milestones/contracts";
 import { expect, type Page, test } from "@playwright/test";
 import {
   center,
@@ -66,6 +67,67 @@ test("Table uses the entire mixed-status sequence, keeps editor clicks and reloa
   await expect(page.getByRole("dialog").getByLabel("Task title")).toHaveValue(task.title);
   expect(server.writes).toHaveLength(4);
 });
+
+for (const width of [1280, 390]) {
+  test(`large sorted Table defers offscreen layout and keeps keyboard focus at ${width}px`, async ({
+    page,
+  }) => {
+    const server = await setup(page, "table");
+    server.sort = [{ field: "title", direction: "asc" }];
+    const rows: TaskDto[] = Array.from({ length: 500 }, (_, index) => ({
+      ...task,
+      id: `01994860-38b2-7123-8316-${index.toString(16).padStart(12, "0")}`,
+      title: `Planning task ${String(index + 1).padStart(3, "0")}${index % 10 === 0 ? " with a long title that wraps on a narrow screen" : ""}`,
+      order: index,
+    }));
+    await page.route(`${viewsPath}/${viewIds.table}/tasks?*`, (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      const offset = Number(query.get("offset"));
+      const limit = Number(query.get("limit"));
+      return route.fulfill({
+        headers: { "X-View-Revision": server.revision },
+        json: { items: rows.slice(offset, offset + limit), total: rows.length },
+      });
+    });
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(url);
+    const table = page.locator(".project-table");
+    const cells = table.locator("[data-task-row] > .task-cell");
+    const skipped = () =>
+      cells.evaluateAll(
+        (items) =>
+          items.filter((item) => !item.checkVisibility({ contentVisibilityAuto: true })).length
+      );
+    await expect(table).toHaveAttribute("data-defer-offscreen", "");
+    await expect(cells).toHaveCount(500);
+    await expect.poll(skipped).toBeGreaterThan(350);
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight / 2));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(1000);
+    await expect.poll(skipped).toBeGreaterThan(350);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+
+    const far = page.getByRole("button", { name: "Planning task 479", exact: true });
+    const next = page.getByRole("button", { name: "Planning task 480", exact: true });
+    await far.focus();
+    await page.keyboard.press("Tab");
+    await expect(next).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(far).toBeFocused();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Task Details" });
+    await expect(dialog.getByLabel("Task title")).toHaveValue("Planning task 479");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(far).toBeFocused();
+
+    server.sort = [];
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect(grip(page, "Planning task 479")).toBeEnabled();
+    await expect(page.locator(".project-table[data-defer-offscreen]")).toHaveCount(0);
+    await expect.poll(skipped).toBe(0);
+    expect(server.writes).toEqual([]);
+  });
+}
 
 test("cancel, same slot, boundary and off-table gestures have no write", async ({ page }) => {
   const server = await setup(page, "table");

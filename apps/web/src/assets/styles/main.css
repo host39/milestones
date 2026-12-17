@@ -441,6 +441,15 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .project-table[data-movable="true"] [data-task-row] { min-height: 2.5rem; }
 .project-table .task-cell { flex-wrap: wrap; gap: 0.25rem; }
 .project-table .task-name { flex: 1; min-width: 0; }
+@supports (content-visibility: auto) and (contain-intrinsic-block-size: auto 1.25rem) {
+  .project-table[data-defer-offscreen] > [data-task-row] {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 1.25rem;
+  }
+  @media (max-width: 840px) {
+    .project-table[data-defer-offscreen] > [data-task-row] { contain-intrinsic-block-size: auto 4rem; }
+  }
+}
 .project-table .row-grip { position: absolute; left: 0.35rem; top: 50%; transform: translateY(-50%); min-width: var(--grip-size); min-height: var(--grip-size); cursor: grab; touch-action: none; color: var(--ms-muted); user-select: none; }
 .project-table .row-grip[aria-disabled] { cursor: default; opacity: 0.55; }
 .project-table [data-moving="true"] { opacity: 0.55; }
