@@ -98,3 +98,11 @@ pub(crate) const CLEAR_VALUE: &str = "DELETE FROM task_field_values WHERE owner_
 pub(crate) const ADVANCE_TASK: &str = "UPDATE records SET revision = revision + 1, updated_at = $1
      WHERE owner_id = $2 AND id = $3 AND kind = 'task' AND deleted_at IS NULL
        AND revision = $4 AND updated_at <= $1 AND revision < 9223372036854775807";
+
+pub(crate) const MEMBERSHIP_ACTIVITY: &str =
+    "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, fields)
+     VALUES ($1, $2, 'project', $1, $3, $4, TRUE)";
+
+pub(crate) const VALUE_ACTIVITY: &str =
+    "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, custom_fields)
+     VALUES ($1, $2, 'task', $1, $3, $4, TRUE)";

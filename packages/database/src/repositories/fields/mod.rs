@@ -2,6 +2,7 @@
 //! Read archive state in a fresh statement after waiting for the project lock.
 mod sql;
 
+use crate::repositories::activity::activity_error;
 use crate::repositories::record::{HeaderRow, stale};
 use async_trait::async_trait;
 use milestones_core::{
@@ -165,7 +166,16 @@ macro_rules! field_repository {
                     .execute(&mut **tx)
                     .await
                     .map_err(write_error)?;
-                check(result.rows_affected())
+                check(result.rows_affected())?;
+                sqlx::query(sql::MEMBERSHIP_ACTIVITY)
+                    .bind(edit.owner)
+                    .bind(project.id())
+                    .bind(project.revision() + 1)
+                    .bind(edit.at.as_microsecond())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(activity_error)?;
+                Ok(())
             }
         }
 
@@ -258,6 +268,14 @@ macro_rules! field_repository {
                         .await
                         .map_err(write_error)?;
                     check(advanced.rows_affected())?;
+                    sqlx::query(sql::VALUE_ACTIVITY)
+                        .bind(edit.owner)
+                        .bind(edit.id)
+                        .bind(next.revision())
+                        .bind(edit.at.as_microsecond())
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(activity_error)?;
                 }
                 tx.commit().await.map_err(write_error)?;
                 Ok(next.revision())

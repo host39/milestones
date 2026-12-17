@@ -286,6 +286,16 @@ async fn task_values_use_task_revisions_and_live_fields(pool: DbPool) {
             .status,
         StatusCode::NO_CONTENT
     );
+    for (item, offset, expected) in [(&task, 1usize, "customFields"), (&parent, 2, "fields")] {
+        let history = owner.get(&format!("{item}/activity?offset={offset}")).await;
+        assert_eq!(history.status, StatusCode::OK);
+        assert_eq!(history.body["total"], 4);
+        let entries = history.body["items"].as_array().expect("activity page");
+        assert_eq!(entries.len(), 4 - offset);
+        for entry in entries {
+            assert_eq!(entry["changedFields"], json!([expected]));
+        }
+    }
     failure(
         &owner.get(&path).await,
         StatusCode::NOT_FOUND,

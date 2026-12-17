@@ -3,9 +3,9 @@ mod common;
 use crate::common::{TestResult, owners};
 use jiff::Timestamp;
 use milestones_core::{
-    DomainResult, Edit, FieldChange, FieldPatch, FieldService, FieldType, FieldValue, GoalService,
-    NewField, PaginationOptions, ProjectFields, ProjectPatch, ProjectService, Record, WorkFields,
-    WorkParent, WorkService,
+    ActivityAction, DomainResult, Edit, FieldChange, FieldPatch, FieldService, FieldType,
+    FieldValue, GoalService, NewField, PaginationOptions, ProjectFields, ProjectPatch,
+    ProjectService, Record, WorkFields, WorkParent, WorkScope, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -57,6 +57,19 @@ async fn lifecycle(
         )
         .await?;
     let id = project.id();
+    // Reject history after the field and project writes. Both must roll back.
+    let failed = fields
+        .create(edit(project.record(), 99), input(FieldType::Text))
+        .await
+        .unwrap_err();
+    assert_eq!(failed.code(), "INTERNAL_ERROR");
+    assert_eq!(
+        fields
+            .list(owner, id, PaginationOptions::default())
+            .await?
+            .total,
+        0
+    );
     let first = edit(project.record(), 1);
     let number = fields
         .create(
@@ -136,6 +149,25 @@ async fn lifecycle(
     assert!(fields.get(owner, id, date.id()).await.is_err());
     let current = projects.get(owner, id).await?;
     assert_eq!(current.record().revision(), 4);
+    let history = projects
+        .activity(
+            owner,
+            id,
+            PaginationOptions {
+                offset: 1,
+                limit: 10,
+            },
+        )
+        .await?;
+    assert_eq!(history.total, 4);
+    assert_eq!(history.items.len(), 3);
+    for (entry, (revision, time)) in history.items.iter().zip([(2, 1), (3, 2), (4, 4)]) {
+        assert_eq!(entry.user_id, owner);
+        assert_eq!(entry.action, ActivityAction::Updated);
+        assert_eq!(entry.revision, revision);
+        assert_eq!(entry.occurred_at, at(time));
+        assert_eq!(entry.changed_fields, ["fields"]);
+    }
     let archived = projects
         .update(
             edit(current.record(), 5),
@@ -179,6 +211,12 @@ async fn sqlite_fields() -> TestResult {
         .connect("sqlite::memory:")
         .await?;
     SQLITE_MIGRATOR.run(&pool).await?;
+    sqlx::query(
+        "CREATE TRIGGER fail_history BEFORE INSERT ON record_activity
+                 WHEN NEW.occurred_at = 99 BEGIN SELECT RAISE(ABORT, 'test rollback'); END",
+    )
+    .execute(&pool)
+    .await?;
     let projects = ProjectService::new(
         Arc::new(SqliteProjectRepository::new(pool.clone())),
         Arc::new(GoalService::new(Arc::new(SqliteGoalRepository::new(
@@ -210,6 +248,11 @@ async fn sqlite_fields() -> TestResult {
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn postgres_fields(pool: PgPool) -> TestResult {
     let (owner, other) = owners(&pool).await?;
+    sqlx::query(
+        "ALTER TABLE record_activity ADD CONSTRAINT fail_history CHECK (occurred_at <> 99)",
+    )
+    .execute(&pool)
+    .await?;
     let projects = ProjectService::new(
         Arc::new(PgProjectRepository::new(pool.clone())),
         Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
@@ -278,6 +321,7 @@ async fn values(
         .await?;
     let task = work.get(owner, parent, task.id()).await?;
     let mut update = edit(task.record(), 4);
+    assert_eq!(update.expected_revision, 2);
     for (kind, value) in [
         (FieldType::Text, FieldValue::Text(" \n  keep\t ".into())),
         (FieldType::Number, FieldValue::Number(-0.25)),
@@ -398,6 +442,48 @@ async fn values(
         fields.value(owner, id, task.id(), text.id()).await?.1,
         Some(empty)
     );
+    let failed = fields
+        .set_value(
+            id,
+            text.id(),
+            Edit {
+                at: at(99),
+                ..update
+            },
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failed.code(), "INTERNAL_ERROR");
+    assert_eq!(
+        fields.value(owner, id, task.id(), text.id()).await?,
+        (
+            update.expected_revision,
+            Some(FieldValue::Text(String::new()))
+        )
+    );
+    let history = work
+        .activity(
+            owner,
+            WorkScope {
+                parent,
+                item_id: task.id(),
+            },
+            PaginationOptions {
+                offset: 2,
+                limit: 20,
+            },
+        )
+        .await?;
+    assert_eq!(history.total, 10);
+    assert_eq!(history.items.len(), 8);
+    for (revision, entry) in (3..=10).zip(&history.items) {
+        assert_eq!(entry.user_id, owner);
+        assert_eq!(entry.action, ActivityAction::Updated);
+        assert_eq!(entry.revision, revision);
+        assert_eq!(entry.occurred_at, at(4));
+        assert_eq!(entry.changed_fields, ["customFields"]);
+    }
     let current = projects.get(owner, id).await?;
     projects
         .update(
