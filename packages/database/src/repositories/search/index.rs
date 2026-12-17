@@ -16,7 +16,7 @@ pub(super) fn encode(word: &str, token: &mut String) {
     }
 }
 
-fn terms(text: &str) -> String {
+pub(crate) fn terms(text: &str) -> String {
     let mut tokens = search_words(text);
     for word in &mut tokens {
         if let Some((end, _)) = word.char_indices().nth(SearchQuery::MAX_PREFIX) {

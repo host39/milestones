@@ -27,7 +27,7 @@ pub(super) struct SortRow {
     then_direction: Option<String>,
 }
 
-pub(super) fn field(level: &TaskSort) -> &'static str {
+pub(crate) fn field(level: &TaskSort) -> &'static str {
     match level.field {
         TaskSortField::Title => "title",
         TaskSortField::Status => "status",
@@ -37,7 +37,7 @@ pub(super) fn field(level: &TaskSort) -> &'static str {
     }
 }
 
-pub(super) fn direction(level: &TaskSort) -> &'static str {
+pub(crate) fn direction(level: &TaskSort) -> &'static str {
     match level.direction {
         SortDirection::Asc => "asc",
         SortDirection::Desc => "desc",

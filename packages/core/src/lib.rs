@@ -9,7 +9,7 @@ pub mod domains;
 pub mod ports;
 pub mod shared;
 
-pub use crate::domains::backups::BackupProjects;
+pub use crate::domains::backups::{BackupEvent, BackupProjects, BackupRank, MergeDraft, MergePlan};
 pub use crate::domains::hierarchy::{
     Activity, ActivityAction, Attachment, AttachmentFields, AttachmentRepository,
     AttachmentService, AttachmentTarget, CapturedTasks, Dependency, DependencyId,

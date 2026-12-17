@@ -1,0 +1,281 @@
+//! One additive transaction. No upload can update an existing row or attach
+//! children to it, even when two imports race for the same IDs.
+use milestones_core::{DomainError, DomainResult, MergeDraft, MergePlan, title_key};
+use sqlx::{Postgres, QueryBuilder, Transaction};
+use uuid::Uuid;
+
+use crate::repositories::record::color;
+use crate::repositories::search::terms;
+use crate::repositories::views::row::{direction, field, layout};
+use crate::repositories::{PgBackupRepository, projects, work};
+
+type Tx = Transaction<'static, Postgres>;
+const BATCH: usize = 256;
+
+type Document = (Uuid, &'static str, i32, String);
+
+/// Prepare CPU-intensive search terms on the validation worker, before
+/// acquiring any database connection or holding transactional locks.
+pub struct PreparedMerge {
+    plan: MergePlan,
+    documents: Vec<Document>,
+}
+
+impl From<MergePlan> for PreparedMerge {
+    fn from(plan: MergePlan) -> Self {
+        Self {
+            documents: documents(plan.data()),
+            plan,
+        }
+    }
+}
+
+impl PgBackupRepository {
+    /// False means the graph overlaps an existing identity. Do not expose
+    /// which ID, kind, deletion state or account caused the conflict.
+    pub async fn merge(&self, prepared: &PreparedMerge) -> DomainResult<bool> {
+        self.apply(prepared).await.map_err(|_| {
+            // Database errors can contain uploaded row values.
+            DomainError::internal("database.backups.merge.failed", "Backup transaction failed")
+        })
+    }
+
+    async fn apply(&self, prepared: &PreparedMerge) -> sqlx::Result<bool> {
+        let plan = &prepared.plan;
+        let mut tx = self.0.begin().await?;
+        let owner = plan.owner();
+        // Sorted globally to avoid deadlocks between overlapping batches.
+        let records = plan.records().collect::<Vec<_>>();
+        for batch in records.chunks(BATCH) {
+            let mut insert = QueryBuilder::<Postgres>::new(
+                "INSERT INTO records (owner_id, id, kind, revision, created_at, updated_at) ",
+            );
+            insert.push_values(batch, |mut row, (kind, record)| {
+                row.push_bind(owner)
+                    .push_bind(record.id())
+                    .push_bind(*kind)
+                    .push_bind(record.revision())
+                    .push_bind(record.created_at().as_microsecond())
+                    .push_bind(record.updated_at().as_microsecond());
+            });
+            insert.push(" ON CONFLICT (id) DO NOTHING");
+            if insert.build().execute(&mut *tx).await?.rows_affected() != batch.len() as u64 {
+                tx.rollback().await?;
+                return Ok(false);
+            }
+        }
+        let data = plan.data();
+        planning(&mut tx, owner, data).await?;
+        work_items(&mut tx, owner, data).await?;
+        history(&mut tx, owner, data).await?;
+        index(&mut tx, owner, &prepared.documents).await?;
+        // Deferred owner_changes triggers run only at this commit.
+        tx.commit().await?;
+        Ok(true)
+    }
+}
+
+async fn planning(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> {
+    for batch in data.goals.chunks(BATCH) {
+        let mut insert = QueryBuilder::<Postgres>::new(
+            "INSERT INTO goals (owner_id,id,title,description,icon,color,sort_order) ",
+        );
+        insert.push_values(batch, |mut row, goal| {
+            let p = goal.presentation();
+            row.push_bind(owner)
+                .push_bind(goal.id())
+                .push_bind(goal.title())
+                .push_bind(&p.description)
+                .push_bind(&p.icon)
+                .push_bind(color(p))
+                .push_bind(i64::from(goal.order()));
+        });
+        insert.build().execute(&mut **tx).await?;
+    }
+    for batch in data.projects.chunks(BATCH) {
+        let mut insert = QueryBuilder::<Postgres>::new(
+            "INSERT INTO projects (owner_id,id,goal_id,title,short_description,readme,icon,color,
+             archived,status,start_date,end_date) ",
+        );
+        insert.push_values(batch, |mut row, project| {
+            let f = project.fields();
+            let p = &f.presentation;
+            row.push_bind(owner)
+                .push_bind(project.id())
+                .push_bind(project.goal_id())
+                .push_bind(&f.title)
+                .push_bind(&p.description)
+                .push_bind(&f.readme)
+                .push_bind(&p.icon)
+                .push_bind(color(p))
+                .push_bind(f.archived)
+                .push_bind(projects::status(project.status()))
+                .push_bind(f.schedule.start().map(|d| d.to_string()))
+                .push_unseparated("::date")
+                .push_bind(f.schedule.end().map(|d| d.to_string()))
+                .push_unseparated("::date");
+        });
+        insert.build().execute(&mut **tx).await?;
+    }
+    for batch in data.views.chunks(BATCH) {
+        let mut insert = QueryBuilder::<Postgres>::new(
+            "INSERT INTO project_views (owner_id,id,project_id,title,layout,sort_order,task_filter,
+             sort_field,sort_direction,then_field,then_direction) ",
+        );
+        insert.push_values(batch, |mut row, view| {
+            let sort = view.sort().levels();
+            row.push_bind(owner)
+                .push_bind(view.id())
+                .push_bind(view.project_id())
+                .push_bind(view.title())
+                .push_bind(layout(view.layout()))
+                .push_bind(i64::from(view.order()))
+                .push_bind(view.filter())
+                .push_bind(sort.first().map(field))
+                .push_bind(sort.first().map(direction))
+                .push_bind(sort.get(1).map(field))
+                .push_bind(sort.get(1).map(direction));
+        });
+        insert.build().execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+async fn work_items(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> {
+    for batch in data.work.chunks(BATCH) {
+        let mut insert = QueryBuilder::<Postgres>::new(
+            "INSERT INTO work_items (owner_id,project_id,parent_id,id,kind,title,description,status,
+             priority,estimate_points,tracked_minutes,sort_order,start_date,due_date,title_key) "
+        );
+        insert.push_values(batch, |mut row, (parent, item)| {
+            let f = item.fields();
+            let d = &f.details;
+            row.push_bind(owner)
+                .push_bind(parent.project_id())
+                .push_bind(parent.task_id())
+                .push_bind(item.id())
+                .push_bind(if parent.task_id().is_some() {
+                    "subtask"
+                } else {
+                    "task"
+                })
+                .push_bind(&f.title)
+                .push_bind(&d.description)
+                .push_bind(work::status(item.status()))
+                .push_bind(work::priority(d.priority))
+                .push_bind(d.estimate.map(|v| v.points()))
+                .push_bind(d.tracked_minutes.map(i64::from))
+                .push_bind(i64::from(f.order))
+                .push_bind(d.schedule.start().map(|v| v.to_string()))
+                .push_unseparated("::date")
+                .push_bind(d.schedule.end().map(|v| v.to_string()))
+                .push_unseparated("::date")
+                .push_bind(title_key(&f.title));
+        });
+        insert.build().execute(&mut **tx).await?;
+    }
+    for batch in data.ranks.chunks(BATCH) {
+        let mut insert = QueryBuilder::<Postgres>::new(
+            "INSERT INTO view_task_order (owner_id,project_id,view_id,task_id,rank) ",
+        );
+        insert.push_values(batch, |mut row, entry| {
+            row.push_bind(owner)
+                .push_bind(entry.project)
+                .push_bind(entry.view)
+                .push_bind(entry.task)
+                .push_bind(entry.rank);
+        });
+        insert.build().execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+async fn history(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> {
+    for batch in data.history.chunks(BATCH) {
+        let mut insert = QueryBuilder::<Postgres>::new(
+            "INSERT INTO record_activity (owner_id, user_id, record_id, kind, revision, occurred_at,
+             title,description,icon,color,sort_order,goal_link,readme,start_date,end_date,archived,
+             status,progress,views,priority,estimate,tracked_minutes,fields,custom_fields) "
+        );
+        insert.push_values(batch, |mut row, event| {
+            row.push_bind(owner)
+                .push_bind(owner)
+                .push_bind(event.id)
+                .push_bind(event.kind)
+                .push_bind(event.revision)
+                .push_bind(event.at.as_microsecond());
+            for field in [
+                "title",
+                "description",
+                "icon",
+                "color",
+                "sortOrder",
+                "goalLink",
+                "readme",
+                "startDate",
+                "endDate",
+                "archived",
+                "status",
+                "progress",
+                "views",
+                "priority",
+                "estimate",
+                "trackedMinutes",
+                "fields",
+                "customFields",
+            ] {
+                row.push_bind(event.changes.contains(&field));
+            }
+        });
+        insert.build().execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+fn documents(data: &MergeDraft) -> Vec<Document> {
+    let mut documents = Vec::new();
+    for goal in &data.goals {
+        documents.push((goal.id(), "goal", 3, terms(goal.title())));
+        documents.push((
+            goal.id(),
+            "goal",
+            1,
+            terms(&goal.presentation().description),
+        ));
+    }
+    for project in &data.projects {
+        let f = project.fields();
+        let body = format!("{}\n{}", f.presentation.description, f.readme);
+        documents.push((project.id(), "project", 3, terms(&f.title)));
+        documents.push((project.id(), "project", 1, terms(&body)));
+    }
+    for (parent, item) in &data.work {
+        if parent.task_id().is_none() {
+            documents.push((item.id(), "task", 3, terms(&item.fields().title)));
+            documents.push((
+                item.id(),
+                "task",
+                1,
+                terms(&item.fields().details.description),
+            ));
+        }
+    }
+    documents
+}
+
+async fn index(tx: &mut Tx, owner: Uuid, documents: &[Document]) -> sqlx::Result<()> {
+    for batch in documents.chunks(BATCH) {
+        let mut insert = QueryBuilder::<Postgres>::new(
+            "INSERT INTO search_documents (owner_id,id,kind,weight,terms) ",
+        );
+        insert.push_values(batch, |mut row, (id, kind, weight, text)| {
+            row.push_bind(owner)
+                .push_bind(*id)
+                .push_bind(*kind)
+                .push_bind(*weight)
+                .push_bind(text);
+        });
+        insert.build().execute(&mut **tx).await?;
+    }
+    Ok(())
+}

@@ -1,0 +1,157 @@
+use std::io::{Cursor, Write};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::StatusCode;
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, LOCATION};
+use http_body_util::BodyExt;
+use milestones_api::LocalAttachments;
+use milestones_core::BoxError;
+use milestones_database::{DbPool, operations::migrate};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tower::ServiceExt;
+use uuid::Uuid;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+use crate::backups::{PATH, run_export};
+use crate::resources::{Client, FIRST, sessions_with_storage};
+use crate::tasks::{SECOND, create_item};
+use crate::{Reply, data, request, send};
+
+async fn fixture(owner: &Client<'_>) {
+    let goal = crate::projects::goal(owner).await;
+    let project = crate::projects::create(owner, &goal).await;
+    create_item(
+        owner,
+        &format!("{project}/views"),
+        FIRST,
+        json!({
+            "title":"Daily","layout":"board","filter":"due:<@today",
+            "sort":[{"field":"priority","direction":"desc"},{"field":"due","direction":"asc"}]
+        }),
+    )
+    .await;
+    let (task, _) = create_item(
+        owner,
+        &format!("{project}/tasks"),
+        SECOND,
+        json!({"title":"Seedlings","priority":"high","estimate":1.5}),
+    )
+    .await;
+    create_item(
+        owner,
+        &format!("{task}/subtasks"),
+        FIRST,
+        json!({"title":"Water"}),
+    )
+    .await;
+}
+
+async fn export(
+    pool: &DbPool,
+    storage: &Arc<LocalAttachments>,
+    owner: &Client<'_>,
+) -> Result<Vec<u8>, BoxError> {
+    let accepted = owner.write("POST", PATH, None, json!({})).await;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED);
+    let path = accepted.headers[LOCATION].to_str()?;
+    sqlx::query("UPDATE scheduled_jobs SET next_run_at=now() WHERE name='backup.export'")
+        .execute(pool)
+        .await?;
+    run_export(pool.clone(), storage.clone(), owner, path).await?;
+    let req = request("GET", &format!("{path}/download"))
+        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
+        .body(Body::empty())?;
+    let response = owner.router.clone().oneshot(req).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    Ok(response.into_body().collect().await?.to_bytes().to_vec())
+}
+
+pub(super) async fn merge(owner: &Client<'_>, bytes: &[u8]) -> Reply {
+    let req = request("POST", "/api/v1/backups/merge")
+        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
+        .header(CONTENT_TYPE, "application/zip")
+        .body(Body::from(bytes.to_vec()))
+        .unwrap();
+    send(owner.router, req).await
+}
+
+// Simulate an export from an independent installation without deleting
+// the original records. Preserve ID ordering and every reference.
+fn independent(bytes: &[u8]) -> Result<(Vec<u8>, Value), BoxError> {
+    let mut zip = ZipArchive::new(Cursor::new(bytes))?;
+    let mut manifest: Value = serde_json::from_reader(zip.by_name("manifest.json")?)?;
+    let mut rows: Value = serde_json::from_reader(zip.by_name("data.json")?)?;
+    for collection in rows.as_object_mut().unwrap().values_mut() {
+        for row in collection.as_array_mut().unwrap() {
+            for (key, value) in row.as_object_mut().unwrap() {
+                if (key == "id" || key.ends_with("Id")) && !value.is_null() {
+                    let old = Uuid::parse_str(value.as_str().unwrap())?;
+                    *value = json!(Uuid::from_u128(old.as_u128() ^ (1u128 << 120)).to_string());
+                }
+            }
+        }
+    }
+    let data = serde_json::to_vec_pretty(&rows)?;
+    manifest["data"]["sha256"] = json!(hex::encode(Sha256::digest(&data)));
+    manifest["data"]["size"] = json!(data.len());
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    writer.start_file("manifest.json", options)?;
+    serde_json::to_writer_pretty(&mut writer, &manifest)?;
+    writer.start_file("data.json", options)?;
+    writer.write_all(&data)?;
+    Ok((writer.finish()?.into_inner(), rows))
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn merge_preserves_records_relations_history_and_search(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::run(&pool).await?;
+    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
+    let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
+    let (router, user, admin) =
+        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+    let source = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let destination = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    fixture(&source).await;
+    let original = export(&pool, &storage, &source).await?;
+    let before = destination.get("/api/v1/changes").await.body;
+    for caller in [&source, &destination] {
+        let rejected = merge(caller, &original).await;
+        assert_eq!(rejected.status, StatusCode::CONFLICT, "{}", rejected.body);
+        assert_eq!(rejected.body["code"], "BACKUP_CONFLICT");
+    }
+    assert_eq!(destination.get("/api/v1/changes").await.body, before);
+    let (fixture, expected) = independent(&original)?;
+    let result = merge(&destination, &fixture).await;
+    assert_eq!(result.status, StatusCode::OK, "{}", result.body);
+    assert_eq!(result.body["data"]["subtasks"], 1);
+    let after = destination.get("/api/v1/changes").await.body;
+    assert_ne!(before, after);
+    assert_eq!(
+        merge(&destination, &fixture).await.status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(destination.get("/api/v1/changes").await.body, after);
+    assert_eq!(
+        destination.get("/api/v1/search?q=seedlings").await.body["total"],
+        1
+    );
+    let again = export(&pool, &storage, &destination).await?;
+    let mut zip = ZipArchive::new(Cursor::new(again))?;
+    let rows: Value = serde_json::from_reader(zip.by_name("data.json")?)?;
+    assert_eq!(rows, expected);
+    tokio::fs::remove_dir_all(root).await?;
+    Ok(())
+}

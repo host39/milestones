@@ -2,7 +2,7 @@
 //! a fresh statement after the lock, including when a concurrent archive just committed.
 
 mod ordering;
-mod row;
+pub(crate) mod row;
 mod sql;
 
 use async_trait::async_trait;

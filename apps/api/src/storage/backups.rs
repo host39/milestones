@@ -13,7 +13,7 @@ use milestones_database::repositories::{BackupAttempt, PgBackupRepository, Snaps
 use serde::ser::{Error, Serialize, SerializeSeq, Serializer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, oneshot};
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -29,6 +29,7 @@ fn filename(id: Uuid) -> String {
 #[derive(Clone)]
 pub(crate) struct Exporter {
     pub repository: PgBackupRepository,
+    pub uploads: Arc<Semaphore>,
     storage: Arc<LocalAttachments>,
 }
 
@@ -36,6 +37,7 @@ impl Exporter {
     pub fn new(storage: Arc<LocalAttachments>, pool: milestones_database::DbPool) -> Self {
         Self {
             repository: PgBackupRepository::new(pool),
+            uploads: Arc::new(Semaphore::new(1)),
             storage,
         }
     }
