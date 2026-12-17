@@ -68,7 +68,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
     assert!(board["responses"]["200"]["headers"]["X-View-Revision"].is_object());
     assert_eq!(
         openapi["components"]["schemas"]["BoardTaskDto"]["required"],
-        json!(["task", "optionId"])
+        json!(["task", "columnId"])
     );
     let dates = &openapi["paths"][dates_template]["put"];
     assert!(dates["responses"]["200"]["headers"]["X-View-Revision"].is_object());
