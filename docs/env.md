@@ -33,6 +33,8 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `DB_READONLY_PASSWORD` | No | none | Password for the readonly role; `make migrate` skips the role when both readonly variables are unset |
 | `ATTACHMENT_STORAGE_ROOT` | No | unset | Absolute path to dedicated private local storage for task and subtask files on Unix |
 | `ATTACHMENT_MAX_BYTES` | No | `26214400` | Maximum bytes per file, 25 MiB by default. Accepts integers from 1 through 9007199254740991 |
+| `AI_PROVIDER_KEY` | No | unset | A 32-byte random encryption key encoded as 64 hexadecimal characters. Required when storing AI provider credentials |
+| `AI_PROVIDER_ALLOWED_BASE_URLS` | No | none | Comma-separated exact base URLs for OpenAI-compatible connection tests. Use HTTPS with credentials. Keyless HTTP is allowed only on literal loopback or private addresses |
 
 With SSL on, connections use `verify-full`: the certificate must chain to a trusted root and match `DB_HOST`.
 
