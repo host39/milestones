@@ -455,7 +455,7 @@ async fn iteration_batches_are_append_only_and_assignable(pool: DbPool) {
     )
     .await;
     let path = format!("{field}/iterations");
-    let input = json!({"firstDate":"2028-02-28","durationDays":2,"count":2,"breakDays":1});
+    let input = json!({"firstDate":"2000-02-28","durationDays":2,"count":2,"breakDays":1});
     failure(
         &other.write("POST", &path, Some(FIRST), input.clone()).await,
         StatusCode::NOT_FOUND,
@@ -465,8 +465,8 @@ async fn iteration_batches_are_append_only_and_assignable(pool: DbPool) {
     assert_eq!(result.status, StatusCode::CREATED);
     assert_eq!(result.headers[ETAG], SECOND);
     let items = &result.body["data"]["iterations"];
-    assert_eq!(items[0]["lastDate"], "2028-02-29");
-    assert_eq!(items[1]["firstDate"], "2028-03-02");
+    assert_eq!(items[0]["lastDate"], "2000-02-29");
+    assert_eq!(items[1]["firstDate"], "2000-03-02");
     failure(
         &owner.write("POST", &path, Some(FIRST), input.clone()).await,
         StatusCode::PRECONDITION_FAILED,
@@ -488,7 +488,7 @@ async fn iteration_batches_are_append_only_and_assignable(pool: DbPool) {
             "POST",
             &path,
             Some(SECOND),
-            json!({"firstDate":"2028-03-04","count":1,"durationDays":14}),
+            json!({"firstDate":"2000-03-04","count":1,"durationDays":14}),
         )
         .await;
     assert_eq!(more.headers[ETAG], THIRD);
@@ -496,4 +496,49 @@ async fn iteration_batches_are_append_only_and_assignable(pool: DbPool) {
     assert_eq!(page.headers[ETAG], THIRD);
     assert_eq!(page.body, json!({"items":items,"total":3}));
     assert_eq!(owner.get(&value_path).await.body, json!({"data":value}));
+    filter_next_iteration(&owner, &parent, &path, &value_path, &task).await;
+}
+
+async fn filter_next_iteration(
+    owner: &Client<'_>,
+    project: &str,
+    calendar: &str,
+    value_path: &str,
+    task: &str,
+) {
+    let choices = owner
+        .write(
+            "POST",
+            calendar,
+            Some(THIRD),
+            json!({"firstDate":"9999-12-31","count":1,"durationDays":1}),
+        )
+        .await;
+    assert_eq!(choices.status, StatusCode::CREATED);
+    let future = &choices.body["data"]["iterations"][0]["id"];
+    let selected = owner
+        .write(
+            "PUT",
+            value_path,
+            Some(SECOND),
+            json!({"type":"iteration","value":future}),
+        )
+        .await;
+    assert_eq!(selected.status, StatusCode::OK);
+    let views = owner.get(&format!("{project}/views")).await;
+    let view = views.body["items"][0]["id"].as_str().expect("view ID");
+    let list = format!("{project}/views/{view}/tasks");
+    let page = owner
+        .get(&format!("{list}?filter=iteration%3A%40next"))
+        .await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.body["total"], 1);
+    assert_eq!(
+        page.body["items"][0]["id"],
+        task.rsplit('/').next().expect("task ID")
+    );
+    let complement = owner
+        .get(&format!("{list}?filter=-iteration%3A%40next"))
+        .await;
+    assert_eq!(complement.body["total"], 0);
 }

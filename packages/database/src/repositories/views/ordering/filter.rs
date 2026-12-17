@@ -1,5 +1,7 @@
+use jiff::civil::Date;
 use milestones_core::{
-    TaskDateComparison, TaskDateField, TaskDateTest, TaskFilter, TaskFilterPredicate, TaskNameTest,
+    TaskDateComparison, TaskDateField, TaskDateTest, TaskFilter, TaskFilterPredicate,
+    TaskIteration, TaskNameTest,
 };
 use sqlx::{Database, Encode, QueryBuilder, Type};
 
@@ -57,6 +59,55 @@ fn association<DB: Database>(
     query.push(")");
 }
 
+// Resolve the target independently for each assigned field. The cycle ordinal
+// follows its dates, so the nearest previous or next cycle can use ordinal order.
+fn iteration<DB: Database>(
+    query: &mut QueryBuilder<DB>,
+    relative: TaskIteration,
+    today: Date,
+    date_cast: &'static str,
+) where
+    String: Encode<'static, DB> + Type<DB>,
+{
+    query.push(
+        "EXISTS (
+            SELECT 1 FROM task_field_values v
+            JOIN records fr ON fr.owner_id = v.owner_id AND fr.id = v.field_id
+              AND fr.kind = 'project_field' AND fr.deleted_at IS NULL
+            WHERE v.owner_id = w.owner_id AND v.project_id = w.project_id AND v.task_id = w.id
+              AND v.field_type = 'iteration' AND v.iteration_id = (
+                SELECT i.id FROM project_field_iterations i
+                WHERE i.owner_id = v.owner_id AND i.project_id = v.project_id AND i.field_id = v.field_id ",
+    );
+    match relative {
+        TaskIteration::Current => {
+            query
+                .push(" AND i.first_date <= ")
+                .push_bind(today.to_string())
+                .push(date_cast);
+            query
+                .push(" AND i.last_date >= ")
+                .push_bind(today.to_string())
+                .push(date_cast);
+        }
+        TaskIteration::Next => {
+            query
+                .push(" AND i.first_date > ")
+                .push_bind(today.to_string())
+                .push(date_cast);
+            query.push(" ORDER BY i.ordinal ASC");
+        }
+        TaskIteration::Previous => {
+            query
+                .push(" AND i.last_date < ")
+                .push_bind(today.to_string())
+                .push(date_cast);
+            query.push(" ORDER BY i.ordinal DESC");
+        }
+    }
+    query.push(" LIMIT 1))");
+}
+
 // Only typed column/operator choices become SQL. Date values are canonical ISO
 // text on both drivers, with an explicit cast for PostgreSQL's native dates.
 pub(super) fn apply<DB: Database>(
@@ -90,6 +141,9 @@ pub(super) fn apply<DB: Database>(
                 }
                 TaskFilterPredicate::Priority(value) => {
                     query.push("w.priority = ").push_bind(priority(value));
+                }
+                TaskFilterPredicate::Iteration { relative, today } => {
+                    iteration(query, relative, today, date_cast);
                 }
                 TaskFilterPredicate::Date { field, test } => {
                     let column = match field {

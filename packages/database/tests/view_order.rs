@@ -3,6 +3,8 @@ mod associations;
 mod common;
 #[path = "view_order/filters.rs"]
 mod filters;
+#[path = "view_order/iterations.rs"]
+mod iterations;
 #[path = "view_order/sort.rs"]
 mod sort;
 
@@ -10,15 +12,15 @@ use std::sync::Arc;
 
 use jiff::{Timestamp, civil::date};
 use milestones_core::{
-    DomainResult, Edit, GoalService, LabelService, PaginationOptions, ProjectFields, ProjectPatch,
-    ProjectService, ProjectStatus, TaskMove, TaskStatus, ViewFilter, ViewService, WorkFields,
-    WorkParent, WorkScope, WorkService,
+    DomainResult, Edit, FieldService, GoalService, LabelService, PaginationOptions, ProjectFields,
+    ProjectPatch, ProjectService, ProjectStatus, TaskMove, TaskStatus, ViewFilter, ViewService,
+    WorkFields, WorkParent, WorkScope, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
-    PgGoalRepository, PgLabelRepository, PgProjectRepository, PgViewRepository, PgWorkRepository,
-    SqliteGoalRepository, SqliteLabelRepository, SqliteProjectRepository, SqliteViewRepository,
-    SqliteWorkRepository,
+    PgFieldRepository, PgGoalRepository, PgLabelRepository, PgProjectRepository, PgViewRepository,
+    PgWorkRepository, SqliteFieldRepository, SqliteGoalRepository, SqliteLabelRepository,
+    SqliteProjectRepository, SqliteViewRepository, SqliteWorkRepository,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{PgPool, query, query_scalar};
@@ -28,6 +30,7 @@ use crate::common::{TestResult, owners};
 
 struct Store {
     goals: Arc<GoalService>,
+    fields: FieldService,
     labels: LabelService,
     projects: ProjectService,
     views: ViewService,
@@ -493,6 +496,7 @@ macro_rules! verify {
         $store.leaves().await?;
         $store.race().await?;
         $store.filters().await?;
+        $store.iteration_filters().await?;
         $store.associations().await?;
         $store.saved_filter().await?;
         $store.sorts().await?;
@@ -526,6 +530,7 @@ async fn sqlite_task_order() -> TestResult {
             Arc::clone(&goals),
         ),
         goals,
+        fields: FieldService::new(Arc::new(SqliteFieldRepository::new(pool.clone()))),
         labels: LabelService::new(Arc::new(SqliteLabelRepository::new(pool.clone()))),
         work: WorkService::new(Arc::new(SqliteWorkRepository::new(pool.clone()))),
         views: ViewService::new(Arc::new(SqliteViewRepository::new(pool.clone()))),
@@ -549,6 +554,7 @@ async fn postgres_task_order(pool: PgPool) -> TestResult {
             Arc::clone(&goals),
         ),
         goals,
+        fields: FieldService::new(Arc::new(PgFieldRepository::new(pool.clone()))),
         labels: LabelService::new(Arc::new(PgLabelRepository::new(pool.clone()))),
         work: WorkService::new(Arc::new(PgWorkRepository::new(pool.clone()))),
         views: ViewService::new(Arc::new(PgViewRepository::new(pool.clone()))),

@@ -51,13 +51,17 @@ struct Filters {
     #[param(ignore)]
     offset: Option<u32>,
     /// Omit to use the saved filter or send an empty value to show all tasks.
-    /// Built-in task filters. Use spaces for AND, commas for OR within a field,
+    /// Use spaces for AND, commas for OR within a field,
     /// and a leading minus for NOT. Relative dates use the UTC calendar day.
+    /// Iteration predicates match any live iteration field assigned to the task.
+    /// Use iteration:@current for a cycle containing today (both dates inclusive),
+    /// iteration:@next for the first future cycle, or iteration:@previous for the latest ended cycle.
+    /// During a break there is no current cycle.
     /// Label names and project goal titles match exactly, including case.
     /// Quote spaces and commas. Use has:label, no:label, has:goal or no:goal for presence.
     #[param(
         max_length = 2048,
-        example = "is:open priority:high,urgent -due:<@today"
+        example = "is:open priority:high,urgent iteration:@current,@next"
     )]
     filter: Option<String>,
 }
