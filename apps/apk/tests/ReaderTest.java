@@ -156,6 +156,66 @@ public final class ReaderTest {
         status = 200;
     }
 
+    private static void editEntries(Server server, Session session) throws Exception {
+        String id = "01994860-38b2-7123-8316-78234be12231";
+        String revision = "9007199254740993";
+        String patch = "{\"title\":\"Plan travel\",\"description\":\"\"}";
+        for (Server.Route route : new Server.Route[]{Server.Route.GOAL, Server.Route.PROJECT}) {
+            String path = ORIGIN + (route == Server.Route.GOAL ? "/api/v1/goals/" : "/api/v1/projects/") + id;
+            rejects(() -> server.entry(route, null, id, revision, patch));
+            rejects(() -> server.entry(route, session, "../tasks", revision, patch));
+            rejects(() -> server.entry(route, session, id, revision, null));
+            rejects(() -> server.entry(route, session, id, null, patch));
+            rejects(() -> server.entry(route, session, id, "*", patch));
+            server.entry(route, session, id, null, null).check("9007199254740994");
+            assert connection.getURL().toString().equals(path);
+            assert connection.getRequestMethod().equals("GET");
+            assert connection.getRequestProperty("If-Match") == null;
+            assert connection.output.size() == 0;
+            Server.Reply reply = server.entry(route, session, id, revision, patch);
+            reply.check("9007199254740994");
+            rejects(() -> reply.check(revision));
+            assert connection.getURL().toString().equals(path);
+            assert !connection.getInstanceFollowRedirects();
+            assert connection.getRequestMethod().equals("PATCH");
+            assert connection.getRequestProperty("If-Match").equals(Server.tag(revision));
+            assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+            assert connection.output.toString("UTF-8").equals(patch);
+            status = 412;
+            try {
+                server.entry(route, session, id, revision, patch);
+                throw new AssertionError("accepted stale revision");
+            } catch (Server.Failure conflict) {
+                assert conflict.code.equals("CONFLICT");
+            }
+            status = 200;
+        }
+    }
+
+    private static void entryBounds(Server server, Session session) throws Exception {
+        String id = "01994860-38b2-7123-8316-78234be12231";
+        String revision = "9007199254740993";
+        String patch = "{\"title\":\"Plan travel\"}";
+        String description = "\\u000b".repeat(24 * 1024);
+        for (Server.Route route : new Server.Route[]{Server.Route.GOAL, Server.Route.PROJECT}) {
+            String fields = route == Server.Route.GOAL ? ",\"order\":0"
+                    : ",\"goalId\":null,\"status\":\"open\",\"archived\":false,\"start\":null,\"end\":null,\"readme\":\"\"";
+            body = "{\"data\":{\"id\":\"" + id + "\",\"title\":\"Plan travel\",\"description\":\""
+                    + description + "\",\"revision\":\"9007199254740994\",\"icon\":\"\",\"color\":null"
+                    + ",\"createdAt\":\"2030-01-01T00:00:00Z\",\"updatedAt\":\"2030-01-01T00:00:00Z\""
+                    + fields + "}}";
+            assert body.length() > 128 * 1024;
+            assert server.entry(route, session, id, null, null).body.equals(body);
+            assert server.entry(route, session, id, revision, patch).body.equals(body);
+            body += " ".repeat(2 * 1024 * 1024 - body.length());
+            assert server.entry(route, session, id, null, null).body.equals(body);
+            body += " ";
+            rejects(() -> server.entry(route, session, id, null, null));
+            rejects(() -> server.entry(route, session, id, revision, patch));
+        }
+        body = "{}";
+    }
+
     private static void createEntries(Server server, Session session) throws Exception {
         String id = "01994860-38b2-7123-8316-78234be12231";
         String revision = "9007199254740994";
@@ -372,6 +432,8 @@ public final class ReaderTest {
         taskRequests(server, session, id);
         planning(server, session, id);
         createEntries(server, session);
+        editEntries(server, session);
+        entryBounds(server, session);
         boards(server, session);
         roadmap(server, session);
         changes(server, session);

@@ -110,6 +110,33 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+test("shows verified account details in phone Settings without requesting them again", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const email = `${"a".repeat(64)}@${"b".repeat(63)}.example.com`;
+  const methods: string[] = [];
+  await page.route("**/web/api/auth/me", (route) => {
+    methods.push(route.request().method());
+    return route.fulfill({ json: { data: { ...user, email } } });
+  });
+  await page.goto(view);
+  await expect(button(page, `${user.displayName} menu`)).toBeVisible();
+  const reads = methods.length;
+  const settings = await openSettings(page);
+  await expect(settings.getByRole("heading", { name: "Account" })).toBeVisible();
+  await expect(settings.getByText(user.displayName, { exact: true })).toBeVisible();
+  await expect(settings.getByText(user.username, { exact: true })).toBeVisible();
+  await expect(settings.getByText(email, { exact: true })).toBeVisible();
+  expect(await settings.evaluate((element) => element.scrollWidth)).toBe(
+    await settings.evaluate((element) => element.clientWidth)
+  );
+  expect(methods).toEqual(Array(reads).fill("GET"));
+  await page.context().setOffline(true);
+  await expect(settings.getByText(email, { exact: true })).toHaveCount(0);
+  await expect(settings.getByLabel("Theme")).toBeVisible();
+});
+
 test("previews signed-in appearance and persists it only on Done", async ({ page }) => {
   await page.goto(view);
   const html = page.locator("html");
@@ -119,6 +146,7 @@ test("previews signed-in appearance and persists it only on Done", async ({ page
   expect(await saved()).toBeNull();
 
   const settings = await openSettings(page);
+  await expect(settings.getByText("Verified Email", { exact: true })).toHaveCount(0);
   await settings.getByLabel("Theme").selectOption("Dark");
   await settings.getByLabel("Density").selectOption("Comfortable");
   await expect(html).toHaveAttribute("data-theme", "Dark");

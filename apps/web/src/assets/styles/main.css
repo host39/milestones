@@ -221,6 +221,7 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .detail-fields dt, .shortcuts dt { color: var(--ms-muted); }
 .detail-fields dd { margin: 0; min-width: 0; max-width: 70%; }
 .detail-fields dd > * { max-width: 100%; }
+.account-fields dd { overflow-wrap: anywhere; text-align: end; }
 .detail-section { border-bottom: 1px solid var(--ms-line); padding: 0.6rem 0; font-size: 0.8rem; }
 .detail-section header { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.3rem; }
 .detail-section h2 { font-size: 0.94rem; }

@@ -15,6 +15,8 @@
     "reader:allow-tasks",
     "reader:allow-task",
     "reader:allow-patch",
+    "reader:allow-goal-details",
+    "reader:allow-project-details",
     "reader:allow-create",
     "reader:allow-create-goal",
     "reader:allow-create-project",

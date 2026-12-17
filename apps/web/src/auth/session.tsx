@@ -206,16 +206,16 @@ export function Session() {
   }
 
   if (state.kind === "account" && !state.user.pending && !state.user.disabled && !leaving) {
+    const { id, displayName, username, email } = state.user;
     return (
       <Planning
-        key={state.user.id}
+        key={id}
+        account={{ id, displayName, username, email }}
         connection={connection}
         getConnection={getConnection}
-        name={state.user.displayName}
         signOut={signOut}
         logoutFailed={error}
-        owner={state.user.id}
-        lease={lease?.owner === state.user.id ? lease : undefined}
+        lease={lease?.owner === id ? lease : undefined}
         recheck={recheck}
         recheckStream={recheckStream}
       />

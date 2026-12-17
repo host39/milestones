@@ -1,4 +1,5 @@
 import type { ViewDto } from "@milestones/contracts";
+import type { UserResponse } from "@rsauth/contracts";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { readAppearance, saveAppearance } from "@web/planning/appearance";
@@ -26,9 +27,8 @@ import { Link, useLocation, useMatch, useNavigate, useSearchParams } from "react
 const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
 
 type Props = {
-  owner: string;
+  account: Pick<UserResponse, "id" | "displayName" | "username" | "email">;
   lease?: HomeLease;
-  name: string;
   logoutFailed: boolean;
   signOut: () => void;
   recheck: () => void;
@@ -92,10 +92,65 @@ function useHome(lease: HomeLease | undefined, data: ReturnType<typeof usePlanni
   return { recent: directory, loaded: Boolean(data || directory) };
 }
 
+function AccountDetails({ account }: Pick<Props, "account">) {
+  return (
+    <section>
+      <h3>Account</h3>
+      <dl className="detail-fields account-fields">
+        <div>
+          <dt>Display Name</dt>
+          <dd>{account.displayName}</dd>
+        </div>
+        <div>
+          <dt>Username</dt>
+          <dd>{account.username}</dd>
+        </div>
+        {account.email && (
+          <div>
+            <dt>Verified Email</dt>
+            <dd>{account.email}</dd>
+          </div>
+        )}
+      </dl>
+    </section>
+  );
+}
+
+function Settings({
+  account,
+  appearance,
+  setAppearance,
+  verified,
+  close,
+}: Pick<Props, "account"> & {
+  appearance: AppearanceSettings;
+  setAppearance: (settings: AppearanceSettings) => void;
+  verified: boolean;
+  close: () => void;
+}) {
+  return (
+    <Modal title="Settings" variant="small-dialog" close={close}>
+      <div className="dialog-form">
+        {verified && <AccountDetails account={account} />}
+        <Appearance data={appearance} save={setAppearance} />
+        <button
+          type="button"
+          className="primary"
+          onClick={() => {
+            saveAppearance(appearance);
+            close();
+          }}
+        >
+          Done
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
 function Page({
-  owner,
+  account,
   lease,
-  name,
   signOut,
   logoutFailed,
   recheck,
@@ -169,7 +224,7 @@ function Page({
     recheckAccount,
     comparison,
     [editing, create, editingView].some(Boolean),
-    { owner, connection, getConnection, changes }
+    { owner: account.id, connection, getConnection, changes }
   );
   const availability = planningAvailability(connection.phase, reconnecting, recheckStream, refresh);
   const writeAccess = { availability, canWrite };
@@ -179,7 +234,7 @@ function Page({
   const title = comparing ? "Compare work" : (project?.title ?? goal?.title ?? "Home");
   useShortcuts(setDialog);
   const menu = {
-    name,
+    name: account.displayName,
     settings: () => setDialog("settings"),
     help: () => setDialog("help"),
     signOut,
@@ -282,7 +337,7 @@ function Page({
         )}
         {home && data && (
           <OpenTasks
-            owner={owner}
+            owner={account.id}
             projects={projects}
             disabled={disabled}
             expire={expire}
@@ -372,21 +427,13 @@ function Page({
         />
       )}
       {dialog === "settings" && (
-        <Modal title="Settings" variant="small-dialog" close={close}>
-          <div className="dialog-form">
-            <Appearance data={appearance} save={setAppearance} />
-            <button
-              type="button"
-              className="primary"
-              onClick={() => {
-                saveAppearance(appearance);
-                close();
-              }}
-            >
-              Done
-            </button>
-          </div>
-        </Modal>
+        <Settings
+          account={account}
+          appearance={appearance}
+          setAppearance={setAppearance}
+          verified={connection.phase === "verified"}
+          close={close}
+        />
       )}
       {editing && (
         <TaskEditor

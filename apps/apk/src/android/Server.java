@@ -27,6 +27,7 @@ final class Server {
         LOGOUT("/auth/logout", true, true),
         CHANGES("/v1/changes/stream", false, true),
         GOALS("/v1/goals", false, true),
+        GOAL("/v1/goals", false, true),
         PROJECTS("/v1/projects", false, true),
         PROJECT("/v1/projects", false, true),
         CREATE("/v1/projects", true, true),
@@ -97,7 +98,7 @@ final class Server {
     }
 
     URL url(Route route, String project, int offset, String goal) throws IOException {
-        if (route == Route.TASK || route == Route.PROJECT || creation(route) || viewRoute(route)
+        if (patchRoute(route) || creation(route) || viewRoute(route)
                 || (goal != null && route != Route.PROJECTS)) throw new Failure("INVALID");
         String path = route == Route.TASKS ? tasks(route, project) : route.path;
         if (page(route)) {
@@ -128,6 +129,13 @@ final class Server {
         if (session == null) throw new Failure("INVALID");
         URL target = URI.create(origin + "/api" + Route.PROJECT.path + "/" + id(project)).toURL();
         return send(target, Route.PROJECT, session, null, null);
+    }
+
+    Reply entry(Route route, Session session, String entry, String revision, String patch)
+            throws IOException {
+        if (route != Route.GOAL && route != Route.PROJECT) throw new Failure("INVALID");
+        URL target = URI.create(origin + "/api" + route.path + "/" + record(entry)).toURL();
+        return patch(target, route, session, revision, patch);
     }
 
     Reply create(Session session, String project, String body, String revision) throws IOException {
@@ -271,12 +279,19 @@ final class Server {
 
     Reply task(Session session, String project, String task, String revision, String patch)
             throws IOException {
-        if (session == null || (revision == null) != (patch == null))
-            throw new Failure("INVALID");
         URL target = URI.create(origin + "/api" + tasks(Route.TASK, project) + "/" + id(task)).toURL();
+        return patch(target, Route.TASK, session, revision, patch);
+    }
+
+    private static boolean patchRoute(Route route) {
+        return route == Route.TASK || route == Route.GOAL || route == Route.PROJECT;
+    }
+
+    private Reply patch(URL target, Route route, Session session, String revision, String patch) throws IOException {
+        if (session == null || (revision == null) != (patch == null)) throw new Failure("INVALID");
         if (patch != null && patch.getBytes(StandardCharsets.UTF_8).length > 64 * 1024)
             throw new Failure("INVALID");
-        return send(target, Route.TASK, session, patch, revision == null ? null : tag(revision));
+        return send(target, route, session, patch, revision == null ? null : tag(revision));
     }
 
     private void configure(HttpsURLConnection http, Session session, boolean stream) throws Failure {
@@ -348,7 +363,7 @@ final class Server {
             if (body != null) {
                 byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
                 http.setDoOutput(true);
-                http.setRequestMethod(route == Route.TASK ? "PATCH" : route == Route.DATES ? "PUT" : "POST");
+                http.setRequestMethod(patchRoute(route) ? "PATCH" : route == Route.DATES ? "PUT" : "POST");
                 if (condition != null) http.setRequestProperty("If-Match", condition);
                 http.setRequestProperty("Content-Type", "application/json");
                 http.setFixedLengthStreamingMode(bytes.length);
@@ -361,7 +376,7 @@ final class Server {
                 throw new Failure(session == null ? "CREDENTIALS" : "DENIED");
             if (route == Route.LOGOUT && status == 204) return new Reply("", null, null);
             boolean created = creation(route);
-            boolean details = route == Route.TASK || route == Route.PROJECT || created || viewRoute(route);
+            boolean details = patchRoute(route) || created || viewRoute(route);
             if (details && status == 404) throw new Failure("MISSING");
             if (condition != null && (status == 409 || status == 412)) throw new Failure("CONFLICT");
             if (route == Route.FINISH && status == 202) throw new Failure("MFA");
@@ -370,10 +385,11 @@ final class Server {
             if (route == Route.PROJECTS || route == Route.GOALS)
                 session.check(origin, http.getHeaderField("X-Milestones-Owner"));
             boolean ordered = route == Route.CARDS || route == Route.ROADMAP;
-            boolean list = page(route) || route == Route.VIEWS || ordered;
+            boolean large = page(route) || route == Route.GOAL || route == Route.PROJECT
+                    || route == Route.VIEWS || ordered;
             String header = ordered || route == Route.DATES ? "X-View-Revision" : "ETag";
             try (InputStream input = http.getInputStream()) {
-                int limit = list ? 2 * 1024 * 1024 : details ? 128 * 1024 : 32768;
+                int limit = large ? 2 * 1024 * 1024 : details ? 128 * 1024 : 32768;
                 return new Reply(read(input, limit), details ? http.getHeaderField(header) : null,
                         created ? http.getHeaderField("Location") : null);
             }
