@@ -8,6 +8,7 @@ import {
   createTaskRequestSchema,
   createViewRequestSchema,
   detailsResponseSchema,
+  fieldChoiceSchema,
   goalSchema,
   listResponseSchema,
   type MoveTaskRequest,
@@ -54,6 +55,7 @@ const projects = "/v1/projects";
 const goalList = listResponseSchema(goalSchema);
 const projectList = listResponseSchema(projectSchema);
 const taskList = listResponseSchema(taskSchema);
+const fieldList = listResponseSchema(fieldChoiceSchema);
 const viewList = listResponseSchema(viewSchema);
 const goalDetails = detailsResponseSchema(goalSchema);
 const projectDetails = detailsResponseSchema(projectSchema);
@@ -142,6 +144,13 @@ export async function listViews(projectId: string, page: Page, signal?: AbortSig
   return decode(response, viewList);
 }
 
+export async function listFields(projectId: string, page: Page, signal?: AbortSignal) {
+  const response = await planningResponse(`${projectPath(projectId)}/fields?${pageQuery(page)}`, {
+    signal,
+  });
+  return decode(response, fieldList);
+}
+
 export async function listViewTasks(
   view: ViewVersion,
   page: Page & { filter?: string },
@@ -155,13 +164,18 @@ export async function listViewTasks(
 }
 
 export type AggregateGrouping = "status" | "priority";
+export type AggregateField = "estimate" | `number.${string}`;
 
 export async function getViewAggregates(
   view: ViewVersion,
-  { filter, groupBy }: { filter?: string; groupBy?: AggregateGrouping },
+  {
+    field,
+    filter,
+    groupBy,
+  }: { field: AggregateField; filter?: string; groupBy?: AggregateGrouping },
   signal?: AbortSignal
 ) {
-  const query = new URLSearchParams({ field: "estimate" });
+  const query = new URLSearchParams({ field });
   if (groupBy) query.set("groupBy", groupBy);
   if (filter !== undefined) query.set("filter", filter);
   const response = await planningResponse(`${viewPath(view)}/aggregates?${query}`, { signal });

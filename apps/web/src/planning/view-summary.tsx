@@ -1,6 +1,11 @@
-import type { NumberStatsDto, ViewAggregatesDto, ViewDto } from "@milestones/contracts";
-import { type AggregateGrouping, getViewAggregates } from "@web/api/planning";
-import { unauthorized } from "@web/planning/data";
+import type {
+  FieldChoice,
+  NumberStatsDto,
+  ViewAggregatesDto,
+  ViewDto,
+} from "@milestones/contracts";
+import { type AggregateField, type AggregateGrouping, getViewAggregates } from "@web/api/planning";
+import { readNumberFields, unauthorized } from "@web/planning/data";
 import { taskStatus } from "@web/planning/lists";
 import { useEffect, useState } from "react";
 
@@ -12,25 +17,62 @@ type Props = {
 };
 
 export function ViewSummary({ view, filter, ready, expire }: Props) {
-  const [selected, setSelected] = useState(false);
+  const [choice, setChoice] = useState("");
   const [groupBy, setGroupBy] = useState<AggregateGrouping>();
+  const [fields, setFields] = useState<FieldChoice[] | "failed">();
+  const open = choice !== "";
+  const projectId = view.projectId;
+  useEffect(() => {
+    if (!open) return;
+    const request = new AbortController();
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(60000)]);
+    void readNumberFields(projectId, signal).then(
+      (data) => {
+        if (!request.signal.aborted) setFields(data);
+      },
+      (error: unknown) => {
+        if (request.signal.aborted) return;
+        if (unauthorized(error)) expire();
+        else setFields("failed");
+      }
+    );
+    return () => request.abort();
+  }, [open, projectId, expire]);
+
+  const numbers = Array.isArray(fields) ? fields : [];
+  const number = numbers.find(({ id }) => choice === `number.${id}`);
+  const field: AggregateField | undefined =
+    choice === "estimate" ? "estimate" : number && `number.${number.id}`;
+
   return (
     <div className="view-summary">
       <div className="view-summary-controls">
         <label>
           Summarize
           <select
-            value={selected ? "estimate" : ""}
+            value={choice}
             onChange={(event) => {
-              setSelected(event.target.value === "estimate");
-              setGroupBy(undefined);
+              const value = event.target.value;
+              setChoice(value);
+              if (!value) {
+                setFields(undefined);
+                setGroupBy(undefined);
+              }
             }}
           >
             <option value="">Off</option>
             <option value="estimate">Estimate</option>
+            {(!fields || fields === "failed" || choice === "number") && (
+              <option value="number">Number field</option>
+            )}
+            {numbers.map(({ id, title }) => (
+              <option key={id} value={`number.${id}`}>
+                {title}
+              </option>
+            ))}
           </select>
         </label>
-        {selected && (
+        {field && (
           <label>
             Group by
             <select
@@ -47,10 +89,13 @@ export function ViewSummary({ view, filter, ready, expire }: Props) {
           </label>
         )}
       </div>
-      {selected && ready && (
+      {choice === "number" && <NumberFieldStatus fields={fields} />}
+      {field && ready && (
         <SummaryResults
-          key={JSON.stringify([view.revision, filter, groupBy])}
+          key={JSON.stringify([view.revision, field, filter, groupBy])}
           view={view}
+          field={field}
+          title={number?.title ?? "Estimate"}
           filter={filter}
           groupBy={groupBy}
           expire={expire}
@@ -60,18 +105,29 @@ export function ViewSummary({ view, filter, ready, expire }: Props) {
   );
 }
 
+function NumberFieldStatus({ fields }: { fields?: FieldChoice[] | "failed" }) {
+  if (!fields) return <p role="status">Loading Number fields…</p>;
+  if (fields === "failed") return <p role="alert">Couldn’t load Number fields.</p>;
+  if (!fields.length) return <p>No live Number fields.</p>;
+  return null;
+}
+
 function SummaryResults({
   view,
+  field,
+  title,
   filter,
   groupBy,
   expire,
 }: Omit<Props, "ready"> & {
+  field: AggregateField;
+  title: string;
   groupBy?: AggregateGrouping;
 }) {
   const [result, setResult] = useState<ViewAggregatesDto | "failed">();
   useEffect(() => {
     const request = new AbortController();
-    void getViewAggregates(view, { filter, groupBy }, request.signal).then(
+    void getViewAggregates(view, { field, filter, groupBy }, request.signal).then(
       (data) => {
         if (!request.signal.aborted) setResult(data);
       },
@@ -82,17 +138,17 @@ function SummaryResults({
       }
     );
     return () => request.abort();
-  }, [view, filter, groupBy, expire]);
+  }, [view, field, filter, groupBy, expire]);
 
   if (result === "failed") return <p role="alert">Couldn’t load the summary.</p>;
   if (!result) return <p role="status">Loading summary…</p>;
   return (
-    <table aria-label="Estimate summary">
+    <table aria-label={`${title} summary`}>
       <thead>
         <tr>
           <th scope="col">Scope</th>
           <th scope="col">Tasks</th>
-          <th scope="col">Estimates</th>
+          <th scope="col">{field === "estimate" ? "Estimates" : "Values"}</th>
           <th scope="col">Sum</th>
           <th scope="col">Average</th>
           <th scope="col">Minimum</th>

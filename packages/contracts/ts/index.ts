@@ -16,6 +16,7 @@ import type { DependencyEndpoint } from "@contracts/generated/DependencyEndpoint
 import type { DependencyPath } from "@contracts/generated/DependencyPath";
 import type { DependencyRequest } from "@contracts/generated/DependencyRequest";
 import type { ErrorResponse } from "@contracts/generated/ErrorResponse";
+import type { FieldDto } from "@contracts/generated/FieldDto";
 import type { GoalDto } from "@contracts/generated/GoalDto";
 import type { HealthResponse } from "@contracts/generated/HealthResponse";
 import type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto";
@@ -357,6 +358,14 @@ const projectState = {
 export const projectSchema = projectFields
   .extend({ ...record, ...projectState, goalId: z.uuidv7().nullable() })
   .refine(orderedDates) satisfies z.ZodType<ProjectDto>;
+
+export type FieldChoice = Pick<FieldDto, "id" | "projectId" | "title" | "type">;
+export const fieldChoiceSchema = z.object({
+  id: z.uuidv7(),
+  projectId: z.uuidv7(),
+  title: z.string().min(1),
+  type: z.enum(["text", "number", "date", "singleSelect", "iteration"]),
+}) satisfies z.ZodType<FieldChoice>;
 
 export const createProjectRequestSchema = projectFields
   .extend({ initialLayout: layout.optional() })
