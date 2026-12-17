@@ -8,10 +8,6 @@ use uuid::Uuid;
 
 use crate::{Plan, Store, movement};
 
-fn lane(field_id: Uuid, value: Option<ColumnValue>) -> ColumnLane {
-    ColumnLane { field_id, value }
-}
-
 impl Store {
     async fn select_column(&self, plan: Plan, kind: FieldType) -> DomainResult<Uuid> {
         let project = self.projects.get(self.owner, plan.project).await?;
@@ -43,7 +39,7 @@ impl Store {
     pub(super) async fn column_moves(&self) -> DomainResult<()> {
         let plan = self.plan().await?;
         let field = self.select_column(plan, FieldType::SingleSelect).await?;
-        let (_, options) = self
+        let (field_revision, options) = self
             .fields
             .replace_options(
                 plan.project,
@@ -65,8 +61,31 @@ impl Store {
                 Some(&FieldValue::SingleSelect(option)),
             )
             .await?;
-        let destination = lane(field, Some(ColumnValue::Option(option)));
-        self.invalid_column_moves(plan, destination).await?;
+        let original = ColumnLane {
+            field_id: field,
+            field_revision,
+            value: Some(ColumnValue::Option(option)),
+        };
+        let (field_revision, renamed) = self
+            .fields
+            .replace_options(
+                plan.project,
+                self.edit(field, field_revision),
+                vec![OptionInput {
+                    id: Some(option),
+                    name: "Review".into(),
+                    color: [0, 0, 0],
+                    description: String::new(),
+                }],
+            )
+            .await?;
+        assert_eq!(renamed[0].id, option);
+        let destination = ColumnLane {
+            field_revision,
+            ..original
+        };
+        self.invalid_column_moves(plan, original, destination)
+            .await?;
         self.check_column_order(plan, destination, option).await?;
         self.iteration_move().await
     }
@@ -271,10 +290,21 @@ impl Store {
         Ok(())
     }
 
-    async fn invalid_column_moves(&self, plan: Plan, destination: ColumnLane) -> DomainResult<()> {
+    async fn invalid_column_moves(
+        &self,
+        plan: Plan,
+        original: ColumnLane,
+        destination: ColumnLane,
+    ) -> DomainResult<()> {
         let edit = self.edit(plan.board, 2);
         let cursor = self.changes.cursor(self.owner).await?;
         for (change, position, column, code) in [
+            (
+                edit,
+                movement(plan.a, Some(plan.b), None),
+                original,
+                "STALE_REVISION",
+            ),
             (
                 self.edit(plan.board, 1),
                 movement(plan.a, None, Some(plan.b)),
@@ -299,16 +329,19 @@ impl Store {
             (
                 edit,
                 movement(plan.a, None, Some(plan.b)),
-                lane(plan.table, destination.value),
+                ColumnLane {
+                    field_id: plan.table,
+                    ..destination
+                },
                 "STALE_REVISION",
             ),
             (
                 edit,
                 movement(plan.a, None, None),
-                lane(
-                    destination.field_id,
-                    Some(ColumnValue::Option(Uuid::now_v7())),
-                ),
+                ColumnLane {
+                    value: Some(ColumnValue::Option(Uuid::now_v7())),
+                    ..destination
+                },
                 "ENTITY_NOT_FOUND",
             ),
         ] {
@@ -396,10 +429,10 @@ impl Store {
             reordered
         );
         assert_eq!(self.changes.cursor(self.owner).await?, cursor + 3);
-        self.clear_column(plan, destination.field_id).await
+        self.clear_column(plan, destination).await
     }
 
-    async fn clear_column(&self, plan: Plan, field: Uuid) -> DomainResult<()> {
+    async fn clear_column(&self, plan: Plan, destination: ColumnLane) -> DomainResult<()> {
         let clear = TaskMove {
             task_revision: 2,
             ..movement(plan.a, None, Some(plan.c))
@@ -409,22 +442,25 @@ impl Store {
                 plan.project,
                 self.edit(plan.board, 4),
                 clear,
-                lane(field, None),
+                ColumnLane {
+                    value: None,
+                    ..destination
+                },
             )
             .await?;
         assert_eq!(
             self.fields
-                .value(self.owner, plan.project, plan.a, field)
+                .value(self.owner, plan.project, plan.a, destination.field_id)
                 .await?,
             (3, None)
         );
         Ok(())
     }
 
-    pub(super) async fn iteration_board(&self) -> DomainResult<(Plan, Uuid, Uuid)> {
+    pub(super) async fn iteration_board(&self) -> DomainResult<(Plan, Uuid, i64, Uuid)> {
         let plan = self.plan().await?;
         let field = self.select_column(plan, FieldType::Iteration).await?;
-        let (_, cycles) = self
+        let (field_revision, cycles) = self
             .fields
             .append_iterations(
                 plan.project,
@@ -437,11 +473,16 @@ impl Store {
                 },
             )
             .await?;
-        Ok((plan, field, cycles[0].id))
+        Ok((plan, field, field_revision, cycles[0].id))
     }
 
     async fn iteration_move(&self) -> DomainResult<()> {
-        let (plan, field, cycle) = self.iteration_board().await?;
+        let (plan, field, field_revision, cycle) = self.iteration_board().await?;
+        let lane = |value| ColumnLane {
+            field_id: field,
+            field_revision,
+            value,
+        };
         assert_eq!(
             self.views
                 .board_tasks(
@@ -464,7 +505,7 @@ impl Store {
                     plan.project,
                     edit,
                     target,
-                    lane(field, Some(ColumnValue::Option(cycle)))
+                    lane(Some(ColumnValue::Option(cycle)))
                 )
                 .await
                 .unwrap_err()
@@ -477,7 +518,7 @@ impl Store {
                 plan.project,
                 edit,
                 target,
-                lane(field, Some(ColumnValue::Iteration(cycle))),
+                lane(Some(ColumnValue::Iteration(cycle))),
             )
             .await?;
         assert_eq!(moved.record().revision(), 3);
@@ -499,12 +540,7 @@ impl Store {
             .await?;
         assert_eq!(
             self.views
-                .move_column(
-                    plan.project,
-                    self.edit(plan.board, 3),
-                    target,
-                    lane(field, None)
-                )
+                .move_column(plan.project, self.edit(plan.board, 3), target, lane(None))
                 .await
                 .unwrap_err()
                 .code(),

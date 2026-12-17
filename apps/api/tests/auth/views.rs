@@ -585,7 +585,11 @@ async fn assert_column_move(
     option: &Value,
 ) {
     let path = format!("{board}/tasks/{task_id}/move-column");
-    let mut input = json!({"taskRevision":"1","fieldId":field_id,"previousId":null,"nextId":null});
+    let snapshot = owner.get(&format!("{board}/board-tasks?filter=")).await;
+    let mut input = json!({
+        "taskRevision":"1","fieldId":field_id,"fieldRevision":data(&snapshot.body,"fieldRevision"),
+        "previousId":null,"nextId":null
+    });
     failure(
         &owner
             .write("POST", &path, Some(SECOND), input.clone())
@@ -594,6 +598,13 @@ async fn assert_column_move(
         "VALIDATION_ERROR",
     );
     input["value"] = json!({"type":"singleSelect","value":option});
+    let mut stale = input.clone();
+    stale["fieldRevision"] = json!("1");
+    failure(
+        &owner.write("POST", &path, Some(SECOND), stale).await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
     let moved = owner
         .write("POST", &path, Some(SECOND), input.clone())
         .await;

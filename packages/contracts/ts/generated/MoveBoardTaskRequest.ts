@@ -5,4 +5,4 @@ import type { BoardColumnValueDto } from "./BoardColumnValueDto";
  * Move a task to the named field's column. Null value means unassigned.
  * Both neighbor IDs are required; null marks the start or end of the destination column.
  */
-export type MoveBoardTaskRequest = { fieldId: string, taskRevision: string, previousId: string | null, nextId: string | null, value: BoardColumnValueDto | null, };
+export type MoveBoardTaskRequest = { fieldId: string, fieldRevision: string, taskRevision: string, previousId: string | null, nextId: string | null, value: BoardColumnValueDto | null, };

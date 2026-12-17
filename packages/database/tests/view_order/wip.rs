@@ -57,10 +57,11 @@ impl Store {
     }
 
     pub(super) async fn iteration_limits(&self) -> DomainResult<()> {
-        let (plan, field, cycle) = self.iteration_board().await?;
-        let (_, _, foreign) = self.iteration_board().await?;
+        let (plan, field, field_revision, cycle) = self.iteration_board().await?;
+        let (_, _, _, foreign) = self.iteration_board().await?;
         let column = |id| ColumnLane {
             field_id: field,
+            field_revision,
             value: Some(ColumnValue::Iteration(id)),
         };
         let limit = |id| WipLimit {
@@ -125,7 +126,12 @@ impl Store {
             )
             .await?;
         self.fields
-            .rename_iteration(plan.project, self.edit(field, 2), cycle, Some("Review"))
+            .rename_iteration(
+                plan.project,
+                self.edit(field, field_revision),
+                cycle,
+                Some("Review"),
+            )
             .await?;
         assert_eq!(status().await?, (4, vec![(limit(cycle), 1), (empty, 2)]));
         let next = ViewFilter::parse(Some("iteration:@next"), date(2028, 2, 29))?;

@@ -579,6 +579,12 @@ macro_rules! ordering {
                     Self::lock_tasks(&mut tx, edit.owner, project, movement).await?;
                 let lane = if let Some(column) = column {
                     movement.column_destination(&parent, &view, edit, task, column)?;
+                    // Field option writes take the same project lock as Board moves.
+                    let field =
+                        $fields::load_field(&mut tx, edit.owner, project, column.field_id).await?;
+                    if field.record().revision() != column.field_revision {
+                        return Err(crate::repositories::record::stale());
+                    }
                     Lane::from(column)
                 } else {
                     Lane {
