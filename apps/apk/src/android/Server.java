@@ -8,7 +8,10 @@ import java.io.OutputStream;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Date;
+import java.util.GregorianCalendar;
 import java.util.Locale;
+import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -33,15 +36,17 @@ final class Server {
         VIEW("/v1/projects", false, true),
         CARDS("/v1/projects", false, true),
         LIMITS("/v1/projects", false, true),
+        ROADMAP("/v1/projects", false, true),
+        DATES("/v1/projects", true, true),
         MOVE("/v1/projects", true, true);
 
         final String path;
-        final boolean post;
+        final boolean write;
         final boolean authenticated;
 
-        Route(String path, boolean post, boolean authenticated) {
+        Route(String path, boolean write, boolean authenticated) {
             this.path = path;
-            this.post = post;
+            this.write = write;
             this.authenticated = authenticated;
         }
     }
@@ -90,7 +95,7 @@ final class Server {
     }
 
     URL url(Route route, String project, int offset, String goal) throws IOException {
-        if (route == Route.TASK || route == Route.PROJECT || route == Route.CREATE || board(route)
+        if (route == Route.TASK || route == Route.PROJECT || route == Route.CREATE || viewRoute(route)
                 || (goal != null && route != Route.PROJECTS)) throw new Failure("INVALID");
         String path = route == Route.TASKS ? tasks(route, project) : route.path;
         if (page(route)) {
@@ -103,7 +108,7 @@ final class Server {
 
     String request(Route route, Session session, String body, String project, int offset)
             throws IOException {
-        if (route == Route.CHANGES || route.authenticated != (session != null) || route.post != (body != null))
+        if (route == Route.CHANGES || route.authenticated != (session != null) || route.write != (body != null))
             throw new Failure("INVALID");
         return send(url(route, project, offset), route, session, body, null).body;
     }
@@ -129,9 +134,10 @@ final class Server {
         return send(target, Route.CREATE, session, body, tag(revision));
     }
 
-    private static boolean board(Route route) {
+    private static boolean viewRoute(Route route) {
         return route == Route.VIEWS || route == Route.VIEW || route == Route.CARDS
-                || route == Route.LIMITS || route == Route.MOVE;
+                || route == Route.LIMITS || route == Route.MOVE
+                || route == Route.ROADMAP || route == Route.DATES;
     }
 
     static String record(String value) throws Failure {
@@ -145,14 +151,16 @@ final class Server {
         return origin + "/api" + Route.VIEWS.path + "/" + record(project) + "/views";
     }
 
-    Reply board(Route route, Session session, String project, String view) throws IOException {
-        if (session == null || !board(route) || route == Route.MOVE
+    Reply view(Route route, Session session, String project, String view) throws IOException {
+        if (session == null || !viewRoute(route) || route.write
                 || (view == null) != (route == Route.VIEWS)) throw new Failure("INVALID");
         String path = views(project);
         if (view != null) path += "/" + record(view);
         if (route == Route.CARDS) path += "/tasks";
         if (route == Route.LIMITS) path += "/wip-limits";
-        if (route == Route.VIEWS || route == Route.CARDS) path += "?limit=100&offset=0";
+        if (route == Route.ROADMAP) path += "/roadmap-tasks";
+        if (route == Route.VIEWS || route == Route.CARDS || route == Route.ROADMAP)
+            path += "?limit=100&offset=0";
         return send(URI.create(path).toURL(), route, session, null, null);
     }
 
@@ -177,6 +185,34 @@ final class Server {
         return send(URI.create(path).toURL(), Route.MOVE, session, body, tag(revision));
     }
 
+    // Android API 24 has no java.time. Match the API's proleptic Gregorian dates.
+    private static String date(String value) throws Failure {
+        if (value == null) return "null";
+        if (!value.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) throw new Failure("INVALID");
+        GregorianCalendar day = new GregorianCalendar(TimeZone.getTimeZone("UTC"), Locale.ROOT);
+        day.setGregorianChange(new Date(Long.MIN_VALUE));
+        day.setLenient(false);
+        day.clear();
+        day.set(Integer.parseInt(value.substring(0, 4)), Integer.parseInt(value.substring(5, 7)) - 1,
+                Integer.parseInt(value.substring(8)));
+        try {
+            day.getTimeInMillis();
+        } catch (IllegalArgumentException invalid) {
+            throw new Failure("INVALID");
+        }
+        return "\"" + value + "\"";
+    }
+
+    Reply dates(Session session, String project, String view, String task, String revision,
+            String taskRevision, String start, String end) throws IOException {
+        if (session == null || revision == null || taskRevision == null
+                || (start != null && end != null && start.compareTo(end) > 0)) throw new Failure("INVALID");
+        String path = views(project) + "/" + record(view) + "/tasks/" + record(task) + "/dates";
+        String body = "{\"taskRevision\":" + tag(taskRevision)
+                + ",\"start\":" + date(start) + ",\"end\":" + date(end) + "}";
+        return send(URI.create(path).toURL(), Route.DATES, session, body, tag(revision));
+    }
+
     static String tag(String revision) throws Failure {
         if (!revision.matches("[1-9][0-9]{0,18}")
                 || (revision.length() == 19 && revision.compareTo("9223372036854775807") > 0))
@@ -199,7 +235,7 @@ final class Server {
             if (!tag(revision).equals(version)) throw new Failure("RESPONSE");
         }
 
-        void checkCards(String revision) throws Failure {
+        void checkView(String revision) throws Failure {
             tag(revision);
             if (!revision.equals(version)) throw new Failure("CONFLICT");
         }
@@ -290,7 +326,7 @@ final class Server {
             if (body != null) {
                 byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
                 http.setDoOutput(true);
-                http.setRequestMethod(route == Route.TASK ? "PATCH" : "POST");
+                http.setRequestMethod(route == Route.TASK ? "PATCH" : route == Route.DATES ? "PUT" : "POST");
                 if (condition != null) http.setRequestProperty("If-Match", condition);
                 http.setRequestProperty("Content-Type", "application/json");
                 http.setFixedLengthStreamingMode(bytes.length);
@@ -303,7 +339,7 @@ final class Server {
                 throw new Failure(session == null ? "CREDENTIALS" : "DENIED");
             if (route == Route.LOGOUT && status == 204) return new Reply("", null, null);
             boolean details = route == Route.TASK || route == Route.PROJECT || route == Route.CREATE
-                    || board(route);
+                    || viewRoute(route);
             if (details && status == 404) throw new Failure("MISSING");
             if (condition != null && (status == 409 || status == 412)) throw new Failure("CONFLICT");
             if (route == Route.FINISH && status == 202) throw new Failure("MFA");
@@ -311,8 +347,9 @@ final class Server {
             if (status != (route == Route.CREATE ? 201 : 200) || route == Route.LOGOUT) throw new Failure("RESPONSE");
             if (route == Route.PROJECTS || route == Route.GOALS)
                 session.check(origin, http.getHeaderField("X-Milestones-Owner"));
-            boolean list = page(route) || route == Route.VIEWS || route == Route.CARDS;
-            String header = route == Route.CARDS ? "X-View-Revision" : "ETag";
+            boolean ordered = route == Route.CARDS || route == Route.ROADMAP;
+            boolean list = page(route) || route == Route.VIEWS || ordered;
+            String header = ordered || route == Route.DATES ? "X-View-Revision" : "ETag";
             try (InputStream input = http.getInputStream()) {
                 int limit = list ? 2 * 1024 * 1024 : details ? 128 * 1024 : 32768;
                 return new Reply(read(input, limit), details ? http.getHeaderField(header) : null,

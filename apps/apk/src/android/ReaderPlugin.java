@@ -336,6 +336,30 @@ public final class ReaderPlugin extends Plugin {
         run(invoke, args -> boards(args).read(text(args, "view", 36)));
     }
 
+    @Command
+    public void roadmaps(Invoke invoke) {
+        run(invoke, args -> roadmaps(args).list());
+    }
+
+    @Command
+    public void roadmap(Invoke invoke) {
+        run(invoke, args -> roadmaps(args).read(text(args, "view", 36)));
+    }
+
+    @Command
+    public void dates(Invoke invoke) {
+        long started = lifecycle;
+        run(invoke, args -> {
+            if (paused || started != lifecycle) throw new Server.Failure("BUSY");
+            return roadmaps(args).dates(args, () -> !paused && started == lifecycle);
+        });
+    }
+
+    private Roadmaps roadmaps(JSONObject args) throws Exception {
+        Server server = selected(args);
+        return new Roadmaps(server, session(server, args), text(args, "project", 36));
+    }
+
     private Boards boards(JSONObject args) throws Exception {
         Server server = selected(args);
         return new Boards(server, session(server, args), text(args, "project", 36));

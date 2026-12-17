@@ -157,27 +157,27 @@ public final class ReaderTest {
         String other = "01994860-38b2-7123-8316-78234be12234";
         String path = ORIGIN + "/api/v1/projects/" + project + "/views";
         String revision = "9007199254740994";
-        server.board(Server.Route.VIEWS, session, project, null);
+        server.view(Server.Route.VIEWS, session, project, null);
         assert connection.getURL().toString().equals(path + "?limit=100&offset=0");
-        rejects(() -> server.board(Server.Route.VIEWS, session, project, view));
-        rejects(() -> server.board(Server.Route.VIEW, null, project, view));
-        rejects(() -> server.board(Server.Route.MOVE, session, project, view));
+        rejects(() -> server.view(Server.Route.VIEWS, session, project, view));
+        rejects(() -> server.view(Server.Route.VIEW, null, project, view));
+        rejects(() -> server.view(Server.Route.MOVE, session, project, view));
         rejects(() -> server.request(Server.Route.CARDS, session, null, project, 0));
-        server.board(Server.Route.VIEW, session, project, view).check(revision);
+        server.view(Server.Route.VIEW, session, project, view).check(revision);
         assert connection.getURL().toString().equals(path + "/" + view);
-        server.board(Server.Route.LIMITS, session, project, view).check(revision);
+        server.view(Server.Route.LIMITS, session, project, view).check(revision);
         assert connection.getURL().toString().equals(path + "/" + view + "/wip-limits");
-        Server.Reply cards = server.board(Server.Route.CARDS, session, project, view);
+        Server.Reply cards = server.view(Server.Route.CARDS, session, project, view);
         assert connection.getURL().toString().equals(path + "/" + view + "/tasks?limit=100&offset=0");
         assert connection.getRequestMethod().equals("GET");
-        cards.checkCards(revision);
+        cards.checkView(revision);
         rejects(() -> cards.check(revision));
-        rejects(() -> cards.checkCards("1"));
-        rejects(() -> new Server.Reply("{}", Server.tag(revision), null).checkCards(revision));
-        rejects(() -> new Server.Reply("{}", null, null).checkCards(revision));
+        rejects(() -> cards.checkView("1"));
+        rejects(() -> new Server.Reply("{}", Server.tag(revision), null).checkView(revision));
+        rejects(() -> new Server.Reply("{}", null, null).checkView(revision));
         for (String invalid : new String[]{UUID.randomUUID().toString(), "../task", view + "?limit=1"}) {
-            rejects(() -> server.board(Server.Route.VIEW, session, invalid, view));
-            rejects(() -> server.board(Server.Route.CARDS, session, project, invalid));
+            rejects(() -> server.view(Server.Route.VIEW, session, invalid, view));
+            rejects(() -> server.view(Server.Route.CARDS, session, project, invalid));
             rejects(() -> server.move(session, project, view, invalid, "1", "{}"));
             rejects(() -> Server.position(task, "1", invalid, null, null));
         }
@@ -199,6 +199,56 @@ public final class ReaderTest {
         for (int failure : new int[]{201, 202, 301, 404, 409, 412, 422, 500}) {
             status = failure;
             rejects(() -> server.move(session, project, view, task, revision, input));
+        }
+        status = 200;
+    }
+
+    private static void roadmap(Server server, Session session) throws Exception {
+        String project = "01994860-38b2-7123-8316-78234be12231";
+        String view = "01994860-38b2-7123-8316-78234be12232";
+        String task = "01994860-38b2-7123-8316-78234be12233";
+        String path = ORIGIN + "/api/v1/projects/" + project + "/views/" + view;
+        String revision = "9007199254740994";
+        String taskRevision = "9007199254740993";
+        Server.Reply rows = server.view(Server.Route.ROADMAP, session, project, view);
+        rows.checkView(revision);
+        rejects(() -> rows.check(revision));
+        assert connection.getURL().toString().equals(path + "/roadmap-tasks?limit=100&offset=0");
+        assert connection.getRequestMethod().equals("GET");
+        rejects(() -> server.view(Server.Route.DATES, session, project, view));
+        rejects(() -> server.request(Server.Route.DATES, session, "{}", project, 0));
+        rejects(() -> server.view(Server.Route.ROADMAP, session, project, null));
+        rejects(() -> server.dates(null, project, view, task, revision, taskRevision, null, null));
+        for (String id : new String[]{UUID.randomUUID().toString(), "../task", view + "?limit=1"}) {
+            rejects(() -> server.dates(session, id, view, task, revision, taskRevision, null, null));
+            rejects(() -> server.dates(session, project, id, task, revision, taskRevision, null, null));
+            rejects(() -> server.dates(session, project, view, id, revision, taskRevision, null, null));
+        }
+        for (String invalid : new String[]{"", "01", "*", "9223372036854775808"}) {
+            rejects(() -> server.dates(session, project, view, task, invalid, taskRevision, null, null));
+            rejects(() -> server.dates(session, project, view, task, revision, invalid, null, null));
+        }
+        for (String invalid : new String[]{"", "0000-02-01", "1500-02-29", "2024-00-01",
+                "2024-13-01", "2023-02-29", "2024-1-01", "2024-02-29\""}) {
+            rejects(() -> server.dates(session, project, view, task, revision, taskRevision, invalid, null));
+        }
+        rejects(() -> server.dates(session, project, view, task, revision, taskRevision, "2024-03-01", "2024-02-29"));
+        Server.Reply saved = server.dates(session, project, view, task, revision, taskRevision, null, "2024-02-29");
+        saved.checkView(revision);
+        rejects(() -> saved.checkView(taskRevision));
+        rejects(() -> saved.check(revision));
+        assert connection.getURL().toString().equals(path + "/tasks/" + task + "/dates");
+        assert connection.getRequestMethod().equals("PUT");
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        assert connection.getRequestProperty("If-Match").equals("\"9007199254740994\"");
+        assert !connection.getInstanceFollowRedirects() && !connection.getUseCaches();
+        assert connection.output.toString("UTF-8").equals(
+                "{\"taskRevision\":\"9007199254740993\",\"start\":null,\"end\":\"2024-02-29\"}");
+        server.dates(session, project, view, task, revision, "4", null, null);
+        assert connection.output.toString("UTF-8").equals("{\"taskRevision\":\"4\",\"start\":null,\"end\":null}");
+        for (int failure : new int[]{201, 202, 301, 401, 403, 404, 409, 412, 422, 500}) {
+            status = failure;
+            rejects(() -> server.dates(session, project, view, task, revision, taskRevision, null, null));
         }
         status = 200;
     }
@@ -284,6 +334,7 @@ public final class ReaderTest {
         taskRequests(server, session, id);
         planning(server, session, id);
         boards(server, session);
+        roadmap(server, session);
         changes(server, session);
         owner = id;
         rejects(() -> server.request(Server.Route.PROJECTS, session, null, null, 0));

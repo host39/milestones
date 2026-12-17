@@ -464,6 +464,8 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 
 .android-reader { max-width: 42rem; margin-inline: auto; overflow-wrap: anywhere; padding-block: calc(1rem + var(--safe-top)) calc(1rem + var(--safe-bottom)); }
 .android-reader button { min-height: 2.75rem; }
-.android-reader .section-heading { gap: 0.75rem; }
+.android-reader .section-heading { gap: 0.75rem; flex-wrap: wrap; }
+.android-reader .timeline-body .timeline-row { height: 2.875rem; }
+.android-reader .timeline-resize { top: 50%; transform: translateY(-50%); bottom: auto; }
 .android-reader .project-card, .android-reader .task-card { flex-flow: row wrap; align-items: center; gap: 0.6rem; width: 100%; margin-bottom: 0.6rem; }
 .android-reader .project-card strong, .android-reader .task-card h2 { flex: 1 1 10rem; font-size: 1rem; }
