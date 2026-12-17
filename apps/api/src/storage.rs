@@ -1,6 +1,8 @@
 //! The directory is also a durable retry queue. Only pending names may be
 //! reclaimed by absence. Published files require a positive tombstone.
 
+pub(crate) mod backups;
+
 #[cfg(unix)]
 mod directory;
 #[cfg(not(unix))]
@@ -81,9 +83,13 @@ impl LocalAttachments {
     }
 
     pub(crate) async fn read(&self, item: &Attachment) -> DomainResult<File> {
-        let name = format!("{}.{}", item.record().owner(), item.id());
+        self.read_file(item.record().owner(), item.id(), item.byte_size())
+            .await
+    }
+
+    async fn read_file(&self, owner: Uuid, id: Uuid, size: u64) -> DomainResult<File> {
+        let name = format!("{owner}.{id}");
         let directory = self.directory.clone();
-        let size = item.byte_size();
         blocking(move || {
             // A committed row can briefly precede promotion, including after a lost COMMIT reply.
             let file = match directory::open(&directory, &format!("{name}.pending")) {

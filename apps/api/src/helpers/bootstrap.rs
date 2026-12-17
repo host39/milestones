@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use axum::Router;
 use milestones_core::BoxError;
-use milestones_database::repositories::PgJobRepository;
 use milestones_database::{DbPool, Env, EnvParser};
 use milestones_logger::LoggerOptions;
 use rsauth::{AuthConfig, RsAuth};
@@ -87,8 +86,9 @@ impl ApiContext {
     pub fn start_jobs(&self) -> Option<Runner> {
         let shutdown = self.stream_shutdown.as_ref()?.subscribe();
         Some(Runner::start(
-            PgJobRepository::new(self.db.clone()),
+            self.db.clone(),
             self.auth.service().clone(),
+            self.attachments.clone(),
             shutdown,
         ))
     }

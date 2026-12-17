@@ -21,6 +21,22 @@ pub const SCHEMA_OVERVIEW: &str = "Planning items, attachments, labels, assignme
 
 pub const SCHEMA_TABLES: &[TableDoc] = &[
     TableDoc {
+        name: "backup_exports",
+        summary: "Owner export queue and current archive",
+        omitted_columns: &[OmittedColumn {
+            name: "artifact",
+            reason: "Private storage identifier",
+        }],
+    },
+    TableDoc {
+        name: "retired_archives",
+        summary: "Files awaiting removal after retirement",
+        omitted_columns: &[OmittedColumn {
+            name: "artifact",
+            reason: "Private storage identifier",
+        }],
+    },
+    TableDoc {
         name: "scheduled_jobs",
         summary: "Background schedules, latest attempt and sanitized failure codes",
         omitted_columns: &[],

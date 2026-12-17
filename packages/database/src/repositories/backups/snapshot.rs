@@ -1,0 +1,161 @@
+use std::collections::BTreeMap;
+
+use futures_util::TryStreamExt;
+use milestones_core::BoxError;
+use uuid::Uuid;
+
+use crate::repositories::PgBackupRepository;
+
+pub type Snapshot = BTreeMap<&'static str, Vec<String>>;
+
+// Every column is intentional. Never serialize a database row wholesale.
+macro_rules! records {
+    ($table:literal, $columns:literal) => {
+        concat!(
+            r#"SELECT row_to_json(item)::text FROM (
+               SELECT r.id, r.revision::text, r.created_at AS "createdAt", r.updated_at AS "updatedAt", "#,
+            $columns, " FROM ", $table,
+            " a JOIN records r USING (owner_id, id, kind)
+              WHERE r.owner_id = $1 AND r.deleted_at IS NULL ORDER BY r.id) item"
+        )
+    };
+}
+
+const COLLECTIONS: &[(&str, &str)] = &[
+    (
+        "goals",
+        records!(
+            "goals",
+            r#"title, description, color, icon, sort_order AS "sortOrder""#
+        ),
+    ),
+    (
+        "projects",
+        records!(
+            "projects",
+            r#"title, goal_id AS "goalId", short_description AS "shortDescription",
+        readme, icon, color, start_date AS "startDate", end_date AS "endDate", archived, status"#
+        ),
+    ),
+    (
+        "fields",
+        records!(
+            "project_fields",
+            r#"project_id AS "projectId", title, field_type AS "fieldType",
+        sort_order AS "sortOrder", unit"#
+        ),
+    ),
+    (
+        "views",
+        records!(
+            "project_views",
+            r#"project_id AS "projectId", title, layout, task_filter AS "taskFilter",
+        sort_order AS "sortOrder", sort_field AS "sortField", sort_direction AS "sortDirection",
+        then_field AS "thenField", then_direction AS "thenDirection""#
+        ),
+    ),
+    (
+        "tasks",
+        records!(
+            "work_items",
+            r#"project_id AS "projectId", parent_id AS "parentId", title,
+        description, status, priority, sort_order AS "sortOrder", start_date AS "startDate",
+        due_date AS "dueDate", estimate_points AS "estimatePoints", tracked_minutes AS "trackedMinutes""#
+        ),
+    ),
+    (
+        "labels",
+        records!(
+            "labels",
+            r#"project_id AS "projectId", name, description, color"#
+        ),
+    ),
+    (
+        "labelAssignments",
+        records!(
+            "label_assignments",
+            r#"project_id AS "projectId", work_id AS "workId",
+        work_kind AS "workKind", label_id AS "labelId""#
+        ),
+    ),
+    (
+        "dependencies",
+        records!(
+            "dependencies",
+            r#"blocker_id AS "blockerId", blocker_kind AS "blockerKind",
+        blocked_id AS "blockedId", blocked_kind AS "blockedKind""#
+        ),
+    ),
+    (
+        "attachments",
+        records!(
+            "attachments",
+            r#"project_id AS "projectId", work_id AS "workId",
+        work_kind AS "workKind", file_name AS name, media_type AS "mimeType", byte_size AS size"#
+        ),
+    ),
+    (
+        "fieldValues",
+        r#"SELECT row_to_json(item)::text FROM (
+        SELECT v.project_id AS "projectId", v.task_id AS "taskId", v.field_id AS "fieldId",
+          v.field_type AS "fieldType", v.text_value AS "textValue", v.date_value AS "dateValue",
+          v.number_value AS "numberValue"
+        FROM task_field_values v
+        JOIN records t ON t.owner_id = v.owner_id AND t.id = v.task_id AND t.deleted_at IS NULL
+        JOIN records f ON f.owner_id = v.owner_id AND f.id = v.field_id AND f.deleted_at IS NULL
+        WHERE v.owner_id = $1 ORDER BY v.task_id, v.field_id) item"#,
+    ),
+    (
+        "viewTaskOrder",
+        r#"SELECT row_to_json(item)::text FROM (
+        SELECT v.project_id AS "projectId", v.view_id AS "viewId", v.task_id AS "taskId", v.rank::text
+        FROM view_task_order v
+        JOIN records t ON t.owner_id = v.owner_id AND t.id = v.task_id AND t.deleted_at IS NULL
+        JOIN records r ON r.owner_id = v.owner_id AND r.id = v.view_id AND r.deleted_at IS NULL
+        WHERE v.owner_id = $1 ORDER BY v.view_id, v.rank, v.task_id) item"#,
+    ),
+    (
+        "activity",
+        r#"SELECT row_to_json(item)::text FROM (
+        SELECT record_id AS "recordId", kind, revision::text, occurred_at AS "occurredAt",
+          title, description, icon, color, sort_order AS "sortOrder", goal_link AS "goalLink",
+          readme, start_date AS "startDate", end_date AS "endDate", archived, status, progress,
+          views, deleted, priority, estimate, tracked_minutes AS "trackedMinutes", fields,
+          custom_fields AS "customFields"
+        FROM record_activity WHERE owner_id = $1 ORDER BY record_id, revision) item"#,
+    ),
+];
+
+impl PgBackupRepository {
+    pub async fn snapshot(&self, owner: Uuid) -> Result<Snapshot, BoxError> {
+        let mut tx = self
+            .0
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await?;
+        sqlx::query("SET LOCAL DateStyle TO 'ISO, YMD'")
+            .execute(&mut *tx)
+            .await?;
+        let mut data = Snapshot::new();
+        let mut remaining = 16 * 1024 * 1024usize;
+        let mut count = 0;
+        for &(name, sql) in COLLECTIONS {
+            let mut items = Vec::new();
+            let mut rows = sqlx::query_scalar::<_, String>(sql)
+                .bind(owner)
+                .fetch(&mut *tx);
+            while let Some(row) = rows.try_next().await? {
+                count += 1;
+                if count > 100_000 || (name == "attachments" && items.len() >= 256) {
+                    return Err("backup.rows.exceeded".into());
+                }
+                remaining = remaining
+                    .checked_sub(row.len())
+                    .ok_or("backup.metadata.exceeded")?;
+                items.push(row);
+            }
+            data.insert(name, items);
+        }
+        tx.commit().await?;
+        Ok(data)
+    }
+}

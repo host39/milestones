@@ -76,6 +76,9 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         db.clone(),
     ))));
     let state = AppState {
+        backups: attachments
+            .clone()
+            .map(|storage| crate::storage::backups::Exporter::new(storage, db.clone())),
         attachments,
         changes: Arc::new(PgChangeRepository::new(db.clone())),
         jobs: PgJobRepository::new(db.clone()),

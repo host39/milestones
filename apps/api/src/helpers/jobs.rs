@@ -3,25 +3,32 @@ use std::time::Duration;
 
 use milestones_core::BoxError;
 use milestones_core::domains::jobs::{Job, JobFailure};
+use milestones_database::DbPool;
 use milestones_database::repositories::PgJobRepository;
 use rsauth::AuthService;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
+use crate::LocalAttachments;
+use crate::storage::backups::Exporter;
+
 pub struct Runner(JoinHandle<()>);
 
 impl Runner {
-    pub(crate) fn start(
-        jobs: PgJobRepository,
+    pub fn start(
+        db: DbPool,
         auth: Arc<AuthService>,
+        storage: Option<Arc<LocalAttachments>>,
         mut shutdown: watch::Receiver<bool>,
     ) -> Self {
+        let backups = storage.map(|storage| Exporter::new(storage, db.clone()));
+        let jobs = PgJobRepository::new(db);
         Self(tokio::spawn(async move {
             tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|stopping| *stopping) => {}
-                () = poll(jobs, auth) => {}
+                () = poll(jobs, auth, backups) => {}
             }
         }))
     }
@@ -37,25 +44,41 @@ impl Runner {
     }
 }
 
-async fn poll(jobs: PgJobRepository, auth: Arc<AuthService>) {
-    loop {
-        for &job in Job::REGISTERED {
-            match timeout(Duration::from_secs(330), run(&jobs, &auth, job)).await {
+async fn poll(jobs: PgJobRepository, auth: Arc<AuthService>, backups: Option<Exporter>) {
+    let (jobs, auth, backups) = (&jobs, auth.as_ref(), backups.as_ref());
+    let worker = |job: Job| async move {
+        loop {
+            match timeout(Duration::from_secs(330), run(jobs, auth, backups, job)).await {
                 Ok(Ok(())) => {}
                 _ => tracing::warn!(job = job.name(), "api.jobs.poll.failed"),
             }
+            sleep(Duration::from_secs(15)).await;
         }
-        sleep(Duration::from_secs(15)).await;
+    };
+    if backups.is_some() {
+        tokio::join!(worker(Job::PurgeAuth), worker(Job::ExportBackup));
+    } else {
+        worker(Job::PurgeAuth).await;
     }
 }
 
-async fn run(jobs: &PgJobRepository, auth: &AuthService, job: Job) -> Result<(), BoxError> {
+async fn run(
+    jobs: &PgJobRepository,
+    auth: &AuthService,
+    backups: Option<&Exporter>,
+    job: Job,
+) -> Result<(), BoxError> {
     jobs.register(job).await?;
     let Some(claim) = jobs.claim(job).await? else {
         return Ok(());
     };
     let handler = async {
         match job {
+            Job::ExportBackup => backups
+                .ok_or(JobFailure::Handler)?
+                .run()
+                .await
+                .map_err(|_| JobFailure::Handler),
             Job::PurgeAuth => auth
                 .purge()
                 .await
@@ -81,7 +104,7 @@ async fn run(jobs: &PgJobRepository, auth: &AuthService, job: Job) -> Result<(),
 
 #[cfg(test)]
 mod tests {
-    use milestones_database::{DbPool, operations::migrate};
+    use milestones_database::operations::migrate;
     use rsauth::testing::Fakes;
     use rsauth::{AuthConfig, RsAuth};
 
@@ -101,9 +124,9 @@ mod tests {
             )
             .build()
             .await?;
-        let jobs = PgJobRepository::new(pool);
+        let jobs = PgJobRepository::new(pool.clone());
         let (stop, shutdown) = watch::channel(false);
-        let mut runner = Runner::start(jobs.clone(), auth.service().clone(), shutdown);
+        let mut runner = Runner::start(pool, auth.service().clone(), None, shutdown);
         timeout(Duration::from_secs(5), async {
             loop {
                 let rows = jobs.list().await.expect("schedules");

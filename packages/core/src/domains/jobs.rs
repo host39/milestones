@@ -2,20 +2,21 @@
 #[derive(Clone, Copy)]
 pub enum Job {
     PurgeAuth,
+    ExportBackup,
 }
 
 impl Job {
-    pub const REGISTERED: &[Self] = &[Self::PurgeAuth];
-
     pub fn name(self) -> &'static str {
         match self {
             Self::PurgeAuth => "auth.purge",
+            Self::ExportBackup => "backup.export",
         }
     }
 
     pub fn cadence_seconds(self) -> i32 {
         match self {
             Self::PurgeAuth => 3600,
+            Self::ExportBackup => 15,
         }
     }
 }
