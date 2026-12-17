@@ -308,3 +308,70 @@ async fn assert_custom_board_write_guards(
         StatusCode::NO_CONTENT
     );
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn roadmap_date_sources_patch_independently(pool: DbPool) {
+    let (router, user, _) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let project = project(&owner).await;
+    let fields = format!("{project}/fields");
+    let (_, start) = create_item(
+        &owner,
+        &fields,
+        FIRST,
+        json!({"title":"Kickoff","type":"date"}),
+    )
+    .await;
+    let (_, end) = create_item(
+        &owner,
+        &fields,
+        SECOND,
+        json!({"title":"Launch","type":"date"}),
+    )
+    .await;
+    let start = data(&start, "id");
+    let end = data(&end, "id");
+    let views = owner.get(&format!("{project}/views")).await;
+    let roadmap = views.body["items"]
+        .as_array()
+        .expect("views")
+        .iter()
+        .find(|view| view["layout"] == "roadmap")
+        .expect("Roadmap");
+    let path = format!(
+        "{project}/views/{}",
+        roadmap["id"].as_str().expect("Roadmap ID")
+    );
+    let selected = owner
+        .write(
+            "PATCH",
+            &path,
+            Some(FIRST),
+            json!({
+                "roadmapStartFieldId":start,
+                "roadmapEndFieldId":end
+            }),
+        )
+        .await;
+    assert_eq!(selected.status, StatusCode::OK);
+    assert_eq!(selected.headers[ETAG], SECOND);
+    assert_eq!(selected.body["data"]["roadmapStartFieldId"], start);
+    assert_eq!(selected.body["data"]["roadmapEndFieldId"], end);
+
+    let cleared = owner
+        .write(
+            "PATCH",
+            &path,
+            Some(SECOND),
+            json!({"roadmapStartFieldId":null}),
+        )
+        .await;
+    assert_eq!(cleared.status, StatusCode::OK);
+    assert_eq!(cleared.headers[ETAG], THIRD);
+    assert!(cleared.body["data"]["roadmapStartFieldId"].is_null());
+    assert_eq!(cleared.body["data"]["roadmapEndFieldId"], end);
+}

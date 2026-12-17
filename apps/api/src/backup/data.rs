@@ -79,6 +79,8 @@ pub(super) const COLLECTIONS: &[(&str, &[&str])] = &[
             "title",
             "layout",
             "boardColumnFieldId",
+            "roadmapStartFieldId",
+            "roadmapEndFieldId",
             "taskFilter",
             "sortOrder",
             "sortField",
@@ -267,7 +269,13 @@ impl State<'_> {
                 if value.is_null()
                     && (matches!(
                         key.as_str(),
-                        "parentId" | "goalId" | "optionId" | "iterationId" | "boardColumnFieldId"
+                        "parentId"
+                            | "goalId"
+                            | "optionId"
+                            | "iterationId"
+                            | "boardColumnFieldId"
+                            | "roadmapStartFieldId"
+                            | "roadmapEndFieldId"
                     ) || (matches!(name, "labels" | "tombstones") && key == "projectId"))
                 {
                     continue;

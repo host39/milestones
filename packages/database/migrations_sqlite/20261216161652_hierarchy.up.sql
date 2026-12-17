@@ -197,6 +197,8 @@ CREATE TABLE project_views (
     owner_id BLOB NOT NULL,
     project_id BLOB NOT NULL,
     board_column_field_id BLOB,
+    roadmap_start_field_id BLOB,
+    roadmap_end_field_id BLOB,
     kind TEXT NOT NULL DEFAULT 'project_view' CHECK (kind = 'project_view'),
     title TEXT NOT NULL CHECK (
         length(title) BETWEEN 1 AND 160 AND trim(title) <> '' AND instr(title, char(0)) = 0
@@ -209,13 +211,16 @@ CREATE TABLE project_views (
     then_direction TEXT CHECK (then_direction IN ('asc', 'desc')),
     sort_order INTEGER NOT NULL CHECK (sort_order BETWEEN 0 AND 4294967295),
     CHECK (board_column_field_id IS NULL OR layout = 'board'),
+    CHECK (layout = 'roadmap' OR (roadmap_start_field_id IS NULL AND roadmap_end_field_id IS NULL)),
     CHECK ((sort_field IS NULL) = (sort_direction IS NULL)),
     CHECK ((then_field IS NULL) = (then_direction IS NULL)),
     CHECK (then_field IS NULL OR (sort_field IS NOT NULL AND then_field <> sort_field)),
     UNIQUE (owner_id, project_id, id),
     FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
     FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id),
-    FOREIGN KEY (owner_id, project_id, board_column_field_id) REFERENCES project_fields (owner_id, project_id, id)
+    FOREIGN KEY (owner_id, project_id, board_column_field_id) REFERENCES project_fields (owner_id, project_id, id),
+    FOREIGN KEY (owner_id, project_id, roadmap_start_field_id) REFERENCES project_fields (owner_id, project_id, id),
+    FOREIGN KEY (owner_id, project_id, roadmap_end_field_id) REFERENCES project_fields (owner_id, project_id, id)
 ) STRICT;
 
 CREATE INDEX project_views_order_idx ON project_views (owner_id, project_id, sort_order, id);

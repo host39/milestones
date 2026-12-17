@@ -1,6 +1,8 @@
 #[path = "views/board.rs"]
 mod board;
 mod common;
+#[path = "views/roadmap.rs"]
+mod roadmap;
 
 use std::sync::Arc;
 
@@ -345,6 +347,7 @@ async fn sqlite_views_are_atomic_and_scoped() -> TestResult {
     let views = ViewService::new(Arc::new(SqliteViewRepository::new(pool.clone())));
     let fields = FieldService::new(Arc::new(SqliteFieldRepository::new(pool.clone())));
     board::verify(&projects, &views, &fields, owner, Uuid::from_u128(2)).await?;
+    roadmap::verify(&projects, &views, &fields, owner, Uuid::from_u128(2)).await?;
     let deleted = lifecycle(&projects, &views, owner, Uuid::from_u128(2)).await?;
     assert_eq!(
         query_scalar::<_, i64>(DELETED)
@@ -405,6 +408,7 @@ async fn postgres_views_serialize_concurrent_deletions(pool: PgPool) -> TestResu
     let views = ViewService::new(Arc::new(PgViewRepository::new(pool.clone())));
     let fields = FieldService::new(Arc::new(PgFieldRepository::new(pool.clone())));
     board::verify(&projects, &views, &fields, owner, other).await?;
+    roadmap::verify(&projects, &views, &fields, owner, other).await?;
     let deleted = lifecycle(&projects, &views, owner, other).await?;
     assert_eq!(
         query_scalar::<_, i64>(DELETED)

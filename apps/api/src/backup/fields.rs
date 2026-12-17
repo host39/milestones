@@ -84,16 +84,26 @@ impl FieldIndex {
     }
 
     fn view(&self, row: &Row) -> Option<()> {
-        if row["boardColumnFieldId"].is_null() {
-            return Some(());
-        }
-        let field = id(row["boardColumnFieldId"].as_str()?)?;
         let project = id(row["projectId"].as_str()?)?;
-        let &(owner_project, kind) = self.fields.get(&field)?;
-        (row["layout"] == "board"
-            && project == owner_project
-            && matches!(kind, FieldType::SingleSelect | FieldType::Iteration))
-        .then_some(())
+        let layout = row["layout"].as_str()?;
+        for (key, required_layout, kinds) in [
+            (
+                "boardColumnFieldId",
+                "board",
+                &[FieldType::SingleSelect, FieldType::Iteration][..],
+            ),
+            ("roadmapStartFieldId", "roadmap", &[FieldType::Date][..]),
+            ("roadmapEndFieldId", "roadmap", &[FieldType::Date][..]),
+        ] {
+            if !row[key].is_null() {
+                let field = id(row[key].as_str()?)?;
+                let &(owner_project, kind) = self.fields.get(&field)?;
+                if layout != required_layout || project != owner_project || !kinds.contains(&kind) {
+                    return None;
+                }
+            }
+        }
+        Some(())
     }
 
     fn task(&mut self, row: &Row) -> Option<()> {

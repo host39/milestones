@@ -221,7 +221,7 @@ impl MergeDraft {
         }
         let tasks = self.validate_work(&projects)?;
         self.validate_fields(&projects, &tasks)?;
-        self.validate_board_columns()?;
+        self.validate_view_sources()?;
         self.validate_resources(&projects)?;
         let mut seen = HashSet::new();
         for rank in &self.ranks {
@@ -280,17 +280,23 @@ impl MergeDraft {
         Some(())
     }
 
-    fn validate_board_columns(&self) -> Option<()> {
+    fn validate_view_sources(&self) -> Option<()> {
         for view in &self.views {
-            if let Some(id) = view.board_column_field_id() {
-                let field = &self.fields.get(&id)?.definition;
-                if field.project_id() != view.project_id()
-                    || !matches!(
-                        field.field_type(),
-                        FieldType::SingleSelect | FieldType::Iteration
-                    )
-                {
-                    return None;
+            for (id, kinds) in [
+                (
+                    view.board_column_field_id(),
+                    &[FieldType::SingleSelect, FieldType::Iteration][..],
+                ),
+                (view.roadmap_start_field_id(), &[FieldType::Date][..]),
+                (view.roadmap_end_field_id(), &[FieldType::Date][..]),
+            ] {
+                if let Some(id) = id {
+                    let field = &self.fields.get(&id)?.definition;
+                    if field.project_id() != view.project_id()
+                        || !kinds.contains(&field.field_type())
+                    {
+                        return None;
+                    }
                 }
             }
         }

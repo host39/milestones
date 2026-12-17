@@ -41,6 +41,16 @@ fn check(rows: u64) -> DomainResult<()> {
     Ok(())
 }
 
+fn validate_source_kind(property: &str, kind: &str) -> DomainResult<()> {
+    let message = match (property, kind) {
+        ("boardColumnFieldId", "single_select" | "iteration") => return Ok(()),
+        ("boardColumnFieldId", _) => "Choose a single-select or iteration field.",
+        (_, "date") => return Ok(()),
+        _ => "Choose a Date field.",
+    };
+    Err(DomainError::validation(message).with_field(property))
+}
+
 macro_rules! fields {
     ($query:expr, $view:ident) => {
         $query
@@ -56,6 +66,8 @@ macro_rules! fields {
             .bind($view.sort().levels().get(1).map(field))
             .bind($view.sort().levels().get(1).map(direction))
             .bind($view.board_column_field_id())
+            .bind($view.roadmap_start_field_id())
+            .bind($view.roadmap_end_field_id())
     };
 }
 
@@ -149,23 +161,30 @@ macro_rules! view_repository {
                 Ok(())
             }
 
-            async fn validate_column(
+            async fn validate_sources(
                 tx: &mut Transaction<'_, $db>,
                 owner: Uuid,
-                project: Uuid,
-                field: Uuid,
+                view: &ProjectView,
+                previous: [Option<Uuid>; 3],
             ) -> DomainResult<()> {
-                let eligible = sqlx::query_scalar::<_, bool>(sql::COLUMN_FIELD)
-                    .bind(owner)
-                    .bind(project)
-                    .bind(field)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(write_error)?
-                    .ok_or_else(|| DomainError::not_found("Field", field.to_string()))?;
-                if !eligible {
-                    return Err(DomainError::validation("Choose a single-select or iteration field.")
-                        .with_field("boardColumnFieldId"));
+                for ((field, property), original) in [
+                    (view.board_column_field_id(), "boardColumnFieldId"),
+                    (view.roadmap_start_field_id(), "roadmapStartFieldId"),
+                    (view.roadmap_end_field_id(), "roadmapEndFieldId"),
+                ].into_iter().zip(previous) {
+                    if let Some(field) = field
+                        && Some(field) != original
+                    {
+                        let kind = sqlx::query_scalar::<_, String>(sql::SOURCE_FIELD)
+                            .bind(owner)
+                            .bind(view.project_id())
+                            .bind(field)
+                            .fetch_optional(&mut **tx)
+                            .await
+                            .map_err(write_error)?
+                            .ok_or_else(|| DomainError::not_found("Field", field.to_string()))?;
+                        validate_source_kind(property, &kind)?;
+                    }
                 }
                 Ok(())
             }
@@ -303,13 +322,11 @@ macro_rules! view_repository {
                     .fetch_one(&mut *tx)
                     .await
                     .map_err(write_error)?;
-                let previous_column = view.board_column_field_id();
+                let previous = [
+                    view.board_column_field_id(), view.roadmap_start_field_id(), view.roadmap_end_field_id(),
+                ];
                 let advance = view.apply(&parent, edit, change, live)?;
-                if let Some(field) = view.board_column_field_id()
-                    && Some(field) != previous_column
-                {
-                    Self::validate_column(&mut tx, edit.owner, project, field).await?;
-                }
+                Self::validate_sources(&mut tx, edit.owner, &view, previous).await?;
                 if view.record().revision() != edit.expected_revision {
                     Self::save(&mut tx, edit, &view).await?;
                 }

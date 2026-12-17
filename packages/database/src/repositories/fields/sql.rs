@@ -37,9 +37,10 @@ pub(crate) const INSERT: &str =
     "INSERT INTO project_fields (id, owner_id, project_id, title, sort_order, field_type, unit)
      VALUES ($1, $2, $3, $4, $5, $6, $7)";
 
-pub(crate) const BOARD_REFERENCE: &str =
+pub(crate) const VIEW_REFERENCE: &str =
     "SELECT EXISTS (SELECT 1 FROM project_views v JOIN records r USING (owner_id, id, kind)
-      WHERE v.owner_id = $1 AND v.project_id = $2 AND v.board_column_field_id = $3 AND r.deleted_at IS NULL)";
+      WHERE v.owner_id = $1 AND v.project_id = $2 AND $3 IN (v.board_column_field_id, v.roadmap_start_field_id, v.roadmap_end_field_id)
+        AND r.deleted_at IS NULL)";
 
 pub(crate) const UPDATE_RECORD: &str =
     "UPDATE records SET revision = revision + 1, updated_at = $1, deleted_at = $2

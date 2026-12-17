@@ -13,7 +13,7 @@ fn select(field: Option<Uuid>) -> ViewChange {
     })
 }
 
-async fn field(
+pub(super) async fn field(
     projects: &ProjectService,
     fields: &FieldService,
     owner: Uuid,

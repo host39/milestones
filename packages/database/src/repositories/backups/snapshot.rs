@@ -82,7 +82,8 @@ const COLLECTIONS: &[(&str, &str)] = &[
             "project_views",
             r#"project_id AS "projectId", title, layout, task_filter AS "taskFilter",
         sort_order AS "sortOrder", sort_field AS "sortField", sort_direction AS "sortDirection",
-        then_field AS "thenField", then_direction AS "thenDirection", board_column_field_id AS "boardColumnFieldId""#
+        then_field AS "thenField", then_direction AS "thenDirection", board_column_field_id AS "boardColumnFieldId",
+        roadmap_start_field_id AS "roadmapStartFieldId", roadmap_end_field_id AS "roadmapEndFieldId""#
         ),
     ),
     (

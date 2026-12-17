@@ -63,9 +63,52 @@ async fn fixture(owner: &Client<'_>) -> String {
         )
         .await;
     assert_eq!(selected.status, StatusCode::OK, "{}", selected.body);
+    roadmap_dates(owner, &project).await;
     let file = upload(owner, &format!("{leaf}/attachments"), "photo.png", IMAGE).await;
     assert_eq!(file.status, StatusCode::CREATED);
     file.headers[LOCATION].to_str().unwrap().to_owned()
+}
+
+async fn roadmap_dates(owner: &Client<'_>, project: &str) {
+    let fields = format!("{project}/fields");
+    let page = owner.get(&fields).await;
+    let deadline = page.body["items"]
+        .as_array()
+        .expect("fields")
+        .iter()
+        .find(|field| field["title"] == "Deadline")
+        .expect("deadline");
+    let tag = revision(owner, project).await;
+    let (_, kickoff) = create_item(
+        owner,
+        &fields,
+        &tag,
+        json!({"title":"Kickoff","type":"date"}),
+    )
+    .await;
+    let page = owner.get(&format!("{project}/views")).await;
+    let roadmap = page.body["items"]
+        .as_array()
+        .expect("views")
+        .iter()
+        .find(|view| view["layout"] == "roadmap")
+        .expect("Roadmap");
+    let url = format!(
+        "{project}/views/{}",
+        roadmap["id"].as_str().expect("view ID")
+    );
+    let saved = owner
+        .write(
+            "PATCH",
+            &url,
+            Some(FIRST),
+            json!({
+                "roadmapStartFieldId": data(&kickoff, "id"),
+                "roadmapEndFieldId": deadline["id"],
+            }),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
 }
 
 async fn deleted_fixture(owner: &Client<'_>, live_project: &str) {
@@ -661,7 +704,29 @@ async fn merge_preserves_records_relations_history_and_search(
         .find(|field| field["fieldType"] == "single_select")
         .expect("re-exported field");
     assert_eq!(board["boardColumnFieldId"], team["id"]);
+    assert_reexported_roadmap(&rows);
     assert_eq!(rows, expected);
     tokio::fs::remove_dir_all(root).await?;
     Ok(())
+}
+
+fn assert_reexported_roadmap(rows: &Value) {
+    let roadmap = rows["views"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["layout"] == "roadmap")
+        .expect("re-exported Roadmap");
+    for (property, title) in [
+        ("roadmapStartFieldId", "Kickoff"),
+        ("roadmapEndFieldId", "Deadline"),
+    ] {
+        let date = rows["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["title"] == title)
+            .expect("re-exported Date field");
+        assert_eq!(roadmap[property], date["id"]);
+    }
 }

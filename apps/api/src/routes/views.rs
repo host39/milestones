@@ -14,6 +14,7 @@ use milestones_core::{
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
+use uuid::Uuid;
 
 use crate::config::AppState;
 use crate::routes::input::{IfMatch, Page, ResourceId, ViewIds, record_id};
@@ -68,6 +69,12 @@ fn sort_dto(level: &TaskSort) -> TaskSortDto {
     }
 }
 
+fn source_id(field: &str, input: Option<Option<String>>) -> DomainResult<Option<Option<Uuid>>> {
+    input
+        .map(|value| value.as_deref().map(|id| record_id(field, id)).transpose())
+        .transpose()
+}
+
 fn dto(view: &ProjectView) -> ViewDto {
     let record = view.record();
     ViewDto {
@@ -80,6 +87,8 @@ fn dto(view: &ProjectView) -> ViewDto {
             ViewLayout::Roadmap => ViewLayoutDto::Roadmap,
         },
         board_column_field_id: view.board_column_field_id().map(|id| id.to_string()),
+        roadmap_start_field_id: view.roadmap_start_field_id().map(|id| id.to_string()),
+        roadmap_end_field_id: view.roadmap_end_field_id().map(|id| id.to_string()),
         filter: view.filter().to_owned(),
         sort: view.sort().levels().iter().map(sort_dto).collect(),
         order: view.order(),
@@ -242,15 +251,9 @@ async fn patch(
     let patch = ViewPatch {
         title: input.title,
         layout: input.layout.map(layout),
-        board_column_field_id: input
-            .board_column_field_id
-            .map(|field| {
-                field
-                    .as_deref()
-                    .map(|id| record_id("boardColumnFieldId", id))
-                    .transpose()
-            })
-            .transpose()?,
+        board_column_field_id: source_id("boardColumnFieldId", input.board_column_field_id)?,
+        roadmap_start_field_id: source_id("roadmapStartFieldId", input.roadmap_start_field_id)?,
+        roadmap_end_field_id: source_id("roadmapEndFieldId", input.roadmap_end_field_id)?,
         filter: input.filter,
         sort: input.sort.map(sort).transpose()?,
         order: input.order,

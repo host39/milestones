@@ -27,6 +27,8 @@ pub struct ViewPatch {
     pub filter: Option<String>,
     pub sort: Option<ViewSort>,
     pub board_column_field_id: Option<Option<Uuid>>,
+    pub roadmap_start_field_id: Option<Option<Uuid>>,
+    pub roadmap_end_field_id: Option<Option<Uuid>>,
     pub order: Option<u32>,
 }
 
@@ -44,6 +46,8 @@ pub struct ProjectView {
     filter: String,
     sort: ViewSort,
     board_column_field_id: Option<Uuid>,
+    roadmap_start_field_id: Option<Uuid>,
+    roadmap_end_field_id: Option<Uuid>,
     order: u32,
 }
 
@@ -82,6 +86,23 @@ fn board_column(
         return Err(
             DomainError::validation("Select a column field on a Board view.")
                 .with_field("boardColumnFieldId"),
+        );
+    }
+    Ok(None)
+}
+
+fn roadmap_date(
+    layout: ViewLayout,
+    previous: Option<Uuid>,
+    patch: Option<Option<Uuid>>,
+    property: &'static str,
+) -> DomainResult<Option<Uuid>> {
+    if layout == ViewLayout::Roadmap {
+        return Ok(patch.unwrap_or(previous));
+    }
+    if patch.flatten().is_some() {
+        return Err(
+            DomainError::validation("Select custom dates on a Roadmap view.").with_field(property),
         );
     }
     Ok(None)
@@ -136,6 +157,8 @@ impl ProjectView {
             filter: view_filter(filter, record.updated_at())?,
             sort,
             board_column_field_id: None,
+            roadmap_start_field_id: None,
+            roadmap_end_field_id: None,
             layout,
             order,
         })
@@ -178,6 +201,26 @@ impl ProjectView {
         Ok(self)
     }
 
+    pub fn roadmap_start_field_id(&self) -> Option<Uuid> {
+        self.roadmap_start_field_id
+    }
+
+    pub fn roadmap_end_field_id(&self) -> Option<Uuid> {
+        self.roadmap_end_field_id
+    }
+
+    pub fn restore_roadmap_dates(
+        mut self,
+        start: Option<Uuid>,
+        end: Option<Uuid>,
+    ) -> DomainResult<Self> {
+        self.roadmap_start_field_id =
+            roadmap_date(self.layout, None, Some(start), "roadmapStartFieldId")?;
+        self.roadmap_end_field_id =
+            roadmap_date(self.layout, None, Some(end), "roadmapEndFieldId")?;
+        Ok(self)
+    }
+
     pub fn order(&self) -> u32 {
         self.order
     }
@@ -216,7 +259,7 @@ impl ProjectView {
     }
 
     /// Validate membership, revision and the last-view rule against the locked collection.
-    /// Membership, ordering and Board column changes also advance the project.
+    /// Membership, ordering and custom source changes also advance the project.
     pub fn apply(
         &mut self,
         project: &ProjectHeader,
@@ -260,7 +303,25 @@ impl ProjectView {
                     self.board_column_field_id,
                     patch.board_column_field_id,
                 )?;
-                let project_changed = order != self.order || column != self.board_column_field_id;
+                let start = roadmap_date(
+                    layout,
+                    self.roadmap_start_field_id,
+                    patch.roadmap_start_field_id,
+                    "roadmapStartFieldId",
+                )?;
+                let end = roadmap_date(
+                    layout,
+                    self.roadmap_end_field_id,
+                    patch.roadmap_end_field_id,
+                    "roadmapEndFieldId",
+                )?;
+                let project_changed = order != self.order
+                    || (column, start, end)
+                        != (
+                            self.board_column_field_id,
+                            self.roadmap_start_field_id,
+                            self.roadmap_end_field_id,
+                        );
                 if project_changed {
                     project.record().related(edit)?;
                 }
@@ -282,6 +343,8 @@ impl ProjectView {
                 self.layout = layout;
                 self.order = order;
                 self.board_column_field_id = column;
+                self.roadmap_start_field_id = start;
+                self.roadmap_end_field_id = end;
                 Ok(project_changed)
             }
         }
