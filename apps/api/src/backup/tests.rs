@@ -244,3 +244,31 @@ fn choices_and_iterations_must_belong_to_the_exported_project_and_field() {
         .remove("optionId");
     assert_eq!(check(&rows), Err(PreviewError::Data));
 }
+
+#[test]
+fn tasks_and_subtasks_must_belong_to_an_exported_project() {
+    let mut rows = scoped_fields();
+    let mut subtask = rows["tasks"][0].clone();
+    subtask["id"] = json!(key(11));
+    subtask["parentId"] = json!(key(2));
+    // The writer orders UUIDs, which need not put the parent before the subtask.
+    rows["tasks"].as_array_mut().unwrap().insert(0, subtask);
+    let check = |data: &Value| preview(Cursor::new(package(data, |_| {}, None)));
+    let summary = check(&rows).unwrap();
+    assert_eq!((summary.tasks, summary.subtasks), (1, 1));
+
+    rows["tasks"][0]["parentId"] = json!(key(12));
+    assert_eq!(check(&rows), Err(PreviewError::Data));
+
+    let mut other_project = rows["projects"][0].clone();
+    other_project["id"] = json!(key(13));
+    rows["projects"].as_array_mut().unwrap().push(other_project);
+    rows["tasks"][0]["parentId"] = json!(key(2));
+    rows["tasks"][0]["projectId"] = json!(key(13));
+    assert_eq!(check(&rows), Err(PreviewError::Data));
+
+    let mut orphan = scoped_fields();
+    orphan["fieldValues"] = json!([]);
+    orphan["tasks"][0]["projectId"] = json!(key(14));
+    assert_eq!(check(&orphan), Err(PreviewError::Data));
+}

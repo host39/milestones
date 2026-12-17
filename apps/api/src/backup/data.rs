@@ -396,7 +396,7 @@ pub(super) fn check<'a>(
         })
         .map_err(|_| PreviewError::Data)?;
     parser.end().map_err(|_| PreviewError::Data)?;
-    if !state.files.is_empty() {
+    if !state.files.is_empty() || !state.fields.valid_subtask_parents() {
         return Err(PreviewError::Data);
     }
     Ok(Preview {
