@@ -49,9 +49,11 @@ fn details(row: Backup) -> Result<Json<DetailsResponse<BackupDto>>, HttpError> {
         "ready" => BackupStatusDto::Ready,
         "failed" => BackupStatusDto::Failed,
         _ => {
-            return Err(
-                DomainError::internal("api.backups.state.invalid", "Unknown backup status").into(),
-            );
+            return Err(DomainError::internal(
+                "api.backups.state.invalid",
+                "Unknown backup status",
+            )
+            .into());
         }
     };
     Ok(Json(DetailsResponse {

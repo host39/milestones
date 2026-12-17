@@ -28,6 +28,7 @@ test = true
 [dependencies]
 axum = { workspace = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+hex = "0.4.3"
 jiff = { workspace = true }
 lambda_http = { workspace = true, optional = true }
 milestones-contracts = { workspace = true }

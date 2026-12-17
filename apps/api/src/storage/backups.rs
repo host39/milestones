@@ -222,7 +222,7 @@ fn copy_attachment<W: Write + Seek>(
     if remaining != 0 {
         return Err("file truncated".into());
     }
-    item["sha256"] = Value::String(format!("{:x}", hash.finalize()));
+    item["sha256"] = Value::String(hex::encode(hash.finalize()));
     item["path"] = Value::String(path);
     *row = serde_json::to_string(&item)?;
     Ok(json!({
@@ -265,7 +265,7 @@ fn archive(
     let manifest = json!({
         "format":"milestones-backup", "version":1, "app":env!("CARGO_PKG_VERSION"),
         "createdAt":Timestamp::now().to_string(), "projects":null, "counts":counts,
-        "data":{"path":"data.json","size":writer.size,"sha256":format!("{:x}",writer.hash.finalize())},
+        "data":{"path":"data.json","size":writer.size,"sha256":hex::encode(writer.hash.finalize())},
         "attachments":attachments,
     });
     zip.start_file("manifest.json", options)?;
