@@ -227,6 +227,107 @@ test("a planning 401 hides private data before the account recheck completes", a
   await expect(button(page, "New Task")).toHaveCount(0);
 });
 
+test("compares selected goal and project tasks with keyboard disclosure in signed-in layouts", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date("2026-03-25T12:00:00Z"));
+  const secondGoal = { ...goal, id: "01994860-38b2-7123-8316-78234be12241", title: "Travel" };
+  const second = {
+    ...project,
+    id: "01994860-38b2-7123-8316-78234be12242",
+    goalId: secondGoal.id,
+    title: "Madrid",
+  };
+  const first = { ...task, start: "2026-03-25", end: "2026-03-27" };
+  const other = {
+    ...first,
+    id: "01994860-38b2-7123-8316-78234be12243",
+    projectId: second.id,
+    title: "Reserve a room",
+  };
+  const child = {
+    ...first,
+    id: "01994860-38b2-7123-8316-78234be12244",
+    parentTaskId: task.id,
+    title: "Choose a seat",
+  };
+  const union: { goal: string | null; project: string | null; offset: number }[] = [];
+  await page.route("**/web/api/v1/goals?*", (route) => route.fulfill(list([goal, secondGoal])));
+  await page.route("**/web/api/v1/projects?*", (route) =>
+    route.fulfill(
+      list(new URL(route.request().url()).searchParams.has("archived") ? [] : [project, second])
+    )
+  );
+  await page.route("**/web/api/v1/planning/tasks?*", (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const goal = query.get("goalIds");
+    const project = query.get("projectIds");
+    const offset = Number(query.get("offset"));
+    union.push({ goal, project, offset });
+    const items = [...(goal ? [first, child] : []), ...(project ? [other] : [])];
+    return route.fulfill({ json: { items: items.slice(offset, offset + 1), total: items.length } });
+  });
+  await page.goto("/#/");
+  await page.getByRole("link", { name: "Compare tasks" }).click();
+  await expect(page.getByRole("heading", { name: "Compare tasks" })).toBeVisible();
+  expect(union).toEqual([]);
+  await page.getByRole("checkbox", { name: goal.title, exact: true }).check();
+  await page.getByRole("checkbox", { name: /Madrid/ }).check();
+  const table = page.getByRole("table", { name: "Selected tasks" });
+  await expect(table.getByText(other.title)).toBeVisible();
+  expect(union.filter((request) => request.project === second.id)).toEqual(
+    [0, 1, 2].map((offset) => ({ goal: goal.id, project: second.id, offset }))
+  );
+  await expect(table.getByRole("link", { name: second.title })).toHaveAttribute(
+    "href",
+    `#/projects/${second.id}`
+  );
+  await expect(table.getByText(child.title)).toHaveCount(0);
+  const expand = table.getByRole("button", { name: `Expand subtasks for ${task.title}` });
+  await expand.focus();
+  await page.keyboard.press("Enter");
+  await expect(table.getByText(child.title)).toBeVisible();
+  await expect(
+    table.getByRole("button", { name: `Collapse subtasks for ${task.title}` })
+  ).toHaveAttribute("aria-expanded", "true");
+  await button(page, "Board").click();
+  await expect(page.locator(".board").getByText(child.title)).toBeVisible();
+  await button(page, "Roadmap").click();
+  await expect(page.locator(".timeline-bar")).toHaveCount(3);
+  await expect(page.locator(".timeline").getByText(other.title)).toBeVisible();
+  await expect(page).toHaveURL(/goalIds=.*projectIds=.*layout=roadmap/);
+  await page.reload();
+  await expect(button(page, "Roadmap")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("checkbox", { name: /Madrid/ })).toBeChecked();
+  await expect(page.locator(".timeline-bar")).toHaveCount(2);
+  await expect(page.locator(".timeline").getByText(other.title)).toBeVisible();
+  expect((await new AxeBuilder({ page }).include(".task-comparison").analyze()).violations).toEqual(
+    []
+  );
+});
+
+test("an aggregate 403 clears task results before rechecking the signed-in account", async ({
+  page,
+}) => {
+  await page.route("**/web/api/v1/planning/tasks?*", (route) => route.fulfill(list([task])));
+  await page.goto(`/#/selection?projectIds=${project.id},${project.id}`);
+  await expect(page.getByRole("table").getByText(task.title)).toBeVisible();
+  const check = Promise.withResolvers<void>();
+  await page.route("**/web/api/auth/me", async (route) => {
+    await check.promise;
+    await route.fulfill({ json: { data: { ...user, disabled: true } } });
+  });
+  await page.route("**/web/api/v1/planning/tasks?*", (route) => {
+    expect(new URL(route.request().url()).searchParams.get("projectIds")).toBe(project.id);
+    return route.fulfill({ status: 403 });
+  });
+  await button(page, "Refresh").click();
+  await expect(page.getByText(task.title)).toHaveCount(0);
+  await expect(page.getByRole("checkbox", { name: /Lisbon/ })).toHaveCount(0);
+  check.resolve();
+  await expect(page.getByText(/account is disabled/)).toBeVisible();
+});
+
 test("archives are read-only and a new account never inherits the old project", async ({
   page,
 }) => {

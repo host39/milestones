@@ -2,18 +2,21 @@ import type {
   ListResponse,
   MoveTaskRequest,
   PatchTaskRequest,
+  ProjectDto,
   TaskDto,
   ViewDto,
 } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import {
   listGoals,
+  listPlanningTasks,
   listProjects,
   listViews,
   listViewTasks,
   moveViewTask,
   PlanningDataError,
   patchTask,
+  type TaskSelection,
 } from "@web/api/planning";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -48,7 +51,8 @@ async function load(
   projectId: string | undefined,
   viewId: string | undefined,
   override: string | undefined,
-  signal: AbortSignal
+  signal: AbortSignal,
+  selection: TaskSelection | undefined
 ) {
   const [goals, active, archived] = await Promise.all([
     collect(listGoals, signal),
@@ -58,6 +62,10 @@ async function load(
   const projects = [...active, ...archived];
   if (new Set(projects.map((item) => item.id)).size !== projects.length)
     throw new PlanningDataError();
+  if (selection) {
+    const tasks = await compareTasks(selection, active, signal);
+    return { goals, projects, tasks, views: [], selection, override };
+  }
   const project = projects.find((item) => item.id === projectId);
   const views = project
     ? await collect((page, signal) => listViews(project.id, page, signal), signal)
@@ -67,7 +75,34 @@ async function load(
   const { tasks, filterError } = view ? await loadTasks(view, override, signal) : { tasks: [] };
   if (tasks.some((task) => task.projectId !== projectId || task.parentTaskId !== null))
     throw new PlanningDataError();
-  return { goals, projects, project, tasks, views, view, override, filterError };
+  return { goals, projects, project, tasks, views, view, override, filterError, selection };
+}
+
+async function compareTasks(selection: TaskSelection, active: ProjectDto[], signal: AbortSignal) {
+  if (!selection.projectIds.length && !selection.goalIds.length) return [];
+  const projects = new Set(selection.projectIds);
+  const goals = new Set(selection.goalIds);
+  const scope = new Set(
+    active
+      .filter(
+        (item) =>
+          !item.archived && (projects.has(item.id) || (item.goalId && goals.has(item.goalId)))
+      )
+      .map((item) => item.id)
+  );
+  const tasks = await collect((page, signal) => listPlanningTasks(selection, page, signal), signal);
+  const parents = new Map(
+    tasks.filter((task) => task.parentTaskId === null).map((task) => [task.id, task.projectId])
+  );
+  if (
+    tasks.some(
+      (task) =>
+        !scope.has(task.projectId) ||
+        (task.parentTaskId !== null && parents.get(task.parentTaskId) !== task.projectId)
+    )
+  )
+    throw new PlanningDataError();
+  return tasks;
 }
 
 async function loadTasks(
@@ -103,7 +138,8 @@ export function usePlanning(
   projectId: string | undefined,
   viewId: string | undefined,
   override: string | undefined,
-  recheck: () => void
+  recheck: () => void,
+  selection?: TaskSelection
 ) {
   const [data, setData] = useState<Awaited<ReturnType<typeof load>>>();
   const [status, setStatus] = useState<"loading" | "ready" | "saving" | "failed">("loading");
@@ -124,7 +160,7 @@ export function usePlanning(
     try {
       // Bound the entire paginated refresh, even if each page is individually fast.
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(60000)]);
-      const next = await load(projectId, viewId, override, signal);
+      const next = await load(projectId, viewId, override, signal, selection);
       if (request.signal.aborted) return;
       setData(next);
       setStatus("ready");
@@ -137,7 +173,7 @@ export function usePlanning(
     } finally {
       if (pending.current === request) pending.current = null;
     }
-  }, [projectId, viewId, override, expire]);
+  }, [projectId, viewId, override, selection, expire]);
 
   useEffect(() => {
     void refresh();

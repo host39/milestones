@@ -3,8 +3,8 @@ import { planningProjectUrl } from "@web/planning/view-path";
 import { StatusPill } from "@web/workspace/controls";
 import { GoalCards } from "@web/workspace/home";
 import { goalUrl } from "@web/workspace/navigation";
-import { ChevronDown, ChevronRight, Folder, House } from "lucide-react";
-import { Link } from "react-router-dom";
+import { ChevronDown, ChevronRight, Folder, House, Layers } from "lucide-react";
+import { Link, NavLink } from "react-router-dom";
 
 const projectStatus = { open: "Todo", inProgress: "In Progress", completed: "Done" } as const;
 export const taskStatus = { todo: "Todo", inProgress: "In Progress", done: "Done" } as const;
@@ -16,7 +16,17 @@ type Props = {
   project?: ProjectDto;
 };
 
-export function Tree({ goals, projects, goal, project, close }: Props & { close?: () => void }) {
+export function Tree({
+  goals,
+  projects,
+  goal,
+  project,
+  comparing,
+  close,
+}: Props & {
+  comparing?: boolean;
+  close?: () => void;
+}) {
   const visible = projects.filter((item) => item.goalId === (goal?.id ?? null));
   function projectLink(item: ProjectDto) {
     return (
@@ -33,10 +43,18 @@ export function Tree({ goals, projects, goal, project, close }: Props & { close?
   }
   return (
     <nav className="tree" aria-label="Goals and projects">
-      <Link to="/" className={goal || project ? "tree-link" : "tree-link active"} onClick={close}>
+      <Link
+        to="/"
+        className={goal || project || comparing ? "tree-link" : "tree-link active"}
+        onClick={close}
+      >
         <House size={15} />
         Home
       </Link>
+      <NavLink to="/selection" className="tree-link" end onClick={close}>
+        <Layers size={15} aria-hidden />
+        Compare tasks
+      </NavLink>
       {goals.map((item) => (
         <div key={item.id}>
           <div className={goal === item && !project ? "tree-row active" : "tree-row"}>

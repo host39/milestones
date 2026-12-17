@@ -31,6 +31,9 @@ type Page = {
   offset: number;
 };
 
+export type TaskSelection = { goalIds: string[]; projectIds: string[] };
+export const taskSelectionLimit = 50;
+
 export class PlanningDataError extends Error {
   constructor() {
     super("The server returned invalid planning data.");
@@ -102,6 +105,28 @@ export async function listTasks(projectId: string, page: Page, signal?: AbortSig
     signal,
   });
   return decode(response, taskList);
+}
+
+export async function listPlanningTasks(
+  selection: TaskSelection,
+  page: Page,
+  signal?: AbortSignal
+) {
+  const query = pageQuery(page);
+  const { goalIds, projectIds } = selection;
+  const count = goalIds.length + projectIds.length;
+  if (
+    !count ||
+    count > taskSelectionLimit ||
+    new Set(goalIds).size !== goalIds.length ||
+    new Set(projectIds).size !== projectIds.length
+  )
+    throw new PlanningDataError();
+  if (goalIds.length)
+    query.set("goalIds", goalIds.map((id) => goalSchema.shape.id.parse(id)).join(","));
+  if (projectIds.length)
+    query.set("projectIds", projectIds.map((id) => projectSchema.shape.id.parse(id)).join(","));
+  return decode(await planningResponse(`/v1/planning/tasks?${query}`, { signal }), taskList);
 }
 
 export async function listViews(projectId: string, page: Page, signal?: AbortSignal) {
