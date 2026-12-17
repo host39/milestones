@@ -19,6 +19,7 @@ public final class ReaderTest {
     private static final String TOKEN = "0123456789abcdefghijklmnopqrstuvwxyz-A_Z123";
     private static int status = 200;
     private static String owner = OWNER;
+    private static String location;
     private static Fake connection;
     private static String body = "{}";
     private static String type = "application/json";
@@ -37,11 +38,12 @@ public final class ReaderTest {
         public Certificate[] getServerCertificates() { throw new AssertionError(); }
         public String getHeaderField(String key) {
             if (key.equals("ETag")) return "\"9007199254740994\"";
+            if (key.equals("Location")) return location;
             assert key.equals("X-Milestones-Owner");
             return owner;
         }
         public InputStream getInputStream() {
-            assert status == 200;
+            assert status == 200 || status == 201;
             return new ByteArrayInputStream(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
         public String getContentType() { return type; }
@@ -92,8 +94,8 @@ public final class ReaderTest {
             assert connection.getRequestProperty("Content-Type").equals("application/json");
             assert connection.output.toString("UTF-8").equals("{\"status\":\"" + value + "\"}");
         }
-        rejects(() -> new Server.Reply("{}", null).check(revision));
-        rejects(() -> new Server.Reply("{}", "W/" + Server.tag(revision)).check(revision));
+        rejects(() -> new Server.Reply("{}", null, null).check(revision));
+        rejects(() -> new Server.Reply("{}", "W/" + Server.tag(revision), null).check(revision));
         for (int failure : new int[]{409, 412}) {
             status = failure;
             try {
@@ -103,6 +105,47 @@ public final class ReaderTest {
                 assert conflict.code.equals("CONFLICT");
             }
         }
+        status = 200;
+    }
+
+    private static void planning(Server server, Session session, String project) throws Exception {
+        final String projects = ORIGIN + "/api/v1/projects";
+        server.page(Server.Route.GOALS, session, null, 20, null);
+        assert connection.getURL().toString().equals(ORIGIN + "/api/v1/goals?limit=20&offset=20");
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        owner = project;
+        rejects(() -> server.page(Server.Route.GOALS, session, null, 0, null));
+        rejects(() -> server.page(Server.Route.PROJECTS, session, null, 0, null));
+        owner = OWNER;
+        rejects(() -> server.page(Server.Route.PROJECTS, session, null, 0, "x&archived=true"));
+        rejects(() -> server.page(Server.Route.TASKS, session, project, 0, project));
+        server.page(Server.Route.PROJECTS, session, null, 0, project);
+        assert connection.getURL().toString().equals(projects + "?limit=20&offset=0&goalId=" + project);
+        server.page(Server.Route.PROJECTS, session, null, 0, "unassigned");
+        assert connection.getURL().toString().equals(projects + "?limit=20&offset=0&unassigned=true");
+        Server.Reply parent = server.project(session, project);
+        parent.check("9007199254740994");
+        assert connection.getURL().toString().equals(projects + "/" + project);
+        assert connection.getRequestMethod().equals("GET");
+        assert connection.getRequestProperty("If-Match") == null;
+        String input = "{\"title\":\"New task\"}";
+        rejects(() -> server.create(session, project, input, "*"));
+        rejects(() -> server.create(session, "../other", input, "1"));
+        rejects(() -> server.create(session, project, input, "1"));
+        status = 201;
+        String task = UUID.randomUUID().toString();
+        location = "/api/v1/projects/" + project + "/tasks/" + task;
+        Server.Reply created = server.create(session, project, input, "9007199254740993");
+        created.checkCreated(project, task, "9007199254740994");
+        rejects(() -> created.checkCreated(project, task, "invalid"));
+        rejects(() -> created.checkCreated(task, project, "9007199254740994"));
+        location = null;
+        assert connection.getURL().toString().equals(projects + "/" + project + "/tasks");
+        assert connection.getRequestMethod().equals("POST");
+        assert connection.getRequestProperty("If-Match").equals("\"9007199254740993\"");
+        assert connection.output.toString("UTF-8").equals(input);
+        status = 412;
+        rejects(() -> server.create(session, project, input, "1"));
         status = 200;
     }
 
@@ -185,6 +228,7 @@ public final class ReaderTest {
             assert !connection.getURL().toString().contains(TOKEN);
         }
         taskRequests(server, session, id);
+        planning(server, session, id);
         changes(server, session);
         owner = id;
         rejects(() -> server.request(Server.Route.PROJECTS, session, null, null, 0));

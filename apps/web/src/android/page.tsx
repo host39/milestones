@@ -12,6 +12,7 @@ import {
   type Task,
   watch,
 } from "@web/android/api";
+import { QuickAdd } from "@web/android/quick-add";
 import { StatusEditor } from "@web/android/status";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
@@ -19,7 +20,9 @@ import { projectStatus, taskStatus } from "@web/planning/lists";
 import { StatusPill } from "@web/workspace/controls";
 import { formatDate } from "@web/workspace/model";
 import {
+  type Dispatch,
   type ReactElement,
+  type SetStateAction,
   type SubmitEvent,
   useCallback,
   useEffect,
@@ -207,31 +210,110 @@ export default function Android() {
   );
 }
 
-type Selection = { project?: { id: string; title: string }; offset: number };
+type Item = { id: string; title: string };
+type Selection = { project?: Item; goal?: Item; goals?: boolean; offset: number };
+type Page = Awaited<ReturnType<typeof read>>;
+type Select = (selection: Selection) => void;
 
-function Reader({
+function DirectoryNav({
+  selection: { goal, goals },
+  select,
+}: {
+  selection: Selection;
+  select: Select;
+}) {
+  return (
+    <nav className="section-heading" aria-label="Planning">
+      <button
+        type="button"
+        className="control"
+        aria-pressed={Boolean(goals)}
+        onClick={() => select({ goals: true, offset: 0 })}
+      >
+        Goals
+      </button>
+      <button
+        type="button"
+        className="control"
+        aria-pressed={!goals && !goal}
+        onClick={() => select({ offset: 0 })}
+      >
+        All Projects
+      </button>
+      <button
+        type="button"
+        className="control"
+        aria-pressed={goal?.id === "unassigned"}
+        onClick={() =>
+          select({ goal: { id: "unassigned", title: "Unassigned Projects" }, offset: 0 })
+        }
+      >
+        Unassigned
+      </button>
+    </nav>
+  );
+}
+
+function DirectoryCards({
+  page,
+  goal,
+  select,
+}: {
+  page?: Page | null;
+  goal?: Item;
+  select: Select;
+}) {
+  return (
+    <>
+      {page?.kind === "goals" &&
+        page.items.map((row) => (
+          <button
+            key={row.id}
+            type="button"
+            className="project-card"
+            onClick={() => select({ goal: row, offset: 0 })}
+          >
+            <strong>{row.title}</strong>
+          </button>
+        ))}
+      {page?.kind === "projects" &&
+        page.items.map((row) => (
+          <button
+            key={row.id}
+            type="button"
+            className="project-card"
+            onClick={() => select({ goal, project: row, offset: 0 })}
+          >
+            <strong>{row.title}</strong>
+            <StatusPill status={projectStatus[row.status]} />
+          </button>
+        ))}
+    </>
+  );
+}
+
+function useReaderPage({
   account,
-  checking,
-  signOut,
+  selection,
+  select,
+  verified,
+  drafting,
   recheck,
   verify,
 }: {
   account: Account;
-  checking: ReactElement | null;
-  signOut: () => void;
+  selection: Selection;
+  select: Dispatch<SetStateAction<Selection>>;
+  verified: boolean;
+  drafting: boolean;
   recheck: () => void;
   verify: () => void;
 }) {
-  const [selection, select] = useState<Selection>({ offset: 0 });
-  const [page, setPage] = useState<Awaited<ReturnType<typeof read>> | null>();
-  const [editing, edit] = useState<{ project: string; task: Task }>();
+  const [snapshot, setSnapshot] = useState<{ selection: Selection; page: Page | null }>();
+  const page = snapshot?.selection === selection ? snapshot.page : undefined;
   const [unavailable, setUnavailable] = useState(false);
   const [dirty, setDirty] = useState(false);
   const failures = useRef(0);
-  const verified = !checking;
-  const { project, offset } = selection;
-  const title = project?.title ?? "Projects";
-
   useEffect(() => {
     if (verified && !unavailable)
       return watch(
@@ -245,88 +327,48 @@ function Reader({
   // A page read covers only changes received before it began. Coalesce newer
   // events until the read settles and any conditional edit has closed.
   useEffect(() => {
-    if (!verified || editing || page === undefined || (!dirty && page !== null)) return;
+    if (!verified || drafting || page === undefined || (!dirty && page !== null)) return;
     const reload = () => select((current) => ({ ...current }));
     if (page) return reload();
     const timer = window.setTimeout(reload, Math.min(30000, 1000 * 2 ** failures.current));
     return () => window.clearTimeout(timer);
-  }, [dirty, editing, page, verified]);
+  }, [dirty, drafting, page, select, verified]);
 
   useEffect(() => {
     let active = true;
-    setPage(undefined);
-    if (!verified || editing) return;
+    setSnapshot(undefined);
+    if (!verified || drafting) return;
     setDirty(false);
-    const { project, offset } = selection;
-    void read(account, offset, project?.id).then(
+    const { project, goal, goals, offset } = selection;
+    void read(account, { offset, project: project?.id, goal: goal?.id, goals }).then(
       (result) => {
         if (!active) return;
         failures.current = 0;
-        if (offset > 0 && !result.items.length) select({ project, offset: 0 });
-        else setPage(result);
+        if (offset > 0 && !result.items.length) select({ ...selection, offset: 0 });
+        else setSnapshot({ selection, page: result });
       },
       (error: unknown) => {
         if (!active) return;
         if (needsSession(error)) recheck();
         else {
           failures.current++;
-          setPage(null);
+          setSnapshot({ selection, page: null });
         }
       }
     );
     return () => {
       active = false;
     };
-  }, [account, editing, recheck, selection, verified]);
+  }, [account, drafting, recheck, select, selection, verified]);
 
-  const content = checking ?? (
-    <main className="content android-reader">
-      <PageTitle page={title} />
-      <header className="page-header">
-        <div>
-          <strong>{account.displayName}</strong>
-          <p>{account.origin}</p>
-        </div>
-        <button type="button" className="control" onClick={signOut}>
-          {messages.signOut}
-        </button>
-      </header>
-      {project && (
-        <button type="button" className="text-button" onClick={() => select({ offset: 0 })}>
-          Back to Projects
-        </button>
-      )}
-      <div className="section-heading">
-        <h1>{title}</h1>
-        <button
-          type="button"
-          className="control"
-          disabled={page === undefined}
-          onClick={() => select({ ...selection })}
-        >
-          Refresh
-        </button>
-      </div>
-      {unavailable && (
-        <p role="status">Live updates unavailable. Use Refresh to check for changes.</p>
-      )}
-      {page === undefined && <p role="status">Loading…</p>}
-      {page === null && (
-        <p role="alert">Couldn’t load {project ? "tasks" : "projects"}. Try refreshing.</p>
-      )}
-      {page?.total === 0 && <p className="empty">{project ? "No tasks" : "No active projects"}</p>}
-      {page?.kind === "projects" &&
-        page.items.map((row) => (
-          <button
-            key={row.id}
-            type="button"
-            className="project-card"
-            onClick={() => select({ project: row, offset: 0 })}
-          >
-            <strong>{row.title}</strong>
-            <StatusPill status={projectStatus[row.status]} />
-          </button>
-        ))}
+  return { page, unavailable };
+}
+
+type Edit = { project: string; task: Task };
+
+function TaskCards({ page, edit }: { page?: Page | null; edit: (task: Edit) => void }) {
+  return (
+    <>
       {page?.kind === "tasks" &&
         page.items.map((row) => (
           <article key={row.id} className="task-card">
@@ -342,34 +384,162 @@ function Reader({
             {row.end && <small>{formatDate(row.end)}</small>}
           </article>
         ))}
-      {page && page.total > 20 && (
-        <nav className="section-heading" aria-label="Pages">
-          <button
-            type="button"
-            className="control"
-            disabled={!offset}
-            onClick={() => select({ project, offset: offset - 20 })}
-          >
-            Previous
-          </button>
-          <span>
-            Page {offset / 20 + 1} of {Math.ceil(page.total / 20)}
-          </span>
-          <button
-            type="button"
-            className="control"
-            disabled={offset + 20 >= page.total}
-            onClick={() => select({ project, offset: offset + 20 })}
-          >
-            Next
-          </button>
-        </nav>
+    </>
+  );
+}
+
+function Pagination({
+  total,
+  selection,
+  select,
+}: {
+  total: number;
+  selection: Selection;
+  select: Select;
+}) {
+  if (total <= 20) return null;
+  const { offset } = selection;
+  return (
+    <nav className="section-heading" aria-label="Pages">
+      <button
+        type="button"
+        className="control"
+        disabled={!offset}
+        onClick={() => select({ ...selection, offset: offset - 20 })}
+      >
+        Previous
+      </button>
+      <span>
+        Page {offset / 20 + 1} of {Math.ceil(total / 20)}
+      </span>
+      <button
+        type="button"
+        className="control"
+        disabled={offset + 20 >= total}
+        onClick={() => select({ ...selection, offset: offset + 20 })}
+      >
+        Next
+      </button>
+    </nav>
+  );
+}
+
+const empty = { goals: "No goals yet", projects: "No active projects", tasks: "No tasks" };
+
+function PageStatus({
+  page,
+  list,
+  unavailable,
+}: {
+  page?: Page | null;
+  list: keyof typeof empty;
+  unavailable: boolean;
+}) {
+  return (
+    <>
+      {unavailable && (
+        <p role="status">Live updates unavailable. Use Refresh to check for changes.</p>
       )}
+      {page === undefined && <p role="status">Loading…</p>}
+      {page === null && <p role="alert">Couldn’t load {list}. Try refreshing.</p>}
+      {page?.total === 0 && <p className="empty">{empty[list]}</p>}
+    </>
+  );
+}
+
+function Reader({
+  account,
+  checking,
+  signOut,
+  recheck,
+  verify,
+}: {
+  account: Account;
+  checking: ReactElement | null;
+  signOut: () => void;
+  recheck: () => void;
+  verify: () => void;
+}) {
+  const [selection, select] = useState<Selection>({ offset: 0 });
+  const [editing, edit] = useState<Edit>();
+  const [adding, add] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [review, setReview] = useState(false);
+  const verified = !checking;
+  const { page, unavailable } = useReaderPage({
+    account,
+    selection,
+    select,
+    verified,
+    drafting: Boolean(editing || adding),
+    recheck,
+    verify,
+  });
+  const { project, goal, goals } = selection;
+  const list = project ? "tasks" : goals ? "goals" : "projects";
+  const title = project?.title ?? goal?.title ?? (goals ? "Goals" : "Projects");
+  const refresh = () => select((current) => ({ ...current }));
+
+  function backToProjects() {
+    setDraft("");
+    setReview(false);
+    select({ goal, offset: 0 });
+  }
+
+  const content = checking ?? (
+    <main className="content android-reader">
+      <PageTitle page={title} />
+      <header className="page-header">
+        <div>
+          <strong>{account.displayName}</strong>
+          <p>{account.origin}</p>
+        </div>
+        <button type="button" className="control" onClick={signOut}>
+          {messages.signOut}
+        </button>
+      </header>
+      {project && (
+        <button type="button" className="text-button" onClick={backToProjects}>
+          Back to Projects
+        </button>
+      )}
+      {!project && <DirectoryNav selection={selection} select={select} />}
+      <div className="section-heading">
+        <h1>{title}</h1>
+        <button type="button" className="control" disabled={page === undefined} onClick={refresh}>
+          Refresh
+        </button>
+      </div>
+      {page?.kind === "tasks" && (
+        <button type="button" className="primary" onClick={() => add(true)}>
+          {review ? "Review Task Draft" : "New Task"}
+        </button>
+      )}
+      <PageStatus page={page} list={list} unavailable={unavailable} />
+      <DirectoryCards page={page} goal={goal} select={select} />
+      <TaskCards page={page} edit={edit} />
+      {page && <Pagination total={page.total} selection={selection} select={select} />}
     </main>
   );
   return (
     <>
       {content}
+      {project && adding && (
+        <QuickAdd
+          account={account}
+          project={project.id}
+          verified={verified}
+          draft={draft}
+          update={setDraft}
+          review={review}
+          recheck={verify}
+          close={(keep) => {
+            add(false);
+            setReview(keep);
+            if (!keep) setDraft("");
+          }}
+        />
+      )}
       {editing && (
         <StatusEditor
           account={account}

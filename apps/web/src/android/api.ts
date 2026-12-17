@@ -1,4 +1,5 @@
 import {
+  goalSchema,
   listResponseSchema,
   patchTaskRequestSchema,
   projectSchema,
@@ -20,10 +21,12 @@ type Command =
   | "restore"
   | "start"
   | "finish"
+  | "goals"
   | "projects"
   | "tasks"
   | "task"
   | "status"
+  | "create"
   | "bind"
   | "watch"
   | "stop"
@@ -78,6 +81,7 @@ export async function signIn(origin: string, username: string, password: string)
   }
 }
 
+const goals = listResponseSchema(goalSchema.pick({ id: true, title: true }).strict());
 const fields = {
   id: projectSchema.shape.id,
   title: projectSchema.shape.title,
@@ -94,7 +98,12 @@ const task = z.strictObject({
 export type Task = z.infer<typeof task>;
 const tasks = listResponseSchema(task);
 
-export async function read({ origin, owner }: Account, offset: number, project?: string) {
+type Scope = { offset: number; project?: string; goal?: string; goals?: boolean };
+
+export async function read(
+  { origin, owner }: Account,
+  { offset, project, goal, goals: directory }: Scope
+) {
   const args = { origin, owner, offset };
   const page = project
     ? {
@@ -102,16 +111,29 @@ export async function read({ origin, owner }: Account, offset: number, project?:
         project,
         ...tasks.parse(await invoke("plugin:reader|tasks", { ...args, project })),
       }
-    : {
-        kind: "projects" as const,
-        ...projects.parse(await invoke("plugin:reader|projects", args)),
-      };
+    : directory
+      ? { kind: "goals" as const, ...goals.parse(await invoke("plugin:reader|goals", args)) }
+      : {
+          kind: "projects" as const,
+          ...projects.parse(
+            await invoke("plugin:reader|projects", goal ? { ...args, goal } : args)
+          ),
+        };
   if (
     page.items.length !== Math.max(0, Math.min(20, page.total - offset)) ||
     new Set(page.items.map(({ id }) => id)).size !== page.items.length
   )
     throw new Error();
   return page;
+}
+
+export async function createTask({ origin, owner }: Account, project: string, title: string) {
+  const created = task.parse(
+    await invoke("plugin:reader|create", { origin, owner, project, title })
+  );
+  if (created.title !== title || created.status !== "todo" || created.end !== null)
+    throw new Error();
+  return created;
 }
 
 export async function taskDetails(

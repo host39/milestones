@@ -23,7 +23,10 @@ final class Server {
         ME("/auth/me", false, true),
         LOGOUT("/auth/logout", true, true),
         CHANGES("/v1/changes/stream", false, true),
+        GOALS("/v1/goals", false, true),
         PROJECTS("/v1/projects", false, true),
+        PROJECT("/v1/projects", false, true),
+        CREATE("/v1/projects", true, true),
         TASKS("/v1/projects", false, true),
         TASK("/v1/projects", false, true);
 
@@ -78,11 +81,17 @@ final class Server {
     }
 
     URL url(Route route, String project, int offset) throws IOException {
-        if (route == Route.TASK) throw new Failure("INVALID");
+        return url(route, project, offset, null);
+    }
+
+    URL url(Route route, String project, int offset, String goal) throws IOException {
+        if (route == Route.TASK || route == Route.PROJECT || route == Route.CREATE
+                || (goal != null && route != Route.PROJECTS)) throw new Failure("INVALID");
         String path = route == Route.TASKS ? tasks(route, project) : route.path;
-        if (route == Route.PROJECTS || route == Route.TASKS) {
+        if (page(route)) {
             if (offset < 0) throw new Failure("PAGE");
             path += "?limit=20&offset=" + offset;
+            if (goal != null) path += goal.equals("unassigned") ? "&unassigned=true" : "&goalId=" + id(goal);
         }
         return URI.create(origin + "/api" + path).toURL();
     }
@@ -92,6 +101,27 @@ final class Server {
         if (route == Route.CHANGES || route.authenticated != (session != null) || route.post != (body != null))
             throw new Failure("INVALID");
         return send(url(route, project, offset), route, session, body, null).body;
+    }
+
+    private static boolean page(Route route) {
+        return route == Route.GOALS || route == Route.PROJECTS || route == Route.TASKS;
+    }
+
+    String page(Route route, Session session, String project, int offset, String goal) throws IOException {
+        if (!page(route) || session == null) throw new Failure("INVALID");
+        return send(url(route, project, offset, goal), route, session, null, null).body;
+    }
+
+    Reply project(Session session, String project) throws IOException {
+        if (session == null) throw new Failure("INVALID");
+        URL target = URI.create(origin + "/api" + Route.PROJECT.path + "/" + id(project)).toURL();
+        return send(target, Route.PROJECT, session, null, null);
+    }
+
+    Reply create(Session session, String project, String body, String revision) throws IOException {
+        if (session == null || body == null || revision == null) throw new Failure("INVALID");
+        URL target = URI.create(origin + "/api" + tasks(Route.CREATE, project)).toURL();
+        return send(target, Route.CREATE, session, body, tag(revision));
     }
 
     static String tag(String revision) throws Failure {
@@ -104,14 +134,22 @@ final class Server {
     static final class Reply {
         final String body;
         private final String etag;
+        private final String location;
 
-        Reply(String body, String etag) {
+        Reply(String body, String etag, String location) {
             this.body = body;
             this.etag = etag;
+            this.location = location;
         }
 
         void check(String revision) throws Failure {
             if (!tag(revision).equals(etag)) throw new Failure("RESPONSE");
+        }
+
+        void checkCreated(String project, String task, String revision) throws Failure {
+            check(revision);
+            String expected = "/api" + tasks(Route.CREATE, project) + "/" + id(task);
+            if (!expected.equals(location)) throw new Failure("RESPONSE");
         }
     }
 
@@ -194,7 +232,7 @@ final class Server {
             if (body != null) {
                 byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
                 http.setDoOutput(true);
-                http.setRequestMethod(condition == null ? "POST" : "PATCH");
+                http.setRequestMethod(route == Route.TASK ? "PATCH" : "POST");
                 if (condition != null) http.setRequestProperty("If-Match", condition);
                 http.setRequestProperty("Content-Type", "application/json");
                 http.setFixedLengthStreamingMode(bytes.length);
@@ -205,18 +243,19 @@ final class Server {
             int status = http.getResponseCode();
             if (status == 401 || status == 403)
                 throw new Failure(session == null ? "CREDENTIALS" : "DENIED");
-            if (route == Route.LOGOUT && status == 204) return new Reply("", null);
-            if (route == Route.TASK && status == 404) throw new Failure("MISSING");
+            if (route == Route.LOGOUT && status == 204) return new Reply("", null, null);
+            if ((route == Route.TASK || route == Route.PROJECT || route == Route.CREATE) && status == 404) throw new Failure("MISSING");
             if (condition != null && (status == 409 || status == 412)) throw new Failure("CONFLICT");
             if (route == Route.FINISH && status == 202) throw new Failure("MFA");
             if (status == 429) throw new Failure("RATE");
-            if (status != 200 || route == Route.LOGOUT) throw new Failure("RESPONSE");
-            if (session != null && route == Route.PROJECTS)
+            if (status != (route == Route.CREATE ? 201 : 200) || route == Route.LOGOUT) throw new Failure("RESPONSE");
+            if (route == Route.PROJECTS || route == Route.GOALS)
                 session.check(origin, http.getHeaderField("X-Milestones-Owner"));
-            boolean page = route == Route.PROJECTS || route == Route.TASKS;
+            boolean details = route == Route.TASK || route == Route.PROJECT || route == Route.CREATE;
             try (InputStream input = http.getInputStream()) {
-                int limit = page ? 2 * 1024 * 1024 : route == Route.TASK ? 128 * 1024 : 32768;
-                return new Reply(read(input, limit), route == Route.TASK ? http.getHeaderField("ETag") : null);
+                int limit = page(route) ? 2 * 1024 * 1024 : details ? 128 * 1024 : 32768;
+                return new Reply(read(input, limit), details ? http.getHeaderField("ETag") : null,
+                        route == Route.CREATE ? http.getHeaderField("Location") : null);
             }
         } finally {
             http.disconnect();
