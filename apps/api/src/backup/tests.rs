@@ -755,3 +755,36 @@ fn roadmap_sources_require_scoped_date_fields() {
         assert!(matches!(check(&invalid), Err(PreviewError::Data)), "{path}");
     }
 }
+
+#[test]
+fn full_and_selected_backups_require_the_saved_number_field_in_the_view_project() {
+    let mut rows = merge_rows();
+    let at = "2024-02-01T00:00:00Z";
+    rows["fields"] = json!([{
+        "id":key(21),"projectId":key(1),"createdAt":at,"updatedAt":at,"revision":"1",
+        "title":"Points","fieldType":"number","sortOrder":0,"unit":null
+    }]);
+    let query = format!("number.{}:>=3", key(21));
+    rows["views"][0]["taskFilter"] = json!(query);
+    let owner = Uuid::now_v7();
+    for scope in [Value::Null, json!([key(1)])] {
+        let check = |rows: &Value| {
+            merge::plan(
+                Cursor::new(package(
+                    rows,
+                    |manifest| manifest["projects"] = scope.clone(),
+                    None,
+                )),
+                owner,
+                |_, _| Ok(None),
+            )
+        };
+        let (_, valid) = check(&rows).unwrap();
+        assert_eq!(valid.data().views[0].filter(), query);
+        let mut invalid = rows.clone();
+        invalid["fields"][0]["fieldType"] = json!("text");
+        assert!(matches!(check(&invalid), Err(PreviewError::Data)));
+        invalid["fields"] = json!([]);
+        assert!(matches!(check(&invalid), Err(PreviewError::Data)));
+    }
+}

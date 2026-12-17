@@ -6,10 +6,12 @@ mod sql;
 use crate::repositories::activity::activity_error;
 use crate::repositories::record::{HeaderRow, rgb, stale};
 use async_trait::async_trait;
+use futures_util::TryStreamExt;
+use jiff::Timestamp;
 use milestones_core::{
     CapturedTasks, DomainError, DomainResult, Edit, FieldChange, FieldOption, FieldRepository,
     FieldType, FieldValue, Iteration, IterationBatch, NewField, OptionInput, PaginatedResult,
-    PaginationOptions, ProjectField, Record,
+    PaginationOptions, ProjectField, Record, TaskFilter,
 };
 use sqlx::{Pool, Postgres, QueryBuilder, Sqlite, Transaction};
 use std::collections::HashSet;
@@ -357,6 +359,31 @@ macro_rules! field_repository {
                         "Clear this field from view settings before deleting it.",
                         "FIELD_IN_USE",
                     ));
+                }
+                Ok(())
+            }
+
+            async fn check_number_filter(
+                tx: &mut Transaction<'_, $db>,
+                project: Uuid,
+                edit: Edit,
+            ) -> DomainResult<()> {
+                let pattern = format!("%number.{}:%", edit.id);
+                let mut rows = sqlx::query_as::<_, (String, i64)>(sql::NUMBER_FILTER_CANDIDATES)
+                    .bind(edit.owner)
+                    .bind(project)
+                    .bind(pattern)
+                    .fetch(&mut **tx);
+                while let Some((source, micros)) = rows.try_next().await.map_err(write_error)? {
+                    // The needle can appear in another qualifier's quoted value.
+                    let at = Timestamp::from_microsecond(micros).map_err(invalid)?;
+                    let filter = TaskFilter::parse_at(&source, at).map_err(invalid)?;
+                    if filter.number_fields().contains(&edit.id) {
+                        return Err(DomainError::business_rule(
+                            "Clear this Number field from saved view filters before deleting it.",
+                            "FIELD_IN_USE",
+                        ));
+                    }
                 }
                 Ok(())
             }
@@ -750,6 +777,9 @@ macro_rules! field_repository {
                 field.apply(parent, edit, change)?;
                 let record = field.record();
                 if record.revision() != edit.expected_revision {
+                    if record.is_deleted() && field.field_type() == FieldType::Number {
+                        Self::check_number_filter(&mut tx, project, edit).await?;
+                    }
                     Self::save_field(&mut tx, edit, record).await?;
                     if record.is_deleted() {
                         Self::check_view_reference(&mut tx, project, edit).await?;

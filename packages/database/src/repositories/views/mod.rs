@@ -8,9 +8,10 @@ mod sql;
 use async_trait::async_trait;
 use milestones_core::{
     ColumnLane, DomainError, DomainResult, Edit, NewView, PaginatedResult, PaginationOptions,
-    ProjectHeader, ProjectView, TaskMove, ViewChange, ViewFilter, ViewRepository, WorkHeader,
+    ProjectHeader, ProjectView, TaskFilter, TaskMove, ViewChange, ViewFilter, ViewRepository,
+    WorkHeader,
 };
-use sqlx::{Pool, Postgres, Sqlite, Transaction};
+use sqlx::{Pool, Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::activity::activity_error;
@@ -189,6 +190,36 @@ macro_rules! view_repository {
                 Ok(())
             }
 
+            async fn validate_number_fields(
+                tx: &mut Transaction<'_, $db>,
+                owner: Uuid,
+                project: Uuid,
+                filter: &TaskFilter,
+            ) -> DomainResult<()> {
+                let fields = filter.number_fields();
+                if fields.is_empty() {
+                    return Ok(());
+                }
+                let failed = |err| DomainError::internal("database.views.filter.fields.failed", err);
+                let mut query = QueryBuilder::<$db>::new(
+                    "SELECT COUNT(*) FROM project_fields f JOIN records r USING(owner_id, id, kind)
+                     WHERE f.field_type = 'number' AND r.deleted_at IS NULL AND f.owner_id = ",
+                );
+                query.push_bind(owner).push(" AND f.project_id = ").push_bind(project).push(" AND f.id IN (");
+                let mut ids = query.separated(", ");
+                for &field in &fields {
+                    ids.push_bind(field);
+                }
+                ids.push_unseparated(")");
+                let found = query.build_query_scalar::<i64>().persistent(false)
+                    .fetch_one(&mut **tx).await.map_err(failed)?;
+                if usize::try_from(found).ok() != Some(fields.len()) {
+                    return Err(DomainError::validation("Choose live Number fields from this project.")
+                        .with_field("filter"));
+                }
+                Ok(())
+            }
+
             async fn save_record(
                 tx: &mut Transaction<'_, $db>,
                 edit: Edit,
@@ -304,6 +335,7 @@ macro_rules! view_repository {
                     .map_err(write_error)?;
                 let view =
                     ProjectView::create(&project, edit, id, input, last.map(order).transpose()?)?;
+                Self::validate_number_fields(&mut tx, edit.owner, edit.id, &view.parsed_filter()?).await?;
                 tx.insert_view(&view).await?;
                 Self::advance(&mut tx, &project, edit).await?;
                 tx.commit().await.map_err(write_error)?;
@@ -332,11 +364,15 @@ macro_rules! view_repository {
                     .fetch_one(&mut *tx)
                     .await
                     .map_err(write_error)?;
+                let checks_filter = matches!(&change, ViewChange::Update(patch) if patch.filter.is_some());
                 let previous = [
                     view.board_column_field_id(), view.roadmap_start_field_id(), view.roadmap_end_field_id(),
                 ];
                 let advance = view.apply(&parent, edit, change, live)?;
                 Self::validate_sources(&mut tx, edit.owner, &view, previous).await?;
+                if checks_filter {
+                    Self::validate_number_fields(&mut tx, edit.owner, project, &view.parsed_filter()?).await?;
+                }
                 if view.record().revision() != edit.expected_revision {
                     Self::save(&mut tx, edit, &view).await?;
                 }

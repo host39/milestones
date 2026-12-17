@@ -340,3 +340,58 @@ async fn authenticated_moves_use_view_and_task_preconditions(pool: DbPool) {
     assert_eq!(global.body["items"][1]["status"], "done");
     assert_eq!(owner.get(&parent).await.headers[ETAG], "\"4\"");
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn saved_number_filter_and_override_use_a_project_field_id(pool: DbPool) {
+    let (router, user, _) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let project = project(&owner).await;
+    let (_, field) = create_item(
+        &owner,
+        &format!("{project}/fields"),
+        FIRST,
+        json!({"title":"Points","type":"number"}),
+    )
+    .await;
+    let field = data(&field, "id");
+    let (task, created) = create_item(
+        &owner,
+        &format!("{project}/tasks"),
+        SECOND,
+        json!({"title":"Draft"}),
+    )
+    .await;
+    let value = owner
+        .write(
+            "PUT",
+            &format!("{task}/fields/{field}"),
+            Some(FIRST),
+            json!({"type":"number","value":3.5}),
+        )
+        .await;
+    assert_eq!(value.status, StatusCode::OK);
+
+    let page = owner.get(&format!("{project}/views")).await;
+    let id = page.body["items"][0]["id"].as_str().expect("view ID");
+    let view = format!("{project}/views/{id}");
+    let filter = format!("number.{field}:>=3.5");
+    let saved = owner
+        .write("PATCH", &view, Some(FIRST), json!({"filter":filter}))
+        .await;
+    assert_eq!(saved.status, StatusCode::OK);
+    assert_eq!(saved.headers[ETAG], SECOND);
+    let path = format!("{view}/tasks");
+    let result = owner.get(&path).await;
+    assert_eq!(result.status, StatusCode::OK);
+    assert_eq!(result.body["total"], 1);
+    assert_eq!(result.body["items"][0]["id"], data(&created, "id"));
+    let other = owner
+        .get(&format!("{path}?filter=number.{field}%3A%3C0"))
+        .await;
+    assert_eq!(other.status, StatusCode::OK);
+    assert_eq!(other.body, json!({"items":[], "total":0}));
+}

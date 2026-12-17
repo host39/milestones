@@ -42,6 +42,12 @@ pub(crate) const VIEW_REFERENCE: &str =
       WHERE v.owner_id = $1 AND v.project_id = $2 AND $3 IN (v.board_column_field_id, v.roadmap_start_field_id, v.roadmap_end_field_id)
         AND r.deleted_at IS NULL)";
 
+// Lowercase/canonical UUID qualifiers put the exact needle before the colon.
+pub(crate) const NUMBER_FILTER_CANDIDATES: &str =
+    "SELECT v.task_filter, r.updated_at FROM project_views v JOIN records r USING(owner_id, id, kind)
+     WHERE v.owner_id = $1 AND v.project_id = $2 AND r.deleted_at IS NULL
+       AND lower(v.task_filter) LIKE $3";
+
 pub(crate) const UPDATE_RECORD: &str =
     "UPDATE records SET revision = revision + 1, updated_at = $1, deleted_at = $2
      WHERE owner_id = $3 AND id = $4 AND kind = 'project_field' AND deleted_at IS NULL

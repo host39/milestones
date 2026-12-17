@@ -23,7 +23,7 @@ pub use crate::domains::hierarchy::{
     NewView, OptionInput, Placement, Presentation, Priority, Progress, Project, ProjectCounts,
     ProjectField, ProjectFields, ProjectHeader, ProjectPatch, ProjectRepository, ProjectScope,
     ProjectService, ProjectStatus, ProjectView, Record, Schedule, SearchHit, SearchQuery,
-    SearchRepository, SearchService, SearchTarget, Subtask, Task, TaskBatch, TaskDateComparison,
+    SearchRepository, SearchService, SearchTarget, Subtask, Task, TaskBatch, TaskComparison,
     TaskDateField, TaskDateTest, TaskDetails, TaskFilter, TaskFilterClause, TaskFilterError,
     TaskFilterPredicate, TaskIteration, TaskMove, TaskNameTest, TaskPositions, TaskSort,
     TaskSortField, TaskStatus, ViewChange, ViewFilter, ViewLayout, ViewPatch, ViewRepository,

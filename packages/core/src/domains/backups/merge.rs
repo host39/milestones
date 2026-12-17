@@ -222,6 +222,7 @@ impl MergeDraft {
         let tasks = self.validate_work(&projects)?;
         self.validate_fields(&projects, &tasks)?;
         self.validate_view_sources()?;
+        self.validate_view_filters()?;
         self.validate_resources(&projects)?;
         let mut seen = HashSet::new();
         for rank in &self.ranks {
@@ -297,6 +298,20 @@ impl MergeDraft {
                     {
                         return None;
                     }
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn validate_view_filters(&self) -> Option<()> {
+        for view in &self.views {
+            for id in view.parsed_filter().ok()?.number_fields() {
+                let field = &self.fields.get(&id)?.definition;
+                if field.project_id() != view.project_id()
+                    || field.field_type() != FieldType::Number
+                {
+                    return None;
                 }
             }
         }

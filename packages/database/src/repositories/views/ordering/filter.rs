@@ -1,19 +1,20 @@
 use jiff::civil::Date;
 use milestones_core::{
-    TaskDateComparison, TaskDateField, TaskDateTest, TaskFilter, TaskFilterPredicate,
-    TaskIteration, TaskNameTest,
+    TaskComparison, TaskDateField, TaskDateTest, TaskFilter, TaskFilterPredicate, TaskIteration,
+    TaskNameTest,
 };
 use sqlx::{Database, Encode, QueryBuilder, Type};
+use uuid::Uuid;
 
 use crate::repositories::work::{priority, status};
 
-fn comparison(value: TaskDateComparison) -> &'static str {
+fn comparison(value: TaskComparison) -> &'static str {
     match value {
-        TaskDateComparison::Equal => " = ",
-        TaskDateComparison::Less => " < ",
-        TaskDateComparison::LessOrEqual => " <= ",
-        TaskDateComparison::Greater => " > ",
-        TaskDateComparison::GreaterOrEqual => " >= ",
+        TaskComparison::Equal => " = ",
+        TaskComparison::Less => " < ",
+        TaskComparison::LessOrEqual => " <= ",
+        TaskComparison::Greater => " > ",
+        TaskComparison::GreaterOrEqual => " >= ",
     }
 }
 
@@ -108,6 +109,11 @@ fn iteration<DB: Database>(
     query.push(" LIMIT 1))");
 }
 
+const NUMBER_VALUE: &str = "EXISTS (
+    SELECT 1 FROM task_field_values v
+    WHERE v.owner_id = w.owner_id AND v.project_id = w.project_id
+      AND v.task_id = w.id AND v.field_type = 'number' AND v.field_id = ";
+
 // Only typed column/operator choices become SQL. Date values are canonical ISO
 // text on both drivers, with an explicit cast for PostgreSQL's native dates.
 pub(super) fn apply<DB: Database>(
@@ -118,6 +124,8 @@ pub(super) fn apply<DB: Database>(
 ) where
     for<'a> &'a str: Encode<'a, DB> + Type<DB>,
     String: Encode<'static, DB> + Type<DB>,
+    Uuid: Encode<'static, DB> + Type<DB>,
+    f64: Encode<'static, DB> + Type<DB>,
 {
     for clause in filter.clauses() {
         query.push(if clause.negated {
@@ -141,6 +149,19 @@ pub(super) fn apply<DB: Database>(
                 }
                 TaskFilterPredicate::Priority(value) => {
                     query.push("w.priority = ").push_bind(priority(value));
+                }
+                TaskFilterPredicate::Number {
+                    field,
+                    comparison: operator,
+                    value,
+                } => {
+                    query
+                        .push(NUMBER_VALUE)
+                        .push_bind(field)
+                        .push(" AND v.number_value")
+                        .push(comparison(operator))
+                        .push_bind(value)
+                        .push(")");
                 }
                 TaskFilterPredicate::Iteration { relative, today } => {
                     iteration(query, relative, today, date_cast);
