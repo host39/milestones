@@ -9,6 +9,7 @@ import { messages } from "@web/auth/messages";
 import { authenticate, type Challenge } from "@web/auth/password";
 import { Verification } from "@web/auth/verification";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { useInstall } from "@web/pwa/controls";
 import { type SubmitEvent, useEffect, useRef, useState } from "react";
 
 type Props = {
@@ -23,6 +24,15 @@ function validate(username: string, displayName: string, password: string) {
     newPasswordSchema.safeParse(password),
   ];
   return results.find((result) => !result.success)?.error.issues[0].message;
+}
+
+function InstallAction() {
+  const install = useInstall();
+  return install ? (
+    <button type="button" className="control" onClick={install}>
+      Install Milestones
+    </button>
+  ) : null;
 }
 
 export function SignIn({ setup, onSignedIn }: Props) {
@@ -145,6 +155,7 @@ export function SignIn({ setup, onSignedIn }: Props) {
           )}
         </fieldset>
       </form>
+      <InstallAction />
     </>
   );
 }
