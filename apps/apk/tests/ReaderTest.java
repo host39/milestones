@@ -150,6 +150,38 @@ public final class ReaderTest {
         status = 200;
     }
 
+    private static void createEntries(Server server, Session session) throws Exception {
+        String id = "01994860-38b2-7123-8316-78234be12231";
+        String revision = "9007199254740994";
+        String input = "{\"title\":\"Plan travel\"}";
+        rejects(() -> server.createEntry(Server.Route.CREATE, session, input));
+        for (Server.Route route : new Server.Route[]{Server.Route.CREATE_GOAL, Server.Route.CREATE_PROJECT}) {
+            String path = route == Server.Route.CREATE_GOAL ? "/api/v1/goals" : "/api/v1/projects";
+            rejects(() -> server.createEntry(route, null, input));
+            rejects(() -> server.request(route, session, input, null, 0));
+            rejects(() -> server.createEntry(route, session, input));
+            status = 201;
+            location = path + "/" + id;
+            Server.Reply created = server.createEntry(route, session, input);
+            created.checkEntry(route, id, revision);
+            rejects(() -> created.checkEntry(route, "01994860-38b2-7123-8316-78234be12232", revision));
+            rejects(() -> created.checkEntry(route, id, "9007199254740993"));
+            rejects(() -> new Server.Reply("{}", "W/" + Server.tag(revision), location)
+                    .checkEntry(route, id, revision));
+            rejects(() -> new Server.Reply("{}", Server.tag(revision), ORIGIN + location)
+                    .checkEntry(route, id, revision));
+            assert connection.getURL().toString().equals(ORIGIN + path);
+            assert connection.getRequestMethod().equals("POST");
+            assert !connection.getInstanceFollowRedirects() && !connection.getUseCaches();
+            assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+            assert connection.getRequestProperty("Content-Type").equals("application/json");
+            assert connection.getRequestProperty("If-Match") == null;
+            assert connection.output.toString("UTF-8").equals(input);
+            location = null;
+            status = 200;
+        }
+    }
+
     private static void boards(Server server, Session session) throws Exception {
         String project = "01994860-38b2-7123-8316-78234be12231";
         String view = "01994860-38b2-7123-8316-78234be12232";
@@ -333,6 +365,7 @@ public final class ReaderTest {
         }
         taskRequests(server, session, id);
         planning(server, session, id);
+        createEntries(server, session);
         boards(server, session);
         roadmap(server, session);
         changes(server, session);

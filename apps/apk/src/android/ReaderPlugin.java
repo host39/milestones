@@ -304,10 +304,7 @@ public final class ReaderPlugin extends Plugin {
             Server server = selected(args);
             Session session = session(server, args);
             String project = text(args, "project", 36);
-            String title = text(args, "title", 320);
-            if (title.codePointCount(0, title.length()) > 160 || title.trim().isEmpty()
-                    || title.codePoints().anyMatch(Character::isISOControl))
-                throw new Server.Failure("TITLE");
+            String title = title(args);
             Server.Reply current = server.project(session, project);
             JSONObject parent = new JSONObject(current.body).getJSONObject("data");
             if (!project.equals(parent.get("id"))) throw new Server.Failure("RESPONSE");
@@ -323,6 +320,52 @@ public final class ReaderPlugin extends Plugin {
             if (!title.equals(data.get("title")) || !"todo".equals(data.get("status")))
                 throw new Server.Failure("RESPONSE");
             return row(session, data, project);
+        });
+    }
+
+    private static String title(JSONObject args) throws Exception {
+        String title = text(args, "title", 320);
+        if (title.codePointCount(0, title.length()) > 160 || title.trim().isEmpty()
+                || title.codePoints().anyMatch(Character::isISOControl))
+            throw new Server.Failure("TITLE");
+        return title;
+    }
+
+    @Command
+    public void createGoal(Invoke invoke) {
+        createEntry(invoke, Server.Route.CREATE_GOAL);
+    }
+
+    @Command
+    public void createProject(Invoke invoke) {
+        createEntry(invoke, Server.Route.CREATE_PROJECT);
+    }
+
+    private void createEntry(Invoke invoke, Server.Route route) {
+        long started = lifecycle;
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session session = session(server, args);
+            String title = title(args);
+            JSONObject body = new JSONObject().put("title", title);
+            boolean project = route == Server.Route.CREATE_PROJECT;
+            Object goalId = JSONObject.NULL;
+            if (project && args.has("goalId")) {
+                goalId = Server.record(text(args, "goalId", 36));
+                body.put("goalId", goalId);
+            }
+            if (paused || started != lifecycle) throw new Server.Failure("BUSY");
+            Server.Reply created = server.createEntry(route, session, body.toString());
+            session.check(server.origin, session.owner);
+            JSONObject data = new JSONObject(created.body).getJSONObject("data");
+            String revision = text(data, "revision", 19);
+            created.checkEntry(route, text(data, "id", 36), revision);
+            if (!title.equals(data.get("title"))) throw new Server.Failure("RESPONSE");
+            if (!project) return goal(session, data).put("revision", revision);
+            Object associated = data.get("goalId");
+            if (!goalId.equals(associated) || !"open".equals(data.get("status"))
+                    || !JSONObject.NULL.equals(data.get("end"))) throw new Server.Failure("RESPONSE");
+            return row(session, data, null).put("revision", revision).put("goalId", associated);
         });
     }
 

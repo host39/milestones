@@ -15,7 +15,7 @@ import {
   watch,
 } from "@web/android/api";
 import { StatusBoard, useBoardMove } from "@web/android/board";
-import { QuickAdd } from "@web/android/quick-add";
+import { AddButton, QuickAdd, useQuickAdd } from "@web/android/quick-add";
 import { ProjectRoadmap, RoadmapEditor, useRoadmapDates } from "@web/android/roadmap";
 import { StatusEditor } from "@web/android/status";
 import { messages } from "@web/auth/messages";
@@ -271,6 +271,14 @@ function DirectoryNav({
   );
 }
 
+function directory(page?: Page | null) {
+  return page?.kind === "goals" || page?.kind === "projects";
+}
+
+function canCreate(page: Page | null | undefined, dirty: boolean) {
+  return page?.kind === "tasks" || (!dirty && directory(page));
+}
+
 function DirectoryCards({
   page,
   goal,
@@ -445,7 +453,7 @@ function useReaderPage({
       !online && snapshot?.account === account && sameScope(snapshot.selection, selection)
         ? snapshot.page
         : page,
-    ready: connected && page?.kind === "tasks",
+    ready: connected && canCreate(page, dirty),
     unavailable,
     savedView,
     currentRoadmap,
@@ -527,15 +535,13 @@ function ProjectViews({
   select,
   page,
   moving,
-  review,
   add,
 }: {
   selection: Selection;
   select: Select;
   page?: Page | null;
   moving: boolean;
-  review: boolean;
-  add: () => void;
+  add: ReactElement;
 }) {
   const { project, goal } = selection;
   return (
@@ -566,11 +572,7 @@ function ProjectViews({
                 </button>
               )
           )}
-          {page?.kind === "tasks" && (
-            <button type="button" className="primary" onClick={add}>
-              {review ? "Review Task Draft" : "New Task"}
-            </button>
-          )}
+          {page?.kind === "tasks" && add}
         </nav>
       )}
       {(page?.kind === "boards" || page?.kind === "roadmaps") &&
@@ -662,6 +664,35 @@ function useNetwork(verify: () => void) {
   return network;
 }
 
+function PageHeading({
+  title,
+  add,
+  page,
+  refresh,
+  moving,
+}: {
+  title: string;
+  add: ReactElement;
+  page?: Page | null;
+  refresh: () => void;
+  moving: boolean;
+}) {
+  return (
+    <div className="section-heading">
+      <h1>{title}</h1>
+      {directory(page) && add}
+      <button
+        type="button"
+        className="control"
+        disabled={page === undefined || moving}
+        onClick={refresh}
+      >
+        Refresh
+      </button>
+    </div>
+  );
+}
+
 function Reader({
   account,
   checking,
@@ -677,12 +708,11 @@ function Reader({
 }) {
   const [selection, select] = useState<Selection>({ offset: 0 });
   const [editing, edit] = useState<Edit>();
-  const [adding, add] = useState(false);
   const network = useNetwork(verify);
   const { online } = network;
   const { moving, move, dates } = useViewActions(account, recheck, selection, select);
-  const [draft, setDraft] = useState("");
-  const [review, setReview] = useState(false);
+  const add = useQuickAdd(selection, refreshPage);
+  const { project, goal, goals } = selection;
   const verified = !checking;
   const { page, ready, unavailable, savedView, currentRoadmap, large, busy } = useReaderPage({
     moving,
@@ -692,22 +722,20 @@ function Reader({
     verified,
     online,
     editing: Boolean(editing),
-    drafting: Boolean(editing || adding),
+    drafting: Boolean(editing) || add.taskDraft,
     recheck,
     verify,
   });
-  const { project, goal, goals } = selection;
   const title = project?.title ?? goal?.title ?? (goals ? "Goals" : "Projects");
   function refreshPage() {
     if (online) select((current) => ({ ...current, notice: undefined }));
   }
 
   function backToProjects() {
-    setDraft("");
-    setReview(false);
     select({ goal, offset: 0 });
   }
 
+  const addButton = <AddButton draft={add} ready={ready} />;
   const content = checking ?? (
     <main className="content android-reader">
       <PageTitle page={title} />
@@ -728,24 +756,19 @@ function Reader({
           </button>
         )}
         {!project && <DirectoryNav selection={selection} select={select} />}
-        <div className="section-heading">
-          <h1>{title}</h1>
-          <button
-            type="button"
-            className="control"
-            disabled={page === undefined || moving}
-            onClick={refreshPage}
-          >
-            Refresh
-          </button>
-        </div>
+        <PageHeading
+          title={title}
+          add={addButton}
+          page={page}
+          refresh={refreshPage}
+          moving={moving}
+        />
         <ProjectViews
           selection={selection}
           select={select}
           page={page}
           moving={moving}
-          review={review}
-          add={() => add(true)}
+          add={addButton}
         />
         {selection.notice && !moving && <p role="alert">{selection.notice}</p>}
         <PageStatus page={page} selection={selection} unavailable={unavailable} large={large} />
@@ -765,24 +788,15 @@ function Reader({
   return (
     <>
       {content}
-      {project && adding && (
+      {add.open && (
         <QuickAdd
+          {...add}
           account={account}
-          project={project.id}
           verified={verified}
           online={online}
           ready={ready}
           retry={page === null ? refreshPage : undefined}
-          draft={draft}
-          update={setDraft}
-          review={review}
           recheck={verify}
-          close={(keep) => {
-            add(false);
-            refreshPage();
-            setReview(keep);
-            if (!keep) setDraft("");
-          }}
         />
       )}
       {editing && (

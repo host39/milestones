@@ -30,6 +30,8 @@ final class Server {
         PROJECTS("/v1/projects", false, true),
         PROJECT("/v1/projects", false, true),
         CREATE("/v1/projects", true, true),
+        CREATE_GOAL("/v1/goals", true, true),
+        CREATE_PROJECT("/v1/projects", true, true),
         TASKS("/v1/projects", false, true),
         TASK("/v1/projects", false, true),
         VIEWS("/v1/projects", false, true),
@@ -95,7 +97,7 @@ final class Server {
     }
 
     URL url(Route route, String project, int offset, String goal) throws IOException {
-        if (route == Route.TASK || route == Route.PROJECT || route == Route.CREATE || viewRoute(route)
+        if (route == Route.TASK || route == Route.PROJECT || creation(route) || viewRoute(route)
                 || (goal != null && route != Route.PROJECTS)) throw new Failure("INVALID");
         String path = route == Route.TASKS ? tasks(route, project) : route.path;
         if (page(route)) {
@@ -132,6 +134,17 @@ final class Server {
         if (session == null || body == null || revision == null) throw new Failure("INVALID");
         URL target = URI.create(origin + "/api" + tasks(Route.CREATE, project)).toURL();
         return send(target, Route.CREATE, session, body, tag(revision));
+    }
+
+    Reply createEntry(Route route, Session session, String body) throws IOException {
+        if ((route != Route.CREATE_GOAL && route != Route.CREATE_PROJECT) || session == null || body == null)
+            throw new Failure("INVALID");
+        URL target = URI.create(origin + "/api" + route.path).toURL();
+        return send(target, route, session, body, null);
+    }
+
+    private static boolean creation(Route route) {
+        return route == Route.CREATE || route == Route.CREATE_GOAL || route == Route.CREATE_PROJECT;
     }
 
     private static boolean viewRoute(Route route) {
@@ -241,9 +254,18 @@ final class Server {
         }
 
         void checkCreated(String project, String task, String revision) throws Failure {
+            checkLocation(tasks(Route.CREATE, project), id(task), revision);
+        }
+
+        void checkEntry(Route route, String entry, String revision) throws Failure {
+            if (route != Route.CREATE_GOAL && route != Route.CREATE_PROJECT)
+                throw new Failure("INVALID");
+            checkLocation(route.path, record(entry), revision);
+        }
+
+        private void checkLocation(String path, String id, String revision) throws Failure {
             check(revision);
-            String expected = "/api" + tasks(Route.CREATE, project) + "/" + id(task);
-            if (!expected.equals(location)) throw new Failure("RESPONSE");
+            if (!("/api" + path + "/" + id).equals(location)) throw new Failure("RESPONSE");
         }
     }
 
@@ -338,13 +360,13 @@ final class Server {
             if (status == 401 || status == 403)
                 throw new Failure(session == null ? "CREDENTIALS" : "DENIED");
             if (route == Route.LOGOUT && status == 204) return new Reply("", null, null);
-            boolean details = route == Route.TASK || route == Route.PROJECT || route == Route.CREATE
-                    || viewRoute(route);
+            boolean created = creation(route);
+            boolean details = route == Route.TASK || route == Route.PROJECT || created || viewRoute(route);
             if (details && status == 404) throw new Failure("MISSING");
             if (condition != null && (status == 409 || status == 412)) throw new Failure("CONFLICT");
             if (route == Route.FINISH && status == 202) throw new Failure("MFA");
             if (status == 429) throw new Failure("RATE");
-            if (status != (route == Route.CREATE ? 201 : 200) || route == Route.LOGOUT) throw new Failure("RESPONSE");
+            if (status != (created ? 201 : 200) || route == Route.LOGOUT) throw new Failure("RESPONSE");
             if (route == Route.PROJECTS || route == Route.GOALS)
                 session.check(origin, http.getHeaderField("X-Milestones-Owner"));
             boolean ordered = route == Route.CARDS || route == Route.ROADMAP;
@@ -353,7 +375,7 @@ final class Server {
             try (InputStream input = http.getInputStream()) {
                 int limit = list ? 2 * 1024 * 1024 : details ? 128 * 1024 : 32768;
                 return new Reply(read(input, limit), details ? http.getHeaderField(header) : null,
-                        route == Route.CREATE ? http.getHeaderField("Location") : null);
+                        created ? http.getHeaderField("Location") : null);
             }
         } finally {
             http.disconnect();
