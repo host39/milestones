@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createTaskRequestSchema, patchTaskRequestSchema, taskSchema } from "@milestones/contracts";
+import {
+  createTaskRequestSchema,
+  patchTaskRequestSchema,
+  patchTasksRequestSchema,
+  taskSchema,
+} from "@milestones/contracts";
 
 const task = {
   id: "018d0000-0000-7000-8000-000000000001",
@@ -77,5 +82,46 @@ test("task patches distinguish omission, explicit clears and zero values", () =>
     { status: null },
   ]) {
     assert.equal(patchTaskRequestSchema.safeParse(patch).success, false);
+  }
+});
+
+test("bulk changes require distinct, versioned tasks and a shared status or priority", () => {
+  const items = Array.from({ length: 50 }, (_, i) => ({
+    id: task.id.slice(0, -2) + i.toString(16).padStart(2, "0"),
+    revision: task.revision,
+  }));
+  for (const changes of [
+    { status: "done" },
+    { priority: "high" },
+    { status: "todo", priority: "low" },
+  ]) {
+    const input = { items, ...changes };
+    assert.deepEqual(patchTasksRequestSchema.parse(input), input);
+  }
+  const first = items[0];
+  for (const invalid of [
+    [],
+    [...items, { ...first, id: task.projectId }],
+    [first, { ...first, revision: "2" }],
+    [first, { ...first, id: first.id.toUpperCase() }],
+    [{ ...first, id: "other" }],
+    [{ ...first, revision: 2 }],
+    [{ ...first, revision: "0" }],
+    [{ ...first, revision: "9223372036854775808" }],
+    [{ ...first, status: "todo" }],
+  ])
+    assert.equal(
+      patchTasksRequestSchema.safeParse({ items: invalid, priority: "low" }).success,
+      false
+    );
+  for (const changes of [
+    {},
+    { status: undefined },
+    { priority: null },
+    { priority: "top" },
+    { status: "open" },
+    { priority: "low", title: "Unexpected" },
+  ]) {
+    assert.equal(patchTasksRequestSchema.safeParse({ items, ...changes }).success, false);
   }
 });

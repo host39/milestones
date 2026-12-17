@@ -22,6 +22,7 @@ import {
   type PatchTaskRequest,
   type PatchViewRequest,
   patchTaskRequestSchema,
+  patchTasksRequestSchema,
   patchViewRequestSchema,
   projectSchema,
   type ReplaceWipLimitsRequest,
@@ -544,4 +545,40 @@ export async function patchTask(
   return task.parentTaskId === null
     ? (await decode(response, taskDetails)).data
     : readTask(response, task, task.id);
+}
+
+export async function patchTasks(
+  projectId: string,
+  selected: TaskDto[],
+  changes: Partial<Pick<TaskDto, "priority" | "status">>,
+  signal: AbortSignal
+) {
+  const body = patchTasksRequestSchema.parse({
+    ...changes,
+    items: selected.map(({ id, revision }) => ({ id, revision })),
+  });
+  const response = await planningResponse(`${projectPath(projectId)}/tasks`, {
+    method: "PATCH",
+    body,
+    signal,
+  });
+  const { items, total } = await decode(response, taskList);
+  if (total !== selected.length || items.length !== total) throw new PlanningDataError();
+  // The server returns lock order, regardless of table sort. No-op rows retain their revision.
+  const expected = new Map(selected.map((task) => [task.id, task]));
+  for (const row of items) {
+    const before = expected.get(row.id);
+    if (!before || row.projectId !== projectId || row.parentTaskId !== null)
+      throw new PlanningDataError();
+    expected.delete(row.id);
+    const status = body.status ?? before.status;
+    const priority = body.priority ?? before.priority;
+    const changed = status !== before.status || priority !== before.priority;
+    if (
+      row.status !== status ||
+      row.priority !== priority ||
+      BigInt(row.revision) !== BigInt(before.revision) + (changed ? 1n : 0n)
+    )
+      throw new PlanningDataError();
+  }
 }
