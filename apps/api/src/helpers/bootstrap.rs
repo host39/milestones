@@ -137,4 +137,36 @@ mod tests {
             "api.auth.env.invalid AUTH_SETUP_TOKEN, AUTH_NAME_KEY, AUTH_OPAQUE_SETUP"
         );
     }
+
+    #[cfg(feature = "oidc")]
+    #[test]
+    fn oidc_requires_explicit_activation_and_complete_provider_settings() {
+        use rsauth::ports::{RandomTokens, TokenIssuer};
+        use rsauth::testing::{FAKE_ISSUER, Fakes};
+        use rsauth::{AuthMethod, NewAccounts};
+
+        let setup = RandomTokens.issue().0;
+        let key = RandomTokens.issue().0;
+        let config = |methods: &str, issuer: &str, client_id: &str| {
+            auth_config(&Env::from([
+                ("AUTH_SETUP_TOKEN", setup.expose()),
+                ("AUTH_NAME_KEY", key.expose()),
+                ("AUTH_OPAQUE_SETUP", Fakes::SETUP),
+                ("AUTH_METHODS", methods),
+                ("AUTH_OIDC_ISSUER", issuer),
+                ("AUTH_OIDC_CLIENT_ID", client_id),
+            ]))
+        };
+        let password = config("password", "unused", "").expect("password only");
+        assert!(password.oidc().is_none());
+        let methods = "password,oidc";
+        assert!(config(methods, FAKE_ISSUER, "").is_err());
+        assert!(config(methods, "invalid", "milestones").is_err());
+        let both = config(methods, FAKE_ISSUER, "milestones").expect("both methods");
+        assert!(both.enabled(AuthMethod::Password));
+        let provider = both.oidc().expect("provider enabled");
+        assert_eq!(provider.issuer(), FAKE_ISSUER);
+        assert_eq!(provider.client_id(), "milestones");
+        assert_eq!(provider.new_accounts(), NewAccounts::Pending);
+    }
 }
