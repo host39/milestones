@@ -1,6 +1,7 @@
 import { type RoadmapTaskDto, type TaskDto, taskSchema, type ViewDto } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import { patchTask, setRoadmapTaskDates } from "@web/api/planning";
+import { ConnectionStatus, type PlanningWriteAccess } from "@web/planning/connection";
 import { unauthorized, type usePlanning } from "@web/planning/data";
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { Modal } from "@web/workspace/controls";
@@ -16,6 +17,7 @@ type Props = TaskEdit & {
   close: () => void;
   refresh: ReturnType<typeof usePlanning>["refresh"];
   expire: () => void;
+  writeAccess: PlanningWriteAccess;
 };
 
 const fields = ["title", "status", "priority", "start", "end"] as const;
@@ -72,7 +74,15 @@ function refreshedRoadmap(
   return { view, dates: { start: row.start, end: row.end } };
 }
 
-export function TaskEditor({ initial, roadmap, failure, close, refresh, expire }: Props) {
+export function TaskEditor({
+  initial,
+  roadmap,
+  failure,
+  close,
+  refresh,
+  expire,
+  writeAccess,
+}: Props) {
   const [issue] = useState(() => failure && saveFailure(failure.error));
   const [task, setTask] = useState(initial);
   const [source, setSource] = useState(roadmap);
@@ -87,7 +97,8 @@ export function TaskEditor({ initial, roadmap, failure, close, refresh, expire }
   useEffect(() => () => pending.current?.abort(), []);
 
   const busy = ["saving", "refreshing"].includes(state);
-  const locked = busy || ["stale", "unavailable"].includes(state);
+  const { availability, canWrite } = writeAccess;
+  const locked = busy || Boolean(availability) || ["stale", "unavailable"].includes(state);
   const values = { ...draft, title: draft.title.trim() };
   const current = { ...task, ...source?.dates };
   const changed = fields.filter((field) => values[field] !== current[field]);
@@ -107,6 +118,7 @@ export function TaskEditor({ initial, roadmap, failure, close, refresh, expire }
   }
 
   async function reload() {
+    if (availability) return;
     setState("refreshing");
     setError("");
     const data = await refresh();
@@ -143,7 +155,7 @@ export function TaskEditor({ initial, roadmap, failure, close, refresh, expire }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (locked || pending.current || !changed.length) return;
+    if (locked || pending.current || !changed.length || !canWrite()) return;
     const issue = validate(values);
     if (issue) return setError(issue);
     const request = new AbortController();
@@ -176,6 +188,7 @@ export function TaskEditor({ initial, roadmap, failure, close, refresh, expire }
       }}
     >
       <form className="dialog-form" onSubmit={submit}>
+        <ConnectionStatus availability={availability} />
         <fieldset disabled={locked}>
           <input
             aria-label={labels.title}

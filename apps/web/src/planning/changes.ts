@@ -3,8 +3,13 @@ import { useEffect } from "react";
 const firstReconnectDelay = 1000;
 const maxReconnectDelay = 30_000;
 
-export function usePlanningChanges(invalidate: () => void, recheck: () => void) {
+export function usePlanningChanges(
+  invalidate: () => void,
+  recheck: () => void,
+  connected: boolean
+) {
   useEffect(() => {
+    if (!connected) return;
     let source: EventSource | undefined;
     let cursor: string | undefined;
     let checkedSession = false;
@@ -68,5 +73,5 @@ export function usePlanningChanges(invalidate: () => void, recheck: () => void) 
       window.removeEventListener("pageshow", connect);
       suspend();
     };
-  }, [invalidate, recheck]);
+  }, [invalidate, recheck, connected]);
 }

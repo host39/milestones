@@ -11,6 +11,7 @@ import {
   createTask,
   PlanningProjectArchivedError,
 } from "@web/api/planning";
+import { ConnectionStatus, type PlanningWriteAccess } from "@web/planning/connection";
 import { unauthorized } from "@web/planning/data";
 import { ViewLayoutField } from "@web/planning/view-layout";
 import { planningProjectUrl } from "@web/planning/view-path";
@@ -29,6 +30,7 @@ type Props = {
   saved: (path?: string) => void;
   expire: () => void;
   refresh: () => void;
+  writeAccess: PlanningWriteAccess;
 };
 
 function failure(error: unknown) {
@@ -41,11 +43,23 @@ function failure(error: unknown) {
   return "Couldn’t confirm the save. Refresh and check for the item before trying again.";
 }
 
-export function Create({ kind, goals, goal, project, close, saved, expire, refresh }: Props) {
+export function Create({
+  kind,
+  goals,
+  goal,
+  project,
+  close,
+  saved,
+  expire,
+  refresh,
+  writeAccess,
+}: Props) {
   const pending = useRef<AbortController | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
+  const { availability, canWrite } = writeAccess;
+  const disabled = saving || stale || Boolean(availability);
   useEffect(() => () => pending.current?.abort(), []);
 
   async function save(title: string, form: FormData, signal: AbortSignal) {
@@ -71,7 +85,7 @@ export function Create({ kind, goals, goal, project, close, saved, expire, refre
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending.current || stale) return;
+    if (pending.current || stale || !canWrite()) return;
     const form = new FormData(event.currentTarget);
     const title = String(form.get("title")).trim();
     if (!createGoalRequestSchema.shape.title.safeParse(title).success) {
@@ -102,14 +116,15 @@ export function Create({ kind, goals, goal, project, close, saved, expire, refre
       }}
     >
       <form className="dialog-form" onSubmit={submit}>
+        <ConnectionStatus availability={availability} />
         <label>
           {kind} Name
-          <input name="title" required disabled={saving || stale} />
+          <input name="title" required disabled={disabled} />
         </label>
         {kind === "Project" && goals.length > 0 && (
           <label>
             Goal
-            <select name="goal" defaultValue={goal?.id ?? ""} disabled={saving || stale}>
+            <select name="goal" defaultValue={goal?.id ?? ""} disabled={disabled}>
               <option value="">No Goal</option>
               {goals.map((item) => (
                 <option key={item.id} value={item.id}>
@@ -119,18 +134,23 @@ export function Create({ kind, goals, goal, project, close, saved, expire, refre
             </select>
           </label>
         )}
-        {kind === "Project" && <ViewLayoutField label="Initial View" disabled={saving || stale} />}
+        {kind === "Project" && <ViewLayoutField label="Initial View" disabled={disabled} />}
         {error && <p role="alert">{error}</p>}
         <div className="form-actions">
           <button type="button" className="control" disabled={saving} onClick={close}>
             Cancel
           </button>
           {stale && (
-            <button type="button" className="control" onClick={refresh}>
+            <button
+              type="button"
+              className="control"
+              onClick={refresh}
+              disabled={Boolean(availability)}
+            >
               Refresh
             </button>
           )}
-          <button type="submit" className="primary" disabled={saving || stale}>
+          <button type="submit" className="primary" disabled={disabled}>
             {saving ? "Saving…" : `Create ${kind}`}
           </button>
         </div>

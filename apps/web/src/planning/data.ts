@@ -384,19 +384,30 @@ export function unauthorized(error: unknown) {
   return error instanceof ApiError && [401, 403].includes(error.status);
 }
 
+export type PlanningConnection = { phase: "verified" | "offline" | "checking" };
+
+type Connectivity = {
+  connection: PlanningConnection;
+  getConnection: () => PlanningConnection;
+};
+
 export function usePlanning(
   projectId: string | undefined,
   viewId: string | undefined,
   override: string | undefined,
   recheck: () => void,
   comparison: ComparisonScope | undefined,
-  pauseLiveRefresh: boolean
+  pauseLiveRefresh: boolean,
+  { connection, getConnection }: Connectivity
 ) {
   const [data, setData] = useState<Awaited<ReturnType<typeof load>>>();
   const [status, setStatus] = useState<"loading" | "ready" | "saving" | "failed">("loading");
   const [invalidated, setInvalidated] = useState(false);
   const [failedReads, setFailedReads] = useState(0);
   const pending = useRef<AbortController | null>(null);
+  const writing = useRef<AbortController | null>(null);
+  const previousConnection = useRef(connection);
+  const loadedConnection = useRef<PlanningConnection | undefined>(undefined);
   const received = useRef(0);
   const covered = useRef(0);
   const invalidate = useCallback(() => {
@@ -405,15 +416,32 @@ export function usePlanning(
   }, []);
 
   const expire = useCallback(() => {
+    pending.current?.abort();
     covered.current = received.current;
     setInvalidated(false);
     setFailedReads(0);
+    loadedConnection.current = undefined;
     setData(undefined);
     setStatus("failed");
     recheck();
   }, [recheck]);
 
+  const failedRead = useCallback(
+    (error: unknown, request: AbortController, verified: PlanningConnection) => {
+      if (request.signal.aborted) return;
+      request.abort();
+      if (unauthorized(error)) return expire();
+      if (getConnection() !== verified) return;
+      const needsRetry = received.current > covered.current;
+      setFailedReads((count) => (needsRetry ? count + 1 : 0));
+      setStatus("failed");
+    },
+    [expire, getConnection]
+  );
+
   const refresh = useCallback(async () => {
+    const verified = getConnection();
+    if (verified.phase !== "verified" || writing.current) return;
     pending.current?.abort();
     const request = new AbortController();
     pending.current = request;
@@ -424,7 +452,8 @@ export function usePlanning(
       // Bound the entire paginated refresh, even if each page is individually fast.
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(60000)]);
       const next = await load(projectId, viewId, override, signal, comparison);
-      if (request.signal.aborted) return;
+      if (request.signal.aborted || getConnection() !== verified) return;
+      loadedConnection.current = verified;
       covered.current = generation;
       setInvalidated(received.current > generation);
       setFailedReads(0);
@@ -432,34 +461,46 @@ export function usePlanning(
       setStatus("ready");
       return next;
     } catch (error) {
-      if (request.signal.aborted) return;
-      request.abort();
-      if (unauthorized(error)) return expire();
-      const needsRetry = received.current > covered.current;
-      setFailedReads((count) => (needsRetry ? count + 1 : 0));
-      setStatus("failed");
+      failedRead(error, request, verified);
     } finally {
       if (pending.current === request) pending.current = null;
     }
-  }, [projectId, viewId, override, comparison, expire]);
+  }, [projectId, viewId, override, comparison, failedRead, getConnection]);
 
   useEffect(() => {
     void refresh();
-    return () => pending.current?.abort();
+    return () => {
+      pending.current?.abort();
+      writing.current?.abort();
+    };
   }, [refresh]);
+
+  useEffect(() => {
+    const changed = previousConnection.current !== connection;
+    previousConnection.current = connection;
+    if (changed && connection.phase === "verified") void refresh();
+  }, [connection, refresh]);
 
   const retryLive = useEffectEvent(() => {
     if (
       !document.hidden &&
       !pauseLiveRefresh &&
       !pending.current &&
+      !writing.current &&
       received.current > covered.current
     )
       void refresh();
   });
 
   useEffect(() => {
-    if (!invalidated || pauseLiveRefresh || status === "loading" || status === "saving") return;
+    if (
+      connection.phase !== "verified" ||
+      !invalidated ||
+      pauseLiveRefresh ||
+      status === "loading" ||
+      status === "saving"
+    )
+      return;
     const delay = failedReads ? Math.min(30_000, 1000 * 2 ** (failedReads - 1)) : 0;
     let retry: number | undefined;
     function schedule() {
@@ -472,30 +513,48 @@ export function usePlanning(
       window.clearTimeout(retry);
       document.removeEventListener("visibilitychange", schedule);
     };
-  }, [failedReads, invalidated, pauseLiveRefresh, status]);
+  }, [connection, failedReads, invalidated, pauseLiveRefresh, status]);
+
+  function canWrite() {
+    const verified = getConnection();
+    return (
+      verified.phase === "verified" &&
+      loadedConnection.current === verified &&
+      data?.override === override &&
+      data?.comparison === comparison
+    );
+  }
+
+  function canSaveChanges() {
+    return (
+      !pending.current &&
+      !writing.current &&
+      canWrite() &&
+      status === "ready" &&
+      data?.project?.archived === false &&
+      !data.filterError
+    );
+  }
 
   async function saveChange(operation: (signal: AbortSignal) => Promise<unknown>) {
-    if (
-      pending.current ||
-      status !== "ready" ||
-      data?.project?.archived !== false ||
-      data.override !== override ||
-      data.filterError
-    )
-      return;
+    if (!canSaveChanges()) return;
     const request = new AbortController();
-    pending.current = request;
+    const verified = getConnection();
+    writing.current = request;
     setStatus("saving");
+    let failure: { error: unknown } | undefined;
     try {
       await operation(request.signal);
     } catch (error) {
-      if (request.signal.aborted) return;
-      pending.current = null;
-      if (unauthorized(error)) return expire();
-      setStatus("ready");
-      return { error };
+      failure = { error };
+    } finally {
+      writing.current = null;
     }
-    if (!request.signal.aborted) await refresh();
+    if (request.signal.aborted) return;
+    if (failure && unauthorized(failure.error)) return expire();
+    if (failure) setStatus("ready");
+    if (!failure || verified !== getConnection()) await refresh();
+    return failure;
   }
 
   function saveTaskChange(task: TaskDto, operation: (signal: AbortSignal) => Promise<unknown>) {
@@ -508,11 +567,8 @@ export function usePlanning(
     input: ReplaceWipLimitsRequest
   ) {
     if (
-      pending.current ||
-      status !== "ready" ||
-      data?.project?.archived !== false ||
-      data.override !== override ||
-      data.filterError ||
+      !canSaveChanges() ||
+      !data ||
       view.id !== viewId ||
       view.projectId !== projectId ||
       view.layout !== "board" ||
@@ -565,11 +621,19 @@ export function usePlanning(
     return saveTaskChange(task, (signal) => moveViewColumn(view, task, input, signal));
   }
 
+  const reconnecting =
+    connection.phase === "checking" ||
+    (connection.phase === "verified" &&
+      data !== undefined &&
+      loadedConnection.current !== connection);
   return {
     data,
     filter,
     savedFilter,
     status,
+    canWrite,
+    reconnecting,
+    disabled: status !== "ready" || reconnecting || connection.phase === "offline",
     refresh,
     invalidate,
     expire,
