@@ -1,13 +1,14 @@
 //! Serialize membership and definition changes on the live project record.
 //! Read archive state in a fresh statement after waiting for the project lock.
+mod conversion;
 mod sql;
 
 use crate::repositories::activity::activity_error;
 use crate::repositories::record::{HeaderRow, rgb, stale};
 use async_trait::async_trait;
 use milestones_core::{
-    DomainError, DomainResult, Edit, FieldChange, FieldOption, FieldRepository, FieldType,
-    FieldValue, Iteration, IterationBatch, NewField, OptionInput, PaginatedResult,
+    CapturedTasks, DomainError, DomainResult, Edit, FieldChange, FieldOption, FieldRepository,
+    FieldType, FieldValue, Iteration, IterationBatch, NewField, OptionInput, PaginatedResult,
     PaginationOptions, ProjectField, Record,
 };
 use sqlx::{Pool, Postgres, QueryBuilder, Sqlite, Transaction};
@@ -316,6 +317,15 @@ macro_rules! field_repository {
 
         #[async_trait]
         impl FieldRepository for $name {
+            async fn convert_text(
+                &self,
+                project: Uuid,
+                edit: Edit,
+                tasks: CapturedTasks,
+            ) -> DomainResult<ProjectField> {
+                self.convert(project, edit, tasks).await
+            }
+
             async fn iterations(
                 &self,
                 owner: Uuid,

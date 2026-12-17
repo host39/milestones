@@ -2,12 +2,19 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::{
-    DomainResult, Edit, FieldChange, FieldOption, FieldValue, Iteration, IterationBatch, NewField,
-    OptionInput, PaginatedResult, PaginationOptions, ProjectField,
+    CapturedTasks, DomainResult, Edit, FieldChange, FieldOption, FieldValue, Iteration,
+    IterationBatch, NewField, OptionInput, PaginatedResult, PaginationOptions, ProjectField,
 };
 
 #[async_trait]
 pub trait FieldRepository: Send + Sync {
+    async fn convert_text(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        tasks: CapturedTasks,
+    ) -> DomainResult<ProjectField>;
+
     async fn iterations(
         &self,
         owner: Uuid,

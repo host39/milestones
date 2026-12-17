@@ -13,13 +13,20 @@ pub(crate) struct HeaderRow {
 
 impl HeaderRow {
     pub(crate) fn record(&self) -> DomainResult<Record> {
+        self.with_deletion(None)
+    }
+
+    pub(crate) fn with_deletion(&self, deleted_at: Option<i64>) -> DomainResult<Record> {
         Record::restore(
             self.owner_id,
             self.id,
             Timestamp::from_microsecond(self.created_at).map_err(invalid)?,
             Timestamp::from_microsecond(self.updated_at).map_err(invalid)?,
             self.revision,
-            None,
+            deleted_at
+                .map(Timestamp::from_microsecond)
+                .transpose()
+                .map_err(invalid)?,
         )
         .map_err(invalid)
     }

@@ -8,7 +8,7 @@ use milestones_core::{
 };
 use uuid::Uuid;
 
-use crate::routes::input::{date, record_id, task_revision};
+use crate::routes::input::{date, task_targets};
 
 fn priority(value: PriorityDto) -> Priority {
     match value {
@@ -65,20 +65,10 @@ pub fn changes(input: PatchTaskRequest) -> DomainResult<WorkPatch> {
 }
 
 pub fn batch(owner: Uuid, input: PatchTasksRequest) -> DomainResult<TaskBatch> {
-    let targets = input
-        .items
-        .into_iter()
-        .map(|item| {
-            Ok((
-                record_id("id", &item.id)?,
-                task_revision("revision", &item.revision)?,
-            ))
-        })
-        .collect::<DomainResult<_>>()?;
     TaskBatch::new(
         owner,
         Timestamp::now(),
-        targets,
+        task_targets(input.items)?,
         input.status.map(status),
         input.priority.map(priority),
     )

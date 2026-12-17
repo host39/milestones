@@ -3,6 +3,7 @@ use axum::http::header::IF_MATCH;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use jiff::{Timestamp, civil::Date};
+use milestones_contracts::TaskTargetDto;
 use milestones_core::{
     DEFAULT_PAGE_OFFSET, DEFAULT_PAGE_SIZE, DomainError, DomainResult, Edit, PaginationOptions,
     WorkParent, WorkScope,
@@ -94,6 +95,18 @@ pub fn task_revision(field: &str, value: &str) -> DomainResult<i64> {
         .ok()
         .filter(|n| *n > 0 && n.to_string() == value)
         .ok_or_else(|| DomainError::validation("Enter a positive task revision.").with_field(field))
+}
+
+pub fn task_targets(items: Vec<TaskTargetDto>) -> DomainResult<Vec<(Uuid, i64)>> {
+    items
+        .into_iter()
+        .map(|item| {
+            Ok((
+                record_id("id", &item.id)?,
+                task_revision("revision", &item.revision)?,
+            ))
+        })
+        .collect()
 }
 
 pub struct ProjectId(pub Uuid);

@@ -38,6 +38,14 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
             );
         }
     }
+    let req = request("POST", &format!("{ITEM}/convert"))
+        .body(axum::body::Body::empty())
+        .expect("request");
+    unauthorized(&send(router, req).await);
+    assert_eq!(
+        openapi["paths"][format!("{TEMPLATE}/convert")]["post"]["security"],
+        json!([{"bearerAuth":[]}])
+    );
     guarded(router, openapi, COLLECTION, ITEM, TEMPLATE).await;
     conditional_writes(openapi, LIST, TEMPLATE, &["projectId", "fieldId"]);
     let schemas = &openapi["components"]["schemas"];
@@ -59,6 +67,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
 
 pub async fn invalid(router: &Router, token: &str) {
     let client = Client { router, token };
+    invalid_conversion(&client).await;
     let cycles = format!("{ITEM}/iterations");
     failure(
         &client.write("POST", &cycles, None, json!({})).await,
@@ -585,4 +594,112 @@ async fn rename_and_reset(
     assert_eq!(reset.status, StatusCode::OK);
     assert_eq!(reset.headers[ETAG], "\"5\"");
     assert_eq!(reset.body, json!({"data":original}));
+}
+
+async fn invalid_conversion(client: &Client<'_>) {
+    let path = format!("{ITEM}/convert");
+    failure(
+        &client.write("POST", &path, None, json!({})).await,
+        StatusCode::PRECONDITION_REQUIRED,
+        "PRECONDITION_REQUIRED",
+    );
+    let id = "018d0000-0000-7000-8000-000000000003";
+    for body in [
+        json!({"tasks":[]}),
+        json!({"type":"singleSelect"}),
+        json!({"type":"text","tasks":[]}),
+        json!({"type":"singleSelect","tasks":[],"delete":true}),
+        json!({"type":"singleSelect","tasks":[[id,"1"]]}),
+        json!({"type":"singleSelect","tasks":[{"id":"bad","revision":"1"}]}),
+        json!({"type":"singleSelect","tasks":[{"id":id,"revision":"01"}]}),
+        json!({"type":"singleSelect","tasks":[{"id":id,"revision":"1"},{"id":id,"revision":"2"}]}),
+    ] {
+        failure(
+            &client.write("POST", &path, Some(FIRST), body).await,
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+        );
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn conversion_checks_live_values_and_is_idempotent(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let parent = project(&owner).await;
+    let (field, created) = create_item(
+        &owner,
+        &format!("{parent}/fields"),
+        FIRST,
+        json!({"title":"Team","type":"text"}),
+    )
+    .await;
+    let (task, item) = create_item(
+        &owner,
+        &format!("{parent}/tasks"),
+        SECOND,
+        json!({"title":"Task"}),
+    )
+    .await;
+    let path = format!("{field}/convert");
+    let value_path = format!("{task}/fields/{}", data(&created, "id"));
+    let request = |revision: &str| json!({"type":"singleSelect","tasks":[{"id":data(&item,"id"),"revision":revision}]});
+    let text = |value: &str| json!({"type":"text","value":value});
+    assert_eq!(
+        owner
+            .write("PUT", &value_path, Some(FIRST), text(" Blue "))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    failure(
+        &other.write("POST", &path, Some(FIRST), request("2")).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    failure(
+        &owner.write("POST", &path, Some(FIRST), request("2")).await,
+        StatusCode::BAD_REQUEST,
+        "VALIDATION_ERROR",
+    );
+    assert_eq!(
+        owner.get(&value_path).await.body,
+        json!({"data":text(" Blue ")})
+    );
+    assert_eq!(
+        owner
+            .write("PUT", &value_path, Some(SECOND), text("Blue"))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    failure(
+        &owner.write("POST", &path, Some(FIRST), request("2")).await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    let converted = owner.write("POST", &path, Some(FIRST), request("3")).await;
+    assert_eq!(converted.status, StatusCode::OK);
+    assert_eq!(converted.headers[ETAG], SECOND);
+    assert_eq!(converted.body["data"]["type"], "singleSelect");
+    let noop = owner.write("POST", &path, Some(SECOND), request("4")).await;
+    assert_eq!(noop.body, converted.body);
+    assert_eq!(owner.get(&parent).await.headers[ETAG], FOURTH);
+    let options = owner.get(&format!("{field}/options")).await;
+    let blue = &options.body["data"]["options"][0];
+    assert_eq!(blue["name"], "Blue");
+    let selected = owner.get(&value_path).await;
+    assert_eq!(selected.headers[ETAG], FOURTH);
+    assert_eq!(
+        selected.body,
+        json!({"data":{"type":"singleSelect","value":blue["id"]}})
+    );
 }
