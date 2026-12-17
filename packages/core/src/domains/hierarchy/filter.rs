@@ -819,7 +819,7 @@ mod tests {
             (
                 "has:estimate",
                 (4, 12),
-                "Choose start, due, label or goal for a presence check.",
+                "Choose start, due, label, goal or date.<field-uuid> for a presence check.",
             ),
             (
                 "labels:work",
