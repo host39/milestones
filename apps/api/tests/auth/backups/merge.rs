@@ -312,6 +312,20 @@ pub(super) async fn merge(owner: &Client<'_>, bytes: &[u8]) -> Reply {
     send(owner.router, req).await
 }
 
+pub(super) fn assert_restore_events(events: &Value, expected: &[(&Value, &str)]) {
+    assert_eq!(events["total"], expected.len());
+    let items = events["items"].as_array().unwrap();
+    assert_eq!(items.len(), expected.len());
+    for (event, (actor, outcome)) in items.iter().zip(expected) {
+        assert!(event["occurredAt"].as_str().unwrap().ends_with('Z'));
+        assert_eq!(
+            *event,
+            json!({"actorId":actor,"peerAddress":"192.0.2.1",
+                "occurredAt":event["occurredAt"],"eventType":"backup.restore","outcome":outcome})
+        );
+    }
+}
+
 // Simulate an export from an independent installation without deleting
 // the original records. Preserve ID ordering and every reference.
 pub(super) fn independent(
@@ -657,23 +671,43 @@ async fn merge_preserves_records_relations_history_and_search(
     let original_path = fixture(&source).await;
     let original = export(&pool, &storage, &source).await?;
     let before = destination.get("/api/v1/changes").await.body;
+    let audit = format!("{AUDIT}?eventType=backup.restore");
+    let anonymous = request("POST", "/api/v1/backups/merge")
+        .header(CONTENT_TYPE, "application/zip")
+        .body(Body::from(original.clone()))?;
+    assert_eq!(
+        send(&router, anonymous).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_restore_events(&destination.get(&audit).await.body, &[]);
     for caller in [&source, &destination] {
         let rejected = merge(caller, &original).await;
         assert_eq!(rejected.status, StatusCode::CONFLICT, "{}", rejected.body);
         assert_eq!(rejected.body["code"], "BACKUP_CONFLICT");
     }
     assert_eq!(destination.get("/api/v1/changes").await.body, before);
-    let audit = format!("{AUDIT}?eventType=backup.restore");
-    assert_eq!(
-        destination.get(&audit).await.body,
-        json!({"total":0,"items":[]})
-    );
+    let admin_id = &admin["data"]["user"]["id"];
+    let user_id = &user["data"]["user"]["id"];
+    let failures = destination.get(&audit).await.body;
+    assert_restore_events(&failures, &[(admin_id, "failed"), (user_id, "failed")]);
+    sqlx::query(
+        "ALTER TABLE security_audit ADD CONSTRAINT reject_restore_failure
+        CHECK (event_type <> 'backup.restore' OR outcome <> 'failed') NOT VALID",
+    )
+    .execute(&pool)
+    .await?;
+    let rejected = merge(&destination, &original).await;
+    assert_eq!(rejected.status, StatusCode::CONFLICT);
+    assert_eq!(rejected.body["code"], "BACKUP_CONFLICT");
+    sqlx::query("ALTER TABLE security_audit DROP CONSTRAINT reject_restore_failure")
+        .execute(&pool)
+        .await?;
     reject_invalid_graph(&destination, &original).await?;
     reject_invalid_board_columns(&destination, &original).await?;
     assert_eq!(destination.get("/api/v1/changes").await.body, before);
-    assert_eq!(destination.get(&audit).await.body["total"], 0);
+    assert_eq!(destination.get(&audit).await.body, failures);
     let (fixture, expected) = independent(&original, |_| {})?;
-    let actor = Uuid::parse_str(admin["data"]["user"]["id"].as_str().unwrap())?;
+    let actor = Uuid::parse_str(admin_id.as_str().unwrap())?;
     let file = &expected["attachments"][0];
     let restored_path = restored_url(&expected);
     let target = root.join(format!("{actor}.{}", file["id"].as_str().unwrap()));
@@ -684,7 +718,7 @@ async fn merge_preserves_records_relations_history_and_search(
         StatusCode::NOT_FOUND
     );
     assert_eq!(destination.get("/api/v1/changes").await.body, before);
-    assert_eq!(destination.get(&audit).await.body["total"], 0);
+    assert_eq!(destination.get(&audit).await.body, failures);
     storage.reconcile().await?;
     assert!(!pending.exists() && !target.exists());
     downloaded(&source, &original_path, IMAGE, FIRST, "photo%2Epng").await;
@@ -720,14 +754,14 @@ async fn merge_preserves_records_relations_history_and_search(
     );
     let events = destination.get(&audit).await;
     assert_eq!(events.status, StatusCode::OK);
-    let event = &events.body["items"][0];
-    assert!(event["occurredAt"].as_str().unwrap().ends_with('Z'));
-    assert_eq!(
-        events.body,
-        json!({"total":1,"items":[{
-            "actorId":admin["data"]["user"]["id"],"peerAddress":"192.0.2.1",
-            "occurredAt":event["occurredAt"],"eventType":"backup.restore","outcome":"succeeded"
-        }]})
+    assert_restore_events(
+        &events.body,
+        &[
+            (admin_id, "failed"),
+            (admin_id, "succeeded"),
+            (admin_id, "failed"),
+            (user_id, "failed"),
+        ],
     );
     let again = export(&pool, &storage, &destination).await?;
     let mut zip = ZipArchive::new(Cursor::new(again))?;
