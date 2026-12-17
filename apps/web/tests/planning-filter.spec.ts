@@ -162,15 +162,17 @@ test("applies on Enter, requests each filtered page, and keeps the query in the 
   await expect.poll(() => appliedFilter(page)).toBeNull();
   await input(page).press("Enter");
   await expect.poll(() => appliedFilter(page)).toBe(query);
+  await expect
+    .poll(() => server.pages)
+    .toEqual([
+      { filter: null, offset: 0 },
+      { filter: query, offset: 0 },
+      { filter: query, offset: 1 },
+    ]);
   await expect(button(page, task.title)).toBeVisible();
   await expect(button(page, "Find a guide")).toBeVisible();
   await expect(button(page, "Check baggage")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
-  expect(server.pages).toEqual([
-    { filter: null, offset: 0 },
-    { filter: query, offset: 0 },
-    { filter: query, offset: 1 },
-  ]);
   await button(page, task.title).click();
   await expect(page.getByRole("dialog", { name: "Task Details" })).toBeVisible();
   await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
