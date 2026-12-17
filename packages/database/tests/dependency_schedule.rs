@@ -213,21 +213,7 @@ async fn project_task_scope(
         assert_eq!(page.total, 2);
         assert_eq!(page.items.as_slice(), std::slice::from_ref(edge));
     }
-    let current = projects.get(owner, project).await?;
-    projects
-        .update(
-            Edit {
-                owner,
-                id: project,
-                expected_revision: current.record().revision(),
-                at,
-            },
-            ProjectPatch {
-                archived: Some(true),
-                ..ProjectPatch::default()
-            },
-        )
-        .await?;
+    archive_project(projects, owner, project).await?;
     let page = PaginationOptions::default();
     assert_eq!(
         dependencies
@@ -273,6 +259,29 @@ async fn project_task_scope(
         .await?;
     assert_eq!(page.total, 1);
     assert_eq!(page.items.as_slice(), &expected[1..]);
+    Ok(())
+}
+
+async fn archive_project(
+    projects: &ProjectService,
+    owner: Uuid,
+    project: Uuid,
+) -> DomainResult<()> {
+    let current = projects.get(owner, project).await?;
+    projects
+        .update(
+            Edit {
+                owner,
+                id: project,
+                expected_revision: current.record().revision(),
+                at: Timestamp::UNIX_EPOCH,
+            },
+            ProjectPatch {
+                archived: Some(true),
+                ..ProjectPatch::default()
+            },
+        )
+        .await?;
     Ok(())
 }
 
