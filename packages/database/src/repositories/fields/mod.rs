@@ -111,7 +111,7 @@ fn check(rows: u64) -> DomainResult<()> {
 }
 
 macro_rules! field_repository {
-    ($name:ident,$db:ty,$begin:literal,$lock:literal) => {
+    ($name:ident,$db:ty,$begin:literal,$lock:literal,$read:literal) => {
         #[derive(Clone, Debug)]
         pub struct $name {
             pool: Pool<$db>,
@@ -287,18 +287,24 @@ macro_rules! field_repository {
                 project: Uuid,
                 page: PaginationOptions,
             ) -> DomainResult<PaginatedResult<ProjectField>> {
+                let list_error = |err| DomainError::internal("database.fields.list.failed", err);
+                let mut tx = self.pool.begin_with($read).await.map_err(list_error)?;
+                let total = sqlx::query_scalar::<_, i64>(sql::TOTAL)
+                    .bind(owner)
+                    .bind(project)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(list_error)?
+                    .ok_or_else(|| missing(project))?;
                 let rows = sqlx::query_as::<_, FieldRow>(sql::LIST)
                     .bind(owner)
                     .bind(project)
                     .bind(i64::from(page.limit))
-                    .bind(i64::from(page.offset));
-                let count = sqlx::query_scalar::<_, i64>(sql::TOTAL)
-                    .bind(owner)
-                    .bind(project);
-                let (rows, total) =
-                    tokio::try_join!(rows.fetch_all(&self.pool), count.fetch_optional(&self.pool))
-                        .map_err(|err| DomainError::internal("database.fields.list.failed", err))?;
-                let total = total.ok_or_else(|| missing(project))?;
+                    .bind(i64::from(page.offset))
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(list_error)?;
+                tx.commit().await.map_err(list_error)?;
                 Ok(PaginatedResult {
                     items: rows
                         .into_iter()
@@ -416,5 +422,17 @@ macro_rules! field_repository {
     };
 }
 
-field_repository!(PgFieldRepository, Postgres, "BEGIN", "FOR UPDATE");
-field_repository!(SqliteFieldRepository, Sqlite, "BEGIN IMMEDIATE", "");
+field_repository!(
+    PgFieldRepository,
+    Postgres,
+    "BEGIN",
+    "FOR UPDATE",
+    "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
+);
+field_repository!(
+    SqliteFieldRepository,
+    Sqlite,
+    "BEGIN IMMEDIATE",
+    "",
+    "BEGIN"
+);
