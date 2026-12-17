@@ -10,7 +10,7 @@ use milestones_core::{
 use sqlx::{Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
-use crate::repositories::attachments::LOCK_CLASS;
+use crate::repositories::attachments::{ATTACHMENT_QUOTA_EXCEEDED, AttachmentQuota, LOCK_CLASS};
 use crate::repositories::dependencies::lock_graph;
 use crate::repositories::dependencies::row::endpoint;
 use crate::repositories::labels::row::color as label_color;
@@ -69,7 +69,7 @@ impl PgBackupRepository {
                 "Attachment storage is required",
             ));
         }
-        let Some(tx) = self.reserve_merge(prepared, peer).await? else {
+        let Some(tx) = self.reserve_merge(prepared, peer, None).await? else {
             return Ok(false);
         };
         tx.commit().await?;
@@ -80,18 +80,42 @@ impl PgBackupRepository {
         &self,
         prepared: &PreparedMerge,
         peer: Option<IpAddr>,
+        owner_max_bytes: Option<u64>,
     ) -> DomainResult<Option<ReservedMerge>> {
-        self.apply(prepared, peer).await.map_err(failed)
+        let owner = prepared.plan.owner();
+        let mut tx = self.0.begin_write(owner).await.map_err(failed)?;
+        let files = &prepared.plan.data().attachments;
+        if let Some(limit) = owner_max_bytes
+            && !files.is_empty()
+        {
+            let total = files
+                .iter()
+                .try_fold(0_u64, |sum, (_, file)| sum.checked_add(file.byte_size()))
+                .ok_or_else(|| {
+                    DomainError::internal(
+                        "database.backups.quota.invalid",
+                        "Attachment total overflow",
+                    )
+                })?;
+            if let Err(error) = tx.check_quota(owner, limit, total, None).await {
+                tx.rollback().await.map_err(failed)?;
+                if error.code() == ATTACHMENT_QUOTA_EXCEEDED {
+                    self.audit_restore_failure(owner, peer).await;
+                }
+                return Err(error);
+            }
+        }
+        self.apply(tx, prepared, peer).await.map_err(failed)
     }
 
     async fn apply(
         &self,
+        mut tx: Tx,
         prepared: &PreparedMerge,
         peer: Option<IpAddr>,
     ) -> sqlx::Result<Option<ReservedMerge>> {
         let plan = &prepared.plan;
         let owner = plan.owner();
-        let mut tx = self.0.begin_write(owner).await?;
         let data = plan.data();
         if !data.dependencies.is_empty() {
             lock_graph(&mut tx, owner).await?;
@@ -124,7 +148,7 @@ impl PgBackupRepository {
             insert.push(" ON CONFLICT (id) DO NOTHING");
             if insert.build().execute(&mut *tx).await?.rows_affected() != batch.len() as u64 {
                 tx.rollback().await?;
-                self.audit_restore_conflict(owner, peer).await;
+                self.audit_restore_failure(owner, peer).await;
                 return Ok(None);
             }
         }
@@ -151,8 +175,8 @@ impl PgBackupRepository {
         Ok(Some(ReservedMerge(tx)))
     }
 
-    async fn audit_restore_conflict(&self, owner: Uuid, peer: Option<IpAddr>) {
-        // Keep the conflict response when the audit sink is unavailable.
+    async fn audit_restore_failure(&self, owner: Uuid, peer: Option<IpAddr>) {
+        // Keep the rejection response when the audit sink is unavailable.
         if sqlx::query(
             "INSERT INTO security_audit (actor_id,peer_address,event_type,outcome)
              VALUES ($1,$2::text::inet,'backup.restore','failed')",

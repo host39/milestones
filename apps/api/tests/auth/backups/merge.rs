@@ -968,3 +968,83 @@ async fn files_follow_only_committed_keys_on_download_export_and_delete(
     tokio::fs::remove_dir_all(root).await?;
     Ok(())
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn uploads_and_both_merge_formats_share_the_live_owner_quota(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::run(&pool).await?;
+    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
+    let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
+    let mut config = crate::config();
+    config.attachment_owner_max_bytes = Some(IMAGE.len() as u64);
+    let (router, _, admin) =
+        crate::resources::sessions_with_config(pool.clone(), Some((storage.clone(), 1024)), config)
+            .await;
+    let owner = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let actor = &admin["data"]["user"]["id"];
+    let project = crate::tasks::project(&owner).await;
+    let (task, _) = create_item(
+        &owner,
+        &format!("{project}/tasks"),
+        FIRST,
+        json!({"title":"Garden"}),
+    )
+    .await;
+    let collection = format!("{task}/attachments");
+    let created = upload(&owner, &collection, "photo.png", IMAGE).await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let original = format!("{collection}/{}", data(&created.body, "id"));
+    let before = owner.get("/api/v1/changes").await.body;
+    let files_before = std::fs::read_dir(&root)?.count();
+    let rejected = upload(&owner, &collection, "extra.png", b"x").await;
+    assert_eq!(rejected.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(rejected.body["code"], "ATTACHMENT_QUOTA_EXCEEDED");
+    assert_eq!(std::fs::read_dir(&root)?.count(), files_before);
+
+    let archive = export(&pool, &storage, &owner).await?;
+    let (zip, rows) = independent(&archive, |_| {})?;
+    let file = &rows["attachments"][0];
+    let id = file["id"].as_str().unwrap();
+    let name = format!("{}.{id}", actor.as_str().unwrap());
+    let path = format!(
+        "/api/v1/projects/{}/tasks/{}/attachments/{id}",
+        file["projectId"].as_str().unwrap(),
+        file["workId"].as_str().unwrap()
+    );
+    for reply in [
+        merge(&owner, &zip).await,
+        crate::backups::encrypted::merge_zip(&owner, &zip).await?,
+    ] {
+        assert_eq!(
+            reply.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{}",
+            reply.body
+        );
+        assert_eq!(reply.body["code"], "ATTACHMENT_QUOTA_EXCEEDED");
+    }
+    assert_eq!(owner.get("/api/v1/changes").await.body, before);
+    assert_eq!(owner.get(&path).await.status, StatusCode::NOT_FOUND);
+    assert!(!root.join(&name).exists() && !root.join(format!("{name}.pending")).exists());
+    let audit = format!("{AUDIT}?eventType=backup.restore");
+    assert_restore_events(
+        &owner.get(&audit).await.body,
+        &[(actor, "failed"), (actor, "failed")],
+    );
+    downloaded(&owner, &original, IMAGE, FIRST, "photo%2Epng").await;
+    let removed = owner
+        .write("DELETE", &original, Some(FIRST), Value::Null)
+        .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+    let retry = crate::backups::encrypted::merge_zip(&owner, &zip).await?;
+    assert_eq!(retry.status, StatusCode::OK, "{}", retry.body);
+    downloaded(&owner, &path, IMAGE, FIRST, "photo%2Epng").await;
+    storage.reconcile().await?;
+    tokio::fs::remove_dir_all(root).await?;
+    Ok(())
+}

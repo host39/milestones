@@ -204,3 +204,7 @@ pub(super) async fn restore(
     assert!(!events.to_string().contains(PASSPHRASE));
     Ok(())
 }
+
+pub(super) async fn merge_zip(owner: &Client<'_>, zip: &[u8]) -> Result<Reply, BoxError> {
+    Ok(upload(owner, MERGE, form(&fixture(zip)?, PASSPHRASE)).await)
+}

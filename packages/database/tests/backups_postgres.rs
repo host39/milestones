@@ -249,7 +249,7 @@ async fn reserved_merge_shares_owner_lock_until_rollback(pool: PgPool) -> TestRe
     let (owner, other) = owners(&pool).await?;
     let repo = PgBackupRepository::new(pool.clone());
     let pending = plan(owner, &[Uuid::now_v7()]);
-    let reservation = repo.reserve_merge(&pending, None).await?.unwrap();
+    let reservation = repo.reserve_merge(&pending, None, None).await?.unwrap();
     let exclusive = |id: Uuid| {
         sqlx::query_scalar::<_, bool>(
             "SELECT pg_try_advisory_xact_lock($1, hashtext($2::uuid::text))",

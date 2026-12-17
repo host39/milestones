@@ -28,7 +28,6 @@ pub struct LocalAttachments {
     // Serializes restore handoff against stale reconciliation decisions only.
     reconciliation: Arc<tokio::sync::Mutex<()>>,
     repository: Arc<PgAttachmentRepository>,
-    pub(crate) metadata: AttachmentService,
 }
 
 async fn blocking<T: Send + 'static>(
@@ -108,9 +107,21 @@ impl LocalAttachments {
             identity,
             active: Mutex::default(),
             reconciliation: Arc::default(),
-            metadata: AttachmentService::new(repository.clone()),
             repository,
         })
+    }
+
+    pub(crate) fn metadata(&self, owner_max_bytes: Option<u64>) -> AttachmentService {
+        let repository = match owner_max_bytes {
+            None => self.repository.clone(),
+            Some(_) => Arc::new(
+                self.repository
+                    .as_ref()
+                    .clone()
+                    .with_owner_max_bytes(owner_max_bytes),
+            ),
+        };
+        AttachmentService::new(repository)
     }
 
     pub(crate) async fn begin(&self, owner: Uuid) -> DomainResult<(Upload<'_>, File)> {

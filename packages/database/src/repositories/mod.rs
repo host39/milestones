@@ -24,7 +24,7 @@ mod work;
 mod work_scope;
 
 pub use crate::repositories::attachments::{
-    AttachmentState, PgAttachmentRepository, SqliteAttachmentRepository,
+    ATTACHMENT_QUOTA_EXCEEDED, AttachmentState, PgAttachmentRepository, SqliteAttachmentRepository,
 };
 pub use crate::repositories::audit::{AuditEntry, PgAuditRepository};
 pub use crate::repositories::backups::{

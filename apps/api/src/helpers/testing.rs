@@ -30,6 +30,7 @@ pub fn config() -> AppConfig {
         audit_retention_days: 90,
         attachment_storage_root: None,
         attachment_max_bytes: 25 * 1024 * 1024,
+        attachment_owner_max_bytes: None,
         web_origin: None,
         db: DbConfig {
             host: "127.0.0.1".to_owned(),

@@ -20,6 +20,7 @@ pub struct AppConfig {
     pub audit_retention_days: u16,
     pub attachment_storage_root: Option<PathBuf>,
     pub attachment_max_bytes: u64,
+    pub attachment_owner_max_bytes: Option<u64>,
     pub web_origin: Option<WebOrigin>,
     pub db: DbConfig,
 }
@@ -72,6 +73,11 @@ impl AppConfig {
         if !(1..=MAX_SAFE_INTEGER).contains(&attachment_max_bytes) {
             parser.reject("ATTACHMENT_MAX_BYTES");
         }
+        let attachment_owner_max_bytes = parser.optional_parse::<u64>("ATTACHMENT_OWNER_MAX_BYTES");
+        if attachment_owner_max_bytes.is_some_and(|limit| !(1..=MAX_SAFE_INTEGER).contains(&limit))
+        {
+            parser.reject("ATTACHMENT_OWNER_MAX_BYTES");
+        }
         let web_origin = parser.optional_parse("WEB_ORIGIN");
         if port == 0 {
             parser.reject("PORT");
@@ -89,6 +95,7 @@ impl AppConfig {
             audit_retention_days,
             attachment_storage_root,
             attachment_max_bytes,
+            attachment_owner_max_bytes,
             web_origin,
             db: DbConfig::parse(env)?,
         })
@@ -124,7 +131,30 @@ mod tests {
         assert_eq!(config.audit_retention_days, 90);
         assert_eq!(config.attachment_storage_root, None);
         assert_eq!(config.attachment_max_bytes, 25 * 1024 * 1024);
+        assert_eq!(config.attachment_owner_max_bytes, None);
         assert_eq!(config.web_origin, None);
+    }
+
+    #[test]
+    fn owner_quota_is_a_positive_safe_integer_when_configured() {
+        let parse = |value: &str| {
+            AppConfig::parse(&env(&[
+                ("ENVIRONMENT", "local"),
+                ("ATTACHMENT_OWNER_MAX_BYTES", value),
+            ]))
+        };
+        for value in ["0", "-1", "4.5", "9007199254740992", "18446744073709551616"] {
+            assert_eq!(
+                parse(value).unwrap_err().fields,
+                ["ATTACHMENT_OWNER_MAX_BYTES"]
+            );
+        }
+        for value in ["1", "9007199254740991"] {
+            assert_eq!(
+                parse(value).unwrap().attachment_owner_max_bytes,
+                Some(value.parse().unwrap())
+            );
+        }
     }
 
     #[test]
