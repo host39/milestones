@@ -135,7 +135,6 @@ async fn reject_invalid_restore(
     owner: &Client<'_>,
     age: &[u8],
     path: &str,
-    audit: &str,
     before: &Value,
 ) -> Result<(), BoxError> {
     reject_envelopes(owner, MERGE, age).await;
@@ -146,13 +145,17 @@ async fn reject_invalid_restore(
     assert!(!rejected.body.to_string().contains("private invalid zip"));
     assert_eq!(owner.get(path).await.status, StatusCode::NOT_FOUND);
     assert_eq!(&owner.get("/api/v1/changes").await.body, before);
-    assert_eq!(owner.get(audit).await.body["total"], 0);
     Ok(())
 }
 
 // Reuse the download test's process-wide KDF slot sequentially. Remap only the
 // synthetic fixture's identities to represent a separate installation.
-pub(super) async fn restore(owner: &Client<'_>, zip: &[u8], actor: &Value) -> Result<(), BoxError> {
+pub(super) async fn restore(
+    owner: &Client<'_>,
+    zip: &[u8],
+    actor: &Value,
+    prior_actor: &Value,
+) -> Result<(), BoxError> {
     let (independent, rows) = merge::independent(zip, |_| {})?;
     let age = fixture(&independent)?;
     let attachment = &rows["attachments"][0];
@@ -163,6 +166,8 @@ pub(super) async fn restore(owner: &Client<'_>, zip: &[u8], actor: &Value) -> Re
         attachment["id"].as_str().unwrap(),
     );
     let audit = format!("{AUDIT}?eventType=backup.restore");
+    let prior_audit = owner.get(&audit).await.body;
+    merge::assert_restore_events(&prior_audit, &[(prior_actor, "failed")]);
     let before = owner.get("/api/v1/changes").await.body;
     let anonymous = request("POST", MERGE)
         .header(CONTENT_TYPE, "multipart/form-data; boundary=preview")
@@ -171,7 +176,8 @@ pub(super) async fn restore(owner: &Client<'_>, zip: &[u8], actor: &Value) -> Re
         send(owner.router, anonymous).await.status,
         StatusCode::UNAUTHORIZED
     );
-    reject_invalid_restore(owner, &age, &path, &audit, &before).await?;
+    reject_invalid_restore(owner, &age, &path, &before).await?;
+    assert_eq!(owner.get(&audit).await.body, prior_audit);
 
     let applied = upload(owner, MERGE, form(&age, PASSPHRASE)).await;
     assert_eq!(applied.status, StatusCode::OK, "{}", applied.body);
@@ -187,7 +193,14 @@ pub(super) async fn restore(owner: &Client<'_>, zip: &[u8], actor: &Value) -> Re
     assert_eq!(duplicate.body["code"], "BACKUP_CONFLICT");
     assert_eq!(owner.get("/api/v1/changes").await.body, after);
     let events = owner.get(&audit).await.body;
-    merge::assert_restore_events(&events, &[(actor, "failed"), (actor, "succeeded")]);
+    merge::assert_restore_events(
+        &events,
+        &[
+            (actor, "failed"),
+            (actor, "succeeded"),
+            (prior_actor, "failed"),
+        ],
+    );
     assert!(!events.to_string().contains(PASSPHRASE));
     Ok(())
 }
