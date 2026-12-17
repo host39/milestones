@@ -46,6 +46,19 @@ const COLLECTIONS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "fieldOptions",
+        r#"SELECT row_to_json(item)::text FROM (
+        SELECT o.id, o.project_id AS "projectId", o.field_id AS "fieldId", o.field_type AS "fieldType",
+          o.sort_order AS "sortOrder", o.name, o.color, o.description
+        FROM project_field_options o
+        JOIN records f ON f.owner_id = o.owner_id AND f.id = o.field_id
+          AND f.kind = 'project_field' AND f.deleted_at IS NULL
+        JOIN records p ON p.owner_id = o.owner_id AND p.id = o.project_id
+          AND p.kind = 'project' AND p.deleted_at IS NULL
+        WHERE o.owner_id = $1 AND o.sort_order IS NOT NULL
+        ORDER BY o.project_id, o.field_id, o.sort_order) item"#,
+    ),
+    (
         "views",
         records!(
             "project_views",
@@ -99,7 +112,7 @@ const COLLECTIONS: &[(&str, &str)] = &[
         r#"SELECT row_to_json(item)::text FROM (
         SELECT v.project_id AS "projectId", v.task_id AS "taskId", v.field_id AS "fieldId",
           v.field_type AS "fieldType", v.text_value AS "textValue", v.date_value AS "dateValue",
-          v.number_value AS "numberValue"
+          v.number_value AS "numberValue", v.option_id AS "optionId"
         FROM task_field_values v
         JOIN records t ON t.owner_id = v.owner_id AND t.id = v.task_id AND t.deleted_at IS NULL
         JOIN records f ON f.owner_id = v.owner_id AND f.id = v.field_id AND f.deleted_at IS NULL
