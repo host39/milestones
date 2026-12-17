@@ -183,6 +183,14 @@ impl MergeDraft {
             }
         }
         self.references()?;
+        // A later deletion must still produce restorable history. Creation
+        // advances the immediate parent, so a child cannot predate it.
+        for (parent, item) in &self.work {
+            let (_, container) = records.get(&parent.id())?;
+            if !contains_time(container, item.record()) {
+                return None;
+            }
+        }
         self.validate_dependencies()?;
         self.validate_tombstones(owner, &mut records)?;
         self.activity(&records)?;
