@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "mobile",
-  "description": "Android server sign-in and planning with task creation and status edits in the bundled main WebView.",
+  "description": "Android server sign-in and planning with task creation, status edits and saved Board moves in the bundled main WebView.",
   "local": true,
   "webviews": ["main"],
   "permissions": [
@@ -16,6 +16,9 @@
     "reader:allow-task",
     "reader:allow-status",
     "reader:allow-create",
+    "reader:allow-boards",
+    "reader:allow-board",
+    "reader:allow-move",
     "reader:allow-bind",
     "reader:allow-watch",
     "reader:allow-stop",

@@ -1,9 +1,12 @@
 import {
   goalSchema,
   listResponseSchema,
+  moveTaskRequestSchema,
   patchTaskRequestSchema,
   projectSchema,
   taskSchema,
+  viewSchema,
+  wipStatusSchema,
 } from "@milestones/contracts";
 import {
   opaqueLoginFinishRequestSchema,
@@ -27,6 +30,9 @@ type Command =
   | "task"
   | "status"
   | "create"
+  | "boards"
+  | "board"
+  | "move"
   | "bind"
   | "watch"
   | "stop"
@@ -98,12 +104,93 @@ const task = z.strictObject({
 export type Task = z.infer<typeof task>;
 const tasks = listResponseSchema(task);
 
-type Scope = { offset: number; project?: string; goal?: string; goals?: boolean };
+const summary = viewSchema.pick({ id: true, projectId: true, title: true }).strict();
+const boards = z.strictObject({ items: z.array(summary).max(100) });
+const view = summary.extend({ revision: viewSchema.shape.revision });
+const board = z.strictObject({
+  view,
+  items: z.array(task).max(100),
+  limits: z.array(wipStatusSchema).max(3),
+});
+export type SavedBoard = z.infer<typeof board>;
+
+async function readBoard(origin: string, owner: string, project: string, selected: true | string) {
+  const args = { origin, owner, project };
+  if (selected === true) {
+    const { items } = boards.parse(await invoke("plugin:reader|boards", args));
+    if (
+      items.some((row) => row.projectId !== project) ||
+      new Set(items.map((row) => row.id)).size !== items.length
+    )
+      throw new Error();
+    return { kind: "boards" as const, items, total: items.length };
+  }
+  const result = board.parse(await invoke("plugin:reader|board", { ...args, view: selected }));
+  const { items, limits, view } = result;
+  if (
+    view.projectId !== project ||
+    view.id !== selected ||
+    new Set(items.map((row) => row.id)).size !== items.length
+  )
+    throw new Error();
+  const lanes = new Set<Task["status"]>();
+  for (const { lane, count } of limits) {
+    if (
+      lane.kind !== "status" ||
+      lanes.has(lane.status) ||
+      count !== items.filter((row) => row.status === lane.status).length
+    )
+      throw new Error();
+    lanes.add(lane.status);
+  }
+  return { kind: "board" as const, ...result, total: items.length };
+}
+
+export async function moveCard(
+  { origin, owner }: Account,
+  { id, projectId, revision }: SavedBoard["view"],
+  card: Task,
+  position: { previousId: string | null; nextId: string | null },
+  status: Task["status"]
+) {
+  const input = moveTaskRequestSchema.parse({
+    taskRevision: card.revision,
+    ...position,
+    ...(status !== card.status && { status }),
+  });
+  const result = view.parse(
+    await invoke("plugin:reader|move", {
+      origin,
+      owner,
+      project: projectId,
+      view: id,
+      revision,
+      task: card.id,
+      ...input,
+    })
+  );
+  if (
+    result.projectId !== projectId ||
+    result.id !== id ||
+    BigInt(result.revision) <= BigInt(revision)
+  )
+    throw new Error();
+  return result.revision;
+}
+
+type Scope = {
+  offset: number;
+  project?: string;
+  goal?: string;
+  goals?: boolean;
+  board?: true | string;
+};
 
 export async function read(
   { origin, owner }: Account,
-  { offset, project, goal, goals: directory }: Scope
+  { offset, project, goal, goals: directory, board }: Scope
 ) {
+  if (project && board) return readBoard(origin, owner, project, board);
   const args = { origin, owner, offset };
   const page = project
     ? {

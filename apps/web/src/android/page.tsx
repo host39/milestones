@@ -12,6 +12,7 @@ import {
   type Task,
   watch,
 } from "@web/android/api";
+import { StatusBoard, useBoardMove } from "@web/android/board";
 import { QuickAdd } from "@web/android/quick-add";
 import { StatusEditor } from "@web/android/status";
 import { messages } from "@web/auth/messages";
@@ -211,7 +212,15 @@ export default function Android() {
 }
 
 type Item = { id: string; title: string };
-type Selection = { project?: Item; goal?: Item; goals?: boolean; offset: number };
+type Selection = {
+  project?: Item;
+  goal?: Item;
+  goals?: boolean;
+  offset: number;
+  board?: true | string;
+  revision?: string;
+  notice?: string;
+};
 type Page = Awaited<ReturnType<typeof read>>;
 type Select = (selection: Selection) => void;
 
@@ -298,6 +307,7 @@ function useReaderPage({
   select,
   verified,
   drafting,
+  moving,
   recheck,
   verify,
 }: {
@@ -306,11 +316,18 @@ function useReaderPage({
   select: Dispatch<SetStateAction<Selection>>;
   verified: boolean;
   drafting: boolean;
+  moving: boolean;
   recheck: () => void;
   verify: () => void;
 }) {
-  const [snapshot, setSnapshot] = useState<{ selection: Selection; page: Page | null }>();
-  const page = snapshot?.selection === selection ? snapshot.page : undefined;
+  const [snapshot, setSnapshot] = useState<{
+    account: Account;
+    selection: Selection;
+    page: Page | null;
+    large?: boolean;
+  }>();
+  const page =
+    snapshot?.selection === selection && snapshot.account === account ? snapshot.page : undefined;
   const [unavailable, setUnavailable] = useState(false);
   const [dirty, setDirty] = useState(false);
   const failures = useRef(0);
@@ -327,41 +344,55 @@ function useReaderPage({
   // A page read covers only changes received before it began. Coalesce newer
   // events until the read settles and any conditional edit has closed.
   useEffect(() => {
-    if (!verified || drafting || page === undefined || (!dirty && page !== null)) return;
+    if (!verified || drafting || moving || page === undefined || (!dirty && page !== null)) return;
+    if (selection.board && !page) return;
     const reload = () => select((current) => ({ ...current }));
     if (page) return reload();
     const timer = window.setTimeout(reload, Math.min(30000, 1000 * 2 ** failures.current));
     return () => window.clearTimeout(timer);
-  }, [dirty, drafting, page, select, verified]);
+  }, [dirty, drafting, moving, page, select, selection.board, verified]);
 
   useEffect(() => {
     let active = true;
-    setSnapshot(undefined);
-    if (!verified || drafting) return;
+    if (!verified || drafting) {
+      setSnapshot(undefined);
+      return;
+    }
+    if (moving) return;
     setDirty(false);
-    const { project, goal, goals, offset } = selection;
-    void read(account, { offset, project: project?.id, goal: goal?.id, goals }).then(
+    const { project, goal, goals, offset, board, revision } = selection;
+    void read(account, { offset, project: project?.id, goal: goal?.id, goals, board }).then(
       (result) => {
         if (!active) return;
+        if (result.kind === "board" && revision && BigInt(result.view.revision) < BigInt(revision))
+          return setSnapshot({ account, selection, page: null });
         failures.current = 0;
         if (offset > 0 && !result.items.length) select({ ...selection, offset: 0 });
-        else setSnapshot({ selection, page: result });
+        else setSnapshot({ account, selection, page: result });
       },
       (error: unknown) => {
         if (!active) return;
         if (needsSession(error)) recheck();
         else {
           failures.current++;
-          setSnapshot({ selection, page: null });
+          setSnapshot({ account, selection, page: null, large: code(error) === "LARGE" });
         }
       }
     );
     return () => {
       active = false;
     };
-  }, [account, drafting, recheck, select, selection, verified]);
+  }, [account, drafting, moving, recheck, select, selection, verified]);
 
-  return { page, unavailable };
+  // Keep the shared Board mounted during a reload to preserve scroll and grip focus.
+  const board =
+    snapshot?.account === account &&
+    snapshot.page?.kind === "board" &&
+    snapshot.page.view.id === selection.board &&
+    snapshot.page.view.projectId === selection.project?.id
+      ? snapshot.page
+      : undefined;
+  return { page, unavailable, board, large: page === null && snapshot?.large, dirty };
 }
 
 type Edit = { project: string; task: Task };
@@ -424,17 +455,99 @@ function Pagination({
   );
 }
 
-const empty = { goals: "No goals yet", projects: "No active projects", tasks: "No tasks" };
+const empty = {
+  boards: "No unfiltered Status Boards with manual order. Use Tasks to see this project.",
+  goals: "No goals yet",
+  projects: "No active projects",
+  tasks: "No tasks",
+};
+
+function ProjectViews({
+  selection,
+  select,
+  page,
+  moving,
+  review,
+  add,
+}: {
+  selection: Selection;
+  select: Select;
+  page?: Page | null;
+  moving: boolean;
+  review: boolean;
+  add: () => void;
+}) {
+  const { project, goal } = selection;
+  return (
+    <>
+      {project && (
+        <nav aria-label="Project Views" className="section-heading">
+          {selection.board && (
+            <button
+              type="button"
+              className="control"
+              disabled={moving}
+              onClick={() => select({ project, goal, offset: 0 })}
+            >
+              Tasks
+            </button>
+          )}
+          {selection.board !== true && (
+            <button
+              type="button"
+              className="control"
+              disabled={moving}
+              onClick={() => select({ project, goal, board: true, offset: 0 })}
+            >
+              Boards
+            </button>
+          )}
+          {page?.kind === "tasks" && (
+            <button type="button" className="primary" onClick={add}>
+              {review ? "Review Task Draft" : "New Task"}
+            </button>
+          )}
+        </nav>
+      )}
+      {page?.kind === "boards" &&
+        page.items.map((row) => (
+          <button
+            type="button"
+            className="project-card"
+            key={row.id}
+            onClick={() => select({ ...selection, board: row.id })}
+          >
+            <strong>{row.title}</strong>
+          </button>
+        ))}
+    </>
+  );
+}
 
 function PageStatus({
   page,
-  list,
+  selection,
   unavailable,
+  large,
 }: {
   page?: Page | null;
-  list: keyof typeof empty;
+  selection: Selection;
   unavailable: boolean;
+  large?: boolean;
 }) {
+  if (large)
+    return (
+      <p role="alert">
+        Use Tasks for projects with more than 100 views or Boards with more than 100 tasks.
+      </p>
+    );
+  const list = selection.board
+    ? "boards"
+    : selection.project
+      ? "tasks"
+      : selection.goals
+        ? "goals"
+        : "projects";
   return (
     <>
       {unavailable && (
@@ -442,7 +555,7 @@ function PageStatus({
       )}
       {page === undefined && <p role="status">Loading…</p>}
       {page === null && <p role="alert">Couldn’t load {list}. Try refreshing.</p>}
-      {page?.total === 0 && <p className="empty">{empty[list]}</p>}
+      {page?.kind !== "board" && page?.total === 0 && <p className="empty">{empty[list]}</p>}
     </>
   );
 }
@@ -463,10 +576,14 @@ function Reader({
   const [selection, select] = useState<Selection>({ offset: 0 });
   const [editing, edit] = useState<Edit>();
   const [adding, add] = useState(false);
+  const { moving, move } = useBoardMove(account, recheck, (revision, notice) => {
+    select((current) => (current === selection ? { ...current, revision, notice } : current));
+  });
   const [draft, setDraft] = useState("");
   const [review, setReview] = useState(false);
   const verified = !checking;
-  const { page, unavailable } = useReaderPage({
+  const { page, unavailable, board, large, dirty } = useReaderPage({
+    moving,
     account,
     selection,
     select,
@@ -476,9 +593,8 @@ function Reader({
     verify,
   });
   const { project, goal, goals } = selection;
-  const list = project ? "tasks" : goals ? "goals" : "projects";
   const title = project?.title ?? goal?.title ?? (goals ? "Goals" : "Projects");
-  const refresh = () => select((current) => ({ ...current }));
+  const refresh = () => select((current) => ({ ...current, notice: undefined }));
 
   function backToProjects() {
     setDraft("");
@@ -499,26 +615,38 @@ function Reader({
         </button>
       </header>
       {project && (
-        <button type="button" className="text-button" onClick={backToProjects}>
+        <button type="button" className="text-button" disabled={moving} onClick={backToProjects}>
           Back to Projects
         </button>
       )}
       {!project && <DirectoryNav selection={selection} select={select} />}
       <div className="section-heading">
         <h1>{title}</h1>
-        <button type="button" className="control" disabled={page === undefined} onClick={refresh}>
+        <button
+          type="button"
+          className="control"
+          disabled={page === undefined || moving}
+          onClick={refresh}
+        >
           Refresh
         </button>
       </div>
-      {page?.kind === "tasks" && (
-        <button type="button" className="primary" onClick={() => add(true)}>
-          {review ? "Review Task Draft" : "New Task"}
-        </button>
-      )}
-      <PageStatus page={page} list={list} unavailable={unavailable} />
+      <ProjectViews
+        selection={selection}
+        select={select}
+        page={page}
+        moving={moving}
+        review={review}
+        add={() => add(true)}
+      />
+      {selection.notice && !moving && <p role="alert">{selection.notice}</p>}
+      <PageStatus page={page} selection={selection} unavailable={unavailable} large={large} />
+      {board && <StatusBoard board={board} busy={moving || page !== board || dirty} move={move} />}
       <DirectoryCards page={page} goal={goal} select={select} />
       <TaskCards page={page} edit={edit} />
-      {page && <Pagination total={page.total} selection={selection} select={select} />}
+      {page && !selection.board && (
+        <Pagination total={page.total} selection={selection} select={select} />
+      )}
     </main>
   );
   return (

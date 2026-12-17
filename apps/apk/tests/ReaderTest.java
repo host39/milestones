@@ -38,6 +38,7 @@ public final class ReaderTest {
         public Certificate[] getServerCertificates() { throw new AssertionError(); }
         public String getHeaderField(String key) {
             if (key.equals("ETag")) return "\"9007199254740994\"";
+            if (key.equals("X-View-Revision")) return "9007199254740994";
             if (key.equals("Location")) return location;
             assert key.equals("X-Milestones-Owner");
             return owner;
@@ -149,6 +150,59 @@ public final class ReaderTest {
         status = 200;
     }
 
+    private static void boards(Server server, Session session) throws Exception {
+        String project = "01994860-38b2-7123-8316-78234be12231";
+        String view = "01994860-38b2-7123-8316-78234be12232";
+        String task = "01994860-38b2-7123-8316-78234be12233";
+        String other = "01994860-38b2-7123-8316-78234be12234";
+        String path = ORIGIN + "/api/v1/projects/" + project + "/views";
+        String revision = "9007199254740994";
+        server.board(Server.Route.VIEWS, session, project, null);
+        assert connection.getURL().toString().equals(path + "?limit=100&offset=0");
+        rejects(() -> server.board(Server.Route.VIEWS, session, project, view));
+        rejects(() -> server.board(Server.Route.VIEW, null, project, view));
+        rejects(() -> server.board(Server.Route.MOVE, session, project, view));
+        rejects(() -> server.request(Server.Route.CARDS, session, null, project, 0));
+        server.board(Server.Route.VIEW, session, project, view).check(revision);
+        assert connection.getURL().toString().equals(path + "/" + view);
+        server.board(Server.Route.LIMITS, session, project, view).check(revision);
+        assert connection.getURL().toString().equals(path + "/" + view + "/wip-limits");
+        Server.Reply cards = server.board(Server.Route.CARDS, session, project, view);
+        assert connection.getURL().toString().equals(path + "/" + view + "/tasks?limit=100&offset=0");
+        assert connection.getRequestMethod().equals("GET");
+        cards.checkCards(revision);
+        rejects(() -> cards.check(revision));
+        rejects(() -> cards.checkCards("1"));
+        rejects(() -> new Server.Reply("{}", Server.tag(revision), null).checkCards(revision));
+        rejects(() -> new Server.Reply("{}", null, null).checkCards(revision));
+        for (String invalid : new String[]{UUID.randomUUID().toString(), "../task", view + "?limit=1"}) {
+            rejects(() -> server.board(Server.Route.VIEW, session, invalid, view));
+            rejects(() -> server.board(Server.Route.CARDS, session, project, invalid));
+            rejects(() -> server.move(session, project, view, invalid, "1", "{}"));
+            rejects(() -> Server.position(task, "1", invalid, null, null));
+        }
+        rejects(() -> Server.position(task, "1", other, other, null));
+        rejects(() -> Server.position(task, "1", null, task, null));
+        rejects(() -> Server.position(task, "01", null, null, null));
+        rejects(() -> Server.position(task, "1", null, null, "done\""));
+        assert Server.position(task, "2", null, other, null).equals(
+                "{\"taskRevision\":\"2\",\"previousId\":null,\"nextId\":\"" + other + "\"}");
+        String input = Server.position(task, "3", other, null, "inProgress");
+        rejects(() -> server.move(session, project, view, task, "*", input));
+        server.move(session, project, view, task, "9007199254740993", input).check(revision);
+        assert connection.getURL().toString().equals(path + "/" + view + "/tasks/" + task + "/move");
+        assert connection.getRequestMethod().equals("POST");
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        assert connection.getRequestProperty("If-Match").equals("\"9007199254740993\"");
+        assert connection.output.toString("UTF-8").equals("{\"taskRevision\":\"3\",\"previousId\":\"" + other
+                + "\",\"nextId\":null,\"status\":\"inProgress\"}");
+        for (int failure : new int[]{201, 202, 301, 404, 409, 412, 422, 500}) {
+            status = failure;
+            rejects(() -> server.move(session, project, view, task, revision, input));
+        }
+        status = 200;
+    }
+
     private static void changes(Server server, Session session) throws Exception {
         URL url = server.url(Server.Route.CHANGES, null, 0);
         assert url.toString().equals(ORIGIN + "/api/v1/changes/stream");
@@ -229,6 +283,7 @@ public final class ReaderTest {
         }
         taskRequests(server, session, id);
         planning(server, session, id);
+        boards(server, session);
         changes(server, session);
         owner = id;
         rejects(() -> server.request(Server.Route.PROJECTS, session, null, null, 0));
