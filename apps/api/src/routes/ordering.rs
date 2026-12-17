@@ -6,8 +6,8 @@ use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::response::IntoResponse;
 use jiff::{Timestamp, tz::Offset};
 use milestones_contracts::{
-    BoardColumnValueDto, DetailsResponse, ErrorResponse, ListResponse, MoveBoardTaskRequest,
-    MoveTaskRequest, RoadmapDatesDto, RoadmapTaskDto, TaskDto, ViewDto,
+    BoardColumnValueDto, BoardTaskDto, BoardTasksDto, DetailsResponse, ErrorResponse, ListResponse,
+    MoveBoardTaskRequest, MoveTaskRequest, RoadmapDatesDto, RoadmapTaskDto, TaskDto, ViewDto,
 };
 use milestones_core::{
     ColumnLane, ColumnValue, DomainError, DomainResult, PaginationOptions, RoadmapEdit, TaskMove,
@@ -24,11 +24,12 @@ use crate::config::AppState;
 use crate::routes::input::{
     IfMatch, Page, TaskId, ViewIds, calendar_date, record_id, task_revision,
 };
-use crate::routes::{tasks, views};
+use crate::routes::{field_options, tasks, views};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list))
+        .routes(routes!(list_board_tasks))
         .routes(routes!(list_roadmap_tasks))
         .routes(routes!(move_task))
         .routes(routes!(move_column))
@@ -137,6 +138,60 @@ async fn list(
                 .map(|task| tasks::dto(parent, task))
                 .collect(),
             total: page.total,
+        }),
+    ))
+}
+
+/// Read the ordered live choices and a page of tasks from the Board's selected single-select field.
+#[utoipa::path(
+    get, path = "/api/v1/projects/{projectId}/views/{viewId}/board-tasks", tag = "views",
+    operation_id = "listBoardTasks",
+    security(("bearerAuth" = [])),
+    params(("projectId" = String, Path, format = "uuid"),
+        ("viewId" = String, Path, format = "uuid"), Page, Filters),
+    responses(
+        (status = 200, description = "Single-select choices and live top-level tasks in saved sort order", body = DetailsResponse<BoardTasksDto>,
+            headers(("X-View-Revision" = String, description = "Decimal saved-view revision read with this page"))),
+        (status = 400, description = "Invalid ID, pagination or filter", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Project, view or column field not found", body = ErrorResponse),
+        (status = 422, description = "Single-select Board required", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn list_board_tasks(
+    State(state): State<AppState>,
+    caller: Caller,
+    ids: ViewIds,
+    query: Result<Query<Filters>, QueryRejection>,
+) -> Result<impl IntoResponse, HttpError> {
+    let Query(filters) =
+        query.map_err(|_| DomainError::validation("Enter valid task filters and pagination."))?;
+    let (filter, page) = filters.resolve()?;
+    let (revision, board) = state
+        .views
+        .board_tasks(caller.user_id, ids.project_id, ids.view_id, filter, page)
+        .await?;
+    let parent = WorkParent::Project(ids.project_id);
+    Ok((
+        [(VIEW_REVISION_HEADER, revision.to_string())],
+        Json(DetailsResponse {
+            data: BoardTasksDto {
+                field_id: board.field_id.to_string(),
+                field_revision: board.field_revision.to_string(),
+                options: board.options.into_iter().map(field_options::dto).collect(),
+                items: board
+                    .page
+                    .items
+                    .into_iter()
+                    .map(|item| BoardTaskDto {
+                        task: tasks::dto(parent, &item.task),
+                        option_id: item.option_id.map(|id| id.to_string()),
+                    })
+                    .collect(),
+                total: board.page.total,
+            },
         }),
     ))
 }

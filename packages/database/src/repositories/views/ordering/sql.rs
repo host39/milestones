@@ -8,6 +8,11 @@ macro_rules! rows {
 
 pub(super) const ROWS: &str = rows!();
 
+pub(super) const BOARD_ASSIGNMENTS: &str = "SELECT v.task_id, v.option_id FROM task_field_values v
+    JOIN project_field_options o ON o.owner_id = v.owner_id AND o.project_id = v.project_id
+      AND o.field_id = v.field_id AND o.id = v.option_id AND o.sort_order IS NOT NULL
+    WHERE v.field_type = 'single_select' AND v.owner_id = ";
+
 macro_rules! joins {
     () => {
         concat!(

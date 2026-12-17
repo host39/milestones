@@ -505,6 +505,11 @@ macro_rules! verify {
         $store.exhausted_gap(plan).await?;
         $store.board().await?;
         $store.column_moves().await?;
+        let (board, field, retired) = $store.board_read().await?;
+        // Preserve the old value relation but retire its option, as a legacy import might.
+        query("UPDATE project_field_options SET sort_order = NULL WHERE owner_id = $1 AND project_id = $2 AND field_id = $3 AND id = $4")
+            .bind($store.owner).bind(board.project).bind(field).bind(retired).execute(&$pool).await?;
+        $store.board_retired_option(board, retired).await?;
         $store.wip_counts().await?;
         $store.iteration_limits().await?;
         $store.roadmap_dates().await?;

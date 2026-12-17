@@ -13,20 +13,22 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(get, put))
 }
 
+pub(super) fn dto(option: FieldOption) -> FieldOptionDto {
+    FieldOptionDto {
+        id: option.id.to_string(),
+        name: option.name,
+        color: option.color,
+        description: option.description,
+    }
+}
+
 fn details((revision, options): (i64, Vec<FieldOption>)) -> impl IntoResponse + use<> {
-    let options = options
-        .into_iter()
-        .map(|option| FieldOptionDto {
-            id: option.id.to_string(),
-            name: option.name,
-            color: option.color,
-            description: option.description,
-        })
-        .collect();
     (
         [(ETAG, format!("\"{revision}\""))],
         Json(DetailsResponse {
-            data: FieldOptionsDto { options },
+            data: FieldOptionsDto {
+                options: options.into_iter().map(dto).collect(),
+            },
         }),
     )
 }

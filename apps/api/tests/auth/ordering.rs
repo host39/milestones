@@ -12,6 +12,7 @@ use crate::tasks::{FOURTH, SECOND, THIRD, create_item, project};
 use crate::{data, request, send, unauthorized};
 
 const AGGREGATES: &str = "/api/v1/projects/{projectId}/views/{viewId}/aggregates";
+const BOARD: &str = "/api/v1/projects/{projectId}/views/{viewId}/board-tasks";
 const LIST: &str = "/api/v1/projects/{projectId}/views/{viewId}/tasks";
 const MOVE: &str = "/api/v1/projects/{projectId}/views/{viewId}/tasks/{taskId}/move";
 const PATH: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/views/018d0000-0000-7000-8000-000000000002/tasks";
@@ -19,6 +20,7 @@ const ID: &str = "018d0000-0000-7000-8000-000000000003";
 
 pub async fn anonymous(router: &Router, openapi: &Value) {
     let aggregates = PATH.replace("/tasks", "/aggregates");
+    let board = PATH.replace("/tasks", "/board-tasks");
     let target = format!("{PATH}/{ID}/move");
     let dates = format!("{PATH}/{ID}/dates");
     let dates_template = "/api/v1/projects/{projectId}/views/{viewId}/tasks/{taskId}/dates";
@@ -26,6 +28,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
     let column_template = "/api/v1/projects/{projectId}/views/{viewId}/tasks/{taskId}/move-column";
     for (path, template, method) in [
         (PATH, LIST, "get"),
+        (board.as_str(), BOARD, "get"),
         (aggregates.as_str(), AGGREGATES, "get"),
         (target.as_str(), MOVE, "post"),
         (dates.as_str(), dates_template, "put"),
@@ -60,6 +63,12 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
             .expect("parameters")
             .iter()
             .any(|param| param["name"] == "filter" && param["in"] == "query")
+    );
+    let board = &openapi["paths"][BOARD]["get"];
+    assert!(board["responses"]["200"]["headers"]["X-View-Revision"].is_object());
+    assert_eq!(
+        openapi["components"]["schemas"]["BoardTaskDto"]["required"],
+        json!(["task", "optionId"])
     );
     let dates = &openapi["paths"][dates_template]["put"];
     assert!(dates["responses"]["200"]["headers"]["X-View-Revision"].is_object());

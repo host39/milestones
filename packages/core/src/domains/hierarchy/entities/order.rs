@@ -2,9 +2,25 @@ use jiff::civil::Date;
 use uuid::Uuid;
 
 use crate::{
-    DomainError, DomainResult, Edit, ProjectHeader, ProjectView, Record, Schedule, TaskStatus,
-    ViewLayout, WorkHeader,
+    DomainError, DomainResult, Edit, FieldOption, PaginatedResult, ProjectHeader, ProjectView,
+    Record, Schedule, TaskStatus, ViewLayout, WorkHeader,
 };
+
+/// A task paired with its live option in the Board's selected field.
+#[derive(Debug)]
+pub struct BoardTask {
+    pub task: WorkHeader,
+    pub option_id: Option<Uuid>,
+}
+
+/// Single-select columns and one ordered page of assignments from the same view snapshot.
+#[derive(Debug)]
+pub struct BoardTasks {
+    pub field_id: Uuid,
+    pub field_revision: i64,
+    pub options: Vec<FieldOption>,
+    pub page: PaginatedResult<BoardTask>,
+}
 
 /// A saved Roadmap's effective dates alongside the unchanged task.
 #[derive(Clone, Debug, PartialEq)]

@@ -12,9 +12,9 @@ use std::collections::HashMap;
 
 use jiff::civil::Date;
 use milestones_core::{
-    ColumnLane, ColumnValue, DomainError, DomainResult, Edit, FieldValue, PaginatedResult,
-    PaginationOptions, ProjectView, Record, RoadmapEdit, RoadmapTask, TaskFilter, TaskMove,
-    TaskPositions, TaskStatus, ViewFilter, ViewLayout, ViewSort, WorkHeader,
+    BoardTask, BoardTasks, ColumnLane, ColumnValue, DomainError, DomainResult, Edit, FieldType,
+    FieldValue, PaginatedResult, PaginationOptions, ProjectView, Record, RoadmapEdit, RoadmapTask,
+    TaskFilter, TaskMove, TaskPositions, TaskStatus, ViewFilter, ViewLayout, ViewSort, WorkHeader,
 };
 use sqlx::{Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
@@ -33,6 +33,7 @@ use crate::repositories::{
 struct TaskSettings {
     revision: i64,
     layout: String,
+    board_column_field_id: Option<Uuid>,
     roadmap_start_field_id: Option<Uuid>,
     roadmap_end_field_id: Option<Uuid>,
     task_filter: String,
@@ -53,6 +54,13 @@ fn missing(id: Uuid) -> DomainError {
 
 fn read_error(error: sqlx::Error) -> DomainError {
     DomainError::internal("database.views.tasks.failed", error)
+}
+
+fn single_select_board_required() -> DomainError {
+    DomainError::business_rule(
+        "Choose a Board with a single-select column field.",
+        "SINGLE_SELECT_BOARD_REQUIRED",
+    )
 }
 
 #[derive(Default)]
@@ -211,6 +219,94 @@ macro_rules! ordering {
                         DomainError::internal("database.views.count.invalid", err)
                     })?,
                 })
+            }
+
+            pub(super) async fn read_board_tasks(
+                &self,
+                owner: Uuid,
+                project: Uuid,
+                view: Uuid,
+                filter: ViewFilter,
+                page: PaginationOptions,
+            ) -> DomainResult<(i64, BoardTasks)> {
+                let mut tx = self.pool.begin_with($read).await.map_err(read_error)?;
+                let (settings, filter) =
+                    Self::resolve_tasks(&mut tx, owner, project, view, filter).await?;
+                let field_id = settings
+                    .board_column_field_id
+                    .filter(|_| settings.layout == layout(ViewLayout::Board))
+                    .ok_or_else(single_select_board_required)?;
+                let field = $fields::load_field(&mut tx, owner, project, field_id).await?;
+                if field.field_type() != FieldType::SingleSelect {
+                    return Err(single_select_board_required());
+                }
+                let (options, _) = $fields::field_options_in(&mut tx, &field).await?;
+                let tasks = Self::task_page(
+                    &mut tx,
+                    owner,
+                    project,
+                    view,
+                    &filter,
+                    ViewSort::try_from(settings.sort)?,
+                    page,
+                )
+                .await?;
+                let assignments =
+                    Self::board_assignments(&mut tx, owner, project, field_id, &tasks.items)
+                        .await?;
+                tx.commit().await.map_err(read_error)?;
+                let items = tasks
+                    .items
+                    .into_iter()
+                    .map(|task| BoardTask {
+                        option_id: assignments.get(&task.id()).copied(),
+                        task,
+                    })
+                    .collect();
+                Ok((
+                    settings.revision,
+                    BoardTasks {
+                        field_id,
+                        field_revision: field.record().revision(),
+                        options,
+                        page: PaginatedResult {
+                            items,
+                            total: tasks.total,
+                        },
+                    },
+                ))
+            }
+
+            async fn board_assignments(
+                tx: &mut Transaction<'_, $db>,
+                owner: Uuid,
+                project: Uuid,
+                field: Uuid,
+                tasks: &[WorkHeader],
+            ) -> DomainResult<HashMap<Uuid, Uuid>> {
+                if tasks.is_empty() {
+                    return Ok(HashMap::new());
+                }
+                let mut query = QueryBuilder::<$db>::new(sql::BOARD_ASSIGNMENTS);
+                query
+                    .push_bind(owner)
+                    .push(" AND v.project_id = ")
+                    .push_bind(project)
+                    .push(" AND v.field_id = ")
+                    .push_bind(field)
+                    .push(" AND v.task_id IN (");
+                let mut ids = query.separated(", ");
+                for task in tasks {
+                    ids.push_bind(task.id());
+                }
+                ids.push_unseparated(")");
+                let rows = query
+                    .build_query_as::<(Uuid, Uuid)>()
+                    .persistent(false)
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(read_error)?;
+                Ok(rows.into_iter().collect())
             }
 
             pub(super) async fn read_roadmap_tasks(

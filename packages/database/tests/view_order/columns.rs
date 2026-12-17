@@ -1,8 +1,8 @@
 use jiff::civil::date;
 use milestones_core::{
     ColumnLane, ColumnValue, DomainResult, Edit, FieldType, FieldValue, IterationBatch, NewField,
-    OptionInput, PaginationOptions, ProjectPatch, TaskMove, ViewChange, ViewPatch, WorkParent,
-    WorkScope,
+    OptionInput, PaginationOptions, ProjectPatch, SortDirection, TaskMove, TaskSort, TaskSortField,
+    TaskStatus, ViewChange, ViewFilter, ViewPatch, ViewSort, WorkParent, WorkPatch, WorkScope,
 };
 use uuid::Uuid;
 
@@ -69,6 +69,206 @@ impl Store {
         self.invalid_column_moves(plan, destination).await?;
         self.check_column_order(plan, destination, option).await?;
         self.iteration_move().await
+    }
+
+    pub(super) async fn board_read(&self) -> DomainResult<(Plan, Uuid, Uuid)> {
+        let plan = self.plan().await?;
+        self.reject_non_select_board_reads(plan).await?;
+        let field = self.select_column(plan, FieldType::SingleSelect).await?;
+        self.assert_unassigned_board(plan).await?;
+        self.reject_foreign_board_reads(plan).await?;
+        let (_, options) = self
+            .fields
+            .replace_options(
+                plan.project,
+                self.edit(field, 1),
+                ["Review", "Later"]
+                    .into_iter()
+                    .map(|name| OptionInput {
+                        id: None,
+                        name: name.into(),
+                        color: [0, 0, 0],
+                        description: String::new(),
+                    })
+                    .collect(),
+            )
+            .await?;
+        self.fields
+            .set_value(
+                plan.project,
+                field,
+                self.edit(plan.b, 1),
+                Some(&FieldValue::SingleSelect(options[0].id)),
+            )
+            .await?;
+        self.work
+            .update(
+                WorkParent::Project(plan.project),
+                self.edit(plan.c, 1),
+                WorkPatch {
+                    status: Some(TaskStatus::Done),
+                    ..WorkPatch::default()
+                },
+            )
+            .await?;
+        self.views
+            .change(
+                plan.project,
+                self.edit(plan.board, 2),
+                ViewChange::Update(ViewPatch {
+                    filter: Some("status:todo".into()),
+                    sort: Some(ViewSort::new(vec![TaskSort {
+                        field: TaskSortField::Title,
+                        direction: SortDirection::Desc,
+                    }])?),
+                    ..ViewPatch::default()
+                }),
+            )
+            .await?;
+        self.assert_board_pages(plan, field, [options[0].id, options[1].id])
+            .await?;
+        let project = self.projects.get(self.owner, plan.project).await?;
+        self.projects
+            .update(
+                self.edit(plan.project, project.record().revision()),
+                ProjectPatch {
+                    archived: Some(true),
+                    ..ProjectPatch::default()
+                },
+            )
+            .await?;
+        Ok((plan, field, options[0].id))
+    }
+
+    async fn reject_non_select_board_reads(&self, plan: Plan) -> DomainResult<()> {
+        for view in [plan.board, plan.table] {
+            assert_eq!(
+                self.views
+                    .board_tasks(
+                        self.owner,
+                        plan.project,
+                        view,
+                        ViewFilter::Saved(date(2028, 2, 29)),
+                        PaginationOptions::default()
+                    )
+                    .await
+                    .unwrap_err()
+                    .code(),
+                "SINGLE_SELECT_BOARD_REQUIRED"
+            );
+        }
+        Ok(())
+    }
+
+    async fn reject_foreign_board_reads(&self, plan: Plan) -> DomainResult<()> {
+        let other = self.plan().await?;
+        for (owner, project) in [(self.other, plan.project), (self.owner, other.project)] {
+            assert_eq!(
+                self.views
+                    .board_tasks(
+                        owner,
+                        project,
+                        plan.board,
+                        ViewFilter::Saved(date(2028, 2, 29)),
+                        PaginationOptions::default()
+                    )
+                    .await
+                    .unwrap_err()
+                    .code(),
+                "ENTITY_NOT_FOUND"
+            );
+        }
+        Ok(())
+    }
+
+    async fn assert_unassigned_board(&self, plan: Plan) -> DomainResult<()> {
+        let (revision, board) = self
+            .views
+            .board_tasks(
+                self.owner,
+                plan.project,
+                plan.board,
+                ViewFilter::Saved(date(2028, 2, 29)),
+                PaginationOptions::default(),
+            )
+            .await?;
+        assert_eq!(revision, 2);
+        assert_eq!(board.field_revision, 1);
+        assert!(board.options.is_empty());
+        assert_eq!(board.page.total, 3);
+        assert_eq!(board.page.items.len(), 3);
+        assert!(board.page.items.iter().all(|row| row.option_id.is_none()));
+        Ok(())
+    }
+
+    async fn assert_board_pages(
+        &self,
+        plan: Plan,
+        field: Uuid,
+        options: [Uuid; 2],
+    ) -> DomainResult<()> {
+        for (filter, offset, total, expected) in [
+            (None, 0, 2, Some((plan.b, Some(options[0])))),
+            (None, 1, 2, Some((plan.a, None))),
+            (None, 2, 2, None),
+            (Some(""), 0, 3, Some((plan.c, None))),
+        ] {
+            let (revision, board) = self
+                .views
+                .board_tasks(
+                    self.owner,
+                    plan.project,
+                    plan.board,
+                    ViewFilter::parse(filter, date(2028, 2, 29))?,
+                    PaginationOptions { limit: 1, offset },
+                )
+                .await?;
+            assert_eq!(revision, 3);
+            assert_eq!(board.field_id, field);
+            assert_eq!(board.field_revision, 2);
+            assert_eq!(
+                board
+                    .options
+                    .iter()
+                    .map(|option| option.id)
+                    .collect::<Vec<_>>(),
+                options
+            );
+            assert_eq!(board.page.total, total);
+            assert_eq!(
+                board
+                    .page
+                    .items
+                    .into_iter()
+                    .map(|row| (row.task.id(), row.option_id))
+                    .collect::<Vec<_>>(),
+                expected.into_iter().collect::<Vec<_>>()
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) async fn board_retired_option(&self, plan: Plan, retired: Uuid) -> DomainResult<()> {
+        let (revision, board) = self
+            .views
+            .board_tasks(
+                self.owner,
+                plan.project,
+                plan.board,
+                ViewFilter::Saved(date(2028, 2, 29)),
+                PaginationOptions {
+                    limit: 1,
+                    offset: 0,
+                },
+            )
+            .await?;
+        assert_eq!(revision, 3);
+        assert_eq!(board.page.total, 2);
+        assert_eq!(board.options.len(), 1);
+        assert_ne!(board.options[0].id, retired);
+        assert_eq!(board.page.items[0].task.id(), plan.b);
+        assert_eq!(board.page.items[0].option_id, None);
+        Ok(())
     }
 
     async fn invalid_column_moves(&self, plan: Plan, destination: ColumnLane) -> DomainResult<()> {
@@ -242,6 +442,20 @@ impl Store {
 
     async fn iteration_move(&self) -> DomainResult<()> {
         let (plan, field, cycle) = self.iteration_board().await?;
+        assert_eq!(
+            self.views
+                .board_tasks(
+                    self.owner,
+                    plan.project,
+                    plan.board,
+                    ViewFilter::Saved(date(2028, 2, 29)),
+                    PaginationOptions::default()
+                )
+                .await
+                .unwrap_err()
+                .code(),
+            "SINGLE_SELECT_BOARD_REQUIRED"
+        );
         let target = movement(plan.a, None, None);
         let edit = self.edit(plan.board, 2);
         assert_eq!(
