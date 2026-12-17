@@ -18,6 +18,7 @@ milestones-core = { path = "packages/core" }
 milestones-database = { path = "packages/database" }
 milestones-logger = { path = "packages/logger" }
 milestones-middleware = { path = "packages/middleware" }
+milestones-tools = { path = "packages/tools" }
 
 # External crates
 async-trait = "0.1.89"
