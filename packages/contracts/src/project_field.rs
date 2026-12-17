@@ -181,6 +181,46 @@ pub struct RenameIterationRequest {
     pub name: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IterationCadenceDto {
+    #[schema(minimum = 1, maximum = 366)]
+    pub duration_days: i32,
+    #[schema(minimum = 0, maximum = 365)]
+    pub break_days: i32,
+}
+
+impl<'de> Deserialize<'de> for IterationCadenceDto {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Cadence {
+            duration_days: i32,
+            break_days: i32,
+        }
+
+        let Cadence {
+            duration_days,
+            break_days,
+        } = crate::object::deserialize(deserializer)?;
+        Ok(Self {
+            duration_days,
+            break_days,
+        })
+    }
+}
+
+/// A null schedule explicitly disables automatic generation.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct IterationScheduleDto {
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schema(required)]
+    pub schedule: Option<IterationCadenceDto>,
+}
+
 /// Append cycles after the last saved one. The first date is inclusive.
 /// Break days between cycles default to zero.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]

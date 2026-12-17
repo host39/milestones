@@ -1,0 +1,29 @@
+meta {
+  name: 15-05 Anonymous Schedule
+  type: http
+  seq: 6
+}
+
+get {
+  url: {{baseUrl}}/api/v1/projects/018d0000-0000-7000-8000-000000000001/fields/018d0000-0000-7000-8000-000000000002/iterations/schedule
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-schedule
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-schedule
+}
+
+docs {
+  **Endpoint:** GET /api/v1/projects/{projectId}/fields/{fieldId}/iterations/schedule
+
+  **This test verifies:** Reading an iteration schedule requires authentication. The response cannot be cached.
+}

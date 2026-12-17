@@ -43,7 +43,15 @@ pub(super) const COLLECTIONS: &[(&str, &[&str])] = &[
     ),
     (
         "fields",
-        &["projectId", "title", "fieldType", "sortOrder", "unit"],
+        &[
+            "projectId",
+            "title",
+            "fieldType",
+            "sortOrder",
+            "unit",
+            "autoDurationDays",
+            "autoBreakDays",
+        ],
     ),
     (
         "fieldOptions",
@@ -231,7 +239,9 @@ fn valid_field(collection: &str, key: &str, value: &Value) -> bool {
         "archived" => value.is_boolean(),
         "maxItems" | "size" | "sortOrder" | "ordinal" | "durationDays" => value.as_u64().is_some(),
         "rank" => value.as_str().is_some_and(|s| s.parse::<i64>().is_ok()),
-        "color" | "trackedMinutes" => value.is_null() || value.as_u64().is_some(),
+        "color" | "trackedMinutes" | "autoDurationDays" | "autoBreakDays" => {
+            value.is_null() || value.as_u64().is_some()
+        }
         "estimatePoints" | "numberValue" => value.is_null() || value.is_number(),
         "startDate" | "endDate" | "dueDate" | "dateValue" | "firstDate" | "lastDate" => {
             value.is_null()
@@ -432,7 +442,7 @@ pub(super) fn check<'a>(
         .map_err(|_| PreviewError::Data)?;
     parser.end().map_err(|_| PreviewError::Data)?;
     if !state.files.is_empty()
-        || !state.fields.valid_subtask_parents()
+        || !state.fields.complete()
         || !state.tombstones.complete(&state.fields)
         || state
             .selection

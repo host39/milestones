@@ -47,7 +47,8 @@ const COLLECTIONS: &[(&str, &str)] = &[
         records!(
             "project_fields",
             r#"project_id AS "projectId", title, field_type AS "fieldType",
-        sort_order AS "sortOrder", unit"#
+        sort_order AS "sortOrder", unit,
+               auto_duration_days AS "autoDurationDays", auto_break_days AS "autoBreakDays""#
         ),
     ),
     (

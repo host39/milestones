@@ -1,6 +1,7 @@
 //! Serialize membership and definition changes on the live project record.
 //! Read archive state in a fresh statement after waiting for the project lock.
 mod conversion;
+mod generation;
 pub(crate) mod sql;
 
 use crate::repositories::activity::activity_error;
@@ -10,8 +11,8 @@ use futures_util::TryStreamExt;
 use jiff::Timestamp;
 use milestones_core::{
     CapturedTasks, DomainError, DomainResult, Edit, FieldChange, FieldOption, FieldRepository,
-    FieldType, FieldValue, Iteration, IterationBatch, NewField, OptionInput, PaginatedResult,
-    PaginationOptions, ProjectField, Record, TaskFilter,
+    FieldType, FieldValue, Iteration, IterationBatch, IterationSchedule, NewField, OptionInput,
+    PaginatedResult, PaginationOptions, ProjectField, Record, TaskFilter,
 };
 use sqlx::{Pool, Postgres, QueryBuilder, Sqlite, Transaction};
 use std::collections::HashSet;
@@ -222,6 +223,29 @@ macro_rules! field_repository {
                     .map_err(write_error)?
                     .ok_or_else(|| DomainError::not_found("Field", id.to_string()))?;
                 ProjectField::try_from(row)
+            }
+
+            async fn load_schedule(
+                tx: &mut Transaction<'_, $db>,
+                owner: Uuid,
+                project: Uuid,
+                id: Uuid,
+            ) -> DomainResult<Option<IterationSchedule>> {
+                let row: (Option<i32>, Option<i32>) = sqlx::query_as(
+                    "SELECT auto_duration_days, auto_break_days FROM project_fields
+                     WHERE owner_id=$1 AND project_id=$2 AND id=$3",
+                )
+                .bind(owner)
+                .bind(project)
+                .bind(id)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(write_error)?;
+                match row {
+                    (None, None) => Ok(None),
+                    (Some(duration), Some(rest)) => IterationSchedule::new(duration, rest).map(Some),
+                    _ => Err(invalid("incomplete iteration schedule")),
+                }
             }
 
             async fn last_iteration(
@@ -542,6 +566,49 @@ macro_rules! field_repository {
                 tasks: CapturedTasks,
             ) -> DomainResult<ProjectField> {
                 self.convert(project, edit, tasks).await
+            }
+
+            async fn iteration_schedule(
+                &self,
+                owner: Uuid,
+                project: Uuid,
+                id: Uuid,
+            ) -> DomainResult<(i64, Option<IterationSchedule>)> {
+                let mut tx = self.pool.begin_with($read).await.map_err(write_error)?;
+                let field = Self::load_field(&mut tx, owner, project, id).await?;
+                field.require_iterations()?;
+                let schedule = Self::load_schedule(&mut tx, owner, project, id).await?;
+                tx.commit().await.map_err(write_error)?;
+                Ok((field.record().revision(), schedule))
+            }
+
+            async fn set_iteration_schedule(
+                &self,
+                project: Uuid,
+                edit: Edit,
+                schedule: Option<IterationSchedule>,
+            ) -> DomainResult<i64> {
+                let (mut tx, _) = self.begin(edit.owner, project).await?;
+                let field = Self::load_field(&mut tx, edit.owner, project, edit.id).await?;
+                let current = Self::load_schedule(&mut tx, edit.owner, project, edit.id).await?;
+                let last = Self::last_iteration(&mut tx, edit.owner, project, edit.id).await?;
+                let next = field.schedule_revision(edit, current, schedule, last.as_ref())?;
+                if current != schedule {
+                    Self::save_field(&mut tx, edit, &next).await?;
+                    let rows = sqlx::query("UPDATE project_fields SET auto_duration_days=$4, auto_break_days=$5
+                        WHERE owner_id=$1 AND project_id=$2 AND id=$3 AND field_type='iteration'")
+                        .bind(edit.owner)
+                        .bind(project)
+                        .bind(edit.id)
+                        .bind(schedule.map(IterationSchedule::duration_days))
+                        .bind(schedule.map(IterationSchedule::break_days))
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(write_error)?;
+                    check(rows.rows_affected())?;
+                }
+                tx.commit().await.map_err(write_error)?;
+                Ok(next.revision())
             }
 
             async fn iterations(

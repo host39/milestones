@@ -203,7 +203,7 @@ async fn custom_fields(owner: &Client<'_>, project: &str, task: &str) -> String 
     // Cross the restore writer's 256-row batch boundary with real persisted
     // dates. The next batch still needs the previous batch's inclusive end.
     let path = format!("{project}/fields/{sprint}/iterations");
-    for year in 2025..=2029 {
+    for year in (2025..=2028).chain([9998]) {
         let tag = revision(owner, &path).await;
         let added = owner
             .write(
@@ -217,6 +217,16 @@ async fn custom_fields(owner: &Client<'_>, project: &str, task: &str) -> String 
             .await;
         assert_eq!(added.status, StatusCode::CREATED, "{}", added.body);
     }
+    let tag = revision(owner, &path).await;
+    let scheduled = owner
+        .write(
+            "PUT",
+            &format!("{path}/schedule"),
+            Some(&tag),
+            json!({"schedule":{"durationDays":14,"breakDays":2}}),
+        )
+        .await;
+    assert_eq!(scheduled.status, StatusCode::OK);
     set_value(
         owner,
         task,
@@ -503,6 +513,16 @@ async fn deleted_history(owner: &Client<'_>, other: &Client<'_>, actor: Uuid, ro
 async fn visible_fields(destination: &Client<'_>, rows: &Value) {
     inspect_fields(rows);
     assert_eq!(rows["fieldIterations"].as_array().unwrap().len(), 262);
+    let cycle = &rows["fieldIterations"][0];
+    let schedule = format!(
+        "/api/v1/projects/{}/fields/{}/iterations/schedule",
+        cycle["projectId"].as_str().unwrap(),
+        cycle["fieldId"].as_str().unwrap()
+    );
+    assert_eq!(
+        destination.get(&schedule).await.body,
+        json!({"data":{"schedule":{"durationDays":14,"breakDays":2}}})
+    );
     let values = rows["fieldValues"].as_array().unwrap();
     assert_eq!(values.len(), 5);
     for value in values {

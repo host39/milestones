@@ -3,7 +3,8 @@ use uuid::Uuid;
 
 use crate::{
     CapturedTasks, DomainResult, Edit, FieldChange, FieldOption, FieldValue, Iteration,
-    IterationBatch, NewField, OptionInput, PaginatedResult, PaginationOptions, ProjectField,
+    IterationBatch, IterationSchedule, NewField, OptionInput, PaginatedResult, PaginationOptions,
+    ProjectField,
 };
 
 #[async_trait]
@@ -14,6 +15,19 @@ pub trait FieldRepository: Send + Sync {
         edit: Edit,
         tasks: CapturedTasks,
     ) -> DomainResult<ProjectField>;
+
+    async fn iteration_schedule(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        field: Uuid,
+    ) -> DomainResult<(i64, Option<IterationSchedule>)>;
+    async fn set_iteration_schedule(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        schedule: Option<IterationSchedule>,
+    ) -> DomainResult<i64>;
 
     async fn iterations(
         &self,

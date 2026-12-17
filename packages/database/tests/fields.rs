@@ -6,9 +6,9 @@ use crate::common::{TestResult, owners};
 use jiff::Timestamp;
 use milestones_core::{
     ActivityAction, DomainResult, Edit, FieldChange, FieldPatch, FieldService, FieldType,
-    FieldValue, GoalService, Iteration, IterationBatch, NewField, OptionInput, PaginationOptions,
-    ProjectField, ProjectFields, ProjectHeader, ProjectPatch, ProjectService, Record, WorkFields,
-    WorkParent, WorkScope, WorkService,
+    FieldValue, GoalService, Iteration, IterationBatch, IterationSchedule, NewField, OptionInput,
+    PaginationOptions, ProjectField, ProjectFields, ProjectHeader, ProjectPatch, ProjectService,
+    Record, WorkFields, WorkParent, WorkScope, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -1056,6 +1056,7 @@ async fn iterations(
         &items,
     )
     .await?;
+    schedule_changes(fields, id, initial).await?;
     assert_archived_calendar(projects, fields, id, initial, items[0].id).await
 }
 
@@ -1329,6 +1330,47 @@ async fn assert_iteration_names(
             .rename_iteration(project, current, original.id, None)
             .await?,
         (5, (*original).clone())
+    );
+    Ok(())
+}
+
+async fn schedule_changes(fields: &FieldService, project: Uuid, initial: Edit) -> DomainResult<()> {
+    let edit = Edit {
+        expected_revision: 5,
+        at: at(7),
+        ..initial
+    };
+    let next = Some(IterationSchedule::new(14, 2)?);
+    assert_eq!(
+        fields
+            .iteration_schedule(edit.owner, project, edit.id)
+            .await?,
+        (5, None)
+    );
+    assert_eq!(fields.set_iteration_schedule(project, edit, next).await?, 6);
+    assert_eq!(
+        fields
+            .iteration_schedule(edit.owner, project, edit.id)
+            .await?,
+        (6, next)
+    );
+    let clear = Edit {
+        expected_revision: 6,
+        ..edit
+    };
+    assert_eq!(
+        fields.set_iteration_schedule(project, clear, next).await?,
+        6
+    );
+    assert_eq!(
+        fields.set_iteration_schedule(project, clear, None).await?,
+        7
+    );
+    assert_eq!(
+        fields
+            .iteration_schedule(edit.owner, project, edit.id)
+            .await?,
+        (7, None)
     );
     Ok(())
 }

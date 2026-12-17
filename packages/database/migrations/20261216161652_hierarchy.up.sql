@@ -117,6 +117,8 @@ CREATE INDEX projects_goal_idx ON projects (owner_id, goal_id);
 
 CREATE TABLE project_fields (
   sort_order bigint NOT NULL CHECK (sort_order BETWEEN 0 AND 4294967295),
+  auto_duration_days INTEGER,
+  auto_break_days INTEGER,
   id         uuid PRIMARY KEY,
   owner_id   uuid NOT NULL,
   project_id uuid NOT NULL,
@@ -124,6 +126,9 @@ CREATE TABLE project_fields (
   title      text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 160 AND btrim(title) <> ''),
   field_type text NOT NULL CHECK (field_type IN ('text', 'number', 'date', 'single_select', 'iteration')),
   unit       text CHECK (unit IS NULL OR field_type = 'number' AND char_length(unit) BETWEEN 1 AND 16 AND btrim(unit) <> ''),
+  CHECK ((auto_duration_days IS NULL AND auto_break_days IS NULL)
+        OR (field_type = 'iteration' AND auto_duration_days IS NOT NULL AND auto_break_days IS NOT NULL
+            AND auto_duration_days BETWEEN 1 AND 366 AND auto_break_days BETWEEN 0 AND 365)),
   UNIQUE (owner_id, project_id, id),
   UNIQUE (owner_id, project_id, id, field_type),
   FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
@@ -131,6 +136,9 @@ CREATE TABLE project_fields (
 );
 
 CREATE INDEX project_fields_order_idx ON project_fields (owner_id, project_id, sort_order, id);
+
+CREATE INDEX scheduled_fields_idx ON project_fields (owner_id, project_id, id)
+  WHERE auto_duration_days IS NOT NULL;
 
 -- A retired option keeps its ID only while a deleted task still refers to it.
 CREATE TABLE project_field_options (

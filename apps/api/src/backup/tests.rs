@@ -178,7 +178,7 @@ fn scoped_fields() -> Value {
     let field = |n, kind: &str| {
         json!({
             "id":key(n),"createdAt":date,"updatedAt":date,"revision":"1",
-            "projectId":key(1),"fieldType":kind,"title":kind,"sortOrder":n,"unit":null
+            "projectId":key(1),"fieldType":kind,"title":kind,"sortOrder":n,"unit":null,"autoDurationDays":null,"autoBreakDays":null
         })
     };
     rows["fields"] = json!([
@@ -186,6 +186,8 @@ fn scoped_fields() -> Value {
         field(4, "single_select"),
         field(5, "iteration")
     ]);
+    rows["fields"][2]["autoDurationDays"] = json!(14);
+    rows["fields"][2]["autoBreakDays"] = json!(1);
     let option = |n, field, order| {
         json!({
             "id":key(n),"projectId":key(1),"fieldId":key(field),"fieldType":"single_select",
@@ -214,11 +216,38 @@ fn scoped_fields() -> Value {
 }
 
 #[test]
+fn generation_requires_an_iteration_field_and_an_existing_calendar() {
+    let reject = |rows: &Value| {
+        assert_eq!(
+            preview(Cursor::new(package(rows, |_| {}, None))),
+            Err(PreviewError::Data)
+        )
+    };
+    let mut rows = scoped_fields();
+    rows["fields"][0]["autoDurationDays"] = json!(1);
+    rows["fields"][0]["autoBreakDays"] = json!(0);
+    reject(&rows);
+    let mut rows = scoped_fields();
+    rows["fieldValues"] = json!([]);
+    rows["fieldIterations"] = json!([]);
+    reject(&rows);
+    let mut rows = scoped_fields();
+    rows["fields"][2]
+        .as_object_mut()
+        .unwrap()
+        .remove("autoBreakDays");
+    reject(&rows);
+}
+
+#[test]
 fn choices_and_iterations_must_belong_to_the_exported_project_and_field() {
     let original = scoped_fields();
     let check = |data: &Value| preview(Cursor::new(package(data, |_| {}, None)));
     assert_eq!(check(&original).unwrap().tasks, 1);
     for (path, value) in [
+        ("/fields/2/autoDurationDays", Value::Null),
+        ("/fields/2/autoDurationDays", json!(0)),
+        ("/fields/2/autoBreakDays", json!(366)),
         ("/fieldOptions", json!([])),
         ("/fieldOptions/1/sortOrder", json!(0)),
         ("/fieldOptions/1/projectId", json!(key(14))),
@@ -764,9 +793,9 @@ fn roadmap_sources_require_scoped_date_fields() {
     let at = "2024-02-01T00:00:00Z";
     rows["fields"] = json!([
         {"id":key(21),"projectId":key(1),"createdAt":at,"updatedAt":at,"revision":"1",
-         "title":"Kickoff","fieldType":"date","sortOrder":0,"unit":null},
+         "title":"Kickoff","fieldType":"date","sortOrder":0,"unit":null,"autoDurationDays":null,"autoBreakDays":null},
         {"id":key(22),"projectId":key(1),"createdAt":at,"updatedAt":at,"revision":"1",
-         "title":"Launch","fieldType":"date","sortOrder":1,"unit":null}
+         "title":"Launch","fieldType":"date","sortOrder":1,"unit":null,"autoDurationDays":null,"autoBreakDays":null}
     ]);
     rows["views"][0]["layout"] = json!("roadmap");
     rows["views"][0]["roadmapStartFieldId"] = json!(key(21));
@@ -813,7 +842,7 @@ fn check_backup_filter(kind: &str, comparison: &str) {
     let at = "2024-02-01T00:00:00Z";
     rows["fields"] = json!([{
         "id":key(21),"projectId":key(1),"createdAt":at,"updatedAt":at,"revision":"1",
-        "title":"Custom field","fieldType":kind,"sortOrder":0,"unit":null
+        "title":"Custom field","fieldType":kind,"sortOrder":0,"unit":null,"autoDurationDays":null,"autoBreakDays":null
     }]);
     let query = format!("{kind}.{}:{comparison}", key(21));
     rows["views"][0]["taskFilter"] = json!(query);

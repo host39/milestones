@@ -2,6 +2,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::http::header::ETAG;
 use milestones_database::DbPool;
+use milestones_database::repositories::PgFieldRepository;
 use serde_json::{Value, json};
 
 use crate::resources::{Client, FIRST, failure, guarded, sessions};
@@ -26,7 +27,11 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
         unauthorized(&send(router, req).await);
         assert_eq!(path[method]["security"], json!([{"bearerAuth":[]}]));
     }
-    for (suffix, write) in [("options", "put"), ("iterations", "post")] {
+    for (suffix, write) in [
+        ("options", "put"),
+        ("iterations", "post"),
+        ("iterations/schedule", "put"),
+    ] {
         for method in ["get", write] {
             let req = request(&method.to_uppercase(), &format!("{ITEM}/{suffix}"))
                 .body(axum::body::Body::empty())
@@ -701,5 +706,211 @@ async fn conversion_checks_live_values_and_is_idempotent(pool: DbPool) {
     assert_eq!(
         selected.body,
         json!({"data":{"type":"singleSelect","value":blue["id"]}})
+    );
+}
+
+fn cadence() -> Value {
+    json!({"schedule":{"durationDays":7,"breakDays":2}})
+}
+
+async fn enable(owner: &Client<'_>, other: &Client<'_>, calendar: &str, today: &str) -> Value {
+    let path = format!("{calendar}/schedule");
+    let initial = owner.get(&path).await;
+    assert_eq!(initial.body, json!({"data":{"schedule":null}}));
+    assert_eq!(initial.headers[ETAG], FIRST);
+    assert_eq!(other.get(&path).await.status, StatusCode::NOT_FOUND);
+    failure(
+        &owner.write("PUT", &path, Some(FIRST), cadence()).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "EMPTY_CALENDAR",
+    );
+    let existing = owner
+        .write(
+            "POST",
+            calendar,
+            Some(FIRST),
+            json!({"firstDate":today,"durationDays":14,"count":1}),
+        )
+        .await;
+    assert_eq!(existing.status, StatusCode::CREATED);
+    for body in [
+        json!({}),
+        json!({"schedule":[7,2]}),
+        json!({"schedule":{"durationDays":0,"breakDays":2}}),
+        json!({"schedule":{"durationDays":1,"breakDays":366}}),
+    ] {
+        assert_eq!(
+            owner.write("PUT", &path, Some(SECOND), body).await.status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        other
+            .write("PUT", &path, Some(SECOND), cadence())
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let scheduled = owner.write("PUT", &path, Some(SECOND), cadence()).await;
+    assert_eq!(scheduled.body, json!({"data":cadence()}));
+    assert_eq!(scheduled.headers[ETAG], THIRD);
+    failure(
+        &owner
+            .write("PUT", &path, Some(SECOND), json!({"schedule":null}))
+            .await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    existing.body["data"]["iterations"][0].clone()
+}
+
+async fn archive(owner: &Client<'_>, project: &str, archived: bool) {
+    let current = owner.get(project).await;
+    let tag = current.headers[ETAG].to_str().unwrap();
+    let patched = owner
+        .write("PATCH", project, Some(tag), json!({"archived":archived}))
+        .await;
+    assert_eq!(patched.status, StatusCode::OK);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn scheduled_cycles_are_scoped_and_idempotent(pool: DbPool) {
+    let (router, user, root) = sessions(pool.clone()).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let parent = project(&owner).await;
+    let (field, created) = create_item(
+        &owner,
+        &format!("{parent}/fields"),
+        FIRST,
+        json!({"title":"Sprint","type":"iteration"}),
+    )
+    .await;
+    let (task, _) = create_item(
+        &owner,
+        &format!("{parent}/tasks"),
+        SECOND,
+        json!({"title":"Assigned"}),
+    )
+    .await;
+    let calendar = format!("{field}/iterations");
+    let today: String = sqlx::query_scalar("SELECT to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD')")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let saved = enable(&owner, &other, &calendar, &today).await;
+    let path = format!("{task}/fields/{}", data(&created, "id"));
+    let assignment = json!({"type":"iteration","value":saved["id"]});
+    assert_eq!(
+        owner
+            .write("PUT", &path, Some(FIRST), assignment.clone())
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let fields = PgFieldRepository::new(pool);
+    archive(&owner, &parent, true).await;
+    assert_eq!(fields.generate_iterations().await.unwrap(), 0);
+    archive(&owner, &parent, false).await;
+    let before = owner.get("/api/v1/changes").await.body;
+    let (a, b) = tokio::join!(fields.generate_iterations(), fields.generate_iterations());
+    assert_eq!(a.unwrap() + b.unwrap(), 1);
+    let after = owner.get("/api/v1/changes").await.body;
+    assert_ne!(before, after);
+    assert_eq!(fields.generate_iterations().await.unwrap(), 0);
+    assert_eq!(owner.get("/api/v1/changes").await.body, after);
+    let list = owner.get(&calendar).await;
+    assert_eq!(list.headers[ETAG], FOURTH);
+    assert_eq!(list.body["total"], 2);
+    assert_eq!(list.body["items"][0], saved);
+    let future = &list.body["items"][1];
+    let day: jiff::civil::Date = today.parse().unwrap();
+    assert_eq!(
+        future["firstDate"],
+        day.checked_add(jiff::Span::new().days(16))
+            .unwrap()
+            .to_string()
+    );
+    assert_eq!(future["durationDays"], 7);
+    assert_eq!(future["ordinal"], 2);
+    assert_eq!(owner.get(&path).await.body, json!({"data":assignment}));
+    let disabled = owner
+        .write(
+            "PUT",
+            &format!("{calendar}/schedule"),
+            Some(FOURTH),
+            json!({"schedule":null}),
+        )
+        .await;
+    assert_eq!(disabled.body, json!({"data":{"schedule":null}}));
+    assert_eq!(owner.get(&calendar).await.body, list.body);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn retired_and_disabled_calendars_do_not_generate(pool: DbPool) {
+    let (router, user, _) = sessions(pool.clone()).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let parent = project(&owner).await;
+    for (revision, retire) in [(FIRST, false), (SECOND, true)] {
+        let (field, _) = create_item(
+            &owner,
+            &format!("{parent}/fields"),
+            revision,
+            json!({"title":format!("Cycle {retire}"),"type":"iteration"}),
+        )
+        .await;
+        let calendar = format!("{field}/iterations");
+        let path = format!("{calendar}/schedule");
+        let saved = owner
+            .write(
+                "POST",
+                &calendar,
+                Some(FIRST),
+                json!({"firstDate":"2000-01-01","durationDays":1,"count":1}),
+            )
+            .await;
+        assert_eq!(saved.status, StatusCode::CREATED);
+        assert_eq!(
+            owner
+                .write("PUT", &path, Some(SECOND), cadence())
+                .await
+                .status,
+            StatusCode::OK
+        );
+        if retire {
+            assert_eq!(
+                owner
+                    .write("DELETE", &field, Some(THIRD), Value::Null)
+                    .await
+                    .status,
+                StatusCode::NO_CONTENT
+            );
+        } else {
+            assert_eq!(
+                owner
+                    .write("PUT", &path, Some(THIRD), json!({"schedule":null}))
+                    .await
+                    .status,
+                StatusCode::OK
+            );
+        }
+    }
+    assert_eq!(
+        PgFieldRepository::new(pool)
+            .generate_iterations()
+            .await
+            .unwrap(),
+        0
     );
 }
