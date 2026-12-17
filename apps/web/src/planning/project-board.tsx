@@ -1,5 +1,6 @@
 import type { TaskDto, ViewDto } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
+import type { LaneLimit } from "@web/planning/board-limits";
 import type { BoardColumns, usePlanning } from "@web/planning/data";
 import { taskStatus } from "@web/planning/lists";
 import { type OrderProps, taskPlacement, useTaskOrder } from "@web/planning/task-order";
@@ -41,7 +42,7 @@ function taskCard(
   );
 }
 
-export function ProjectBoard(props: OrderProps) {
+export function ProjectBoard(props: OrderProps & { laneLimit: LaneLimit }) {
   const { view, tasks, archived, filtered } = props;
   const { busy, move, notice } = useTaskOrder(props);
   const items = tasks.map((task) => ({
@@ -59,6 +60,9 @@ export function ProjectBoard(props: OrderProps) {
       <Board
         items={items}
         busy={busy}
+        laneLimit={(lane, name) =>
+          props.laneLimit({ kind: "status", status: statuses[lane] }, name)
+        }
         sorted={view.sort.length > 0}
         move={
           archived || filtered
@@ -92,6 +96,7 @@ type ColumnCard = {
 export function CustomColumnBoard(
   props: Pick<OrderProps, "view" | "edit" | "archived" | "disabled" | "filtered" | "refresh"> & {
     board: BoardColumns;
+    laneLimit: LaneLimit;
     moveColumn: ReturnType<typeof usePlanning>["moveColumn"];
   }
 ) {
@@ -146,6 +151,9 @@ export function CustomColumnBoard(
         columns={columns}
         columnOf={(item) => item.columnId ?? noValue}
         label={(id) => names.get(id) ?? "No Value"}
+        laneLimit={(id, name) =>
+          props.laneLimit(id === noValue ? { kind: "unassigned" } : { kind: board.type, id }, name)
+        }
         busy={busy}
         move={
           archived || filtered || view.sort.length

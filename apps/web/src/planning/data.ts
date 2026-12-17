@@ -6,9 +6,12 @@ import type {
   MoveTaskRequest,
   PatchTaskRequest,
   ProjectDto,
+  ReplaceWipLimitsRequest,
   RoadmapTaskDto,
   TaskDto,
   ViewDto,
+  WipLaneDto,
+  WipStatusDto,
 } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import {
@@ -22,10 +25,12 @@ import {
   listRoadmapTasks,
   listViews,
   listViewTasks,
+  listWipLimits,
   moveViewColumn,
   moveViewTask,
   PlanningDataError,
   patchTask,
+  replaceWipLimits,
   setRoadmapTaskDates,
   type TaskSelection,
 } from "@web/api/planning";
@@ -42,6 +47,18 @@ export type BoardColumns = Pick<BoardTasksDto, "fieldId" | "fieldRevision" | "it
   columns: { id: string; name: string }[];
 };
 export type BoardData = BoardColumns | "unsupported";
+export type WipData = ReadonlyMap<string, WipStatusDto> | "unavailable";
+
+export function wipLaneKey(lane: WipLaneDto) {
+  switch (lane.kind) {
+    case "status":
+      return lane.status;
+    case "unassigned":
+      return lane.kind;
+    default:
+      return lane.id;
+  }
+}
 
 // Offset pagination can skip or repeat rows if another client changes the list.
 async function collect<T extends { id: string }>(read: ReadPage<T>, signal: AbortSignal) {
@@ -114,12 +131,17 @@ async function load(
     : { tasks: [] };
   if (tasks.some((task) => task.projectId !== projectId || task.parentTaskId !== null))
     throw new PlanningDataError();
+  const wip =
+    view?.layout === "board" && !filterError && board !== "unsupported"
+      ? await readWip(view, board, override, signal)
+      : undefined;
   return {
     goals,
     projects,
     project,
     tasks,
     board,
+    wip,
     roadmapTasks,
     roadmapDependencies,
     views,
@@ -232,6 +254,32 @@ async function loadTasks(
     )
       return { tasks: [], filterError: error };
     throw error;
+  }
+}
+
+async function readWip(
+  view: ViewDto,
+  board: BoardColumns | undefined,
+  filter: string | undefined,
+  signal: AbortSignal
+): Promise<WipData> {
+  try {
+    const items = await listWipLimits(view, filter, signal);
+    const columns = new Set(board?.columns.map(({ id }) => id));
+    const limits = new Map<string, WipStatusDto>();
+    for (const item of items) {
+      const { lane } = item;
+      const key = wipLaneKey(lane);
+      const valid = board
+        ? lane.kind === "unassigned" || (lane.kind === board.type && columns.has(lane.id))
+        : lane.kind === "status";
+      if (!valid || limits.has(key)) throw new PlanningDataError();
+      limits.set(key, item);
+    }
+    return limits;
+  } catch (error) {
+    if (signal.aborted || unauthorized(error)) throw error;
+    return "unavailable";
   }
 }
 
@@ -397,17 +445,13 @@ export function usePlanning(
     };
   }, [failedReads, invalidated, pauseLiveRefresh, status]);
 
-  async function saveTaskChange(
-    task: TaskDto,
-    operation: (signal: AbortSignal) => Promise<unknown>
-  ) {
+  async function saveChange(operation: (signal: AbortSignal) => Promise<unknown>) {
     if (
       pending.current ||
       status !== "ready" ||
       data?.project?.archived !== false ||
       data.override !== override ||
-      data.filterError ||
-      task.projectId !== projectId
+      data.filterError
     )
       return;
     const request = new AbortController();
@@ -423,6 +467,32 @@ export function usePlanning(
       return { error };
     }
     if (!request.signal.aborted) await refresh();
+  }
+
+  function saveTaskChange(task: TaskDto, operation: (signal: AbortSignal) => Promise<unknown>) {
+    if (task.projectId === projectId) return saveChange(operation);
+  }
+
+  function saveLimits(
+    view: ViewDto,
+    snapshot: ReadonlyMap<string, WipStatusDto>,
+    input: ReplaceWipLimitsRequest
+  ) {
+    if (
+      pending.current ||
+      status !== "ready" ||
+      data?.project?.archived !== false ||
+      data.override !== override ||
+      data.filterError ||
+      received.current !== covered.current ||
+      view !== data.view ||
+      view.id !== viewId ||
+      view.projectId !== projectId ||
+      view.layout !== "board" ||
+      data.wip !== snapshot
+    )
+      return { error: new PlanningDataError() };
+    return saveChange((signal) => replaceWipLimits(view, input, signal));
   }
 
   async function changeTask(task: TaskDto, changes: PatchTaskRequest) {
@@ -473,5 +543,7 @@ export function usePlanning(
     changeRoadmapDates,
     moveTask,
     moveColumn,
+    saveLimits,
+    wip: data?.view?.id === viewId && data?.override === override ? data?.wip : undefined,
   };
 }

@@ -1,6 +1,7 @@
 import type { ProjectDto, RoadmapTaskDto, TaskDto, ViewDto } from "@milestones/contracts";
 import type { ApiError } from "@web/api/errors";
-import type { BoardData, usePlanning } from "@web/planning/data";
+import { BoardLimits } from "@web/planning/board-limits";
+import type { BoardData, usePlanning, WipData } from "@web/planning/data";
 import { taskStatus } from "@web/planning/lists";
 import { CustomColumnBoard, ProjectBoard } from "@web/planning/project-board";
 import { ProjectTable } from "@web/planning/project-table";
@@ -18,6 +19,8 @@ type Props = {
   project: ProjectDto;
   tasks?: TaskDto[];
   board?: BoardData;
+  wip?: WipData;
+  saveLimits: ReturnType<typeof usePlanning>["saveLimits"];
   roadmapTasks?: RoadmapTaskDto[];
   roadmapDependencies?: ReadonlyMap<string, string[]>;
   views: ViewDto[];
@@ -60,6 +63,8 @@ export function ProjectViews({
   project,
   tasks,
   board,
+  wip,
+  saveLimits,
   roadmapTasks,
   roadmapDependencies,
   views,
@@ -132,7 +137,7 @@ export function ProjectViews({
       {view &&
         tasks &&
         !filterError &&
-        (filter && !tasks.length && !board ? (
+        (filter && !tasks.length && view.layout !== "board" ? (
           <p className="empty">No tasks match this filter.</p>
         ) : (
           <ProjectLayout
@@ -141,6 +146,8 @@ export function ProjectViews({
             disabled={disabled}
             tasks={tasks}
             board={board}
+            wip={wip}
+            saveLimits={saveLimits}
             roadmapTasks={roadmapTasks}
             roadmapDependencies={roadmapDependencies}
             edit={edit}
@@ -176,6 +183,8 @@ function ProjectLayout({
   disabled,
   tasks,
   board,
+  wip,
+  saveLimits,
   roadmapTasks,
   roadmapDependencies,
   edit,
@@ -194,6 +203,8 @@ function ProjectLayout({
   | "moveTask"
   | "moveColumn"
   | "board"
+  | "wip"
+  | "saveLimits"
   | "refresh"
   | "roadmapTasks"
   | "roadmapDependencies"
@@ -249,26 +260,54 @@ function ProjectLayout({
       />
     );
   }
-  if (view.layout === "board" && view.boardColumnFieldId) {
-    if (board === "unsupported")
+  if (view.layout === "board") {
+    const custom = view.boardColumnFieldId ? board : undefined;
+    if (custom === "unsupported")
       return <p className="empty">This Board’s column field is unavailable here.</p>;
-    if (!board) return null;
+    if (view.boardColumnFieldId && custom?.fieldId !== view.boardColumnFieldId) return null;
     return (
-      <CustomColumnBoard
+      <BoardLimits
+        key={view.id}
         view={view}
-        board={board}
+        wip={wip}
+        saveLimits={saveLimits}
         archived={archived}
         disabled={disabled}
-        edit={edit}
-        moveColumn={moveColumn}
         refresh={refresh}
-        filtered={filtered}
-      />
+      >
+        {(laneLimit) =>
+          custom ? (
+            <CustomColumnBoard
+              view={view}
+              board={custom}
+              archived={archived}
+              disabled={disabled}
+              edit={edit}
+              moveColumn={moveColumn}
+              refresh={refresh}
+              filtered={filtered}
+              laneLimit={laneLimit}
+            />
+          ) : (
+            <ProjectBoard
+              view={view}
+              tasks={tasks}
+              edit={edit}
+              moveTask={moveTask}
+              changeTask={changeTask}
+              refresh={refresh}
+              archived={archived}
+              disabled={disabled}
+              filtered={filtered}
+              laneLimit={laneLimit}
+            />
+          )
+        }
+      </BoardLimits>
     );
   }
-  const Layout = view.layout === "board" ? ProjectBoard : ProjectTable;
   return (
-    <Layout
+    <ProjectTable
       view={view}
       tasks={tasks}
       edit={edit}

@@ -509,3 +509,60 @@ test("rejects a later calendar page with a stale field revision and unknown lane
   await expect(page.locator("[data-board-column] h2")).toHaveText(["No Value 1"]);
   expect(state.moves).toEqual([]);
 });
+
+test("shows typed single-select, iteration, and No Value limits in saved Boards", async ({
+  page,
+}) => {
+  const { server, state } = await setupColumns(page);
+  let unassignedMaximum = 0;
+  await page.route(`${boardPath}/wip-limits`, (route) => {
+    const request = route.request();
+    const isIteration = state.selected === iteration;
+    const lane = isIteration
+      ? { kind: "iteration", id: past }
+      : { kind: "singleSelect", id: review };
+    const unassigned = { kind: "unassigned" };
+    const limits = [
+      { lane, maxItems: 1, count: 2, warning: true },
+      { lane: unassigned, maxItems: unassignedMaximum, count: 1, warning: 1 > unassignedMaximum },
+    ];
+    if (request.method() === "GET")
+      return route.fulfill({
+        json: { items: limits, total: 2 },
+        headers: { ETag: `"${server.revision}"` },
+      });
+    expect(request.method()).toBe("PUT");
+    expect(request.headers()["if-match"]).toBe(`"${server.revision}"`);
+    expect(request.postDataJSON()).toEqual({
+      limits: [
+        { lane, maxItems: 1 },
+        { lane: unassigned, maxItems: 5 },
+      ],
+    });
+    unassignedMaximum = 5;
+    server.revision = nextRevision(server.revision);
+    return route.fulfill({ status: 204, headers: { ETag: `"${server.revision}"` } });
+  });
+  await page.goto(url);
+  await expect(lane(page, "Review").getByRole("heading")).toHaveText("Review 2 / 1");
+  await expect(lane(page, "No Value").getByRole("heading")).toHaveText("No Value 1 / 0");
+
+  state.selected = iteration;
+  state.rows = [
+    { task, columnId: null },
+    { task: companion, columnId: past },
+    { task: finished, columnId: past },
+  ];
+  await page.reload();
+  await expect(lane(page, "Pilot").getByRole("heading")).toHaveText("Pilot 2 / 1");
+  await lane(page, "No Value").getByRole("button", { name: "Edit Limit for No Value" }).click();
+  const dialog = page.getByRole("dialog", { name: "Limit for No Value" });
+  await dialog.getByLabel("Work-in-Progress Limit").fill("5");
+  const written = page.waitForRequest(
+    (request) => request.method() === "PUT" && request.url().endsWith("/wip-limits")
+  );
+  await dialog.getByRole("button", { name: "Save Limit" }).click();
+  await written;
+  await expect(dialog).toHaveCount(0);
+  await expect(lane(page, "No Value").getByRole("heading")).toHaveText("No Value 1 / 5");
+});

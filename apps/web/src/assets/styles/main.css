@@ -175,6 +175,8 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
   .planning .board[data-scroll-columns="true"] > .board-column { flex: 1 0 16rem; margin-top: 0; }
 }
 .board-column { min-height: 23rem; display: flex; flex-direction: column; gap: 0.54rem; background: var(--side); border: 1px solid var(--ms-line); border-radius: 9px; padding: 0.56rem; }
+.board-lane-heading { display: flex; justify-content: space-between; align-items: flex-start; }
+.board-lane-heading .count { white-space: nowrap; }
 .board-column h2 { display: flex; gap: 0.36rem; align-items: center; font-size: 0.9rem; padding: 0.15rem 0.28rem; }
 .wip { margin: 0; }
 .board-stack { min-height: 3rem; display: grid; gap: 0.5rem; }

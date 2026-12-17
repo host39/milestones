@@ -24,7 +24,9 @@ import {
   patchTaskRequestSchema,
   patchViewRequestSchema,
   projectSchema,
+  type ReplaceWipLimitsRequest,
   type RoadmapDatesDto,
+  replaceWipLimitsSchema,
   roadmapDatesSchema,
   roadmapTaskSchema,
   type TaskDto,
@@ -32,6 +34,7 @@ import {
   type ViewDto,
   viewAggregatesSchema,
   viewSchema,
+  wipStatusSchema,
 } from "@milestones/contracts";
 import { type BrowserOptions, browserFetch } from "@web/api/browser";
 import { readError } from "@web/api/errors";
@@ -68,6 +71,7 @@ const taskList = listResponseSchema(taskSchema);
 const roadmapList = listResponseSchema(roadmapTaskSchema);
 const iterationList = listResponseSchema(iterationSchema);
 const fieldList = listResponseSchema(fieldChoiceSchema);
+const wipList = listResponseSchema(wipStatusSchema);
 const boardDetails = detailsResponseSchema(boardTasksSchema);
 const viewList = listResponseSchema(viewSchema);
 const goalDetails = detailsResponseSchema(goalSchema);
@@ -216,6 +220,36 @@ export async function listBoardTasks(
   const { data } = await decode(response, boardDetails);
   if (view.boardColumnFieldId !== data.fieldId) throw new PlanningDataError();
   return data;
+}
+
+export async function listWipLimits(
+  view: ViewVersion,
+  filter: string | undefined,
+  signal: AbortSignal
+) {
+  const query = filter === undefined ? "" : `?${new URLSearchParams({ filter })}`;
+  const response = await planningResponse(`${viewPath(view)}/wip-limits${query}`, { signal });
+  if (response.headers.get("ETag") !== viewETag(view)) throw new PlanningDataError();
+  const { items, total } = await decode(response, wipList);
+  if (items.length !== total || total > 100) throw new PlanningDataError();
+  return items;
+}
+
+export async function replaceWipLimits(
+  view: ViewVersion,
+  input: ReplaceWipLimitsRequest,
+  signal: AbortSignal
+) {
+  await planningResponse(
+    `${viewPath(view)}/wip-limits`,
+    {
+      method: "PUT",
+      ifMatch: viewETag(view),
+      body: replaceWipLimitsSchema.parse(input),
+      signal,
+    },
+    204
+  );
 }
 
 export async function listProjectTaskDependencies(

@@ -39,6 +39,7 @@ import type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 import type { ProjectDto } from "@contracts/generated/ProjectDto";
 import type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
+import type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLimitsRequest";
 import type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
 import type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 import type { RootResponse } from "@contracts/generated/RootResponse";
@@ -46,6 +47,7 @@ import type { TaskDto } from "@contracts/generated/TaskDto";
 import type { ViewAggregatesDto } from "@contracts/generated/ViewAggregatesDto";
 import type { ViewDto } from "@contracts/generated/ViewDto";
 import type { WeightedProgressDto } from "@contracts/generated/WeightedProgressDto";
+import type { WipStatusDto } from "@contracts/generated/WipStatusDto";
 import { z } from "zod";
 
 export type { AggregateGroupDto } from "@contracts/generated/AggregateGroupDto";
@@ -89,6 +91,7 @@ export type { ProjectDto } from "@contracts/generated/ProjectDto";
 export type { ProjectStatusDto } from "@contracts/generated/ProjectStatusDto";
 export type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
+export type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLimitsRequest";
 export type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
 export type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 export type { RootResponse } from "@contracts/generated/RootResponse";
@@ -101,6 +104,9 @@ export type { ViewAggregatesDto } from "@contracts/generated/ViewAggregatesDto";
 export type { ViewDto } from "@contracts/generated/ViewDto";
 export type { ViewLayoutDto } from "@contracts/generated/ViewLayoutDto";
 export type { WeightedProgressDto } from "@contracts/generated/WeightedProgressDto";
+
+export type { WipLaneDto } from "@contracts/generated/WipLaneDto";
+export type { WipStatusDto } from "@contracts/generated/WipStatusDto";
 
 export const REQUEST_ID_HEADER = "X-Request-Id";
 
@@ -432,6 +438,28 @@ export const moveBoardTaskRequestSchema = z
   .refine(
     ({ previousId, nextId }) => !previousId || previousId !== nextId
   ) satisfies z.ZodType<MoveBoardTaskRequest>;
+
+const wipLane = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("status"), status: taskStatus }),
+  z.strictObject({ kind: z.literal("singleSelect"), id: record.id }),
+  z.strictObject({ kind: z.literal("iteration"), id: record.id }),
+  z.strictObject({ kind: z.literal("unassigned") }),
+]);
+export const wipLimitSize = z.number().int().min(0).max(100_000);
+const wipLimit = z.strictObject({ lane: wipLane, maxItems: wipLimitSize });
+
+export const wipStatusSchema = wipLimit
+  .extend({
+    count: z.number().int().nonnegative(),
+    warning: z.boolean(),
+  })
+  .refine(
+    ({ count, maxItems, warning }) => warning === count > maxItems
+  ) satisfies z.ZodType<WipStatusDto>;
+
+export const replaceWipLimitsSchema = z.strictObject({
+  limits: z.array(wipLimit).max(100),
+}) satisfies z.ZodType<ReplaceWipLimitsRequest>;
 
 export const taskSchema = taskFields
   .extend({
