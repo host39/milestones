@@ -8,14 +8,14 @@ import { lazy, useCallback, useEffect, useRef, useState } from "react";
 const Planning = lazy(() => import("@web/planning/page"));
 
 const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
-type State =
-  Awaited<ReturnType<typeof current>> | { kind: "loading" } | { kind: "error"; message: string };
+type Verified = NonNullable<Awaited<ReturnType<typeof current>>>;
+type State = Verified | { kind: "loading" } | { kind: "error"; message: string };
 
 function sessionError(error: unknown) {
   return error instanceof AuthError && error.status === 429 ? error.message : messages.unavailable;
 }
 
-function sessionState(result: Awaited<ReturnType<typeof current>>, confirm: boolean): State {
+function sessionState(result: Verified, confirm: boolean): State {
   return confirm && result.kind === "guest"
     ? { kind: "error", message: messages.unconfirmed }
     : result;
@@ -35,12 +35,17 @@ export function Session() {
       foreground.current = version;
       setError(false);
     }
+    let denied = false;
     try {
-      const result = await current();
-      if (version !== revision.current) return;
-      setState(sessionState(result, confirm));
+      const result = await current(() => {
+        if (version !== revision.current) return false;
+        denied = true;
+        setState({ kind: "loading" });
+        return true;
+      });
+      if (result && version === revision.current) setState(sessionState(result, confirm));
     } catch (error) {
-      if (version !== revision.current || background) return;
+      if (version !== revision.current || (background && !denied)) return;
       setState({ kind: "error", message: sessionError(error) });
     } finally {
       if (foreground.current === version) foreground.current = undefined;

@@ -274,7 +274,6 @@ test("recovers from terminal stream errors without dropping the signed-in worksp
 test("keeps a foreground session expiry authoritative during a terminal stream error", async ({
   page,
 }) => {
-  await observeStream(page);
   const releaseStream = Promise.withResolvers<void>();
   const setupStarted = Promise.withResolvers<void>();
   const releaseSetup = Promise.withResolvers<void>();
@@ -307,11 +306,113 @@ test("keeps a foreground session expiry authoritative during a terminal stream e
     await expect(button(page, task.title)).toBeVisible();
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await setupStarted.promise;
+    await expect(button(page, task.title)).toHaveCount(0);
     releaseStream.resolve();
-    await expect(page.locator("html")).toHaveAttribute("data-stream-failures", "1");
     releaseSetup.resolve();
     await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
     expect(checks).toBe(2);
+  } finally {
+    releaseStream.resolve();
+    releaseSetup.resolve();
+  }
+});
+
+for (const denial of [401, 403]) {
+  test(`clears planning after a background session check returns ${denial}`, async ({ page }) => {
+    const releaseStream = Promise.withResolvers<void>();
+    const releaseSetup = Promise.withResolvers<void>();
+    const setupStarted = Promise.withResolvers<void>();
+    let checks = 0;
+    let setupChecks = 0;
+    await page.route("**/web/api/auth/me", (route) =>
+      route.fulfill(++checks === 1 ? { json: { data: user } } : { status: denial })
+    );
+    await page.route("**/web/api/auth/setup", async (route) => {
+      setupChecks++;
+      setupStarted.resolve();
+      await releaseSetup.promise;
+      return route.fulfill({ status: 503 });
+    });
+    await page.route("**/web/api/v1/changes/stream", async (route) => {
+      await releaseStream.promise;
+      return route.fulfill({ status: 503 });
+    });
+    await page.route(viewTasksPath, (route) => route.fulfill(taskList([task])));
+    const planningTask = button(page, task.title);
+    try {
+      await page.goto(view);
+      await expect(planningTask).toBeVisible();
+      releaseStream.resolve();
+      if (denial === 401) {
+        await setupStarted.promise;
+        await expect(planningTask).toHaveCount(0);
+        await expect(page.getByRole("status")).toHaveText("Checking your session…");
+      }
+      releaseSetup.resolve();
+      await expect(page.getByRole("alert")).toContainText("sign-in service");
+      await expect(planningTask).toHaveCount(0);
+      expect(setupChecks).toBe(denial === 401 ? 1 : 0);
+    } finally {
+      releaseStream.resolve();
+      releaseSetup.resolve();
+    }
+  });
+}
+
+test("ignores setup from a denied session superseded by another account", async ({ page }) => {
+  const releaseStream = Promise.withResolvers<void>();
+  const releaseSetup = Promise.withResolvers<void>();
+  const setupStarted = Promise.withResolvers<void>();
+  const next = {
+    ...user,
+    id: "01994860-38b2-7123-8316-78234be12237",
+    username: "robin",
+    displayName: "Robin Li",
+  };
+  let checks = 0;
+  await page.route("**/web/api/auth/me", (route) => {
+    if (++checks === 1) return route.fulfill({ json: { data: user } });
+    if (checks === 2) return route.fulfill({ status: 401 });
+    return route.fulfill({ json: { data: next } });
+  });
+  await page.route("**/web/api/auth/setup", async (route) => {
+    setupStarted.resolve();
+    await releaseSetup.promise;
+    return route.fulfill({
+      json: {
+        data: {
+          needsSetup: false,
+          methods: ["password"],
+          registration: "off",
+          passwordRecovery: false,
+        },
+      },
+    });
+  });
+  await page.route("**/web/api/v1/changes/stream", async (route) => {
+    await releaseStream.promise;
+    return route.fulfill({ status: 503 });
+  });
+  try {
+    await page.goto(view);
+    await expect(button(page, "Casey Chen menu")).toBeVisible();
+    releaseStream.resolve();
+    await setupStarted.promise;
+    await expect(button(page, "Casey Chen menu")).toHaveCount(0);
+    await page.evaluate(() => {
+      const channel = new BroadcastChannel("milestones.session");
+      channel.postMessage("changed");
+      channel.close();
+    });
+    const account = button(page, "Robin Li menu");
+    await expect(account).toBeVisible();
+    const finished = page.waitForEvent("requestfinished", (request) =>
+      request.url().endsWith("/web/api/auth/setup")
+    );
+    releaseSetup.resolve();
+    await finished;
+    await expect(account).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Sign In" })).toHaveCount(0);
   } finally {
     releaseStream.resolve();
     releaseSetup.resolve();

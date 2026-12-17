@@ -49,13 +49,16 @@ export async function request(path: string, body?: object) {
   return response;
 }
 
-export async function current() {
+export async function current(onDenial: () => boolean) {
   try {
     const response = await request(authRoutes.me);
     const { data } = userBodySchema.parse(await response.json());
     return { kind: "account", user: data } as const;
   } catch (error) {
-    if (!(error instanceof AuthError && error.status === 401)) throw error;
+    if (!(error instanceof AuthError && (error.status === 401 || error.status === 403)))
+      throw error;
+    if (!onDenial()) return;
+    if (error.status === 403) throw error;
   }
   const response = await request(authRoutes.setup);
   const { data } = setupStatusBodySchema.parse(await response.json());
