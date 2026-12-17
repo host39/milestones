@@ -34,7 +34,7 @@ pub(super) struct Selection {
     projects: HashSet<Uuid>,
     goals: HashSet<Uuid>,
     linked: HashSet<Uuid>,
-    work: HashMap<Uuid, Uuid>,
+    work: HashMap<Uuid, (Uuid, &'static str)>,
     labels: HashMap<Uuid, Option<Uuid>>,
     shared: HashSet<Uuid>,
     views: HashMap<Uuid, Uuid>,
@@ -45,6 +45,14 @@ impl Selection {
         Self {
             projects: projects.ids().iter().copied().collect(),
             ..Self::default()
+        }
+    }
+
+    fn target_kind(&self, target: Uuid) -> Option<&'static str> {
+        if self.projects.contains(&target) {
+            Some("project")
+        } else {
+            self.work.get(&target).map(|(_, kind)| *kind)
         }
     }
 
@@ -62,9 +70,9 @@ impl Selection {
                 }
             }
             "dependencies" => {
-                for key in ["blockerId", "blockedId"] {
+                for (key, kind) in [("blockerId", "blockerKind"), ("blockedId", "blockedKind")] {
                     let target = id(row[key].as_str()?)?;
-                    if !self.projects.contains(&target) && !self.work.contains_key(&target) {
+                    if self.target_kind(target)? != row[kind].as_str()? {
                         return None;
                     }
                 }
@@ -72,10 +80,8 @@ impl Selection {
             "activity" => {
                 let target = id(row["recordId"].as_str()?)?;
                 return match row["kind"].as_str()? {
-                    "project" => self.projects.contains(&target),
                     "goal" => self.goals.contains(&target),
-                    "task" | "subtask" => self.work.contains_key(&target),
-                    _ => false,
+                    kind => self.target_kind(target)? == kind,
                 }
                 .then_some(());
             }
@@ -96,7 +102,12 @@ impl Selection {
         }
         match name {
             "tasks" => {
-                self.work.insert(id(row["id"].as_str()?)?, project);
+                let kind = if row["parentId"].is_null() {
+                    "task"
+                } else {
+                    "subtask"
+                };
+                self.work.insert(id(row["id"].as_str()?)?, (project, kind));
             }
             "views" => {
                 self.views.insert(id(row["id"].as_str()?)?, project);
@@ -105,7 +116,8 @@ impl Selection {
                 self.labels.insert(id(row["id"].as_str()?)?, Some(project));
             }
             "labelAssignments" | "attachments" => {
-                if self.work.get(&id(row["workId"].as_str()?)?) != Some(&project) {
+                let &(owner_project, kind) = self.work.get(&id(row["workId"].as_str()?)?)?;
+                if owner_project != project || kind != row["workKind"].as_str()? {
                     return None;
                 }
                 if name == "labelAssignments" {
@@ -120,7 +132,7 @@ impl Selection {
                 let view = id(row["viewId"].as_str()?)?;
                 let task = id(row["taskId"].as_str()?)?;
                 return (self.views.get(&view) == Some(&project)
-                    && self.work.get(&task) == Some(&project))
+                    && self.work.get(&task) == Some(&(project, "task")))
                 .then_some(());
             }
             _ => {}

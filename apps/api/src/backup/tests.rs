@@ -324,6 +324,17 @@ fn selection_rejects_dangling_goals_and_dependencies() {
         "blockerId":key(1),"blockerKind":"project","blockedId":key(2),"blockedKind":"task"
     }]);
     assert!(check(&rows).is_ok());
+    rows["dependencies"][0]["blockerKind"] = json!("task");
+    assert_eq!(check(&rows), Err(PreviewError::Data));
+    rows["dependencies"][0]["blockerKind"] = json!("project");
+    rows["dependencies"][0]["blockedKind"] = json!("subtask");
+    assert_eq!(check(&rows), Err(PreviewError::Data));
+    let mut subtask = rows["tasks"][0].clone();
+    subtask["id"] = json!(key(52));
+    subtask["parentId"] = json!(key(2));
+    rows["tasks"].as_array_mut().unwrap().push(subtask);
+    rows["dependencies"][0]["blockedId"] = json!(key(52));
+    assert!(check(&rows).is_ok());
     rows["dependencies"][0]["blockedId"] = json!(key(51));
     assert_eq!(check(&rows), Err(PreviewError::Data));
 }
