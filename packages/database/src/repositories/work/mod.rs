@@ -10,7 +10,7 @@ use milestones_core::{
     Activity, DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, Progress,
     Record, TaskBatch, TaskStatus, WorkHeader, WorkParent, WorkRepository, WorkScope, title_key,
 };
-use sqlx::{Pool, Postgres, Sqlite, Transaction};
+use sqlx::{Pool, Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::activity::{ActivityReader, CASCADE, activity_error};
@@ -20,7 +20,7 @@ use crate::repositories::labels::LabelCascade;
 use crate::repositories::projects;
 use crate::repositories::record::{HeaderRow, stale, validate_create, validate_save};
 use crate::repositories::search::SearchWriter;
-use crate::repositories::work::row::{ProjectProgress, Totals};
+use crate::repositories::work::row::{PlanningRow, ProjectProgress, Totals};
 pub(crate) use crate::repositories::work::row::{WorkRow, parse_status, priority, status};
 
 fn write_error(error: sqlx::Error) -> DomainError {
@@ -74,7 +74,7 @@ macro_rules! bind_item {
 }
 
 macro_rules! work_repository {
-    ($name:ident,$db:ty,$begin:literal) => {
+    ($name:ident,$db:ty,$begin:literal,$read:literal) => {
         #[derive(Clone, Debug)]
         pub struct $name {
             pool: Pool<$db>,
@@ -83,6 +83,36 @@ macro_rules! work_repository {
         impl $name {
             pub fn new(pool: Pool<$db>) -> Self {
                 Self { pool }
+            }
+
+            fn planning_query(
+                select: &'static str,
+                owner: Uuid,
+                projects: &[Uuid],
+                goals: &[Uuid],
+            ) -> QueryBuilder<$db> {
+                let mut query = QueryBuilder::new(select);
+                query.push(sql::PLANNING_SCOPE).push_bind(owner);
+                query.push(" AND (FALSE");
+                if !projects.is_empty() {
+                    query.push(" OR p.id IN (");
+                    let mut ids = query.separated(", ");
+                    for &id in projects {
+                        ids.push_bind(id);
+                    }
+                    ids.push_unseparated(")");
+                }
+                if !goals.is_empty() {
+                    query.push(" OR (p.goal_id IN (");
+                    let mut ids = query.separated(", ");
+                    for &id in goals {
+                        ids.push_bind(id);
+                    }
+                    ids.push_unseparated(")");
+                    query.push(sql::PLANNING_GOAL);
+                }
+                query.push(")");
+                query
             }
 
             async fn begin(
@@ -410,6 +440,49 @@ macro_rules! work_repository {
                 })
             }
 
+            async fn planning_tasks(
+                &self,
+                owner: Uuid,
+                projects: &[Uuid],
+                goals: &[Uuid],
+                page: PaginationOptions,
+            ) -> DomainResult<PaginatedResult<(WorkParent, WorkHeader)>> {
+                let error = |err| DomainError::internal("database.work.planning.failed", err);
+                let mut tx = self.pool.begin_with($read).await.map_err(error)?;
+                let total: i64 = Self::planning_query("SELECT COUNT(*)", owner, projects, goals)
+                    .build_query_scalar()
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(error)?;
+                let rows = Self::planning_query(Self::PLANNING_COLUMNS, owner, projects, goals)
+                    .push(sql::PLANNING_ORDER)
+                    .push_bind(i64::from(page.limit))
+                    .push(" OFFSET ")
+                    .push_bind(i64::from(page.offset))
+                    .build_query_as::<PlanningRow>()
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(error)?;
+                tx.commit().await.map_err(error)?;
+
+                let items = rows
+                    .into_iter()
+                    .map(|row| {
+                        let parent = match row.parent_id {
+                            Some(task_id) => WorkParent::Task {
+                                project_id: row.project_id,
+                                task_id,
+                            },
+                            None => WorkParent::Project(row.project_id),
+                        };
+                        Ok((parent, WorkHeader::try_from(row.item)?))
+                    })
+                    .collect::<DomainResult<_>>()?;
+                let total = u64::try_from(total)
+                    .map_err(|err| DomainError::internal("database.work.count.invalid", err))?;
+                Ok(PaginatedResult { items, total })
+            }
+
             async fn progress(&self, owner: Uuid, parent: WorkParent) -> DomainResult<Progress> {
                 let row = scope!(sqlx::query_as::<_, Totals>(sql::TOTALS), owner, parent)
                     .fetch_optional(&self.pool)
@@ -506,5 +579,10 @@ macro_rules! work_repository {
     };
 }
 
-work_repository!(PgWorkRepository, Postgres, "BEGIN");
-work_repository!(SqliteWorkRepository, Sqlite, "BEGIN IMMEDIATE");
+work_repository!(
+    PgWorkRepository,
+    Postgres,
+    "BEGIN",
+    "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
+);
+work_repository!(SqliteWorkRepository, Sqlite, "BEGIN IMMEDIATE", "BEGIN");

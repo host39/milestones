@@ -98,9 +98,30 @@ macro_rules! columns {
     };
 }
 
+pub(crate) const PLANNING_SCOPE: &str =
+    " FROM work_items w JOIN records r USING (owner_id, id, kind)
+      JOIN projects p ON p.owner_id = w.owner_id AND p.id = w.project_id
+      JOIN records pr ON pr.owner_id = p.owner_id AND pr.id = p.id AND pr.kind = p.kind
+      JOIN work_items root ON root.owner_id = w.owner_id AND root.project_id = w.project_id
+        AND root.id = COALESCE(w.parent_id, w.id) AND root.kind = 'task'
+      JOIN records rr ON rr.owner_id = root.owner_id AND rr.id = root.id AND rr.kind = root.kind
+      WHERE r.deleted_at IS NULL AND pr.deleted_at IS NULL AND rr.deleted_at IS NULL
+        AND NOT p.archived AND w.owner_id = ";
+
+pub(crate) const PLANNING_GOAL: &str =
+    " AND EXISTS (SELECT 1 FROM records gr WHERE gr.owner_id = p.owner_id
+      AND gr.id = p.goal_id AND gr.kind = 'goal' AND gr.deleted_at IS NULL))";
+
+pub(crate) const PLANNING_ORDER: &str = " ORDER BY w.project_id, root.sort_order, root.id, (w.parent_id IS NOT NULL), w.sort_order, w.id LIMIT ";
+
 macro_rules! work_queries {
     ($name:ident, $lock:literal, $dates:literal, $start:literal, $due:literal) => {
         impl $name {
+            pub(crate) const PLANNING_COLUMNS: &'static str = concat!(
+                "SELECT w.project_id, w.parent_id, r.id, r.owner_id, r.created_at, r.updated_at,
+                 r.revision, w.status, w.title, w.description, w.priority, w.estimate_points,
+                 w.tracked_minutes, w.sort_order, ", $dates
+            );
             pub(crate) const PROJECT:&'static str = concat!(
                 "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision
                  FROM projects p JOIN records r USING (owner_id, id, kind)

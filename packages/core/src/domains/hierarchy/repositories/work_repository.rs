@@ -34,6 +34,13 @@ pub trait WorkRepository: Send + Sync {
         parent: WorkParent,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<WorkHeader>>;
+    async fn planning_tasks(
+        &self,
+        owner: Uuid,
+        projects: &[Uuid],
+        goals: &[Uuid],
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<(WorkParent, WorkHeader)>>;
     async fn progress(&self, owner: Uuid, parent: WorkParent) -> DomainResult<Progress>;
     async fn patch_tasks(&self, project: Uuid, batch: TaskBatch) -> DomainResult<Vec<WorkHeader>>;
     async fn save(&self, parent: WorkParent, edit: Edit, item: &WorkHeader) -> DomainResult<()>;
