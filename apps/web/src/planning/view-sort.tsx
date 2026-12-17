@@ -3,7 +3,7 @@ import type { ViewDto } from "@milestones/contracts";
 type Sort = ViewDto["sort"];
 type Field = Sort[number]["field"];
 
-const fields = {
+export const sortFields = {
   title: "Title",
   status: "Status",
   priority: "Priority",
@@ -11,7 +11,7 @@ const fields = {
   due: "Due Date",
 } satisfies Record<Field, string>;
 
-const choices = Object.keys(fields) as Field[];
+const choices = Object.keys(sortFields) as Field[];
 
 export function ViewSortFields({
   value,
@@ -59,7 +59,7 @@ export function ViewSortFields({
               (field) =>
                 (!index || field !== value[0].field) && (
                   <option key={field} value={field}>
-                    {fields[field]}
+                    {sortFields[field]}
                   </option>
                 )
             )}

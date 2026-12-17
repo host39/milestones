@@ -38,6 +38,7 @@ final class Server {
         VIEWS("/v1/projects", false, true),
         VIEW("/v1/projects", false, true),
         CARDS("/v1/projects", false, true),
+        TABLE("/v1/projects", false, true),
         LIMITS("/v1/projects", false, true),
         ROADMAP("/v1/projects", false, true),
         DATES("/v1/projects", true, true),
@@ -156,7 +157,7 @@ final class Server {
     }
 
     private static boolean viewRoute(Route route) {
-        return route == Route.VIEWS || route == Route.VIEW || route == Route.CARDS
+        return route == Route.VIEWS || route == Route.VIEW || route == Route.CARDS || route == Route.TABLE
                 || route == Route.LIMITS || route == Route.MOVE
                 || route == Route.ROADMAP || route == Route.DATES;
     }
@@ -173,7 +174,7 @@ final class Server {
     }
 
     Reply view(Route route, Session session, String project, String view) throws IOException {
-        if (session == null || !viewRoute(route) || route.write
+        if (session == null || !viewRoute(route) || route.write || route == Route.TABLE
                 || (view == null) != (route == Route.VIEWS)) throw new Failure("INVALID");
         String path = views(project);
         if (view != null) path += "/" + record(view);
@@ -183,6 +184,25 @@ final class Server {
         if (route == Route.VIEWS || route == Route.CARDS || route == Route.ROADMAP)
             path += "?limit=100&offset=0";
         return send(URI.create(path).toURL(), route, session, null, null);
+    }
+
+    static final int TABLE_PAGE_SIZE = 20;
+
+    static void checkTableOffset(int offset) throws Failure {
+        if (offset < 0 || offset % TABLE_PAGE_SIZE != 0) throw new Failure("PAGE");
+    }
+
+    Reply table(Session session, String project, String view, int offset) throws IOException {
+        if (session == null) throw new Failure("INVALID");
+        checkTableOffset(offset);
+        String path = views(project) + "/" + record(view) + "/tasks?limit=" + TABLE_PAGE_SIZE
+                + "&offset=" + offset;
+        return send(URI.create(path).toURL(), Route.TABLE, session, null, null);
+    }
+
+    static void checkTablePage(int offset, int count, int total) throws Failure {
+        if (total < 0 || count != Math.max(0, Math.min(TABLE_PAGE_SIZE, total - offset)))
+            throw new Failure("RESPONSE");
     }
 
     static String position(String task, String revision, String previous, String next, String status)
@@ -207,7 +227,7 @@ final class Server {
     }
 
     // Android API 24 has no java.time. Match the API's proleptic Gregorian dates.
-    private static String date(String value) throws Failure {
+    static String date(String value) throws Failure {
         if (value == null) return "null";
         if (!value.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) throw new Failure("INVALID");
         GregorianCalendar day = new GregorianCalendar(TimeZone.getTimeZone("UTC"), Locale.ROOT);
@@ -384,7 +404,7 @@ final class Server {
             if (status != (created ? 201 : 200) || route == Route.LOGOUT) throw new Failure("RESPONSE");
             if (route == Route.PROJECTS || route == Route.GOALS)
                 session.check(origin, http.getHeaderField("X-Milestones-Owner"));
-            boolean ordered = route == Route.CARDS || route == Route.ROADMAP;
+            boolean ordered = route == Route.CARDS || route == Route.ROADMAP || route == Route.TABLE;
             boolean large = page(route) || route == Route.GOAL || route == Route.PROJECT
                     || route == Route.VIEWS || ordered;
             String header = ordered || route == Route.DATES ? "X-View-Revision" : "ETag";

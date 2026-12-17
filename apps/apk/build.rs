@@ -14,6 +14,8 @@ fn main() {
         "create",
         "create_goal",
         "create_project",
+        "tables",
+        "table",
         "boards",
         "board",
         "move",

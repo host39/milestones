@@ -78,6 +78,253 @@ function accountMenu(page: Page, name = account.displayName) {
   return page.getByRole("button", { name: `${name} menu`, exact: true });
 }
 
+const savedTable = {
+  id: "01994860-38b2-7123-8316-78234be12236",
+  projectId: project.id,
+  title: "High Priority",
+  revision: "9007199254740994",
+  filter: "priority:high",
+  sort: [
+    { field: "priority", direction: "desc" },
+    { field: "due", direction: "desc" },
+  ],
+};
+const tableTask = {
+  ...task,
+  projectId: project.id,
+  parentTaskId: null,
+  start: "2030-09-10",
+  priority: "high",
+  estimate: 0,
+  trackedMinutes: 45,
+};
+
+async function openTable(
+  page: Page,
+  read: (offset: number) => unknown,
+  extra?: (name: string, args: Record<string, string>) => unknown,
+  restore = () => account
+) {
+  const scope = { origin, owner, project: project.id };
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return restore();
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        return { items: [task], total: 1 };
+      case "plugin:reader|tables":
+        expect(args).toEqual(scope);
+        return { items: [{ id: savedTable.id, projectId: project.id, title: savedTable.title }] };
+      case "plugin:reader|table":
+        expect(args).toEqual({ ...scope, view: savedTable.id, offset: expect.any(Number) });
+        return read(Number(args.offset));
+      default:
+        if (extra) return extra(name, args);
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: /Lisbon/ }).click();
+  await page.getByRole("button", { name: "Tables", exact: true }).click();
+  await page.getByRole("button", { name: savedTable.title, exact: true }).click();
+}
+
+test.describe("Android saved Tables on a phone", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  test("browses server-ordered pages past 100 and refreshes the filtered rows after editing", async ({
+    page,
+  }) => {
+    const rows = Array.from({ length: 106 }, (_, position) => {
+      const number = 106 - position;
+      return {
+        ...tableTask,
+        id: task.id.slice(0, -3) + number.toString(16).padStart(3, "0"),
+        title: `Task ${number}`,
+        start: null,
+        end: `2030-0${1 + Math.floor(number / 28)}-${String(1 + (number % 28)).padStart(2, "0")}`,
+      };
+    });
+    const target = rows[100];
+    const offsets: number[] = [];
+    let remaining = rows;
+    let updated = false;
+    let serveStale = false;
+    await openTable(
+      page,
+      (offset) => {
+        offsets.push(offset);
+        const matching =
+          updated && !serveStale ? remaining.filter((row) => row.id !== target.id) : remaining;
+        return {
+          view: savedTable,
+          items: matching.slice(offset, offset + 20),
+          total: matching.length,
+        };
+      },
+      (name, args) => {
+        const details = {
+          id: target.id,
+          title: target.title,
+          description: "Check the timetable",
+          status: target.status,
+          priority: target.priority,
+          revision: target.revision,
+        };
+        const scope = { origin, owner, project: project.id, task: target.id };
+        if (name === "plugin:reader|task") {
+          expect(args).toEqual(scope);
+          return details;
+        }
+        expect(name).toBe("plugin:reader|patch");
+        expect(args).toEqual({ ...scope, revision: target.revision, patch: { priority: "low" } });
+        updated = true;
+        serveStale = true;
+        return { ...details, priority: "low", revision: savedTable.revision };
+      }
+    );
+
+    await expect(page.getByText(savedTable.filter, { exact: true })).toBeVisible();
+    await expect(page.getByText("Priority (Descending), Due Date (Descending)")).toBeVisible();
+    await expect(page.getByRole("article").first()).toContainText("Task 106");
+    const pager = page.getByRole("navigation", { name: "Pages" });
+    await expect(pager).toContainText("Page 1 of 6");
+    for (let index = 2; index <= 6; index++) {
+      await pager.getByRole("button", { name: "Next" }).tap();
+      await expect(pager).toContainText(`Page ${index} of 6`);
+    }
+    await expect(pager.getByRole("button", { name: "Next" })).toBeDisabled();
+    await expect(page.getByRole("article")).toHaveCount(6);
+    await expect(page.getByRole("heading", { name: savedTable.title })).toBeFocused();
+    const edit = page.getByRole("button", {
+      name: `Edit Task Details for ${target.title}`,
+      exact: true,
+    });
+    const card = page.getByRole("article").filter({ has: edit });
+    for (const field of [
+      "Status",
+      "Priority",
+      "Start Date",
+      "Due Date",
+      "Estimate",
+      "Tracked Minutes",
+    ])
+      await expect(card.getByText(field, { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true
+    );
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    remaining = rows.slice(0, 101);
+    await page.getByRole("button", { name: "Refresh" }).tap();
+    await expect(page.getByRole("article")).toHaveCount(1);
+    await edit.tap();
+    const dialog = page.getByRole("dialog", { name: "Task Details" });
+    await dialog.getByLabel("Priority").selectOption("low");
+    await dialog.getByRole("button", { name: "Save Changes" }).tap();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole("alert")).toContainText("Couldn’t load tables");
+    await expect(edit).toHaveCount(0);
+    serveStale = false;
+    await page.getByRole("button", { name: "Refresh" }).tap();
+    await expect(pager).toContainText("Page 5 of 5");
+    await expect(page.getByRole("article")).toHaveCount(20);
+    await expect(edit).toHaveCount(0);
+    await pager.getByRole("button", { name: "Previous" }).tap();
+    await expect(pager).toContainText("Page 4 of 5");
+    expect(offsets).toEqual([0, 20, 40, 60, 80, 100, 100, 100, 100, 80, 60]);
+  });
+});
+
+test("Android hides malformed and stale Table pages until a valid response arrives", async ({
+  page,
+}) => {
+  const good = { view: savedTable, items: [tableTask], total: 1 };
+  const responses = [
+    { ...good, view: { ...savedTable, projectId: task.id } },
+    { ...good, view: { ...savedTable, id: task.id } },
+    { ...good, items: [{ ...tableTask, projectId: task.id }] },
+    { ...good, items: [{ ...tableTask, parentTaskId: task.id }] },
+    { ...good, items: [{ ...tableTask, revision: "9223372036854775808" }] },
+    { ...good, view: { ...savedTable, sort: [{ field: "due", direction: "unknown" }] } },
+    { ...good, items: [tableTask, tableTask], total: 2 },
+    { ...good, total: 125 },
+    { code: "CONFLICT" },
+  ];
+  const attempts = responses.length;
+  await openTable(page, () => responses.shift() ?? good);
+  const refresh = page.getByRole("button", { name: "Refresh" });
+  for (let remaining = attempts - 1; remaining >= 0; remaining--) {
+    await expect.poll(() => responses.length).toBe(remaining);
+    await expect(page.getByRole("alert")).toContainText("Couldn’t load tables");
+    await expect(page.getByRole("article")).toHaveCount(0);
+    await refresh.click();
+  }
+  await expect(page.getByRole("heading", { name: task.title })).toBeVisible();
+  await page.getByRole("button", { name: "Tasks", exact: true }).click();
+  await expect(page.getByRole("heading", { name: task.title })).toBeVisible();
+  await expect(page.getByText(savedTable.filter, { exact: true })).toHaveCount(0);
+});
+
+test("Android keeps a warm Table read-only offline and rechecks live and foreground account changes", async ({
+  page,
+  context,
+}) => {
+  let title = tableTask.title;
+  let current = account;
+  let reads = 0;
+  let checks = 0;
+  let wait: ((value: object) => void) | undefined;
+  let defer = false;
+  await openTable(
+    page,
+    () => {
+      reads++;
+      if (defer)
+        return new Promise((resolve) => {
+          wait = resolve;
+        });
+      return { view: savedTable, items: [{ ...tableTask, title }], total: 1 };
+    },
+    (name) => {
+      throw new Error(name);
+    },
+    () => {
+      checks++;
+      return current;
+    }
+  );
+  await expect(page.getByRole("heading", { name: title })).toBeVisible();
+  await context.setOffline(true);
+  await expect(page.getByText("Offline. Changes are unavailable.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: title })).toBeVisible();
+  await expect(page.getByRole("button", { name: `Edit Task Details for ${title}` })).toBeDisabled();
+  expect(reads).toBe(1);
+  title = "Changed While Offline";
+  await context.setOffline(false);
+  await expect(page.getByRole("heading", { name: title })).toBeVisible();
+  expect(checks).toBe(2);
+  await expect.poll(async () => (await stream(page)).generation).toBeTruthy();
+  title = "Changed Live";
+  await signal(page, { cursor: "10" });
+  await expect(page.getByRole("heading", { name: title })).toBeVisible();
+  title = "Changed While Away";
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.getByRole("heading", { name: title })).toBeVisible();
+  expect(checks).toBe(3);
+
+  defer = true;
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect.poll(() => typeof wait).toBe("function");
+  current = { ...account, owner: task.id, displayName: "Different Account" };
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(accountMenu(page, current.displayName)).toBeVisible();
+  wait?.({ view: savedTable, items: [{ ...tableTask, title }], total: 1 });
+  await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
+  await expect(page.getByText(title, { exact: true })).toHaveCount(0);
+  await expect(page.getByText(savedTable.title, { exact: true })).toHaveCount(0);
+});
+
 test("Android signs in with the password worker and reads projects and tasks only over IPC", async ({
   page,
 }) => {

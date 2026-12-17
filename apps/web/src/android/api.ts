@@ -40,6 +40,8 @@ type Command =
   | "create"
   | "create_goal"
   | "create_project"
+  | "tables"
+  | "table"
   | "boards"
   | "board"
   | "move"
@@ -133,6 +135,28 @@ const tasks = listResponseSchema(task);
 const summary = viewSchema.pick({ id: true, projectId: true, title: true }).strict();
 const views = z.strictObject({ items: z.array(summary).max(100) });
 const view = summary.extend({ revision: viewSchema.shape.revision });
+export const pageSize = 20;
+const table = z.strictObject({
+  view: view.extend({ filter: viewSchema.shape.filter, sort: viewSchema.shape.sort }),
+  items: z
+    .array(
+      task
+        .extend({
+          projectId: taskSchema.shape.projectId,
+          parentTaskId: z.null(),
+          start: taskSchema.shape.start,
+          priority: taskSchema.shape.priority,
+          estimate: taskSchema.shape.estimate,
+          trackedMinutes: taskSchema.shape.trackedMinutes,
+        })
+        .refine(({ start, end }) => !start || !end || start <= end)
+    )
+    .max(pageSize),
+  total: z.int32().nonnegative(),
+});
+export type SavedTable = z.infer<typeof table>;
+type ViewScope = { origin: string; owner: string; project: string };
+export const viewLists = { table: "tables", board: "boards", roadmap: "roadmaps" } as const;
 const board = z.strictObject({
   view,
   items: z.array(task).max(100),
@@ -153,22 +177,31 @@ export type Acknowledgement = z.infer<typeof roadmapDatesSchema> & {
   id: string;
   viewRevision: string;
 };
-export type Layout = "board" | "roadmap";
+export type Layout = keyof typeof viewLists;
 
 function unique(items: { id: string }[]) {
   return new Set(items.map((row) => row.id)).size === items.length;
 }
 
-async function readView(
-  args: { origin: string; owner: string; project: string },
-  layout: Layout,
-  selected?: string
-) {
+async function readView(args: ViewScope, layout: Layout, offset: number, selected?: string) {
   if (!selected) {
-    const kind = layout === "board" ? "boards" : "roadmaps";
+    const kind = viewLists[layout];
     const { items } = views.parse(await invoke(`plugin:reader|${kind}`, args));
     if (items.some((row) => row.projectId !== args.project) || !unique(items)) throw new Error();
     return { kind, items, total: items.length } as const;
+  }
+  if (layout === "table") {
+    const result = table.parse(
+      await invoke("plugin:reader|table", { ...args, view: selected, offset })
+    );
+    if (
+      result.view.projectId !== args.project ||
+      result.view.id !== selected ||
+      result.items.some((row) => row.projectId !== args.project) ||
+      !validPage(result, offset)
+    )
+      throw new Error();
+    return { kind: "table" as const, ...result };
   }
   const response = await invoke(`plugin:reader|${layout}`, { ...args, view: selected });
   const result = layout === "roadmap" ? roadmap.parse(response) : board.parse(response);
@@ -186,6 +219,12 @@ async function readView(
   }
   checkLimits(result);
   return { kind: "board" as const, ...result, total: items.length };
+}
+
+function validPage(page: { items: { id: string }[]; total: number }, offset: number) {
+  return (
+    page.items.length === Math.max(0, Math.min(pageSize, page.total - offset)) && unique(page.items)
+  );
 }
 
 function checkLimits({ items, limits }: SavedBoard) {
@@ -277,7 +316,7 @@ export async function read(
   { origin, owner }: Account,
   { offset, project, goal, goals: directory, layout, view }: Scope
 ) {
-  if (project && layout) return readView({ origin, owner, project }, layout, view);
+  if (project && layout) return readView({ origin, owner, project }, layout, offset, view);
   const args = { origin, owner, offset };
   const page = project
     ? {
@@ -293,8 +332,7 @@ export async function read(
             await invoke("plugin:reader|projects", goal ? { ...args, goal } : args)
           ),
         };
-  if (page.items.length !== Math.max(0, Math.min(20, page.total - offset)) || !unique(page.items))
-    throw new Error();
+  if (!validPage(page, offset)) throw new Error();
   return page;
 }
 
@@ -341,7 +379,7 @@ async function createTask({ origin, owner }: Account, project: string, title: st
 }
 
 export type EditTarget =
-  | { kind: "Task"; project: string; initial: Task }
+  | { kind: "Task"; project: string; initial: Task; tableRevision?: string }
   | { kind: "Goal"; id: string }
   | { kind: "Project"; id: string; goal?: string };
 
