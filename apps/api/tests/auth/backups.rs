@@ -1,9 +1,11 @@
 use std::io::{Cursor, Read};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, LOCATION};
 use http_body_util::BodyExt;
@@ -27,9 +29,15 @@ use crate::tasks::{FOURTH, SECOND, THIRD, create_item, project};
 use crate::{PASSWORD, data, request, send, unauthorized};
 
 const PATH: &str = "/api/v1/backups";
+const AUDIT: &str = "/api/v1/admin/audit";
 const IMAGE: &[u8] = b"raw\0image\xff";
 
 pub async fn anonymous(router: &Router, openapi: &Value) {
+    assert_eq!(
+        openapi["paths"][AUDIT]["get"]["security"],
+        json!([{"bearerAuth":[]}])
+    );
+    unauthorized(&crate::read(router, AUDIT, None).await);
     for (method, suffix) in [
         ("post", ""),
         ("post", "/preview"),
@@ -218,6 +226,8 @@ fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
         token,
         PASSWORD,
         "other-private-title",
+        "security_audit",
+        "peerAddress",
         "ownerId",
         "scheduled_jobs",
         "attachment_storage",
@@ -282,7 +292,13 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
         .write("POST", PATH, None, json!({"ownerId":"other"}))
         .await;
     assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
-    let accepted = owner.write("POST", PATH, None, json!({})).await;
+    let req = request("POST", PATH)
+        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
+        .header("x-forwarded-for", "203.0.113.17")
+        .header(CONTENT_TYPE, "application/json")
+        .header("origin", "http://localhost:4000")
+        .body(Body::from("{}"))?;
+    let accepted = send(&router, req).await;
     assert_eq!(accepted.status, StatusCode::ACCEPTED);
     let path = accepted.headers[LOCATION].to_str()?;
     let download = format!("{path}/download");
@@ -300,6 +316,7 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
     let interrupted = repo.claim(Uuid::now_v7()).await?.expect("due");
     run_export(pool.clone(), storage, &owner, path).await?;
     assert!(!repo.publish(&interrupted, 1).await?);
+    audit_events(&owner, &other, &user["data"]["user"]["id"]).await;
     assert_eq!(other.get(&download).await.status, StatusCode::NOT_FOUND);
     let next = owner.write("POST", PATH, None, json!({})).await;
     assert_eq!(next.status, StatusCode::ACCEPTED);
@@ -377,6 +394,45 @@ async fn preview_upload(
     Ok(())
 }
 
+async fn audit_events(owner: &Client<'_>, admin: &Client<'_>, actor: &Value) {
+    let denied = owner.get(AUDIT).await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    assert_eq!(denied.headers[CACHE_CONTROL], "private, no-store");
+    let page = admin.get(&format!("{AUDIT}?limit=1")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.headers[CACHE_CONTROL], "private, no-store");
+    assert_eq!(page.body["total"], 2);
+    let success = &page.body["items"][0];
+    assert!(success["occurredAt"].as_str().expect("UTC").ends_with('Z'));
+    assert_eq!(
+        success,
+        &json!({"occurredAt":success["occurredAt"],"actorId":actor,
+        "peerAddress":"192.0.2.1","eventType":"backup.export","outcome":"succeeded"})
+    );
+    let older = admin.get(&format!("{AUDIT}?offset=1")).await;
+    let accepted = &older.body["items"][0];
+    assert_eq!(&accepted["actorId"], actor);
+    assert_eq!(accepted["eventType"], "backup.export.requested");
+    assert_eq!(accepted["peerAddress"], "192.0.2.1");
+    assert_eq!(accepted["outcome"], "accepted");
+    let filtered = admin
+        .get(&format!("{AUDIT}?eventType=backup.export.requested"))
+        .await;
+    assert_eq!(filtered.body, json!({"total":1,"items":[accepted]}));
+    for invalid in [
+        "limit=0",
+        "limit=101",
+        "eventType=login",
+        "actorId=other",
+        "offset=-1",
+    ] {
+        assert_eq!(
+            admin.get(&format!("{AUDIT}?{invalid}")).await.status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+}
+
 async fn run_export(
     pool: DbPool,
     storage: Arc<LocalAttachments>,
@@ -394,7 +450,7 @@ async fn run_export(
         .build()
         .await?;
     let (_stop, shutdown) = tokio::sync::watch::channel(false);
-    let runner = Runner::start(pool, auth.service().clone(), Some(storage), shutdown);
+    let runner = Runner::start(pool, auth.service().clone(), Some(storage), 90, shutdown);
     timeout(Duration::from_secs(8), async {
         loop {
             if owner.get(path).await.body["data"]["status"] == "ready" {
@@ -526,14 +582,17 @@ async fn queue_selection(owner: &Client<'_>, selected: &[&str; 2], foreign: &str
         )
         .await;
     assert_eq!(queued.status, StatusCode::ACCEPTED);
-    let same = owner
-        .write(
-            "POST",
-            PATH,
-            None,
-            json!({"projectIds":selected,"includeAttachments":false}),
-        )
-        .await;
+    // A matching retry from a new peer must retain the initial request's attribution.
+    let body = json!({"projectIds":selected,"includeAttachments":false});
+    let retry = request("POST", PATH)
+        .extension(ConnectInfo(SocketAddr::from(([192, 0, 2, 42], 3000))))
+        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
+        .header(CONTENT_TYPE, "application/json")
+        .header("origin", "http://localhost:4000")
+        .body(Body::from(body.to_string()))
+        .expect("valid retry");
+    let same = send(owner.router, retry).await;
+    assert_eq!(same.status, StatusCode::ACCEPTED);
     assert_eq!(same.body, queued.body);
     for different in [
         json!({"includeAttachments":false}),
@@ -651,6 +710,7 @@ async fn selected_archive_survives_reclaim_and_omits_attachment_data(
         Some(selected.map(|s| Uuid::parse_str(s).unwrap()).to_vec())
     );
     run_export(pool, storage, &owner, &path).await?;
+    audit_events(&owner, &other, &user["data"]["user"]["id"]).await;
     inspect_selection(
         &owner,
         &path,

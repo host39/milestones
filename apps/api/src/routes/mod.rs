@@ -3,6 +3,7 @@
 mod activity;
 mod assignments;
 mod attachments;
+mod audit;
 mod backups;
 mod changes;
 mod dependencies;
@@ -52,6 +53,7 @@ pub fn router(
         .merge(health::router())
         .merge(
             jobs::router()
+                .merge(audit::router())
                 .route_layer(auth.guard().require(Role::Administrator))
                 .route_layer(map_response(private)),
         )

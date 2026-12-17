@@ -28,5 +28,7 @@ DROP TABLE goals;
 DROP TABLE records;
 DROP TABLE scheduled_jobs;
 DROP TABLE backup_exports;
+DROP TABLE security_audit;
+DROP FUNCTION protect_security_audit();
 DROP FUNCTION retire_archive();
 DROP TABLE retired_archives;

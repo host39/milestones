@@ -21,12 +21,44 @@ pub const SCHEMA_OVERVIEW: &str = "Planning items, attachments, labels, assignme
 
 pub const SCHEMA_TABLES: &[TableDoc] = &[
     TableDoc {
+        name: "security_audit",
+        summary: "Administrator-only security event history",
+        omitted_columns: &[
+            OmittedColumn {
+                name: "occurred_at",
+                reason: "Private audit timestamp",
+            },
+            OmittedColumn {
+                name: "actor_id",
+                reason: "Private audit actor",
+            },
+            OmittedColumn {
+                name: "peer_address",
+                reason: "Private transport address",
+            },
+            OmittedColumn {
+                name: "event_type",
+                reason: "Private security event",
+            },
+            OmittedColumn {
+                name: "outcome",
+                reason: "Private security outcome",
+            },
+        ],
+    },
+    TableDoc {
         name: "backup_exports",
         summary: "Owner export queue and current archive",
-        omitted_columns: &[OmittedColumn {
-            name: "artifact",
-            reason: "Private storage identifier",
-        }],
+        omitted_columns: &[
+            OmittedColumn {
+                name: "request_event",
+                reason: "Private audit reference",
+            },
+            OmittedColumn {
+                name: "artifact",
+                reason: "Private storage identifier",
+            },
+        ],
     },
     TableDoc {
         name: "retired_archives",

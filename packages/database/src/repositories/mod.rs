@@ -6,6 +6,7 @@
 
 mod activity;
 mod attachments;
+mod audit;
 mod backups;
 mod changes;
 mod dependencies;
@@ -23,6 +24,7 @@ mod work_scope;
 pub use crate::repositories::attachments::{
     AttachmentState, PgAttachmentRepository, SqliteAttachmentRepository,
 };
+pub use crate::repositories::audit::{AuditEntry, PgAuditRepository};
 pub use crate::repositories::backups::{Backup, BackupAttempt, PgBackupRepository, Snapshot};
 pub use crate::repositories::changes::{PgChangeRepository, SqliteChangeRepository};
 pub use crate::repositories::dependencies::{PgDependencyRepository, SqliteDependencyRepository};

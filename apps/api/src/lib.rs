@@ -21,9 +21,9 @@ use milestones_core::{
 };
 use milestones_database::DbPool;
 use milestones_database::repositories::{
-    PgChangeRepository, PgDependencyRepository, PgFieldRepository, PgGoalRepository,
-    PgJobRepository, PgLabelRepository, PgProjectRepository, PgSearchRepository, PgViewRepository,
-    PgWorkRepository,
+    PgAuditRepository, PgChangeRepository, PgDependencyRepository, PgFieldRepository,
+    PgGoalRepository, PgJobRepository, PgLabelRepository, PgProjectRepository, PgSearchRepository,
+    PgViewRepository, PgWorkRepository,
 };
 use milestones_middleware::{
     CorsOptions, browser_session, cors, not_found, request_id, request_logger,
@@ -81,6 +81,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
             .clone()
             .map(|storage| crate::storage::backups::Exporter::new(storage, db.clone())),
         attachments,
+        audit: PgAuditRepository::new(db.clone()),
         changes: Arc::new(PgChangeRepository::new(db.clone())),
         jobs: PgJobRepository::new(db.clone()),
         config: Arc::new(config),
