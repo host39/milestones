@@ -17,12 +17,12 @@ pub fn router() -> OpenApiRouter<AppState> {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Selection {
     project_ids: Option<String>,
     goal_ids: Option<String>,
-    #[serde(flatten)]
-    page: Page,
+    limit: Option<u32>,
+    offset: Option<u32>,
 }
 
 fn selectors(field: &str, input: Option<&str>) -> DomainResult<Vec<Uuid>> {
@@ -68,9 +68,14 @@ async fn list(
         query.map_err(|_| DomainError::validation("Use valid selectors and pagination."))?;
     let projects = selectors("projectIds", selection.project_ids.as_deref())?;
     let goals = selectors("goalIds", selection.goal_ids.as_deref())?;
+    let page = Page {
+        limit: selection.limit,
+        offset: selection.offset,
+    }
+    .options()?;
     let result = state
         .work
-        .planning_tasks(caller.user_id, &projects, &goals, selection.page.options()?)
+        .planning_tasks(caller.user_id, &projects, &goals, page)
         .await?;
     Ok(Json(ListResponse {
         items: result
