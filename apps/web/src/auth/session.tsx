@@ -15,30 +15,40 @@ function sessionError(error: unknown) {
   return error instanceof AuthError && error.status === 429 ? error.message : messages.unavailable;
 }
 
+function sessionState(result: Awaited<ReturnType<typeof current>>, confirm: boolean): State {
+  return confirm && result.kind === "guest"
+    ? { kind: "error", message: messages.unconfirmed }
+    : result;
+}
+
 export function Session() {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState(false);
   const channel = useRef<BroadcastChannel | null>(null);
   const revision = useRef(0);
+  const foreground = useRef<number | undefined>(undefined);
 
   const refresh = useCallback(async ({ confirm = false, background = false } = {}) => {
     const version = ++revision.current;
-    if (!background) setError(false);
+    if (!background) {
+      foreground.current = version;
+      setError(false);
+    }
     try {
       const result = await current();
       if (version !== revision.current) return;
-      setState(
-        confirm && result.kind === "guest"
-          ? { kind: "error", message: messages.unconfirmed }
-          : result
-      );
+      setState(sessionState(result, confirm));
     } catch (error) {
       if (version !== revision.current || background) return;
       setState({ kind: "error", message: sessionError(error) });
+    } finally {
+      if (foreground.current === version) foreground.current = undefined;
     }
   }, []);
-  const recheckStream = useCallback(() => void refresh({ background: true }), [refresh]);
+  const recheckStream = useCallback(() => {
+    if (foreground.current === undefined) void refresh({ background: true });
+  }, [refresh]);
 
   useEffect(() => {
     const events = new BroadcastChannel("milestones.session");

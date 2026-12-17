@@ -271,6 +271,53 @@ test("recovers from terminal stream errors without dropping the signed-in worksp
   expect(checks).toBe(2);
 });
 
+test("keeps a foreground session expiry authoritative during a terminal stream error", async ({
+  page,
+}) => {
+  await observeStream(page);
+  const releaseStream = Promise.withResolvers<void>();
+  const setupStarted = Promise.withResolvers<void>();
+  const releaseSetup = Promise.withResolvers<void>();
+  let checks = 0;
+  await page.route("**/web/api/auth/me", (route) => {
+    if (++checks === 1) return route.fulfill({ json: { data: user } });
+    return route.fulfill({ status: checks === 2 ? 401 : 503 });
+  });
+  await page.route("**/web/api/auth/setup", async (route) => {
+    setupStarted.resolve();
+    await releaseSetup.promise;
+    return route.fulfill({
+      json: {
+        data: {
+          needsSetup: false,
+          registration: "off",
+          methods: ["password"],
+          passwordRecovery: false,
+        },
+      },
+    });
+  });
+  await page.route("**/web/api/v1/changes/stream", async (route) => {
+    await releaseStream.promise;
+    return route.fulfill({ status: 503 });
+  });
+  await page.route(viewTasksPath, (route) => route.fulfill(taskList([task])));
+  try {
+    await page.goto(view);
+    await expect(button(page, task.title)).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await setupStarted.promise;
+    releaseStream.resolve();
+    await expect(page.locator("html")).toHaveAttribute("data-stream-failures", "1");
+    releaseSetup.resolve();
+    await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
+    expect(checks).toBe(2);
+  } finally {
+    releaseStream.resolve();
+    releaseSetup.resolve();
+  }
+});
+
 test("creates linked items, reopens the project on reload and signs out on a phone", async ({
   page,
 }) => {
