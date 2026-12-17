@@ -124,19 +124,7 @@ impl PgBackupRepository {
             insert.push(" ON CONFLICT (id) DO NOTHING");
             if insert.build().execute(&mut *tx).await?.rows_affected() != batch.len() as u64 {
                 tx.rollback().await?;
-                // Keep the conflict response when the audit sink is unavailable.
-                if sqlx::query(
-                    "INSERT INTO security_audit (actor_id,peer_address,event_type,outcome)
-                     VALUES ($1,$2::text::inet,'backup.restore','failed')",
-                )
-                .bind(owner)
-                .bind(peer.map(|ip| ip.to_string()))
-                .execute(&self.0)
-                .await
-                .is_err()
-                {
-                    tracing::warn!("database.backups.restore-audit.failed");
-                }
+                self.audit_restore_conflict(owner, peer).await;
                 return Ok(None);
             }
         }
@@ -160,6 +148,22 @@ impl PgBackupRepository {
         .execute(&mut *tx)
         .await?;
         Ok(Some(ReservedMerge(tx)))
+    }
+
+    async fn audit_restore_conflict(&self, owner: Uuid, peer: Option<IpAddr>) {
+        // Keep the conflict response when the audit sink is unavailable.
+        if sqlx::query(
+            "INSERT INTO security_audit (actor_id,peer_address,event_type,outcome)
+             VALUES ($1,$2::text::inet,'backup.restore','failed')",
+        )
+        .bind(owner)
+        .bind(peer.map(|ip| ip.to_string()))
+        .execute(&self.0)
+        .await
+        .is_err()
+        {
+            tracing::warn!("database.backups.restore-audit.failed");
+        }
     }
 }
 
