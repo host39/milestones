@@ -15,9 +15,10 @@ const project: Pick<ProjectDto, Fields> = {
   status: "open",
   end: null,
 };
-const task: Pick<TaskDto, Fields> = {
+const task: Pick<TaskDto, Fields | "revision"> = {
   id: "01994860-38b2-7123-8316-78234be12232",
   title: "Book the train",
+  revision: "9007199254740993",
   status: "inProgress",
   end: "2030-10-10",
 };
@@ -184,3 +185,208 @@ test("Android drops denied data and ignores a late task page after sign-out", as
   await expect(page.getByLabel("Password")).toBeVisible();
   await expect(page.getByText(task.title)).toHaveCount(0);
 });
+
+const scope = { origin, owner, project: project.id, task: task.id };
+
+async function openEditor(page: Page) {
+  await page.goto("/");
+  await page.getByRole("button", { name: /Lisbon/ }).click();
+  await page.getByRole("button", { name: /Edit Status for Book the train/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Task Details" });
+  const status = dialog.getByRole("combobox", { name: "Status" });
+  const save = dialog.getByRole("button", { name: "Save Changes" });
+  const refresh = dialog.getByRole("button", { name: "Refresh" });
+  await expect(save).toBeDisabled();
+  await status.selectOption("done");
+  return { dialog, status, save, refresh };
+}
+
+test("Android reviews a conflict and only saves the draft on explicit confirmation", async ({
+  page,
+}) => {
+  let current = task;
+  const writes: object[] = [];
+  const delayed = Promise.withResolvers<void>();
+  await bridge(page, async (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        return { items: [current], total: 1 };
+      case "plugin:reader|status":
+        writes.push(args);
+        if (writes.length === 1) return { code: "CONFLICT", message: "private details" };
+        await delayed.promise;
+        current = { ...current, status: "done", revision: "9007199254740995" };
+        return current;
+      case "plugin:reader|task":
+        expect(args).toEqual(scope);
+        current = {
+          ...current,
+          title: "Book tickets",
+          status: "todo",
+          revision: "9007199254740994",
+        };
+        return current;
+      default:
+        throw new Error(name);
+    }
+  });
+  const { dialog, status, save, refresh } = await openEditor(page);
+  await page.context().setOffline(true);
+  await expect(dialog.getByRole("status")).toContainText("Offline");
+  await expect(save).toBeDisabled();
+  await page.context().setOffline(false);
+  await expect(save).toBeEnabled();
+  expect(writes).toEqual([]);
+  await save.click();
+  await expect(dialog.getByRole("alert")).toContainText("The task changed");
+  await expect(dialog).not.toContainText("private details");
+  await expect(status).toBeDisabled();
+  await refresh.click();
+  await expect(dialog.getByRole("status")).toContainText("Todo");
+  await expect(dialog.getByRole("heading", { name: "Book tickets" })).toBeVisible();
+  await expect(status).toHaveValue("done");
+  expect(writes).toEqual([{ ...scope, status: "done", revision: task.revision }]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await save.click();
+  await expect(dialog.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeVisible();
+  delayed.resolve();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /Edit Status for Book tickets, Done/ })
+  ).toBeVisible();
+  expect(writes).toEqual([
+    { ...scope, status: "done", revision: task.revision },
+    { ...scope, status: "done", revision: "9007199254740994" },
+  ]);
+});
+
+test("Android requires review for an invalid save response and drops a denied session", async ({
+  page,
+}) => {
+  let signedIn = true;
+  let writes = 0;
+  let reads = 0;
+  await bridge(page, (name) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return signedIn ? account : { origin };
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        return { items: [task], total: 1 };
+      case "plugin:reader|status":
+        writes++;
+        return { ...task, id: project.id, status: "done", revision: "9007199254740994" };
+      case "plugin:reader|task":
+        if (++reads === 1) return { ...task, revision: 1 };
+        signedIn = false;
+        return { code: "DENIED" };
+      default:
+        throw new Error(name);
+    }
+  });
+  const { dialog, refresh } = await openEditor(page);
+  await dialog.getByRole("button", { name: "Save Changes" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Couldn’t confirm the save");
+  await refresh.click();
+  await expect(dialog.getByRole("alert")).toContainText("Couldn’t refresh");
+  await refresh.click();
+  await expect(page.getByLabel("Password")).toBeVisible();
+  await expect(page.getByText(task.title)).toHaveCount(0);
+  expect(writes).toBe(1);
+});
+
+test("Android hides edits during foreground checks and keeps an uncertain save for review", async ({
+  page,
+}) => {
+  let verification: Promise<unknown> = Promise.resolve(account);
+  const pending = Promise.withResolvers<{ code: string }>();
+  let writes = 0;
+  let reviews = 0;
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return verification;
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        return { items: [task], total: 1 };
+      case "plugin:reader|status":
+        writes++;
+        return pending.promise;
+      case "plugin:reader|task":
+        expect(args).toEqual(scope);
+        reviews++;
+        return task;
+      default:
+        throw new Error(name);
+    }
+  });
+  const { dialog, status, save, refresh } = await openEditor(page);
+  async function foreground() {
+    const check = Promise.withResolvers<unknown>();
+    verification = check.promise;
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(page.getByRole("status")).toContainText("Checking your session");
+    await expect(page.locator("dialog")).toHaveCount(0);
+    await expect(page.getByText(account.displayName)).toHaveCount(0);
+    await expect(page.getByText(task.title)).toHaveCount(0);
+    return check;
+  }
+
+  const first = await foreground();
+  first.resolve(account);
+  await expect(status).toHaveValue("done");
+  await save.click();
+  await expect.poll(() => writes).toBe(1);
+  const second = await foreground();
+  pending.resolve({ code: "UNAVAILABLE" });
+  second.resolve(account);
+  await expect(dialog.getByRole("alert")).toContainText("Couldn’t confirm the save");
+  await expect(status).toHaveValue("done");
+  await expect(save).toHaveCount(0);
+  await refresh.click();
+  await expect(save).toBeEnabled();
+  expect(reviews).toBe(1);
+  expect(writes).toBe(1);
+
+  const last = await foreground();
+  last.resolve({ code: "DENIED" });
+  await expect(page.getByRole("alert")).toContainText("Your session ended");
+  await expect(page.locator("dialog")).toHaveCount(0);
+  await expect(page.getByText(task.title)).toHaveCount(0);
+  await expect(page.getByText(account.displayName)).toHaveCount(0);
+});
+
+for (const change of [{ owner: project.id }, { origin: "https://second.example.com" }]) {
+  test(`Android forgets edits when the verified ${Object.keys(change)[0]} changes`, async ({
+    page,
+  }) => {
+    let current = account;
+    await bridge(page, (name) => {
+      switch (name) {
+        case "plugin:reader|restore":
+          return current;
+        case "plugin:reader|projects":
+          return { items: [project], total: 1 };
+        case "plugin:reader|tasks":
+          return { items: [task], total: 1 };
+        default:
+          throw new Error(name);
+      }
+    });
+    await openEditor(page);
+    current = { ...account, ...change, displayName: "New Account" };
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(page.getByText(current.displayName)).toBeVisible();
+    await expect(page.locator("dialog")).toHaveCount(0);
+    await expect(page.getByText(task.title)).toHaveCount(0);
+  });
+}

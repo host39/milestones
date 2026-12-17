@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "mobile",
-  "description": "Android server sign-in and read-only planning in the bundled main WebView.",
+  "description": "Android server sign-in and planning with task status edits in the bundled main WebView.",
   "local": true,
   "webviews": ["main"],
   "permissions": [
@@ -12,6 +12,8 @@
     "reader:allow-finish",
     "reader:allow-projects",
     "reader:allow-tasks",
+    "reader:allow-task",
+    "reader:allow-status",
     "reader:allow-logout"
   ],
   "platforms": ["android"]

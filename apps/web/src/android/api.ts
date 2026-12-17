@@ -1,4 +1,9 @@
-import { listResponseSchema, projectSchema, taskSchema } from "@milestones/contracts";
+import {
+  listResponseSchema,
+  patchTaskRequestSchema,
+  projectSchema,
+  taskSchema,
+} from "@milestones/contracts";
 import {
   opaqueLoginFinishRequestSchema,
   opaqueLoginStartRequestSchema,
@@ -10,7 +15,8 @@ import { messages } from "@web/auth/messages";
 import { openWorker } from "@web/auth/password";
 import { z } from "zod";
 
-type Command = "connect" | "restore" | "start" | "finish" | "projects" | "tasks" | "logout";
+type Command =
+  "connect" | "restore" | "start" | "finish" | "projects" | "tasks" | "task" | "status" | "logout";
 type Native = {
   __TAURI__: {
     core: {
@@ -68,13 +74,20 @@ const fields = {
 const projects = listResponseSchema(
   z.strictObject({ ...fields, status: projectSchema.shape.status })
 );
-const tasks = listResponseSchema(z.strictObject({ ...fields, status: taskSchema.shape.status }));
+const task = z.strictObject({
+  ...fields,
+  status: taskSchema.shape.status,
+  revision: taskSchema.shape.revision,
+});
+export type Task = z.infer<typeof task>;
+const tasks = listResponseSchema(task);
 
 export async function read({ origin, owner }: Account, offset: number, project?: string) {
   const args = { origin, owner, offset };
   const page = project
     ? {
         kind: "tasks" as const,
+        project,
         ...tasks.parse(await invoke("plugin:reader|tasks", { ...args, project })),
       }
     : {
@@ -89,8 +102,37 @@ export async function read({ origin, owner }: Account, offset: number, project?:
   return page;
 }
 
+export async function taskDetails(
+  { origin, owner }: Account,
+  project: string,
+  current: Task,
+  status?: Task["status"]
+) {
+  const args = { origin, owner, project, task: current.id };
+  const result =
+    status === undefined
+      ? await invoke("plugin:reader|task", args)
+      : await invoke("plugin:reader|status", {
+          ...args,
+          revision: current.revision,
+          ...patchTaskRequestSchema.parse({ status }),
+        });
+  const latest = task.parse(result);
+  if (
+    latest.id !== current.id ||
+    BigInt(latest.revision) < BigInt(current.revision) ||
+    (status !== undefined && (latest.status !== status || latest.revision === current.revision))
+  )
+    throw new Error();
+  return latest;
+}
+
 export function code(error: unknown) {
   return z.object({ code: z.string() }).safeParse(error).data?.code;
+}
+
+export function needsSession(error: unknown) {
+  return ["DENIED", "STALE", "STORAGE"].includes(code(error) ?? "");
 }
 
 export function message(error: unknown) {

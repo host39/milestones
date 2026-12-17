@@ -5,21 +5,36 @@ import {
   connect,
   logout,
   message,
+  needsSession,
   read,
   restore,
   signIn,
+  type Task,
 } from "@web/android/api";
+import { StatusEditor } from "@web/android/status";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { projectStatus, taskStatus } from "@web/planning/lists";
 import { StatusPill } from "@web/workspace/controls";
 import { formatDate } from "@web/workspace/model";
-import { type SubmitEvent, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactElement,
+  type SubmitEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
 
+function session(connection?: Connection) {
+  return connection && "owner" in connection ? { account: connection } : { guest: connection };
+}
+
 export default function Android() {
   const [connection, setConnection] = useState<Connection>();
+  const { account, guest } = session(connection);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const version = useRef(0);
@@ -49,21 +64,22 @@ export default function Android() {
   }, [update]);
 
   const recheck = useCallback(() => void update(restore, true), [update]);
+  const verify = useCallback(() => void update(restore), [update]);
   useEffect(() => {
-    if (!connection || !("owner" in connection)) return;
+    if (!account) return;
     const visible = () => {
-      if (document.visibilityState === "visible") recheck();
+      if (document.visibilityState === "visible") verify();
     };
     const timer = window.setTimeout(
-      recheck,
-      Math.min(2147483647, Math.max(0, connection.expires - Date.now()))
+      verify,
+      Math.min(2147483647, Math.max(0, account.expires - Date.now()))
     );
     document.addEventListener("visibilitychange", visible);
     return () => {
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [connection, recheck]);
+  }, [account, verify]);
 
   function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -78,11 +94,8 @@ export default function Android() {
   }
 
   const signOut = () => void update(logout, true);
-  if (connection && "owner" in connection)
-    return <Reader account={connection} signOut={signOut} recheck={recheck} />;
-
-  const title = connection?.origin ? messages.signIn : "Connect to Server";
-  return (
+  const title = guest?.origin ? messages.signIn : "Connect to Server";
+  const auth = (
     <main className="auth">
       <PageTitle page={title} />
       <div className="auth-panel">
@@ -91,12 +104,12 @@ export default function Android() {
           Milestones
         </div>
         {error && <p role="alert">{error}</p>}
-        {!connection ? (
+        {!guest ? (
           busy ? (
             <p role="status">{messages.checking}</p>
           ) : (
             <>
-              <button type="button" className="control" onClick={() => void update(restore)}>
+              <button type="button" className="control" onClick={verify}>
                 {messages.retry}
               </button>
               <button type="button" className="text-button" onClick={signOut}>
@@ -107,14 +120,14 @@ export default function Android() {
         ) : (
           <>
             <h1>{title}</h1>
-            {connection.localOnly && (
+            {guest.localOnly && (
               <p role="alert">Signed out on this device. Couldn’t confirm server sign-out.</p>
             )}
             <form key={title} method="post" onSubmit={submit}>
               <fieldset disabled={busy}>
-                {connection.origin ? (
+                {guest.origin ? (
                   <>
-                    <p>{connection.origin}</p>
+                    <p>{guest.origin}</p>
                     <label>
                       Username
                       <input
@@ -151,7 +164,7 @@ export default function Android() {
                 <button type="submit" className="primary">
                   {busy ? messages.working : title}
                 </button>
-                {connection.origin && (
+                {guest.origin && (
                   <button
                     type="button"
                     className="text-button"
@@ -170,27 +183,42 @@ export default function Android() {
       </div>
     </main>
   );
+  if (!account) return auth;
+  return (
+    <Reader
+      key={`${account.origin}/${account.owner}`}
+      account={account}
+      signOut={signOut}
+      recheck={recheck}
+      checking={busy || error ? auth : null}
+    />
+  );
 }
 
 type Selection = { project?: { id: string; title: string }; offset: number };
 
 function Reader({
   account,
+  checking,
   signOut,
   recheck,
 }: {
   account: Account;
+  checking: ReactElement | null;
   signOut: () => void;
   recheck: () => void;
 }) {
   const [selection, select] = useState<Selection>({ offset: 0 });
   const [page, setPage] = useState<Awaited<ReturnType<typeof read>> | null>();
+  const [editing, edit] = useState<{ project: string; task: Task }>();
+  const verified = !checking;
   const { project, offset } = selection;
   const title = project?.title ?? "Projects";
 
   useEffect(() => {
     let active = true;
     setPage(undefined);
+    if (!verified) return;
     const { project, offset } = selection;
     void read(account, offset, project?.id).then(
       (result) => {
@@ -200,16 +228,16 @@ function Reader({
       },
       (error: unknown) => {
         if (!active) return;
-        if (["DENIED", "STALE", "STORAGE"].includes(code(error) ?? "")) recheck();
+        if (needsSession(error)) recheck();
         else setPage(null);
       }
     );
     return () => {
       active = false;
     };
-  }, [account, recheck, selection]);
+  }, [account, recheck, selection, verified]);
 
-  return (
+  const content = checking ?? (
     <main className="content android-reader">
       <PageTitle page={title} />
       <header className="page-header">
@@ -258,7 +286,14 @@ function Reader({
         page.items.map((row) => (
           <article key={row.id} className="task-card">
             <h2>{row.title}</h2>
-            <StatusPill status={taskStatus[row.status]} />
+            <button
+              type="button"
+              className="control"
+              aria-label={`Edit Status for ${row.title}, ${taskStatus[row.status]}`}
+              onClick={() => edit({ project: page.project, task: row })}
+            >
+              <StatusPill status={taskStatus[row.status]} />
+            </button>
             {row.end && <small>{formatDate(row.end)}</small>}
           </article>
         ))}
@@ -286,5 +321,23 @@ function Reader({
         </nav>
       )}
     </main>
+  );
+  return (
+    <>
+      {content}
+      {editing && (
+        <StatusEditor
+          account={account}
+          project={editing.project}
+          initial={editing.task}
+          verified={verified}
+          recheck={recheck}
+          close={(refresh) => {
+            edit(undefined);
+            if (refresh) select({ ...selection });
+          }}
+        />
+      )}
+    </>
   );
 }
