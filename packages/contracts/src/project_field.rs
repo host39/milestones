@@ -208,13 +208,13 @@ pub struct IterationBatchDto {
 }
 
 /// Convert only when the field ETag and all captured task revisions still match.
+/// Include every live task with a value. Supply an empty list for an unpopulated field.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ConvertFieldRequest {
     #[schema(max_properties = 2)]
     SingleSelect {
-        /// Every live task with a value in this field. Empty only for an unpopulated field.
         #[schema(max_items = 1024)]
         tasks: Vec<TaskTargetDto>,
     },
