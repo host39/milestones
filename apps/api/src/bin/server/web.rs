@@ -3,13 +3,22 @@ use std::path::PathBuf;
 
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::header::{ACCEPT, CACHE_CONTROL, HeaderValue, VARY};
-use axum::http::{Method, StatusCode};
+use axum::http::header::{
+    ACCEPT, CACHE_CONTROL, CONTENT_SECURITY_POLICY, REFERRER_POLICY, VARY, X_CONTENT_TYPE_OPTIONS,
+};
+use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use milestones_core::BoxError;
 use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
+
+const PAGE_POLICY: &str = "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const ASSET_POLICY: &str =
+    "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+// OPAQUE compiles its embedded WebAssembly inside a same-origin worker. The worker
+// uses the policy from its own JavaScript response.
+const WORKER_POLICY: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 #[derive(Clone)]
 struct Web {
@@ -38,6 +47,11 @@ async fn serve(State(web): State<Web>, request: Request, next: Next) -> Response
     let root = path == "/";
     if path.starts_with("/static/") || matches!(path, "/favicon.svg" | "/manifest.webmanifest") {
         let immutable = hashed_asset(path);
+        let policy = if path.starts_with("/static/js/") && path.ends_with(".js") {
+            WORKER_POLICY
+        } else {
+            ASSET_POLICY
+        };
         let mut response = respond(web.assets.oneshot(request).await);
         let status = response.status();
         let cache = if immutable && (status.is_success() || status == StatusCode::NOT_MODIFIED) {
@@ -45,17 +59,13 @@ async fn serve(State(web): State<Web>, request: Request, next: Next) -> Response
         } else {
             "no-cache"
         };
-        response
-            .headers_mut()
-            .insert(CACHE_CONTROL, HeaderValue::from_static(cache));
+        web_headers(&mut response, cache, policy);
         return response;
     }
 
     let mut response = if browser_page(path) && (!root || accepts_html(&request)) {
         let mut response = respond(web.index.oneshot(request).await);
-        response
-            .headers_mut()
-            .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        web_headers(&mut response, "no-cache", PAGE_POLICY);
         response
     } else {
         next.run(request).await
@@ -66,6 +76,14 @@ async fn serve(State(web): State<Web>, request: Request, next: Next) -> Response
             .append(VARY, HeaderValue::from_static("Accept"));
     }
     response
+}
+
+fn web_headers(response: &mut Response, cache: &'static str, policy: &'static str) {
+    let headers = response.headers_mut();
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static(cache));
+    headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(policy));
+    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(REFERRER_POLICY, HeaderValue::from_static("same-origin"));
 }
 
 fn accepts_html(request: &Request) -> bool {
@@ -114,7 +132,10 @@ mod tests {
     use axum::Router;
     use axum::body::Body;
     use axum::extract::Request;
-    use axum::http::header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE};
+    use axum::http::header::{
+        ACCEPT, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, REFERRER_POLICY,
+        X_CONTENT_TYPE_OPTIONS,
+    };
     use axum::http::{Method, StatusCode};
     use axum::routing::get;
     use tower::ServiceExt;
@@ -123,11 +144,16 @@ mod tests {
     #[tokio::test]
     async fn serves_browser_routes_and_assets_beside_the_api() {
         let root = std::env::temp_dir().join(format!("milestones-web-{}", Uuid::now_v7()));
-        std::fs::create_dir_all(root.join("static")).expect("create web directory");
+        std::fs::create_dir_all(root.join("static/js")).expect("create web directory");
         std::fs::write(root.join("index.html"), "<html>Milestones</html>").expect("write index");
-        std::fs::write(root.join("static/index.abcd012345.js"), "void 0").expect("write asset");
+        std::fs::write(root.join("static/js/index.abcd012345.js"), "void 0").expect("write asset");
+        std::fs::write(root.join("favicon.svg"), "<svg/>").expect("write favicon");
         let api = Router::new()
             .route("/", get(|| async { StatusCode::NO_CONTENT }))
+            .route(
+                "/ui",
+                get(|| async { ([(CONTENT_SECURITY_POLICY, "default-src 'none'")], "Swagger") }),
+            )
             .route(
                 "/health/ready",
                 get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
@@ -154,13 +180,34 @@ mod tests {
                     .starts_with("text/html")
             );
             assert_eq!(response.headers()[CACHE_CONTROL], "no-cache");
+            let policy = web_policy(&response);
+            assert!(policy.contains("script-src 'self';"));
+            assert!(policy.contains("worker-src 'self';"));
+            assert!(policy.contains("style-src 'self' 'unsafe-inline';"));
         }
-        let asset = send(&app, Method::HEAD, "/static/index.abcd012345.js", "*/*").await;
+        let asset = send(&app, Method::HEAD, "/static/js/index.abcd012345.js", "*/*").await;
         assert_eq!(asset.status(), StatusCode::OK);
         assert_eq!(
             asset.headers()[CACHE_CONTROL],
             "public, max-age=31536000, immutable"
         );
+        assert!(web_policy(&asset).contains("script-src 'self' 'wasm-unsafe-eval';"));
+
+        let icon = send(&app, Method::GET, "/favicon.svg", "*/*").await;
+        assert_eq!(icon.status(), StatusCode::OK);
+        assert!(web_policy(&icon).starts_with("default-src 'none';"));
+        assert!(!web_policy(&icon).contains("wasm-unsafe-eval"));
+
+        let docs = send(&app, Method::GET, "/ui", "text/html").await;
+        assert_eq!(
+            docs.headers()[CONTENT_SECURITY_POLICY],
+            "default-src 'none'"
+        );
+        assert!(!docs.headers().contains_key(REFERRER_POLICY));
+
+        let api_root = send(&app, Method::GET, "/", "application/json").await;
+        assert!(!api_root.headers().contains_key(CONTENT_SECURITY_POLICY));
+        assert!(!api_root.headers().contains_key(X_CONTENT_TYPE_OPTIONS));
 
         for (method, path, accept, status) in [
             (Method::GET, "/", "application/json", StatusCode::NO_CONTENT),
@@ -220,6 +267,18 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(root).expect("remove web directory");
+    }
+
+    fn web_policy(response: &axum::response::Response) -> &str {
+        let headers = response.headers();
+        assert_eq!(headers[X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(headers[REFERRER_POLICY], "same-origin");
+        let policy = headers[CONTENT_SECURITY_POLICY]
+            .to_str()
+            .expect("CSP value");
+        assert!(policy.contains("frame-ancestors 'none'"));
+        assert!(!policy.contains("'unsafe-eval'"));
+        policy
     }
 
     async fn send(
