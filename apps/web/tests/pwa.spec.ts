@@ -11,6 +11,7 @@ const test = base.extend({
     try {
       const context = await chromium.launchPersistentContext(profile, {
         ...launchOptions,
+        channel: "chromium",
         baseURL,
         headless,
         serviceWorkers,
@@ -23,6 +24,11 @@ const test = base.extend({
     } finally {
       await rm(profile, { recursive: true, force: true });
     }
+  },
+  page: async ({ context }, use) => {
+    const [page] = context.pages();
+    if (!page) throw new Error("The regular Chromium profile has no startup page.");
+    await use(page);
   },
 });
 
@@ -148,13 +154,6 @@ test("installs a public shell and reloads offline without serving cached account
     [...privatePaths, "/"]
   );
   expect(offline).toEqual(["rejected", "rejected", "rejected", "rejected"]);
-  const query = await context.newPage();
-  try {
-    await expect(query.goto("/?uncached=1#/goals")).rejects.toThrow("ERR_INTERNET_DISCONNECTED");
-  } finally {
-    await query.close();
-  }
-
   await context.setOffline(false);
   const displayName = "Fresh Session";
   await context.route(`**${session}`, (route) =>
@@ -162,6 +161,9 @@ test("installs a public shell and reloads offline without serving cached account
   );
   await page.getByRole("button", { name: "Try Again" }).click();
   await expect(page.getByRole("heading", { name: displayName })).toBeVisible();
+
+  await context.setOffline(true);
+  await expect(page.goto("/?uncached=1#/goals")).rejects.toThrow("ERR_INTERNET_DISCONNECTED");
 });
 
 test("does not register the browser worker in the native workspace", async ({ page }) => {
