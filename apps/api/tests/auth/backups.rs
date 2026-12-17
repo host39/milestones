@@ -6,11 +6,16 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use age::scrypt::Identity;
+use age::secrecy::SecretString;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::StatusCode;
-use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, LOCATION};
+use axum::http::header::{
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, LOCATION,
+    X_CONTENT_TYPE_OPTIONS,
+};
 use http_body_util::BodyExt;
 use milestones_api::LocalAttachments;
 use milestones_api::helpers::jobs::Runner;
@@ -47,6 +52,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
         ("post", "/merge"),
         ("get", "/{backupId}"),
         ("get", "/{backupId}/download"),
+        ("post", "/{backupId}/download"),
     ] {
         let path = format!("{PATH}{suffix}");
         assert_eq!(
@@ -324,6 +330,7 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
         accepted.body
     );
     assert_eq!(owner.get(&download).await.status, StatusCode::CONFLICT);
+    denied_download(&owner, &download, StatusCode::CONFLICT).await;
     assert_eq!(other.get(path).await.status, StatusCode::NOT_FOUND);
 
     let repo = PgBackupRepository::new(pool.clone());
@@ -332,6 +339,7 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
     assert!(!repo.publish(&interrupted, 1).await?);
     audit_events(&owner, &other, &user["data"]["user"]["id"]).await;
     assert_eq!(other.get(&download).await.status, StatusCode::NOT_FOUND);
+    denied_download(&other, &download, StatusCode::NOT_FOUND).await;
     let next = owner.write("POST", PATH, None, json!({})).await;
     assert_eq!(next.status, StatusCode::ACCEPTED);
     let failed = repo.claim(Uuid::now_v7()).await?.expect("replacement");
@@ -343,11 +351,16 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[CONTENT_TYPE], "application/zip");
     assert_eq!(response.headers()[CACHE_CONTROL], "private, no-store");
-    // Simulate retirement between opening the stream and consuming it.
+    let encrypted = protected_download(&owner, &download).await?;
+    // Simulate retirement between opening the streams and consuming them.
     retire(&pool, &root, &repo, interrupted.id).await?;
     assert_eq!(owner.get(path).await.status, StatusCode::NOT_FOUND);
     assert_eq!(owner.get(&download).await.status, StatusCode::NOT_FOUND);
+    denied_download(&owner, &download, StatusCode::NOT_FOUND).await;
     let bytes = response.into_body().collect().await?.to_bytes();
+    let envelope = encrypted.collect().await?.to_bytes();
+    let decrypted = tokio::task::spawn_blocking(move || decrypt(&envelope)).await??;
+    assert_eq!(decrypted.as_slice(), &bytes[..]);
     inspect(&bytes, owner.token)?;
     preview_upload(&owner, &root, &bytes).await?;
     tokio::fs::remove_dir_all(root).await?;
@@ -767,4 +780,79 @@ async fn selected_archive_survives_reclaim_and_omits_attachment_data(
     disappearing_project(&owner, &repo).await?;
     tokio::fs::remove_dir_all(root).await?;
     Ok(())
+}
+
+const PASSPHRASE: &str = "  test-only garden 🌱  ";
+
+pub async fn disabled(router: &Router, token: &str) {
+    let path = format!("{PATH}/{}/download", Uuid::now_v7());
+    denied_download(
+        &Client { router, token },
+        &path,
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
+}
+
+async fn denied_download(client: &Client<'_>, path: &str, status: StatusCode) {
+    let result = client
+        .write("POST", path, None, json!({"password":PASSPHRASE}))
+        .await;
+    assert_eq!(result.status, status);
+    assert_eq!(result.headers[CACHE_CONTROL], "private, no-store");
+    assert!(!result.body.to_string().contains("test-only garden"));
+}
+
+async fn protected_download(owner: &Client<'_>, path: &str) -> Result<Body, BoxError> {
+    for body in [
+        json!({}),
+        json!({"password":""}),
+        json!({"password":null}),
+        json!({"password":"x".repeat(1025)}),
+        json!({"password":PASSPHRASE,"owner":"other"}),
+    ] {
+        let rejected = owner.write("POST", path, None, body).await;
+        assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
+        assert!(!rejected.body.to_string().contains("test-only garden"));
+    }
+    denied_download(
+        owner,
+        &format!("{path}?option=bad"),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let large = owner
+        .write("POST", path, None, json!({"password":"x".repeat(65536)}))
+        .await;
+    assert_eq!(large.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let req = request("POST", path)
+        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({"password":PASSPHRASE}).to_string()))?;
+    let response = owner.router.clone().oneshot(req).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers();
+    assert_eq!(headers[CACHE_CONTROL], "private, no-store");
+    assert_eq!(headers[CONTENT_TYPE], "application/octet-stream");
+    assert_eq!(headers[X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert!(
+        headers[CONTENT_DISPOSITION]
+            .to_str()?
+            .ends_with(".zip.age\"")
+    );
+    // The age header, nonce and payload cannot all fit the unpolled queue.
+    denied_download(owner, path, StatusCode::TOO_MANY_REQUESTS).await;
+    Ok(response.into_body())
+}
+
+fn decrypt(bytes: &[u8]) -> Result<Vec<u8>, BoxError> {
+    assert!(bytes.starts_with(b"age-encryption.org/v1\n"));
+    let decryptor = age::Decryptor::new(bytes)?;
+    assert!(decryptor.is_scrypt());
+    let mut identity = Identity::new(SecretString::from(PASSPHRASE.to_owned()));
+    identity.set_max_work_factor(18);
+    let mut reader = decryptor.decrypt(std::iter::once(&identity as &dyn age::Identity))?;
+    let mut plain = Vec::new();
+    reader.read_to_end(&mut plain)?;
+    Ok(plain)
 }

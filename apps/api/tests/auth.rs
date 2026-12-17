@@ -263,6 +263,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     let token = data(&registered, "token");
     assignments::invalid(&router, token).await;
     attachments::disabled(&router, token).await;
+    backups::disabled(&router, token).await;
     dependencies::invalid(&router, token).await;
     fields::invalid(&router, token).await;
     goals::invalid(&router, token).await;

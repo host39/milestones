@@ -1,0 +1,30 @@
+meta {
+  name: 18-03 Anonymous Encrypted Download
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/api/v1/backups/018d0000-0000-7000-8000-000000000001/download
+  body: none
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-Request-Id: bruno-anonymous-encrypted-download
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-encrypted-download
+}
+
+docs {
+  **Endpoint:** POST /api/v1/backups/018d0000-0000-7000-8000-000000000001/download
+
+  **This test verifies:** The server authenticates the caller before processing a backup password.
+}

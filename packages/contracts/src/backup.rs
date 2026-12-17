@@ -18,6 +18,15 @@ pub struct ExportRequest {
     pub include_attachments: Option<bool>,
 }
 
+/// Used only for this download. A lost password cannot be recovered.
+#[derive(Deserialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct BackupPasswordRequest {
+    #[schema(min_length = 1, max_length = 1024, format = "password", write_only)]
+    pub password: String,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
