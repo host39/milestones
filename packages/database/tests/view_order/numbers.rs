@@ -178,7 +178,7 @@ impl Store {
         Ok(())
     }
 
-    async fn number_delete_race(&self) -> DomainResult<()> {
+    async fn number_delete_race(&self) -> TestResult {
         let plan = self.plan().await?;
         let field = self.make_field(plan.project, FieldType::Number).await?;
         let (save, delete) = tokio::join!(
