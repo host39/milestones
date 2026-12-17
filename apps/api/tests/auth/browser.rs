@@ -19,8 +19,12 @@ use rsauth::testing::{FakeKeys, FakeOpaque, Fakes, MemoryStore};
 use rsauth::{AuthConfig, MfaConfig, Role, RsAuth, WebAuthnConfig, base64url};
 use serde_json::{Value, json};
 
-use crate::{ME, PASSWORD, Reply, config, data, read, request, send, stream, unauthorized};
+use crate::resources::sessions_with_config;
+use crate::{
+    ME, PASSWORD, Reply, config, data, goals, projects, read, request, send, stream, unauthorized,
+};
 
+const OWNER: &str = "X-Milestones-Owner";
 const SITE: &str = "https://app.example.org:8443";
 const CSRF: &str = "x-milestones-csrf";
 const PROFILE: &str = "/web/api/auth/me";
@@ -82,6 +86,75 @@ fn post(path: &str) -> Builder {
 
 async fn empty(router: &Router, builder: Builder) -> Reply {
     send(router, builder.body(Body::empty()).expect("request")).await
+}
+
+#[tokio::test]
+async fn denied_home_lists_do_not_identify_an_owner() {
+    let (router, setup, _) = browser(false).await;
+    let registered = register(&router, &setup).await;
+    let (cookie, _) = session(&registered);
+    let document = read(&router, "/doc", None).await;
+    for path in [goals::COLLECTION, projects::COLLECTION] {
+        let responses = &document.body["paths"][path]["get"]["responses"];
+        assert!(responses["200"]["headers"][OWNER].is_object());
+        let web = format!("/web{path}");
+        for url in [path, web.as_str()] {
+            let anonymous = read(&router, url, None).await;
+            unauthorized(&anonymous);
+            assert!(!anonymous.headers.contains_key(OWNER));
+            assert_eq!(anonymous.headers[CACHE_CONTROL], "private, no-store");
+        }
+        let invalid = empty(
+            &router,
+            request("GET", &format!("{web}?limit=0")).header(COOKIE, cookie),
+        )
+        .await;
+        assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+        assert!(!invalid.headers.contains_key(OWNER));
+        let denied = empty(
+            &router,
+            request("GET", &web)
+                .header(COOKIE, cookie)
+                .header(ORIGIN, "https://other.example.org"),
+        )
+        .await;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN);
+        assert!(!denied.headers.contains_key(OWNER));
+        assert_eq!(denied.headers[CACHE_CONTROL], "private, no-store");
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn home_pages_identify_the_authenticated_caller(pool: DbPool) {
+    let mut config = config();
+    config.web_origin = Some(SITE.parse().expect("origin"));
+    let (router, user, admin) = sessions_with_config(pool, None, config).await;
+    assert_ne!(user["data"]["user"]["id"], admin["data"]["user"]["id"]);
+    for (account, other) in [(&user, &admin), (&admin, &user)] {
+        let token = data(account, "token");
+        let owner = account["data"]["user"]["id"].as_str().expect("account ID");
+        let other_id = other["data"]["user"]["id"].as_str().expect("other ID");
+        for path in [
+            "/api/v1/goals?limit=1&offset=1",
+            "/api/v1/projects?limit=1",
+            "/api/v1/projects?archived=true&limit=1",
+        ] {
+            let native = read(&router, path, Some(token)).await;
+            let web = empty(
+                &router,
+                request("GET", &format!("/web{path}"))
+                    .header(COOKIE, format!("__Host-milestones={token}"))
+                    .header(OWNER, other_id),
+            )
+            .await;
+            for page in [native, web] {
+                assert_eq!(page.status, StatusCode::OK);
+                assert_eq!(page.headers[CACHE_CONTROL], "private, no-store");
+                assert!(page.headers.get_all(OWNER).iter().eq([owner]));
+            }
+        }
+    }
 }
 
 #[tokio::test]

@@ -29,7 +29,7 @@ mod tasks;
 mod views;
 
 use axum::extract::DefaultBodyLimit;
-use axum::http::header::{CACHE_CONTROL, HeaderValue};
+use axum::http::header::{CACHE_CONTROL, HeaderName, HeaderValue};
 use axum::middleware::map_response;
 use axum::response::Response;
 use milestones_middleware::StreamVerifier;
@@ -40,6 +40,8 @@ use utoipa_axum::router::OpenApiRouter;
 
 use crate::config::AppState;
 use crate::routes::docs::ApiDoc;
+
+const OWNER_HEADER: HeaderName = HeaderName::from_static("x-milestones-owner");
 
 /// Every documented route, collected into one router plus the OpenAPI document.
 pub fn router(
