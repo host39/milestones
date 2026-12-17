@@ -21,6 +21,7 @@ use std::net::SocketAddr;
 use tokio::io::AsyncReadExt;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
+use uuid::Uuid;
 
 use crate::config::AppState;
 use crate::routes::input::{BackupId, record_id};
