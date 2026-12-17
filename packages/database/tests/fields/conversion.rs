@@ -1,7 +1,7 @@
 use crate::{at, edit, input};
 use milestones_core::{
-    DomainResult, Edit, FieldService, FieldType, FieldValue, PaginationOptions, ProjectFields,
-    ProjectPatch, ProjectService, WorkFields, WorkParent, WorkScope, WorkService,
+    DomainResult, Edit, FieldService, FieldType, FieldValue, PaginationOptions, ProjectField,
+    ProjectFields, ProjectPatch, ProjectService, WorkFields, WorkParent, WorkScope, WorkService,
 };
 use uuid::Uuid;
 
@@ -12,6 +12,42 @@ pub async fn run(
     owner: Uuid,
     other: Uuid,
 ) -> DomainResult<Uuid> {
+    let (id, field, tasks) = prepare(projects, fields, work, owner).await?;
+    let change = edit(field.record(), 10);
+    let project_revision = projects.get(owner, id).await?.record().revision();
+    let (snapshot, replacement) =
+        assert_validation(fields, work, id, change, other, &tasks).await?;
+    assert_rollback(
+        projects,
+        fields,
+        change,
+        &field,
+        project_revision,
+        &snapshot,
+        (tasks[2], replacement),
+    )
+    .await?;
+    let (converted, current) = assert_conversion(fields, id, change, snapshot, &tasks).await?;
+    assert_tasks(fields, work, id, change, &tasks).await?;
+    assert_project(
+        projects,
+        fields,
+        id,
+        owner,
+        project_revision,
+        &converted,
+        current,
+    )
+    .await?;
+    Ok(field.id())
+}
+
+async fn prepare(
+    projects: &ProjectService,
+    fields: &FieldService,
+    work: &WorkService,
+    owner: Uuid,
+) -> DomainResult<(Uuid, ProjectField, Vec<Uuid>)> {
     let project = projects
         .create(
             owner,
@@ -57,8 +93,19 @@ pub async fn run(
     }
     let deleted = work.get(owner, parent, tasks[3]).await?;
     work.delete(parent, edit(deleted.record(), 4)).await?;
-    let change = edit(field.record(), 10);
-    let project_revision = projects.get(owner, id).await?.record().revision();
+    Ok((id, field, tasks))
+}
+
+async fn assert_validation(
+    fields: &FieldService,
+    work: &WorkService,
+    id: Uuid,
+    change: Edit,
+    other: Uuid,
+    tasks: &[Uuid],
+) -> DomainResult<(Vec<(Uuid, i64)>, FieldValue)> {
+    let owner = change.owner;
+    let parent = WorkParent::Project(id);
     let inspected = vec![(tasks[0], 2), (tasks[1], 2), (tasks[2], 2)];
     assert_eq!(
         fields
@@ -86,7 +133,7 @@ pub async fn run(
     let third = work.get(owner, parent, tasks[2]).await?;
     let replacement = FieldValue::Text("Blue 🌊".into());
     fields
-        .set_value(id, field.id(), edit(third.record(), 5), Some(&replacement))
+        .set_value(id, change.id, edit(third.record(), 5), Some(&replacement))
         .await?;
     let snapshot = vec![(tasks[2], 3), (tasks[1], 2), (tasks[0], 2)];
     for stale in [
@@ -103,6 +150,21 @@ pub async fn run(
             "STALE_REVISION"
         );
     }
+    Ok((snapshot, replacement))
+}
+
+async fn assert_rollback(
+    projects: &ProjectService,
+    fields: &FieldService,
+    change: Edit,
+    field: &ProjectField,
+    project_revision: i64,
+    snapshot: &[(Uuid, i64)],
+    written: (Uuid, FieldValue),
+) -> DomainResult<()> {
+    let owner = change.owner;
+    let id = field.project_id();
+    let (task, replacement) = written;
     // Force the activity insert to fail after rewriting all child values and revisions.
     assert_eq!(
         fields
@@ -112,22 +174,32 @@ pub async fn run(
                     at: at(99),
                     ..change
                 },
-                snapshot.clone()
+                snapshot.to_vec()
             )
             .await
             .unwrap_err()
             .code(),
         "INTERNAL_ERROR"
     );
-    assert_eq!(fields.get(owner, id, field.id()).await?, field);
+    assert_eq!(fields.get(owner, id, field.id()).await?, *field);
     assert_eq!(
         projects.get(owner, id).await?.record().revision(),
         project_revision
     );
     assert_eq!(
-        fields.value(owner, id, tasks[2], field.id()).await?,
+        fields.value(owner, id, task, field.id()).await?,
         (3, Some(replacement))
     );
+    Ok(())
+}
+
+async fn assert_conversion(
+    fields: &FieldService,
+    id: Uuid,
+    change: Edit,
+    snapshot: Vec<(Uuid, i64)>,
+    tasks: &[Uuid],
+) -> DomainResult<(ProjectField, Vec<(Uuid, i64)>)> {
     let converted = fields.convert_text(id, change, snapshot.clone()).await?;
     assert_eq!(converted.field_type(), FieldType::SingleSelect);
     assert_eq!(converted.record().revision(), 2);
@@ -146,7 +218,18 @@ pub async fn run(
             .await?,
         converted
     );
-    assert_tasks(fields, work, id, change, &tasks).await?;
+    Ok((converted, current))
+}
+
+async fn assert_project(
+    projects: &ProjectService,
+    fields: &FieldService,
+    id: Uuid,
+    owner: Uuid,
+    project_revision: i64,
+    converted: &ProjectField,
+    current: Vec<(Uuid, i64)>,
+) -> DomainResult<()> {
     let project = projects.get(owner, id).await?;
     assert_eq!(project.record().revision(), project_revision + 1);
     let history = projects
@@ -172,7 +255,7 @@ pub async fn run(
             .code(),
         "PROJECT_ARCHIVED"
     );
-    Ok(field.id())
+    Ok(())
 }
 
 async fn assert_tasks(
