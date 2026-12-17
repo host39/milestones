@@ -20,6 +20,8 @@ const hardcodedUrl = /(?:https?|wss?):\/\/([\w.-]+)/g;
 const localHost = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|ipc\.localhost)$/;
 const formatIdentifier = /^(?:schemas\.android\.com|schema\.tauri\.app|www\.w3\.org)$/;
 const exampleHost = /(?:^|\.)example\.com$/;
+const providerModule = path.join("apps", "api", "src", "provider.rs");
+const providerOrigins = new Set(["https://api.openai.com", "https://api.anthropic.com"]);
 const tracking =
   /sentry|posthog|mixpanel|amplitude|segment|datadog|bugsnag|logrocket|hotjar|google-analytics|gtag|firebase|crashlytics|newrelic|opentelemetry-otlp|appcenter|countly|plausible|matomo|umami/i;
 
@@ -37,8 +39,16 @@ const problems = [];
 for (const file of sources.flatMap(files)) {
   const lines = readFileSync(path.join(root, file), "utf8").split("\n");
   for (const [index, line] of lines.entries()) {
-    for (const [, host] of line.matchAll(hardcodedUrl)) {
+    for (const match of line.matchAll(hardcodedUrl)) {
+      const [url, host] = match;
       if (localHost.test(host) || formatIdentifier.test(host) || exampleHost.test(host)) continue;
+      // Only the probe's complete, fixed HTTPS origin literals are exempt.
+      if (
+        file === providerModule &&
+        providerOrigins.has(url) &&
+        line.slice(match.index - 1, match.index + url.length + 1) === `"${url}"`
+      )
+        continue;
       problems.push(`${file}:${index + 1}: unexpected external host ${host}`);
     }
   }
