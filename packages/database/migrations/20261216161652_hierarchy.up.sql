@@ -396,9 +396,12 @@ CREATE UNIQUE INDEX backup_pending ON backup_exports (owner_id) WHERE state <> '
 
 -- Record positive cleanup intent in the same commit as replacement or account removal.
 CREATE TABLE retired_archives (
-  retired_at timestamptz NOT NULL DEFAULT now(),
-  artifact uuid PRIMARY KEY
+  retired_at    timestamptz NOT NULL DEFAULT now(),
+  next_attempt  timestamptz NOT NULL DEFAULT now(),
+  retry_seconds integer NOT NULL DEFAULT 60 CHECK (retry_seconds BETWEEN 60 AND 3600),
+  artifact      uuid PRIMARY KEY
 );
+CREATE INDEX retired_archives_due ON retired_archives (next_attempt, artifact);
 CREATE FUNCTION retire_archive() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF OLD.artifact IS NOT NULL AND (TG_OP = 'DELETE' OR OLD.artifact IS DISTINCT FROM NEW.artifact) THEN
