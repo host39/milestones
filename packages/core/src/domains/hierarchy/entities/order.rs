@@ -101,6 +101,7 @@ const GAP: i64 = 1 << 20;
 #[derive(Clone, Copy, Debug)]
 pub struct ColumnLane {
     pub field_id: Uuid,
+    pub field_revision: i64,
     pub value: Option<ColumnValue>,
 }
 

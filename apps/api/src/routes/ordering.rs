@@ -324,6 +324,7 @@ async fn move_column(
     let edit = condition.edit(caller.user_id, ids.view_id);
     let lane = ColumnLane {
         field_id: record_id("fieldId", &input.field_id)?,
+        field_revision: task_revision("fieldRevision", &input.field_revision)?,
         value: input
             .value
             .map(|value| match value {

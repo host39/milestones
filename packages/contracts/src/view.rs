@@ -269,6 +269,8 @@ pub struct MoveBoardTaskRequest {
     #[schema(format = "uuid")]
     pub field_id: String,
     #[schema(pattern = "^[1-9][0-9]{0,18}$")]
+    pub field_revision: String,
+    #[schema(pattern = "^[1-9][0-9]{0,18}$")]
     pub task_revision: String,
     #[serde(deserialize_with = "Option::deserialize")]
     #[cfg_attr(test, ts(as = "_"))]
