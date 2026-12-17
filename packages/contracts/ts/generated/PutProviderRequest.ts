@@ -2,13 +2,7 @@
 
 /**
  * Complete replacement. The key is write-only and never represented in the response.
+ * Provide `baseUrl` only for `openai-compatible`.
+ * Send a null `apiKey` to clear the prior key or store settings without one.
  */
-export type PutProviderRequest = { model: string, 
-/**
- * Required for openai-compatible only.
- */
-baseUrl: string | null, 
-/**
- * Send null explicitly to store settings without a key or remove the prior key.
- */
-apiKey: string | null, };
+export type PutProviderRequest = { model: string, baseUrl: string | null, apiKey: string | null, };
