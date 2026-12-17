@@ -48,20 +48,27 @@ fn root_marker(directory: &std::fs::File) -> io::Result<Uuid> {
     let mut file = match directory::open(directory, MARKER) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            match directory::create(directory, PENDING) {
-                Ok(mut pending) => {
-                    pending.write_all(Uuid::now_v7().as_bytes())?;
-                    pending.sync_all()?;
-                }
-                // Recover a completed marker interrupted before its link was published.
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                    let pending = directory::open(directory, PENDING)?;
-                    if pending.metadata()?.len() != 16 {
-                        return Err(ErrorKind::InvalidData.into());
+            // The exclusive root lock rules out an active writer. No binding
+            // can have committed before the final link exists.
+            let create = match directory::open(directory, PENDING) {
+                Ok(pending) => match pending.metadata()?.len() {
+                    0..=15 => {
+                        directory::remove(directory, PENDING)?;
+                        true
                     }
-                    pending.sync_all()?;
-                }
+                    16 => {
+                        pending.sync_all()?;
+                        false
+                    }
+                    _ => return Err(ErrorKind::InvalidData.into()),
+                },
+                Err(error) if error.kind() == ErrorKind::NotFound => true,
                 Err(error) => return Err(error),
+            };
+            if create {
+                let mut pending = directory::create(directory, PENDING)?;
+                pending.write_all(Uuid::now_v7().as_bytes())?;
+                pending.sync_all()?;
             }
             directory::publish(directory, MARKER)?;
             directory::open(directory, MARKER)?

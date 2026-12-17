@@ -67,6 +67,7 @@ impl Exporter {
             })
             .await;
             if result.is_err() {
+                self.repository.defer_retirement(id).await?;
                 tracing::warn!("api.backups.retire.failed");
                 continue;
             }
@@ -282,6 +283,51 @@ fn archive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[sqlx::test(migrations = false)]
+    #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+    async fn failed_unlinks_do_not_block_later_retirements(
+        pool: sqlx::PgPool,
+    ) -> Result<(), BoxError> {
+        milestones_database::operations::migrate::run(&pool).await?;
+        let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
+        let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
+        let exporter = Exporter::new(storage, pool.clone());
+        sqlx::query(
+            "INSERT INTO retired_archives (artifact, retired_at, next_attempt)
+             SELECT uuidv7(), '2000-01-01', '2000-01-01' FROM generate_series(1,32)",
+        )
+        .execute(&pool)
+        .await?;
+        let blocked = exporter.repository.retired().await?;
+        assert_eq!(blocked.len(), 32);
+        for id in blocked {
+            // unlinkat with no directory flag must fail for these names.
+            tokio::fs::create_dir(root.join(filename(id))).await?;
+        }
+        let later = Uuid::now_v7();
+        sqlx::query("INSERT INTO retired_archives (artifact) VALUES ($1)")
+            .bind(later)
+            .execute(&pool)
+            .await?;
+        let path = root.join(filename(later));
+        tokio::fs::write(&path, b"later").await?;
+        exporter.cleanup().await?;
+        assert_eq!(exporter.repository.retired().await?, vec![later]);
+        exporter.cleanup().await?;
+        assert!(!tokio::fs::try_exists(path).await?);
+        let deferred: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM retired_archives WHERE retired_at = '2000-01-01'
+             AND next_attempt > now() AND retry_seconds = 120",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(deferred, 32);
+        drop(exporter);
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
+    }
 
     #[test]
     fn archive_output_stops_on_overflow_or_cancellation() -> io::Result<()> {

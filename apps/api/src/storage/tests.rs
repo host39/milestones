@@ -135,3 +135,23 @@ async fn directory_replacement_cannot_redirect_uploads_or_cleanup() {
         .expect("identity");
     fs::remove_dir(original).await.expect("original");
 }
+
+#[test]
+fn only_incomplete_pending_root_markers_are_replaced() -> io::Result<()> {
+    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
+    let directory = directory::lock(&root, Uuid::now_v7())?;
+    let pending = root.join(".milestones-root.pending");
+    let marker = root.join(".milestones-root");
+    std::fs::write(&pending, [7; 17])?;
+    assert!(root_marker(&directory).is_err());
+    assert_eq!(std::fs::read(&pending)?, [7; 17]);
+    std::fs::write(&pending, [7; 8])?;
+    let id = root_marker(&directory)?;
+    assert_eq!(root_marker(&directory)?, id);
+    assert!(!pending.exists());
+    std::fs::write(&marker, [7; 8])?;
+    assert!(root_marker(&directory).is_err());
+    assert_eq!(std::fs::read(&marker)?, [7; 8]);
+    drop(directory);
+    std::fs::remove_dir_all(root)
+}

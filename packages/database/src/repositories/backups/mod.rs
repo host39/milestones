@@ -107,9 +107,23 @@ impl PgBackupRepository {
     }
 
     pub async fn retired(&self) -> sqlx::Result<Vec<Uuid>> {
-        sqlx::query_scalar("SELECT artifact FROM retired_archives ORDER BY retired_at LIMIT 32")
-            .fetch_all(&self.0)
-            .await
+        sqlx::query_scalar(
+            "SELECT artifact FROM retired_archives WHERE next_attempt <= now()
+             ORDER BY next_attempt, artifact LIMIT 32",
+        )
+        .fetch_all(&self.0)
+        .await
+    }
+
+    pub async fn defer_retirement(&self, artifact: Uuid) -> sqlx::Result<()> {
+        sqlx::query(
+            "UPDATE retired_archives SET next_attempt = now() + retry_seconds * interval '1 second',
+               retry_seconds = least(retry_seconds * 2, 3600) WHERE artifact = $1",
+        )
+        .bind(artifact)
+        .execute(&self.0)
+        .await?;
+        Ok(())
     }
 
     pub async fn forget(&self, artifact: Uuid) -> sqlx::Result<()> {
