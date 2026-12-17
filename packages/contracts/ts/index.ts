@@ -211,7 +211,9 @@ export const appLinkSchema = z.strictObject({
   server: z.string().refine(linkServer),
   id: z
     .string()
-    .refine((id) => /\P{White_Space}/u.test(id) && !/\p{Cc}/u.test(id) && [...id].length <= 200),
+    .refine(
+      (id) => /\P{White_Space}/u.test(id) && !/[\p{Cc}\p{Cs}]/u.test(id) && [...id].length <= 200
+    ),
 }) satisfies z.ZodType<AppLinkDto>;
 
 const displayFileName = z

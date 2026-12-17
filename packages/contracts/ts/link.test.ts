@@ -11,6 +11,14 @@ test("passive references preserve exact server paths and opaque IDs", () => {
   }
 });
 
+test("passive IDs must be valid Unicode", () => {
+  for (const id of ["left\uD800right", "left\uDC00right"]) {
+    assert.ok(!appLinkSchema.safeParse({ ...link, id }).success);
+  }
+  const paired = { ...link, id: "left\uD83C\uDF31right" };
+  assert.deepEqual(appLinkSchema.parse(paired), paired);
+});
+
 test("passive references reject ambiguous identity and extra data", () => {
   for (const server of [
     "https://peer.example/",
