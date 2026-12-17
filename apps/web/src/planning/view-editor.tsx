@@ -1,6 +1,7 @@
 import { createViewRequestSchema, type ProjectDto, type ViewDto } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import { createView, deleteView, PlanningProjectArchivedError, patchView } from "@web/api/planning";
+import { BoardColumnField } from "@web/planning/board-column-field";
 import { unauthorized, type usePlanning } from "@web/planning/data";
 import { ViewLayoutField } from "@web/planning/view-layout";
 import { ViewSortFields } from "@web/planning/view-sort";
@@ -40,11 +41,26 @@ function sameSort(left: ViewDto["sort"], right: ViewDto["sort"]) {
   );
 }
 
+type ViewDraft = Pick<ViewDto, "title" | "layout" | "filter" | "sort" | "boardColumnFieldId">;
+
+function viewChanges(view: ViewDto | undefined, draft: ViewDraft, showColumnSource: boolean) {
+  const { title, layout, filter, sort, boardColumnFieldId } = draft;
+  return {
+    ...(title !== view?.title && { title }),
+    ...(layout !== view?.layout && { layout }),
+    ...(!sameSort(sort, view?.sort ?? []) && { sort }),
+    ...(filter.trim() !== (view?.filter ?? "") && { filter }),
+    ...(showColumnSource &&
+      boardColumnFieldId !== view?.boardColumnFieldId && { boardColumnFieldId }),
+  };
+}
+
 function useViewEditor({ project, initial, canDelete, close, saved, refresh, expire }: Props) {
   const [view, setView] = useState(initial);
   const [title, setTitle] = useState(initial?.title ?? "");
   const [filter, setFilter] = useState(initial?.filter ?? "");
   const [layout, setLayout] = useState(initial?.layout ?? "table");
+  const [columnField, setColumnField] = useState(initial?.boardColumnFieldId ?? null);
   const [sort, setSort] = useState<ViewDto["sort"]>(initial?.sort ?? []);
   const [state, setState] = useState<State>("editing");
   const [confirm, setConfirm] = useState(false);
@@ -60,12 +76,12 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
   const busy = state === "saving" || state === "refreshing";
   const editable = !project.archived && ["editing", "review"].includes(state);
   const trimmed = title.trim();
-  const patch = {
-    ...(trimmed !== view?.title && { title: trimmed }),
-    ...(layout !== view?.layout && { layout }),
-    ...(!sameSort(sort, view?.sort ?? []) && { sort }),
-    ...(filter.trim() !== (view?.filter ?? "") && { filter }),
-  };
+  const showColumnSource = view?.layout === "board" && layout === "board";
+  const patch = viewChanges(
+    view,
+    { title: trimmed, layout, filter, sort, boardColumnFieldId: columnField },
+    showColumnSource
+  );
   const changed = Object.keys(patch).length > 0;
   let notice = "";
   if (state === "review") notice = "Review your changes against the current view before saving.";
@@ -104,6 +120,9 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
     setLayout(patch.layout ?? latest.layout);
     setSort(patch.sort ?? latest.sort);
     setFilter(patch.filter ?? latest.filter);
+    setColumnField(
+      patch.boardColumnFieldId === undefined ? latest.boardColumnFieldId : patch.boardColumnFieldId
+    );
     setState("review");
   }
 
@@ -163,6 +182,9 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
     setTitle,
     layout,
     setLayout,
+    showColumnSource,
+    columnField,
+    setColumnField,
     sort,
     setSort,
     filter,
@@ -189,6 +211,9 @@ export function ViewEditor(props: Props) {
     setTitle,
     layout,
     setLayout,
+    showColumnSource,
+    columnField,
+    setColumnField,
     sort,
     setSort,
     filter,
@@ -206,8 +231,16 @@ export function ViewEditor(props: Props) {
     remove,
   } = useViewEditor(props);
 
-  const name = view ? "Edit View" : "New View";
-  const saveLabel = view ? "Save Changes" : "Create View";
+  const [name, saveLabel] = view ? ["Edit View", "Save Changes"] : ["New View", "Create View"];
+  const columnSource = showColumnSource && (
+    <BoardColumnField
+      projectId={props.project.id}
+      value={columnField}
+      change={setColumnField}
+      disabled={!editable}
+      expire={props.expire}
+    />
+  );
   return (
     <Modal title={name} variant="small-dialog" close={() => !busy && close()}>
       {confirm ? (
@@ -244,6 +277,7 @@ export function ViewEditor(props: Props) {
             />
           </label>
           <ViewLayoutField value={layout} onChange={setLayout} disabled={!editable} />
+          {columnSource}
           <ViewSortFields value={sort} onChange={setSort} disabled={!editable} />
           <label>
             Default Task Filter

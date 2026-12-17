@@ -20,21 +20,29 @@ export type OrderProps = {
 // Keep the revisions and neighbors from the same render as the pointer press.
 export type MoveSource = Pick<OrderProps, "view" | "tasks"> & { task: TaskDto };
 
+export function taskPlacement(tasks: readonly { id: string }[], id: string, before?: string) {
+  const from = tasks.findIndex((task) => task.id === id);
+  const neighbors = tasks.filter((task) => task.id !== id);
+  const index = before ? neighbors.findIndex((task) => task.id === before) : neighbors.length;
+  if (index < 0) return null;
+  if (from === index) return;
+  return {
+    previousId: neighbors[index - 1]?.id ?? null,
+    nextId: neighbors[index]?.id ?? null,
+  };
+}
+
 function moveInput(
   { task, tasks }: MoveSource,
   before?: string,
   status?: TaskDto["status"]
 ): MoveTaskRequest | null | undefined {
   const target = status ? tasks.filter((item) => item.status === status) : tasks;
-  const from = target.findIndex((item) => item.id === task.id);
-  const neighbors = target.filter((item) => item.id !== task.id);
-  const index = before ? neighbors.findIndex((item) => item.id === before) : neighbors.length;
-  if (index < 0) return null;
-  if (from === index) return;
+  const position = taskPlacement(target, task.id, before);
+  if (!position) return position;
   return {
     taskRevision: task.revision,
-    previousId: neighbors[index - 1]?.id ?? null,
-    nextId: neighbors[index]?.id ?? null,
+    ...position,
     ...(status && status !== task.status && { status }),
   };
 }

@@ -3,36 +3,38 @@ import { type DragHandlers, type DragPosition, usePointerDrag } from "@web/works
 import { ChevronLeft, ChevronRight, GripVertical, Plus } from "lucide-react";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
-type Card = { id: string; title: string; status: Status };
+type Card = { id: string; title: string };
 export type Placement = { before?: string };
-type Target = Placement & { status: Status };
-type Preview = { item: Card; point: DragPosition; target?: Target };
+type Target<Column extends string> = Placement & { column: Column };
+type Preview<Column extends string> = { item: Card; point: DragPosition; target?: Target<Column> };
 
-type Props<T extends Card> = {
+type Props<T extends Card, Column extends string> = {
   items: T[];
-  label?: (status: Status) => string;
+  label?: (column: Column) => string;
   addLabel?: string;
   sorted?: boolean;
   busy?: boolean;
   limit?: number;
-  canAdd?: (status: Status) => boolean;
-  canMove?: (item: T, status: Status) => boolean;
-  add?: (status: Status) => void;
-  move?: (item: T, status: Status, place: Placement) => void | Promise<void>;
+  canAdd?: (column: Column) => boolean;
+  canMove?: (item: T, column: Column) => boolean;
+  add?: (column: Column) => void;
+  move?: (item: T, column: Column, place: Placement) => void | Promise<void>;
   card: (item: T, drag: DragHandlers) => ReactNode;
 };
 
-function targetAt(
+function targetAt<Column extends string>(
   board: HTMLElement | null,
   item: Card,
+  current: Column,
+  columns: readonly Column[],
   { x, y }: DragPosition,
   sorted: boolean
-): Target | undefined {
+): Target<Column> | undefined {
   const element = document.elementFromPoint(x, y);
   const column = element?.closest<HTMLElement>("[data-board-column]");
   if (!column || !board?.contains(column)) return;
-  const status = statuses.find((entry) => entry === column.dataset.boardColumn);
-  if (!status || (sorted && status === item.status)) return;
+  const destination = columns.find((entry) => entry === column.dataset.boardColumn);
+  if (destination === undefined || (sorted && destination === current)) return;
   const cards = column.querySelectorAll<HTMLElement>("[data-board-card]");
   const before = sorted
     ? undefined
@@ -41,48 +43,72 @@ function targetAt(
         const rect = card.getBoundingClientRect();
         return y < rect.top + rect.height / 2;
       })?.dataset.boardCard;
-  return { status, before };
+  return { column: destination, before };
 }
 
-function keyboardTarget(
+function keyboardTarget<T extends Card, Column extends string>(
   key: string,
-  item: Card,
-  items: Card[],
+  item: T,
+  items: T[],
+  columns: readonly Column[],
+  columnOf: (item: T) => Column,
   sorted: boolean
-): Target | undefined {
+): Target<Column> | undefined {
+  const current = columnOf(item);
   if (key === "ArrowLeft" || key === "ArrowRight") {
-    const status = statuses[statuses.indexOf(item.status) + (key === "ArrowLeft" ? -1 : 1)];
-    return status ? { status } : undefined;
+    const column = columns[columns.indexOf(current) + (key === "ArrowLeft" ? -1 : 1)];
+    return column === undefined ? undefined : { column };
   }
   if (sorted || (key !== "ArrowUp" && key !== "ArrowDown")) return;
-  const list = items.filter((entry) => entry.status === item.status);
+  const list = items.filter((entry) => columnOf(entry) === current);
   const index = list.findIndex((entry) => entry.id === item.id);
-  if (key === "ArrowUp" && index > 0) return { status: item.status, before: list[index - 1].id };
+  if (key === "ArrowUp" && index > 0) return { column: current, before: list[index - 1].id };
   if (key === "ArrowDown" && index < list.length - 1)
-    return { status: item.status, before: list[index + 2]?.id };
+    return { column: current, before: list[index + 2]?.id };
 }
 
-export function Board<T extends Card>({
+export function Board<T extends Card & { status: Status }>(props: Props<T, Status>) {
+  return (
+    <LaneBoard<T, Status>
+      {...props}
+      columns={statuses}
+      columnOf={(item) => item.status}
+      limitColumn="In Progress"
+      moveTo="status"
+    />
+  );
+}
+
+export function LaneBoard<T extends Card, Column extends string>({
   items,
+  columns,
+  columnOf,
   label,
   addLabel,
+  moveTo = "column",
   sorted = false,
   busy = false,
   limit,
+  limitColumn,
   canAdd,
   canMove,
   add,
   move,
   card,
-}: Props<T>) {
+}: Props<T, Column> & {
+  columns: readonly Column[];
+  columnOf: (item: T) => Column;
+  limitColumn?: Column;
+  moveTo?: "status" | "column";
+}) {
   const board = useRef<HTMLDivElement>(null);
-  const [preview, setPreview] = useState<Preview>();
+  const [preview, setPreview] = useState<Preview<Column>>();
   const [moveMenu, setMoveMenu] = useState<string>();
   const lastShift = useRef(0);
   const focusRequest = useRef<AbortController | null>(null);
   const [returnFocus, setReturnFocus] = useState<{
     id: string;
-    status: Status;
+    column: Column;
     request: AbortController;
   }>();
 
@@ -90,15 +116,15 @@ export function Board<T extends Card>({
   useLayoutEffect(() => {
     if (busy || !returnFocus || returnFocus.request.signal.aborted) return;
     returnFocus.request.abort();
-    const column = `[data-board-column="${CSS.escape(returnFocus.status)}"]`;
+    const column = `[data-board-column="${CSS.escape(returnFocus.column)}"]`;
     const grip = `[data-board-grip="${CSS.escape(returnFocus.id)}"]`;
     board.current?.querySelector<HTMLButtonElement>(`${column} ${grip}`)?.focus();
   }, [busy, returnFocus]);
 
   function dropTarget(item: T, point: DragPosition) {
     if (!move || busy) return;
-    const target = targetAt(board.current, item, point, sorted);
-    if (target && canMove?.(item, target.status) !== false) return target;
+    const target = targetAt(board.current, item, columnOf(item), columns, point, sorted);
+    if (target && canMove?.(item, target.column) !== false) return target;
   }
 
   const drag = usePointerDrag<T>({
@@ -116,7 +142,7 @@ export function Board<T extends Card>({
     },
     drop(item, point) {
       const target = dropTarget(item, point);
-      if (target) void move?.(item, target.status, { before: target.before });
+      if (target) void move?.(item, target.column, { before: target.before });
     },
     clear: () => setPreview(undefined),
   });
@@ -132,7 +158,7 @@ export function Board<T extends Card>({
     if (scroller) scroller.scrollBy({ left: direction * scroller.clientWidth });
   }
 
-  async function applyMove(item: T, target: Target) {
+  async function applyMove(item: T, target: Target<Column>) {
     if (!move || busy) return;
     focusRequest.current?.abort();
     const origin = document.activeElement;
@@ -161,10 +187,10 @@ export function Board<T extends Card>({
     }
     setMoveMenu(undefined);
     try {
-      await move(item, target.status, { before: target.before });
+      await move(item, target.column, { before: target.before });
       // Wait for React to commit the new lane before looking up the replacement button.
       if (request && !request.signal.aborted)
-        setReturnFocus({ id: item.id, status: target.status, request });
+        setReturnFocus({ id: item.id, column: target.column, request });
     } catch (error) {
       request?.abort();
       throw error;
@@ -192,21 +218,22 @@ export function Board<T extends Card>({
         </button>
       </div>
       <div className="board" ref={board}>
-        {statuses.map((status) => {
-          const column = items.filter((item) => item.status === status);
-          const highlighted = Boolean(move && !busy && preview?.target?.status === status);
+        {columns.map((columnId) => {
+          const column = items.filter((item) => columnOf(item) === columnId);
+          const name = label?.(columnId) ?? columnId;
+          const highlighted = Boolean(move && !busy && preview?.target?.column === columnId);
           return (
             <section
-              key={status}
+              key={columnId}
               className="board-column"
-              aria-label={label?.(status) ?? status}
-              data-board-column={status}
+              aria-label={name}
+              data-board-column={columnId}
               data-drop={highlighted}
             >
               <h2>
-                {label?.(status) ?? status} <span className="count">{column.length}</span>
+                {name} <span className="count">{column.length}</span>
               </h2>
-              {status === "In Progress" && limit && column.length > limit && (
+              {columnId === limitColumn && limit && column.length > limit && (
                 <p className="risk wip">Over the work-in-progress limit of {limit}.</p>
               )}
               <div className="board-stack">
@@ -234,8 +261,15 @@ export function Board<T extends Card>({
                         }}
                         onKeyDown={(event) => {
                           if (event.key === "Escape") setMoveMenu(undefined);
-                          const target = keyboardTarget(event.key, item, items, sorted);
-                          if (!target || canMove?.(item, target.status) === false) return;
+                          const target = keyboardTarget(
+                            event.key,
+                            item,
+                            items,
+                            columns,
+                            columnOf,
+                            sorted
+                          );
+                          if (!target || canMove?.(item, target.column) === false) return;
                           event.preventDefault();
                           void applyMove(item, target);
                         }}
@@ -248,15 +282,15 @@ export function Board<T extends Card>({
                         <label>
                           Move to
                           <select
-                            aria-label={`Move ${item.title} to status`}
-                            value={status}
+                            aria-label={`Move ${item.title} to ${moveTo}`}
+                            value={columnId}
                             onChange={(event) =>
                               applyMove(item, {
-                                status: statuses[event.currentTarget.selectedIndex],
+                                column: columns[event.currentTarget.selectedIndex],
                               })
                             }
                           >
-                            {statuses.map((option) => (
+                            {columns.map((option) => (
                               <option
                                 key={option}
                                 value={option}
@@ -268,7 +302,14 @@ export function Board<T extends Card>({
                           </select>
                         </label>
                         {(["ArrowUp", "ArrowDown"] as const).map((key) => {
-                          const target = keyboardTarget(key, item, items, sorted);
+                          const target = keyboardTarget(
+                            key,
+                            item,
+                            items,
+                            columns,
+                            columnOf,
+                            sorted
+                          );
                           return (
                             target && (
                               <button
@@ -289,8 +330,8 @@ export function Board<T extends Card>({
                 {!sorted && highlighted && !preview?.target?.before && (
                   <span className="board-insert" />
                 )}
-                {add && addLabel && canAdd?.(status) !== false && (
-                  <button type="button" className="add-row" onClick={() => add(status)}>
+                {add && addLabel && canAdd?.(columnId) !== false && (
+                  <button type="button" className="add-row" onClick={() => add(columnId)}>
                     <Plus size={14} /> {addLabel}
                   </button>
                 )}
@@ -312,7 +353,11 @@ export function Board<T extends Card>({
   );
 }
 
-export function placeCard<T extends Card>(items: T[], moved: T, { before }: Placement) {
+export function placeCard<T extends Card & { status: Status }>(
+  items: T[],
+  moved: T,
+  { before }: Placement
+) {
   const next = items.filter((item) => item.id !== moved.id);
   const last = next.map((item) => item.status).lastIndexOf(moved.status);
   const index = before

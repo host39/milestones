@@ -1,0 +1,315 @@
+import type { BoardTaskDto, MoveBoardTaskRequest, PatchViewRequest } from "@milestones/contracts";
+import { expect, type Page, test } from "@playwright/test";
+import {
+  center,
+  companion,
+  finished,
+  initialRevision,
+  projectUrl,
+  setup,
+  task,
+  viewsPath,
+} from "./fixtures/order";
+import { projectViews, viewIds } from "./fixtures/views";
+
+const field = "01994860-38b2-7123-8316-78234be12251";
+const iteration = "01994860-38b2-7123-8316-78234be12252";
+const review = "01994860-38b2-7123-8316-78234be12253";
+const ready = "01994860-38b2-7123-8316-78234be12254";
+const url = `${projectUrl}/${viewIds.board}`;
+const boardPath = `${viewsPath}/${viewIds.board}`;
+const option = (id: string, name: string) => ({ id, name, color: [0, 0, 0], description: "" });
+const nextRevision = (revision: string) => String(BigInt(revision) + 1n);
+
+function lane(page: Page, name: string) {
+  return page.getByRole("region", { name, exact: true });
+}
+
+function moveRows(rows: BoardTaskDto[], input: MoveBoardTaskRequest) {
+  const moved = rows.find((item) => item.task.id === task.id);
+  if (!moved) throw new Error("Expected the moving task");
+  const optionId = input.value?.value ?? null;
+  const rest = rows.filter((item) => item.task.id !== task.id);
+  const peers = rest.filter((item) => item.optionId === optionId);
+  const anchor = input.nextId;
+  const position = anchor ? peers.findIndex((item) => item.task.id === anchor) : peers.length;
+  expect(position).toBeGreaterThanOrEqual(0);
+  expect(input.previousId).toBe(peers[position - 1]?.task.id ?? null);
+  const index = anchor ? rest.findIndex((item) => item.task.id === anchor) : rest.length;
+  const revision =
+    moved.optionId === optionId ? moved.task.revision : nextRevision(moved.task.revision);
+  const updated = { ...moved.task, revision };
+  rest.splice(index, 0, { task: updated, optionId });
+  return { updated, rows: rest };
+}
+
+async function setupColumns(page: Page, selected: string | null = field) {
+  const server = await setup(page);
+  const state = {
+    selected,
+    rows: [
+      { task, optionId: null },
+      { task: companion, optionId: review },
+      { task: finished, optionId: review },
+    ] as BoardTaskDto[],
+    options: [option(review, "Review"), option(ready, "Ready")],
+    fieldRevision: "9007199254740993",
+    mixed: undefined as "field" | "view" | undefined,
+    patches: [] as { ifMatch: string; input: PatchViewRequest }[],
+    moves: [] as { ifMatch: string; input: MoveBoardTaskRequest }[],
+    requests: [] as { offset: number; filter: string | null }[],
+  };
+  function views() {
+    return projectViews(task.projectId).map((view) =>
+      view.id === viewIds.board
+        ? {
+            ...view,
+            boardColumnFieldId: state.selected,
+            revision: server.revision,
+            sort: server.sort,
+          }
+        : view
+    );
+  }
+  function viewReply() {
+    return {
+      headers: { ETag: `"${server.revision}"` },
+      json: { data: views().find((view) => view.id === viewIds.board) },
+    };
+  }
+  await page.route(`${viewsPath}?*`, (route) =>
+    route.fulfill({ json: { items: views(), total: 3 } })
+  );
+  await page.route(`${viewsPath.replace(/\/views$/, "")}/fields?*`, (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          { id: field, title: "Stage", type: "singleSelect", projectId: task.projectId },
+          { id: iteration, title: "Cycle", type: "iteration", projectId: task.projectId },
+        ],
+        total: 2,
+      },
+    })
+  );
+  await page.route(boardPath, (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("PATCH");
+    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    const input: PatchViewRequest = request.postDataJSON();
+    state.patches.push({ ifMatch: request.headers()["if-match"], input });
+    if (input.boardColumnFieldId !== undefined) state.selected = input.boardColumnFieldId;
+    server.revision = nextRevision(server.revision);
+    return route.fulfill(viewReply());
+  });
+  await page.route(`${boardPath}/board-tasks?*`, (route) => {
+    if (state.selected !== field)
+      return route.fulfill({
+        status: 422,
+        json: { error: "Unsupported", code: "SINGLE_SELECT_BOARD_REQUIRED" },
+      });
+    const query = new URL(route.request().url()).searchParams;
+    const offset = Number(query.get("offset"));
+    const filter = query.get("filter");
+    expect(query.get("limit")).toBe("100");
+    state.requests.push({ offset, filter });
+    const visible =
+      filter === "status:todo"
+        ? state.rows.filter(({ task }) => task.status === "todo")
+        : state.rows;
+    return route.fulfill({
+      headers: { "X-View-Revision": offset && state.mixed === "view" ? "2" : server.revision },
+      json: {
+        data: {
+          fieldId: field,
+          fieldRevision: offset && state.mixed === "field" ? "2" : state.fieldRevision,
+          options: state.options,
+          items: visible.slice(offset, offset + 1),
+          total: visible.length,
+        },
+      },
+    });
+  });
+  await page.route(`${boardPath}/tasks/${task.id}/move-column`, (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("POST");
+    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    const input: MoveBoardTaskRequest = request.postDataJSON();
+    const ifMatch = request.headers()["if-match"];
+    state.moves.push({ ifMatch, input });
+    if (
+      ifMatch !== `"${server.revision}"` ||
+      input.taskRevision !== server.task.revision ||
+      input.fieldId !== state.selected
+    )
+      return route.fulfill({ status: 412 });
+    const { updated, rows } = moveRows(state.rows, input);
+    state.rows = rows;
+    server.task = updated;
+    server.revision = nextRevision(server.revision);
+    return route.fulfill(viewReply());
+  });
+  return { server, state };
+}
+
+test("selects single-select columns and moves cards with lane neighbors and revisions", async ({
+  page,
+}) => {
+  const { server, state } = await setupColumns(page, null);
+  await page.goto(url);
+  await expect(
+    lane(page, "Todo").getByRole("button", { name: task.title, exact: true })
+  ).toBeVisible();
+  await page.getByRole("button", { name: "New View" }).click();
+  const newView = page.getByRole("dialog", { name: "New View" });
+  await newView.getByLabel("Layout").selectOption("board");
+  await expect(newView.getByLabel("Column Source")).toHaveCount(0);
+  await newView.getByRole("button", { name: "Discard" }).click();
+  await page.getByRole("button", { name: "Edit View" }).click();
+  const source = page.getByLabel("Column Source");
+  await expect(source.getByRole("option", { name: "Stage" })).toHaveCount(1);
+  await expect(source.getByRole("option", { name: "Cycle" })).toHaveCount(0);
+  await source.selectOption(field);
+  await page.getByRole("button", { name: "Save Changes" }).click();
+
+  const grip = (name: string) =>
+    lane(page, name).getByRole("button", { name: `Move ${task.title}` });
+  await expect(grip("No Value")).toBeEnabled();
+  await expect(page.locator("[data-board-column] h2")).toHaveText([
+    "Review 2",
+    "Ready 0",
+    "No Value 1",
+  ]);
+  expect(state.requests).toEqual([0, 1, 2].map((offset) => ({ offset, filter: null })));
+
+  await grip("No Value").press("ArrowLeft");
+  await expect(grip("Ready")).toBeFocused();
+  await expect(lane(page, "No Value").locator("[data-board-card]")).toHaveCount(0);
+  const start = await center(grip("Ready"));
+  const target = await center(lane(page, "Review").getByRole("heading"));
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(target.x, target.y, { steps: 8 });
+  await page.mouse.up();
+  const cards = lane(page, "Review").locator("[data-board-card]");
+  await expect(cards.first()).toHaveAttribute("data-board-card", task.id);
+  await expect(lane(page, "Ready").locator("[data-board-card]")).toHaveCount(0);
+  await grip("Review").press("ArrowDown");
+  await expect(cards.nth(1)).toHaveAttribute("data-board-card", task.id);
+  await grip("Review").click();
+  await page.getByLabel(`Move ${task.title} to column`).selectOption("no-value");
+  await expect(grip("No Value")).toBeEnabled();
+  expect(state.moves).toEqual([
+    {
+      ifMatch: '"9007199254740994"',
+      input: {
+        fieldId: field,
+        taskRevision: "12",
+        previousId: null,
+        nextId: null,
+        value: { type: "singleSelect", value: ready },
+      },
+    },
+    {
+      ifMatch: '"9007199254740995"',
+      input: {
+        fieldId: field,
+        taskRevision: "13",
+        previousId: null,
+        nextId: companion.id,
+        value: { type: "singleSelect", value: review },
+      },
+    },
+    {
+      ifMatch: '"9007199254740996"',
+      input: {
+        fieldId: field,
+        taskRevision: "14",
+        previousId: companion.id,
+        nextId: finished.id,
+        value: { type: "singleSelect", value: review },
+      },
+    },
+    {
+      ifMatch: '"9007199254740997"',
+      input: { fieldId: field, taskRevision: "14", previousId: null, nextId: null, value: null },
+    },
+  ]);
+
+  await page.getByRole("button", { name: "Edit View" }).click();
+  await source.selectOption("");
+  await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(
+    lane(page, "Todo").getByRole("button", { name: task.title, exact: true })
+  ).toBeVisible();
+  expect(state.patches).toEqual([
+    { ifMatch: `"${initialRevision}"`, input: { boardColumnFieldId: field } },
+    { ifMatch: '"9007199254740998"', input: { boardColumnFieldId: null } },
+  ]);
+  expect(server.writes).toEqual([]);
+  expect(server.statusWrites).toEqual([]);
+});
+
+test("rejects mixed Board revisions and a gesture from an older option snapshot", async ({
+  page,
+}) => {
+  const { state } = await setupColumns(page);
+  for (const mixed of ["field", "view"] as const) {
+    state.mixed = mixed;
+    const previousRequests = state.requests.length;
+    await page.goto(url);
+    await expect(page.getByRole("alert")).toContainText("Couldn’t load your workspace");
+    await expect(page.getByText(task.title)).toHaveCount(0);
+    expect(state.requests.slice(previousRequests)).toEqual([
+      { offset: 0, filter: null },
+      { offset: 1, filter: null },
+    ]);
+  }
+  state.mixed = undefined;
+  await page.getByRole("button", { name: "Try Again" }).click();
+  const grip = lane(page, "No Value").getByRole("button", { name: `Move ${task.title}` });
+  const start = await center(grip);
+  const target = await center(lane(page, "Review").getByRole("heading"));
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(target.x, target.y, { steps: 8 });
+  await expect(lane(page, "Review")).toHaveAttribute("data-drop", "true");
+  state.options = [option(review, "Check"), option(ready, "Ready")];
+  state.fieldRevision = nextRevision(state.fieldRevision);
+  const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+  await refresh.evaluate((element: HTMLButtonElement) => element.click());
+  await expect(lane(page, "Check")).toBeVisible();
+  await expect(refresh).toBeEnabled();
+  await page.mouse.up();
+  await expect(page.getByRole("alert")).toContainText("The board changed");
+  await expect(grip).toHaveAttribute("aria-disabled", "true");
+  expect(state.moves).toEqual([]);
+});
+
+test("keeps filtered, sorted, archived and unsupported custom Boards read-only", async ({
+  page,
+}) => {
+  const { server, state } = await setupColumns(page);
+  await page.goto(`${url}?filter=status%3Atodo`);
+  await expect(lane(page, "Review").getByRole("heading")).toHaveText("Review 0");
+  await expect(lane(page, "No Value").getByRole("button", { name: task.title })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
+  expect(state.requests).toEqual([{ offset: 0, filter: "status:todo" }]);
+
+  server.sort = [{ field: "title", direction: "asc" }];
+  await page.goto(url);
+  await expect(lane(page, "Review").getByRole("button", { name: companion.title })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
+
+  server.sort = [];
+  server.archived = true;
+  await page.reload();
+  await expect(lane(page, "No Value").getByText(task.title)).toBeVisible();
+  await expect(page.getByRole("button", { name: task.title, exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
+
+  state.selected = iteration;
+  await page.reload();
+  await expect(page.getByText("This Board’s column field is unavailable here.")).toBeVisible();
+  await expect(page.locator("[data-board-column]")).toHaveCount(0);
+  expect(state.moves).toEqual([]);
+});

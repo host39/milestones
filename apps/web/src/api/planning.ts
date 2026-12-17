@@ -1,4 +1,5 @@
 import {
+  boardTasksSchema,
   type CreateGoalRequest,
   type CreateProjectRequest,
   type CreateTaskRequest,
@@ -12,7 +13,9 @@ import {
   fieldChoiceSchema,
   goalSchema,
   listResponseSchema,
+  type MoveBoardTaskRequest,
   type MoveTaskRequest,
+  moveBoardTaskRequestSchema,
   moveTaskRequestSchema,
   type PatchTaskRequest,
   type PatchViewRequest,
@@ -62,6 +65,7 @@ const projectDependencyList = listResponseSchema(dependencySchema);
 const taskList = listResponseSchema(taskSchema);
 const roadmapList = listResponseSchema(roadmapTaskSchema);
 const fieldList = listResponseSchema(fieldChoiceSchema);
+const boardDetails = detailsResponseSchema(boardTasksSchema);
 const viewList = listResponseSchema(viewSchema);
 const goalDetails = detailsResponseSchema(goalSchema);
 const projectDetails = detailsResponseSchema(projectSchema);
@@ -180,6 +184,20 @@ export async function listRoadmapTasks(
   const response = await planningResponse(`${viewPath(view)}/roadmap-tasks?${query}`, { signal });
   requireViewRevision(view, response);
   return decode(response, roadmapList);
+}
+
+export async function listBoardTasks(
+  view: ViewVersion & Pick<ViewDto, "boardColumnFieldId">,
+  page: Page & { filter?: string },
+  signal?: AbortSignal
+) {
+  const query = pageQuery(page);
+  if (page.filter !== undefined) query.set("filter", page.filter);
+  const response = await planningResponse(`${viewPath(view)}/board-tasks?${query}`, { signal });
+  requireViewRevision(view, response);
+  const { data } = await decode(response, boardDetails);
+  if (view.boardColumnFieldId !== data.fieldId) throw new PlanningDataError();
+  return data;
 }
 
 export async function listProjectTaskDependencies(
@@ -347,6 +365,32 @@ export async function moveViewTask(
     {
       method: "POST",
       body: moveTaskRequestSchema.parse(input),
+      ifMatch: viewETag(view),
+      signal,
+    },
+    200
+  );
+  return readView(response, view.projectId, view.id);
+}
+
+export async function moveViewColumn(
+  view: ViewVersion & Pick<ViewDto, "boardColumnFieldId">,
+  task: Pick<TaskDto, "id" | "projectId" | "revision">,
+  input: MoveBoardTaskRequest,
+  signal?: AbortSignal
+) {
+  if (
+    task.projectId !== view.projectId ||
+    input.fieldId !== view.boardColumnFieldId ||
+    input.taskRevision !== task.revision
+  )
+    throw new PlanningDataError();
+  const id = taskSchema.shape.id.parse(task.id);
+  const response = await planningResponse(
+    `${viewPath(view)}/tasks/${id}/move-column`,
+    {
+      method: "POST",
+      body: moveBoardTaskRequestSchema.parse(input),
       ifMatch: viewETag(view),
       signal,
     },

@@ -6,6 +6,8 @@ import type { AggregateGroupDto } from "@contracts/generated/AggregateGroupDto";
 import type { AppLinkDto } from "@contracts/generated/AppLinkDto";
 import type { AssignLabelRequest } from "@contracts/generated/AssignLabelRequest";
 import type { AttachmentDto } from "@contracts/generated/AttachmentDto";
+import type { BoardTaskDto } from "@contracts/generated/BoardTaskDto";
+import type { BoardTasksDto } from "@contracts/generated/BoardTasksDto";
 import type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 import type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
 import type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
@@ -17,10 +19,12 @@ import type { DependencyPath } from "@contracts/generated/DependencyPath";
 import type { DependencyRequest } from "@contracts/generated/DependencyRequest";
 import type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 import type { FieldDto } from "@contracts/generated/FieldDto";
+import type { FieldOptionDto } from "@contracts/generated/FieldOptionDto";
 import type { GoalDto } from "@contracts/generated/GoalDto";
 import type { HealthResponse } from "@contracts/generated/HealthResponse";
 import type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto";
 import type { LabelDto } from "@contracts/generated/LabelDto";
+import type { MoveBoardTaskRequest } from "@contracts/generated/MoveBoardTaskRequest";
 import type { MoveTaskRequest } from "@contracts/generated/MoveTaskRequest";
 import type { NumberStatsDto } from "@contracts/generated/NumberStatsDto";
 import type { PatchAttachmentRequest } from "@contracts/generated/PatchAttachmentRequest";
@@ -47,6 +51,8 @@ export type { AggregateGroupDto } from "@contracts/generated/AggregateGroupDto";
 export type { AppLinkDto } from "@contracts/generated/AppLinkDto";
 export type { AssignLabelRequest } from "@contracts/generated/AssignLabelRequest";
 export type { AttachmentDto } from "@contracts/generated/AttachmentDto";
+export type { BoardTaskDto } from "@contracts/generated/BoardTaskDto";
+export type { BoardTasksDto } from "@contracts/generated/BoardTasksDto";
 export type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 export type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
 export type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
@@ -65,6 +71,7 @@ export type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto
 export type { LabelDto } from "@contracts/generated/LabelDto";
 export type { LinkAppDto } from "@contracts/generated/LinkAppDto";
 export type { ListResponse } from "@contracts/generated/ListResponse";
+export type { MoveBoardTaskRequest } from "@contracts/generated/MoveBoardTaskRequest";
 export type { MoveTaskRequest } from "@contracts/generated/MoveTaskRequest";
 export type { NumberStatsDto } from "@contracts/generated/NumberStatsDto";
 export type { PatchAttachmentRequest } from "@contracts/generated/PatchAttachmentRequest";
@@ -399,17 +406,29 @@ const taskFields = presentation.pick({ title: true, description: true }).extend(
   end: civilDate,
 });
 const taskStatus = z.enum(["todo", "inProgress", "done"]);
+const movePosition = {
+  taskRevision: record.revision,
+  previousId: record.id.nullable(),
+  nextId: record.id.nullable(),
+};
 
 export const moveTaskRequestSchema = z
-  .strictObject({
-    taskRevision: record.revision,
-    previousId: record.id.nullable(),
-    nextId: record.id.nullable(),
-    status: taskStatus.optional(),
-  })
+  .strictObject({ ...movePosition, status: taskStatus.optional() })
   .refine(
     ({ previousId, nextId }) => !previousId || previousId !== nextId
   ) satisfies z.ZodType<MoveTaskRequest>;
+
+export const moveBoardTaskRequestSchema = z
+  .strictObject({
+    ...movePosition,
+    fieldId: record.id,
+    value: z
+      .strictObject({ type: z.enum(["singleSelect", "iteration"]), value: record.id })
+      .nullable(),
+  })
+  .refine(
+    ({ previousId, nextId }) => !previousId || previousId !== nextId
+  ) satisfies z.ZodType<MoveBoardTaskRequest>;
 
 export const taskSchema = taskFields
   .extend({
@@ -419,6 +438,34 @@ export const taskSchema = taskFields
     status: taskStatus,
   })
   .refine(orderedDates) satisfies z.ZodType<TaskDto>;
+
+const fieldOptionSchema = z.strictObject({
+  id: record.id,
+  name: text.refine((value) => Array.from(value).length >= 1 && Array.from(value).length <= 64),
+  color: rgb,
+  description: text.refine((value) => Array.from(value).length <= 256),
+}) satisfies z.ZodType<FieldOptionDto>;
+
+const boardTaskSchema = z.strictObject({
+  task: taskSchema,
+  optionId: record.id.nullable(),
+}) satisfies z.ZodType<BoardTaskDto>;
+
+export const boardTasksSchema = z
+  .strictObject({
+    fieldId: record.id,
+    fieldRevision: record.revision,
+    options: z.array(fieldOptionSchema).max(32),
+    items: z.array(boardTaskSchema),
+    total: z.number().int().nonnegative(),
+  })
+  .refine(({ options, items }) => {
+    const choices = new Set(options.map(({ id }) => id));
+    return (
+      choices.size === options.length &&
+      items.every(({ optionId }) => optionId === null || choices.has(optionId))
+    );
+  }) satisfies z.ZodType<BoardTasksDto>;
 
 export const roadmapTaskSchema = z.strictObject({
   task: taskSchema,
