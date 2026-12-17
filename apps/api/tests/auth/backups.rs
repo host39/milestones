@@ -238,6 +238,7 @@ fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
     let manifest: Value = serde_json::from_reader(zip.by_name("manifest.json")?)?;
     assert_eq!(manifest["format"], "milestones-backup");
     assert_eq!(manifest["version"], 1);
+    assert_eq!(manifest["includeAttachments"], true);
     assert_eq!(manifest.get("projects"), Some(&Value::Null));
     assert_eq!(manifest["counts"]["projects"], 1);
     assert_eq!(manifest["counts"]["tombstones"], 1);
@@ -768,6 +769,7 @@ async fn inspect_selection(
     assert_eq!(zip.len(), 2);
     let manifest: Value = serde_json::from_reader(zip.by_name("manifest.json")?)?;
     assert_eq!(manifest["projects"], json!(selected));
+    assert_eq!(manifest["includeAttachments"], false);
     assert_eq!(manifest["attachments"], json!([]));
     let rows: Value = serde_json::from_reader(zip.by_name("data.json")?)?;
     assert_eq!(rows["attachments"], json!([]));

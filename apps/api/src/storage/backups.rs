@@ -100,6 +100,7 @@ impl Exporter {
             .project_ids
             .as_ref()
             .map(|ids| ids.iter().map(Uuid::to_string).collect::<Vec<_>>());
+        let include_attachments = attempt.include_attachments;
         let mut files = Vec::new();
         let mut remaining = MAX_BYTES;
         // File content is immutable. An open handle survives unlink. A deletion
@@ -123,7 +124,14 @@ impl Exporter {
         // cancellation and cleanup can only write to the original inode.
         let file = directory::create(&dir, &name)?;
         tokio::task::spawn_blocking(move || {
-            let size = archive(file, snapshot, projects, files, &cancel)?;
+            let size = archive(
+                file,
+                snapshot,
+                projects,
+                include_attachments,
+                files,
+                &cancel,
+            )?;
             dir.sync_all()?;
             Ok(size)
         })
@@ -255,6 +263,7 @@ fn archive(
     file: File,
     mut snapshot: Snapshot,
     projects: Option<Vec<String>>,
+    include_attachments: bool,
     files: Vec<File>,
     cancel: &oneshot::Sender<()>,
 ) -> Result<i64, BoxError> {
@@ -265,8 +274,8 @@ fn archive(
         .data
         .get_mut("attachments")
         .ok_or("missing attachments")?;
-    if rows.len() != files.len() {
-        return Err("missing file".into());
+    if rows.len() != files.len() || (!include_attachments && !rows.is_empty()) {
+        return Err("inconsistent backup attachments".into());
     }
     for (row, file) in rows.iter_mut().zip(files) {
         attachments.push(copy_attachment(&mut zip, row, file)?);
@@ -288,7 +297,7 @@ fn archive(
         "format":"milestones-backup", "version":1, "app":env!("CARGO_PKG_VERSION"),
         "createdAt":Timestamp::now().to_string(), "projects":projects, "counts":counts,
         "data":{"path":"data.json","size":writer.size,"sha256":hex::encode(writer.hash.finalize())},
-        "attachments":attachments,
+        "includeAttachments":include_attachments, "attachments":attachments,
     });
     zip.start_file("manifest.json", options)?;
     serde_json::to_writer_pretty(&mut zip, &manifest)?;
@@ -348,6 +357,27 @@ mod tests {
         assert_eq!(deferred, 32);
         drop(exporter);
         tokio::fs::remove_dir_all(root).await?;
+        Ok(())
+    }
+
+    #[test]
+    fn empty_attachment_lists_preserve_the_export_choice() -> Result<(), BoxError> {
+        for include in [true, false] {
+            let snapshot = Snapshot {
+                data: BTreeMap::from([("attachments", Vec::new())]),
+                files: BTreeMap::new(),
+            };
+            let path = std::env::temp_dir().join(filename(Uuid::now_v7()));
+            let file = File::create_new(&path)?;
+            let (cancel, _receiver) = oneshot::channel();
+            archive(file, snapshot, None, include, Vec::new(), &cancel)?;
+            let bytes = std::fs::read(&path)?;
+            std::fs::remove_file(path)?;
+            let mut zip = zip::ZipArchive::new(io::Cursor::new(bytes))?;
+            let manifest: Value = serde_json::from_reader(zip.by_name("manifest.json")?)?;
+            assert_eq!(manifest["includeAttachments"], include);
+            assert_eq!(manifest["attachments"], json!([]));
+        }
         Ok(())
     }
 
