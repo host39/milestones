@@ -27,8 +27,8 @@ pub use crate::domains::hierarchy::entities::iteration::{
 pub use crate::domains::hierarchy::entities::link::{AppLink, AppLinks, LinkApp, LinkChange};
 pub use crate::domains::hierarchy::entities::options::{FieldOption, OptionInput};
 pub use crate::domains::hierarchy::entities::order::{
-    BoardTask, BoardTasks, ColumnLane, ColumnValue, Placement, RoadmapEdit, RoadmapTask, TaskMove,
-    TaskPositions,
+    BoardSource, BoardTask, BoardTasks, ColumnLane, ColumnValue, Placement, RoadmapEdit,
+    RoadmapTask, TaskMove, TaskPositions,
 };
 pub use crate::domains::hierarchy::entities::planning::{
     Estimate, Presentation, Priority, Schedule, TaskDetails,

@@ -6,12 +6,13 @@ use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::response::IntoResponse;
 use jiff::{Timestamp, tz::Offset};
 use milestones_contracts::{
-    BoardColumnValueDto, BoardTaskDto, BoardTasksDto, DetailsResponse, ErrorResponse, ListResponse,
-    MoveBoardTaskRequest, MoveTaskRequest, RoadmapDatesDto, RoadmapTaskDto, TaskDto, ViewDto,
+    BoardColumnValueDto, BoardSourceDto, BoardTaskDto, BoardTasksDto, DetailsResponse,
+    ErrorResponse, ListResponse, MoveBoardTaskRequest, MoveTaskRequest, RoadmapDatesDto,
+    RoadmapTaskDto, TaskDto, ViewDto,
 };
 use milestones_core::{
-    ColumnLane, ColumnValue, DomainError, DomainResult, PaginationOptions, RoadmapEdit, TaskMove,
-    ViewFilter, WorkParent,
+    BoardSource, ColumnLane, ColumnValue, DomainError, DomainResult, PaginationOptions,
+    RoadmapEdit, TaskMove, ViewFilter, WorkParent,
 };
 use milestones_middleware::{Caller, HttpError, JsonBody, VIEW_REVISION_HEADER};
 use serde::Deserialize;
@@ -150,13 +151,13 @@ async fn list(
     params(("projectId" = String, Path, format = "uuid"),
         ("viewId" = String, Path, format = "uuid"), Page, Filters),
     responses(
-        (status = 200, description = "Single-select choices and live top-level tasks in saved sort order", body = DetailsResponse<BoardTasksDto>,
+        (status = 200, description = "Custom column source and live top-level tasks in saved sort order", body = DetailsResponse<BoardTasksDto>,
             headers(("X-View-Revision" = String, description = "Decimal saved-view revision read with this page"))),
         (status = 400, description = "Invalid ID, pagination or filter", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
         (status = 403, description = "Account pending approval", body = ErrorResponse),
         (status = 404, description = "Project, view or column field not found", body = ErrorResponse),
-        (status = 422, description = "Single-select Board required", body = ErrorResponse),
+        (status = 422, description = "Custom Board required", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse)
     )
 )]
@@ -180,14 +181,19 @@ async fn list_board_tasks(
             data: BoardTasksDto {
                 field_id: board.field_id.to_string(),
                 field_revision: board.field_revision.to_string(),
-                options: board.options.into_iter().map(field_options::dto).collect(),
+                source: match board.source {
+                    BoardSource::SingleSelect(options) => BoardSourceDto::SingleSelect {
+                        options: options.into_iter().map(field_options::dto).collect(),
+                    },
+                    BoardSource::Iteration => BoardSourceDto::Iteration,
+                },
                 items: board
                     .page
                     .items
                     .into_iter()
                     .map(|item| BoardTaskDto {
                         task: tasks::dto(parent, &item.task),
-                        option_id: item.option_id.map(|id| id.to_string()),
+                        column_id: item.column_id.map(|id| id.to_string()),
                     })
                     .collect(),
                 total: board.page.total,
