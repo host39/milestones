@@ -20,7 +20,7 @@ type Props = {
   initial: Task;
   verified: boolean;
   recheck: () => void;
-  close: (refresh: boolean) => void;
+  close: () => void;
 };
 
 export function StatusEditor({ account, project, initial, verified, recheck, close }: Props) {
@@ -49,7 +49,7 @@ export function StatusEditor({ account, project, initial, verified, recheck, clo
   const action = actions[state];
 
   function cancel() {
-    if (!pending.current) close(state !== "ready");
+    if (!pending.current) close();
   }
 
   function failed(error: unknown) {
@@ -76,7 +76,7 @@ export function StatusEditor({ account, project, initial, verified, recheck, clo
     try {
       const latest = await taskDetails(account, project, task, refresh ? undefined : draft);
       if (!pending.current) return;
-      if (!refresh) return close(true);
+      if (!refresh) return close();
       setTask(latest);
       setState("review");
     } catch (error) {

@@ -14,6 +14,9 @@
     "reader:allow-tasks",
     "reader:allow-task",
     "reader:allow-status",
+    "reader:allow-bind",
+    "reader:allow-watch",
+    "reader:allow-stop",
     "reader:allow-logout"
   ],
   "platforms": ["android"]

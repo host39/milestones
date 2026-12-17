@@ -16,16 +16,28 @@ import { openWorker } from "@web/auth/password";
 import { z } from "zod";
 
 type Command =
-  "connect" | "restore" | "start" | "finish" | "projects" | "tasks" | "task" | "status" | "logout";
+  | "connect"
+  | "restore"
+  | "start"
+  | "finish"
+  | "projects"
+  | "tasks"
+  | "task"
+  | "status"
+  | "bind"
+  | "watch"
+  | "stop"
+  | "logout";
 type Native = {
   __TAURI__: {
     core: {
+      Channel: new () => { onmessage: (event: unknown) => void };
       invoke: (command: "app_info" | `plugin:reader|${Command}`, args?: object) => Promise<unknown>;
     };
   };
 };
 
-const { invoke } = (globalThis as typeof globalThis & Native).__TAURI__.core;
+const { invoke, Channel } = (globalThis as typeof globalThis & Native).__TAURI__.core;
 
 const guest = z.strictObject({ origin: z.string().optional(), localOnly: z.boolean().optional() });
 const account = z.strictObject({
@@ -155,4 +167,114 @@ export function message(error: unknown) {
     default:
       return "Couldn’t open Milestones. Check the server address and connection, then try again.";
   }
+}
+
+const event = z.union([
+  z.strictObject({
+    generation: z.uuid(),
+    cursor: z
+      .string()
+      .regex(/^(0|[1-9][0-9]{0,18})$/)
+      .refine((value) => value.length < 19 || value <= "9223372036854775807"),
+  }),
+  z.strictObject({ generation: z.uuid(), code: z.enum(["DENIED", "RETRY"]) }),
+]);
+
+// Tauri retains mobile channel registrations. Bind once per WebView, even across sign-ins.
+let binding: Promise<boolean> | undefined;
+let receive: ((value: unknown) => void) | undefined;
+
+async function bind() {
+  try {
+    const events = new Channel();
+    events.onmessage = (value) => receive?.(value);
+    await invoke("plugin:reader|bind", { events });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function watch(
+  { origin, owner }: Account,
+  changed: () => void,
+  verify: () => void,
+  unavailable: () => void
+) {
+  let generation: string | undefined;
+  let previous: string | undefined;
+  let delay = 1000;
+  let retry: number | undefined;
+  let deadline: number | undefined;
+  let active = true;
+  let started = 0;
+
+  function stop() {
+    window.clearTimeout(deadline);
+    window.clearTimeout(retry);
+    if (generation) void invoke("plugin:reader|stop", { generation }).catch(() => {});
+    generation = undefined;
+  }
+
+  function ended(error: unknown) {
+    window.clearTimeout(deadline);
+    generation = undefined;
+    if (needsSession(error)) {
+      // A proxy can deny the stream while the account remains valid.
+      active = false;
+      unavailable();
+      return verify();
+    }
+    if (Date.now() - started > 30000) delay = 1000;
+    retry = window.setTimeout(start, delay);
+    delay = Math.min(delay * 2, 30000);
+  }
+
+  async function start() {
+    if (!active || generation || document.hidden || !navigator.onLine) return;
+    window.clearTimeout(retry);
+    const attempt = crypto.randomUUID();
+    generation = attempt;
+    started = Date.now();
+    binding ??= bind();
+    const bound = await binding;
+    if (attempt !== generation) return;
+    if (!bound) {
+      generation = undefined;
+      active = false;
+      return unavailable();
+    }
+    try {
+      await invoke("plugin:reader|watch", { origin, owner, generation });
+      if (attempt !== generation) return;
+      deadline = window.setTimeout(() => {
+        stop();
+        ended(undefined);
+      }, 75000);
+    } catch (error) {
+      if (generation === attempt) ended(error);
+    }
+  }
+
+  receive = (value) => {
+    const data = event.safeParse(value).data;
+    if (!data || data.generation !== generation || document.hidden) return;
+    if ("code" in data) return ended(data);
+    // The first observation fences a page read that may have started before subscription.
+    if (previous !== data.cursor) {
+      delay = 1000;
+      previous = data.cursor;
+      changed();
+    }
+  };
+  window.addEventListener("offline", stop);
+  window.addEventListener("online", start);
+  void start();
+  return () => {
+    active = false;
+    receive = undefined;
+    window.removeEventListener("offline", stop);
+    window.removeEventListener("online", start);
+    stop();
+  };
 }

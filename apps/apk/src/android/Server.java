@@ -1,5 +1,6 @@
 package app.milestones;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -10,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import javax.net.ssl.HttpsURLConnection;
 
 /** The native client has no operation for caller-supplied paths, headers or methods. */
@@ -20,6 +22,7 @@ final class Server {
         FINISH("/auth/opaque/login/finish", true, false),
         ME("/auth/me", false, true),
         LOGOUT("/auth/logout", true, true),
+        CHANGES("/v1/changes/stream", false, true),
         PROJECTS("/v1/projects", false, true),
         TASKS("/v1/projects", false, true),
         TASK("/v1/projects", false, true);
@@ -86,7 +89,7 @@ final class Server {
 
     String request(Route route, Session session, String body, String project, int offset)
             throws IOException {
-        if (route.authenticated != (session != null) || route.post != (body != null))
+        if (route == Route.CHANGES || route.authenticated != (session != null) || route.post != (body != null))
             throw new Failure("INVALID");
         return send(url(route, project, offset), route, session, body, null).body;
     }
@@ -122,20 +125,72 @@ final class Server {
         return send(target, Route.TASK, session, "{\"status\":\"" + status + "\"}", tag(revision));
     }
 
+    private void configure(HttpsURLConnection http, Session session, boolean stream) throws Failure {
+        http.setInstanceFollowRedirects(false);
+        http.setUseCaches(false);
+        http.setConnectTimeout(8000);
+        http.setReadTimeout(stream ? 22000 : 8000);
+        http.setRequestProperty("Accept", stream ? "text/event-stream" : "application/json");
+        http.setRequestProperty("X-Request-ID", UUID.randomUUID().toString());
+        if (session != null) {
+            session.check(origin, session.owner);
+            http.setRequestProperty("Authorization", "Bearer " + session.token);
+        }
+    }
+
+    // Only the fixed, bounded cursor frames produced by the planning API cross the bridge.
+    void changes(HttpsURLConnection http, Session session, Consumer<String> cursor) throws IOException {
+        configure(http, session, true);
+        int status = http.getResponseCode();
+        if (status == 401 || status == 403) throw new Failure("DENIED");
+        String type = http.getContentType();
+        if (status != 200 || type == null || !"text/event-stream".equalsIgnoreCase(type.split(";", 2)[0].trim()))
+            throw new Failure("RESPONSE");
+        try (InputStream input = new BufferedInputStream(http.getInputStream())) {
+            StringBuilder line = new StringBuilder();
+            boolean event = false;
+            String value = null;
+            int events = 0;
+            for (int count = 0; count < 4096; count++) {
+                int next = input.read();
+                if (next == -1) return;
+                if (next != '\n') {
+                    if (next > 127 || line.length() >= 128) throw new Failure("RESPONSE");
+                    line.append((char) next);
+                    continue;
+                }
+                if (line.length() > 0 && line.charAt(line.length() - 1) == '\r')
+                    line.setLength(line.length() - 1);
+                String field = line.toString();
+                line.setLength(0);
+                if (field.startsWith(":")) continue;
+                if (field.isEmpty()) {
+                    if (event != (value != null)) throw new Failure("RESPONSE");
+                    if (event) {
+                        session.check(origin, session.owner);
+                        if (++events > 24) throw new Failure("RESPONSE");
+                        cursor.accept(value);
+                        event = false;
+                        value = null;
+                    }
+                } else if (!event && field.equals("event: cursor")) {
+                    event = true;
+                } else if (event && value == null && field.startsWith("data: ")) {
+                    value = field.substring(6);
+                    if (!value.equals("0")) tag(value);
+                } else {
+                    throw new Failure("RESPONSE");
+                }
+            }
+            throw new Failure("RESPONSE");
+        }
+    }
+
     private Reply send(URL target, Route route, Session session, String body, String condition)
             throws IOException {
         HttpsURLConnection http = (HttpsURLConnection) target.openConnection();
         try {
-            http.setInstanceFollowRedirects(false);
-            http.setUseCaches(false);
-            http.setConnectTimeout(8000);
-            http.setReadTimeout(8000);
-            http.setRequestProperty("Accept", "application/json");
-            http.setRequestProperty("X-Request-ID", UUID.randomUUID().toString());
-            if (session != null) {
-                session.check(origin, session.owner);
-                http.setRequestProperty("Authorization", "Bearer " + session.token);
-            }
+            configure(http, session, false);
             if (body != null) {
                 byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
                 http.setDoOutput(true);
