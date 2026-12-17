@@ -21,8 +21,8 @@ use axum::http::header::{
 use http_body_util::BodyExt;
 use milestones_api::LocalAttachments;
 use milestones_api::helpers::jobs::Runner;
-use milestones_core::BoxError;
-use milestones_database::repositories::PgBackupRepository;
+use milestones_core::{AppLink, BoxError, Edit, LinkApp, LinkChange, WorkParent, WorkService};
+use milestones_database::repositories::{PgBackupRepository, PgWorkRepository};
 use milestones_database::{DbPool, operations::migrate};
 use rsauth::testing::Fakes;
 use rsauth::{AuthConfig, RsAuth};
@@ -575,7 +575,45 @@ fn project_id(path: &str) -> &str {
     path.rsplit('/').next().expect("project ID")
 }
 
-async fn scoped_fixture(owner: &Client<'_>, first: &str, second: &str, excluded: &str) {
+// Seed through the same scoped domain service until link routes are exposed.
+async fn app_link(pool: &DbPool, path: &str, app: LinkApp, remote: &str) {
+    let id = Uuid::parse_str(project_id(path)).unwrap();
+    let (owner, project_id, task, revision, at): (Uuid, Uuid, Option<Uuid>, i64, i64) =
+        sqlx::query_as(
+            "SELECT w.owner_id,w.project_id,w.parent_id,r.revision,r.updated_at
+            FROM work_items w JOIN records r USING (owner_id,id,kind) WHERE w.id=$1",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let parent = match task {
+        Some(task_id) => WorkParent::Task {
+            project_id,
+            task_id,
+        },
+        None => WorkParent::Project(project_id),
+    };
+    let link = AppLink::new(app, "https://peer.example/suite".into(), remote.into()).unwrap();
+    let edit = Edit {
+        owner,
+        id,
+        expected_revision: revision,
+        at: jiff::Timestamp::from_microsecond(at).unwrap(),
+    };
+    WorkService::new(Arc::new(PgWorkRepository::new(pool.clone())))
+        .change_link(parent, edit, LinkChange::Add(link))
+        .await
+        .unwrap();
+}
+
+async fn scoped_fixture(
+    pool: &DbPool,
+    owner: &Client<'_>,
+    first: &str,
+    second: &str,
+    excluded: &str,
+) {
     let (task, _) = create_item(
         owner,
         &format!("{first}/tasks"),
@@ -618,11 +656,19 @@ async fn scoped_fixture(owner: &Client<'_>, first: &str, second: &str, excluded:
         )
         .await;
     assert_eq!(unused.status, StatusCode::CREATED);
-    create_item(
+    let (excluded_task, _) = create_item(
         owner,
         &format!("{excluded}/tasks"),
         FIRST,
         json!({"title":"excluded-task"}),
+    )
+    .await;
+    app_link(pool, &task, LinkApp::Taskies, "selected-link").await;
+    app_link(
+        pool,
+        &excluded_task,
+        LinkApp::Habits,
+        "private-other-project",
     )
     .await;
     for target in [second, excluded] {
@@ -741,6 +787,9 @@ async fn inspect_selection(
     );
     assert_eq!(rows["dependencies"].as_array().unwrap().len(), 1);
     assert_eq!(rows["tasks"][0]["title"], "Selected");
+    assert_eq!(rows["workLinks"].as_array().unwrap().len(), 1);
+    assert_eq!(rows["workLinks"][0]["remoteId"], "selected-link");
+    assert_eq!(rows["workLinks"][0]["workId"], rows["tasks"][0]["id"]);
     let text = rows.to_string();
     for &private in excluded {
         assert!(!text.contains(private));
@@ -794,7 +843,7 @@ async fn selected_archive_survives_reclaim_and_omits_attachment_data(
     let second = project(&owner).await;
     let excluded = project(&owner).await;
     let foreign = project(&other).await;
-    scoped_fixture(&owner, &first, &second, &excluded).await;
+    scoped_fixture(&pool, &owner, &first, &second, &excluded).await;
     let mut selected = [project_id(&first), project_id(&second)];
     selected.sort_unstable();
     let path = queue_selection(&owner, &selected, project_id(&foreign)).await;
@@ -817,6 +866,7 @@ async fn selected_archive_survives_reclaim_and_omits_attachment_data(
             project_id(&foreign),
             "Unused",
             "excluded-task",
+            "private-other-project",
             "photo.png",
         ],
     )

@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, ETAG, LOCATION};
 use http_body_util::BodyExt;
 use milestones_api::LocalAttachments;
-use milestones_core::BoxError;
+use milestones_core::{BoxError, LinkApp};
 use milestones_database::{DbPool, operations::migrate};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -18,13 +18,13 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::attachments::{downloaded, upload};
 use crate::backups::{
-    AUDIT, IMAGE, PATH, inspect_fields, project_id, run_export, sprints, team_options,
+    AUDIT, IMAGE, PATH, app_link, inspect_fields, project_id, run_export, sprints, team_options,
 };
 use crate::resources::{Client, FIRST, hidden, sessions_with_storage};
 use crate::tasks::{SECOND, create_item};
 use crate::{Reply, data, request, send};
 
-async fn fixture(owner: &Client<'_>) -> String {
+async fn fixture(pool: &DbPool, owner: &Client<'_>) -> String {
     let goal = crate::projects::goal(owner).await;
     let project = crate::projects::create(owner, &goal).await;
     let (board, _) = create_item(
@@ -51,7 +51,7 @@ async fn fixture(owner: &Client<'_>) -> String {
         json!({"title":"Water"}),
     )
     .await;
-    deleted_fixture(owner, &project).await;
+    deleted_fixture(pool, owner, &project).await;
     graph(owner, &project, &task, &leaf).await;
     let team = custom_fields(owner, &project, &task).await;
     let selected = owner
@@ -65,6 +65,9 @@ async fn fixture(owner: &Client<'_>) -> String {
     assert_eq!(selected.status, StatusCode::OK, "{}", selected.body);
     board_limits(owner, &board).await;
     roadmap_dates(owner, &project).await;
+    app_link(pool, &task, LinkApp::Taskies, "remote-task").await;
+    app_link(pool, &leaf, LinkApp::Habits, "gym/日").await;
+    app_link(pool, &leaf, LinkApp::Taskies, "remote-leaf").await;
     let file = upload(owner, &format!("{leaf}/attachments"), "photo.png", IMAGE).await;
     assert_eq!(file.status, StatusCode::CREATED);
     file.headers[LOCATION].to_str().unwrap().to_owned()
@@ -132,7 +135,7 @@ async fn roadmap_dates(owner: &Client<'_>, project: &str) {
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
 }
 
-async fn deleted_fixture(owner: &Client<'_>, live_project: &str) {
+async fn deleted_fixture(pool: &DbPool, owner: &Client<'_>, live_project: &str) {
     let goal = crate::projects::goal(owner).await;
     let project = crate::tasks::project(owner).await;
     let (task, _) = create_item(
@@ -157,6 +160,7 @@ async fn deleted_fixture(owner: &Client<'_>, live_project: &str) {
         json!({"title":"DiscardedSibling"}),
     )
     .await;
+    app_link(pool, &removed, LinkApp::Taskies, "private-deleted-link").await;
     for path in [format!("/api/v1/goals/{goal}"), project, removed] {
         let tag = revision(owner, &path).await;
         let reply = owner.write("DELETE", &path, Some(&tag), Value::Null).await;
@@ -338,7 +342,7 @@ pub(super) fn independent(
     for collection in rows.as_object_mut().unwrap().values_mut() {
         for row in collection.as_array_mut().unwrap() {
             for (key, value) in row.as_object_mut().unwrap() {
-                if (key == "id" || key.ends_with("Id")) && !value.is_null() {
+                if key != "remoteId" && (key == "id" || key.ends_with("Id")) && !value.is_null() {
                     let old = Uuid::parse_str(value.as_str().unwrap())?;
                     *value = json!(Uuid::from_u128(old.as_u128() ^ (1u128 << 120)).to_string());
                 }
@@ -431,7 +435,24 @@ async fn reject_invalid_graph(destination: &Client<'_>, original: &[u8]) -> Resu
         last["deleted"] = json!(false);
         last["title"] = json!(true);
     })?;
-    for bytes in [cycle, dangling, wrong_field, wrong_parent, missing_deletion] {
+    let (deleted_target, _) = independent(original, |rows| {
+        let deleted = rows["tombstones"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| record["kind"] == "task")
+            .unwrap();
+        let id = deleted["id"].clone();
+        rows["workLinks"][0]["workId"] = id;
+    })?;
+    for bytes in [
+        cycle,
+        dangling,
+        wrong_field,
+        wrong_parent,
+        missing_deletion,
+        deleted_target,
+    ] {
         let reply = merge(destination, &bytes).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
         assert_eq!(reply.body["code"], "INVALID_BACKUP_DATA");
@@ -480,6 +501,7 @@ async fn deleted_history(owner: &Client<'_>, other: &Client<'_>, actor: Uuid, ro
         "PrivateDiscardedSubtask",
         "DiscardedNotes",
         "DiscardedSibling",
+        "private-deleted-link",
     ] {
         assert!(!text.contains(secret));
     }
@@ -633,6 +655,7 @@ async fn check_attachment_rollback(
     let empty: bool = sqlx::query_scalar(
         "SELECT NOT EXISTS (SELECT FROM records WHERE owner_id=$1)
         AND NOT EXISTS (SELECT FROM deleted_work_scope WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM work_links WHERE owner_id=$1)
         AND NOT EXISTS (SELECT FROM record_activity WHERE owner_id=$1)
         AND NOT EXISTS (SELECT FROM project_fields WHERE owner_id=$1)
         AND NOT EXISTS (SELECT FROM project_field_options WHERE owner_id=$1)
@@ -668,7 +691,7 @@ async fn merge_preserves_records_relations_history_and_search(
         router: &router,
         token: data(&admin, "token"),
     };
-    let original_path = fixture(&source).await;
+    let original_path = fixture(&pool, &source).await;
     let original = export(&pool, &storage, &source).await?;
     let before = destination.get("/api/v1/changes").await.body;
     let audit = format!("{AUDIT}?eventType=backup.restore");
@@ -787,9 +810,43 @@ async fn merge_preserves_records_relations_history_and_search(
         }])
     );
     assert_reexported_roadmap(&rows);
+    assert_reexported_links(&rows);
     assert_eq!(rows, expected);
     tokio::fs::remove_dir_all(root).await?;
     Ok(())
+}
+
+fn assert_reexported_links(rows: &Value) {
+    let links = rows["workLinks"].as_array().unwrap();
+    assert_eq!(links.len(), 3);
+    let leaf: Vec<_> = links
+        .iter()
+        .filter(|link| link["workKind"] == "subtask")
+        .map(|link| (&link["position"], &link["app"], &link["remoteId"]))
+        .collect();
+    assert_eq!(
+        json!(leaf),
+        json!([[0, "habits", "gym/日"], [1, "taskies", "remote-leaf"]])
+    );
+    assert!(
+        links
+            .iter()
+            .any(|link| link["workKind"] == "task" && link["remoteId"] == "remote-task")
+    );
+    let edits: Vec<_> = rows["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["links"] == true)
+        .collect();
+    assert_eq!(edits.len(), 4);
+    assert!(
+        rows["tombstones"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|record| { edits.iter().any(|event| event["recordId"] == record["id"]) })
+    );
 }
 
 fn assert_reexported_roadmap(rows: &Value) {

@@ -6,8 +6,8 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::{
-    Attachment, AttachmentTarget, Dependency, DependencyId, FieldOption, FieldType, FieldValue,
-    Goal, Iteration, IterationSchedule, Label, LabelAssignment, Progress, ProjectField,
+    AppLinks, Attachment, AttachmentTarget, Dependency, DependencyId, FieldOption, FieldType,
+    FieldValue, Goal, Iteration, IterationSchedule, Label, LabelAssignment, Progress, ProjectField,
     ProjectHeader, ProjectView, Record, TaskStatus, WipLane, WipLimit, WorkHeader, WorkParent,
 };
 
@@ -113,6 +113,7 @@ pub struct MergeDraft {
     pub wip_limits: Vec<BackupWipLimit>,
     pub fields: BTreeMap<Uuid, BackupField>,
     pub work: Vec<(WorkParent, WorkHeader)>,
+    pub work_links: BTreeMap<Uuid, AppLinks>,
     pub labels: Vec<Label>,
     pub assignments: Vec<LabelAssignment>,
     pub dependencies: Vec<Dependency>,
@@ -371,6 +372,11 @@ impl MergeDraft {
             .iter()
             .map(|(parent, item)| (item.id(), *parent))
             .collect();
+        for (id, links) in &self.work_links {
+            if !parents.contains_key(id) || links.as_slice().is_empty() {
+                return None;
+            }
+        }
         let mut labels = HashMap::new();
         for label in &self.labels {
             if label
@@ -552,6 +558,7 @@ impl BackupEvent {
                 "priority" | "estimate" | "trackedMinutes" => {
                     matches!(self.kind, "task" | "subtask")
                 }
+                "links" => self.changes.len() == 1 && matches!(self.kind, "task" | "subtask"),
                 "customFields" => self.kind == "task",
                 "progress" => matches!(self.kind, "project" | "task"),
                 _ => false,

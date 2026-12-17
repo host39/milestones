@@ -130,6 +130,7 @@ impl PgBackupRepository {
         }
         planning(&mut tx, owner, data).await?;
         work_items(&mut tx, owner, data).await?;
+        work_links(&mut tx, owner, data).await?;
         fields::insert(&mut tx, owner, data).await?;
         views(&mut tx, owner, data).await?;
         links(&mut tx, owner, data).await?;
@@ -326,6 +327,42 @@ async fn work_items(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result
     Ok(())
 }
 
+async fn work_links(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> {
+    let mut entries = Vec::new();
+    for (parent, item) in &data.work {
+        if let Some(links) = data.work_links.get(&item.id()) {
+            let kind = if parent.task_id().is_some() {
+                "subtask"
+            } else {
+                "task"
+            };
+            for (position, link) in (0_i32..).zip(links.as_slice()) {
+                entries.push((parent.project_id(), item.id(), kind, position, link));
+            }
+        }
+    }
+    for batch in entries.chunks(BATCH) {
+        let mut insert = QueryBuilder::<Postgres>::new(
+            "INSERT INTO work_links (owner_id,project_id,work_id,kind,position,app,server,remote_id) ",
+        );
+        insert.push_values(
+            batch.iter().copied(),
+            |mut row, (project, work, kind, position, link)| {
+                row.push_bind(owner)
+                    .push_bind(project)
+                    .push_bind(work)
+                    .push_bind(kind)
+                    .push_bind(position)
+                    .push_bind(link.app().as_str())
+                    .push_bind(link.server())
+                    .push_bind(link.id());
+            },
+        );
+        insert.build().execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
 async fn views(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> {
     for batch in data.views.chunks(BATCH) {
         let mut insert = QueryBuilder::<Postgres>::new(
@@ -412,7 +449,7 @@ async fn history(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()
         let mut insert = QueryBuilder::<Postgres>::new(
             "INSERT INTO record_activity (owner_id, user_id, record_id, kind, revision, occurred_at,
              title,description,icon,color,sort_order,goal_link,readme,start_date,end_date,archived,
-             status,progress,views,priority,estimate,tracked_minutes,fields,custom_fields,deleted) "
+             status,progress,views,priority,estimate,tracked_minutes,fields,custom_fields,links,deleted) "
         );
         insert.push_values(batch, |mut row, event| {
             row.push_bind(owner)
@@ -440,6 +477,7 @@ async fn history(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()
                 "trackedMinutes",
                 "fields",
                 "customFields",
+                "links",
                 "deleted",
             ] {
                 row.push_bind(event.changes.contains(&field));

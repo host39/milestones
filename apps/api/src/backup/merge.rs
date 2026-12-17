@@ -16,7 +16,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::backup::data::{COLLECTIONS, Fields, id};
-use crate::backup::fields::{kind, parse_iteration, parse_schedule, parse_value, parse_wip};
+use crate::backup::fields::{
+    append_link, kind, parse_iteration, parse_schedule, parse_value, parse_wip,
+};
 use crate::backup::{Preview, PreviewError as Error, checked};
 
 type Row = BTreeMap<String, Value>;
@@ -37,6 +39,7 @@ pub(crate) fn plan(
         "views",
         "viewWipLimits",
         "tasks",
+        "workLinks",
         "viewTaskOrder",
         "activity",
         "tombstones",
@@ -130,6 +133,10 @@ fn append(
             let (parent, item) = work(owner, row)?;
             parents.insert(item.id(), parent);
             draft.work.push((parent, item));
+        }
+        "workLinks" => {
+            let scope = work_scope(row, parents)?;
+            append_link(draft.work_links.entry(scope.item_id).or_default(), row)?;
         }
         "labels" => draft.labels.push(label(owner, row)?),
         "labelAssignments" => draft.assignments.push(assignment(owner, row, parents)?),
@@ -228,6 +235,14 @@ fn assignment(
     row: &Row,
     parents: &BTreeMap<Uuid, WorkParent>,
 ) -> Option<LabelAssignment> {
+    Some(LabelAssignment::new(
+        header(owner, row)?,
+        work_scope(row, parents)?,
+        id(row["labelId"].as_str()?)?,
+    ))
+}
+
+fn work_scope(row: &Row, parents: &BTreeMap<Uuid, WorkParent>) -> Option<WorkScope> {
     let item_id = id(row["workId"].as_str()?)?;
     let parent = *parents.get(&item_id)?;
     let kind = if parent.task_id().is_some() {
@@ -238,11 +253,7 @@ fn assignment(
     if row["workKind"] != kind || parent.project_id() != id(row["projectId"].as_str()?)? {
         return None;
     }
-    Some(LabelAssignment::new(
-        header(owner, row)?,
-        WorkScope { parent, item_id },
-        id(row["labelId"].as_str()?)?,
-    ))
+    Some(WorkScope { parent, item_id })
 }
 
 fn endpoint(value: &Value, kind: &Value) -> Option<DependencyId> {
