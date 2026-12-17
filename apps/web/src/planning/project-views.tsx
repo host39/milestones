@@ -1,8 +1,8 @@
 import type { ProjectDto, RoadmapTaskDto, TaskDto, ViewDto } from "@milestones/contracts";
 import type { ApiError } from "@web/api/errors";
-import type { usePlanning } from "@web/planning/data";
+import type { BoardData, usePlanning } from "@web/planning/data";
 import { taskStatus } from "@web/planning/lists";
-import { ProjectBoard } from "@web/planning/project-board";
+import { ProjectBoard, SelectColumnBoard } from "@web/planning/project-board";
 import { ProjectTable } from "@web/planning/project-table";
 import type { TaskEdit } from "@web/planning/task-editor";
 import { TaskFilter } from "@web/planning/task-filter";
@@ -17,6 +17,7 @@ import { Navigate, NavLink, useNavigate } from "react-router-dom";
 type Props = {
   project: ProjectDto;
   tasks?: TaskDto[];
+  board?: BoardData;
   roadmapTasks?: RoadmapTaskDto[];
   roadmapDependencies?: ReadonlyMap<string, string[]>;
   views: ViewDto[];
@@ -33,6 +34,7 @@ type Props = {
   changeTask: ReturnType<typeof usePlanning>["changeTask"];
   changeRoadmapDates: ReturnType<typeof usePlanning>["changeRoadmapDates"];
   moveTask: ReturnType<typeof usePlanning>["moveTask"];
+  moveColumn: ReturnType<typeof usePlanning>["moveColumn"];
   disabled: boolean;
   refresh: ReturnType<typeof usePlanning>["refresh"];
   expire: () => void;
@@ -57,6 +59,7 @@ type Row = ReturnType<typeof timelineRow>;
 export function ProjectViews({
   project,
   tasks,
+  board,
   roadmapTasks,
   roadmapDependencies,
   views,
@@ -73,6 +76,7 @@ export function ProjectViews({
   changeTask,
   changeRoadmapDates,
   moveTask,
+  moveColumn,
   disabled,
   refresh,
   expire,
@@ -128,7 +132,7 @@ export function ProjectViews({
       {view &&
         tasks &&
         !filterError &&
-        (filter && !tasks.length ? (
+        (filter && !tasks.length && !board ? (
           <p className="empty">No tasks match this filter.</p>
         ) : (
           <ProjectLayout
@@ -136,12 +140,14 @@ export function ProjectViews({
             archived={project.archived}
             disabled={disabled}
             tasks={tasks}
+            board={board}
             roadmapTasks={roadmapTasks}
             roadmapDependencies={roadmapDependencies}
             edit={edit}
             changeTask={changeTask}
             changeRoadmapDates={changeRoadmapDates}
             moveTask={moveTask}
+            moveColumn={moveColumn}
             refresh={refresh}
             filtered={Boolean(filter)}
           />
@@ -169,12 +175,14 @@ function ProjectLayout({
   archived,
   disabled,
   tasks,
+  board,
   roadmapTasks,
   roadmapDependencies,
   edit,
   changeTask,
   changeRoadmapDates,
   moveTask,
+  moveColumn,
   refresh,
   filtered,
 }: Pick<
@@ -184,6 +192,8 @@ function ProjectLayout({
   | "changeTask"
   | "changeRoadmapDates"
   | "moveTask"
+  | "moveColumn"
+  | "board"
   | "refresh"
   | "roadmapTasks"
   | "roadmapDependencies"
@@ -236,6 +246,23 @@ function ProjectLayout({
         open={open}
         dates={openDates}
         edit={reschedule}
+      />
+    );
+  }
+  if (view.layout === "board" && view.boardColumnFieldId) {
+    if (board === "unsupported")
+      return <p className="empty">This Board’s column field is unavailable here.</p>;
+    if (!board) return null;
+    return (
+      <SelectColumnBoard
+        view={view}
+        board={board}
+        archived={archived}
+        disabled={disabled}
+        edit={edit}
+        moveColumn={moveColumn}
+        refresh={refresh}
+        filtered={filtered}
       />
     );
   }

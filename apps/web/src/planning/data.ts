@@ -1,6 +1,8 @@
 import type {
+  BoardTasksDto,
   GoalDto,
   ListResponse,
+  MoveBoardTaskRequest,
   MoveTaskRequest,
   PatchTaskRequest,
   ProjectDto,
@@ -10,6 +12,7 @@ import type {
 } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import {
+  listBoardTasks,
   listFields,
   listGoals,
   listPlanningTasks,
@@ -18,6 +21,7 @@ import {
   listRoadmapTasks,
   listViews,
   listViewTasks,
+  moveViewColumn,
   moveViewTask,
   PlanningDataError,
   patchTask,
@@ -32,6 +36,8 @@ type ReadPage<T> = (
 ) => Promise<ListResponse<T>>;
 
 export type ComparisonScope = { mode: "tasks" | "projects"; selection: TaskSelection };
+export type BoardColumns = Omit<BoardTasksDto, "total">;
+export type BoardData = BoardColumns | "unsupported";
 
 // Offset pagination can skip or repeat rows if another client changes the list.
 async function collect<T extends { id: string }>(read: ReadPage<T>, signal: AbortSignal) {
@@ -55,10 +61,14 @@ async function collect<T extends { id: string }>(read: ReadPage<T>, signal: Abor
   return [...rows.values()];
 }
 
-export async function readNumberFields(projectId: string, signal: AbortSignal) {
+export async function readProjectFields(projectId: string, signal: AbortSignal) {
   const fields = await collect((page, signal) => listFields(projectId, page, signal), signal);
   if (fields.some((field) => field.projectId !== projectId)) throw new PlanningDataError();
-  return fields.filter((field) => field.type === "number");
+  return fields;
+}
+
+export async function readNumberFields(projectId: string, signal: AbortSignal) {
+  return (await readProjectFields(projectId, signal)).filter((field) => field.type === "number");
 }
 
 async function load(
@@ -95,7 +105,7 @@ async function load(
     : [];
   if (views.some((view) => view.projectId !== projectId)) throw new PlanningDataError();
   const view = views.find((item) => item.id === viewId);
-  const { tasks, roadmapTasks, roadmapDependencies, filterError } = view
+  const { tasks, board, roadmapTasks, roadmapDependencies, filterError } = view
     ? await loadTasks(view, override, signal)
     : { tasks: [] };
   if (tasks.some((task) => task.projectId !== projectId || task.parentTaskId !== null))
@@ -105,6 +115,7 @@ async function load(
     projects,
     project,
     tasks,
+    board,
     roadmapTasks,
     roadmapDependencies,
     views,
@@ -174,11 +185,16 @@ async function loadTasks(
   signal: AbortSignal
 ): Promise<{
   tasks: TaskDto[];
+  board?: BoardData;
   roadmapTasks?: RoadmapTaskDto[];
   roadmapDependencies?: Map<string, string[]>;
   filterError?: ApiError;
 }> {
   try {
+    if (view.layout === "board" && view.boardColumnFieldId) {
+      const board = await readBoard(view, override, signal);
+      return { tasks: board.items.map(({ task }) => task), board };
+    }
     if (view.layout === "roadmap") {
       const roadmapTasks = await collect(async (page, signal) => {
         const result = await listRoadmapTasks(view, { ...page, filter: override }, signal);
@@ -197,6 +213,13 @@ async function loadTasks(
     };
   } catch (error) {
     if (
+      error instanceof ApiError &&
+      error.status === 422 &&
+      error.code === "SINGLE_SELECT_BOARD_REQUIRED" &&
+      view.boardColumnFieldId
+    )
+      return { tasks: [], board: "unsupported" };
+    if (
       (override ?? view.filter) &&
       error instanceof ApiError &&
       error.status === 400 &&
@@ -206,6 +229,32 @@ async function loadTasks(
       return { tasks: [], filterError: error };
     throw error;
   }
+}
+
+async function readBoard(
+  view: ViewDto,
+  override: string | undefined,
+  signal: AbortSignal
+): Promise<BoardColumns> {
+  let first: BoardTasksDto | undefined;
+  const items = await collect(async (page, signal) => {
+    const result = await listBoardTasks(view, { ...page, filter: override }, signal);
+    first ??= result;
+    if (
+      result.fieldRevision !== first.fieldRevision ||
+      result.options.length !== first.options.length ||
+      result.options.some((option, index) => option.id !== first?.options[index]?.id)
+    )
+      throw new PlanningDataError();
+    return { total: result.total, items: result.items.map((row) => ({ ...row, id: row.task.id })) };
+  }, signal);
+  if (!first) throw new PlanningDataError();
+  return {
+    fieldId: first.fieldId,
+    fieldRevision: first.fieldRevision,
+    options: first.options,
+    items,
+  };
 }
 
 async function readRoadmapDependencies(projectId: string, tasks: TaskDto[], signal: AbortSignal) {
@@ -370,6 +419,19 @@ export function usePlanning(
     return saveTaskChange(task, (signal) => moveViewTask(view, task.id, input, signal));
   }
 
+  function moveColumn(view: ViewDto, task: TaskDto, input: MoveBoardTaskRequest) {
+    if (
+      filter ||
+      data?.view?.sort.length ||
+      view.projectId !== projectId ||
+      view.id !== viewId ||
+      view.layout !== "board" ||
+      data?.view?.boardColumnFieldId !== input.fieldId
+    )
+      return;
+    return saveTaskChange(task, (signal) => moveViewColumn(view, task, input, signal));
+  }
+
   return {
     data,
     filter,
@@ -381,5 +443,6 @@ export function usePlanning(
     changeTask,
     changeRoadmapDates,
     moveTask,
+    moveColumn,
   };
 }
