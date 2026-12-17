@@ -7,6 +7,18 @@ use crate::{
 const GAP: i64 = 1 << 20;
 
 #[derive(Clone, Copy, Debug)]
+pub struct ColumnLane {
+    pub field_id: Uuid,
+    pub value: Option<ColumnValue>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ColumnValue {
+    Option(Uuid),
+    Iteration(Uuid),
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct TaskMove {
     pub task_id: Uuid,
     pub task_revision: i64,
@@ -69,14 +81,13 @@ impl TaskMove {
         }
     }
 
-    pub fn destination(
+    fn validate_destination(
         self,
         project: &ProjectHeader,
         view: &ProjectView,
         edit: Edit,
         task: Record,
-        status: TaskStatus,
-    ) -> DomainResult<Option<TaskStatus>> {
+    ) -> DomainResult<()> {
         self.validate()?;
         if project.id() != view.project_id() {
             return Err(DomainError::not_found("View", edit.id.to_string()));
@@ -90,6 +101,39 @@ impl TaskMove {
                 "VIEW_SORTED",
             ));
         }
+        Ok(())
+    }
+
+    pub fn column_destination(
+        self,
+        project: &ProjectHeader,
+        view: &ProjectView,
+        edit: Edit,
+        task: Record,
+        lane: ColumnLane,
+    ) -> DomainResult<()> {
+        self.validate_destination(project, view, edit, task)?;
+        if self.status.is_some() {
+            return Err(
+                DomainError::validation("Custom column moves do not set Status.")
+                    .with_field("status"),
+            );
+        }
+        if view.board_column_field_id() != Some(lane.field_id) {
+            return Err(stale());
+        }
+        Ok(())
+    }
+
+    pub fn destination(
+        self,
+        project: &ProjectHeader,
+        view: &ProjectView,
+        edit: Edit,
+        task: Record,
+        status: TaskStatus,
+    ) -> DomainResult<Option<TaskStatus>> {
+        self.validate_destination(project, view, edit, task)?;
         match view.layout() {
             ViewLayout::Table if self.status.is_none() => Ok(None),
             ViewLayout::Table => {

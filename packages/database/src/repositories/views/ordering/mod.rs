@@ -1,14 +1,15 @@
 //! Writers hold the project lock shared by every work mutation, then the view,
 //! then the moving task and supplied anchors in ID order. SQLite reserves its
-//! writer before the first read. A single transaction covers rank and progress.
+//! writer before the first read. A single transaction covers rank, field values and progress.
 
 mod filter;
 mod sort;
 mod sql;
 
 use milestones_core::{
-    DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectView, Record,
-    TaskMove, TaskPositions, TaskStatus, ViewFilter, ViewSort, WorkHeader,
+    ColumnLane, ColumnValue, DomainError, DomainResult, Edit, FieldValue, PaginatedResult,
+    PaginationOptions, ProjectView, Record, TaskMove, TaskPositions, TaskStatus, ViewFilter,
+    ViewSort, WorkHeader,
 };
 use sqlx::{Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
@@ -19,7 +20,8 @@ use crate::repositories::views::sql::SETTINGS;
 use crate::repositories::views::{check, write_error};
 use crate::repositories::work::{WorkRow, parse_status, status};
 use crate::repositories::{
-    PgViewRepository, PgWorkRepository, SqliteViewRepository, SqliteWorkRepository,
+    PgFieldRepository, PgViewRepository, PgWorkRepository, SqliteFieldRepository,
+    SqliteViewRepository, SqliteWorkRepository,
 };
 
 #[derive(sqlx::FromRow)]
@@ -45,8 +47,54 @@ fn read_error(error: sqlx::Error) -> DomainError {
     DomainError::internal("database.views.tasks.failed", error)
 }
 
+#[derive(Default)]
+struct Lane {
+    status: Option<TaskStatus>,
+    field: Option<Uuid>,
+    option: Option<Uuid>,
+    iteration: Option<Uuid>,
+}
+
+fn column_value(lane: ColumnLane) -> Option<FieldValue> {
+    lane.value.map(|value| match value {
+        ColumnValue::Option(id) => FieldValue::SingleSelect(id),
+        ColumnValue::Iteration(id) => FieldValue::Iteration(id),
+    })
+}
+
+impl From<ColumnLane> for Lane {
+    fn from(lane: ColumnLane) -> Self {
+        Self {
+            field: Some(lane.field_id),
+            option: match lane.value {
+                Some(ColumnValue::Option(id)) => Some(id),
+                _ => None,
+            },
+            iteration: match lane.value {
+                Some(ColumnValue::Iteration(id)) => Some(id),
+                _ => None,
+            },
+            ..Self::default()
+        }
+    }
+}
+
+macro_rules! bind_lane {
+    ($query:expr, $edit:ident, $project:ident, $lane:ident, $movement:ident) => {
+        $query
+            .bind($edit.owner)
+            .bind($project)
+            .bind($edit.id)
+            .bind($lane.status.map(status))
+            .bind($lane.field)
+            .bind($lane.option)
+            .bind($lane.iteration)
+            .bind($movement.task_id)
+    };
+}
+
 macro_rules! ordering {
-    ($name:ident, $db:ty, $work:ident, $read:literal) => {
+    ($name:ident, $db:ty, $work:ident, $fields:ident, $read:literal) => {
         impl $name {
             pub(super) async fn ordered_tasks(
                 &self,
@@ -136,16 +184,10 @@ macro_rules! ordering {
                 project: Uuid,
                 edit: Edit,
                 movement: TaskMove,
-                lane: Option<TaskStatus>,
+                lane: Lane,
             ) -> DomainResult<bool> {
-                let lane = lane.map(status);
                 let (peers, current, previous, next, previous_rank, next_rank) =
-                    sqlx::query_as(sql::POSITIONS)
-                        .bind(edit.owner)
-                        .bind(project)
-                        .bind(edit.id)
-                        .bind(lane)
-                        .bind(movement.task_id)
+                    bind_lane!(sqlx::query_as(sql::POSITIONS), edit, project, lane, movement)
                         .bind(movement.previous_id)
                         .bind(movement.next_id)
                         .fetch_one(&mut **tx)
@@ -163,12 +205,7 @@ macro_rules! ordering {
                     return Ok(false);
                 };
                 if let Some(step) = plan.spacing {
-                    let result = sqlx::query(sql::SPACE)
-                        .bind(edit.owner)
-                        .bind(project)
-                        .bind(edit.id)
-                        .bind(lane)
-                        .bind(movement.task_id)
+                    let result = bind_lane!(sqlx::query(sql::SPACE), edit, project, lane, movement)
                         .bind(step)
                         .execute(&mut **tx)
                         .await
@@ -195,6 +232,7 @@ macro_rules! ordering {
                 project: Uuid,
                 edit: Edit,
                 movement: TaskMove,
+                column: Option<ColumnLane>,
             ) -> DomainResult<ProjectView> {
                 let (mut tx, parent) = self.begin(edit.owner, project).await?;
                 let row = sqlx::query_as::<_, ViewRow>(Self::LOCK_VIEW)
@@ -208,11 +246,25 @@ macro_rules! ordering {
                 let mut view = ProjectView::try_from(row)?;
                 let (task, current) =
                     Self::lock_tasks(&mut tx, edit.owner, project, movement).await?;
-                let lane = movement.destination(&parent, &view, edit, task, current)?;
+                let lane = if let Some(column) = column {
+                    movement.column_destination(&parent, &view, edit, task, column)?;
+                    Lane::from(column)
+                } else {
+                    Lane {
+                        status: movement.destination(&parent, &view, edit, task, current)?,
+                        ..Lane::default()
+                    }
+                };
+                let status = lane.status;
                 if Self::write_order(&mut tx, project, edit, movement, lane).await? {
                     view.advance_order(edit)?;
                     Self::save_record(&mut tx, edit, &view).await?;
-                    if let Some(next) = lane
+                    if let Some(column) = column {
+                        let value = column_value(column);
+                        $fields::set_value_in(
+                            &mut tx, project, column.field_id, movement.task_edit(edit), value.as_ref()
+                        ).await?;
+                    } else if let Some(next) = status
                         && next != current
                     {
                         $work::move_status(
@@ -237,6 +289,13 @@ ordering!(
     PgViewRepository,
     Postgres,
     PgWorkRepository,
+    PgFieldRepository,
     "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
 );
-ordering!(SqliteViewRepository, Sqlite, SqliteWorkRepository, "BEGIN");
+ordering!(
+    SqliteViewRepository,
+    Sqlite,
+    SqliteWorkRepository,
+    SqliteFieldRepository,
+    "BEGIN"
+);

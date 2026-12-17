@@ -188,6 +188,47 @@ pub struct MoveTaskRequest {
     pub status: Option<TaskStatusDto>,
 }
 
+/// An active option or a retained iteration in the Board's selected field.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum BoardColumnValueDto {
+    #[schema(max_properties = 2)]
+    SingleSelect {
+        #[schema(format = "uuid")]
+        value: String,
+    },
+    #[schema(max_properties = 2)]
+    Iteration {
+        #[schema(format = "uuid")]
+        value: String,
+    },
+}
+
+/// Move a task to the named field's column. Null value means unassigned.
+/// Both neighbor IDs are required; null marks the start or end of the destination column.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MoveBoardTaskRequest {
+    #[schema(format = "uuid")]
+    pub field_id: String,
+    #[schema(pattern = "^[1-9][0-9]{0,18}$")]
+    pub task_revision: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(required, format = "uuid")]
+    pub previous_id: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(required, format = "uuid")]
+    pub next_id: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(required)]
+    pub value: Option<BoardColumnValueDto>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

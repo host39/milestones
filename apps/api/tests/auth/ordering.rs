@@ -18,7 +18,13 @@ const ID: &str = "018d0000-0000-7000-8000-000000000003";
 
 pub async fn anonymous(router: &Router, openapi: &Value) {
     let target = format!("{PATH}/{ID}/move");
-    for (path, template, method) in [(PATH, LIST, "get"), (target.as_str(), MOVE, "post")] {
+    let column = format!("{PATH}/{ID}/move-column");
+    let column_template = "/api/v1/projects/{projectId}/views/{viewId}/tasks/{taskId}/move-column";
+    for (path, template, method) in [
+        (PATH, LIST, "get"),
+        (target.as_str(), MOVE, "post"),
+        (column.as_str(), column_template, "post"),
+    ] {
         assert_eq!(
             openapi["paths"][template][method]["security"],
             json!([{"bearerAuth":[]}])

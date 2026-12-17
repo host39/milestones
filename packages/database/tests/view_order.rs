@@ -1,5 +1,7 @@
 #[path = "view_order/associations.rs"]
 mod associations;
+#[path = "view_order/columns.rs"]
+mod columns;
 mod common;
 #[path = "view_order/filters.rs"]
 mod filters;
@@ -12,15 +14,16 @@ use std::sync::Arc;
 
 use jiff::{Timestamp, civil::date};
 use milestones_core::{
-    DomainResult, Edit, FieldService, GoalService, LabelService, PaginationOptions, ProjectFields,
-    ProjectPatch, ProjectService, ProjectStatus, TaskMove, TaskStatus, ViewFilter, ViewService,
-    WorkFields, WorkParent, WorkScope, WorkService,
+    ChangeRepository, DomainResult, Edit, FieldService, GoalService, LabelService,
+    PaginationOptions, ProjectFields, ProjectPatch, ProjectService, ProjectStatus, TaskMove,
+    TaskStatus, ViewFilter, ViewService, WorkFields, WorkParent, WorkScope, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
-    PgFieldRepository, PgGoalRepository, PgLabelRepository, PgProjectRepository, PgViewRepository,
-    PgWorkRepository, SqliteFieldRepository, SqliteGoalRepository, SqliteLabelRepository,
-    SqliteProjectRepository, SqliteViewRepository, SqliteWorkRepository,
+    PgChangeRepository, PgFieldRepository, PgGoalRepository, PgLabelRepository,
+    PgProjectRepository, PgViewRepository, PgWorkRepository, SqliteChangeRepository,
+    SqliteFieldRepository, SqliteGoalRepository, SqliteLabelRepository, SqliteProjectRepository,
+    SqliteViewRepository, SqliteWorkRepository,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{PgPool, query, query_scalar};
@@ -31,6 +34,7 @@ use crate::common::{TestResult, owners};
 struct Store {
     goals: Arc<GoalService>,
     fields: FieldService,
+    changes: Arc<dyn ChangeRepository>,
     labels: LabelService,
     projects: ProjectService,
     views: ViewService,
@@ -492,6 +496,7 @@ macro_rules! verify {
             .bind(plan.a).bind(plan.c).bind(plan.table).execute(&$pool).await?;
         $store.exhausted_gap(plan).await?;
         $store.board().await?;
+        $store.column_moves().await?;
         $store.scope().await?;
         $store.leaves().await?;
         $store.race().await?;
@@ -531,6 +536,7 @@ async fn sqlite_task_order() -> TestResult {
         ),
         goals,
         fields: FieldService::new(Arc::new(SqliteFieldRepository::new(pool.clone()))),
+        changes: Arc::new(SqliteChangeRepository::new(pool.clone())),
         labels: LabelService::new(Arc::new(SqliteLabelRepository::new(pool.clone()))),
         work: WorkService::new(Arc::new(SqliteWorkRepository::new(pool.clone()))),
         views: ViewService::new(Arc::new(SqliteViewRepository::new(pool.clone()))),
@@ -555,6 +561,7 @@ async fn postgres_task_order(pool: PgPool) -> TestResult {
         ),
         goals,
         fields: FieldService::new(Arc::new(PgFieldRepository::new(pool.clone()))),
+        changes: Arc::new(PgChangeRepository::new(pool.clone())),
         labels: LabelService::new(Arc::new(PgLabelRepository::new(pool.clone()))),
         work: WorkService::new(Arc::new(PgWorkRepository::new(pool.clone()))),
         views: ViewService::new(Arc::new(PgViewRepository::new(pool.clone()))),

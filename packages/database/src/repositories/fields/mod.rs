@@ -239,6 +239,107 @@ macro_rules! field_repository {
                     .transpose()
             }
 
+            pub(crate) async fn set_value_in(
+                tx: &mut Transaction<'_, $db>,
+                project: Uuid,
+                field: Uuid,
+                edit: Edit,
+                value: Option<&FieldValue>,
+            ) -> DomainResult<i64> {
+                let row = target!(
+                    sqlx::query_as::<_, ValueRow>(Self::LOCK_VALUE),
+                    edit.owner,
+                    project,
+                    edit.id,
+                    field
+                )
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(write_error)?
+                .ok_or_else(|| DomainError::not_found("Task field", field.to_string()))?;
+                let task = row.header.record()?;
+                let kind = parse_type(&row.field_type)?;
+                let current = row.value()?;
+                let next = kind.edit_value(task, edit, current.as_ref(), value)?;
+                if next.revision() != task.revision() {
+                    let result = if let Some(value) = value {
+                        let (text, number, date, option, iteration) = match value {
+                            FieldValue::Text(text) => (Some(text.as_str()), None, None, None, None),
+                            FieldValue::Number(number) => (None, Some(*number), None, None, None),
+                            FieldValue::Date(day) => {
+                                (None, None, Some(day.to_string()), None, None)
+                            }
+                            FieldValue::SingleSelect(id) | FieldValue::Iteration(id) => {
+                                let (query, entity, option, iteration) =
+                                    if matches!(value, FieldValue::SingleSelect(_)) {
+                                        (sql::OPTION, "Field option", Some(*id), None)
+                                    } else {
+                                        (sql::ITERATION, "Iteration", None, Some(*id))
+                                    };
+                                let exists = sqlx::query_scalar::<_, bool>(query)
+                                    .bind(edit.owner)
+                                    .bind(project)
+                                    .bind(field)
+                                    .bind(*id)
+                                    .fetch_one(&mut **tx)
+                                    .await
+                                    .map_err(write_error)?;
+                                if !exists {
+                                    return Err(DomainError::not_found(entity, id.to_string()));
+                                }
+                                (None, None, None, option, iteration)
+                            }
+                        };
+                        target!(
+                            sqlx::query(Self::SET_VALUE),
+                            edit.owner,
+                            project,
+                            edit.id,
+                            field
+                        )
+                        .bind(field_type(kind))
+                        .bind(text)
+                        .bind(number)
+                        .bind(date)
+                        .bind(option)
+                        .bind(iteration)
+                        .execute(&mut **tx)
+                        .await
+                        .map_err(write_error)?
+                    } else {
+                        target!(
+                            sqlx::query(sql::CLEAR_VALUE),
+                            edit.owner,
+                            project,
+                            edit.id,
+                            field
+                        )
+                        .execute(&mut **tx)
+                        .await
+                        .map_err(write_error)?
+                    };
+                    check(result.rows_affected())?;
+                    let advanced = sqlx::query(sql::ADVANCE_TASK)
+                        .bind(edit.at.as_microsecond())
+                        .bind(edit.owner)
+                        .bind(edit.id)
+                        .bind(edit.expected_revision)
+                        .execute(&mut **tx)
+                        .await
+                        .map_err(write_error)?;
+                    check(advanced.rows_affected())?;
+                    sqlx::query(sql::VALUE_ACTIVITY)
+                        .bind(edit.owner)
+                        .bind(edit.id)
+                        .bind(next.revision())
+                        .bind(edit.at.as_microsecond())
+                        .execute(&mut **tx)
+                        .await
+                        .map_err(activity_error)?;
+                }
+                Ok(next.revision())
+            }
+
             async fn check_view_reference(
                 tx: &mut Transaction<'_, $db>,
                 project: Uuid,
@@ -544,99 +645,9 @@ macro_rules! field_repository {
                 value: Option<&FieldValue>,
             ) -> DomainResult<i64> {
                 let (mut tx, _) = self.begin(edit.owner, project).await?;
-                let row = target!(
-                    sqlx::query_as::<_, ValueRow>(Self::LOCK_VALUE),
-                    edit.owner,
-                    project,
-                    edit.id,
-                    field
-                )
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(write_error)?
-                .ok_or_else(|| DomainError::not_found("Task field", field.to_string()))?;
-                let task = row.header.record()?;
-                let kind = parse_type(&row.field_type)?;
-                let current = row.value()?;
-                let next = kind.edit_value(task, edit, current.as_ref(), value)?;
-                if next.revision() != task.revision() {
-                    let result = if let Some(value) = value {
-                        let (text, number, date, option, iteration) = match value {
-                            FieldValue::Text(text) => (Some(text.as_str()), None, None, None, None),
-                            FieldValue::Number(number) => (None, Some(*number), None, None, None),
-                            FieldValue::Date(day) => {
-                                (None, None, Some(day.to_string()), None, None)
-                            }
-                            FieldValue::SingleSelect(id) | FieldValue::Iteration(id) => {
-                                let (query, entity, option, iteration) =
-                                    if matches!(value, FieldValue::SingleSelect(_)) {
-                                        (sql::OPTION, "Field option", Some(*id), None)
-                                    } else {
-                                        (sql::ITERATION, "Iteration", None, Some(*id))
-                                    };
-                                let exists = sqlx::query_scalar::<_, bool>(query)
-                                    .bind(edit.owner)
-                                    .bind(project)
-                                    .bind(field)
-                                    .bind(*id)
-                                    .fetch_one(&mut *tx)
-                                    .await
-                                    .map_err(write_error)?;
-                                if !exists {
-                                    return Err(DomainError::not_found(entity, id.to_string()));
-                                }
-                                (None, None, None, option, iteration)
-                            }
-                        };
-                        target!(
-                            sqlx::query(Self::SET_VALUE),
-                            edit.owner,
-                            project,
-                            edit.id,
-                            field
-                        )
-                        .bind(field_type(kind))
-                        .bind(text)
-                        .bind(number)
-                        .bind(date)
-                        .bind(option)
-                        .bind(iteration)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(write_error)?
-                    } else {
-                        target!(
-                            sqlx::query(sql::CLEAR_VALUE),
-                            edit.owner,
-                            project,
-                            edit.id,
-                            field
-                        )
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(write_error)?
-                    };
-                    check(result.rows_affected())?;
-                    let advanced = sqlx::query(sql::ADVANCE_TASK)
-                        .bind(edit.at.as_microsecond())
-                        .bind(edit.owner)
-                        .bind(edit.id)
-                        .bind(edit.expected_revision)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(write_error)?;
-                    check(advanced.rows_affected())?;
-                    sqlx::query(sql::VALUE_ACTIVITY)
-                        .bind(edit.owner)
-                        .bind(edit.id)
-                        .bind(next.revision())
-                        .bind(edit.at.as_microsecond())
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(activity_error)?;
-                }
+                let revision = Self::set_value_in(&mut tx, project, field, edit, value).await?;
                 tx.commit().await.map_err(write_error)?;
-                Ok(next.revision())
+                Ok(revision)
             }
 
             async fn list(

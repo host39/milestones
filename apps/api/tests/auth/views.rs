@@ -375,3 +375,105 @@ async fn roadmap_date_sources_patch_independently(pool: DbPool) {
     assert!(cleared.body["data"]["roadmapStartFieldId"].is_null());
     assert_eq!(cleared.body["data"]["roadmapEndFieldId"], end);
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn custom_board_column_move_updates_order_and_field_without_changing_status(pool: DbPool) {
+    let (router, user, _) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let project = project(&owner).await;
+    let (field, created) = create_item(
+        &owner,
+        &format!("{project}/fields"),
+        FIRST,
+        json!({"title":"Lane","type":"singleSelect"}),
+    )
+    .await;
+    let options = owner
+        .write(
+            "PUT",
+            &format!("{field}/options"),
+            Some(FIRST),
+            json!({
+                "options":[{"name":"Review","color":[255,0,0],"description":""}]
+            }),
+        )
+        .await;
+    assert_eq!(options.status, StatusCode::OK);
+    let option = &options.body["data"]["options"][0]["id"];
+    let field_id = data(&created, "id");
+    let (task, created) = create_item(
+        &owner,
+        &format!("{project}/tasks"),
+        SECOND,
+        json!({"title":"Draft"}),
+    )
+    .await;
+    let task_id = data(&created, "id");
+    let views = owner.get(&format!("{project}/views")).await;
+    let board = views.body["items"]
+        .as_array()
+        .expect("views")
+        .iter()
+        .find(|view| view["layout"] == "board")
+        .expect("Board");
+    let board = format!("{project}/views/{}", board["id"].as_str().expect("view ID"));
+    assert_eq!(
+        owner
+            .write(
+                "PATCH",
+                &board,
+                Some(FIRST),
+                json!({"boardColumnFieldId":field_id})
+            )
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_column_move(&owner, &board, &task, task_id, field_id, option).await;
+}
+
+async fn assert_column_move(
+    owner: &Client<'_>,
+    board: &str,
+    task: &str,
+    task_id: &str,
+    field_id: &str,
+    option: &Value,
+) {
+    let path = format!("{board}/tasks/{task_id}/move-column");
+    let mut input = json!({"taskRevision":"1","fieldId":field_id,"previousId":null,"nextId":null});
+    failure(
+        &owner
+            .write("POST", &path, Some(SECOND), input.clone())
+            .await,
+        StatusCode::BAD_REQUEST,
+        "VALIDATION_ERROR",
+    );
+    input["value"] = json!({"type":"singleSelect","value":option});
+    let moved = owner
+        .write("POST", &path, Some(SECOND), input.clone())
+        .await;
+    assert_eq!(moved.status, StatusCode::OK);
+    assert_eq!(moved.headers[ETAG], THIRD);
+    let selected = owner.get(&format!("{task}/fields/{field_id}")).await;
+    assert_eq!(selected.headers[ETAG], SECOND);
+    assert_eq!(selected.body["data"], input["value"]);
+    assert_eq!(owner.get(task).await.body["data"]["status"], "todo");
+    failure(
+        &owner.write("POST", &path, Some(THIRD), input.clone()).await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+
+    input["taskRevision"] = json!("2");
+    input["value"] = Value::Null;
+    let cleared = owner.write("POST", &path, Some(THIRD), input).await;
+    assert_eq!(cleared.status, StatusCode::OK);
+    let selected = owner.get(&format!("{task}/fields/{field_id}")).await;
+    assert_eq!(selected.headers[ETAG], THIRD);
+    assert!(selected.body["data"].is_null());
+}
