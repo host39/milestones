@@ -557,6 +557,19 @@ impl Store {
         self.check_mixed_rollback(plan, end, dates).await?;
         assert_eq!(self.changes.cursor(self.owner).await?, cursor);
         assert_eq!(self.views.set_dates(project, edit, mixed).await?, 3);
+        self.check_mixed_save(plan, end, dates, mixed).await?;
+        assert_eq!(self.changes.cursor(self.owner).await?, cursor + 1);
+        Ok(())
+    }
+
+    async fn check_mixed_save(
+        &self,
+        plan: Plan,
+        end: Uuid,
+        dates: RoadmapEdit,
+        mixed: RoadmapEdit,
+    ) -> DomainResult<()> {
+        let project = plan.project;
         let read = self.roadmap_item(plan, plan.b).await?;
         assert_eq!((read.start, read.end), (mixed.start, mixed.end));
         let task = self
@@ -587,7 +600,6 @@ impl Store {
             history.items.last().expect("mixed edit").changed_fields,
             ["start", "customFields"]
         );
-        assert_eq!(self.changes.cursor(self.owner).await?, cursor + 1);
         Ok(())
     }
 
