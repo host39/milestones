@@ -253,6 +253,7 @@ test("Android reviews a conflict and only saves the draft on explicit confirmati
         return current;
       case "plugin:reader|task":
         expect(args).toEqual(scope);
+        if (!writes.length) return current;
         current = {
           ...current,
           title: "Book tickets",
@@ -269,6 +270,11 @@ test("Android reviews a conflict and only saves the draft on explicit confirmati
   await expect(dialog.getByRole("status")).toContainText("Offline");
   await expect(save).toBeDisabled();
   await page.context().setOffline(false);
+  await expect(refresh).toBeEnabled();
+  await expect(save).toHaveCount(0);
+  await expect(status).toBeDisabled();
+  await refresh.click();
+  await expect(status).toHaveValue("done");
   await expect(save).toBeEnabled();
   expect(writes).toEqual([]);
   await save.click();
@@ -1173,4 +1179,226 @@ test("Android compares an earlier date acknowledgement only against its original
       end: null,
     },
   ]);
+});
+
+test("Android freezes visible projects and tasks and verifies before resuming a new task", async ({
+  page,
+  context,
+}) => {
+  const check = Promise.withResolvers<typeof account>();
+  const reload = Promise.withResolvers<void>();
+  let restores = 0;
+  let reads = 0;
+  const writes: object[] = [];
+  await bridge(page, async (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return ++restores === 3 ? check.promise : account;
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        expect(args).toEqual({ origin, owner, project: project.id, offset: 0 });
+        if (++reads === 3) await reload.promise;
+        return { items: [task], total: 1 };
+      case "plugin:reader|create":
+        writes.push(args);
+        return { ...task, status: "todo", title: args.title, end: null };
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  const card = page.getByRole("button", { name: /Lisbon/ });
+  await expect(card).toBeVisible();
+  await context.setOffline(true);
+  await expect(card).toBeDisabled();
+  await expect(page.getByRole("status")).toContainText("Offline");
+  await expect(page.getByRole("button", { name: "Refresh" })).toBeDisabled();
+  await context.setOffline(false);
+  await card.click();
+  const add = page.getByRole("button", { name: "New Task" });
+  await expect(add).toBeEnabled();
+  await context.setOffline(true);
+  await expect(page.getByRole("heading", { name: task.title })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Edit Status/ })).toBeDisabled();
+  await expect(add).toBeDisabled();
+  await context.setOffline(false);
+  await expect(page.getByRole("status")).toContainText("Checking");
+  await expect(page.getByText(task.title)).toHaveCount(0);
+  expect(reads).toBe(1);
+  check.resolve(account);
+  await add.click();
+  const input = page.getByLabel("Task Name");
+  await input.fill("Find train tickets");
+  await context.setOffline(true);
+  await expect(input).toBeDisabled();
+  const submit = page.getByRole("button", { name: "Create Task" });
+  await expect(submit).toBeDisabled();
+  await page.locator("dialog form").evaluate((form: HTMLFormElement) => form.requestSubmit());
+  await context.setOffline(false);
+  await expect.poll(() => reads).toBe(3);
+  await expect(submit).toBeDisabled();
+  await expect(input).toHaveValue("Find train tickets");
+  reload.resolve();
+  await expect(submit).toBeEnabled();
+  expect(writes).toEqual([]);
+  await submit.click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(writes).toEqual([{ origin, owner, project: project.id, title: "Find train tickets" }]);
+});
+
+test("Android suspends Board moves and the channel until verification and canonical reload", async ({
+  page,
+  context,
+}) => {
+  const check = Promise.withResolvers<typeof account>();
+  const reload = Promise.withResolvers<void>();
+  let restores = 0;
+  let reads = 0;
+  let moves = 0;
+  const grip = await openBoard(
+    page,
+    async () => {
+      if (++reads === 2) await reload.promise;
+      return { view: { ...board, revision: "4" }, items: [task], limits: [] };
+    },
+    () => moves++,
+    () => (++restores === 1 ? account : check.promise)
+  );
+  await expect(grip).toBeEnabled();
+  await context.setOffline(true);
+  await expect(grip).toBeDisabled();
+  await expect(page.getByText(task.title, { exact: true })).toBeVisible();
+  await expect.poll(async () => (await stream(page)).generation).toBeUndefined();
+  await context.setOffline(false);
+  await expect(page.getByRole("status")).toContainText("Checking");
+  await expect(grip).toHaveCount(0);
+  expect(reads).toBe(1);
+  expect((await stream(page)).watches).toBe(1);
+  check.resolve(account);
+  await expect.poll(() => reads).toBe(2);
+  await expect(grip).toHaveCount(0);
+  reload.resolve();
+  await expect(grip).toBeEnabled();
+  expect(moves).toBe(0);
+});
+
+test("Android keeps offline Roadmap dates for review and hides them after background or denial", async ({
+  page,
+  context,
+}) => {
+  let restores = 0;
+  let saves = 0;
+  let current = scheduled;
+  const name = await openRoadmap(
+    page,
+    () => ({ view: timeline, items: [current] }),
+    () => saves++,
+    () => (++restores > 2 ? { code: "DENIED" } : account)
+  );
+  await name.click();
+  const dialog = page.getByRole("dialog");
+  const input = dialog.getByLabel("Start");
+  await input.fill("2026-12-13");
+  await context.setOffline(true);
+  await expect(input).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "Save Changes" })).toBeDisabled();
+  current = { ...scheduled, revision: "9007199254740994", start: "2026-12-15" };
+  await context.setOffline(false);
+  await expect(dialog.getByRole("status")).toContainText(current.start);
+  await expect(input).toHaveValue("2026-12-13");
+  await expect(dialog.getByRole("button", { name: "Save Draft" })).toBeEnabled();
+  await context.setOffline(true);
+  await expect(input).toBeDisabled();
+  await page.evaluate(() =>
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }))
+  );
+  await expect(dialog).toHaveCount(0);
+  await page.evaluate(() =>
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))
+  );
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByText(account.displayName)).toHaveCount(0);
+  await context.setOffline(false);
+  await expect(page.getByRole("alert")).toContainText("Your session ended");
+  await expect(dialog).toHaveCount(0);
+  expect(saves).toBe(0);
+});
+
+test("Android never opens a private page on a cold offline launch", async ({ page }) => {
+  const calls: string[] = [];
+  await page.addInitScript(() => Object.defineProperty(navigator, "onLine", { value: false }));
+  await bridge(page, (name) => {
+    calls.push(name);
+    return name === "plugin:reader|restore" ? account : { items: [project], total: 1 };
+  });
+  await page.goto("/");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByText(account.displayName)).toHaveCount(0);
+  await expect(page.getByText(project.title)).toHaveCount(0);
+  expect(calls).toEqual([]);
+});
+
+test("Android keeps only the matching offline page during a pending live refresh", async ({
+  page,
+  context,
+}) => {
+  let reads = 0;
+  const refresh = Promise.withResolvers<void>();
+  const filter = Promise.withResolvers<void>();
+  await bridge(page, async (name, args) => {
+    if (name === "plugin:reader|restore") return account;
+    if (name !== "plugin:reader|projects") throw new Error(name);
+    reads++;
+    if (args.goal === "unassigned") {
+      await filter.promise;
+      return { items: [], total: 0 };
+    }
+    if (reads === 2) await refresh.promise;
+    return { items: [project], total: 1 };
+  });
+  await page.goto("/");
+  const card = page.getByRole("button", { name: /Lisbon/ });
+  await expect(card).toBeVisible();
+  await signal(page, { cursor: "1" });
+  await expect.poll(() => reads).toBe(2);
+  await context.setOffline(true);
+  await expect(card).toBeDisabled();
+  refresh.resolve();
+  await context.setOffline(false);
+  await expect(card).toBeEnabled();
+  await page.getByRole("button", { name: "Unassigned", exact: true }).click();
+  await expect.poll(() => reads).toBe(4);
+  await context.setOffline(true);
+  await expect(page.getByText("Offline. Changes are unavailable.")).toBeVisible();
+  await expect(card).toHaveCount(0);
+  filter.resolve();
+});
+
+test("Android drops a visible Board when an interrupted read reports session denial", async ({
+  page,
+  context,
+}) => {
+  const refresh = Promise.withResolvers<{ code: string }>();
+  let reads = 0;
+  const grip = await openBoard(
+    page,
+    () =>
+      ++reads === 1
+        ? { view: { ...board, revision: "4" }, items: [task], limits: [] }
+        : refresh.promise,
+    () => {
+      throw new Error("unexpected move");
+    }
+  );
+  await expect(grip).toBeEnabled();
+  await signal(page, { cursor: "1" });
+  await expect.poll(() => reads).toBe(2);
+  await context.setOffline(true);
+  await expect(page.getByText("Offline. Changes are unavailable.")).toBeVisible();
+  await expect(grip).toBeDisabled();
+  refresh.resolve({ code: "DENIED" });
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByText(account.displayName)).toHaveCount(0);
+  await expect(grip).toHaveCount(0);
 });
