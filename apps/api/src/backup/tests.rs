@@ -415,3 +415,47 @@ fn merge_requires_complete_scoped_references_and_history() {
     large["tasks"][0]["description"] = json!("a".repeat(64 * 1024 + 1));
     assert!(matches!(check(&large), Err(PreviewError::Limit)));
 }
+
+#[test]
+fn merge_checks_project_completion_against_top_level_tasks() {
+    let owner = Uuid::now_v7();
+    let check = |rows: &Value| merge::plan(Cursor::new(package(rows, |_| {}, None)), owner);
+    let mut rows = merge_rows();
+    rows["projects"][0]["status"] = json!("completed");
+    assert!(matches!(check(&rows), Err(PreviewError::Data)));
+    rows["tasks"][0]["status"] = json!("done");
+    let mut subtask = rows["tasks"][0].clone();
+    subtask["id"] = json!(key(4));
+    subtask["parentId"] = json!(key(2));
+    subtask["status"] = json!("todo");
+    rows["tasks"].as_array_mut().unwrap().push(subtask);
+    let mut event = rows["activity"][1].clone();
+    event["recordId"] = json!(key(4));
+    event["kind"] = json!("subtask");
+    rows["activity"].as_array_mut().unwrap().push(event);
+    assert!(check(&rows).is_ok());
+    rows["projects"][0]["status"] = json!("in_progress");
+    assert!(matches!(check(&rows), Err(PreviewError::Data)));
+}
+
+#[test]
+fn merge_preserves_manual_status_without_tasks() {
+    let owner = Uuid::now_v7();
+    let mut rows = merge_rows();
+    rows["tasks"] = json!([]);
+    rows["viewTaskOrder"] = json!([]);
+    rows["activity"].as_array_mut().unwrap().truncate(1);
+    for (state, expected) in [
+        ("open", milestones_core::ProjectStatus::Open),
+        ("in_progress", milestones_core::ProjectStatus::InProgress),
+    ] {
+        rows["projects"][0]["status"] = json!(state);
+        let (_, plan) = merge::plan(Cursor::new(package(&rows, |_| {}, None)), owner).unwrap();
+        assert_eq!(plan.data().projects[0].status(), expected);
+    }
+    rows["projects"][0]["status"] = json!("completed");
+    assert!(matches!(
+        merge::plan(Cursor::new(package(&rows, |_| {}, None)), owner),
+        Err(PreviewError::Data)
+    ));
+}
