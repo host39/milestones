@@ -8,6 +8,8 @@ pub enum AuditEventDto {
     ExportRequested,
     #[serde(rename = "backup.export")]
     Export,
+    #[serde(rename = "backup.restore")]
+    Restore,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]

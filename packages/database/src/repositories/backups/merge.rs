@@ -1,5 +1,7 @@
 //! One additive transaction. No upload can update an existing row or attach
 //! children to it, even when two imports race for the same IDs.
+use std::net::IpAddr;
+
 use milestones_core::{DomainError, DomainResult, MergeDraft, MergePlan, title_key};
 use sqlx::{Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
@@ -33,14 +35,18 @@ impl From<MergePlan> for PreparedMerge {
 impl PgBackupRepository {
     /// False means the graph overlaps an existing identity. Do not expose
     /// which ID, kind, deletion state or account caused the conflict.
-    pub async fn merge(&self, prepared: &PreparedMerge) -> DomainResult<bool> {
-        self.apply(prepared).await.map_err(|_| {
+    pub async fn merge(
+        &self,
+        prepared: &PreparedMerge,
+        peer: Option<IpAddr>,
+    ) -> DomainResult<bool> {
+        self.apply(prepared, peer).await.map_err(|_| {
             // Database errors can contain uploaded row values.
             DomainError::internal("database.backups.merge.failed", "Backup transaction failed")
         })
     }
 
-    async fn apply(&self, prepared: &PreparedMerge) -> sqlx::Result<bool> {
+    async fn apply(&self, prepared: &PreparedMerge, peer: Option<IpAddr>) -> sqlx::Result<bool> {
         let plan = &prepared.plan;
         let mut tx = self.0.begin().await?;
         let owner = plan.owner();
@@ -69,6 +75,16 @@ impl PgBackupRepository {
         work_items(&mut tx, owner, data).await?;
         history(&mut tx, owner, data).await?;
         index(&mut tx, owner, &prepared.documents).await?;
+        // The authenticated caller owns the validated plan. The upload
+        // supplies neither the actor nor the observed transport address.
+        sqlx::query(
+            "INSERT INTO security_audit (actor_id,peer_address,event_type,outcome)
+             VALUES ($1,$2::text::inet,'backup.restore','succeeded')",
+        )
+        .bind(owner)
+        .bind(peer.map(|ip| ip.to_string()))
+        .execute(&mut *tx)
+        .await?;
         // Deferred owner_changes triggers run only at this commit.
         tx.commit().await?;
         Ok(true)

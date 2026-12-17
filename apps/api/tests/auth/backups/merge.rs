@@ -15,7 +15,7 @@ use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::backups::{PATH, run_export};
+use crate::backups::{AUDIT, PATH, run_export};
 use crate::resources::{Client, FIRST, sessions_with_storage};
 use crate::tasks::{SECOND, create_item};
 use crate::{Reply, data, request, send};
@@ -71,6 +71,7 @@ async fn export(
 
 pub(super) async fn merge(owner: &Client<'_>, bytes: &[u8]) -> Reply {
     let req = request("POST", "/api/v1/backups/merge")
+        .header("X-Forwarded-For", "203.0.113.99")
         .header(AUTHORIZATION, format!("Bearer {}", owner.token))
         .header(CONTENT_TYPE, "application/zip")
         .body(Body::from(bytes.to_vec()))
@@ -133,6 +134,11 @@ async fn merge_preserves_records_relations_history_and_search(
         assert_eq!(rejected.body["code"], "BACKUP_CONFLICT");
     }
     assert_eq!(destination.get("/api/v1/changes").await.body, before);
+    let audit = format!("{AUDIT}?eventType=backup.restore");
+    assert_eq!(
+        destination.get(&audit).await.body,
+        json!({"total":0,"items":[]})
+    );
     let (fixture, expected) = independent(&original)?;
     let result = merge(&destination, &fixture).await;
     assert_eq!(result.status, StatusCode::OK, "{}", result.body);
@@ -147,6 +153,17 @@ async fn merge_preserves_records_relations_history_and_search(
     assert_eq!(
         destination.get("/api/v1/search?q=seedlings").await.body["total"],
         1
+    );
+    let events = destination.get(&audit).await;
+    assert_eq!(events.status, StatusCode::OK);
+    let event = &events.body["items"][0];
+    assert!(event["occurredAt"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(
+        events.body,
+        json!({"total":1,"items":[{
+            "actorId":admin["data"]["user"]["id"],"peerAddress":"192.0.2.1",
+            "occurredAt":event["occurredAt"],"eventType":"backup.restore","outcome":"succeeded"
+        }]})
     );
     let again = export(&pool, &storage, &destination).await?;
     let mut zip = ZipArchive::new(Cursor::new(again))?;

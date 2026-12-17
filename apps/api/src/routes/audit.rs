@@ -34,6 +34,7 @@ fn entry(row: AuditEntry) -> DomainResult<AuditEntryDto> {
     let event_type = match row.event_type.as_str() {
         "backup.export.requested" => AuditEventDto::ExportRequested,
         "backup.export" => AuditEventDto::Export,
+        "backup.restore" => AuditEventDto::Restore,
         _ => {
             return Err(DomainError::internal(
                 "api.audit.event.invalid",
@@ -84,6 +85,7 @@ async fn list(
     let event = filter.event_type.map(|event| match event {
         AuditEventDto::ExportRequested => "backup.export.requested",
         AuditEventDto::Export => "backup.export",
+        AuditEventDto::Restore => "backup.restore",
     });
     let page = Page {
         limit: filter.limit,
