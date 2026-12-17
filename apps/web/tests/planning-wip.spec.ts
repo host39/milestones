@@ -176,3 +176,85 @@ test("keeps the Board usable when limit data has a mismatched revision", async (
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect(lane(page, "Todo").getByRole("heading")).toHaveText("Todo 1 / 0");
 });
+
+test("keeps cards usable when a pending limits read reaches the Board deadline", async ({
+  page,
+}) => {
+  await setupLimits(page);
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (milliseconds) => {
+      if (milliseconds !== 60000) return timeout(milliseconds);
+      const deadline = new AbortController();
+      window.addEventListener(
+        "board-deadline",
+        () => deadline.abort(new DOMException("Board deadline", "TimeoutError")),
+        { once: true }
+      );
+      return deadline.signal;
+    };
+  });
+  const delayed = Promise.withResolvers<void>();
+  await page.route(
+    path,
+    async (route) => {
+      await delayed.promise;
+      await route.abort();
+    },
+    { times: 1 }
+  );
+  const limitsRequest = page.waitForRequest((request) => new URL(request.url()).pathname === path);
+  try {
+    await page.goto(url);
+    await limitsRequest;
+    await page.evaluate(() => window.dispatchEvent(new Event("board-deadline")));
+    await expect(page.getByText("Couldn’t load column limits.")).toBeVisible();
+    await expect(
+      lane(page, "Todo").getByRole("button", { name: `Move ${task.title}` })
+    ).toBeEnabled();
+    await expect(page.getByText("Couldn’t load your workspace")).toHaveCount(0);
+  } finally {
+    delayed.resolve();
+  }
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(lane(page, "Todo").getByRole("heading")).toHaveText("Todo 1 / 0");
+});
+
+test("keeps an unsaved limit editable through a live count refresh", async ({ page }) => {
+  const { server, state } = await setupLimits(page);
+  const live = Promise.withResolvers<void>();
+  await page.route(
+    "**/web/api/v1/changes/stream",
+    async (route) => {
+      await live.promise;
+      await route.fulfill({
+        contentType: "text/event-stream",
+        body: "retry: 60000\nevent: cursor\ndata: 42\n\n",
+      });
+    },
+    { times: 1 }
+  );
+  await page.goto(url);
+  const dialog = await editLimit(page, "Todo");
+  const maximum = dialog.getByLabel("Work-in-Progress Limit");
+  await maximum.fill("4");
+  server.task = { ...server.task, status: "done" };
+  live.resolve();
+  await expect(page.locator('[data-board-column="Todo"] h2')).toHaveText("Todo 0 / 0");
+  await expect(maximum).toHaveValue("4");
+  await expect(maximum).toBeEnabled();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Save Limit" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(state.writes).toEqual([
+    {
+      ifMatch: `"${initialRevision}"`,
+      input: {
+        limits: [
+          { lane: progress, maxItems: 2 },
+          { lane: todo, maxItems: 4 },
+        ],
+      },
+    },
+  ]);
+});
