@@ -5,6 +5,7 @@ mod generation;
 pub(crate) mod sql;
 
 use crate::repositories::activity::activity_error;
+use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::{HeaderRow, rgb, stale};
 use async_trait::async_trait;
 use futures_util::TryStreamExt;
@@ -166,7 +167,7 @@ fn check(rows: u64) -> DomainResult<()> {
 }
 
 macro_rules! field_repository {
-    ($name:ident,$db:ty,$begin:literal,$lock:literal,$read:literal) => {
+    ($name:ident,$db:ty,$lock:literal,$read:literal) => {
         #[derive(Clone, Debug)]
         pub struct $name {
             pool: Pool<$db>,
@@ -182,7 +183,7 @@ macro_rules! field_repository {
                 owner: Uuid,
                 id: Uuid,
             ) -> DomainResult<(Transaction<'static, $db>, Record)> {
-                let mut tx = self.pool.begin_with($begin).await.map_err(write_error)?;
+                let mut tx = self.pool.begin_write(owner).await.map_err(write_error)?;
                 let header = sqlx::query_as::<_, HeaderRow>(concat!(
                     "SELECT id, owner_id, created_at, updated_at, revision FROM records
                      WHERE owner_id = $1 AND id = $2 AND kind = 'project' AND deleted_at IS NULL ",
@@ -945,14 +946,7 @@ macro_rules! field_repository {
 field_repository!(
     PgFieldRepository,
     Postgres,
-    "BEGIN",
     "FOR UPDATE",
     "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
 );
-field_repository!(
-    SqliteFieldRepository,
-    Sqlite,
-    "BEGIN IMMEDIATE",
-    "",
-    "BEGIN"
-);
+field_repository!(SqliteFieldRepository, Sqlite, "", "BEGIN");

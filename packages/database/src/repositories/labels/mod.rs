@@ -14,6 +14,7 @@ use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::labels::row::{AssignmentRow, LabelRow, color, invalid, scope};
+use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::{stale, validate_create, validate_save};
 use crate::repositories::search::SearchWriter;
 use crate::repositories::work_scope::{TARGET, scoped};
@@ -84,7 +85,7 @@ pub(crate) trait LabelCascade {
 }
 
 macro_rules! label_repository {
-    ($name:ident,$db:ty,$begin:literal,$share:literal,$update:literal) => {
+    ($name:ident,$db:ty,$share:literal,$update:literal) => {
         #[derive(Clone, Debug)]
         pub struct $name {
             pool: Pool<$db>,
@@ -100,7 +101,7 @@ macro_rules! label_repository {
                 owner: Uuid,
                 project: Option<Uuid>,
             ) -> DomainResult<Transaction<'static, $db>> {
-                let mut tx = self.pool.begin_with($begin).await.map_err(write_error)?;
+                let mut tx = self.pool.begin_write(owner).await.map_err(write_error)?;
                 if let Some(id) = project {
                     sqlx::query(concat!(
                         "SELECT r.id FROM records r JOIN projects p USING (owner_id, id, kind)
@@ -431,8 +432,7 @@ macro_rules! label_repository {
 label_repository!(
     PgLabelRepository,
     Postgres,
-    "BEGIN",
     "FOR SHARE OF r",
     "FOR UPDATE OF r"
 );
-label_repository!(SqliteLabelRepository, Sqlite, "BEGIN IMMEDIATE", "", "");
+label_repository!(SqliteLabelRepository, Sqlite, "", "");

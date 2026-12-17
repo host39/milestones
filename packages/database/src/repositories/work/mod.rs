@@ -17,6 +17,7 @@ use crate::repositories::activity::{ActivityReader, CASCADE, activity_error};
 use crate::repositories::attachments::AttachmentCascade;
 use crate::repositories::dependencies::DependencyCascade;
 use crate::repositories::labels::LabelCascade;
+use crate::repositories::owner::OwnerWrite;
 use crate::repositories::projects;
 use crate::repositories::record::{HeaderRow, stale, validate_create, validate_save};
 use crate::repositories::search::SearchWriter;
@@ -74,7 +75,7 @@ macro_rules! bind_item {
 }
 
 macro_rules! work_repository {
-    ($name:ident,$db:ty,$begin:literal,$read:literal) => {
+    ($name:ident,$db:ty,$read:literal) => {
         #[derive(Clone, Debug)]
         pub struct $name {
             pool: Pool<$db>,
@@ -120,7 +121,7 @@ macro_rules! work_repository {
                 owner: Uuid,
                 parent: WorkParent,
             ) -> DomainResult<(Transaction<'static, $db>, HeaderRow)> {
-                let mut tx = self.pool.begin_with($begin).await.map_err(write_error)?;
+                let mut tx = self.pool.begin_write(owner).await.map_err(write_error)?;
                 let project = sqlx::query_as::<_, HeaderRow>(Self::PROJECT)
                     .bind(owner)
                     .bind(parent.project_id())
@@ -582,7 +583,6 @@ macro_rules! work_repository {
 work_repository!(
     PgWorkRepository,
     Postgres,
-    "BEGIN",
     "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
 );
-work_repository!(SqliteWorkRepository, Sqlite, "BEGIN IMMEDIATE", "BEGIN");
+work_repository!(SqliteWorkRepository, Sqlite, "BEGIN");
