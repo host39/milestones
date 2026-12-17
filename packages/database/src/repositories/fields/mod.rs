@@ -239,6 +239,27 @@ macro_rules! field_repository {
                     .transpose()
             }
 
+            async fn check_board_reference(
+                tx: &mut Transaction<'_, $db>,
+                project: Uuid,
+                edit: Edit,
+            ) -> DomainResult<()> {
+                let used = sqlx::query_scalar::<_, bool>(sql::BOARD_REFERENCE)
+                    .bind(edit.owner)
+                    .bind(project)
+                    .bind(edit.id)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(write_error)?;
+                if used {
+                    return Err(DomainError::business_rule(
+                        "Clear this field from Board columns before deleting it.",
+                        "FIELD_IN_USE",
+                    ));
+                }
+                Ok(())
+            }
+
             async fn save_field(
                 tx: &mut Transaction<'_, $db>,
                 edit: Edit,
@@ -720,6 +741,7 @@ macro_rules! field_repository {
                 if record.revision() != edit.expected_revision {
                     Self::save_field(&mut tx, edit, record).await?;
                     if record.is_deleted() {
+                        Self::check_board_reference(&mut tx, project, edit).await?;
                         Self::advance(&mut tx, parent, edit).await?;
                     } else {
                         let updated = sqlx::query(sql::UPDATE)

@@ -58,6 +58,7 @@ impl FieldIndex {
                 }
                 self.fields.insert(field, (project, field_type));
             }
+            "views" => self.view(row)?,
             "tasks" => self.task(row)?,
             "fieldOptions" | "fieldIterations" | "fieldValues" => {
                 let project = id(row["projectId"].as_str()?)?;
@@ -80,6 +81,19 @@ impl FieldIndex {
             _ => {}
         }
         Some(())
+    }
+
+    fn view(&self, row: &Row) -> Option<()> {
+        if row["boardColumnFieldId"].is_null() {
+            return Some(());
+        }
+        let field = id(row["boardColumnFieldId"].as_str()?)?;
+        let project = id(row["projectId"].as_str()?)?;
+        let &(owner_project, kind) = self.fields.get(&field)?;
+        (row["layout"] == "board"
+            && project == owner_project
+            && matches!(kind, FieldType::SingleSelect | FieldType::Iteration))
+        .then_some(())
     }
 
     fn task(&mut self, row: &Row) -> Option<()> {

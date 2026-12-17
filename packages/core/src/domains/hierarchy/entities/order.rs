@@ -96,6 +96,12 @@ impl TaskMove {
                 Err(DomainError::validation("Only a Board move can set status.")
                     .with_field("status"))
             }
+            ViewLayout::Board if view.board_column_field_id().is_some() => {
+                Err(DomainError::business_rule(
+                    "Status-based moves are unavailable for this Board's column field.",
+                    "VIEW_CUSTOM_COLUMNS",
+                ))
+            }
             ViewLayout::Board => {
                 let next = self.status.unwrap_or(status);
                 if next != status {

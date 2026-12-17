@@ -22,7 +22,7 @@ macro_rules! select {
     () => {
         concat!(
             "SELECT r.id, r.owner_id, r.created_at, r.updated_at,
-                    v.project_id, v.title, v.layout, v.sort_order, ",
+                    v.project_id, v.title, v.layout, v.sort_order, v.board_column_field_id, ",
             settings!(),
             live!(),
             "AND",
@@ -50,8 +50,8 @@ pub(crate) const INSERT_RECORD: &str =
 
 pub(crate) const INSERT: &str =
     "INSERT INTO project_views (id, owner_id, project_id, title, layout, sort_order, task_filter,
-        sort_field, sort_direction, then_field, then_direction)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
+        sort_field, sort_direction, then_field, then_direction, board_column_field_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)";
 
 pub(crate) const UPDATE_RECORD: &str =
     "UPDATE records SET revision = revision + 1, updated_at = $1, deleted_at = $2
@@ -60,8 +60,12 @@ pub(crate) const UPDATE_RECORD: &str =
 
 pub(crate) const UPDATE: &str =
     "UPDATE project_views SET title = $4, layout = $5, sort_order = $6, task_filter = $7,
-        sort_field = $8, sort_direction = $9, then_field = $10, then_direction = $11
+        sort_field = $8, sort_direction = $9, then_field = $10, then_direction = $11, board_column_field_id = $12
      WHERE id = $1 AND owner_id = $2 AND project_id = $3";
+
+pub(crate) const COLUMN_FIELD: &str = "SELECT f.field_type IN ('single_select', 'iteration')
+      FROM project_fields f JOIN records r USING (owner_id, id, kind)
+      WHERE f.owner_id = $1 AND f.project_id = $2 AND f.id = $3 AND r.deleted_at IS NULL";
 
 pub(crate) const ADVANCE: &str = "UPDATE records SET revision = revision + 1, updated_at = $1
      WHERE owner_id = $2 AND id = $3 AND kind = 'project' AND deleted_at IS NULL

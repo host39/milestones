@@ -209,3 +209,102 @@ async fn project_views_are_scoped_conditional_and_persistent(pool: DbPool) {
         "PROJECT_ARCHIVED",
     );
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn board_columns_are_conditional_and_do_not_use_status_moves(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let parent = project(&owner).await;
+    let page = owner.get(&format!("{parent}/views")).await;
+    let id = page.body["items"][1]["id"].as_str().expect("Board ID");
+    let board = format!("{parent}/views/{id}");
+    assert_eq!(page.body["items"][1]["boardColumnFieldId"], Value::Null);
+    let (field, created) = create_item(
+        &owner,
+        &format!("{parent}/fields"),
+        FIRST,
+        json!({"title":"Sprint","type":"iteration"}),
+    )
+    .await;
+    let (_, task) = create_item(
+        &owner,
+        &format!("{parent}/tasks"),
+        SECOND,
+        json!({"title":"Card"}),
+    )
+    .await;
+    let select = json!({"boardColumnFieldId":data(&created, "id")});
+    failure(
+        &other
+            .write("PATCH", &board, Some(FIRST), select.clone())
+            .await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    let selected = owner
+        .write("PATCH", &board, Some(FIRST), select.clone())
+        .await;
+    assert_eq!(selected.status, StatusCode::OK);
+    assert_eq!(selected.headers[ETAG], SECOND);
+    assert_eq!(
+        owner.get(&board).await.body["data"]["boardColumnFieldId"],
+        select["boardColumnFieldId"]
+    );
+    failure(
+        &owner.write("PATCH", &board, Some(FIRST), select).await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    assert_custom_board_write_guards(&owner, &board, &field, data(&task, "id")).await;
+}
+
+async fn assert_custom_board_write_guards(
+    owner: &Client<'_>,
+    board: &str,
+    field: &str,
+    task: &str,
+) {
+    failure(
+        &owner.write("DELETE", field, Some(FIRST), Value::Null).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "FIELD_IN_USE",
+    );
+    failure(
+        &owner
+            .write(
+                "POST",
+                &format!("{board}/tasks/{task}/move"),
+                Some(SECOND),
+                json!({"taskRevision":"1","previousId":null,"nextId":null,"status":"done"}),
+            )
+            .await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "VIEW_CUSTOM_COLUMNS",
+    );
+    let cleared = owner
+        .write(
+            "PATCH",
+            board,
+            Some(SECOND),
+            json!({"boardColumnFieldId":null}),
+        )
+        .await;
+    assert_eq!(cleared.status, StatusCode::OK);
+    assert_eq!(cleared.headers[ETAG], THIRD);
+    assert!(cleared.body["data"]["boardColumnFieldId"].is_null());
+    assert_eq!(
+        owner
+            .write("DELETE", field, Some(FIRST), Value::Null)
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+}

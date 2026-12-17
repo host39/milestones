@@ -26,6 +26,7 @@ pub struct ViewPatch {
     pub layout: Option<ViewLayout>,
     pub filter: Option<String>,
     pub sort: Option<ViewSort>,
+    pub board_column_field_id: Option<Option<Uuid>>,
     pub order: Option<u32>,
 }
 
@@ -42,6 +43,7 @@ pub struct ProjectView {
     layout: ViewLayout,
     filter: String,
     sort: ViewSort,
+    board_column_field_id: Option<Uuid>,
     order: u32,
 }
 
@@ -66,6 +68,23 @@ fn view_title(value: &str) -> DomainResult<String> {
 fn view_filter(source: &str, at: Timestamp) -> DomainResult<String> {
     TaskFilter::parse(source, Offset::UTC.to_datetime(at).date())?;
     Ok(source.trim().to_owned())
+}
+
+fn board_column(
+    layout: ViewLayout,
+    previous: Option<Uuid>,
+    patch: Option<Option<Uuid>>,
+) -> DomainResult<Option<Uuid>> {
+    if layout == ViewLayout::Board {
+        return Ok(patch.unwrap_or(previous));
+    }
+    if patch.flatten().is_some() {
+        return Err(
+            DomainError::validation("Select a column field on a Board view.")
+                .with_field("boardColumnFieldId"),
+        );
+    }
+    Ok(None)
 }
 
 impl ProjectView {
@@ -116,6 +135,7 @@ impl ProjectView {
             title: view_title(name)?,
             filter: view_filter(filter, record.updated_at())?,
             sort,
+            board_column_field_id: None,
             layout,
             order,
         })
@@ -147,6 +167,15 @@ impl ProjectView {
 
     pub fn sort(&self) -> &ViewSort {
         &self.sort
+    }
+
+    pub fn board_column_field_id(&self) -> Option<Uuid> {
+        self.board_column_field_id
+    }
+
+    pub fn restore_board_column(mut self, value: Option<Uuid>) -> DomainResult<Self> {
+        self.board_column_field_id = board_column(self.layout, None, Some(value))?;
+        Ok(self)
     }
 
     pub fn order(&self) -> u32 {
@@ -187,7 +216,7 @@ impl ProjectView {
     }
 
     /// Validate membership, revision and the last-view rule against the locked collection.
-    /// Only membership and ordering changes also advance the project.
+    /// Membership, ordering and Board column changes also advance the project.
     pub fn apply(
         &mut self,
         project: &ProjectHeader,
@@ -226,11 +255,16 @@ impl ProjectView {
                     .transpose()?;
                 let layout = patch.layout.unwrap_or(self.layout);
                 let order = patch.order.unwrap_or(self.order);
-                let reordered = order != self.order;
-                if reordered {
+                let column = board_column(
+                    layout,
+                    self.board_column_field_id,
+                    patch.board_column_field_id,
+                )?;
+                let project_changed = order != self.order || column != self.board_column_field_id;
+                if project_changed {
                     project.record().related(edit)?;
                 }
-                let changed = reordered
+                let changed = project_changed
                     || layout != self.layout
                     || patch.sort.as_ref().is_some_and(|s| *s != self.sort)
                     || filter.as_ref().is_some_and(|s| *s != self.filter)
@@ -247,7 +281,8 @@ impl ProjectView {
                 }
                 self.layout = layout;
                 self.order = order;
-                Ok(reordered)
+                self.board_column_field_id = column;
+                Ok(project_changed)
             }
         }
     }
@@ -306,7 +341,7 @@ mod tests {
                 order: Some(9),
                 layout: Some(ViewLayout::Board),
                 filter: Some("is:open".into()),
-                sort: None,
+                ..ViewPatch::default()
             };
             assert!(
                 view.apply(&project, edit, ViewChange::Update(patch), 3)
