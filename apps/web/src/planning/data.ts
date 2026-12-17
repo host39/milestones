@@ -108,17 +108,28 @@ export async function readNumberFields(projectId: string, signal: AbortSignal) {
   return (await readProjectFields(projectId, signal)).filter((field) => field.type === "number");
 }
 
+class OwnerMismatch extends Error {}
+
 async function load(
+  owner: string,
   projectId: string | undefined,
   viewId: string | undefined,
   override: string | undefined,
   signal: AbortSignal,
   comparison: ComparisonScope | undefined
 ) {
+  let proven = true;
+  function checkOwner(value: string | null) {
+    if (value === null) proven = false;
+    else if (value !== owner) throw new OwnerMismatch();
+  }
   const [goals, active, archived] = await Promise.all([
-    collect(listGoals, signal),
-    collect(listProjects, signal),
-    collect((page, signal) => listProjects({ ...page, archived: true }, signal), signal),
+    collect((page, signal) => listGoals(page, signal, checkOwner), signal),
+    collect((page, signal) => listProjects(page, signal, checkOwner), signal),
+    collect(
+      (page, signal) => listProjects({ ...page, archived: true }, signal, checkOwner),
+      signal
+    ),
   ]);
   const projects = [...active, ...archived];
   if (new Set(projects.map((item) => item.id)).size !== projects.length)
@@ -128,7 +139,8 @@ async function load(
       comparison.selection.goalIds,
       goals,
       active,
-      signal
+      signal,
+      checkOwner
     );
     return { goals, projects, selectedProjects, tasks: [], views: [], comparison, override };
   }
@@ -152,6 +164,7 @@ async function load(
       ? await readWip(view, board, override, signal)
       : undefined;
   return {
+    proven,
     goals,
     projects,
     project,
@@ -172,7 +185,8 @@ async function compareProjects(
   goalIds: string[],
   goals: GoalDto[],
   active: ProjectDto[],
-  signal: AbortSignal
+  signal: AbortSignal,
+  checkOwner: (value: string | null) => void
 ) {
   if (!goalIds.length) return [];
   const selected = new Set(goalIds);
@@ -181,7 +195,7 @@ async function compareProjects(
     active.filter((project) => !project.archived).map((project) => [project.id, project.goalId])
   );
   const projects = await collect(
-    (page, signal) => listProjects({ ...page, goalIds }, signal),
+    (page, signal) => listProjects({ ...page, goalIds }, signal, checkOwner),
     signal
   );
   if (
@@ -403,6 +417,7 @@ export function unauthorized(error: unknown) {
 export type PlanningConnection = { phase: "verified" | "offline" | "checking" };
 
 type Connectivity = {
+  owner: string;
   connection: PlanningConnection;
   getConnection: () => PlanningConnection;
   changes: ReturnType<typeof usePlanningChanges>;
@@ -415,7 +430,7 @@ export function usePlanning(
   recheck: () => void,
   comparison: ComparisonScope | undefined,
   pauseLiveRefresh: boolean,
-  { connection, getConnection, changes: { generation, latest: received } }: Connectivity
+  { owner, connection, getConnection, changes: { generation, latest: received } }: Connectivity
 ) {
   const [data, setData] = useState<Awaited<ReturnType<typeof load>>>();
   const [status, setStatus] = useState<"loading" | "ready" | "saving" | "failed">("loading");
@@ -440,7 +455,7 @@ export function usePlanning(
     (error: unknown, request: AbortController, verified: PlanningConnection) => {
       if (request.signal.aborted) return;
       request.abort();
-      if (unauthorized(error)) return expire();
+      if (unauthorized(error) || error instanceof OwnerMismatch) return expire();
       if (getConnection() !== verified) return;
       const needsRetry = received.current > covered.current;
       setFailedReads((count) => (needsRetry ? count + 1 : 0));
@@ -461,7 +476,7 @@ export function usePlanning(
     try {
       // Bound the entire paginated refresh, even if each page is individually fast.
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(60000)]);
-      const next = await load(projectId, viewId, override, signal, comparison);
+      const next = await load(owner, projectId, viewId, override, signal, comparison);
       if (request.signal.aborted || getConnection() !== verified) return;
       loadedConnection.current = verified;
       covered.current = generation;
@@ -474,7 +489,7 @@ export function usePlanning(
     } finally {
       if (pending.current === request) pending.current = null;
     }
-  }, [projectId, viewId, override, comparison, failedRead, getConnection, received]);
+  }, [owner, projectId, viewId, override, comparison, failedRead, getConnection, received]);
 
   const invalidated = generation > covered.current;
   useEffect(() => {

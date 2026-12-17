@@ -3,6 +3,7 @@ import { messages } from "@web/auth/messages";
 import { SignIn } from "@web/auth/sign-in";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import type { PlanningConnection } from "@web/planning/data";
+import { claimHome, type HomeLease, observeHomeEpoch, purgeHome } from "@web/planning/home-cache";
 import { LogOut } from "lucide-react";
 import { lazy, useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -27,9 +28,11 @@ function failedSession(
   state: State,
   error: unknown,
   connection: PlanningConnection,
-  denied: boolean
+  denied: boolean,
+  background: boolean
 ): State {
-  if (!denied && state.kind === "account" && connection.phase !== "verified") return state;
+  if (!denied && (background || (state.kind === "account" && connection.phase !== "verified")))
+    return state;
   return { kind: "error", message: sessionError(error) };
 }
 
@@ -39,6 +42,16 @@ export function Session() {
   const [error, setError] = useState(false);
   const channel = useRef<BroadcastChannel | null>(null);
   const revision = useRef(0);
+  const [lease, setLease] = useState<HomeLease>();
+  const activeLease = useRef(lease);
+  const changeLease = useCallback((next?: HomeLease) => {
+    activeLease.current = next;
+    setLease(next);
+  }, []);
+  const clearHome = useCallback(() => {
+    changeLease();
+    void purgeHome();
+  }, [changeLease]);
   const foreground = useRef<number | undefined>(undefined);
   const frozen = useRef(false);
   const [connection, setConnection] = useState<PlanningConnection>(() => ({
@@ -57,18 +70,23 @@ export function Session() {
       result: Awaited<ReturnType<typeof current>>,
       version: number,
       confirm: boolean,
-      checking: PlanningConnection
+      checking: PlanningConnection,
+      epoch: string | undefined
     ) => {
       if (!result || version !== revision.current) return;
       setState(sessionState(result, confirm));
-      if (
-        result.kind === "account" &&
-        checking.phase === "checking" &&
-        checking === getConnection()
-      )
+      if (result.kind !== "account") return;
+      if (checking.phase === "checking" && checking === getConnection())
         changeConnection("verified");
+      const { id, pending, disabled } = result.user;
+      if (pending || disabled) return clearHome();
+      if (activeLease.current?.owner === id) return;
+      changeLease();
+      void claimHome(epoch, id).then((next) => {
+        if (version === revision.current) changeLease(next);
+      });
     },
-    [changeConnection, getConnection]
+    [changeConnection, changeLease, clearHome, getConnection]
   );
 
   const refresh = useCallback(
@@ -81,24 +99,32 @@ export function Session() {
         setError(false);
       }
       let denied = false;
+      function onDenial() {
+        if (version !== revision.current) return false;
+        denied = true;
+        clearHome();
+        setState({ kind: "loading" });
+        return true;
+      }
       try {
-        const result = await current(() => {
-          if (version !== revision.current) return false;
-          denied = true;
-          setState({ kind: "loading" });
-          return true;
-        });
-        acceptVerification(result, version, confirm, checking);
+        const epoch = activeLease.current?.epoch ?? (await observeHomeEpoch());
+        if (version !== revision.current) return;
+        const result = await current(onDenial);
+        acceptVerification(result, version, confirm, checking, epoch);
       } catch (error) {
-        if (version !== revision.current || (background && !denied)) return;
+        if (version !== revision.current) return;
         const connection = getConnection();
-        setState((previous) => failedSession(previous, error, connection, denied));
+        setState((previous) => failedSession(previous, error, connection, denied, background));
       } finally {
         if (foreground.current === version) foreground.current = undefined;
       }
     },
-    [acceptVerification, getConnection]
+    [acceptVerification, clearHome, getConnection]
   );
+  const recheck = useCallback(() => {
+    clearHome();
+    void refresh();
+  }, [clearHome, refresh]);
   const recheckStream = useCallback(() => {
     if (foreground.current === undefined) void refresh({ background: true });
   }, [refresh]);
@@ -120,14 +146,14 @@ export function Session() {
   useEffect(() => {
     const events = new BroadcastChannel("milestones.session");
     channel.current = events;
-    function recheck() {
+    events.onmessage = () => {
       setState({ kind: "loading" });
-      void refresh();
-    }
-    events.onmessage = recheck;
+      recheck();
+    };
     function freeze(event: PageTransitionEvent) {
       if (!event.persisted) return;
       frozen.current = true;
+      clearHome();
       revision.current++;
       // The browser may capture the current DOM before a React update can paint.
       flushSync(() => setState({ kind: "loading" }));
@@ -136,7 +162,7 @@ export function Session() {
       if (!event.persisted) return;
       frozen.current = false;
       changeConnection(navigator.onLine ? "checking" : "offline");
-      recheck();
+      void refresh();
     }
     window.addEventListener("pagehide", freeze);
     window.addEventListener("pageshow", restore);
@@ -148,7 +174,7 @@ export function Session() {
       events.close();
       channel.current = null;
     };
-  }, [changeConnection, refresh]);
+  }, [changeConnection, clearHome, recheck, refresh]);
 
   useEffect(() => {
     if (state.kind !== "account" || leaving) return;
@@ -165,6 +191,7 @@ export function Session() {
 
   async function signOut() {
     revision.current++;
+    clearHome();
     setLeaving(true);
     setError(false);
     try {
@@ -187,7 +214,9 @@ export function Session() {
         name={state.user.displayName}
         signOut={signOut}
         logoutFailed={error}
-        recheck={refresh}
+        owner={state.user.id}
+        lease={lease?.owner === state.user.id ? lease : undefined}
+        recheck={recheck}
         recheckStream={recheckStream}
       />
     );

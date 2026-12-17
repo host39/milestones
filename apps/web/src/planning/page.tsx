@@ -10,6 +10,7 @@ import {
 } from "@web/planning/connection";
 import { Create, type Kind } from "@web/planning/create";
 import { type ComparisonScope, type PlanningConnection, usePlanning } from "@web/planning/data";
+import { type HomeDirectory, type HomeLease, readHome, saveHome } from "@web/planning/home-cache";
 import { Goals, Projects, Tree } from "@web/planning/lists";
 import { ProjectViews } from "@web/planning/project-views";
 import { type TaskEdit, TaskEditor } from "@web/planning/task-editor";
@@ -23,6 +24,8 @@ import { Link, useLocation, useMatch, useNavigate, useSearchParams } from "react
 const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
 
 type Props = {
+  owner: string;
+  lease?: HomeLease;
   name: string;
   logoutFailed: boolean;
   signOut: () => void;
@@ -56,6 +59,7 @@ export default function Planning(props: Props) {
     <Page
       key={pathname}
       {...props}
+      lease={pathname === "/" ? props.lease : undefined}
       changes={changes}
       projectId={projectId}
       viewId={viewRoute?.viewId}
@@ -67,7 +71,30 @@ export default function Planning(props: Props) {
   );
 }
 
+// A cached directory can fill the lists, never the editable planning model.
+function useHome(lease: HomeLease | undefined, data: ReturnType<typeof usePlanning>["data"]) {
+  const [recent, setRecent] = useState<{ lease: HomeLease; directory: HomeDirectory }>();
+  useEffect(() => {
+    if (!lease) return;
+    if (data) {
+      void saveHome(lease, data.proven ? data : undefined);
+      return;
+    }
+    let active = true;
+    void readHome(lease).then((directory) => {
+      if (active && directory) setRecent({ lease, directory });
+    });
+    return () => {
+      active = false;
+    };
+  }, [lease, data]);
+  const directory = !data && recent?.lease === lease ? recent?.directory : undefined;
+  return { recent: directory, loaded: Boolean(data || directory) };
+}
+
 function Page({
+  owner,
+  lease,
   name,
   signOut,
   logoutFailed,
@@ -140,7 +167,7 @@ function Page({
     recheckAccount,
     comparison,
     [editing, create, editingView].some(Boolean),
-    { connection, getConnection, changes }
+    { owner, connection, getConnection, changes }
   );
   const availability = planningAvailability(connection.phase, reconnecting, recheckStream, refresh);
   const writeAccess = { availability, canWrite };
@@ -156,7 +183,8 @@ function Page({
     signOut,
   };
   const close = () => setDialog(undefined);
-  const tree = { goals, projects, goal, project, comparing };
+  const { recent, loaded } = useHome(lease, data);
+  const tree = { goals, projects, goal, project, comparing, ...recent };
 
   function applyFilter(query: string) {
     const next = new URLSearchParams(search);
@@ -309,11 +337,12 @@ function Page({
         {logoutFailed && <p role="alert">{messages.logoutFailed}</p>}
         <PlanningStatus
           status={status}
-          loaded={Boolean(data)}
+          loaded={loaded}
+          cached={Boolean(recent)}
           refresh={refresh}
           availability={availability}
         />
-        {data && content()}
+        {loaded && content()}
       </main>
       {dialog === "picker" && (
         <Modal title="Goals and Projects" variant="palette" close={close}>
@@ -419,11 +448,13 @@ function PlanningRefresh({
 function PlanningStatus({
   status,
   loaded,
+  cached,
   refresh,
   availability,
 }: {
   status: ReturnType<typeof usePlanning>["status"];
   loaded: boolean;
+  cached: boolean;
   refresh: () => void;
   availability?: PlanningAvailability;
 }) {
@@ -441,8 +472,8 @@ function PlanningStatus({
       </div>
     );
   return (
-    <p role="status" className={loaded ? "sr-only" : undefined}>
-      {status === "saving" ? "Saving…" : "Loading…"}
+    <p role="status" className={loaded && !cached ? "sr-only" : undefined}>
+      {cached ? "Showing recent items. Refreshing…" : status === "saving" ? "Saving…" : "Loading…"}
     </p>
   );
 }

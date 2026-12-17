@@ -48,7 +48,8 @@ function scope() {
 // Serialize changes to the lease and the sole snapshot in the same transaction.
 // An unavailable, blocked or evicted database must never prevent sign-in.
 function access<T>(
-  operation: (store: IDBObjectStore, current: Marker) => T
+  operation: (store: IDBObjectStore, current: Marker) => T,
+  timeout = 750
 ): Promise<T | undefined> {
   return new Promise<T | undefined>((resolve) => {
     let expired = false;
@@ -62,7 +63,7 @@ function access<T>(
       } catch {
         // The transaction may already be committing.
       }
-    }, 750);
+    }, timeout);
     function finish(result?: T) {
       window.clearTimeout(timer);
       resolve(result);
@@ -107,7 +108,8 @@ function reset(store: IDBObjectStore, owner: string | null) {
 
 // Observe before requesting /me. Never use a stored owner to identify the caller.
 export function observeHomeEpoch() {
-  return access((_, current) => current.epoch);
+  // Allow a cold database open, then skip the cache so sign-in can continue.
+  return access((_, current) => current.epoch, 150);
 }
 
 // Only claim with the approved account from that verification. Reject a delayed
@@ -161,11 +163,11 @@ export async function readHome(lease: HomeLease): Promise<HomeDirectory | undefi
 
 // Only publish a complete, unfiltered directory whose every page identified
 // the leased owner. Project explicitly so extra DTO fields never reach disk.
-export function saveHome(lease: HomeLease, data: HomeDirectory) {
+export function saveHome(lease: HomeLease, data: HomeDirectory | undefined) {
   return access((store, current) => {
     if (!matches(current, lease)) return;
     store.delete("snapshot");
-    if (data.goals.length + data.projects.length > maxRows) return;
+    if (!data || data.goals.length + data.projects.length > maxRows) return;
     const parsed = directory.safeParse({
       goals: data.goals.map(({ id, title, color }) => ({ id, title, color })),
       projects: data.projects.map(({ id, title, goalId, status, archived }) => ({
