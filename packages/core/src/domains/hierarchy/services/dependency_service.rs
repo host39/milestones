@@ -47,6 +47,17 @@ impl DependencyService {
         self.dependencies.list(owner, page).await
     }
 
+    pub async fn project_task_dependencies(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<Dependency>> {
+        self.dependencies
+            .project_task_dependencies(owner, project, page)
+            .await
+    }
+
     pub async fn schedule_warnings(
         &self,
         owner: Uuid,

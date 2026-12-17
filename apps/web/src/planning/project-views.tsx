@@ -19,6 +19,7 @@ type Props = {
   project: ProjectDto;
   tasks?: TaskDto[];
   roadmapTasks?: RoadmapTaskDto[];
+  roadmapDependencies?: ReadonlyMap<string, string[]>;
   views: ViewDto[];
   viewId?: string;
   filter: string;
@@ -36,7 +37,7 @@ type Props = {
   expire: () => void;
 };
 
-function timelineRow(row: RoadmapTaskDto, view: ViewDto) {
+function timelineRow(row: RoadmapTaskDto, view: ViewDto, dependencies?: string[]) {
   const { task } = row;
   return {
     id: task.id,
@@ -44,6 +45,7 @@ function timelineRow(row: RoadmapTaskDto, view: ViewDto) {
     status: taskStatus[task.status],
     start: row.start ?? "",
     due: row.end ?? "",
+    dependencies,
     row,
     view,
   };
@@ -55,6 +57,7 @@ export function ProjectViews({
   project,
   tasks,
   roadmapTasks,
+  roadmapDependencies,
   views,
   viewId,
   filter,
@@ -132,6 +135,7 @@ export function ProjectViews({
             disabled={disabled}
             tasks={tasks}
             roadmapTasks={roadmapTasks}
+            roadmapDependencies={roadmapDependencies}
             edit={edit}
             changeTask={changeTask}
             changeRoadmapDates={changeRoadmapDates}
@@ -164,6 +168,7 @@ function ProjectLayout({
   disabled,
   tasks,
   roadmapTasks,
+  roadmapDependencies,
   edit,
   changeTask,
   changeRoadmapDates,
@@ -179,6 +184,7 @@ function ProjectLayout({
   | "moveTask"
   | "refresh"
   | "roadmapTasks"
+  | "roadmapDependencies"
 > & {
   tasks: TaskDto[];
   view: ViewDto;
@@ -216,7 +222,9 @@ function ProjectLayout({
   }
 
   if (view.layout === "roadmap") {
-    const rows = (roadmapTasks ?? []).map((row) => timelineRow(row, view));
+    const rows = (roadmapTasks ?? []).map((row) =>
+      timelineRow(row, view, roadmapDependencies?.get(row.task.id))
+    );
     return (
       <Roadmap
         tasks={rows}

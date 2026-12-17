@@ -23,6 +23,12 @@ pub trait DependencyRepository: Send + Sync {
         owner: Uuid,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Dependency>>;
+    async fn project_task_dependencies(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<Dependency>>;
     async fn schedule_warnings(
         &self,
         owner: Uuid,

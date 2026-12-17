@@ -17,11 +17,12 @@ use utoipa_axum::routes;
 use uuid::fmt::Hyphenated;
 
 use crate::config::AppState;
-use crate::routes::input::{IfMatch, Page, ResourceId};
+use crate::routes::input::{IfMatch, Page, ProjectId, ResourceId};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list, create))
+        .routes(routes!(list_project_tasks))
         .routes(routes!(schedule_warnings))
         .routes(routes!(get, patch, delete))
 }
@@ -114,6 +115,38 @@ async fn list(
     let page = state
         .dependencies
         .list(caller.user_id, page.options()?)
+        .await?;
+    Ok(Json(ListResponse {
+        items: page.items.iter().map(dto).collect(),
+        total: page.total,
+    }))
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/projects/{projectId}/task-dependencies", tag = "dependencies",
+    operation_id = "listProjectTaskDependencies",
+    security(("bearerAuth" = [])),
+    params(("projectId" = String, Path, format = "uuid"), Page),
+    responses(
+        (status = 200, description = "Live direct dependencies between tasks in the project, ordered by dependency ID", body = ListResponse<DependencyDto>),
+        (status = 400, description = "Invalid project ID or pagination", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Project not found", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn list_project_tasks(
+    State(state): State<AppState>,
+    caller: Caller,
+    ProjectId(project_id): ProjectId,
+    query: Result<Query<Page>, QueryRejection>,
+) -> Result<Json<ListResponse<DependencyDto>>, HttpError> {
+    let Query(page) =
+        query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
+    let page = state
+        .dependencies
+        .project_task_dependencies(caller.user_id, project_id, page.options()?)
         .await?;
     Ok(Json(ListResponse {
         items: page.items.iter().map(dto).collect(),

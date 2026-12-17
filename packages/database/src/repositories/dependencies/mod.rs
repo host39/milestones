@@ -80,7 +80,7 @@ pub(crate) trait DependencyCascade {
 }
 
 macro_rules! dependency_repository {
-    ($name:ident, $db:ty, $share:literal, $update:literal, $read:literal, $warnings:path) => {
+    ($name:ident, $db:ty, $share:literal, $update:literal, $read:literal, $warnings:path, $project_count:path, $project_list:path) => {
         #[derive(Clone, Debug)]
         pub struct $name {
             pool: Pool<$db>,
@@ -278,6 +278,32 @@ macro_rules! dependency_repository {
                 })
             }
 
+            async fn project_task_dependencies(
+                &self,
+                owner: Uuid,
+                project: Uuid,
+                page: PaginationOptions,
+            ) -> DomainResult<PaginatedResult<Dependency>> {
+                let failed = |err| DomainError::internal("database.dependencies.project-list.failed", err);
+                let mut tx = self.pool.begin_with($read).await.map_err(failed)?;
+                let live = sqlx::query_scalar::<_, bool>(sql::LIVE_PROJECT)
+                    .bind(owner).bind(project).fetch_one(&mut *tx).await.map_err(failed)?;
+                if !live {
+                    return Err(DomainError::not_found("Project", project.to_string()));
+                }
+                let total = sqlx::query_scalar::<_, i64>($project_count)
+                    .bind(owner).bind(project).fetch_one(&mut *tx).await.map_err(failed)?;
+                let rows = sqlx::query_as::<_, DependencyRow>($project_list)
+                    .bind(owner).bind(project)
+                    .bind(i64::from(page.limit)).bind(i64::from(page.offset))
+                    .fetch_all(&mut *tx).await.map_err(failed)?;
+                tx.commit().await.map_err(failed)?;
+                Ok(PaginatedResult {
+                    items: restore(rows)?,
+                    total: u64::try_from(total).map_err(invalid)?,
+                })
+            }
+
             async fn update(
                 &self,
                 edit: Edit,
@@ -328,7 +354,9 @@ dependency_repository!(
     "FOR SHARE OF r",
     "FOR UPDATE OF r",
     "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
-    sql::WARNINGS_PG
+    sql::WARNINGS_PG,
+    sql::PROJECT_TASK_COUNT_PG,
+    sql::PROJECT_TASK_LIST_PG
 );
 dependency_repository!(
     SqliteDependencyRepository,
@@ -336,5 +364,7 @@ dependency_repository!(
     "",
     "",
     "BEGIN",
-    sql::WARNINGS_SQLITE
+    sql::WARNINGS_SQLITE,
+    sql::PROJECT_TASK_COUNT_SQLITE,
+    sql::PROJECT_TASK_LIST_SQLITE
 );
