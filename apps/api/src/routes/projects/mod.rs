@@ -18,6 +18,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
+use crate::routes::OWNER_HEADER;
 use crate::routes::input::{IfMatch, Page, ResourceId};
 use crate::routes::projects::input::{changes, fields, scope};
 use crate::routes::views::layout;
@@ -89,7 +90,8 @@ struct Filters {
     security(("bearerAuth" = [])),
     params(Page, Filters),
     responses(
-        (status = 200, description = "Live projects ordered by ID", body = ListResponse<ProjectDto>),
+        (status = 200, description = "Live projects ordered by ID", body = ListResponse<ProjectDto>,
+            headers(("X-Milestones-Owner" = String, description = "Authenticated account UUID for this page"))),
         (status = 400, description = "Invalid filters or pagination", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
         (status = 403, description = "Account pending approval", body = ErrorResponse),
@@ -100,7 +102,7 @@ async fn list(
     State(state): State<AppState>,
     caller: Caller,
     query: Result<Query<Filters>, QueryRejection>,
-) -> Result<Json<ListResponse<ProjectDto>>, HttpError> {
+) -> Result<impl IntoResponse, HttpError> {
     let Query(filters) = query
         .map_err(|_| DomainError::validation("Enter valid project filters and pagination."))?;
     let page = Page {
@@ -116,10 +118,13 @@ async fn list(
         .projects
         .list(caller.user_id, scope, filters.archived, page.options()?)
         .await?;
-    Ok(Json(ListResponse {
-        items: page.items.iter().map(dto).collect(),
-        total: page.total,
-    }))
+    Ok((
+        [(OWNER_HEADER, caller.user_id.to_string())],
+        Json(ListResponse {
+            items: page.items.iter().map(dto).collect(),
+            total: page.total,
+        }),
+    ))
 }
 
 #[utoipa::path(

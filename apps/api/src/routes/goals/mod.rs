@@ -13,6 +13,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
+use crate::routes::OWNER_HEADER;
 use crate::routes::input::{IfMatch, Page, ResourceId};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -49,7 +50,8 @@ fn details(goal: &Goal) -> impl IntoResponse + use<> {
     security(("bearerAuth" = [])),
     params(Page),
     responses(
-        (status = 200, description = "Live goals ordered by order and ID", body = ListResponse<GoalDto>),
+        (status = 200, description = "Live goals ordered by order and ID", body = ListResponse<GoalDto>,
+            headers(("X-Milestones-Owner" = String, description = "Authenticated account UUID for this page"))),
         (status = 400, description = "Invalid pagination", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
         (status = 403, description = "Account pending approval", body = ErrorResponse),
@@ -60,14 +62,17 @@ async fn list(
     State(state): State<AppState>,
     caller: Caller,
     query: Result<Query<Page>, QueryRejection>,
-) -> Result<Json<ListResponse<GoalDto>>, HttpError> {
+) -> Result<impl IntoResponse, HttpError> {
     let Query(page) =
         query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
     let page = state.goals.list(caller.user_id, page.options()?).await?;
-    Ok(Json(ListResponse {
-        items: page.items.iter().map(dto).collect(),
-        total: page.total,
-    }))
+    Ok((
+        [(OWNER_HEADER, caller.user_id.to_string())],
+        Json(ListResponse {
+            items: page.items.iter().map(dto).collect(),
+            total: page.total,
+        }),
+    ))
 }
 
 #[utoipa::path(
