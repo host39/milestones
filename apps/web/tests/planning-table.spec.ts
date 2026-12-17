@@ -14,6 +14,7 @@ import {
 import { viewIds } from "./fixtures/views";
 
 const url = `${projectUrl}/${viewIds.table}`;
+const tasksPath = `${viewsPath}/${viewIds.table}/tasks`;
 const grip = (page: Page, title = task.title) =>
   page.getByRole("button", { name: `Move ${title}`, exact: true });
 const titles = (page: Page) => page.locator("[data-task-row] .task-name");
@@ -80,7 +81,7 @@ for (const width of [1280, 390]) {
       title: `Planning task ${String(index + 1).padStart(3, "0")}${index % 10 === 0 ? " with a long title that wraps on a narrow screen" : ""}`,
       order: index,
     }));
-    await page.route(`${viewsPath}/${viewIds.table}/tasks?*`, (route) => {
+    await page.route(`${tasksPath}?*`, (route) => {
       const query = new URL(route.request().url()).searchParams;
       const offset = Number(query.get("offset"));
       const limit = Number(query.get("limit"));
@@ -121,7 +122,14 @@ for (const width of [1280, 390]) {
     await expect(far).toBeFocused();
 
     server.sort = [];
+    const lastPage = page.waitForResponse((response) => {
+      const { pathname, searchParams } = new URL(response.url());
+      const offset = Number(searchParams.get("offset"));
+      const limit = Number(searchParams.get("limit"));
+      return pathname === tasksPath && offset + limit >= rows.length;
+    });
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    expect((await lastPage).ok()).toBe(true);
     await expect(grip(page, "Planning task 479")).toBeEnabled();
     await expect(page.locator(".project-table[data-defer-offscreen]")).toHaveCount(0);
     await expect.poll(skipped).toBe(0);

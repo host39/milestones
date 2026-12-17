@@ -124,6 +124,16 @@ export async function setup(page: Page, layout: "board" | "table" = "board") {
     );
     return route.fulfill({ json: { items, total: items.length } });
   });
+  await page.route(
+    (url) => url.pathname === `${viewsPath}/${viewIds.board}/wip-limits`,
+    (route) => {
+      expect(route.request().method()).toBe("GET");
+      return route.fulfill({
+        headers: { ETag: `"${layout === "board" ? server.revision : "1"}"` },
+        json: { items: [], total: 0 },
+      });
+    }
+  );
   await page.route(`${projectPath}/tasks/${task.id}`, (route) => {
     const request = route.request();
     expect(request.method()).toBe("PATCH");
