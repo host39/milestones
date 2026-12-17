@@ -27,43 +27,8 @@ impl Store {
             (2, vec![(limit, 0)])
         );
 
-        let project = self.projects.get(self.owner, plan.project).await?;
-        let patch = ViewChange::Update(ViewPatch {
-            board_swimlane: Some(BoardSwimlane::Priority),
-            ..ViewPatch::default()
-        });
-        let grouped = self
-            .views
-            .change(plan.project, self.edit(plan.board, 2), patch)
+        self.move_with_priority_swimlanes(plan, limit, saved())
             .await?;
-        assert_eq!(grouped.board_swimlane(), BoardSwimlane::Priority);
-        assert_eq!(grouped.record().revision(), 3);
-        assert_eq!(self.projects.get(self.owner, plan.project).await?, project);
-        assert_eq!(
-            self.views
-                .wip_status(self.owner, plan.project, plan.board, saved())
-                .await?,
-            (3, vec![(limit, 0)])
-        );
-
-        let movement = done(plan.c, None);
-        assert_eq!(
-            self.views
-                .move_task(plan.project, self.edit(plan.board, 2), movement)
-                .await
-                .unwrap_err()
-                .code(),
-            "STALE_REVISION"
-        );
-        let moved = self
-            .views
-            .move_task(plan.project, self.edit(plan.board, 3), movement)
-            .await?;
-        assert_eq!(moved.board_swimlane(), BoardSwimlane::Priority);
-        assert_eq!(
-            self.views.get(self.owner, plan.project, plan.board).await?,
-            moved
-        );
         assert_eq!(
             self.views
                 .wip_status(self.owner, plan.project, plan.board, saved())
@@ -87,6 +52,52 @@ impl Store {
                 .wip_status(self.owner, plan.project, plan.board, saved())
                 .await?,
             (5, vec![])
+        );
+        Ok(())
+    }
+
+    async fn move_with_priority_swimlanes(
+        &self,
+        plan: Plan,
+        limit: WipLimit,
+        filter: ViewFilter,
+    ) -> DomainResult<()> {
+        let project = self.projects.get(self.owner, plan.project).await?;
+        let patch = ViewChange::Update(ViewPatch {
+            board_swimlane: Some(BoardSwimlane::Priority),
+            ..ViewPatch::default()
+        });
+        let grouped = self
+            .views
+            .change(plan.project, self.edit(plan.board, 2), patch)
+            .await?;
+        assert_eq!(grouped.board_swimlane(), BoardSwimlane::Priority);
+        assert_eq!(grouped.record().revision(), 3);
+        assert_eq!(self.projects.get(self.owner, plan.project).await?, project);
+        assert_eq!(
+            self.views
+                .wip_status(self.owner, plan.project, plan.board, filter)
+                .await?,
+            (3, vec![(limit, 0)])
+        );
+
+        let movement = done(plan.c, None);
+        assert_eq!(
+            self.views
+                .move_task(plan.project, self.edit(plan.board, 2), movement)
+                .await
+                .unwrap_err()
+                .code(),
+            "STALE_REVISION"
+        );
+        let moved = self
+            .views
+            .move_task(plan.project, self.edit(plan.board, 3), movement)
+            .await?;
+        assert_eq!(moved.board_swimlane(), BoardSwimlane::Priority);
+        assert_eq!(
+            self.views.get(self.owner, plan.project, plan.board).await?,
+            moved
         );
         Ok(())
     }
