@@ -195,15 +195,19 @@ export const labelAssignmentSchema = z.strictObject({
 
 function linkServer(server: string) {
   if (server.length > 2048 || server.endsWith("/")) return false;
-  const url = URL.parse(server);
-  if (!url || url.username || url.password) return false;
-  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  return (
-    (url.protocol === "https:" || (url.protocol === "http:" && local)) &&
-    !server.includes("?") &&
-    !server.includes("#") &&
-    url.href.replace(/\/$/, "") === server
-  );
+  try {
+    const url = new URL(server);
+    if (url.username || url.password) return false;
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    return (
+      (url.protocol === "https:" || (url.protocol === "http:" && local)) &&
+      !server.includes("?") &&
+      !server.includes("#") &&
+      url.href.replace(/\/$/, "") === server
+    );
+  } catch {
+    return false;
+  }
 }
 
 export const appLinkSchema = z.strictObject({
