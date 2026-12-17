@@ -123,6 +123,7 @@ export function SelectColumnBoard(
     if (!placement) return;
     const failed = await moveColumn(item.view, item.task, {
       fieldId: item.board.fieldId,
+      fieldRevision: item.board.fieldRevision,
       taskRevision: item.task.revision,
       ...placement,
       value: optionId === null ? null : { type: "singleSelect", value: optionId },

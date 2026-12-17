@@ -16,6 +16,8 @@ const field = "01994860-38b2-7123-8316-78234be12251";
 const iteration = "01994860-38b2-7123-8316-78234be12252";
 const review = "01994860-38b2-7123-8316-78234be12253";
 const ready = "01994860-38b2-7123-8316-78234be12254";
+const holding = "01994860-38b2-7123-8316-78234be12255";
+const fieldRevision = "9007199254741993";
 const url = `${projectUrl}/${viewIds.board}`;
 const boardPath = `${viewsPath}/${viewIds.board}`;
 const option = (id: string, name: string) => ({ id, name, color: [0, 0, 0], description: "" });
@@ -53,7 +55,7 @@ async function setupColumns(page: Page, selected: string | null = field) {
       { task: finished, optionId: review },
     ] as BoardTaskDto[],
     options: [option(review, "Review"), option(ready, "Ready")],
-    fieldRevision: "9007199254740993",
+    fieldRevision,
     mixed: undefined as "field" | "view" | undefined,
     patches: [] as { ifMatch: string; input: PatchViewRequest }[],
     moves: [] as { ifMatch: string; input: MoveBoardTaskRequest }[],
@@ -139,6 +141,7 @@ async function setupColumns(page: Page, selected: string | null = field) {
     if (
       ifMatch !== `"${server.revision}"` ||
       input.taskRevision !== server.task.revision ||
+      input.fieldRevision !== state.fieldRevision ||
       input.fieldId !== state.selected
     )
       return route.fulfill({ status: 412 });
@@ -203,6 +206,7 @@ test("selects single-select columns and moves cards with lane neighbors and revi
       ifMatch: '"9007199254740994"',
       input: {
         fieldId: field,
+        fieldRevision,
         taskRevision: "12",
         previousId: null,
         nextId: null,
@@ -213,6 +217,7 @@ test("selects single-select columns and moves cards with lane neighbors and revi
       ifMatch: '"9007199254740995"',
       input: {
         fieldId: field,
+        fieldRevision,
         taskRevision: "13",
         previousId: null,
         nextId: companion.id,
@@ -223,6 +228,7 @@ test("selects single-select columns and moves cards with lane neighbors and revi
       ifMatch: '"9007199254740996"',
       input: {
         fieldId: field,
+        fieldRevision,
         taskRevision: "14",
         previousId: companion.id,
         nextId: finished.id,
@@ -231,7 +237,14 @@ test("selects single-select columns and moves cards with lane neighbors and revi
     },
     {
       ifMatch: '"9007199254740997"',
-      input: { fieldId: field, taskRevision: "14", previousId: null, nextId: null, value: null },
+      input: {
+        fieldId: field,
+        fieldRevision,
+        taskRevision: "14",
+        previousId: null,
+        nextId: null,
+        value: null,
+      },
     },
   ]);
 
@@ -249,6 +262,57 @@ test("selects single-select columns and moves cards with lane neighbors and revi
   expect(server.statusWrites).toEqual([]);
 });
 
+test("scrolls a four-lane desktop Board in one row and moves cards from the last lane", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1024, height: 1200 });
+  const { state } = await setupColumns(page);
+  state.options.push(option(holding, "Holding"));
+  await page.goto(url);
+  const board = page.locator(".board");
+  const columns = board.locator("[data-board-column]");
+  await expect(columns).toHaveCount(4);
+  await expect(board).toHaveAttribute("data-scroll-columns", "true");
+  expect(
+    await board.evaluate((element) => ({
+      rows: new Set(Array.from(element.children, (column) => column.getBoundingClientRect().top))
+        .size,
+      scrolls: element.scrollWidth > element.clientWidth,
+    }))
+  ).toEqual({ rows: 1, scrolls: true });
+
+  const grip = lane(page, "No Value").getByRole("button", { name: `Move ${task.title}` });
+  await expect(grip).not.toBeInViewport();
+  await page.getByRole("button", { name: "Next column" }).click();
+  await expect(grip).toBeInViewport({ ratio: 1 });
+  await expect.poll(() => board.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+  const destination = lane(page, "Holding").getByRole("heading");
+  await expect(destination).toBeInViewport({ ratio: 1 });
+  const start = await center(grip);
+  const target = await center(destination);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(target.x, target.y, { steps: 8 });
+  await page.mouse.up();
+  await expect(
+    lane(page, "Holding").getByRole("button", { name: task.title, exact: true })
+  ).toBeVisible();
+  await expect(lane(page, "No Value").locator("[data-board-card]")).toHaveCount(0);
+  expect(state.moves).toEqual([
+    {
+      ifMatch: `"${initialRevision}"`,
+      input: {
+        fieldId: field,
+        fieldRevision,
+        taskRevision: "12",
+        previousId: null,
+        nextId: null,
+        value: { type: "singleSelect", value: holding },
+      },
+    },
+  ]);
+});
+
 test("rejects mixed Board revisions and a gesture from an older option snapshot", async ({
   page,
 }) => {
@@ -256,13 +320,16 @@ test("rejects mixed Board revisions and a gesture from an older option snapshot"
   for (const mixed of ["field", "view"] as const) {
     state.mixed = mixed;
     const previousRequests = state.requests.length;
-    await page.goto(url);
+    if (mixed === "field") await page.goto(url);
+    else await page.reload();
+    await expect
+      .poll(() => state.requests.slice(previousRequests))
+      .toEqual([
+        { offset: 0, filter: null },
+        { offset: 1, filter: null },
+      ]);
     await expect(page.getByRole("alert")).toContainText("Couldn’t load your workspace");
     await expect(page.getByText(task.title)).toHaveCount(0);
-    expect(state.requests.slice(previousRequests)).toEqual([
-      { offset: 0, filter: null },
-      { offset: 1, filter: null },
-    ]);
   }
   state.mixed = undefined;
   await page.getByRole("button", { name: "Try Again" }).click();

@@ -422,6 +422,7 @@ export const moveBoardTaskRequestSchema = z
   .strictObject({
     ...movePosition,
     fieldId: record.id,
+    fieldRevision: record.revision,
     value: z
       .strictObject({ type: z.enum(["singleSelect", "iteration"]), value: record.id })
       .nullable(),

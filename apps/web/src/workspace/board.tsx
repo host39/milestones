@@ -104,6 +104,7 @@ export function LaneBoard<T extends Card, Column extends string>({
   const board = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<Preview<Column>>();
   const [moveMenu, setMoveMenu] = useState<string>();
+  const scrollColumns = moveTo === "column" && columns.length > 3;
   const lastShift = useRef(0);
   const focusRequest = useRef<AbortController | null>(null);
   const [returnFocus, setReturnFocus] = useState<{
@@ -199,7 +200,7 @@ export function LaneBoard<T extends Card, Column extends string>({
 
   return (
     <>
-      <div className="board-arrows">
+      <div className="board-arrows" data-scroll-columns={scrollColumns}>
         <button
           type="button"
           className="icon-button"
@@ -217,7 +218,7 @@ export function LaneBoard<T extends Card, Column extends string>({
           <ChevronRight size={18} />
         </button>
       </div>
-      <div className="board" ref={board}>
+      <div className="board" ref={board} data-scroll-columns={scrollColumns}>
         {columns.map((columnId) => {
           const column = items.filter((item) => columnOf(item) === columnId);
           const name = label?.(columnId) ?? columnId;
