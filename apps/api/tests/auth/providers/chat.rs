@@ -1,8 +1,10 @@
+use std::convert::Infallible;
 use std::time::Duration;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, ORIGIN};
+use futures_util::stream;
 use http_body_util::BodyExt;
 use milestones_api::AppConfig;
 use milestones_database::DbPool;
@@ -14,7 +16,7 @@ use tower::ServiceExt;
 
 use crate::providers::{CHAT, LOCAL, MODEL, SECRET, configured};
 use crate::resources::{Client, sessions_with_config};
-use crate::{data, request};
+use crate::{data, request, send, unauthorized};
 
 const OK: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n";
 const FIRST: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"one\"}}]}\n\n";
@@ -193,4 +195,50 @@ async fn isolated_prompt_streams_and_cancels_without_replay(pool: DbPool) {
     })
     .await
     .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn logout_during_prompt_upload_prevents_provider_connection(pool: DbPool) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let config = AppConfig {
+        provider_endpoints: base.parse().unwrap(),
+        ..configured()
+    };
+    let (router, user, _) = sessions_with_config(pool, None, config).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let save = json!({"model":MODEL,"apiKey":null,"baseUrl":base});
+    assert_eq!(
+        owner.write("PUT", LOCAL, None, save).await.status,
+        StatusCode::OK
+    );
+
+    // The authenticated handler must poll the body before it can see consent.
+    // Hold the only chunk until the real logout request has committed.
+    let auth = format!("Bearer {}", owner.token);
+    let logout = request("POST", "/api/auth/logout")
+        .header(AUTHORIZATION, auth.as_str())
+        .body(Body::empty())
+        .unwrap();
+    let app = router.clone();
+    let body = Body::from_stream(stream::once(async move {
+        assert_eq!(send(&app, logout).await.status, StatusCode::NO_CONTENT);
+        Ok::<_, Infallible>(Bytes::from(consent(&base).to_string()))
+    }));
+    let chat = request("POST", CHAT)
+        .header(AUTHORIZATION, auth)
+        .header(CONTENT_TYPE, "application/json")
+        .header(ORIGIN, "http://localhost:4000")
+        .body(body)
+        .unwrap();
+    tokio::select! {
+        biased;
+        _ = listener.accept() => panic!("revoked prompt reached provider"),
+        reply = timeout(Duration::from_secs(5), send(&router, chat)) => unauthorized(&reply.unwrap()),
+    }
+    unauthorized(&owner.get("/api/v1/ai/providers").await);
 }
