@@ -48,6 +48,14 @@ check 'empty diff' false pull_request "$(git rev-parse HEAD)"
 other=$(git commit-tree "$(git write-tree)" -m 'Unrelated history')
 check 'base is not an ancestor' false push "$other"
 
+for path in package.json pnpm-lock.yaml pnpm-workspace.yaml apps/web/package.json packages/contracts/package.json; do
+  base=$(git rev-parse HEAD)
+  printf 'dependency input\n' > "$path"
+  save "Dependency input: $path"
+  check "$path pull request" false pull_request "$base"
+  check "$path push" false push "$base"
+done
+
 base=$(git rev-parse HEAD)
 printf 'export type Item = number;\n' > packages/contracts/ts/generated/Item.ts
 save 'Generated bindings'
