@@ -2,4 +2,8 @@
 import type { TaskSortDto } from "./TaskSortDto";
 import type { ViewLayoutDto } from "./ViewLayoutDto";
 
-export type ViewDto = { id: string, projectId: string, title: string, layout: ViewLayoutDto, filter: string, sort: Array<TaskSortDto>, order: number, revision: string, createdAt: string, updatedAt: string, };
+/**
+ * Board columns use Status when boardColumnFieldId is null.
+ * Roadmap uses the built-in start and end for null roadmapStartFieldId and roadmapEndFieldId.
+ */
+export type ViewDto = { id: string, projectId: string, title: string, layout: ViewLayoutDto, boardColumnFieldId: string | null, roadmapStartFieldId: string | null, roadmapEndFieldId: string | null, filter: string, sort: Array<TaskSortDto>, order: number, revision: string, createdAt: string, updatedAt: string, };
