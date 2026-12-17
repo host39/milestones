@@ -6,7 +6,17 @@ use milestones_native::commands;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     milestones_native::logging();
-    let result = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<_, ()>::new("reader")
+            .setup(|_app, api| {
+                api.register_android_plugin("app.milestones", "ReaderPlugin")?;
+                Ok(())
+            })
+            .build(),
+    );
+    let result = builder
         .setup(|app| {
             milestones_native::show(app.handle());
             Ok(())

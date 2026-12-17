@@ -5,12 +5,12 @@ import NotFoundPage from "@web/routes/not-found/page";
 import { lazy } from "react";
 import { Route, Routes } from "react-router-dom";
 
+const Android = lazy(() => import("@web/android/page"));
 const WorkspacePage = lazy(async () => ({
   default: (await import("@web/workspace/page")).WorkspacePage,
 }));
 
 export function AppRouter() {
-  // The native shells still run the local sample workspace.
   if ((globalThis as { isTauri?: boolean }).isTauri !== true) {
     return (
       <>
@@ -19,6 +19,8 @@ export function AppRouter() {
       </>
     );
   }
+  // Only the Android app enables Tauri's bundled JS API.
+  if ("__TAURI__" in globalThis) return <Android />;
   return (
     <Routes>
       <Route path="/" element={<WorkspacePage />} />

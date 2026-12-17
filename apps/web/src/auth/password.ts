@@ -13,7 +13,7 @@ type Registration = { displayName: string; setupToken?: string };
 
 type Ask = (command: Command) => Promise<string>;
 
-function openWorker() {
+export function openWorker() {
   const worker = new Worker(new URL("@web/auth/worker.ts", import.meta.url), {
     type: "module",
     name: "opaque",

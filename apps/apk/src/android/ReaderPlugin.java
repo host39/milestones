@@ -1,0 +1,220 @@
+package app.milestones;
+
+import android.app.Activity;
+import app.tauri.annotation.Command;
+import app.tauri.annotation.TauriPlugin;
+import app.tauri.plugin.Invoke;
+import app.tauri.plugin.JSObject;
+import app.tauri.plugin.Plugin;
+import java.io.IOException;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+@TauriPlugin
+public final class ReaderPlugin extends Plugin {
+    // All activities share one ordered queue. Sign-out invalidates even a half-finished login.
+    private static final ThreadPoolExecutor queue = new ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(8));
+    private static String pending;
+    private final SessionStore store;
+
+    public ReaderPlugin(Activity activity) {
+        super(activity);
+        store = new SessionStore(activity.getNoBackupFilesDir());
+    }
+
+    private interface Action {
+        JSObject run(JSONObject args) throws Exception;
+    }
+
+    private void run(Invoke invoke, Action action) {
+        try {
+            queue.execute(() -> {
+                try {
+                    invoke.resolve(action.run(invoke.getArgs()));
+                } catch (Server.Failure failure) {
+                    if ("DENIED".equals(failure.code)) {
+                        try {
+                            store.clear();
+                        } catch (Exception unavailable) {
+                            invoke.reject("Session unavailable", "STORAGE");
+                            return;
+                        }
+                    }
+                    invoke.reject("Request failed", failure.code);
+                } catch (Exception unavailable) {
+                    // Neither error bodies nor platform exceptions may cross IPC or reach logs.
+                    invoke.reject("Request failed", "UNAVAILABLE");
+                }
+            });
+        } catch (RejectedExecutionException busy) {
+            invoke.reject("Reader busy", "BUSY");
+        }
+    }
+
+    private static String text(JSONObject args, String key, int limit) throws Exception {
+        Object value = args.get(key);
+        if (!(value instanceof String) || ((String) value).isEmpty()
+                || ((String) value).length() > limit) throw new Server.Failure("INVALID");
+        return (String) value;
+    }
+
+    @Command
+    public void connect(Invoke invoke) {
+        run(invoke, args -> {
+            pending = null;
+            Server server = new Server(text(args, "origin", 512));
+            JSONObject setup = new JSONObject(server.request(Server.Route.SETUP, null, null, null, 0))
+                    .getJSONObject("data");
+            if (setup.getBoolean("needsSetup")) throw new Server.Failure("SETUP");
+            JSONArray methods = setup.getJSONArray("methods");
+            for (int i = 0; i < methods.length(); i++) {
+                if ("password".equals(methods.get(i))) {
+                    store.select(server);
+                    return guest(server);
+                }
+            }
+            throw new Server.Failure("PASSWORD");
+        });
+    }
+
+    private static JSObject guest(Server server) {
+        return new JSObject().put("origin", server.origin);
+    }
+
+    private Server selected(JSONObject args) throws Exception {
+        Server server = store.server();
+        if (server == null || !server.origin.equals(args.get("origin")))
+            throw new Server.Failure("STALE");
+        return server;
+    }
+
+    @Command
+    public void start(Invoke invoke) {
+        run(invoke, args -> {
+            pending = null;
+            Server server = selected(args);
+            if (store.read(server) != null) throw new Server.Failure("STALE");
+            JSONObject body = new JSONObject()
+                    .put("username", text(args, "username", 256))
+                    .put("credentialRequest", text(args, "credentialRequest", 4096));
+            JSONObject data = new JSONObject(server.request(Server.Route.START, null,
+                    body.toString(), null, 0)).getJSONObject("data");
+            pending = text(data, "login", 128);
+            return new JSObject().put("login", pending)
+                    .put("credentialResponse", text(data, "credentialResponse", 4096))
+                    .put("expiresAt", text(data, "expiresAt", 64));
+        });
+    }
+
+    @Command
+    public void finish(Invoke invoke) {
+        run(invoke, args -> {
+            String login = pending;
+            pending = null;
+            Server server = selected(args);
+            if (login == null || !login.equals(args.get("login"))) throw new Server.Failure("STALE");
+            JSONObject body = new JSONObject().put("login", login)
+                    .put("credentialFinalization", text(args, "credentialFinalization", 4096));
+            JSONObject data = new JSONObject(server.request(Server.Route.FINISH, null,
+                    body.toString(), null, 0)).getJSONObject("data");
+            Session session = new Session(server.origin, data.getJSONObject("user").getString("id"),
+                    Session.expiry(data.getString("expiresAt")), data.getString("token"));
+            try {
+                JSObject answer = account(server, session);
+                store.save(session);
+                return answer;
+            } catch (Exception failed) {
+                try {
+                    store.clear();
+                } finally {
+                    revoke(server, session);
+                }
+                throw failed;
+            }
+        });
+    }
+
+    private static JSObject account(Server server, Session session) throws Exception {
+        JSONObject user = new JSONObject(server.request(Server.Route.ME, session, null, null, 0))
+                .getJSONObject("data");
+        session.check(server.origin, user.getString("id"));
+        if (!Boolean.FALSE.equals(user.opt("pending")) || !Boolean.FALSE.equals(user.opt("disabled")))
+            throw new Server.Failure("DENIED");
+        return guest(server).put("owner", session.owner).put("expires", session.expires)
+                .put("displayName", session.display(text(user, "displayName", 512)));
+    }
+
+    @Command
+    public void restore(Invoke invoke) {
+        run(invoke, args -> {
+            pending = null;
+            Server server = store.server();
+            if (server == null) return new JSObject();
+            Session session = store.read(server);
+            return session == null ? guest(server) : account(server, session);
+        });
+    }
+
+    @Command
+    public void projects(Invoke invoke) {
+        run(invoke, args -> page(args, Server.Route.PROJECTS));
+    }
+
+    @Command
+    public void tasks(Invoke invoke) {
+        run(invoke, args -> page(args, Server.Route.TASKS));
+    }
+
+    private JSObject page(JSONObject args, Server.Route route) throws Exception {
+        Server server = selected(args);
+        Session session = store.read(server);
+        if (session == null) throw new Server.Failure("DENIED");
+        if (!session.owner.equals(args.get("owner"))) throw new Server.Failure("STALE");
+        boolean tasks = route == Server.Route.TASKS;
+        String project = tasks ? text(args, "project", 36) : null;
+        JSONObject page = new JSONObject(server.request(route, session, null, project, args.getInt("offset")));
+        session.check(server.origin, session.owner);
+        JSONArray items = page.getJSONArray("items");
+        if (items.length() > 20) throw new Server.Failure("RESPONSE");
+        JSONArray rows = new JSONArray();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.getJSONObject(i);
+            if (tasks ? !project.equals(item.get("projectId")) || !JSONObject.NULL.equals(item.get("parentTaskId"))
+                    : !Boolean.FALSE.equals(item.get("archived"))) throw new Server.Failure("RESPONSE");
+            JSObject row = new JSObject();
+            for (String key : new String[]{"id", "title", "status", "end"}) {
+                Object value = item.get(key);
+                if (value == JSONObject.NULL) row.put(key, JSONObject.NULL);
+                else row.put(key, session.display(text(item, key, 1024)));
+            }
+            rows.put(row);
+        }
+        return new JSObject().put("items", rows).put("total", page.getInt("total"));
+    }
+
+    @Command
+    public void logout(Invoke invoke) {
+        run(invoke, args -> {
+            pending = null;
+            Server server = store.server();
+            Session session = server == null ? null : store.read(server);
+            store.clear();
+            if (server == null) return new JSObject();
+            return guest(server).put("localOnly", session != null && !revoke(server, session));
+        });
+    }
+
+    private static boolean revoke(Server server, Session session) {
+        try {
+            server.request(Server.Route.LOGOUT, session, "{}", null, 0);
+            return true;
+        } catch (IOException unavailable) {
+            return false;
+        }
+    }
+}
