@@ -9,6 +9,7 @@ import { TaskFilter } from "@web/planning/task-filter";
 import { ViewEditor } from "@web/planning/view-editor";
 import { viewLayouts } from "@web/planning/view-layout";
 import { planningProjectUrl, planningViewUrl } from "@web/planning/view-path";
+import { ViewSummary } from "@web/planning/view-summary";
 import { Roadmap } from "@web/workspace/roadmap";
 import { Plus } from "lucide-react";
 import { useState } from "react";
@@ -20,6 +21,7 @@ type Props = {
   views: ViewDto[];
   viewId?: string;
   filter: string;
+  override?: string;
   filterError?: ApiError;
   applyFilter: (query: string) => void;
   restoreFilter: () => void;
@@ -51,6 +53,7 @@ export function ProjectViews({
   views,
   viewId,
   filter,
+  override,
   filterError,
   applyFilter,
   restoreFilter,
@@ -101,6 +104,15 @@ export function ProjectViews({
       </nav>
       {view && (
         <TaskFilter query={filter} error={filterError} apply={applyFilter} disabled={saving} />
+      )}
+      {view?.layout === "table" && (
+        <ViewSummary
+          key={view.id}
+          view={view}
+          filter={override}
+          ready={!disabled && tasks !== undefined && !filterError}
+          expire={expire}
+        />
       )}
       {view &&
         tasks &&

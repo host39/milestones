@@ -20,6 +20,7 @@ import {
   type TaskDto,
   taskSchema,
   type ViewDto,
+  viewAggregatesSchema,
   viewSchema,
 } from "@milestones/contracts";
 import { type BrowserOptions, browserFetch } from "@web/api/browser";
@@ -58,6 +59,7 @@ const goalDetails = detailsResponseSchema(goalSchema);
 const projectDetails = detailsResponseSchema(projectSchema);
 const taskDetails = detailsResponseSchema(taskSchema);
 const viewDetails = detailsResponseSchema(viewSchema);
+const aggregateDetails = detailsResponseSchema(viewAggregatesSchema);
 
 function pageQuery({ limit, offset }: Page) {
   return new URLSearchParams({ limit: String(limit), offset: String(offset) });
@@ -150,6 +152,23 @@ export async function listViewTasks(
   const response = await planningResponse(`${viewPath(view)}/tasks?${query}`, { signal });
   if (response.headers.get("X-View-Revision") !== view.revision) throw new PlanningDataError();
   return decode(response, taskList);
+}
+
+export type AggregateGrouping = "status" | "priority";
+
+export async function getViewAggregates(
+  view: ViewVersion,
+  { filter, groupBy }: { filter?: string; groupBy?: AggregateGrouping },
+  signal?: AbortSignal
+) {
+  const query = new URLSearchParams({ field: "estimate" });
+  if (groupBy) query.set("groupBy", groupBy);
+  if (filter !== undefined) query.set("filter", filter);
+  const response = await planningResponse(`${viewPath(view)}/aggregates?${query}`, { signal });
+  if (response.headers.get("X-View-Revision") !== view.revision) throw new PlanningDataError();
+  const { data } = await decode(response, aggregateDetails);
+  if (data.groups.some((group) => group.kind !== groupBy)) throw new PlanningDataError();
+  return data;
 }
 
 export async function createGoal(input: CreateGoalRequest, signal?: AbortSignal) {
