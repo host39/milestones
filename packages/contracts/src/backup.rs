@@ -62,3 +62,13 @@ pub struct BackupPreviewDto {
     pub subtasks: u32,
     pub attachments: u32,
 }
+
+/// A binary age file and the passphrase for this preview only.
+#[derive(ToSchema)]
+#[schema(max_properties = 2)]
+pub struct EncryptedPreviewUpload {
+    #[schema(format = Binary)]
+    pub file: String,
+    #[schema(min_length = 1, max_length = 1024, format = "password", write_only)]
+    pub password: String,
+}

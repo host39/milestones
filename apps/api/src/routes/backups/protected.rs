@@ -6,20 +6,40 @@ use std::time::Duration;
 
 use age::Encryptor;
 use age::scrypt::Recipient;
-use age::secrecy::SecretString;
+use age::secrecy::{ExposeSecret, SecretString};
 use axum::body::Body;
 use axum::http::StatusCode;
 use futures_util::stream;
 use milestones_core::DomainError;
 use milestones_middleware::HttpError;
 use tokio::runtime::Handle;
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::sync::{Semaphore, SemaphorePermit, mpsc, oneshot};
 use tokio::time::timeout;
 
 // Match Taskies' fixed age passphrase cost (N = 2^18, 256 MiB).
-const WORK_FACTOR: u8 = 18;
+pub(super) const WORK_FACTOR: u8 = 18;
 static SLOT: Semaphore = Semaphore::const_new(1);
 const CHUNK: usize = 64 * 1024;
+
+pub(super) fn password(value: String) -> Result<SecretString, HttpError> {
+    let password = SecretString::from(value);
+    if !(1..=1024).contains(&password.expose_secret().chars().count()) {
+        return Err(
+            DomainError::validation("Enter a backup password of 1 to 1024 characters.")
+                .with_field("password")
+                .into(),
+        );
+    }
+    Ok(password)
+}
+
+pub(super) fn acquire() -> Result<SemaphorePermit<'static>, HttpError> {
+    SLOT.try_acquire().map_err(|_| HttpError::Status {
+        status: StatusCode::TOO_MANY_REQUESTS,
+        code: "BACKUP_ENCRYPTION_BUSY",
+        message: "Another encrypted backup operation is in progress. Try again later.",
+    })
+}
 
 struct Output(mpsc::Sender<Vec<u8>>);
 
@@ -74,11 +94,7 @@ pub(super) async fn download(
     size: u64,
     password: SecretString,
 ) -> Result<Body, HttpError> {
-    let permit = SLOT.try_acquire().map_err(|_| HttpError::Status {
-        status: StatusCode::TOO_MANY_REQUESTS,
-        code: "BACKUP_ENCRYPTION_BUSY",
-        message: "Another encrypted download is in progress. Try again later.",
-    })?;
+    let permit = acquire()?;
     let file = file.into_std().await;
     let (tx, rx) = mpsc::channel(2);
     let (ready, started) = oneshot::channel();

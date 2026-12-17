@@ -1,3 +1,5 @@
+#[path = "backups/encrypted.rs"]
+mod encrypted;
 #[path = "backups/merge.rs"]
 mod merge;
 
@@ -50,6 +52,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
         ("post", ""),
         ("post", "/preview"),
         ("post", "/merge"),
+        ("post", "/preview/encrypted"),
         ("get", "/{backupId}"),
         ("get", "/{backupId}/download"),
         ("post", "/{backupId}/download"),
@@ -236,6 +239,7 @@ fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
     assert_eq!(manifest["version"], 1);
     assert_eq!(manifest.get("projects"), Some(&Value::Null));
     assert_eq!(manifest["counts"]["projects"], 1);
+    assert_eq!(manifest["counts"]["tombstones"], 1);
     assert_eq!(manifest["counts"]["fieldOptions"], 2);
     assert_eq!(manifest["counts"]["fieldValues"], 3);
     assert_eq!(manifest["counts"]["fieldIterations"], 2);
@@ -246,6 +250,7 @@ fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
         token,
         PASSWORD,
         "other-private-title",
+        "private-removed-goal",
         "security_audit",
         "peerAddress",
         "ownerId",
@@ -262,6 +267,7 @@ fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
     assert_eq!(manifest["data"]["size"], text.len());
     let data: Value = serde_json::from_str(&text)?;
     assert_eq!(data["tasks"][0]["title"], "Seedlings");
+    assert_eq!(data["tombstones"][0]["kind"], "goal");
     inspect_fields(&data);
     assert!(
         data["activity"]
@@ -297,6 +303,24 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
         token: data(&admin, "token"),
     };
     fixture(&owner).await;
+    let removed = owner
+        .write(
+            "POST",
+            "/api/v1/goals",
+            None,
+            json!({"title":"private-removed-goal"}),
+        )
+        .await;
+    assert_eq!(removed.status, StatusCode::CREATED);
+    let deleted = owner
+        .write(
+            "DELETE",
+            removed.headers[LOCATION].to_str()?,
+            Some(FIRST),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
     let private = other
         .write(
             "POST",
@@ -359,6 +383,7 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
     denied_download(&owner, &download, StatusCode::NOT_FOUND).await;
     let bytes = response.into_body().collect().await?.to_bytes();
     let envelope = encrypted.collect().await?.to_bytes();
+    encrypted::preview(&owner, &envelope, &bytes).await?;
     let decrypted = tokio::task::spawn_blocking(move || decrypt(&envelope)).await??;
     assert_eq!(decrypted.as_slice(), &bytes[..]);
     inspect(&bytes, owner.token)?;
@@ -786,12 +811,9 @@ const PASSPHRASE: &str = "  test-only garden 🌱  ";
 
 pub async fn disabled(router: &Router, token: &str) {
     let path = format!("{PATH}/{}/download", Uuid::now_v7());
-    denied_download(
-        &Client { router, token },
-        &path,
-        StatusCode::SERVICE_UNAVAILABLE,
-    )
-    .await;
+    let client = Client { router, token };
+    denied_download(&client, &path, StatusCode::SERVICE_UNAVAILABLE).await;
+    encrypted::disabled(&client).await;
 }
 
 async fn denied_download(client: &Client<'_>, path: &str, status: StatusCode) {
@@ -842,6 +864,7 @@ async fn protected_download(owner: &Client<'_>, path: &str) -> Result<Body, BoxE
     );
     // The age header, nonce and payload cannot all fit the unpolled queue.
     denied_download(owner, path, StatusCode::TOO_MANY_REQUESTS).await;
+    encrypted::busy(owner).await;
     Ok(response.into_body())
 }
 
