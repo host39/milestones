@@ -206,10 +206,57 @@ test("refreshes signed-in planning from streamed changes without replacing draft
     await expect(filter).toHaveValue("");
     await filter.fill("status:done");
 
+    const tasks = [
+      stored,
+      ...Array.from(
+        { length: 100 },
+        (_, index): TaskDto => ({
+          ...task,
+          id: `01994860-38b2-7123-8316-${index.toString(16).padStart(12, "0")}`,
+          title: `Planning task ${index + 1}`,
+          order: index + 1,
+        })
+      ),
+    ];
+    const boardPages: number[] = [];
+    const roadmapPages: number[] = [];
+    const pageOffset = (uri: string) => Number(new URL(uri).searchParams.get("offset"));
+    await page.route(`${projectPath}/views/${viewIds.board}/tasks?*`, (route) => {
+      const offset = pageOffset(route.request().url());
+      boardPages.push(offset);
+      return route.fulfill({
+        headers: viewRevision,
+        json: { items: tasks.slice(offset, offset + 100), total: tasks.length },
+      });
+    });
+    await page.route(`${projectPath}/views/${viewIds.roadmap}/roadmap-tasks?*`, (route) => {
+      const offset = pageOffset(route.request().url());
+      roadmapPages.push(offset);
+      const items: RoadmapTaskDto[] = tasks.slice(offset, offset + 100).map((task) => ({
+        task,
+        start: null,
+        end: null,
+      }));
+      return route.fulfill({ headers: viewRevision, json: { items, total: tasks.length } });
+    });
+    await page.route(`${projectPath}/task-dependencies?*`, (route) => route.fulfill(list([])));
     await page.getByRole("link", { name: "Board" }).click();
-    await expect.poll(() => connections[1].destroyed).toBe(true);
-    await expect.poll(() => connections.length).toBe(3);
+    await expect(page.locator("[data-board-card]")).toHaveCount(101);
+    expect(boardPages).toEqual([0, 100]);
     await expect(filter).toHaveValue("");
+    await page.getByRole("link", { name: "Roadmap" }).click();
+    await expect(page.locator(".timeline-schedule")).toHaveCount(101);
+    expect(roadmapPages).toEqual([0, 100]);
+    expect(connections).toHaveLength(2);
+    expect(connections[1].destroyed).toBe(false);
+
+    tasks[0] = { ...stored, title: "Tickets ready" };
+    connections[1].write("event: cursor\ndata: 9007199254740994\n\n");
+    await expect(button(page, "Schedule Tickets ready")).toBeVisible();
+    expect(roadmapPages).toEqual([0, 100, 0, 100]);
+    expect(boardPages).toEqual([0, 100]);
+    expect(connections).toHaveLength(2);
+
     await button(page, "Casey Chen menu").click();
     await page.route("**/web/api/auth/me", (route) => route.fulfill({ status: 401 }));
     await page.route("**/web/api/auth/logout", (route) => route.fulfill({ status: 204 }));
@@ -227,7 +274,7 @@ test("refreshes signed-in planning from streamed changes without replacing draft
     );
     await button(page, "Sign Out").click();
     await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
-    await expect.poll(() => connections[2].destroyed).toBe(true);
+    await expect.poll(() => connections[1].destroyed).toBe(true);
   } finally {
     releaseRead.resolve();
     releaseWrite.resolve();

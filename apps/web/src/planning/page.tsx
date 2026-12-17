@@ -33,6 +33,7 @@ type Props = {
 };
 
 export default function Planning(props: Props) {
+  const changes = usePlanningChanges(props.recheckStream, props.connection.phase === "verified");
   const { pathname } = useLocation();
   const viewRoute = useMatch("/projects/:projectId/views/:viewId")?.params;
   const landing = useMatch("/projects/:projectId")?.params;
@@ -55,6 +56,7 @@ export default function Planning(props: Props) {
     <Page
       key={pathname}
       {...props}
+      changes={changes}
       projectId={projectId}
       viewId={viewRoute?.viewId}
       goalId={goalId}
@@ -73,6 +75,7 @@ function Page({
   recheckStream,
   connection,
   getConnection,
+  changes,
   projectId,
   viewId,
   goalId,
@@ -84,6 +87,7 @@ function Page({
   viewId?: string;
   goalId?: string;
   comparing: boolean;
+  changes: ReturnType<typeof usePlanningChanges>;
   appearance: AppearanceSettings;
   setAppearance: (settings: AppearanceSettings) => void;
 }) {
@@ -122,7 +126,6 @@ function Page({
     reconnecting,
     disabled,
     refresh,
-    invalidate,
     expire,
     changeTask,
     changeRoadmapDates,
@@ -137,9 +140,8 @@ function Page({
     recheckAccount,
     comparison,
     [editing, create, editingView].some(Boolean),
-    { connection, getConnection }
+    { connection, getConnection, changes }
   );
-  usePlanningChanges(invalidate, recheckStream, connection.phase === "verified");
   const availability = planningAvailability(connection.phase, reconnecting, recheckStream, refresh);
   const writeAccess = { availability, canWrite };
   const { goals = [], projects = [], project, views = [] } = data ?? {};

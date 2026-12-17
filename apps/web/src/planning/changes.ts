@@ -1,13 +1,11 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const firstReconnectDelay = 1000;
 const maxReconnectDelay = 30_000;
 
-export function usePlanningChanges(
-  invalidate: () => void,
-  recheck: () => void,
-  connected: boolean
-) {
+export function usePlanningChanges(recheck: () => void, connected: boolean) {
+  const latest = useRef(0);
+  const [generation, setGeneration] = useState(0);
   useEffect(() => {
     if (!connected) return;
     let source: EventSource | undefined;
@@ -39,7 +37,7 @@ export function usePlanningChanges(
         checkedSession = false;
         if (data === cursor) return;
         cursor = data;
-        invalidate();
+        setGeneration(++latest.current);
       });
       stream.onerror = () => {
         // Leave a native reconnect alone. A terminal response has no readable HTTP status.
@@ -73,5 +71,6 @@ export function usePlanningChanges(
       window.removeEventListener("pageshow", connect);
       suspend();
     };
-  }, [invalidate, recheck, connected]);
+  }, [recheck, connected]);
+  return { generation, latest };
 }
