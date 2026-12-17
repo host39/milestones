@@ -271,6 +271,7 @@ const viewFields = presentation.pick({ title: true }).extend({
 export const viewSchema = viewFields.extend({
   ...record,
   projectId: z.uuidv7(),
+  boardColumnFieldId: z.uuidv7().nullable(),
 }) satisfies z.ZodType<ViewDto>;
 
 export const createViewRequestSchema = viewFields.partial({
@@ -280,6 +281,7 @@ export const createViewRequestSchema = viewFields.partial({
 }) satisfies z.ZodType<CreateViewRequest>;
 
 export const patchViewRequestSchema = viewFields
+  .extend({ boardColumnFieldId: z.uuidv7().nullable() })
   .partial()
   .refine(hasChanges) satisfies z.ZodType<PatchViewRequest>;
 

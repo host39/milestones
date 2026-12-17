@@ -354,7 +354,7 @@ fn merge_rows() -> Value {
     let at = "2024-02-01T00:00:00Z";
     rows["views"] = json!([{
         "id":key(3),"createdAt":at,"updatedAt":at,"revision":"1","projectId":key(1),
-        "title":"Table","layout":"table","taskFilter":"","sortOrder":0,
+        "title":"Table","layout":"table","taskFilter":"","sortOrder":0,"boardColumnFieldId":null,
         "sortField":null,"sortDirection":null,"thenField":null,"thenDirection":null
     }]);
     rows["viewTaskOrder"] =
@@ -684,4 +684,32 @@ fn merge_rejects_work_predating_its_immediate_parent() {
         invalid["activity"][event]["occurredAt"] = json!(later);
         assert!(matches!(check(&invalid), Err(PreviewError::Data)));
     }
+}
+
+#[test]
+fn board_columns_refer_to_an_eligible_field_in_the_exported_project() {
+    let mut rows = scoped_fields();
+    let date = "2024-02-01T00:00:00Z";
+    rows["views"] = json!([{
+        "id":key(16), "revision":"1", "createdAt":date, "updatedAt":date,
+        "projectId":key(1), "title":"Board", "layout":"board", "taskFilter":"",
+        "sortOrder":0, "sortField":null, "sortDirection":null, "thenField":null,
+        "thenDirection":null, "boardColumnFieldId":key(3)
+    }]);
+    let check = |data: &Value| preview(Cursor::new(package(data, |_| {}, None)));
+    assert!(check(&rows).is_ok());
+    rows["views"][0]["layout"] = json!("table");
+    assert_eq!(check(&rows), Err(PreviewError::Data));
+    rows["views"][0]["boardColumnFieldId"] = Value::Null;
+    assert!(check(&rows).is_ok());
+
+    rows["views"][0]["layout"] = json!("board");
+    rows["views"][0]["boardColumnFieldId"] = json!(key(17));
+    assert_eq!(check(&rows), Err(PreviewError::Data));
+    let mut other = rows["projects"][0].clone();
+    other["id"] = json!(key(18));
+    rows["projects"].as_array_mut().unwrap().push(other);
+    rows["views"][0]["projectId"] = json!(key(18));
+    rows["views"][0]["boardColumnFieldId"] = json!(key(3));
+    assert_eq!(check(&rows), Err(PreviewError::Data));
 }

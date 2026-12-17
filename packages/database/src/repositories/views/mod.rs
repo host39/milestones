@@ -55,6 +55,7 @@ macro_rules! fields {
             .bind($view.sort().levels().first().map(direction))
             .bind($view.sort().levels().get(1).map(field))
             .bind($view.sort().levels().get(1).map(direction))
+            .bind($view.board_column_field_id())
     };
 }
 
@@ -145,6 +146,27 @@ macro_rules! view_repository {
                     .execute(&mut **tx)
                     .await
                     .map_err(activity_error)?;
+                Ok(())
+            }
+
+            async fn validate_column(
+                tx: &mut Transaction<'_, $db>,
+                owner: Uuid,
+                project: Uuid,
+                field: Uuid,
+            ) -> DomainResult<()> {
+                let eligible = sqlx::query_scalar::<_, bool>(sql::COLUMN_FIELD)
+                    .bind(owner)
+                    .bind(project)
+                    .bind(field)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(write_error)?
+                    .ok_or_else(|| DomainError::not_found("Field", field.to_string()))?;
+                if !eligible {
+                    return Err(DomainError::validation("Choose a single-select or iteration field.")
+                        .with_field("boardColumnFieldId"));
+                }
                 Ok(())
             }
 
@@ -281,7 +303,13 @@ macro_rules! view_repository {
                     .fetch_one(&mut *tx)
                     .await
                     .map_err(write_error)?;
+                let previous_column = view.board_column_field_id();
                 let advance = view.apply(&parent, edit, change, live)?;
+                if let Some(field) = view.board_column_field_id()
+                    && Some(field) != previous_column
+                {
+                    Self::validate_column(&mut tx, edit.owner, project, field).await?;
+                }
                 if view.record().revision() != edit.expected_revision {
                     Self::save(&mut tx, edit, &view).await?;
                 }

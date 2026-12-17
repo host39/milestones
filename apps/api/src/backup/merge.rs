@@ -72,14 +72,6 @@ pub(crate) fn plan(
             {
                 return Err(Error::Limit);
             }
-            // Never drop a board setting that this transaction cannot yet persist.
-            if name == "views"
-                && row
-                    .get("boardColumnFieldId")
-                    .is_some_and(|id| !id.is_null())
-            {
-                return Err(Error::Unsupported);
-            }
             append(&mut draft, owner, name, &row, &mut parents).ok_or(Error::Data)?;
         }
     }
@@ -413,6 +405,10 @@ fn view(owner: Uuid, row: &Row) -> Option<ProjectView> {
     if filter.trim() != filter || filter.contains('\0') {
         return None;
     }
+    let column = match row["boardColumnFieldId"].as_str() {
+        Some(value) => Some(id(value)?),
+        None => None,
+    };
     ProjectView::restore(
         header(owner, row)?,
         id(row["projectId"].as_str()?)?,
@@ -422,6 +418,7 @@ fn view(owner: Uuid, row: &Row) -> Option<ProjectView> {
         sort(row)?,
         order(row)?,
     )
+    .and_then(|view| view.restore_board_column(column))
     .ok()
 }
 

@@ -124,6 +124,7 @@ CREATE TABLE project_fields (
   title      text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 160 AND btrim(title) <> ''),
   field_type text NOT NULL CHECK (field_type IN ('text', 'number', 'date', 'single_select', 'iteration')),
   unit       text CHECK (unit IS NULL OR field_type = 'number' AND char_length(unit) BETWEEN 1 AND 16 AND btrim(unit) <> ''),
+  UNIQUE (owner_id, project_id, id),
   UNIQUE (owner_id, project_id, id, field_type),
   FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
   FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id)
@@ -179,6 +180,7 @@ CREATE TABLE project_views (
   id         uuid   PRIMARY KEY,
   owner_id   uuid   NOT NULL,
   project_id uuid   NOT NULL,
+  board_column_field_id uuid,
   kind       text   NOT NULL DEFAULT 'project_view' CHECK (kind = 'project_view'),
   title      text   NOT NULL CHECK (char_length(title) BETWEEN 1 AND 160 AND btrim(title) <> ''),
   layout     text   NOT NULL CHECK (layout IN ('table', 'board', 'roadmap')),
@@ -187,15 +189,19 @@ CREATE TABLE project_views (
   sort_direction text CHECK (sort_direction IN ('asc', 'desc')),
   then_field text CHECK (then_field IN ('title', 'status', 'priority', 'start', 'due')),
   then_direction text CHECK (then_direction IN ('asc', 'desc')),
+  CHECK (board_column_field_id IS NULL OR layout = 'board'),
   CHECK ((sort_field IS NULL) = (sort_direction IS NULL)),
   CHECK ((then_field IS NULL) = (then_direction IS NULL)),
   CHECK (then_field IS NULL OR (sort_field IS NOT NULL AND then_field <> sort_field)),
   UNIQUE (owner_id, project_id, id),
   FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
-  FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id)
+  FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id),
+  FOREIGN KEY (owner_id, project_id, board_column_field_id) REFERENCES project_fields (owner_id, project_id, id)
 );
 
 CREATE INDEX project_views_order_idx ON project_views (owner_id, project_id, sort_order, id);
+CREATE INDEX project_views_board_field_idx ON project_views (owner_id, project_id, board_column_field_id)
+  WHERE board_column_field_id IS NOT NULL;
 
 -- Only a task in this project can be a parent. A subtask can never be the parent of a row.
 CREATE TABLE work_items (

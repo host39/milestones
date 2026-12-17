@@ -16,7 +16,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
-use crate::routes::input::{IfMatch, Page, ResourceId, ViewIds};
+use crate::routes::input::{IfMatch, Page, ResourceId, ViewIds, record_id};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -79,6 +79,7 @@ fn dto(view: &ProjectView) -> ViewDto {
             ViewLayout::Board => ViewLayoutDto::Board,
             ViewLayout::Roadmap => ViewLayoutDto::Roadmap,
         },
+        board_column_field_id: view.board_column_field_id().map(|id| id.to_string()),
         filter: view.filter().to_owned(),
         sort: view.sort().levels().iter().map(sort_dto).collect(),
         order: view.order(),
@@ -241,6 +242,15 @@ async fn patch(
     let patch = ViewPatch {
         title: input.title,
         layout: input.layout.map(layout),
+        board_column_field_id: input
+            .board_column_field_id
+            .map(|field| {
+                field
+                    .as_deref()
+                    .map(|id| record_id("boardColumnFieldId", id))
+                    .transpose()
+            })
+            .transpose()?,
         filter: input.filter,
         sort: input.sort.map(sort).transpose()?,
         order: input.order,

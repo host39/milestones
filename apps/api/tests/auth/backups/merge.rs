@@ -27,7 +27,7 @@ use crate::{Reply, data, request, send};
 async fn fixture(owner: &Client<'_>) -> String {
     let goal = crate::projects::goal(owner).await;
     let project = crate::projects::create(owner, &goal).await;
-    create_item(
+    let (board, _) = create_item(
         owner,
         &format!("{project}/views"),
         FIRST,
@@ -53,7 +53,16 @@ async fn fixture(owner: &Client<'_>) -> String {
     .await;
     deleted_fixture(owner, &project).await;
     graph(owner, &project, &task, &leaf).await;
-    custom_fields(owner, &project, &task).await;
+    let team = custom_fields(owner, &project, &task).await;
+    let selected = owner
+        .write(
+            "PATCH",
+            &board,
+            Some(FIRST),
+            json!({"boardColumnFieldId":team}),
+        )
+        .await;
+    assert_eq!(selected.status, StatusCode::OK, "{}", selected.body);
     let file = upload(owner, &format!("{leaf}/attachments"), "photo.png", IMAGE).await;
     assert_eq!(file.status, StatusCode::CREATED);
     file.headers[LOCATION].to_str().unwrap().to_owned()
@@ -98,7 +107,7 @@ async fn revision(owner: &Client<'_>, path: &str) -> String {
         .to_owned()
 }
 
-async fn custom_fields(owner: &Client<'_>, project: &str, task: &str) {
+async fn custom_fields(owner: &Client<'_>, project: &str, task: &str) -> String {
     for (field, value) in [
         (
             json!({"title":"Cost","type":"number","unit":"USD"}),
@@ -151,6 +160,7 @@ async fn custom_fields(owner: &Client<'_>, project: &str, task: &str) {
         json!({"type":"iteration","value":cycle}),
     )
     .await;
+    team
 }
 
 async fn set_value(owner: &Client<'_>, task: &str, field: &str, value: Value) {
@@ -334,6 +344,38 @@ async fn reject_invalid_graph(destination: &Client<'_>, original: &[u8]) -> Resu
         last["title"] = json!(true);
     })?;
     for bytes in [cycle, dangling, wrong_field, wrong_parent, missing_deletion] {
+        let reply = merge(destination, &bytes).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+        assert_eq!(reply.body["code"], "INVALID_BACKUP_DATA");
+    }
+    Ok(())
+}
+
+async fn reject_invalid_board_columns(
+    destination: &Client<'_>,
+    original: &[u8],
+) -> Result<(), BoxError> {
+    for ineligible in [false, true] {
+        let (bytes, _) = independent(original, |rows| {
+            let field = if ineligible {
+                rows["fields"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|field| field["fieldType"] == "text")
+                    .unwrap()["id"]
+                    .clone()
+            } else {
+                json!(Uuid::now_v7().to_string())
+            };
+            let board = rows["views"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|view| view["title"] == "Daily")
+                .expect("custom Board");
+            board["boardColumnFieldId"] = field;
+        })?;
         let reply = merge(destination, &bytes).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
         assert_eq!(reply.body["code"], "INVALID_BACKUP_DATA");
@@ -543,6 +585,7 @@ async fn merge_preserves_records_relations_history_and_search(
         json!({"total":0,"items":[]})
     );
     reject_invalid_graph(&destination, &original).await?;
+    reject_invalid_board_columns(&destination, &original).await?;
     assert_eq!(destination.get("/api/v1/changes").await.body, before);
     assert_eq!(destination.get(&audit).await.body["total"], 0);
     let (fixture, expected) = independent(&original, |_| {})?;
@@ -605,6 +648,19 @@ async fn merge_preserves_records_relations_history_and_search(
     let again = export(&pool, &storage, &destination).await?;
     let mut zip = ZipArchive::new(Cursor::new(again))?;
     let rows: Value = serde_json::from_reader(zip.by_name("data.json")?)?;
+    let board = rows["views"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["title"] == "Daily")
+        .expect("re-exported Board");
+    let team = rows["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["fieldType"] == "single_select")
+        .expect("re-exported field");
+    assert_eq!(board["boardColumnFieldId"], team["id"]);
     assert_eq!(rows, expected);
     tokio::fs::remove_dir_all(root).await?;
     Ok(())

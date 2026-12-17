@@ -6,9 +6,9 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::{
-    Attachment, AttachmentTarget, Dependency, DependencyId, FieldOption, FieldValue, Goal,
-    Iteration, Label, LabelAssignment, Progress, ProjectField, ProjectHeader, ProjectView, Record,
-    TaskStatus, WorkHeader, WorkParent,
+    Attachment, AttachmentTarget, Dependency, DependencyId, FieldOption, FieldType, FieldValue,
+    Goal, Iteration, Label, LabelAssignment, Progress, ProjectField, ProjectHeader, ProjectView,
+    Record, TaskStatus, WorkHeader, WorkParent,
 };
 
 pub struct BackupRank {
@@ -221,6 +221,7 @@ impl MergeDraft {
         }
         let tasks = self.validate_work(&projects)?;
         self.validate_fields(&projects, &tasks)?;
+        self.validate_board_columns()?;
         self.validate_resources(&projects)?;
         let mut seen = HashSet::new();
         for rank in &self.ranks {
@@ -275,6 +276,23 @@ impl MergeDraft {
                 return None;
             }
             field.validate(tasks)?;
+        }
+        Some(())
+    }
+
+    fn validate_board_columns(&self) -> Option<()> {
+        for view in &self.views {
+            if let Some(id) = view.board_column_field_id() {
+                let field = &self.fields.get(&id)?.definition;
+                if field.project_id() != view.project_id()
+                    || !matches!(
+                        field.field_type(),
+                        FieldType::SingleSelect | FieldType::Iteration
+                    )
+                {
+                    return None;
+                }
+            }
         }
         Some(())
     }

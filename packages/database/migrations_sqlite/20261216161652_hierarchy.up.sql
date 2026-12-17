@@ -139,6 +139,7 @@ CREATE TABLE project_fields (
     title      TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 160 AND trim(title) <> '' AND instr(title, char(0)) = 0),
     field_type TEXT NOT NULL CHECK (field_type IN ('text', 'number', 'date', 'single_select', 'iteration')),
     unit       TEXT CHECK (unit IS NULL OR field_type = 'number' AND length(unit) BETWEEN 1 AND 16 AND trim(unit) <> '' AND instr(unit, char(0)) = 0),
+    UNIQUE (owner_id, project_id, id),
     UNIQUE (owner_id, project_id, id, field_type),
     FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
     FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id)
@@ -195,6 +196,7 @@ CREATE TABLE project_views (
     id BLOB NOT NULL PRIMARY KEY,
     owner_id BLOB NOT NULL,
     project_id BLOB NOT NULL,
+    board_column_field_id BLOB,
     kind TEXT NOT NULL DEFAULT 'project_view' CHECK (kind = 'project_view'),
     title TEXT NOT NULL CHECK (
         length(title) BETWEEN 1 AND 160 AND trim(title) <> '' AND instr(title, char(0)) = 0
@@ -206,15 +208,19 @@ CREATE TABLE project_views (
     then_field TEXT CHECK (then_field IN ('title', 'status', 'priority', 'start', 'due')),
     then_direction TEXT CHECK (then_direction IN ('asc', 'desc')),
     sort_order INTEGER NOT NULL CHECK (sort_order BETWEEN 0 AND 4294967295),
+    CHECK (board_column_field_id IS NULL OR layout = 'board'),
     CHECK ((sort_field IS NULL) = (sort_direction IS NULL)),
     CHECK ((then_field IS NULL) = (then_direction IS NULL)),
     CHECK (then_field IS NULL OR (sort_field IS NOT NULL AND then_field <> sort_field)),
     UNIQUE (owner_id, project_id, id),
     FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
-    FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id)
+    FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id),
+    FOREIGN KEY (owner_id, project_id, board_column_field_id) REFERENCES project_fields (owner_id, project_id, id)
 ) STRICT;
 
 CREATE INDEX project_views_order_idx ON project_views (owner_id, project_id, sort_order, id);
+CREATE INDEX project_views_board_field_idx ON project_views (owner_id, project_id, board_column_field_id)
+  WHERE board_column_field_id IS NOT NULL;
 
 CREATE TABLE work_items (
     id BLOB NOT NULL PRIMARY KEY,

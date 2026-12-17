@@ -56,6 +56,7 @@ impl<'de> Deserialize<'de> for TaskSortDto {
     }
 }
 
+/// Board columns use Status when boardColumnFieldId is null.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -67,6 +68,8 @@ pub struct ViewDto {
     #[schema(min_length = 1, max_length = 160)]
     pub title: String,
     pub layout: ViewLayoutDto,
+    #[schema(required, format = "uuid")]
+    pub board_column_field_id: Option<String>,
     #[schema(max_length = 2048)]
     pub filter: String,
     // Distinct sort fields in precedence order. Empty means manual order.
@@ -106,11 +109,17 @@ pub struct CreateViewRequest {
     pub order: Option<u32>,
 }
 
+/// On a Board, select a single-select or iteration field with boardColumnFieldId.
+/// Omit it to keep the selection or send null to use Status. Changing layout away from Board clears it.
 #[derive(Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, optional_fields))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[schema(min_properties = 1)]
 pub struct PatchViewRequest {
+    #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(as = "_", optional = nullable))]
+    #[schema(format = "uuid")]
+    pub board_column_field_id: Option<Option<String>>,
     #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false, min_length = 1, max_length = 160)]

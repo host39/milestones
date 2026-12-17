@@ -129,6 +129,7 @@ impl PgBackupRepository {
         planning(&mut tx, owner, data).await?;
         work_items(&mut tx, owner, data).await?;
         fields::insert(&mut tx, owner, data).await?;
+        views(&mut tx, owner, data).await?;
         links(&mut tx, owner, data).await?;
         attachments(&mut tx, owner, data).await?;
         deleted_paths(&mut tx, owner, data).await?;
@@ -268,27 +269,6 @@ async fn planning(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<(
         });
         insert.build().execute(&mut **tx).await?;
     }
-    for batch in data.views.chunks(BATCH) {
-        let mut insert = QueryBuilder::<Postgres>::new(
-            "INSERT INTO project_views (owner_id,id,project_id,title,layout,sort_order,task_filter,
-             sort_field,sort_direction,then_field,then_direction) ",
-        );
-        insert.push_values(batch, |mut row, view| {
-            let sort = view.sort().levels();
-            row.push_bind(owner)
-                .push_bind(view.id())
-                .push_bind(view.project_id())
-                .push_bind(view.title())
-                .push_bind(layout(view.layout()))
-                .push_bind(i64::from(view.order()))
-                .push_bind(view.filter())
-                .push_bind(sort.first().map(field))
-                .push_bind(sort.first().map(direction))
-                .push_bind(sort.get(1).map(field))
-                .push_bind(sort.get(1).map(direction));
-        });
-        insert.build().execute(&mut **tx).await?;
-    }
     Ok(())
 }
 
@@ -322,6 +302,32 @@ async fn work_items(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result
                 .push_bind(d.schedule.end().map(|v| v.to_string()))
                 .push_unseparated("::date")
                 .push_bind(title_key(&f.title));
+        });
+        insert.build().execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+async fn views(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> {
+    for batch in data.views.chunks(BATCH) {
+        let mut insert = QueryBuilder::<Postgres>::new(
+            "INSERT INTO project_views (owner_id,id,project_id,title,layout,sort_order,task_filter,
+             sort_field,sort_direction,then_field,then_direction,board_column_field_id) ",
+        );
+        insert.push_values(batch, |mut row, view| {
+            let sort = view.sort().levels();
+            row.push_bind(owner)
+                .push_bind(view.id())
+                .push_bind(view.project_id())
+                .push_bind(view.title())
+                .push_bind(layout(view.layout()))
+                .push_bind(i64::from(view.order()))
+                .push_bind(view.filter())
+                .push_bind(sort.first().map(field))
+                .push_bind(sort.first().map(direction))
+                .push_bind(sort.get(1).map(field))
+                .push_bind(sort.get(1).map(direction))
+                .push_bind(view.board_column_field_id());
         });
         insert.build().execute(&mut **tx).await?;
     }

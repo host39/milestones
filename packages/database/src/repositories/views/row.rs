@@ -13,6 +13,7 @@ pub(crate) struct ViewRow {
     project_id: Uuid,
     title: String,
     layout: String,
+    board_column_field_id: Option<Uuid>,
     task_filter: String,
     #[sqlx(flatten)]
     sort: SortRow,
@@ -116,6 +117,7 @@ impl TryFrom<ViewRow> for ProjectView {
             ViewSort::try_from(row.sort)?,
             order(row.sort_order)?,
         )
+        .and_then(|view| view.restore_board_column(row.board_column_field_id))
         .map_err(invalid)
     }
 }

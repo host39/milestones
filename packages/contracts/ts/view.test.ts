@@ -75,6 +75,7 @@ test("view identities and revisions retain their precision", () => {
     projectId: "018d0000-0000-7000-8000-000000000002",
     title: "Board",
     layout: "board",
+    boardColumnFieldId: null,
     filter: "",
     sort: [],
     order: 4294967295,
