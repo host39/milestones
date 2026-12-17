@@ -22,7 +22,7 @@ use crate::repositories::fields::field_type;
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::projects::ProjectRow;
 use crate::repositories::record::{stale, validate_create, validate_save};
-use crate::repositories::views::row::{ViewRow, direction, field, layout, order};
+use crate::repositories::views::row::{ViewRow, direction, field, layout, order, swimlane};
 use crate::repositories::{PgProjectRepository, SqliteProjectRepository};
 
 fn write_error(error: sqlx::Error) -> DomainError {
@@ -74,6 +74,7 @@ macro_rules! fields {
             .bind($view.board_column_field_id())
             .bind($view.roadmap_start_field_id())
             .bind($view.roadmap_end_field_id())
+            .bind(swimlane($view.board_swimlane()))
     };
 }
 

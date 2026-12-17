@@ -211,6 +211,7 @@ CREATE TABLE project_views (
         length(title) BETWEEN 1 AND 160 AND trim(title) <> '' AND instr(title, char(0)) = 0
     ),
     layout TEXT NOT NULL CHECK (layout IN ('table', 'board', 'roadmap')),
+    board_swimlane TEXT NOT NULL DEFAULT 'none' CHECK (board_swimlane IN ('none', 'priority')),
     task_filter TEXT NOT NULL DEFAULT '' CHECK (length(task_filter) <= 2048 AND instr(task_filter, char(0)) = 0),
     sort_field TEXT CHECK (sort_field IN ('title', 'status', 'priority', 'start', 'due')),
     sort_direction TEXT CHECK (sort_direction IN ('asc', 'desc')),
@@ -218,6 +219,7 @@ CREATE TABLE project_views (
     then_direction TEXT CHECK (then_direction IN ('asc', 'desc')),
     sort_order INTEGER NOT NULL CHECK (sort_order BETWEEN 0 AND 4294967295),
     CHECK (board_column_field_id IS NULL OR layout = 'board'),
+    CHECK (board_swimlane = 'none' OR layout = 'board'),
     CHECK (layout = 'roadmap' OR (roadmap_start_field_id IS NULL AND roadmap_end_field_id IS NULL)),
     CHECK ((sort_field IS NULL) = (sort_direction IS NULL)),
     CHECK ((then_field IS NULL) = (then_direction IS NULL)),

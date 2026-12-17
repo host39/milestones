@@ -1,6 +1,7 @@
 use jiff::civil::date;
 use milestones_core::{
-    ColumnLane, ColumnValue, DomainResult, TaskStatus, ViewFilter, WipLane, WipLimit,
+    BoardSwimlane, ColumnLane, ColumnValue, DomainResult, TaskStatus, ViewChange, ViewFilter,
+    ViewPatch, WipLane, WipLimit,
 };
 use uuid::Uuid;
 
@@ -26,32 +27,66 @@ impl Store {
             (2, vec![(limit, 0)])
         );
 
-        self.views
-            .move_task(plan.project, self.edit(plan.board, 2), done(plan.c, None))
+        let project = self.projects.get(self.owner, plan.project).await?;
+        let patch = ViewChange::Update(ViewPatch {
+            board_swimlane: Some(BoardSwimlane::Priority),
+            ..ViewPatch::default()
+        });
+        let grouped = self
+            .views
+            .change(plan.project, self.edit(plan.board, 2), patch)
             .await?;
+        assert_eq!(grouped.board_swimlane(), BoardSwimlane::Priority);
+        assert_eq!(grouped.record().revision(), 3);
+        assert_eq!(self.projects.get(self.owner, plan.project).await?, project);
         assert_eq!(
             self.views
                 .wip_status(self.owner, plan.project, plan.board, saved())
                 .await?,
-            (3, vec![(limit, 1)])
+            (3, vec![(limit, 0)])
+        );
+
+        let movement = done(plan.c, None);
+        assert_eq!(
+            self.views
+                .move_task(plan.project, self.edit(plan.board, 2), movement)
+                .await
+                .unwrap_err()
+                .code(),
+            "STALE_REVISION"
+        );
+        let moved = self
+            .views
+            .move_task(plan.project, self.edit(plan.board, 3), movement)
+            .await?;
+        assert_eq!(moved.board_swimlane(), BoardSwimlane::Priority);
+        assert_eq!(
+            self.views.get(self.owner, plan.project, plan.board).await?,
+            moved
+        );
+        assert_eq!(
+            self.views
+                .wip_status(self.owner, plan.project, plan.board, saved())
+                .await?,
+            (4, vec![(limit, 1)])
         );
         let only_todo = ViewFilter::parse(Some("status:todo"), today)?;
         assert_eq!(
             self.views
                 .wip_status(self.owner, plan.project, plan.board, only_todo)
                 .await?,
-            (3, vec![(limit, 0)])
+            (4, vec![(limit, 0)])
         );
         let removed = self
             .views
-            .replace_wip(plan.project, self.edit(plan.board, 3), vec![])
+            .replace_wip(plan.project, self.edit(plan.board, 4), vec![])
             .await?;
-        assert_eq!(removed, 4);
+        assert_eq!(removed, 5);
         assert_eq!(
             self.views
                 .wip_status(self.owner, plan.project, plan.board, saved())
                 .await?,
-            (4, vec![])
+            (5, vec![])
         );
         Ok(())
     }
