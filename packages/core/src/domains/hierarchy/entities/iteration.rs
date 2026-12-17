@@ -46,6 +46,63 @@ impl Iteration {
     }
 }
 
+/// Opt-in continuation of a saved calendar. Dates are inclusive and UTC
+/// determines today's civil date on the server.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct IterationSchedule {
+    duration_days: i32,
+    break_days: i32,
+}
+
+impl IterationSchedule {
+    pub fn new(duration_days: i32, break_days: i32) -> DomainResult<Self> {
+        if !(1..=366).contains(&duration_days) {
+            return Err(DomainError::validation("Use a duration of 1 to 366 days.")
+                .with_field("durationDays"));
+        }
+        if !(0..=365).contains(&break_days) {
+            return Err(
+                DomainError::validation("Use a break of 0 to 365 days.").with_field("breakDays")
+            );
+        }
+        Ok(Self {
+            duration_days,
+            break_days,
+        })
+    }
+
+    pub fn duration_days(self) -> i32 {
+        self.duration_days
+    }
+    pub fn break_days(self) -> i32 {
+        self.break_days
+    }
+
+    /// Continue the saved cadence without fabricating completed cycles after
+    /// downtime. An active cycle and the next cycle are the largest batch.
+    pub fn upcoming(self, last_end: Date, today: Date) -> Option<IterationBatch> {
+        let period = self.duration_days + self.break_days;
+        let mut first_date = next_date(last_end, self.break_days + 1).ok()?;
+        if today >= first_date {
+            let elapsed = (today - first_date).get_days();
+            let aligned = next_date(first_date, elapsed - elapsed % period).ok()?;
+            first_date = if elapsed % period < self.duration_days {
+                aligned
+            } else {
+                next_date(aligned, period).ok()?
+            };
+        }
+        let end = next_date(first_date, self.duration_days - 1).ok()?;
+        let another = first_date <= today && next_date(end, period).is_ok();
+        Some(IterationBatch {
+            first_date,
+            duration_days: self.duration_days,
+            break_days: self.break_days,
+            count: if another { 2 } else { 1 },
+        })
+    }
+}
+
 /// Generate a finite batch. A break follows each cycle except the final one.
 #[derive(Debug, Clone, Copy)]
 pub struct IterationBatch {
@@ -68,19 +125,11 @@ impl IterationBatch {
                 DomainError::validation("Choose a date from year 0001.").with_field("firstDate")
             );
         }
-        if !(1..=366).contains(&self.duration_days) {
-            return Err(DomainError::validation("Use a duration of 1 to 366 days.")
-                .with_field("durationDays"));
-        }
+        IterationSchedule::new(self.duration_days, self.break_days)?;
         if !(1..=52).contains(&self.count) {
             return Err(
                 DomainError::validation("Generate 1 to 52 iterations at a time.")
                     .with_field("count"),
-            );
-        }
-        if !(0..=365).contains(&self.break_days) {
-            return Err(
-                DomainError::validation("Use a break of 0 to 365 days.").with_field("breakDays")
             );
         }
         Ok(())
@@ -126,6 +175,29 @@ impl ProjectField {
         Ok(())
     }
 
+    pub fn schedule_revision(
+        &self,
+        edit: Edit,
+        current: Option<IterationSchedule>,
+        next: Option<IterationSchedule>,
+        last: Option<&Iteration>,
+    ) -> DomainResult<Record> {
+        self.require_iterations()?;
+        let revision = self.record().checked(edit, current != next)?;
+        if let Some(schedule) = next {
+            let tail = last.ok_or_else(|| {
+                DomainError::business_rule(
+                    "Append the first cycle before scheduling iterations.",
+                    "EMPTY_CALENDAR",
+                )
+            })?;
+            if current != next {
+                next_date(tail.last_date, schedule.break_days + schedule.duration_days)?;
+            }
+        }
+        Ok(revision)
+    }
+
     pub fn rename_iteration(
         &self,
         project: Record,
@@ -168,6 +240,27 @@ mod tests {
         count: 2,
         break_days: 1,
     };
+
+    #[test]
+    fn schedule_respects_breaks_and_stops_at_the_calendar_limit() -> DomainResult<()> {
+        let schedule = IterationSchedule::new(2, 1)?;
+        let end = date(2024, 2, 26);
+        for (day, first, count) in [
+            (date(2024, 2, 25), date(2024, 2, 28), 1),
+            (date(2024, 2, 29), date(2024, 2, 28), 2),
+            (date(2024, 3, 1), date(2024, 3, 2), 1),
+            (date(2024, 3, 5), date(2024, 3, 5), 2),
+        ] {
+            let batch = schedule.upcoming(end, day).unwrap();
+            assert_eq!((batch.first_date, batch.count), (first, count));
+        }
+        let final_day = date(9999, 12, 31);
+        assert!(schedule.upcoming(final_day, final_day).is_none());
+        let last = schedule.upcoming(date(9999, 12, 28), final_day).unwrap();
+        assert_eq!(last.count, 1);
+        assert_eq!(last.generate(None)?[0].last_date, final_day);
+        Ok(())
+    }
 
     #[test]
     fn calendar_breaks_and_inclusive_ends() -> DomainResult<()> {

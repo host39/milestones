@@ -5,8 +5,8 @@ use uuid::Uuid;
 use crate::domains::hierarchy::services::instant;
 use crate::{
     CapturedTasks, DomainError, DomainResult, Edit, FieldChange, FieldOption, FieldRepository,
-    FieldValue, Iteration, IterationBatch, NewField, OptionInput, PaginatedResult,
-    PaginationOptions, ProjectField,
+    FieldValue, Iteration, IterationBatch, IterationSchedule, NewField, OptionInput,
+    PaginatedResult, PaginationOptions, ProjectField,
 };
 
 pub struct FieldService {
@@ -30,6 +30,30 @@ impl FieldService {
         };
         self.fields
             .convert_text(project, edit, CapturedTasks::new(tasks)?)
+            .await
+    }
+
+    pub async fn iteration_schedule(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        field: Uuid,
+    ) -> DomainResult<(i64, Option<IterationSchedule>)> {
+        self.fields.iteration_schedule(owner, project, field).await
+    }
+
+    pub async fn set_iteration_schedule(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        schedule: Option<IterationSchedule>,
+    ) -> DomainResult<i64> {
+        let edit = Edit {
+            at: instant(edit.at)?,
+            ..edit
+        };
+        self.fields
+            .set_iteration_schedule(project, edit, schedule)
             .await
     }
 

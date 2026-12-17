@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use crate::{
     Attachment, AttachmentTarget, Dependency, DependencyId, FieldOption, FieldType, FieldValue,
-    Goal, Iteration, Label, LabelAssignment, Progress, ProjectField, ProjectHeader, ProjectView,
-    Record, TaskStatus, WipLane, WipLimit, WorkHeader, WorkParent,
+    Goal, Iteration, IterationSchedule, Label, LabelAssignment, Progress, ProjectField,
+    ProjectHeader, ProjectView, Record, TaskStatus, WipLane, WipLimit, WorkHeader, WorkParent,
 };
 
 pub struct BackupWipLimit {
@@ -54,6 +54,7 @@ pub struct BackupEvent {
 pub struct BackupField {
     pub definition: ProjectField,
     pub options: Vec<FieldOption>,
+    pub schedule: Option<IterationSchedule>,
     pub iterations: Vec<Iteration>,
     pub values: BTreeMap<Uuid, FieldValue>,
 }
@@ -74,6 +75,9 @@ impl BackupField {
                     return None;
                 }
             }
+        }
+        if self.schedule.is_some() && self.iterations.is_empty() {
+            return None;
         }
         if !self.iterations.is_empty() {
             field.require_iterations().ok()?;

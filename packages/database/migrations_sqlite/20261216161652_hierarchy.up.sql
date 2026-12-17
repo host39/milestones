@@ -132,6 +132,8 @@ CREATE INDEX projects_goal_idx ON projects (owner_id, goal_id);
 
 CREATE TABLE project_fields (
     sort_order INTEGER NOT NULL CHECK (sort_order BETWEEN 0 AND 4294967295),
+    auto_duration_days INTEGER,
+    auto_break_days INTEGER,
     id         BLOB NOT NULL PRIMARY KEY,
     owner_id   BLOB NOT NULL,
     project_id BLOB NOT NULL,
@@ -139,6 +141,9 @@ CREATE TABLE project_fields (
     title      TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 160 AND trim(title) <> '' AND instr(title, char(0)) = 0),
     field_type TEXT NOT NULL CHECK (field_type IN ('text', 'number', 'date', 'single_select', 'iteration')),
     unit       TEXT CHECK (unit IS NULL OR field_type = 'number' AND length(unit) BETWEEN 1 AND 16 AND trim(unit) <> '' AND instr(unit, char(0)) = 0),
+    CHECK ((auto_duration_days IS NULL AND auto_break_days IS NULL)
+        OR (field_type = 'iteration' AND auto_duration_days IS NOT NULL AND auto_break_days IS NOT NULL
+            AND auto_duration_days BETWEEN 1 AND 366 AND auto_break_days BETWEEN 0 AND 365)),
     UNIQUE (owner_id, project_id, id),
     UNIQUE (owner_id, project_id, id, field_type),
     FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),

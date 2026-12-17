@@ -20,7 +20,9 @@ pub use crate::domains::hierarchy::entities::field::{
     FieldChange, FieldPatch, FieldType, FieldValue, NewField, ProjectField,
 };
 pub use crate::domains::hierarchy::entities::goal::{Goal, ProjectCounts};
-pub use crate::domains::hierarchy::entities::iteration::{Iteration, IterationBatch};
+pub use crate::domains::hierarchy::entities::iteration::{
+    Iteration, IterationBatch, IterationSchedule,
+};
 pub use crate::domains::hierarchy::entities::options::{FieldOption, OptionInput};
 pub use crate::domains::hierarchy::entities::order::{
     ColumnLane, ColumnValue, Placement, RoadmapEdit, TaskMove, TaskPositions,

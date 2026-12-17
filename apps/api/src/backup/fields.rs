@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use milestones_core::{
-    FieldType, FieldValue, Iteration, MAX_WIP_COLUMNS, MAX_WIP_ITEMS, TaskFilter, WipLane, WipLimit,
+    FieldType, FieldValue, Iteration, IterationSchedule, MAX_WIP_COLUMNS, MAX_WIP_ITEMS,
+    TaskFilter, WipLane, WipLimit,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -24,6 +25,7 @@ pub(super) struct FieldIndex {
     iterations: HashMap<Uuid, Uuid>,
     boards: HashMap<Uuid, (Uuid, Option<Uuid>)>,
     limits: HashMap<Uuid, LaneKeys>,
+    missing_calendar: HashSet<Uuid>,
     calendar: Option<Calendar>,
     last_group: Option<(Uuid, Uuid)>,
     names: HashSet<String>,
@@ -47,6 +49,23 @@ pub(super) fn kind(row: &Row) -> Option<FieldType> {
     }
 }
 
+pub(super) fn parse_schedule(row: &Row) -> Option<Option<IterationSchedule>> {
+    let duration = &row["autoDurationDays"];
+    let rest = &row["autoBreakDays"];
+    if duration.is_null() && rest.is_null() {
+        return Some(None);
+    }
+    if kind(row)? != FieldType::Iteration {
+        return None;
+    }
+    let schedule = IterationSchedule::new(
+        duration.as_i64()?.try_into().ok()?,
+        rest.as_i64()?.try_into().ok()?,
+    )
+    .ok()?;
+    Some(Some(schedule))
+}
+
 impl FieldIndex {
     pub(super) fn record(&mut self, collection: &str, row: &Row) -> Option<()> {
         match collection {
@@ -61,6 +80,9 @@ impl FieldIndex {
                     || (field_type != FieldType::Number && !row["unit"].is_null())
                 {
                     return None;
+                }
+                if parse_schedule(row)?.is_some() {
+                    self.missing_calendar.insert(field);
                 }
                 self.fields.insert(field, (project, field_type));
             }
@@ -169,10 +191,12 @@ impl FieldIndex {
         self.tasks.get(&id) == Some(&project)
     }
 
-    pub(super) fn valid_subtask_parents(&self) -> bool {
-        self.subtasks
-            .iter()
-            .all(|(parent, project)| self.tasks.get(parent) == Some(project))
+    pub(super) fn complete(&self) -> bool {
+        self.missing_calendar.is_empty()
+            && self
+                .subtasks
+                .iter()
+                .all(|(parent, project)| self.tasks.get(parent) == Some(project))
     }
 
     fn option(&mut self, row: &Row, project: Uuid, field: Uuid) -> Option<()> {
@@ -211,6 +235,7 @@ impl FieldIndex {
         if !item.follows(previous) {
             return None;
         }
+        self.missing_calendar.remove(&field);
         self.iterations.insert(item.id, field);
         self.calendar = Some(Calendar { group, item });
         Some(())

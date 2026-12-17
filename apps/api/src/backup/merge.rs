@@ -16,7 +16,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::backup::data::{COLLECTIONS, Fields, id};
-use crate::backup::fields::{kind, parse_iteration, parse_value, parse_wip};
+use crate::backup::fields::{kind, parse_iteration, parse_schedule, parse_value, parse_wip};
 use crate::backup::{Preview, PreviewError as Error, checked};
 
 type Row = BTreeMap<String, Value>;
@@ -104,6 +104,7 @@ fn append(
                 .insert(
                     definition.id(),
                     BackupField {
+                        schedule: parse_schedule(row)?,
                         definition,
                         options: Vec::new(),
                         iterations: Vec::new(),

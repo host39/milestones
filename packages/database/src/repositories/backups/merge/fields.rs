@@ -11,7 +11,7 @@ pub(super) async fn insert(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx:
     let fields = data.fields.values().collect::<Vec<_>>();
     for batch in fields.chunks(BATCH) {
         let mut insert = QueryBuilder::<Postgres>::new(
-            "INSERT INTO project_fields (owner_id,project_id,id,title,sort_order,field_type,unit) ",
+            "INSERT INTO project_fields (owner_id,project_id,id,title,sort_order,field_type,unit,auto_duration_days,auto_break_days) ",
         );
         insert.push_values(batch, |mut row, field| {
             let definition = &field.definition;
@@ -21,7 +21,9 @@ pub(super) async fn insert(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx:
                 .push_bind(definition.title())
                 .push_bind(i64::from(definition.order()))
                 .push_bind(field_type(definition.field_type()))
-                .push_bind(definition.unit());
+                .push_bind(definition.unit())
+                .push_bind(field.schedule.map(|s| s.duration_days()))
+                .push_bind(field.schedule.map(|s| s.break_days()));
         });
         insert.build().execute(&mut **tx).await?;
     }
