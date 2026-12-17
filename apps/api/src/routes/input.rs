@@ -44,19 +44,18 @@ impl Page {
 }
 
 pub fn date(field: &str, value: Option<String>) -> DomainResult<Option<Date>> {
+    value.map(|value| calendar_date(field, &value)).transpose()
+}
+
+pub fn calendar_date(field: &str, value: &str) -> DomainResult<Date> {
+    // Jiff accepts a datetime as a date. The wire format is exclusively YYYY-MM-DD.
     value
-        .map(|value| {
-            // Jiff accepts a datetime as a date. The wire format is exclusively YYYY-MM-DD.
-            value
-                .parse::<Date>()
-                .ok()
-                .filter(|day| day.to_string() == value)
-                .ok_or_else(|| {
-                    DomainError::validation("Enter a valid date in YYYY-MM-DD format.")
-                        .with_field(field)
-                })
+        .parse::<Date>()
+        .ok()
+        .filter(|day| day.to_string() == value)
+        .ok_or_else(|| {
+            DomainError::validation("Enter a valid date in YYYY-MM-DD format.").with_field(field)
         })
-        .transpose()
 }
 
 fn uuid(field: &str, value: &str) -> Result<Uuid, DomainError> {
@@ -127,6 +126,33 @@ impl<S: Send + Sync> FromRequestParts<S> for ResourceId {
     }
 }
 
+fn strict_id(params: &RawPathParams, field: &str) -> DomainResult<Uuid> {
+    let (_, value) = params
+        .iter()
+        .find(|(key, _)| *key == field)
+        .ok_or_else(|| DomainError::validation("Enter a valid ID.").with_field(field))?;
+    record_id(field, value)
+}
+
+pub struct ValueIds {
+    pub project_id: Uuid,
+    pub task_id: Uuid,
+    pub field_id: Uuid,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for ValueIds {
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
+        let params = path_params(parts, state).await?;
+        Ok(Self {
+            project_id: strict_id(&params, "projectId")?,
+            task_id: strict_id(&params, "taskId")?,
+            field_id: strict_id(&params, "fieldId")?,
+        })
+    }
+}
+
 pub struct FieldIds {
     pub project_id: Uuid,
     pub field_id: Uuid,
@@ -136,16 +162,9 @@ impl<S: Send + Sync> FromRequestParts<S> for FieldIds {
     type Rejection = HttpError;
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
         let params = path_params(parts, state).await?;
-        let id = |field: &str| {
-            let (_, value) = params
-                .iter()
-                .find(|(key, _)| *key == field)
-                .ok_or_else(|| DomainError::validation("Enter a valid ID.").with_field(field))?;
-            record_id(field, value)
-        };
         Ok(Self {
-            project_id: id("projectId")?,
-            field_id: id("fieldId")?,
+            project_id: strict_id(&params, "projectId")?,
+            field_id: strict_id(&params, "fieldId")?,
         })
     }
 }

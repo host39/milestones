@@ -48,3 +48,53 @@ pub(crate) const UPDATE: &str = "UPDATE project_fields SET title = $4, sort_orde
 pub(crate) const ADVANCE: &str = "UPDATE records SET revision = revision + 1, updated_at = $1
      WHERE owner_id = $2 AND id = $3 AND kind = 'project' AND deleted_at IS NULL
        AND revision = $4 AND updated_at <= $1 AND revision < 9223372036854775807";
+
+macro_rules! value {
+    ($date:literal) => {
+        concat!(
+            "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision, f.field_type,
+                    v.text_value, v.number_value, ", $date, " AS date_value
+             FROM work_items w JOIN records r USING (owner_id, id, kind)
+             JOIN records p ON p.id = w.project_id AND p.owner_id = w.owner_id AND p.kind = 'project'
+             JOIN project_fields f ON f.owner_id = w.owner_id AND f.project_id = w.project_id AND f.id = $4
+             JOIN records fr ON fr.owner_id = f.owner_id AND fr.id = f.id AND fr.kind = f.kind
+             LEFT JOIN task_field_values v ON v.owner_id = w.owner_id AND v.project_id = w.project_id
+                  AND v.task_id = w.id AND v.field_id = f.id
+             WHERE w.owner_id = $1 AND w.project_id = $2 AND w.id = $3 AND w.kind = 'task'
+               AND r.deleted_at IS NULL AND p.deleted_at IS NULL AND fr.deleted_at IS NULL "
+        )
+    };
+}
+
+macro_rules! value_queries {
+    ($name:ident,$date:literal,$bind:literal,$lock:literal) => {
+        impl $name {
+            pub(crate) const VALUE: &'static str = value!($date);
+            pub(crate) const LOCK_VALUE: &'static str = concat!(value!($date),$lock);
+            pub(crate) const SET_VALUE: &'static str = concat!(
+                "INSERT INTO task_field_values
+                    (owner_id,project_id,task_id,field_id,field_type,text_value,number_value,date_value)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,", $bind, ")
+                 ON CONFLICT (owner_id,project_id,task_id,field_id) DO UPDATE SET
+                    text_value = excluded.text_value, number_value = excluded.number_value,
+                    date_value = excluded.date_value"
+            );
+        }
+    };
+}
+
+use crate::repositories::{PgFieldRepository, SqliteFieldRepository};
+
+value_queries!(
+    PgFieldRepository,
+    "to_char(v.date_value,'YYYY-MM-DD')",
+    "$8::text::date",
+    "FOR UPDATE OF r"
+);
+value_queries!(SqliteFieldRepository, "v.date_value", "$8", "");
+
+pub(crate) const CLEAR_VALUE: &str = "DELETE FROM task_field_values WHERE owner_id = $1 AND project_id = $2 AND task_id = $3 AND field_id = $4";
+
+pub(crate) const ADVANCE_TASK: &str = "UPDATE records SET revision = revision + 1, updated_at = $1
+     WHERE owner_id = $2 AND id = $3 AND kind = 'task' AND deleted_at IS NULL
+       AND revision = $4 AND updated_at <= $1 AND revision < 9223372036854775807";

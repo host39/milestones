@@ -71,6 +71,11 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
+        name: "task_field_values",
+        summary: "Scalar values on top-level tasks for project-defined fields",
+        omitted_columns: &[],
+    },
+    TableDoc {
         name: "view_task_order",
         summary: "Manual task positions within a saved project view",
         omitted_columns: &[],

@@ -72,3 +72,21 @@ pub struct PatchFieldRequest {
     #[schema(nullable = false, format = Int64, minimum = 0, maximum = 4_294_967_295u32)]
     pub order: Option<u32>,
 }
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum FieldValueDto {
+    #[schema(max_properties = 2)]
+    Text {
+        #[schema(max_length = 4096)]
+        value: String,
+    },
+    #[schema(max_properties = 2)]
+    Number { value: f64 },
+    #[schema(max_properties = 2)]
+    Date {
+        #[schema(format=Date)]
+        value: String,
+    },
+}

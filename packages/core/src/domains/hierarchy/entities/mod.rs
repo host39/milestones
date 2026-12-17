@@ -10,7 +10,7 @@ mod view;
 
 pub use crate::domains::hierarchy::entities::activity::{Activity, ActivityAction};
 pub use crate::domains::hierarchy::entities::field::{
-    FieldChange, FieldPatch, FieldType, NewField, ProjectField,
+    FieldChange, FieldPatch, FieldType, FieldValue, NewField, ProjectField,
 };
 pub use crate::domains::hierarchy::entities::goal::{Goal, ProjectCounts};
 pub use crate::domains::hierarchy::entities::order::{Placement, TaskMove, TaskPositions};
