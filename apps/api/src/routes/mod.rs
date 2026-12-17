@@ -17,6 +17,7 @@ mod input;
 mod iterations;
 mod jobs;
 mod labels;
+mod links;
 mod ordering;
 mod planning;
 mod progress;
@@ -67,6 +68,7 @@ pub fn router(
                 .merge(iterations::router())
                 .merge(field_values::router())
                 .merge(labels::router())
+                .merge(links::router())
                 .merge(assignments::router())
                 .merge(attachments::router())
                 .merge(backups::router())

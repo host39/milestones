@@ -20,6 +20,7 @@ pub mod goal;
 pub mod health;
 pub mod job;
 pub mod label;
+pub mod link;
 pub mod object;
 pub mod progress;
 pub mod project;
@@ -48,6 +49,7 @@ pub use crate::job::JobDto;
 pub use crate::label::{
     AssignLabelRequest, CreateLabelRequest, LabelAssignmentDto, LabelDto, PatchLabelRequest,
 };
+pub use crate::link::{AppLinkDto, LinkAppDto};
 pub use crate::progress::{ProgressDto, ProjectCountsDto, WeightedProgressDto};
 pub use crate::project::{CreateProjectRequest, PatchProjectRequest, ProjectDto, ProjectStatusDto};
 pub use crate::project_field::{
