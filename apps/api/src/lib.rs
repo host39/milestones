@@ -14,8 +14,8 @@ pub use crate::storage::LocalAttachments;
 
 use std::sync::Arc;
 
-use axum::Router;
 use axum::middleware::{from_fn, from_fn_with_state};
+use axum::{Extension, Router};
 use milestones_core::{
     DependencyService, FieldService, GoalService, LabelService, ProjectService, SearchService,
     ViewService, WorkService,
@@ -33,6 +33,9 @@ use rsauth::RsAuth;
 use tokio::sync::watch;
 
 pub use crate::config::{AppConfig, AppState, ProviderKey};
+
+#[derive(Clone, Copy)]
+struct BrowserRequest;
 
 pub struct AppDependencies {
     /// Only long-running servers can stream responses.
@@ -108,6 +111,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         router
             .clone()
             .fallback(not_found)
+            .layer(Extension(BrowserRequest))
             .layer(from_fn_with_state(origin, browser_session))
     });
     let mut app = logged(

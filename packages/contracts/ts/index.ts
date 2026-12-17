@@ -6,6 +6,9 @@ import type { AggregateGroupDto } from "@contracts/generated/AggregateGroupDto";
 import type { AppLinkDto } from "@contracts/generated/AppLinkDto";
 import type { AssignLabelRequest } from "@contracts/generated/AssignLabelRequest";
 import type { AttachmentDto } from "@contracts/generated/AttachmentDto";
+import type { BackupDto } from "@contracts/generated/BackupDto";
+import type { BackupPasswordRequest } from "@contracts/generated/BackupPasswordRequest";
+import type { BackupPreviewDto } from "@contracts/generated/BackupPreviewDto";
 import type { BoardTaskDto } from "@contracts/generated/BoardTaskDto";
 import type { BoardTasksDto } from "@contracts/generated/BoardTasksDto";
 import type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
@@ -18,6 +21,7 @@ import type { DependencyEndpoint } from "@contracts/generated/DependencyEndpoint
 import type { DependencyPath } from "@contracts/generated/DependencyPath";
 import type { DependencyRequest } from "@contracts/generated/DependencyRequest";
 import type { ErrorResponse } from "@contracts/generated/ErrorResponse";
+import type { ExportRequest } from "@contracts/generated/ExportRequest";
 import type { FieldDto } from "@contracts/generated/FieldDto";
 import type { FieldOptionDto } from "@contracts/generated/FieldOptionDto";
 import type { GoalDto } from "@contracts/generated/GoalDto";
@@ -54,6 +58,9 @@ export type { AggregateGroupDto } from "@contracts/generated/AggregateGroupDto";
 export type { AppLinkDto } from "@contracts/generated/AppLinkDto";
 export type { AssignLabelRequest } from "@contracts/generated/AssignLabelRequest";
 export type { AttachmentDto } from "@contracts/generated/AttachmentDto";
+export type { BackupDto } from "@contracts/generated/BackupDto";
+export type { BackupPasswordRequest } from "@contracts/generated/BackupPasswordRequest";
+export type { BackupPreviewDto } from "@contracts/generated/BackupPreviewDto";
 export type { BoardSwimlaneDto } from "@contracts/generated/BoardSwimlaneDto";
 export type { BoardTaskDto } from "@contracts/generated/BoardTaskDto";
 export type { BoardTasksDto } from "@contracts/generated/BoardTasksDto";
@@ -69,6 +76,7 @@ export type { DependencyPath } from "@contracts/generated/DependencyPath";
 export type { DependencyRequest } from "@contracts/generated/DependencyRequest";
 export type { DetailsResponse } from "@contracts/generated/DetailsResponse";
 export type { ErrorResponse } from "@contracts/generated/ErrorResponse";
+export type { ExportRequest } from "@contracts/generated/ExportRequest";
 export type { GoalDto } from "@contracts/generated/GoalDto";
 export type { HealthResponse } from "@contracts/generated/HealthResponse";
 export type { IterationDto } from "@contracts/generated/IterationDto";
@@ -110,6 +118,44 @@ export type { WipLaneDto } from "@contracts/generated/WipLaneDto";
 export type { WipStatusDto } from "@contracts/generated/WipStatusDto";
 
 export const REQUEST_ID_HEADER = "X-Request-Id";
+
+export const exportRequestSchema = z.strictObject({
+  projectIds: z
+    .array(z.uuidv7())
+    .min(1)
+    .max(100)
+    .refine((ids) => new Set(ids).size === ids.length)
+    .optional(),
+  includeAttachments: z.boolean().optional(),
+}) satisfies z.ZodType<ExportRequest>;
+
+export const backupPasswordRequestSchema = z.strictObject({
+  password: z
+    .string()
+    .min(1)
+    .max(2048)
+    .refine((value) => Array.from(value).length <= 1024),
+}) satisfies z.ZodType<BackupPasswordRequest>;
+
+export const backupSchema = z
+  .strictObject({
+    id: z.uuidv7(),
+    status: z.enum(["queued", "running", "ready", "failed"]),
+    sizeBytes: z.int().positive().max(1_073_741_824).nullable(),
+  })
+  .refine(
+    (row) => (row.status === "ready") === (row.sizeBytes !== null)
+  ) satisfies z.ZodType<BackupDto>;
+
+export const backupPreviewSchema = z.strictObject({
+  version: z.literal(1),
+  createdAt: z.iso.datetime({ offset: true }),
+  projects: z.uint32(),
+  goals: z.uint32(),
+  tasks: z.uint32(),
+  subtasks: z.uint32(),
+  attachments: z.uint32(),
+}) satisfies z.ZodType<BackupPreviewDto>;
 
 export const providerChatRequestSchema = z.strictObject({
   model: z.string().regex(/^[a-zA-Z0-9._:/-]{1,128}$/),

@@ -89,6 +89,63 @@ async fn empty(router: &Router, builder: Builder) -> Reply {
 }
 
 #[tokio::test]
+async fn browser_backups_require_one_matching_owner_after_authentication() {
+    let (router, setup, _) = browser(false).await;
+    let registered = register(&router, &setup).await;
+    let (cookie, token) = session(&registered);
+    let owner = registered.body["data"]["user"]["id"]
+        .as_str()
+        .expect("owner");
+    let other = uuid::Uuid::now_v7().to_string();
+    for (method, suffix) in [
+        ("POST", ""),
+        ("POST", "/preview"),
+        ("POST", "/merge"),
+        ("POST", "/preview/encrypted"),
+        ("POST", "/merge/encrypted"),
+        ("GET", "/{id}"),
+        ("GET", "/{id}/download"),
+        ("POST", "/{id}/download"),
+    ] {
+        let path = format!("/api/v1/backups{}", suffix.replace("{id}", &other));
+        let web = format!("/web{path}");
+        let browser = || request(method, &web).header(ORIGIN, SITE).header(CSRF, "1");
+        unauthorized(&empty(&router, browser()).await);
+        let signed_in = || browser().header(COOKIE, cookie);
+        for invalid in [
+            signed_in(),
+            signed_in().header(OWNER, &other),
+            signed_in().header(OWNER, owner).header(OWNER, owner),
+            signed_in().header(OWNER, owner).header(OWNER, &other),
+        ] {
+            let denied = empty(&router, invalid).await;
+            assert_eq!(denied.status, StatusCode::PRECONDITION_FAILED);
+            assert_eq!(denied.body["code"], "ACCOUNT_CHANGED");
+            assert_eq!(denied.headers[CACHE_CONTROL], "private, no-store");
+        }
+
+        // Reaching the disabled storage proves both transports passed the guard.
+        for valid in [
+            signed_in().header(OWNER, owner),
+            request(method, &path).header(AUTHORIZATION, format!("Bearer {token}")),
+        ] {
+            let reply = submit(
+                &router,
+                valid,
+                if method == "POST" && suffix.ends_with("/download") {
+                    json!({"password": "test"})
+                } else {
+                    json!({})
+                },
+            )
+            .await;
+            assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(reply.body["code"], "BACKUPS_UNAVAILABLE");
+        }
+    }
+}
+
+#[tokio::test]
 async fn denied_home_lists_do_not_identify_an_owner() {
     let (router, setup, _) = browser(false).await;
     let registered = register(&router, &setup).await;
