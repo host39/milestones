@@ -174,6 +174,19 @@ impl WorkService {
         self.work.activity(owner, scope, page).await
     }
 
+    pub async fn planning_tasks(
+        &self,
+        owner: Uuid,
+        projects: &[Uuid],
+        goals: &[Uuid],
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<(WorkParent, WorkHeader)>> {
+        if !(1..=50).contains(&projects.len().saturating_add(goals.len())) {
+            return Err(DomainError::validation("Select 1 to 50 projects or goals."));
+        }
+        self.work.planning_tasks(owner, projects, goals, page).await
+    }
+
     pub async fn list(
         &self,
         owner: Uuid,

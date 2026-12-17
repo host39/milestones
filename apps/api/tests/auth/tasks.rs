@@ -17,6 +17,11 @@ pub const THIRD: &str = "\"3\"";
 pub const FOURTH: &str = "\"4\"";
 
 pub async fn anonymous(router: &Router, openapi: &Value) {
+    unauthorized(&read(router, PLANNING, None).await);
+    assert_eq!(
+        openapi["paths"][PLANNING]["get"]["security"],
+        json!([{"bearerAuth":[]} ])
+    );
     unauthorized(&read(router, &format!("{ITEM}/activity"), None).await);
     assert_eq!(
         openapi["paths"][format!("{TEMPLATE}/activity")]["get"]["security"],
@@ -445,4 +450,88 @@ async fn batch(owner: &Client<'_>, other: &Client<'_>) {
     }
     let stale = owner.write("PATCH", &collection, None, patch).await;
     failure(&stale, StatusCode::PRECONDITION_FAILED, "STALE_REVISION");
+}
+
+const PLANNING: &str = "/api/v1/planning/tasks";
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn planning_tasks_are_owner_scoped_and_paginated(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let first = project(&owner).await;
+    let second = project(&owner).await;
+    let private = project(&other).await;
+    create_item(
+        &owner,
+        &format!("{first}/tasks"),
+        FIRST,
+        json!({"title":"Dated", "start":"2028-02-01"}),
+    )
+    .await;
+    create_item(
+        &owner,
+        &format!("{second}/tasks"),
+        FIRST,
+        json!({"title":"Undated"}),
+    )
+    .await;
+    create_item(
+        &other,
+        &format!("{private}/tasks"),
+        FIRST,
+        json!({"title":"Private"}),
+    )
+    .await;
+
+    let first = project_id(&first);
+    let second = project_id(&second);
+    let private = project_id(&private);
+    let path = format!("{PLANNING}?projectIds={first},{second},{private}");
+    let all = owner.get(&path).await;
+    assert_eq!(all.status, StatusCode::OK);
+    assert_eq!(all.body["total"], 2);
+    let items = all.body["items"].as_array().expect("task page");
+    assert!(
+        items
+            .iter()
+            .any(|item| item["title"] == "Undated" && item["start"].is_null())
+    );
+    let page = owner.get(&format!("{path}&limit=1&offset=1")).await;
+    assert_eq!(page.body, json!({"items":[items[1]], "total":2}));
+    assert_planning_selectors(&owner, first, private).await;
+}
+
+fn project_id(path: &str) -> &str {
+    path.rsplit('/').next().expect("project path")
+}
+
+async fn assert_planning_selectors(owner: &Client<'_>, project: &str, private: &str) {
+    for path in [
+        PLANNING.to_owned(),
+        format!("{PLANNING}?projectIds="),
+        format!("{PLANNING}?projectIds={project},{project}"),
+        format!("{PLANNING}?projectIds=invalid"),
+        format!("{PLANNING}?projectIds={project}&limit=0"),
+    ] {
+        failure(
+            &owner.get(&path).await,
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+        );
+    }
+    let hidden = owner.get(&format!("{PLANNING}?projectIds={private}")).await;
+    let missing = owner
+        .get(&format!("{PLANNING}?projectIds={}", Uuid::now_v7()))
+        .await;
+    assert_eq!(hidden.status, StatusCode::OK);
+    assert_eq!(hidden.body, json!({"items":[], "total":0}));
+    assert_eq!(hidden.body, missing.body);
 }

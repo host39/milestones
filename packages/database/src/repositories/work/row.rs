@@ -3,7 +3,17 @@ use milestones_core::{
     WorkFields, WorkHeader,
 };
 
+use uuid::Uuid;
+
 use crate::repositories::record::HeaderRow;
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct PlanningRow {
+    pub(crate) project_id: Uuid,
+    pub(crate) parent_id: Option<Uuid>,
+    #[sqlx(flatten)]
+    pub(crate) item: WorkRow,
+}
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct WorkRow {

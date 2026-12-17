@@ -18,6 +18,7 @@ mod iterations;
 mod jobs;
 mod labels;
 mod ordering;
+mod planning;
 mod progress;
 mod projects;
 mod search;
@@ -70,6 +71,7 @@ pub fn router(
                 .merge(backups::router())
                 .merge(changes)
                 .merge(dependencies::router())
+                .merge(planning::router())
                 .merge(progress::router())
                 .merge(projects::router())
                 .merge(search::router())
