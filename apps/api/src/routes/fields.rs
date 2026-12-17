@@ -30,6 +30,7 @@ fn dto(field: &ProjectField) -> FieldDto {
         field_type: match field.field_type() {
             FieldType::Text => FieldTypeDto::Text,
             FieldType::Number => FieldTypeDto::Number,
+            FieldType::SingleSelect => FieldTypeDto::SingleSelect,
             FieldType::Date => FieldTypeDto::Date,
         },
         unit: field.unit().map(str::to_owned),
@@ -119,6 +120,7 @@ async fn create(
                 field_type: match input.field_type {
                     FieldTypeDto::Text => FieldType::Text,
                     FieldTypeDto::Number => FieldType::Number,
+                    FieldTypeDto::SingleSelect => FieldType::SingleSelect,
                     FieldTypeDto::Date => FieldType::Date,
                 },
                 unit: input.unit,

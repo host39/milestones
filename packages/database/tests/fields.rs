@@ -4,7 +4,7 @@ use crate::common::{TestResult, owners};
 use jiff::Timestamp;
 use milestones_core::{
     ActivityAction, DomainResult, Edit, FieldChange, FieldPatch, FieldService, FieldType,
-    FieldValue, GoalService, NewField, PaginationOptions, ProjectField, ProjectFields,
+    FieldValue, GoalService, NewField, OptionInput, PaginationOptions, ProjectField, ProjectFields,
     ProjectHeader, ProjectPatch, ProjectService, Record, WorkFields, WorkParent, WorkScope,
     WorkService,
 };
@@ -278,6 +278,12 @@ async fn sqlite_fields() -> TestResult {
     )
     .execute(&pool)
     .await?;
+    sqlx::query(
+        "CREATE TRIGGER fail_option BEFORE INSERT ON project_field_options
+         WHEN NEW.name = 'Fail' BEGIN SELECT RAISE(ABORT, 'test rollback'); END",
+    )
+    .execute(&pool)
+    .await?;
     let projects = ProjectService::new(
         Arc::new(SqliteProjectRepository::new(pool.clone())),
         Arc::new(GoalService::new(Arc::new(SqliteGoalRepository::new(
@@ -287,6 +293,14 @@ async fn sqlite_fields() -> TestResult {
     let fields = FieldService::new(Arc::new(SqliteFieldRepository::new(pool.clone())));
     let work = WorkService::new(Arc::new(SqliteWorkRepository::new(pool.clone())));
     values(
+        &projects,
+        &fields,
+        &work,
+        Uuid::from_u128(1),
+        Uuid::from_u128(2),
+    )
+    .await?;
+    select_fields(
         &projects,
         &fields,
         &work,
@@ -314,6 +328,11 @@ async fn postgres_fields(pool: PgPool) -> TestResult {
     )
     .execute(&pool)
     .await?;
+    sqlx::query(
+        "ALTER TABLE project_field_options ADD CONSTRAINT fail_option CHECK (name <> 'Fail')",
+    )
+    .execute(&pool)
+    .await?;
     let projects = ProjectService::new(
         Arc::new(PgProjectRepository::new(pool.clone())),
         Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
@@ -323,6 +342,7 @@ async fn postgres_fields(pool: PgPool) -> TestResult {
     let fields = FieldService::new(Arc::new(PgFieldRepository::new(pool.clone())));
     let work = WorkService::new(Arc::new(PgWorkRepository::new(pool.clone())));
     values(&projects, &fields, &work, owner, other).await?;
+    select_fields(&projects, &fields, &work, owner, other).await?;
     let id = lifecycle(projects, fields, owner, other).await?;
     assert_eq!(
         sqlx::query_scalar::<_, i64>(TOMBSTONE)
@@ -647,5 +667,270 @@ async fn assert_archived_values(
             .revision(),
         update.expected_revision
     );
+    Ok(())
+}
+
+fn choice(id: Option<Uuid>, name: &str) -> OptionInput {
+    OptionInput {
+        id,
+        name: name.to_owned(),
+        color: [245, 112, 1],
+        description: "Team".into(),
+    }
+}
+
+async fn select_fields(
+    projects: &ProjectService,
+    fields: &FieldService,
+    work: &WorkService,
+    owner: Uuid,
+    other: Uuid,
+) -> DomainResult<()> {
+    let project = projects
+        .create(
+            owner,
+            None,
+            at(0),
+            None,
+            ProjectFields {
+                title: "Select".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let id = project.id();
+    let parent = WorkParent::Project(id);
+    let task = work
+        .create(
+            parent,
+            edit(project.record(), 1),
+            None,
+            WorkFields {
+                title: "Task".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let current = projects.get(owner, id).await?;
+    let field = fields
+        .create(edit(current.record(), 2), input(FieldType::SingleSelect))
+        .await?;
+    let current = projects.get(owner, id).await?;
+    let second = fields
+        .create(edit(current.record(), 2), input(FieldType::SingleSelect))
+        .await?;
+    let (edit_options, a, b) = prepare_options(fields, id, &field, other).await?;
+    let set = edit(task.record(), 4);
+    select_and_reorder(fields, id, &second, edit_options, set, a, b).await?;
+    remove_options(fields, work, id, edit_options, set, a, b).await?;
+    let current = projects.get(owner, id).await?;
+    projects
+        .update(
+            edit(current.record(), 10),
+            ProjectPatch {
+                archived: Some(true),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let add = Edit {
+        expected_revision: 5,
+        ..edit(field.record(), 11)
+    };
+    assert_eq!(
+        fields
+            .replace_options(id, add, vec![choice(None, "A")])
+            .await
+            .unwrap_err()
+            .code(),
+        "PROJECT_ARCHIVED"
+    );
+    assert_eq!(fields.options(owner, id, field.id()).await?, (5, vec![]));
+    Ok(())
+}
+
+async fn prepare_options(
+    fields: &FieldService,
+    id: Uuid,
+    field: &ProjectField,
+    other: Uuid,
+) -> DomainResult<(Edit, Uuid, Uuid)> {
+    let owner = field.record().owner();
+    let first = edit(field.record(), 3);
+    assert_eq!(fields.options(owner, id, field.id()).await?, (1, vec![]));
+    assert_eq!(
+        fields
+            .options(other, id, field.id())
+            .await
+            .unwrap_err()
+            .code(),
+        "ENTITY_NOT_FOUND"
+    );
+    let (revision, options) = fields
+        .replace_options(id, first, vec![choice(None, " A "), choice(None, "B")])
+        .await?;
+    assert_eq!(revision, 2);
+    let a = options[0].id;
+    let b = options[1].id;
+    assert_eq!(options[0].name, "A");
+    assert_eq!(
+        fields.options(owner, id, field.id()).await?,
+        (revision, options)
+    );
+    assert_eq!(
+        fields
+            .replace_options(id, first, vec![])
+            .await
+            .unwrap_err()
+            .code(),
+        "STALE_REVISION"
+    );
+    let edit_options = Edit {
+        expected_revision: revision,
+        ..first
+    };
+    let unchanged = fields
+        .replace_options(
+            id,
+            edit_options,
+            vec![choice(Some(a), "A"), choice(Some(b), "B")],
+        )
+        .await?;
+    assert_eq!(unchanged.0, revision);
+    // The revision update and retirement of existing positions precede this failing insert.
+    let error = fields
+        .replace_options(id, edit_options, vec![choice(None, "Fail")])
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "INTERNAL_ERROR");
+    assert_eq!(fields.options(owner, id, field.id()).await?, unchanged);
+    Ok((edit_options, a, b))
+}
+
+async fn select_and_reorder(
+    fields: &FieldService,
+    id: Uuid,
+    second: &ProjectField,
+    edit_options: Edit,
+    set: Edit,
+    a: Uuid,
+    b: Uuid,
+) -> DomainResult<()> {
+    let selected = FieldValue::SingleSelect(a);
+
+    assert_eq!(
+        fields
+            .set_value(id, second.id(), set, Some(&selected))
+            .await
+            .unwrap_err()
+            .code(),
+        "ENTITY_NOT_FOUND"
+    );
+    assert_eq!(
+        fields
+            .replace_options(id, edit(second.record(), 4), vec![choice(Some(a), "A")])
+            .await
+            .unwrap_err()
+            .code(),
+        "VALIDATION_ERROR"
+    );
+    assert_eq!(
+        fields
+            .set_value(id, edit_options.id, set, Some(&selected))
+            .await?,
+        2
+    );
+    assert_eq!(
+        fields
+            .replace_options(id, edit_options, vec![])
+            .await
+            .unwrap_err()
+            .code(),
+        "OPTION_IN_USE"
+    );
+    let (changed, reordered) = fields
+        .replace_options(
+            id,
+            edit_options,
+            vec![choice(Some(b), "B"), choice(Some(a), "Renamed")],
+        )
+        .await?;
+    assert_eq!(changed, 3);
+    assert_eq!(reordered[1].id, a);
+    assert_eq!(
+        fields.options(set.owner, id, edit_options.id).await?,
+        (changed, reordered)
+    );
+    assert_eq!(
+        fields.value(set.owner, id, set.id, edit_options.id).await?,
+        (2, Some(selected))
+    );
+    Ok(())
+}
+
+async fn remove_options(
+    fields: &FieldService,
+    work: &WorkService,
+    id: Uuid,
+    first: Edit,
+    set: Edit,
+    a: Uuid,
+    b: Uuid,
+) -> DomainResult<()> {
+    let selected = FieldValue::SingleSelect(a);
+    let clear = Edit {
+        expected_revision: 2,
+        at: at(5),
+        ..set
+    };
+    assert_eq!(fields.set_value(id, first.id, clear, None).await?, 3);
+    let revision = fields
+        .replace_options(
+            id,
+            Edit {
+                expected_revision: 3,
+                at: at(6),
+                ..first
+            },
+            vec![choice(Some(b), "B")],
+        )
+        .await?
+        .0;
+    assert_eq!(revision, 4);
+    let update = Edit {
+        expected_revision: 3,
+        at: at(7),
+        ..set
+    };
+    assert_eq!(
+        fields
+            .set_value(id, first.id, update, Some(&selected))
+            .await
+            .unwrap_err()
+            .code(),
+        "ENTITY_NOT_FOUND"
+    );
+    fields
+        .set_value(id, first.id, update, Some(&FieldValue::SingleSelect(b)))
+        .await?;
+    work.delete(
+        WorkParent::Project(id),
+        Edit {
+            expected_revision: 4,
+            at: at(8),
+            ..set
+        },
+    )
+    .await?;
+    let remove = Edit {
+        expected_revision: 4,
+        at: at(9),
+        ..first
+    };
+    assert_eq!(
+        fields.replace_options(id, remove, vec![]).await?,
+        (5, vec![])
+    );
+    assert_eq!(fields.options(set.owner, id, first.id).await?, (5, vec![]));
     Ok(())
 }

@@ -77,6 +77,11 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
+        name: "project_field_options",
+        summary: "Ordered choices for single-select project fields",
+        omitted_columns: &[],
+    },
+    TableDoc {
         name: "project_views",
         summary: "Ordered saved task views for each project",
         omitted_columns: &[],

@@ -53,7 +53,7 @@ macro_rules! value {
     ($date:literal) => {
         concat!(
             "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision, f.field_type,
-                    v.text_value, v.number_value, ", $date, " AS date_value
+                    v.text_value, v.number_value, v.option_id, ", $date, " AS date_value
              FROM work_items w JOIN records r USING (owner_id, id, kind)
              JOIN records p ON p.id = w.project_id AND p.owner_id = w.owner_id AND p.kind = 'project'
              JOIN project_fields f ON f.owner_id = w.owner_id AND f.project_id = w.project_id AND f.id = $4
@@ -73,11 +73,11 @@ macro_rules! value_queries {
             pub(crate) const LOCK_VALUE: &'static str = concat!(value!($date),$lock);
             pub(crate) const SET_VALUE: &'static str = concat!(
                 "INSERT INTO task_field_values
-                    (owner_id,project_id,task_id,field_id,field_type,text_value,number_value,date_value)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,", $bind, ")
+                    (owner_id,project_id,task_id,field_id,field_type,text_value,number_value,date_value,option_id)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,", $bind, ",$9)
                  ON CONFLICT (owner_id,project_id,task_id,field_id) DO UPDATE SET
                     text_value = excluded.text_value, number_value = excluded.number_value,
-                    date_value = excluded.date_value"
+                    date_value = excluded.date_value, option_id = excluded.option_id"
             );
         }
     };
@@ -106,3 +106,32 @@ pub(crate) const MEMBERSHIP_ACTIVITY: &str =
 pub(crate) const VALUE_ACTIVITY: &str =
     "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, custom_fields)
      VALUES ($1, $2, 'task', $1, $3, $4, TRUE)";
+
+pub(crate) const OPTIONS: &str = "SELECT o.id, o.name, o.color, o.description,
+        EXISTS (SELECT 1 FROM task_field_values v
+            JOIN records r ON r.owner_id = v.owner_id AND r.id = v.task_id AND r.kind = 'task'
+            WHERE v.owner_id = o.owner_id AND v.project_id = o.project_id
+              AND v.field_id = o.field_id AND v.option_id = o.id AND r.deleted_at IS NULL) AS in_use
+     FROM project_field_options o WHERE owner_id = $1 AND project_id = $2 AND field_id = $3
+       AND sort_order IS NOT NULL ORDER BY sort_order";
+
+pub(crate) const OPTION: &str =
+    "SELECT EXISTS (SELECT 1 FROM project_field_options
+     WHERE owner_id = $1 AND project_id = $2 AND field_id = $3 AND id = $4 AND sort_order IS NOT NULL)";
+
+// Vacate positions before assigning the full new order, including arbitrary swaps.
+pub(crate) const RETIRE: &str = "UPDATE project_field_options SET sort_order = NULL
+     WHERE owner_id = $1 AND project_id = $2 AND field_id = $3 AND sort_order IS NOT NULL";
+
+pub(crate) const INSERT_OPTIONS: &str = "INSERT INTO project_field_options (owner_id,project_id,field_id,id,sort_order,name,color,description) ";
+
+pub(crate) const UPDATE_OPTIONS: &str =
+    " ON CONFLICT (owner_id,project_id,field_id,id) DO UPDATE SET
+        sort_order = excluded.sort_order, name = excluded.name,
+        color = excluded.color, description = excluded.description";
+
+pub(crate) const PRUNE: &str = "DELETE FROM project_field_options
+     WHERE owner_id = $1 AND project_id = $2 AND field_id = $3 AND sort_order IS NULL
+       AND NOT EXISTS (SELECT 1 FROM task_field_values v
+          WHERE v.owner_id = $1 AND v.project_id = $2 AND v.field_id = $3
+            AND v.option_id = project_field_options.id)";

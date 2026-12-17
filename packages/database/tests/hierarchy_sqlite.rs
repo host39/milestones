@@ -177,7 +177,7 @@ async fn sqlite_baseline_can_migrate_and_revert_a_populated_hierarchy_twice() ->
                             'immutable_activity_replace', 'owner_changes', 'owner_record_inserted', 'owner_record_changed',
                             'search_documents', 'search_index', 'forget_document',
                             'index_document', 'unindex_document', 'reindex_document',
-                            'project_fields', 'project_fields_order_idx',
+                            'project_fields', 'project_fields_order_idx', 'project_field_options',
                             'project_views', 'project_views_order_idx',
                             'task_field_values', 'task_field_values_field_idx',
                             'view_task_order', 'view_task_order_task_idx',

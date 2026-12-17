@@ -106,7 +106,7 @@ CREATE TABLE project_fields (
   project_id uuid NOT NULL,
   kind       text NOT NULL DEFAULT 'project_field' CHECK (kind = 'project_field'),
   title      text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 160 AND btrim(title) <> ''),
-  field_type text NOT NULL CHECK (field_type IN ('text', 'number', 'date')),
+  field_type text NOT NULL CHECK (field_type IN ('text', 'number', 'date', 'single_select')),
   unit       text CHECK (unit IS NULL OR field_type = 'number' AND char_length(unit) BETWEEN 1 AND 16 AND btrim(unit) <> ''),
   UNIQUE (owner_id, project_id, id, field_type),
   FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
@@ -114,6 +114,23 @@ CREATE TABLE project_fields (
 );
 
 CREATE INDEX project_fields_order_idx ON project_fields (owner_id, project_id, sort_order, id);
+
+-- A retired option keeps its ID only while a deleted task still refers to it.
+CREATE TABLE project_field_options (
+  sort_order INTEGER CHECK (sort_order BETWEEN 0 AND 31),
+  color INTEGER NOT NULL CHECK (color BETWEEN 0 AND 16777215),
+  owner_id uuid NOT NULL,
+  project_id uuid NOT NULL,
+  field_id uuid NOT NULL,
+  id uuid NOT NULL,
+  field_type TEXT NOT NULL DEFAULT 'single_select' CHECK (field_type = 'single_select'),
+  name TEXT NOT NULL CHECK (char_length(name) BETWEEN 1 AND 64 AND trim(name) <> ''),
+  description TEXT NOT NULL CHECK (char_length(description) <= 256),
+  PRIMARY KEY (owner_id, project_id, field_id, id),
+  UNIQUE (owner_id, project_id, field_id, sort_order),
+  FOREIGN KEY (owner_id, project_id, field_id, field_type)
+    REFERENCES project_fields (owner_id, project_id, id, field_type)
+);
 
 CREATE TABLE project_views (
   sort_order bigint NOT NULL CHECK (sort_order BETWEEN 0 AND 4294967295),
@@ -174,12 +191,16 @@ CREATE TABLE task_field_values (
   project_id   uuid NOT NULL,
   task_id      uuid NOT NULL,
   field_id     uuid NOT NULL,
+  option_id    uuid,
   task_kind    text NOT NULL DEFAULT 'task' CHECK (task_kind = 'task'),
   field_type   text NOT NULL,
   text_value   text CHECK (char_length(text_value) <= 4096),
+  CHECK ((field_type = 'single_select') = (option_id IS NOT NULL)),
   CHECK ((field_type = 'text') = (text_value IS NOT NULL)),
   CHECK ((field_type = 'number') = (number_value IS NOT NULL)),
   CHECK ((field_type = 'date') = (date_value IS NOT NULL)),
+  FOREIGN KEY (owner_id, project_id, field_id, option_id)
+    REFERENCES project_field_options (owner_id, project_id, field_id, id),
   PRIMARY KEY (owner_id, project_id, task_id, field_id),
   FOREIGN KEY (owner_id, project_id, task_id, task_kind)
     REFERENCES work_items (owner_id, project_id, id, kind),
@@ -187,7 +208,7 @@ CREATE TABLE task_field_values (
     REFERENCES project_fields (owner_id, project_id, id, field_type)
 );
 
-CREATE INDEX task_field_values_field_idx ON task_field_values (owner_id, project_id, field_id);
+CREATE INDEX task_field_values_field_idx ON task_field_values (owner_id, project_id, field_id, option_id);
 
 CREATE TABLE view_task_order (
   rank       bigint NOT NULL,
