@@ -1,7 +1,14 @@
 package app.milestones;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.DocumentsContract;
+import androidx.activity.result.ActivityResult;
 import androidx.appcompat.app.AppCompatActivity;
+import app.tauri.annotation.ActivityCallback;
 import app.tauri.annotation.Command;
 import app.tauri.annotation.InvokeArg;
 import app.tauri.annotation.TauriPlugin;
@@ -10,8 +17,10 @@ import app.tauri.plugin.Invoke;
 import app.tauri.plugin.JSObject;
 import app.tauri.plugin.Plugin;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
@@ -22,7 +31,11 @@ public final class ReaderPlugin extends Plugin {
     // All activities share one ordered queue. Sign-out invalidates even a half-finished login.
     private static final ThreadPoolExecutor queue = new ThreadPoolExecutor(
             1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(8));
+    private static final ThreadPoolExecutor files = new ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS, new SynchronousQueue<>());
     private static String pending;
+    private Backup picker;
+    private long request;
     private final SessionStore store;
     private volatile Channel channel;
     private volatile boolean paused;
@@ -54,6 +67,8 @@ public final class ReaderPlugin extends Plugin {
 
     @Override
     public void onDestroy(AppCompatActivity activity) {
+        picker = null;
+        Backup.reset();
         channel = null;
         Changes.stop(null);
     }
@@ -103,7 +118,9 @@ public final class ReaderPlugin extends Plugin {
         try {
             queue.execute(() -> {
                 try {
-                    invoke.resolve(action.run(invoke.getArgs()));
+                    // Document commands complete later, after the picker or file worker returns.
+                    JSObject result = action.run(invoke.getArgs());
+                    if (result != null) invoke.resolve(result);
                 } catch (Server.Failure failure) {
                     if ("DENIED".equals(failure.code)) {
                         Changes.stop(null);
@@ -255,12 +272,16 @@ public final class ReaderPlugin extends Plugin {
     }
 
     static JSObject row(Session session, JSONObject item, String project) throws Exception {
+        return row(session, item, project, false);
+    }
+
+    private static JSObject row(Session session, JSONObject item, String project, boolean archived) throws Exception {
         JSObject row = new JSObject();
         if (project != null) {
             if (!project.equals(item.get("projectId")) || !JSONObject.NULL.equals(item.get("parentTaskId")))
                 throw new Server.Failure("RESPONSE");
             row.put("revision", text(item, "revision", 19));
-        } else if (!Boolean.FALSE.equals(item.get("archived"))) {
+        } else if (!Boolean.valueOf(archived).equals(item.get("archived"))) {
             throw new Server.Failure("RESPONSE");
         }
         for (String key : new String[]{"id", "title", "status", "end"}) {
@@ -282,7 +303,9 @@ public final class ReaderPlugin extends Plugin {
         boolean tasks = route == Server.Route.TASKS;
         String project = tasks ? text(args, "project", 36) : null;
         String goal = route == Server.Route.PROJECTS && args.has("goal") ? text(args, "goal", 36) : null;
-        JSONObject page = new JSONObject(server.page(route, session, project, args.getInt("offset"), goal));
+        boolean archived = args.has("archived");
+        if (archived && !Boolean.TRUE.equals(args.get("archived"))) throw new Server.Failure("INVALID");
+        JSONObject page = new JSONObject(server.page(route, session, project, args.getInt("offset"), goal, archived));
         session.check(server.origin, session.owner);
         JSONArray items = page.getJSONArray("items");
         if (items.length() > 20) throw new Server.Failure("RESPONSE");
@@ -291,7 +314,7 @@ public final class ReaderPlugin extends Plugin {
             JSONObject item = items.getJSONObject(i);
             if (goal != null && !(goal.equals("unassigned") ? JSONObject.NULL.equals(item.get("goalId"))
                     : goal.equals(item.get("goalId")))) throw new Server.Failure("RESPONSE");
-            rows.put(route == Server.Route.GOALS ? goal(session, item) : row(session, item, project));
+            rows.put(route == Server.Route.GOALS ? goal(session, item) : row(session, item, project, archived));
         }
         return new JSObject().put("items", rows).put("total", page.getInt("total"));
     }
@@ -561,6 +584,160 @@ public final class ReaderPlugin extends Plugin {
             result.put(field, session.display(value));
         }
         return result;
+    }
+
+    private Backup backup(JSONObject args) throws Exception {
+        Server server = selected(args);
+        return new Backup(server, session(server, args));
+    }
+
+    @Command
+    public void backupStart(Invoke invoke) {
+        run(invoke, args -> BackupRequest.job(backup(args), null, BackupRequest.selection(args)));
+    }
+
+    @Command
+    public void backupStatus(Invoke invoke) {
+        run(invoke, args -> BackupRequest.job(backup(args), text(args, "id", 36), null));
+    }
+
+    @Command
+    public void backupSave(Invoke invoke) {
+        pick(invoke, true);
+    }
+
+    @Command
+    public void backupPreview(Invoke invoke) {
+        pick(invoke, false);
+    }
+
+    private void pick(Invoke invoke, boolean save) {
+        long started = lifecycle;
+        run(invoke, args -> {
+            Backup backup = backup(args);
+            boolean encrypted = BackupRequest.password(args) != null;
+            Intent intent = new Intent(save ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE);
+            if (save) {
+                Server.record(text(args, "id", 36));
+                BackupRequest.size(args);
+                intent.setType(encrypted ? "application/octet-stream" : "application/zip");
+                intent.putExtra(Intent.EXTRA_TITLE, "milestones-backup.zip" + (encrypted ? ".age" : ""));
+            } else {
+                intent.setType("*/*");
+            }
+            new Handler(Looper.getMainLooper()).post(() -> {
+                if (picker != null || paused || started != lifecycle || presentingActivity(invoke) == null) {
+                    invoke.reject("Reader busy", "BUSY");
+                    return;
+                }
+                try {
+                    backup.check();
+                    picker = backup;
+                    request = invoke.getId();
+                    startActivityForResult(invoke, intent, save ? "saveDocument" : "openDocument");
+                } catch (Exception unavailable) {
+                    picker = null;
+                    invoke.reject("Picker unavailable", "UNAVAILABLE");
+                }
+            });
+            return null;
+        });
+    }
+
+    @ActivityCallback
+    private void saveDocument(Invoke invoke, ActivityResult result) {
+        document(invoke, result, true);
+    }
+
+    @ActivityCallback
+    private void openDocument(Invoke invoke, ActivityResult result) {
+        document(invoke, result, false);
+    }
+
+    private void document(Invoke invoke, ActivityResult result, boolean save) {
+        Backup backup = picker;
+        if (backup == null || request != invoke.getId()) return;
+        picker = null;
+        if (result.getResultCode() != Activity.RESULT_OK) {
+            invoke.reject("Picker cancelled", "CANCELLED");
+            return;
+        }
+        Activity activity = presentingActivity(invoke);
+        Intent data = result.getData();
+        Uri uri = data == null ? null : data.getData();
+        if (activity == null || uri == null || !"content".equals(uri.getScheme())) {
+            invoke.reject("Document unavailable", "INVALID");
+            return;
+        }
+        BackupDocument document = new BackupDocument(activity.getContentResolver(), uri);
+        transfer(invoke, backup, document, () -> {
+            if (!DocumentsContract.isDocumentUri(activity, uri)) throw new Server.Failure("INVALID");
+            JSONObject args = invoke.getArgs();
+            String password = BackupRequest.password(args);
+            if (save) {
+                backup.save(text(args, "id", 36), BackupRequest.size(args),
+                        password == null ? null : new JSONObject().put("password", password).toString(),
+                        document::write);
+                return new JSObject();
+            }
+            try (InputStream input = document.read()) {
+                return backup.preview(activity.getCacheDir(), input, password, (handle, body) ->
+                        new JSObject().put("handle", handle).put("preview", BackupRequest.summary(body)));
+            }
+        });
+    }
+
+    private void transfer(Invoke invoke, Backup backup, BackupDocument document, Backup.Action<JSObject> action) {
+        try {
+            files.execute(() -> {
+                try {
+                    JSObject result = backup.transfer(action, () -> {
+                        invoke.reject("Transfer interrupted", "UNAVAILABLE");
+                        if (document != null) document.cancel();
+                    });
+                    if (!backup.cancelled()) invoke.resolve(result);
+                } catch (Server.Failure failure) {
+                    if (backup.cancelled()) return;
+                    if ("DENIED".equals(failure.code)) {
+                        // Serialize revocation with sign-in. Never clear a replacement session.
+                        run(invoke, args -> {
+                            backup.check();
+                            throw failure;
+                        });
+                    } else {
+                        invoke.reject("Transfer failed", failure.code);
+                    }
+                } catch (Exception unavailable) {
+                    if (!backup.cancelled()) invoke.reject("Transfer failed", "UNAVAILABLE");
+                }
+            });
+        } catch (RejectedExecutionException busy) {
+            invoke.reject("Reader busy", "BUSY");
+        }
+    }
+
+    @Command
+    public void backupMerge(Invoke invoke) {
+        long started = lifecycle;
+        run(invoke, args -> {
+            Backup backup = backup(args);
+            String handle = text(args, "handle", 36);
+            String password = BackupRequest.password(args);
+            transfer(invoke, backup, null, () -> {
+                if (paused || started != lifecycle) throw new Server.Failure("BUSY");
+                return BackupRequest.summary(backup.merge(handle, password));
+            });
+            return null;
+        });
+    }
+
+    @Command
+    public void backupDiscard(Invoke invoke) {
+        run(invoke, args -> {
+            backup(args).discard(text(args, "handle", 36));
+            return new JSObject();
+        });
     }
 
     @Command

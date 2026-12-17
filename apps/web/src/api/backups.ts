@@ -53,16 +53,25 @@ function wait(signal: AbortSignal) {
 export async function prepareBackup(options: Request, selection: ExportRequest) {
   const body = exportRequestSchema.parse(selection);
   const started = await request("", { ...options, body }, 202);
-  let current = job.parse(await started.json()).data;
-  const id = current.id;
+  return awaitBackup(options.signal, job.parse(await started.json()).data, async (id) => {
+    const response = await request(`/${id}`, options);
+    return job.parse(await response.json()).data;
+  });
+}
+
+export async function awaitBackup(
+  signal: AbortSignal,
+  started: BackupDto,
+  status: (id: string) => Promise<BackupDto>
+) {
+  let current = started;
   for (let count = 0; current.status !== "ready"; count++) {
     if (current.status === "failed")
       throw new BackupError("The server couldn’t create this backup.");
     if (count === 90) throw new BackupError("The backup is still running. Check again later.");
-    await wait(options.signal);
-    const response = await request(`/${id}`, options);
-    current = job.parse(await response.json()).data;
-    if (current.id !== id) throw new Error("Unexpected backup ID");
+    await wait(signal);
+    current = await status(started.id);
+    if (current.id !== started.id) throw new Error("Unexpected backup ID");
   }
   return current;
 }

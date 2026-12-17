@@ -555,6 +555,7 @@ test.describe("Android account menu", () => {
     const theme = settings.getByLabel("Theme");
     const density = settings.getByLabel("Density");
     await open();
+    await expect(settings.getByRole("button", { name: /Backup/ })).toHaveCount(0);
     await expect(theme).toHaveValue("System");
     await expect(density).toHaveValue("Compact");
     await theme.selectOption("Dark");
@@ -2408,4 +2409,286 @@ test("Android drops a visible Board when an interrupted read reports session den
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(page.getByText(account.displayName)).toHaveCount(0);
   await expect(grip).toHaveCount(0);
+});
+
+test.describe("Android backups", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  const scope = { origin, owner };
+  const job = { id: task.id, status: "ready", sizeBytes: 8192 };
+  const handle = "7a45fb3e-31ae-47bc-959c-4cbcbf357233";
+  const preview = {
+    version: 1,
+    createdAt: "2026-02-01T00:00:00Z",
+    projects: 2,
+    goals: 1,
+    tasks: 31,
+    subtasks: 4,
+    attachments: 7,
+  };
+  const pick = "Choose and Preview Backup";
+
+  async function open(
+    page: Page,
+    mode: "Download" | "Import",
+    respond: (command: string, args: Record<string, string>) => unknown,
+    restore: () => unknown = () => account
+  ) {
+    const rows = Array.from({ length: 21 }, (_, i) => ({
+      ...project,
+      id: project.id.slice(0, -2) + String(i + 10),
+      title: `Project ${i + 1}`,
+    }));
+    await bridge(page, (name, args) => {
+      if (name === "plugin:reader|restore") return restore();
+      if (name === "plugin:reader|projects") {
+        if (args.archived) {
+          expect(args).toEqual({ ...scope, offset: 0, archived: true });
+          return { items: [{ ...project, title: "Old Project" }], total: 1 };
+        }
+        const offset = Number(args.offset);
+        return { items: rows.slice(offset, offset + 20), total: rows.length };
+      }
+      return respond(name.replace("plugin:reader|backup_", ""), args);
+    });
+    await page.goto("/");
+    await accountMenu(page).tap();
+    await page.getByRole("button", { name: "Settings", exact: true }).tap();
+    await page.getByRole("button", { name: `${mode} Backup` }).tap();
+    return rows;
+  }
+
+  test("selects across pages and saves a password-protected download after polling the same job", async ({
+    page,
+  }) => {
+    const calls: unknown[] = [];
+    const rows = await open(page, "Download", (name, args) => {
+      calls.push([name, args]);
+      if (name === "start") return { ...job, status: "queued", sizeBytes: null };
+      if (name === "status") return job;
+      return {};
+    });
+    await expect(page.getByLabel("Include Attachments")).toBeChecked();
+    await page.getByLabel("Include Attachments").uncheck();
+    await page.getByLabel("Scope").selectOption("selected");
+    await expect(page.getByText("Prepare Backup")).toBeDisabled();
+    await page.getByLabel("Project 1", { exact: true }).check();
+    await page.getByRole("dialog").getByText("Next", { exact: true }).tap();
+    await page.getByLabel("Project 21").check();
+    await page.getByLabel("Show Archived Projects").check();
+    await page.getByLabel("Old Project").check();
+    await expect(page.getByText("Projects (3/100)")).toBeVisible();
+    await expect(page.getByText(/unencrypted ZIP replaces/)).toBeVisible();
+    await page.getByText("Prepare Backup").tap();
+    await page.getByLabel("Encrypt Download").check();
+    await page.getByLabel("Backup Password").fill(password);
+    await expect(page.getByText("Download Encrypted ZIP")).toBeDisabled();
+    await page.getByLabel("Confirm Password").fill(password);
+    await page.getByText("Download Encrypted ZIP").tap();
+    await expect(page.getByText("Backup saved.")).toBeVisible();
+    expect(calls).toEqual([
+      [
+        "start",
+        {
+          ...scope,
+          selection: {
+            projectIds: [rows[0].id, rows[20].id, project.id],
+            includeAttachments: false,
+          },
+        },
+      ],
+      ["status", { ...scope, id: job.id }],
+      ["save", { ...scope, id: job.id, sizeBytes: job.sizeBytes, password }],
+    ]);
+  });
+
+  test("never follows a mismatched status response", async ({ page }) => {
+    const calls: unknown[] = [];
+    await open(page, "Download", (name, args) => {
+      calls.push([name, args]);
+      if (name === "start") return { ...job, status: "running", sizeBytes: null };
+      return { ...job, id: project.id };
+    });
+    await page.getByText("Prepare Backup").tap();
+    await expect(page.getByRole("alert")).toContainText("Couldn’t complete");
+    expect(calls).toEqual([
+      ["start", { ...scope, selection: { includeAttachments: true } }],
+      ["status", { ...scope, id: job.id }],
+    ]);
+    await expect(page.getByText("Download ZIP")).toHaveCount(0);
+  });
+
+  test("waits for foreground verification and confirmation before merging the exact preview", async ({
+    page,
+  }) => {
+    const calls: unknown[] = [];
+    const picked = Promise.withResolvers<unknown>();
+    const restored = Promise.withResolvers<unknown>();
+    let checking = false;
+    await open(
+      page,
+      "Import",
+      (name, args) => {
+        calls.push([name, args]);
+        return name === "preview" ? picked.promise : preview;
+      },
+      () => (checking ? restored.promise : account)
+    );
+    await page.getByLabel("Encrypted Backup").check();
+    await expect(page.getByText(pick)).toBeDisabled();
+    await page.getByLabel("Backup Password").fill(password);
+    await page.getByText(pick).tap();
+    await expect.poll(() => calls.length).toBe(1);
+    checking = true;
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    picked.resolve({ handle, preview });
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.evaluate(() => {
+      Reflect.deleteProperty(document, "hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await expect(page.getByText("Backup Preview")).toHaveCount(0);
+    restored.resolve(account);
+    await expect(page.getByText("Backup Preview")).toBeVisible();
+    await expect(page.getByRole("definition")).toHaveText(["2", "1", "31", "4", "7"]);
+    await expect(page.getByText(/Merge into Casey Chen/)).toContainText(origin);
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    expect(calls).toEqual([["preview", { ...scope, password }]]);
+    await page.getByText("Merge Backup").tap();
+    await expect(page.getByText("Backup merged.")).toBeVisible();
+    expect(calls[1]).toEqual(["merge", { ...scope, handle, password }]);
+    expect(calls).toHaveLength(2);
+  });
+
+  test("discards a plain preview on cancel and never exposes a file path", async ({ page }) => {
+    const calls: unknown[] = [];
+    await open(page, "Import", (name, args) => {
+      calls.push([name, args]);
+      return name === "preview" ? { handle, preview } : {};
+    });
+    await page.getByText(pick).tap();
+    await expect(page.getByText("Backup Preview")).toBeVisible();
+    await page.getByRole("button", { name: "Cancel" }).tap();
+    await expect
+      .poll(() => calls)
+      .toEqual([
+        ["preview", scope],
+        ["discard", { ...scope, handle }],
+      ]);
+    await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+  });
+
+  test("rejects malformed counts, discards the file and recovers from a cancelled picker", async ({
+    page,
+  }) => {
+    const calls: string[] = [];
+    await open(page, "Import", (name) => {
+      calls.push(name);
+      if (calls.length === 1) return { code: "CANCELLED" };
+      if (name === "preview") return { handle, preview: { ...preview, attachments: -1 } };
+      return {};
+    });
+    await page.getByText(pick).tap();
+    await expect(page.getByText(pick)).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await page.getByText(pick).tap();
+    await expect(page.getByRole("alert")).toContainText("Couldn’t complete");
+    expect(calls).toEqual(["preview", "preview", "discard"]);
+    await expect(page.getByText("Merge Backup")).toHaveCount(0);
+  });
+
+  test("never retries a merge with an unconfirmed result", async ({ page }) => {
+    const calls: string[] = [];
+    await open(page, "Import", (name) => {
+      calls.push(name);
+      return name === "preview" ? { handle, preview } : { ...preview, tasks: 1 };
+    });
+    await page.getByText(pick).tap();
+    await page.getByText("Merge Backup").tap();
+    await expect(page.getByRole("alert")).toContainText("Couldn’t confirm the import");
+    await expect(page.getByText("Merge Backup")).toHaveCount(0);
+    expect(calls).toEqual(["preview", "merge"]);
+  });
+
+  test("honors a late session denial after the dialog closes", async ({ page }) => {
+    const result = Promise.withResolvers<unknown>();
+    let signedOut = false;
+    await open(
+      page,
+      "Import",
+      () => result.promise,
+      () => (signedOut ? { origin } : account)
+    );
+    await page.getByText(pick).tap();
+    await page.getByText("Stop Waiting").tap();
+    signedOut = true;
+    result.resolve({ code: "DENIED" });
+    await expect(accountMenu(page)).toHaveCount(0);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByLabel("Username")).toBeVisible();
+  });
+
+  test("ignores a stale picker callback after signing out", async ({ page }) => {
+    const result = Promise.withResolvers<unknown>();
+    let restores = 0;
+    await open(
+      page,
+      "Import",
+      (name) => (name === "plugin:reader|logout" ? { origin } : result.promise),
+      () => {
+        restores++;
+        return account;
+      }
+    );
+    await page.getByText(pick).tap();
+    await page.getByText("Stop Waiting").tap();
+    await page.getByRole("button", { name: "Cancel" }).tap();
+    await accountMenu(page).tap();
+    await page.getByRole("button", { name: "Sign Out" }).tap();
+    const username = page.getByLabel("Username");
+    await username.fill("next");
+    const before = restores;
+    result.resolve({ code: "STALE" });
+    await username.press("End");
+    await username.press("x");
+    await expect(username).toHaveValue("nextx");
+    expect(restores).toBe(before);
+  });
+
+  test("distinguishes an interrupted save from a successful download", async ({ page }) => {
+    await open(page, "Download", (name) => (name === "start" ? job : { code: "UNAVAILABLE" }));
+    await page.getByText("Prepare Backup").tap();
+    await page.getByText("Download ZIP").tap();
+    await expect(page.getByRole("alert")).toContainText("file may be incomplete");
+    await expect(page.getByText("Backup saved.")).toHaveCount(0);
+  });
+
+  test("keeps encryption selected but clears passwords after the picker is cancelled", async ({
+    page,
+  }) => {
+    const file = Promise.withResolvers<unknown>();
+    await open(page, "Download", (name) => (name === "start" ? job : file.promise));
+    await page.getByText("Prepare Backup").tap();
+    await page.getByLabel("Encrypt Download").check();
+    await page.getByLabel("Backup Password").fill(password);
+    await page.getByLabel("Confirm Password").fill(password);
+    await page.getByText("Download Encrypted ZIP").tap();
+    await expect(page.getByText("Saving backup…")).toBeVisible();
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    file.resolve({ code: "CANCELLED" });
+    await page.evaluate(() => {
+      Reflect.deleteProperty(document, "hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await expect(page.getByLabel("Encrypt Download")).toBeChecked();
+    await expect(page.getByLabel("Backup Password")).toHaveValue("");
+    await expect(page.getByText("Download Encrypted ZIP")).toBeDisabled();
+    await expect(page.getByText("Download ZIP", { exact: true })).toHaveCount(0);
+  });
 });

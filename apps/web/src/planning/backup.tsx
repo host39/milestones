@@ -1,4 +1,4 @@
-import type { BackupDto, BackupPreviewDto, ExportRequest, ProjectDto } from "@milestones/contracts";
+import type { BackupDto, BackupPreviewDto, ProjectDto } from "@milestones/contracts";
 import {
   type Archive,
   BackupError,
@@ -7,6 +7,7 @@ import {
   uploadBackup,
 } from "@web/api/backups";
 import { ApiError } from "@web/api/errors";
+import { Download, Password, Preview, Selection } from "@web/planning/backup-controls";
 import { type PlanningConnection, unauthorized } from "@web/planning/data";
 import { Modal } from "@web/workspace/controls";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
@@ -77,6 +78,7 @@ export function Backup({
   expire,
   refresh,
 }: Props) {
+  const [encrypt, setEncrypt] = useState(false);
   const [step, setStep] = useState<Step>({ kind: mode });
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState<keyof typeof progress>();
@@ -195,6 +197,8 @@ export function Backup({
       case "download":
         return (
           <Download
+            encrypt={encrypt}
+            setEncrypt={setEncrypt}
             save={(password) =>
               run("download", async (signal) => {
                 await downloadBackup({ owner, signal }, step.backup, password);
@@ -207,7 +211,7 @@ export function Backup({
         return (
           <Preview
             counts={step.counts}
-            username={username}
+            destination={`@${username}`}
             merge={() =>
               run("merge", async (signal) => {
                 const counts = await uploadBackup({ owner, signal }, "merge", step.archive);
@@ -260,153 +264,6 @@ export function Backup({
   );
 }
 
-function Selection({
-  projects,
-  prepare,
-}: {
-  projects: ProjectDto[];
-  prepare: (selection: ExportRequest) => void;
-}) {
-  const [selected, setSelected] = useState(false);
-  const [ids, setIds] = useState<string[]>([]);
-  const available = new Set(projects.map((project) => project.id));
-  const checkedIds = ids.filter((id) => available.has(id));
-  const [attachments, setAttachments] = useState(true);
-  return (
-    <>
-      <label>
-        Scope
-        <select
-          value={selected ? "selected" : "all"}
-          onChange={(event) => setSelected(event.target.value === "selected")}
-        >
-          <option value="all">Everything</option>
-          <option value="selected" disabled={!projects.length}>
-            Selected Projects
-          </option>
-        </select>
-      </label>
-      {selected && (
-        <fieldset>
-          <legend>Projects ({checkedIds.length}/100)</legend>
-          {projects.map((project) => {
-            const checked = checkedIds.includes(project.id);
-            return (
-              <label key={project.id}>
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  disabled={!checked && checkedIds.length === 100}
-                  onChange={() =>
-                    setIds(
-                      checked
-                        ? checkedIds.filter((id) => id !== project.id)
-                        : [...checkedIds, project.id]
-                    )
-                  }
-                />
-                {project.title}
-                {project.archived && " (Archived)"}
-              </label>
-            );
-          })}
-        </fieldset>
-      )}
-      <label>
-        <input
-          type="checkbox"
-          checked={attachments}
-          onChange={(event) => setAttachments(event.target.checked)}
-        />
-        Include Attachments
-      </label>
-      <p>
-        When ready, this unencrypted ZIP replaces the previous backup on the server, even for
-        selected projects. You can encrypt the download.
-      </p>
-      <button
-        type="button"
-        className="primary"
-        disabled={selected && !checkedIds.length}
-        onClick={() =>
-          prepare({ includeAttachments: attachments, ...(selected && { projectIds: checkedIds }) })
-        }
-      >
-        Prepare Backup
-      </button>
-    </>
-  );
-}
-
-function Password({
-  label,
-  value,
-  change,
-}: {
-  label: string;
-  value: string;
-  change: (value: string) => void;
-}) {
-  // Allow one UTF-16 unit beyond 1024 Unicode characters so oversized
-  // passwords fail visibly even when every character takes two units.
-  return (
-    <label>
-      {label}
-      <input
-        type="password"
-        autoComplete="off"
-        maxLength={2049}
-        value={value}
-        onChange={(event) => change(event.target.value)}
-      />
-    </label>
-  );
-}
-
-function Download({ save }: { save: (password?: string) => void }) {
-  const [encrypt, setEncrypt] = useState(false);
-  const [password, setPassword] = useState("");
-  const [confirm, setConfirm] = useState("");
-  const tooLong = Array.from(password).length > 1024;
-  return (
-    <>
-      <p role="status">Backup ready.</p>
-      <label>
-        <input
-          type="checkbox"
-          checked={encrypt}
-          onChange={(event) => {
-            setEncrypt(event.target.checked);
-            setPassword("");
-            setConfirm("");
-          }}
-        />
-        Encrypt Download
-      </label>
-      {encrypt && (
-        <>
-          <p>
-            The server uses your password to encrypt the download. A lost password makes this backup
-            unreadable.
-          </p>
-          <Password label="Backup Password" value={password} change={setPassword} />
-          <Password label="Confirm Password" value={confirm} change={setConfirm} />
-          {tooLong && <p role="alert">Use up to 1024 characters.</p>}
-          {confirm && confirm !== password && <p role="alert">Passwords don’t match.</p>}
-        </>
-      )}
-      <button
-        type="button"
-        className="primary"
-        disabled={encrypt && (tooLong || !password || password !== confirm)}
-        onClick={() => save(encrypt ? password : undefined)}
-      >
-        Download {encrypt ? "Encrypted ZIP" : "ZIP"}
-      </button>
-    </>
-  );
-}
-
 function Import({ preview }: { preview: (archive: Archive) => void }) {
   const [file, setFile] = useState<File>();
   const [password, setPassword] = useState("");
@@ -439,37 +296,6 @@ function Import({ preview }: { preview: (archive: Archive) => void }) {
         onClick={() => file && preview({ file, password: encrypted ? password : undefined })}
       >
         Preview Backup
-      </button>
-    </>
-  );
-}
-
-function Preview({
-  counts,
-  username,
-  merge,
-}: {
-  counts: BackupPreviewDto;
-  username: string;
-  merge: () => void;
-}) {
-  return (
-    <>
-      <h3>Backup Preview</h3>
-      <dl className="detail-fields">
-        {(["projects", "goals", "tasks", "subtasks", "attachments"] as const).map((key) => (
-          <div key={key}>
-            <dt>{key[0].toUpperCase() + key.slice(1)}</dt>
-            <dd>{counts[key]}</dd>
-          </div>
-        ))}
-      </dl>
-      <p>
-        Merge into @{username}? Existing records stay unchanged. Any record overlap stops the entire
-        import.
-      </p>
-      <button type="button" className="primary" onClick={merge}>
-        Merge Backup
       </button>
     </>
   );

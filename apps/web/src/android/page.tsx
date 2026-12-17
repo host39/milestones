@@ -807,7 +807,15 @@ function Reader({
 
   const addButton = <AddButton draft={add} ready={ready} />;
   const content = (
-    <ReaderShell account={account} checking={checking} title={title} signOut={signOut}>
+    <ReaderShell
+      online={online}
+      refresh={refreshPage}
+      recheck={recheck}
+      account={account}
+      checking={checking}
+      title={title}
+      signOut={signOut}
+    >
       {!online && <ConnectionStatus availability={{ status: "offline" }} />}
       <fieldset disabled={!online} className="contents">
         {project && (

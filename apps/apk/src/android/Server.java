@@ -95,16 +95,18 @@ final class Server {
     }
 
     URL url(Route route, String project, int offset) throws IOException {
-        return url(route, project, offset, null);
+        return url(route, project, offset, null, false);
     }
 
-    URL url(Route route, String project, int offset, String goal) throws IOException {
+    private URL url(Route route, String project, int offset, String goal, boolean archived) throws IOException {
         if (patchRoute(route) || creation(route) || viewRoute(route)
-                || (goal != null && route != Route.PROJECTS)) throw new Failure("INVALID");
+                || ((goal != null || archived) && route != Route.PROJECTS)
+                || (goal != null && archived)) throw new Failure("INVALID");
         String path = route == Route.TASKS ? tasks(route, project) : route.path;
         if (page(route)) {
             if (offset < 0) throw new Failure("PAGE");
             path += "?limit=20&offset=" + offset;
+            if (archived) path += "&archived=true";
             if (goal != null) path += goal.equals("unassigned") ? "&unassigned=true" : "&goalId=" + id(goal);
         }
         return URI.create(origin + "/api" + path).toURL();
@@ -121,9 +123,10 @@ final class Server {
         return route == Route.GOALS || route == Route.PROJECTS || route == Route.TASKS;
     }
 
-    String page(Route route, Session session, String project, int offset, String goal) throws IOException {
+    String page(Route route, Session session, String project, int offset, String goal, boolean archived)
+            throws IOException {
         if (!page(route) || session == null) throw new Failure("INVALID");
-        return send(url(route, project, offset, goal), route, session, null, null).body;
+        return send(url(route, project, offset, goal, archived), route, session, null, null).body;
     }
 
     Reply project(Session session, String project) throws IOException {
@@ -314,7 +317,7 @@ final class Server {
         return send(target, route, session, patch, revision == null ? null : tag(revision));
     }
 
-    private void configure(HttpsURLConnection http, Session session, boolean stream) throws Failure {
+    void configure(HttpsURLConnection http, Session session, boolean stream) throws Failure {
         http.setInstanceFollowRedirects(false);
         http.setUseCaches(false);
         http.setConnectTimeout(8000);

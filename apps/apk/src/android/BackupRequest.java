@@ -1,0 +1,74 @@
+package app.milestones;
+
+import static app.milestones.ReaderPlugin.text;
+
+import app.tauri.plugin.JSObject;
+import java.util.HashSet;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** Validate IPC inputs and project only the backup contract fields back to the WebView. */
+final class BackupRequest {
+    static String selection(JSONObject args) throws Exception {
+        JSONObject source = args.getJSONObject("selection");
+        JSONObject body = new JSONObject();
+        if (source.has("includeAttachments")) {
+            Object value = source.get("includeAttachments");
+            if (!(value instanceof Boolean)) throw new Server.Failure("INVALID");
+            body.put("includeAttachments", value);
+        }
+        if (source.has("projectIds")) {
+            JSONArray ids = source.getJSONArray("projectIds");
+            if (ids.length() == 0 || ids.length() > 100) throw new Server.Failure("INVALID");
+            HashSet<String> seen = new HashSet<>();
+            for (int i = 0; i < ids.length(); i++) {
+                Object id = ids.get(i);
+                if (!(id instanceof String) || !seen.add(Server.record((String) id)))
+                    throw new Server.Failure("INVALID");
+            }
+            body.put("projectIds", ids);
+        }
+        if (body.length() != source.length()) throw new Server.Failure("INVALID");
+        return body.toString();
+    }
+
+    static String password(JSONObject args) throws Exception {
+        if (!args.has("password")) return null;
+        String value = text(args, "password", 2048);
+        if (value.codePointCount(0, value.length()) > 1024) throw new Server.Failure("INVALID_BACKUP");
+        return value;
+    }
+
+    private static long number(JSONObject data, String key) throws Exception {
+        Object value = data.get(key);
+        if (!(value instanceof Integer || value instanceof Long)) throw new Server.Failure("INVALID");
+        return ((Number) value).longValue();
+    }
+
+    static int size(JSONObject args) throws Exception {
+        return Backup.size(Math.toIntExact(number(args, "sizeBytes")));
+    }
+
+    static JSObject job(Backup backup, String id, String selection) throws Exception {
+        JSONObject data = new JSONObject(backup.job(id, selection)).getJSONObject("data");
+        String actual = Server.record(text(data, "id", 36));
+        String status = text(data, "status", 7);
+        if ((id != null && !id.equals(actual)) || !status.matches("queued|running|ready|failed")
+                || "ready".equals(status) == data.isNull("sizeBytes")) throw new Server.Failure("RESPONSE");
+        return new JSObject().put("id", actual).put("status", status)
+                .put("sizeBytes", "ready".equals(status) ? size(data) : JSONObject.NULL);
+    }
+
+    static JSObject summary(String body) throws Exception {
+        JSONObject data = new JSONObject(body).getJSONObject("data");
+        String created = text(data, "createdAt", 40);
+        if (number(data, "version") != 1 || !created.matches("[0-9T:.+-]+Z?")) throw new Server.Failure("RESPONSE");
+        JSObject result = new JSObject().put("version", 1).put("createdAt", created);
+        for (String key : new String[]{"projects", "goals", "tasks", "subtasks", "attachments"}) {
+            long value = number(data, key);
+            if (value < 0 || value > 4294967295L) throw new Server.Failure("RESPONSE");
+            result.put(key, value);
+        }
+        return result;
+    }
+}

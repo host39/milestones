@@ -1,7 +1,13 @@
 import {
+  type BackupDto,
+  backupPasswordRequestSchema,
+  backupPreviewSchema,
+  backupSchema,
   createGoalRequestSchema,
   createProjectRequestSchema,
   createTaskRequestSchema,
+  type ExportRequest,
+  exportRequestSchema,
   goalSchema,
   listResponseSchema,
   moveTaskRequestSchema,
@@ -20,6 +26,7 @@ import {
   opaqueLoginStartResponseSchema,
   userResponseSchema,
 } from "@rsauth/contracts";
+import { awaitBackup } from "@web/api/backups";
 import { AuthError } from "@web/auth/api";
 import { messages } from "@web/auth/messages";
 import { openWorker } from "@web/auth/password";
@@ -51,6 +58,12 @@ type Command =
   | "bind"
   | "watch"
   | "stop"
+  | "backup_start"
+  | "backup_status"
+  | "backup_save"
+  | "backup_preview"
+  | "backup_merge"
+  | "backup_discard"
   | "logout";
 type Native = {
   __TAURI__: {
@@ -305,6 +318,7 @@ export async function saveDates(
 
 type Scope = {
   offset: number;
+  archived?: boolean;
   project?: string;
   goal?: string;
   goals?: boolean;
@@ -314,7 +328,7 @@ type Scope = {
 
 export async function read(
   { origin, owner }: Account,
-  { offset, project, goal, goals: directory, layout, view }: Scope
+  { offset, project, goal, goals: directory, layout, view, archived }: Scope
 ) {
   if (project && layout) return readView({ origin, owner, project }, layout, offset, view);
   const args = { origin, owner, offset };
@@ -329,7 +343,11 @@ export async function read(
       : {
           kind: "projects" as const,
           ...projects.parse(
-            await invoke("plugin:reader|projects", goal ? { ...args, goal } : args)
+            await invoke("plugin:reader|projects", {
+              ...args,
+              ...(goal && { goal }),
+              ...(archived && { archived }),
+            })
           ),
         };
   if (!validPage(page, offset)) throw new Error();
@@ -446,6 +464,83 @@ async function taskDetails(
   );
   checkEdit(latest, current.id, current.revision, changes);
   return latest;
+}
+
+const receipt = z.strictObject({ handle: z.uuid(), preview: backupPreviewSchema });
+export type Receipt = z.infer<typeof receipt>;
+
+function protection(password?: string) {
+  return password === undefined ? {} : backupPasswordRequestSchema.parse({ password });
+}
+
+export async function prepareBackup(
+  { origin, owner }: Account,
+  selection: ExportRequest,
+  signal: AbortSignal
+) {
+  const started = backupSchema.parse(
+    await invoke("plugin:reader|backup_start", {
+      origin,
+      owner,
+      selection: exportRequestSchema.parse(selection),
+    })
+  );
+  return awaitBackup(signal, started, async (id) =>
+    backupSchema.parse(await invoke("plugin:reader|backup_status", { origin, owner, id }))
+  );
+}
+
+export async function saveBackup(
+  { origin, owner }: Account,
+  { id, sizeBytes }: BackupDto,
+  password?: string
+) {
+  z.strictObject({}).parse(
+    await invoke("plugin:reader|backup_save", {
+      origin,
+      owner,
+      id,
+      sizeBytes,
+      ...protection(password),
+    })
+  );
+}
+
+export async function previewBackup({ origin, owner }: Account, password?: string) {
+  const response = await invoke("plugin:reader|backup_preview", {
+    origin,
+    owner,
+    ...protection(password),
+  });
+  const result = receipt.safeParse(response);
+  if (result.success) return result.data;
+  const reference = receipt.pick({ handle: true }).strip().safeParse(response);
+  if (reference.success) await discardBackup({ origin, owner }, reference.data.handle);
+  throw new Error("Invalid preview");
+}
+
+export async function mergeBackup(
+  { origin, owner }: Account,
+  { handle, preview }: Receipt,
+  password?: string
+) {
+  const merged = backupPreviewSchema.parse(
+    await invoke("plugin:reader|backup_merge", {
+      origin,
+      owner,
+      handle,
+      ...protection(password),
+    })
+  );
+  if (JSON.stringify(merged) !== JSON.stringify(preview))
+    throw new Error("Unexpected merge result");
+}
+
+export async function discardBackup(
+  { origin, owner }: Pick<Account, "origin" | "owner">,
+  handle: string
+) {
+  await invoke("plugin:reader|backup_discard", { origin, owner, handle });
 }
 
 export function code(error: unknown) {
