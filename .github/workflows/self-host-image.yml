@@ -5,12 +5,14 @@ on:
     paths:
       - compose.self-host.postgres.yml
       - apps/api/Dockerfile
+      - .dockerignore
       - .github/workflows/self-host-image.yml
   push:
     branches: [main]
     paths:
       - compose.self-host.postgres.yml
       - apps/api/Dockerfile
+      - .dockerignore
       - .github/workflows/self-host-image.yml
   workflow_dispatch:
 
@@ -26,7 +28,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check Compose and build the API image
+      - name: Check Compose and build the image
         env:
           DB_PASSWORD: ci-fake-db-password
           AUTH_NAME_KEY: ci-fake-name-key
@@ -42,6 +44,7 @@ jobs:
             test "$(id -u)" = 10001
             test -x /usr/local/bin/server
             test -x /usr/local/bin/migrate
+            test -s "$WEB_ROOT/index.html"
           '
 
       - name: Set up Rust
@@ -50,11 +53,14 @@ jobs:
           toolchain: stable
 
       - name: Start and verify a disposable PostgreSQL stack
+        shell: bash
         run: |
           make api-env
           export DB_PASSWORD="$(openssl rand -hex 32)"
           export MILESTONES_API_PORT=13000
+          export WEB_ORIGIN=https://milestones.example.invalid
           project="milestones-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          base_url="http://127.0.0.1:${MILESTONES_API_PORT}"
 
           compose() {
             docker compose --env-file apps/api/.env.local \
@@ -69,11 +75,31 @@ jobs:
             test "$(docker inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "$container")" = "exited:0"
           done
 
-          curl --fail --silent --show-error --output /dev/null --max-time 5 \
+          curl --fail --silent --show-error --max-time 5 \
             --retry 30 --retry-delay 2 --retry-max-time 60 --retry-connrefused \
-            "http://127.0.0.1:${MILESTONES_API_PORT}/health/ready"
+            "$base_url/health/ready" | jq -e '.status == "healthy" and .database == "up"'
           compose exec -T api sh -ec '
             test "$(id -u)" = 10001
             probe="$(mktemp "$ATTACHMENT_STORAGE_ROOT/.ci-write.XXXXXX")"
             rm "$probe"
           '
+
+          html=$(curl --fail --silent --show-error --max-time 5 -H 'Accept: text/html' "$base_url/")
+          [[ "$html" == *'<div id="root"></div>'* ]]
+          deep_link=$(curl --fail --silent --show-error --max-time 5 "$base_url/projects/example/table")
+          test "$deep_link" = "$html"
+          script='src="(/static/js/[^" ]+\.js)"'
+          [[ "$html" =~ $script ]]
+          script_type=$(curl --fail --silent --show-error --max-time 5 --output /dev/null \
+            --write-out '%{content_type}' "$base_url${BASH_REMATCH[1]}")
+          [[ "$script_type" == *javascript* ]]
+          curl --fail --silent --show-error --max-time 5 --output /dev/null "$base_url/favicon.svg"
+
+          curl --fail --silent --show-error --max-time 5 -H 'Accept: application/json' "$base_url/" \
+            | jq -e '.status == "ok" and .environment == "production"'
+          for path in /api/v1/projects /web/api/v1/projects; do
+            response=$(curl --silent --show-error --max-time 5 -H 'Accept: text/html' \
+              -H "Origin: $WEB_ORIGIN" --output /dev/null \
+              --write-out '%{http_code} %{content_type}' "$base_url$path")
+            [[ "$response" == '401 application/json'* ]]
+          done

@@ -21,6 +21,7 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `LOG_LEVEL` | No | `info` | `debug`, `info`, `warn`, or `error` |
 | `CORS_ALLOWED_ORIGINS` | No | none | Comma-separated hostnames (`app.example.com`) or suffixes (`.example.com`) browsers may call from. Localhost is always allowed in `local` |
 | `WEB_ORIGIN` | No | unset | Exact HTTPS origin for the browser API, for example `https://app.example.com` |
+| `WEB_ROOT` | No | `/usr/local/share/milestones/web` in the container, unset otherwise | Absolute path to the directory containing the built web app and its `index.html`. Read by the long-running `server` |
 | `DB_HOST` | Yes | none | Postgres host |
 | `DB_PORT` | Yes | none | Postgres port |
 | `DB_NAME` | Yes | none | Postgres database name |
@@ -74,10 +75,10 @@ Inject deployment secrets from your secret store. Keep the OPAQUE setup and name
 
 `GET /api/auth/setup` reports whether first-run setup is needed. Create the first administrator with the [rsauth OPAQUE registration flow](https://github.com/host39/rsauth/blob/9b3a8e187cadc9b148e68a0ab4687b00a2aead47/docs/integration.md#16-opaque-password-authentication), supplying `AUTH_SETUP_TOKEN` at registration finish. Use a bearer session with `GET /api/auth/me` to read the current account or `POST /api/auth/logout` to revoke the session. Health and documentation routes remain public at `/`, `/health`, `/health/ready`, `/doc`, and `/ui`.
 
-Set `WEB_ORIGIN` and forward `/web/api` to the API from the HTTPS origin that serves the web app. Preserve the route prefix and the `Origin` header. Browser sign-in sets a Secure, HttpOnly, SameSite=Lax session cookie. Browser writes require the configured origin and the `X-Milestones-CSRF: 1` header. Leave `WEB_ORIGIN` unset to disable the browser API.
+Set `WEB_ORIGIN` to the web app's public HTTPS origin. For the bundled container, forward that origin to the container's HTTP port. For separate web hosting, forward `/web/api` to the API from the web app's HTTPS origin. Preserve the route prefix and the `Origin` header. Browser sign-in sets a Secure, HttpOnly, SameSite=Lax session cookie. Browser writes require the configured origin and the `X-Milestones-CSRF: 1` header. Leave `WEB_ORIGIN` unset to disable the browser API.
 
 ## Web (`apps/web/.env.local`)
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `PUBLIC_API_URL` | No | `http://localhost:3000` | Base URL for API requests from the browser (inlined at build time) |
+| `PUBLIC_API_URL` | No | `http://localhost:3000` | Base URL for public API requests from the browser (inlined at build time). The bundled image builds with an empty value to use the same origin |
