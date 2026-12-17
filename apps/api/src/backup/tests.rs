@@ -654,3 +654,34 @@ fn deleted_task_preserves_terminal_history_without_joining_live_work() {
     rows["tombstones"][0]["title"] = json!("not an archive field");
     assert!(matches!(check(&rows), Err(PreviewError::Data)));
 }
+
+#[test]
+fn merge_rejects_work_predating_its_immediate_parent() {
+    let owner = Uuid::now_v7();
+    let check = |rows: &Value| {
+        merge::plan(Cursor::new(package(rows, |_| {}, None)), owner, |_, _| {
+            Ok(None)
+        })
+    };
+    let mut rows = merge_rows();
+    let mut subtask = rows["tasks"][0].clone();
+    subtask["id"] = json!(key(4));
+    subtask["parentId"] = json!(key(2));
+    let mut event = rows["activity"][1].clone();
+    event["recordId"] = json!(key(4));
+    event["kind"] = json!("subtask");
+    rows["tasks"].as_array_mut().unwrap().push(subtask);
+    rows["activity"].as_array_mut().unwrap().push(event);
+    assert!(check(&rows).is_ok());
+
+    // Move only the parent and its matching history. In the second case
+    // the subtask still satisfies the project's creation time.
+    let later = "2024-02-02T00:00:00Z";
+    for (collection, event) in [("projects", 0usize), ("tasks", 1)] {
+        let mut invalid = rows.clone();
+        invalid[collection][0]["createdAt"] = json!(later);
+        invalid[collection][0]["updatedAt"] = json!(later);
+        invalid["activity"][event]["occurredAt"] = json!(later);
+        assert!(matches!(check(&invalid), Err(PreviewError::Data)));
+    }
+}
