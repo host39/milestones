@@ -504,6 +504,7 @@ macro_rules! verify {
         $store.board().await?;
         $store.column_moves().await?;
         $store.wip_counts().await?;
+        $store.iteration_limits().await?;
         $store.roadmap_dates().await?;
         $store.scope().await?;
         $store.leaves().await?;

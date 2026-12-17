@@ -700,6 +700,19 @@ fn board_columns_refer_to_an_eligible_field_in_the_exported_project() {
     }]);
     let check = |data: &Value| preview(Cursor::new(package(data, |_| {}, None)));
     assert!(check(&rows).is_ok());
+
+    let mut calendar = rows.clone();
+    calendar["views"][0]["boardColumnFieldId"] = json!(key(5));
+    calendar["viewWipLimits"] = json!([{
+        "projectId":key(1), "viewId":key(16),
+        "laneKind":"iteration", "laneId":key(9), "maxItems":0
+    }]);
+    assert!(check(&calendar).is_ok());
+    calendar["viewWipLimits"][0]["laneId"] = json!(key(7));
+    assert_eq!(check(&calendar), Err(PreviewError::Data));
+    calendar["viewWipLimits"][0]["laneKind"] = json!("single_select");
+    assert_eq!(check(&calendar), Err(PreviewError::Data));
+
     rows["views"][0]["layout"] = json!("table");
     assert_eq!(check(&rows), Err(PreviewError::Data));
     rows["views"][0]["boardColumnFieldId"] = Value::Null;
