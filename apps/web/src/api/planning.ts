@@ -451,19 +451,74 @@ export async function moveViewColumn(
   return readView(response, view.projectId, view.id);
 }
 
+type TaskScope = Pick<TaskDto, "id" | "projectId" | "parentTaskId">;
+
+function taskPath({ id, projectId, parentTaskId }: TaskScope) {
+  const path = `${projectPath(projectId)}/tasks`;
+  const task = taskSchema.shape.id.parse(id);
+  return parentTaskId === null
+    ? `${path}/${task}`
+    : `${path}/${taskSchema.shape.id.parse(parentTaskId)}/subtasks/${task}`;
+}
+
+function subtaskPath(parent: TaskScope) {
+  if (parent.parentTaskId !== null) throw new PlanningDataError();
+  return `${taskPath(parent)}/subtasks`;
+}
+
+function taskETag(task: Pick<TaskDto, "revision">) {
+  return `"${taskSchema.shape.revision.parse(task.revision)}"`;
+}
+
+async function readTask(response: Response, scope: Omit<TaskScope, "id">, id?: string) {
+  const { data } = await decode(response, taskDetails);
+  if (
+    data.projectId !== scope.projectId ||
+    data.parentTaskId !== scope.parentTaskId ||
+    (id !== undefined && data.id !== id) ||
+    data.id === scope.parentTaskId ||
+    response.headers.get("ETag") !== taskETag(data)
+  )
+    throw new PlanningDataError();
+  return data;
+}
+
+export async function getTask(task: TaskScope, signal?: AbortSignal) {
+  const response = await planningResponse(taskPath(task), { signal });
+  return readTask(response, task, task.id);
+}
+
+export async function listSubtasks(parent: TaskScope, page: Page, signal?: AbortSignal) {
+  const response = await planningResponse(`${subtaskPath(parent)}?${pageQuery(page)}`, { signal });
+  return decode(response, taskList);
+}
+
+export async function createSubtask(
+  parent: TaskScope & Pick<TaskDto, "revision">,
+  input: CreateTaskRequest,
+  signal?: AbortSignal
+) {
+  const response = await planningResponse(subtaskPath(parent), {
+    method: "POST",
+    body: createTaskRequestSchema.parse(input),
+    ifMatch: taskETag(parent),
+    signal,
+  });
+  return readTask(response, { projectId: parent.projectId, parentTaskId: parent.id });
+}
+
 export async function patchTask(
-  task: Pick<TaskDto, "id" | "projectId" | "revision">,
+  task: TaskScope & Pick<TaskDto, "revision">,
   input: PatchTaskRequest,
   signal?: AbortSignal
 ) {
-  const path = projectPath(task.projectId);
-  const taskId = taskSchema.shape.id.parse(task.id);
-  const revision = taskSchema.shape.revision.parse(task.revision);
-  const response = await planningResponse(`${path}/tasks/${taskId}`, {
+  const response = await planningResponse(taskPath(task), {
     method: "PATCH",
     body: patchTaskRequestSchema.parse(input),
-    ifMatch: `"${revision}"`,
+    ifMatch: taskETag(task),
     signal,
   });
-  return (await decode(response, taskDetails)).data;
+  return task.parentTaskId === null
+    ? (await decode(response, taskDetails)).data
+    : readTask(response, task, task.id);
 }

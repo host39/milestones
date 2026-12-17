@@ -1,11 +1,18 @@
-import { type RoadmapTaskDto, type TaskDto, taskSchema, type ViewDto } from "@milestones/contracts";
+import {
+  type ProjectDto,
+  type RoadmapTaskDto,
+  type TaskDto,
+  taskSchema,
+  type ViewDto,
+} from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
-import { patchTask, setRoadmapTaskDates } from "@web/api/planning";
+import { createSubtask, getTask, patchTask, setRoadmapTaskDates } from "@web/api/planning";
 import { ConnectionStatus, type PlanningWriteAccess } from "@web/planning/connection";
 import { unauthorized, type usePlanning } from "@web/planning/data";
 import { taskPriority, taskStatus } from "@web/planning/lists";
+import { Subtasks } from "@web/planning/subtasks";
 import { Modal } from "@web/workspace/controls";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export type TaskEdit = {
   initial: TaskDto;
@@ -18,6 +25,7 @@ type Props = TaskEdit & {
   refresh: ReturnType<typeof usePlanning>["refresh"];
   expire: () => void;
   writeAccess: PlanningWriteAccess;
+  project?: Pick<ProjectDto, "id" | "archived">;
 };
 
 const fields = ["title", "status", "priority", "start", "end"] as const;
@@ -30,7 +38,8 @@ const labels = {
   start: "Start",
   end: "Due",
 };
-type State = "ready" | "saving" | "stale" | "refreshing" | "review" | "unavailable";
+type State =
+  "ready" | "saving" | "stale" | "parent-stale" | "refreshing" | "review" | "unavailable";
 
 function display(task: TaskDto, field: Field) {
   if (field === "status") return taskStatus[task.status];
@@ -74,7 +83,7 @@ function refreshedRoadmap(
   return { view, dates: { start: row.start, end: row.end } };
 }
 
-export function TaskEditor({
+function useTaskEditor({
   initial,
   roadmap,
   failure,
@@ -82,9 +91,12 @@ export function TaskEditor({
   refresh,
   expire,
   writeAccess,
+  project,
 }: Props) {
   const [issue] = useState(() => failure && saveFailure(failure.error));
   const [task, setTask] = useState(initial);
+  const [parent, setParent] = useState<TaskDto>();
+  const [showSubtasks, setShowSubtasks] = useState(false);
   const [source, setSource] = useState(roadmap);
   const [draft, setDraft] = useState<Draft>(() => ({
     ...initial,
@@ -98,11 +110,15 @@ export function TaskEditor({
 
   const busy = ["saving", "refreshing"].includes(state);
   const { availability, canWrite } = writeAccess;
-  const locked = busy || Boolean(availability) || ["stale", "unavailable"].includes(state);
+  const archived = project?.id !== task.projectId || project.archived;
+  const stale = state === "stale" || state === "parent-stale";
+  const locked = archived || busy || Boolean(availability) || stale || state === "unavailable";
   const values = { ...draft, title: draft.title.trim() };
   const current = { ...task, ...source?.dates };
   const changed = fields.filter((field) => values[field] !== current[field]);
   const patch = Object.fromEntries(changed.map((field) => [field, values[field]]));
+  const canSubmit = !locked && changed.length > 0;
+  const subtasksLocked = locked || fields.some((field) => draft[field] !== current[field]);
 
   function update<Key extends Field>(field: Key, value: Draft[Key]) {
     setDraft({ ...draft, [field]: value });
@@ -117,10 +133,112 @@ export function TaskEditor({
     } else update(field, value);
   }
 
-  async function reload() {
-    if (availability) return;
+  function showTask(latest: TaskDto, state: State = "ready") {
+    setTask(latest);
+    setDraft(latest);
+    setState(state);
+    setError("");
+  }
+
+  function canChangeSubtasks() {
+    return !subtasksLocked && !pending.current && canWrite();
+  }
+
+  async function openSubtask(child: TaskDto) {
+    if (!canChangeSubtasks()) return;
+    const request = new AbortController();
+    pending.current = request;
     setState("refreshing");
     setError("");
+    try {
+      const latest = await getTask(child, request.signal);
+      if (request.signal.aborted) return;
+      if (!canWrite()) return setState("ready");
+      setParent(task);
+      showTask(latest);
+    } catch (error) {
+      if (request.signal.aborted) return;
+      if (unauthorized(error)) return expire();
+      setState("ready");
+      setError("Couldn’t open the subtask. Try again.");
+    } finally {
+      pending.current = null;
+    }
+  }
+
+  function back() {
+    if (!parent) return close();
+    showTask(parent);
+    setParent(undefined);
+  }
+
+  async function restoreParent(snapshot: TaskDto, signal: AbortSignal) {
+    try {
+      const latest = await getTask(snapshot, signal);
+      if (signal.aborted) return;
+      setParent(undefined);
+      showTask(latest);
+      return true;
+    } catch (error) {
+      if (signal.aborted) return false;
+      if (unauthorized(error)) {
+        expire();
+        return false;
+      }
+      setParent(undefined);
+      showTask(snapshot, "parent-stale");
+      setError("Couldn’t refresh the parent task. Refresh before making changes.");
+      return false;
+    }
+  }
+
+  async function addSubtask(title: string) {
+    if (!canChangeSubtasks()) return false;
+    const request = new AbortController();
+    pending.current = request;
+    setState("saving");
+    setError("");
+    try {
+      await createSubtask(task, { title }, request.signal);
+      if (request.signal.aborted) return false;
+      if (await restoreParent(task, request.signal)) void refresh();
+      return true;
+    } catch (error) {
+      if (!request.signal.aborted) failed(error, true);
+      return false;
+    } finally {
+      pending.current = null;
+    }
+  }
+
+  function scopedReloadFailed(error: unknown) {
+    if (unauthorized(error)) return expire();
+    if (error instanceof ApiError && error.status === 404) {
+      setState("unavailable");
+      setError("This task is no longer available to edit.");
+    } else {
+      setState(task.parentTaskId === null ? "parent-stale" : "stale");
+      setError("Couldn’t refresh the task. Try again.");
+    }
+  }
+
+  async function reloadScoped() {
+    const request = new AbortController();
+    pending.current = request;
+    try {
+      const latest = await getTask(task, request.signal);
+      if (request.signal.aborted) return;
+      setTask(latest);
+      setDraft({ ...latest, ...patch });
+      setState(task.parentTaskId === null ? "ready" : "review");
+    } catch (error) {
+      if (!request.signal.aborted) scopedReloadFailed(error);
+    } finally {
+      pending.current = null;
+    }
+  }
+
+  async function reloadView() {
     const data = await refresh();
     if (!data) {
       setState("stale");
@@ -146,16 +264,40 @@ export function TaskEditor({
     setState("review");
   }
 
-  function failed(error: unknown) {
+  async function reload() {
+    if (availability || pending.current) return;
+    setState("refreshing");
+    setError("");
+    return task.parentTaskId !== null || state === "parent-stale" ? reloadScoped() : reloadView();
+  }
+
+  function failed(error: unknown, parentToken = false) {
     if (unauthorized(error)) return expire();
     const failure = saveFailure(error);
-    setState(failure.state);
+    setState(parentToken && failure.state === "stale" ? "parent-stale" : failure.state);
     setError(failure.message);
+  }
+
+  async function saveTask(signal: AbortSignal) {
+    if (source) {
+      const { start, end } = values;
+      await setRoadmapTaskDates(source.view, task, { start, end }, signal);
+    } else await patchTask(task, patch, signal);
+  }
+
+  async function finish(signal: AbortSignal) {
+    if (signal.aborted) return;
+    if (parent) {
+      if (await restoreParent(parent, signal)) void refresh();
+    } else {
+      close();
+      void refresh();
+    }
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (locked || pending.current || !changed.length || !canWrite()) return;
+    if (!canSubmit || pending.current || !canWrite()) return;
     const issue = validate(values);
     if (issue) return setError(issue);
     const request = new AbortController();
@@ -163,15 +305,8 @@ export function TaskEditor({
     setState("saving");
     setError("");
     try {
-      if (source) {
-        const { start, end } = values;
-        await setRoadmapTaskDates(source.view, task, { start, end }, request.signal);
-      } else {
-        await patchTask(task, patch, request.signal);
-      }
-      if (request.signal.aborted) return;
-      close();
-      void refresh();
+      await saveTask(request.signal);
+      await finish(request.signal);
     } catch (error) {
       if (!request.signal.aborted) failed(error);
     } finally {
@@ -179,9 +314,72 @@ export function TaskEditor({
     }
   }
 
+  return {
+    task,
+    source,
+    draft,
+    current,
+    changed,
+    state,
+    error,
+    availability,
+    stale,
+    locked,
+    busy,
+    canSubmit,
+    subtasksLocked,
+    showSubtasks,
+    setShowSubtasks,
+    back,
+    update,
+    updateDate,
+    addSubtask,
+    openSubtask,
+    reload,
+    submit,
+  };
+}
+
+export function TaskEditor(props: Props) {
+  const { close, expire } = props;
+  const {
+    task,
+    source,
+    draft,
+    current,
+    changed,
+    state,
+    error,
+    availability,
+    stale,
+    locked,
+    busy,
+    canSubmit,
+    subtasksLocked,
+    showSubtasks,
+    setShowSubtasks,
+    back,
+    update,
+    updateDate,
+    addSubtask,
+    openSubtask,
+    reload,
+    submit,
+  } = useTaskEditor(props);
+  const activeTask = useRef(task.id);
+  const titleField = useRef<HTMLInputElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (activeTask.current === task.id) return;
+    activeTask.current = task.id;
+    (locked ? cancel.current : titleField.current)?.focus();
+  }, [locked, task.id]);
+
   return (
     <Modal
-      title={source ? "Roadmap Dates" : "Task Details"}
+      title={
+        source ? "Roadmap Dates" : task.parentTaskId !== null ? "Subtask Details" : "Task Details"
+      }
       variant="task-editor"
       close={() => {
         if (!busy) close();
@@ -189,60 +387,14 @@ export function TaskEditor({
     >
       <form className="dialog-form" onSubmit={submit}>
         <ConnectionStatus availability={availability} />
-        <fieldset disabled={locked}>
-          <input
-            aria-label={labels.title}
-            className="task-title"
-            required
-            readOnly={Boolean(source)}
-            value={draft.title}
-            onChange={(event) => update("title", event.currentTarget.value)}
-          />
-          {!source && (
-            <>
-              <label>
-                Status
-                <select
-                  value={draft.status}
-                  onChange={(event) =>
-                    update("status", taskSchema.shape.status.parse(event.currentTarget.value))
-                  }
-                >
-                  {Object.entries(taskStatus).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Priority
-                <select
-                  value={draft.priority}
-                  onChange={(event) =>
-                    update("priority", taskSchema.shape.priority.parse(event.currentTarget.value))
-                  }
-                >
-                  {Object.entries(taskPriority).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </>
-          )}
-          {(["start", "end"] as const).map((field) => (
-            <label key={field}>
-              {labels[field]}
-              <input
-                type="date"
-                value={draft[field] ?? ""}
-                onChange={(event) => updateDate(field, event.currentTarget.value || null)}
-              />
-            </label>
-          ))}
-        </fieldset>
+        <TaskFields
+          titleField={titleField}
+          draft={draft}
+          locked={locked}
+          dateOnly={Boolean(source)}
+          update={update}
+          updateDate={updateDate}
+        />
         {error && <p role="alert">{error}</p>}
         {state === "review" && (
           <div role="status">
@@ -257,20 +409,112 @@ export function TaskEditor({
           </div>
         )}
         <div className="form-actions">
-          <button type="button" className="control" disabled={busy} onClick={close}>
+          <button ref={cancel} type="button" className="control" disabled={busy} onClick={back}>
             Cancel
           </button>
-          {state === "stale" || state === "refreshing" ? (
+          {stale || state === "refreshing" ? (
             <button type="button" className="primary" disabled={busy} onClick={reload}>
               {busy ? "Refreshing…" : "Refresh"}
             </button>
           ) : (
-            <button type="submit" className="primary" disabled={locked || !changed.length}>
+            <button type="submit" className="primary" disabled={!canSubmit}>
               {busy ? "Saving…" : "Save Changes"}
             </button>
           )}
         </div>
       </form>
+      {!source && task.parentTaskId === null && (
+        <details
+          className="dialog-form"
+          open={showSubtasks}
+          onToggle={(event) => setShowSubtasks(event.currentTarget.open)}
+        >
+          <summary>Subtasks</summary>
+          <Subtasks
+            parent={task}
+            online={!availability}
+            open={showSubtasks}
+            locked={subtasksLocked}
+            expire={expire}
+            edit={openSubtask}
+            create={addSubtask}
+          />
+        </details>
+      )}
     </Modal>
+  );
+}
+
+function TaskFields({
+  titleField,
+  draft,
+  locked,
+  dateOnly,
+  update,
+  updateDate,
+}: {
+  titleField: Ref<HTMLInputElement>;
+  draft: Draft;
+  locked: boolean;
+  dateOnly: boolean;
+  update: <Key extends Field>(field: Key, value: Draft[Key]) => void;
+  updateDate: (field: "start" | "end", value: string | null) => void;
+}) {
+  return (
+    <fieldset disabled={locked}>
+      <input
+        ref={titleField}
+        aria-label={labels.title}
+        className="task-title"
+        required
+        readOnly={dateOnly}
+        value={draft.title}
+        onChange={(event) => update("title", event.currentTarget.value)}
+      />
+      {!dateOnly && (
+        <>
+          <label>
+            Status
+            <select
+              value={draft.status}
+              onChange={(event) =>
+                update("status", taskSchema.shape.status.parse(event.currentTarget.value))
+              }
+            >
+              {Object.entries(taskStatus).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Priority
+            <select
+              value={draft.priority}
+              onChange={(event) =>
+                update("priority", taskSchema.shape.priority.parse(event.currentTarget.value))
+              }
+            >
+              {Object.entries(taskPriority).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </>
+      )}
+      {(["start", "end"] as const).map((field) => (
+        <label key={field}>
+          {labels[field]}
+          <input
+            type="date"
+            value={draft[field] ?? ""}
+            onChange={(event) => updateDate(field, event.currentTarget.value || null)}
+          />
+        </label>
+      ))}
+    </fieldset>
   );
 }
