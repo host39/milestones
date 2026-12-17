@@ -3,6 +3,7 @@ mod conversion;
 mod field;
 mod goal;
 mod iteration;
+mod link;
 mod options;
 mod order;
 mod planning;
@@ -23,6 +24,7 @@ pub use crate::domains::hierarchy::entities::goal::{Goal, ProjectCounts};
 pub use crate::domains::hierarchy::entities::iteration::{
     Iteration, IterationBatch, IterationSchedule,
 };
+pub use crate::domains::hierarchy::entities::link::{AppLink, AppLinks, LinkApp};
 pub use crate::domains::hierarchy::entities::options::{FieldOption, OptionInput};
 pub use crate::domains::hierarchy::entities::order::{
     ColumnLane, ColumnValue, Placement, RoadmapEdit, TaskMove, TaskPositions,

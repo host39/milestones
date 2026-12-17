@@ -3,12 +3,12 @@
 mod entities;
 
 pub use crate::domains::hierarchy::entities::{
-    Activity, ActivityAction, CapturedTasks, ColumnLane, ColumnValue, Edit, Estimate, FieldChange,
-    FieldConversion, FieldOption, FieldPatch, FieldType, FieldValue, Goal, Iteration,
-    IterationBatch, IterationSchedule, MAX_CONVERSION_VALUES, MAX_WIP_COLUMNS, MAX_WIP_ITEMS,
-    NewField, NewView, OptionInput, Placement, Presentation, Priority, Progress, Project,
-    ProjectCounts, ProjectField, ProjectFields, ProjectHeader, ProjectStatus, ProjectView, Record,
-    RoadmapEdit, Schedule, Subtask, Task, TaskDetails, TaskMove, TaskPositions, TaskStatus,
+    Activity, ActivityAction, AppLink, AppLinks, CapturedTasks, ColumnLane, ColumnValue, Edit,
+    Estimate, FieldChange, FieldConversion, FieldOption, FieldPatch, FieldType, FieldValue, Goal,
+    Iteration, IterationBatch, IterationSchedule, LinkApp, MAX_CONVERSION_VALUES, MAX_WIP_COLUMNS,
+    MAX_WIP_ITEMS, NewField, NewView, OptionInput, Placement, Presentation, Priority, Progress,
+    Project, ProjectCounts, ProjectField, ProjectFields, ProjectHeader, ProjectStatus, ProjectView,
+    Record, RoadmapEdit, Schedule, Subtask, Task, TaskDetails, TaskMove, TaskPositions, TaskStatus,
     ViewChange, ViewLayout, ViewPatch, WeightedProgress, WipLane, WipLimit, WorkFields, WorkHeader,
     WorkParent,
 };
