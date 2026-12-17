@@ -125,7 +125,7 @@ public final class ReaderPlugin extends Plugin {
         }
     }
 
-    private static String text(JSONObject args, String key, int limit) throws Exception {
+    static String text(JSONObject args, String key, int limit) throws Exception {
         Object value = args.get(key);
         if (!(value instanceof String) || ((String) value).isEmpty()
                 || ((String) value).length() > limit) throw new Server.Failure("INVALID");
@@ -254,7 +254,7 @@ public final class ReaderPlugin extends Plugin {
         return session;
     }
 
-    private static JSObject row(Session session, JSONObject item, String project) throws Exception {
+    static JSObject row(Session session, JSONObject item, String project) throws Exception {
         JSObject row = new JSObject();
         if (project != null) {
             if (!project.equals(item.get("projectId")) || !JSONObject.NULL.equals(item.get("parentTaskId")))
@@ -323,6 +323,30 @@ public final class ReaderPlugin extends Plugin {
             if (!title.equals(data.get("title")) || !"todo".equals(data.get("status")))
                 throw new Server.Failure("RESPONSE");
             return row(session, data, project);
+        });
+    }
+
+    @Command
+    public void boards(Invoke invoke) {
+        run(invoke, args -> boards(args).list());
+    }
+
+    @Command
+    public void board(Invoke invoke) {
+        run(invoke, args -> boards(args).read(text(args, "view", 36)));
+    }
+
+    private Boards boards(JSONObject args) throws Exception {
+        Server server = selected(args);
+        return new Boards(server, session(server, args), text(args, "project", 36));
+    }
+
+    @Command
+    public void move(Invoke invoke) {
+        long started = lifecycle;
+        run(invoke, args -> {
+            if (paused || started != lifecycle) throw new Server.Failure("BUSY");
+            return boards(args).move(args, () -> !paused && started == lifecycle);
         });
     }
 

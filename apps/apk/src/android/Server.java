@@ -28,7 +28,12 @@ final class Server {
         PROJECT("/v1/projects", false, true),
         CREATE("/v1/projects", true, true),
         TASKS("/v1/projects", false, true),
-        TASK("/v1/projects", false, true);
+        TASK("/v1/projects", false, true),
+        VIEWS("/v1/projects", false, true),
+        VIEW("/v1/projects", false, true),
+        CARDS("/v1/projects", false, true),
+        LIMITS("/v1/projects", false, true),
+        MOVE("/v1/projects", true, true);
 
         final String path;
         final boolean post;
@@ -85,7 +90,7 @@ final class Server {
     }
 
     URL url(Route route, String project, int offset, String goal) throws IOException {
-        if (route == Route.TASK || route == Route.PROJECT || route == Route.CREATE
+        if (route == Route.TASK || route == Route.PROJECT || route == Route.CREATE || board(route)
                 || (goal != null && route != Route.PROJECTS)) throw new Failure("INVALID");
         String path = route == Route.TASKS ? tasks(route, project) : route.path;
         if (page(route)) {
@@ -124,6 +129,54 @@ final class Server {
         return send(target, Route.CREATE, session, body, tag(revision));
     }
 
+    private static boolean board(Route route) {
+        return route == Route.VIEWS || route == Route.VIEW || route == Route.CARDS
+                || route == Route.LIMITS || route == Route.MOVE;
+    }
+
+    static String record(String value) throws Failure {
+        UUID uuid = UUID.fromString(value);
+        if (!uuid.toString().equals(value) || uuid.variant() != 2 || uuid.version() != 7)
+            throw new Failure("INVALID");
+        return value;
+    }
+
+    private String views(String project) throws Failure {
+        return origin + "/api" + Route.VIEWS.path + "/" + record(project) + "/views";
+    }
+
+    Reply board(Route route, Session session, String project, String view) throws IOException {
+        if (session == null || !board(route) || route == Route.MOVE
+                || (view == null) != (route == Route.VIEWS)) throw new Failure("INVALID");
+        String path = views(project);
+        if (view != null) path += "/" + record(view);
+        if (route == Route.CARDS) path += "/tasks";
+        if (route == Route.LIMITS) path += "/wip-limits";
+        if (route == Route.VIEWS || route == Route.CARDS) path += "?limit=100&offset=0";
+        return send(URI.create(path).toURL(), route, session, null, null);
+    }
+
+    static String position(String task, String revision, String previous, String next, String status)
+            throws Failure {
+        record(task);
+        if (task.equals(previous) || task.equals(next) || (previous != null && previous.equals(next))
+                || (status != null && !status.matches("todo|inProgress|done"))) throw new Failure("INVALID");
+        return "{\"taskRevision\":" + tag(revision)
+                + ",\"previousId\":" + neighbor(previous) + ",\"nextId\":" + neighbor(next)
+                + (status == null ? "" : ",\"status\":\"" + status + "\"") + "}";
+    }
+
+    private static String neighbor(String value) throws Failure {
+        return value == null ? "null" : "\"" + record(value) + "\"";
+    }
+
+    Reply move(Session session, String project, String view, String task, String revision, String body)
+            throws IOException {
+        if (session == null || body == null || revision == null) throw new Failure("INVALID");
+        String path = views(project) + "/" + record(view) + "/tasks/" + record(task) + "/move";
+        return send(URI.create(path).toURL(), Route.MOVE, session, body, tag(revision));
+    }
+
     static String tag(String revision) throws Failure {
         if (!revision.matches("[1-9][0-9]{0,18}")
                 || (revision.length() == 19 && revision.compareTo("9223372036854775807") > 0))
@@ -133,17 +186,22 @@ final class Server {
 
     static final class Reply {
         final String body;
-        private final String etag;
+        private final String version;
         private final String location;
 
-        Reply(String body, String etag, String location) {
+        Reply(String body, String version, String location) {
             this.body = body;
-            this.etag = etag;
+            this.version = version;
             this.location = location;
         }
 
         void check(String revision) throws Failure {
-            if (!tag(revision).equals(etag)) throw new Failure("RESPONSE");
+            if (!tag(revision).equals(version)) throw new Failure("RESPONSE");
+        }
+
+        void checkCards(String revision) throws Failure {
+            tag(revision);
+            if (!revision.equals(version)) throw new Failure("CONFLICT");
         }
 
         void checkCreated(String project, String task, String revision) throws Failure {
@@ -244,17 +302,20 @@ final class Server {
             if (status == 401 || status == 403)
                 throw new Failure(session == null ? "CREDENTIALS" : "DENIED");
             if (route == Route.LOGOUT && status == 204) return new Reply("", null, null);
-            if ((route == Route.TASK || route == Route.PROJECT || route == Route.CREATE) && status == 404) throw new Failure("MISSING");
+            boolean details = route == Route.TASK || route == Route.PROJECT || route == Route.CREATE
+                    || board(route);
+            if (details && status == 404) throw new Failure("MISSING");
             if (condition != null && (status == 409 || status == 412)) throw new Failure("CONFLICT");
             if (route == Route.FINISH && status == 202) throw new Failure("MFA");
             if (status == 429) throw new Failure("RATE");
             if (status != (route == Route.CREATE ? 201 : 200) || route == Route.LOGOUT) throw new Failure("RESPONSE");
             if (route == Route.PROJECTS || route == Route.GOALS)
                 session.check(origin, http.getHeaderField("X-Milestones-Owner"));
-            boolean details = route == Route.TASK || route == Route.PROJECT || route == Route.CREATE;
+            boolean list = page(route) || route == Route.VIEWS || route == Route.CARDS;
+            String header = route == Route.CARDS ? "X-View-Revision" : "ETag";
             try (InputStream input = http.getInputStream()) {
-                int limit = page(route) ? 2 * 1024 * 1024 : details ? 128 * 1024 : 32768;
-                return new Reply(read(input, limit), details ? http.getHeaderField("ETag") : null,
+                int limit = list ? 2 * 1024 * 1024 : details ? 128 * 1024 : 32768;
+                return new Reply(read(input, limit), details ? http.getHeaderField(header) : null,
                         route == Route.CREATE ? http.getHeaderField("Location") : null);
             }
         } finally {

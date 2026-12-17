@@ -648,3 +648,198 @@ test("Android filters projects by goal and keeps an uncertain quick-add draft fo
   expect(calls).toHaveLength(2);
   expect(projectScopes).toEqual(expect.arrayContaining([undefined, "unassigned", goal.id]));
 });
+
+const board = {
+  id: "01994860-38b2-7123-8316-78234be12236",
+  projectId: project.id,
+  title: "Trip Board",
+};
+
+async function openBoard(
+  page: Page,
+  read: () => unknown,
+  move: (input: object) => unknown,
+  restore: () => unknown = () => account
+) {
+  const args = { origin, owner, project: project.id };
+  await bridge(page, (name, input) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return restore();
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        return { items: [task], total: 1 };
+      case "plugin:reader|boards":
+        expect(input).toEqual(args);
+        return { items: [board] };
+      case "plugin:reader|board":
+        expect(input).toEqual({ ...args, view: board.id });
+        return read();
+      case "plugin:reader|move":
+        return move(input);
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: /Lisbon/ }).click();
+  await page.getByRole("button", { name: "Boards" }).click();
+  await page.getByRole("button", { name: board.title }).click();
+  return page.getByRole("button", { name: `Move ${task.title}`, exact: true });
+}
+
+test("Android moves a saved Board card once and waits for canonical lanes before reordering", async ({
+  page,
+}) => {
+  const first: typeof task = {
+    ...task,
+    id: "01994860-38b2-7123-8316-78234be12237",
+    title: "Pack",
+    status: "todo",
+  };
+  const last = { ...first, id: "01994860-38b2-7123-8316-78234be12238", title: "Print tickets" };
+  const moved = { ...task, status: "todo", revision: "9007199254740994" };
+  const view = { ...board, revision: "9007199254740995" };
+  const latest = { ...board, revision: "9007199254740996" };
+  const requests: object[] = [];
+  const save = Promise.withResolvers<typeof latest>();
+  const reload = Promise.withResolvers<void>();
+  let reads = 0;
+  const grip = await openBoard(
+    page,
+    async () => {
+      if (++reads === 1) return { view, items: [first, last, task], limits: [] };
+      await reload.promise;
+      return {
+        view: latest,
+        items: [first, last, moved],
+        limits: [
+          { lane: { kind: "status", status: "todo" }, count: 3, maxItems: 2, warning: true },
+        ],
+      };
+    },
+    (input) => {
+      requests.push(input);
+      return requests.length === 1 ? save.promise : { code: "CONFLICT" };
+    }
+  );
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await grip.click();
+  await page.getByRole("combobox", { name: `Move ${task.title} to status` }).selectOption("Todo");
+  await expect(grip).toBeDisabled();
+  await signal(page, { cursor: "7" });
+  await grip.press("ArrowLeft");
+  expect(reads).toBe(1);
+  const target = { ...scope, view: board.id };
+  expect(requests).toEqual([
+    {
+      ...target,
+      revision: view.revision,
+      taskRevision: task.revision,
+      status: "todo",
+      previousId: last.id,
+      nextId: null,
+    },
+  ]);
+  save.resolve(latest);
+  await expect.poll(() => reads).toBe(2);
+  await expect(grip).toBeDisabled();
+  reload.resolve();
+  await expect(page.getByRole("region", { name: "Todo" }).getByText(task.title)).toBeVisible();
+  await expect(page.getByText("Over the work-in-progress limit of 2.")).toBeVisible();
+  await expect(grip).toBeEnabled();
+  await grip.press("ArrowUp");
+  await expect(page.getByRole("alert")).toContainText("Board changed");
+  await expect(grip).toBeEnabled();
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toEqual({
+    ...target,
+    revision: latest.revision,
+    taskRevision: moved.revision,
+    previousId: first.id,
+    nextId: last.id,
+  });
+  expect(reads).toBe(3);
+});
+
+test("Android rejects mismatched and partial Boards and never replays an uncertain move", async ({
+  page,
+}) => {
+  const view = { ...board, revision: "4" };
+  const good = { view, items: [task], limits: [] };
+  const responses = [
+    good,
+    { ...good, view: { ...view, projectId: task.id } },
+    { ...good, items: [task, task] },
+    { code: "LARGE" },
+  ];
+  const moves: object[] = [];
+  const grip = await openBoard(
+    page,
+    () => responses.shift(),
+    (input) => {
+      moves.push(input);
+      return { ...view, id: task.id, revision: "5" };
+    }
+  );
+  await grip.press("ArrowRight");
+  await expect(page.getByText("Couldn’t confirm the move.", { exact: false })).toBeVisible();
+  await expect(page.getByText("Couldn’t load boards.", { exact: false })).toBeVisible();
+  await expect(grip).toHaveCount(0);
+  const refresh = page.getByRole("button", { name: "Refresh" });
+  await refresh.click();
+  await expect.poll(() => responses.length).toBe(1);
+  await expect(page.getByRole("alert")).toContainText("Couldn’t load boards");
+  await refresh.click();
+  await expect(page.getByRole("alert")).toContainText("more than 100 tasks");
+  await page.getByRole("button", { name: "Tasks", exact: true }).click();
+  await expect(page.getByRole("heading", { name: task.title })).toBeVisible();
+  expect(moves).toHaveLength(1);
+});
+
+for (const outcome of ["CONFLICT", "UNAVAILABLE", "saved"]) {
+  test(`Android keeps a pending Board move through foreground verification (${outcome})`, async ({
+    page,
+  }) => {
+    const view = { ...board, revision: "4" };
+    const pending = Promise.withResolvers<object>();
+    const verified = Promise.withResolvers<typeof account>();
+    let checks = 0;
+    let reads = 0;
+    let writes = 0;
+    const grip = await openBoard(
+      page,
+      () => {
+        reads++;
+        return { view, items: [task], limits: [] };
+      },
+      () => {
+        writes++;
+        return pending.promise;
+      },
+      () => (++checks === 1 ? account : verified.promise)
+    );
+    await grip.press("ArrowRight");
+    await expect.poll(() => writes).toBe(1);
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(page.getByRole("status")).toContainText("Checking your session");
+    await expect(page.getByText(board.title)).toHaveCount(0);
+    await expect(grip).toHaveCount(0);
+    pending.resolve(outcome === "saved" ? { ...view, revision: "5" } : { code: outcome });
+    verified.resolve(account);
+    const alert = page.getByRole("alert");
+    if (outcome === "saved") {
+      // The response acknowledged revision 5, so a stale revision 4 cannot enable another move.
+      await expect(alert).toContainText("Couldn’t load boards");
+      await expect(grip).toHaveCount(0);
+    } else {
+      await expect(alert).toContainText(
+        outcome === "CONFLICT" ? "Board changed" : "Couldn’t confirm the move"
+      );
+      await expect(grip).toBeEnabled();
+    }
+    expect(reads).toBe(2);
+    expect(writes).toBe(1);
+  });
+}
