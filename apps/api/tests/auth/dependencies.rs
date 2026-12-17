@@ -5,7 +5,7 @@ use milestones_database::DbPool;
 use serde_json::{Value, json};
 
 use crate::resources::{Client, FIRST, failure, guarded, sessions};
-use crate::tasks::{SECOND, create_item, project};
+use crate::tasks::{SECOND, THIRD, create_item, project};
 use crate::{Reply, data, read, unauthorized};
 
 const COLLECTION: &str = "/api/v1/dependencies";
@@ -17,7 +17,19 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
     let item = "/api/v1/dependencies/{dependencyId}";
     guarded(router, openapi, COLLECTION, ITEM, item).await;
     unauthorized(&read(router, WARNINGS, None).await);
+    unauthorized(
+        &read(
+            router,
+            &format!("/api/v1/projects/{ID}/task-dependencies"),
+            None,
+        )
+        .await,
+    );
     let paths = &openapi["paths"];
+    assert_eq!(
+        paths["/api/v1/projects/{projectId}/task-dependencies"]["get"]["security"],
+        json!([{"bearerAuth":[]}])
+    );
     assert_eq!(
         paths[WARNINGS]["get"]["security"],
         json!([{"bearerAuth":[]}])
@@ -55,6 +67,85 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
         schemas["DependencyDto"]["properties"]["revision"]["type"],
         "string"
     );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn project_task_dependencies_are_scoped_and_paged(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let project_url = project(&owner).await;
+    let neighbor = project(&owner).await;
+    let foreign = project(&other).await;
+    let tasks = format!("{project_url}/tasks");
+    let (parent, first) = create_item(&owner, &tasks, FIRST, json!({"title":"First"})).await;
+    let (_, second) = create_item(&owner, &tasks, SECOND, json!({"title":"Second"})).await;
+    let (_, third) = create_item(&owner, &tasks, THIRD, json!({"title":"Third"})).await;
+    let (_, leaf) = create_item(
+        &owner,
+        &format!("{parent}/subtasks"),
+        FIRST,
+        json!({"title":"Leaf"}),
+    )
+    .await;
+    let (_, outside) = create_item(
+        &owner,
+        &format!("{neighbor}/tasks"),
+        FIRST,
+        json!({"title":"Outside"}),
+    )
+    .await;
+    let task_path = |item: &Value| json!({"kind":"task","projectId":item["data"]["projectId"],"taskId":data(item,"id")});
+    let a = task_path(&first);
+    let b = task_path(&second);
+    let c = task_path(&third);
+    let leaf = json!({"kind":"subtask","projectId":a["projectId"],"taskId":a["taskId"],"subtaskId":data(&leaf,"id")});
+    let (_, one) = create(&owner, &a, &b).await;
+    let (_, two) = create(&owner, &b, &c).await;
+    create(&owner, &leaf, &b).await;
+    create(&owner, &task_path(&outside), &b).await;
+
+    let url = format!("{project_url}/task-dependencies");
+    let mut edges = [one, two];
+    edges.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    let page = owner.get(&format!("{url}?limit=1&offset=1")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.headers[CACHE_CONTROL], "private, no-store");
+    assert_eq!(page.body, json!({"items":[edges[1]],"total":2}));
+    assert_eq!(
+        owner
+            .get(&format!("{neighbor}/task-dependencies"))
+            .await
+            .body,
+        json!({"items":[],"total":0})
+    );
+    missing(&other.get(&url).await);
+    missing(&owner.get(&format!("{foreign}/task-dependencies")).await);
+    invalid_request(&owner.get(&format!("{url}?limit=101")).await);
+
+    let revision = owner.get(&project_url).await.headers[ETAG]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let archived = owner
+        .write(
+            "PATCH",
+            &project_url,
+            Some(&revision),
+            json!({"archived":true}),
+        )
+        .await;
+    assert_eq!(archived.status, StatusCode::OK);
+    let page = owner.get(&url).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.body, json!({"items":edges,"total":2}));
 }
 
 pub async fn invalid(router: &Router, token: &str) {

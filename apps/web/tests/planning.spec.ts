@@ -763,6 +763,78 @@ test("the authenticated Roadmap saves moves and both edges and reloads the table
   await expect(page.getByLabel("Start")).toHaveValue("2026-12-23");
 });
 
+test("draws visible project dependencies and warns using effective Roadmap dates", async ({
+  page,
+}) => {
+  await schedule(page);
+  const blocker = {
+    ...scheduled,
+    id: "01994860-38b2-7123-8316-78234be12273",
+    title: "Prepare travel",
+    status: "done" as const,
+    start: "2026-12-10",
+    end: "2026-12-13",
+  };
+  const blocked = { ...scheduled, start: "2026-12-21", end: "2026-12-24" };
+  const edge = (id: string, prerequisite: string) => ({
+    id,
+    revision: "1",
+    createdAt: date,
+    updatedAt: date,
+    blocker: { kind: "task", id: prerequisite },
+    blocked: { kind: "task", id: blocked.id },
+  });
+  const edges = [
+    edge("01994860-38b2-7123-8316-78234be12275", blocker.id),
+    edge("01994860-38b2-7123-8316-78234be12276", "01994860-38b2-7123-8316-78234be12274"),
+  ];
+  const offsets: number[] = [];
+  const release = Promise.withResolvers<void>();
+  let start = "2026-12-16";
+  await page.route(`${projectPath}/views/${viewIds.roadmap}/roadmap-tasks?*`, async (route) => {
+    const filtered = new URL(route.request().url()).searchParams.get("filter");
+    const rows = [{ task: blocked, start, end: "2026-12-23" }];
+    if (filtered) await release.promise;
+    else rows.unshift({ task: blocker, start: "2026-12-14", end: "2026-12-18" });
+    return route.fulfill({ ...list(rows), headers: viewRevision });
+  });
+  await page.route(`${projectPath}/task-dependencies?*`, (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get("limit")).toBe("100");
+    const offset = Number(query.get("offset"));
+    offsets.push(offset);
+    return route.fulfill({ json: { items: edges.slice(offset, offset + 1), total: edges.length } });
+  });
+  await page.goto(roadmap);
+  const warning = page.getByText("1 dependency conflict", { exact: true });
+  const arrows = page.locator(".timeline-links path[marker-end]");
+  const bar = page.getByRole("button", { name: /^Open Book train/ });
+  await expect(warning).toBeVisible();
+  await expect(arrows).toHaveCount(1);
+  await expect(bar).toHaveAccessibleName(/depends on Prepare travel/);
+  expect(offsets).toEqual([0, 1]);
+
+  start = "2026-12-18";
+  await button(page, "Refresh").click();
+  await expect(bar).toHaveAccessibleName(/18 Dec to 23 Dec, depends on Prepare travel/);
+  await expect(warning).toHaveCount(0);
+  await expect(arrows).toHaveCount(1);
+
+  const filter = page.getByRole("searchbox", { name: "Filter tasks" });
+  await filter.fill("status:todo");
+  try {
+    await button(page, "Apply").click();
+    await expect(page).toHaveURL(/filter=status%3Atodo/);
+    await expect(arrows).toHaveCount(0);
+  } finally {
+    release.resolve();
+  }
+  await expect(bar).toHaveAccessibleName(/18 Dec to 23 Dec$/);
+  await expect(arrows).toHaveCount(0);
+  await expect(warning).toHaveCount(0);
+  expect(offsets).toEqual([0, 1, 0, 1]);
+});
+
 test("dropping undated work schedules only the due date and preserves single-date tasks", async ({
   page,
 }) => {

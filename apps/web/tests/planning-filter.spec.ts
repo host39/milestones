@@ -88,6 +88,7 @@ async function serve(page: Page) {
   });
   await page.route(`${projectPath}/views?*`, (route) => route.fulfill(list(server.views)));
   await page.route(`${projectPath}/fields?*`, (route) => route.fulfill(list([])));
+  await page.route(`${projectPath}/task-dependencies?*`, (route) => route.fulfill(list([])));
   await page.route(`${projectPath}/views/*`, async (route) => {
     const request = route.request();
     if (request.method() !== "PATCH") return route.fallback();

@@ -7,6 +7,7 @@ import {
   createProjectRequestSchema,
   createTaskRequestSchema,
   createViewRequestSchema,
+  dependencySchema,
   detailsResponseSchema,
   fieldChoiceSchema,
   goalSchema,
@@ -57,6 +58,7 @@ const goals = "/v1/goals";
 const projects = "/v1/projects";
 const goalList = listResponseSchema(goalSchema);
 const projectList = listResponseSchema(projectSchema);
+const projectDependencyList = listResponseSchema(dependencySchema);
 const taskList = listResponseSchema(taskSchema);
 const roadmapList = listResponseSchema(roadmapTaskSchema);
 const fieldList = listResponseSchema(fieldChoiceSchema);
@@ -178,6 +180,18 @@ export async function listRoadmapTasks(
   const response = await planningResponse(`${viewPath(view)}/roadmap-tasks?${query}`, { signal });
   requireViewRevision(view, response);
   return decode(response, roadmapList);
+}
+
+export async function listProjectTaskDependencies(
+  projectId: string,
+  page: Page,
+  signal?: AbortSignal
+) {
+  const response = await planningResponse(
+    `${projectPath(projectId)}/task-dependencies?${pageQuery(page)}`,
+    { signal }
+  );
+  return decode(response, projectDependencyList);
 }
 
 export async function setRoadmapTaskDates(

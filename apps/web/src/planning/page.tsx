@@ -184,6 +184,7 @@ function Page({
           project={project}
           tasks={currentData?.tasks}
           roadmapTasks={currentData?.roadmapTasks}
+          roadmapDependencies={currentData?.roadmapDependencies}
           views={views}
           viewId={viewId}
           filter={filter}

@@ -14,6 +14,7 @@ import {
   listGoals,
   listPlanningTasks,
   listProjects,
+  listProjectTaskDependencies,
   listRoadmapTasks,
   listViews,
   listViewTasks,
@@ -94,7 +95,7 @@ async function load(
     : [];
   if (views.some((view) => view.projectId !== projectId)) throw new PlanningDataError();
   const view = views.find((item) => item.id === viewId);
-  const { tasks, roadmapTasks, filterError } = view
+  const { tasks, roadmapTasks, roadmapDependencies, filterError } = view
     ? await loadTasks(view, override, signal)
     : { tasks: [] };
   if (tasks.some((task) => task.projectId !== projectId || task.parentTaskId !== null))
@@ -105,6 +106,7 @@ async function load(
     project,
     tasks,
     roadmapTasks,
+    roadmapDependencies,
     views,
     view,
     override,
@@ -170,14 +172,22 @@ async function loadTasks(
   view: ViewDto,
   override: string | undefined,
   signal: AbortSignal
-): Promise<{ tasks: TaskDto[]; roadmapTasks?: RoadmapTaskDto[]; filterError?: ApiError }> {
+): Promise<{
+  tasks: TaskDto[];
+  roadmapTasks?: RoadmapTaskDto[];
+  roadmapDependencies?: Map<string, string[]>;
+  filterError?: ApiError;
+}> {
   try {
     if (view.layout === "roadmap") {
       const roadmapTasks = await collect(async (page, signal) => {
         const result = await listRoadmapTasks(view, { ...page, filter: override }, signal);
         return { ...result, items: result.items.map((row) => ({ ...row, id: row.task.id })) };
       }, signal);
-      return { roadmapTasks, tasks: roadmapTasks.map(({ task }) => task) };
+      const tasks = roadmapTasks.map(({ task }) => task);
+      const roadmapDependencies =
+        tasks.length > 1 ? await readRoadmapDependencies(view.projectId, tasks, signal) : undefined;
+      return { roadmapTasks, tasks, roadmapDependencies };
     }
     return {
       tasks: await collect(
@@ -196,6 +206,23 @@ async function loadTasks(
       return { tasks: [], filterError: error };
     throw error;
   }
+}
+
+async function readRoadmapDependencies(projectId: string, tasks: TaskDto[], signal: AbortSignal) {
+  const visible = new Set(tasks.map(({ id }) => id));
+  const edges = await collect(
+    (page, signal) => listProjectTaskDependencies(projectId, page, signal),
+    signal
+  );
+  const blockers = new Map<string, string[]>();
+  for (const { blocker, blocked } of edges) {
+    if (blocker.kind !== "task" || blocked.kind !== "task") throw new PlanningDataError();
+    if (!visible.has(blocker.id) || !visible.has(blocked.id)) continue;
+    const incoming = blockers.get(blocked.id) ?? [];
+    incoming.push(blocker.id);
+    blockers.set(blocked.id, incoming);
+  }
+  return blockers;
 }
 
 export function unauthorized(error: unknown) {

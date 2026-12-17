@@ -5,8 +5,8 @@ use std::sync::Arc;
 use jiff::{Timestamp, civil::date};
 use milestones_core::{
     DependencyScope, DependencyService, DomainResult, Edit, GoalService, PaginationOptions,
-    ProjectFields, ProjectService, Schedule, TaskDetails, WorkFields, WorkParent, WorkScope,
-    WorkService,
+    ProjectFields, ProjectPatch, ProjectService, Schedule, TaskDetails, WorkFields, WorkParent,
+    WorkScope, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -130,7 +130,150 @@ async fn exercise(
     let task_edge = work_to_project(projects, work, dependencies, owner).await?;
     ids.push(task_edge);
     ids.sort_unstable();
-    assert_pages(dependencies, owner, ids).await
+    assert_pages(dependencies, owner, ids).await?;
+    project_task_scope(projects, work, dependencies, owner, other).await
+}
+
+async fn project_tasks(
+    projects: &ProjectService,
+    work: &WorkService,
+    owner: Uuid,
+) -> DomainResult<(Uuid, [DependencyScope; 3])> {
+    let at = Timestamp::UNIX_EPOCH;
+    let project = projects
+        .create(
+            owner,
+            None,
+            at,
+            None,
+            ProjectFields {
+                title: "Roadmap project".into(),
+                ..ProjectFields::default()
+            },
+        )
+        .await?;
+    let parent = WorkParent::Project(project.id());
+    let mut tasks = [DependencyScope::Project(project.id()); 3];
+    for (index, scope) in tasks.iter_mut().enumerate() {
+        let task = work
+            .create(
+                parent,
+                Edit {
+                    owner,
+                    at,
+                    id: project.id(),
+                    expected_revision: project.record().revision() + index as i64,
+                },
+                None,
+                WorkFields {
+                    title: format!("Task {index}"),
+                    ..WorkFields::default()
+                },
+            )
+            .await?;
+        *scope = DependencyScope::Work(WorkScope {
+            parent,
+            item_id: task.id(),
+        });
+    }
+    Ok((project.id(), tasks))
+}
+
+async fn project_task_scope(
+    projects: &ProjectService,
+    work: &WorkService,
+    dependencies: &DependencyService,
+    owner: Uuid,
+    other: Uuid,
+) -> DomainResult<()> {
+    let (project, [a, b, c]) = project_tasks(projects, work, owner).await?;
+    let (neighbor, [outside, next, _]) = project_tasks(projects, work, owner).await?;
+    let (private, [foreign, foreign_next, _]) = project_tasks(projects, work, other).await?;
+    let at = Timestamp::UNIX_EPOCH;
+    let mut expected = vec![
+        dependencies.create(owner, a, b, None, at).await?,
+        dependencies.create(owner, b, c, None, at).await?,
+    ];
+    for (owner, blocker, blocked) in [
+        (owner, outside, b),
+        (owner, outside, next),
+        (owner, b, next),
+        (owner, DependencyScope::Project(project), b),
+        (other, foreign, foreign_next),
+    ] {
+        dependencies
+            .create(owner, blocker, blocked, None, at)
+            .await?;
+    }
+    expected.sort_unstable_by_key(|edge| edge.id());
+    for (offset, edge) in (0..).zip(&expected) {
+        let page = dependencies
+            .project_task_dependencies(owner, project, PaginationOptions { limit: 1, offset })
+            .await?;
+        assert_eq!(page.total, 2);
+        assert_eq!(page.items.as_slice(), std::slice::from_ref(edge));
+    }
+    let current = projects.get(owner, project).await?;
+    projects
+        .update(
+            Edit {
+                owner,
+                id: project,
+                expected_revision: current.record().revision(),
+                at,
+            },
+            ProjectPatch {
+                archived: Some(true),
+                ..ProjectPatch::default()
+            },
+        )
+        .await?;
+    let page = PaginationOptions::default();
+    assert_eq!(
+        dependencies
+            .project_task_dependencies(owner, project, page)
+            .await?
+            .items,
+        expected
+    );
+    assert_eq!(
+        dependencies
+            .project_task_dependencies(owner, neighbor, page)
+            .await?
+            .total,
+        1
+    );
+    assert_eq!(
+        dependencies
+            .project_task_dependencies(owner, private, page)
+            .await
+            .unwrap_err()
+            .code(),
+        "ENTITY_NOT_FOUND"
+    );
+    assert_eq!(
+        dependencies
+            .project_task_dependencies(other, project, page)
+            .await
+            .unwrap_err()
+            .code(),
+        "ENTITY_NOT_FOUND"
+    );
+    let removed = &expected[0];
+    dependencies
+        .delete(Edit {
+            owner,
+            id: removed.id(),
+            expected_revision: removed.record().revision(),
+            at,
+        })
+        .await?;
+    let page = dependencies
+        .project_task_dependencies(owner, project, page)
+        .await?;
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items.as_slice(), &expected[1..]);
+    Ok(())
 }
 
 async fn work_to_project(
