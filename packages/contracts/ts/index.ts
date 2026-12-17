@@ -22,6 +22,7 @@ import type { FieldDto } from "@contracts/generated/FieldDto";
 import type { FieldOptionDto } from "@contracts/generated/FieldOptionDto";
 import type { GoalDto } from "@contracts/generated/GoalDto";
 import type { HealthResponse } from "@contracts/generated/HealthResponse";
+import type { IterationDto } from "@contracts/generated/IterationDto";
 import type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto";
 import type { LabelDto } from "@contracts/generated/LabelDto";
 import type { MoveBoardTaskRequest } from "@contracts/generated/MoveBoardTaskRequest";
@@ -67,6 +68,7 @@ export type { DetailsResponse } from "@contracts/generated/DetailsResponse";
 export type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 export type { GoalDto } from "@contracts/generated/GoalDto";
 export type { HealthResponse } from "@contracts/generated/HealthResponse";
+export type { IterationDto } from "@contracts/generated/IterationDto";
 export type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto";
 export type { LabelDto } from "@contracts/generated/LabelDto";
 export type { LinkAppDto } from "@contracts/generated/LinkAppDto";
@@ -447,24 +449,43 @@ const fieldOptionSchema = z.strictObject({
   description: text.refine((value) => Array.from(value).length <= 256),
 }) satisfies z.ZodType<FieldOptionDto>;
 
+export const iterationSchema = z
+  .strictObject({
+    id: record.id,
+    ordinal: z.number().int().positive(),
+    firstDate: civilDate.unwrap(),
+    lastDate: civilDate.unwrap(),
+    durationDays: z.number().int().min(1).max(366),
+    name: fieldOptionSchema.shape.name.nullable(),
+  })
+  .refine(({ firstDate, lastDate }) => firstDate <= lastDate) satisfies z.ZodType<IterationDto>;
+
 const boardTaskSchema = z.strictObject({
   task: taskSchema,
-  optionId: record.id.nullable(),
+  columnId: record.id.nullable(),
 }) satisfies z.ZodType<BoardTaskDto>;
 
 export const boardTasksSchema = z
   .strictObject({
     fieldId: record.id,
     fieldRevision: record.revision,
-    options: z.array(fieldOptionSchema).max(32),
+    source: z.discriminatedUnion("type", [
+      z.strictObject({
+        type: z.literal("singleSelect"),
+        options: z.array(fieldOptionSchema).max(32),
+      }),
+      z.strictObject({ type: z.literal("iteration") }),
+    ]),
     items: z.array(boardTaskSchema),
     total: z.number().int().nonnegative(),
   })
-  .refine(({ options, items }) => {
+  .refine(({ source, items }) => {
+    if (source.type === "iteration") return true;
+    const { options } = source;
     const choices = new Set(options.map(({ id }) => id));
     return (
       choices.size === options.length &&
-      items.every(({ optionId }) => optionId === null || choices.has(optionId))
+      items.every(({ columnId }) => columnId === null || choices.has(columnId))
     );
   }) satisfies z.ZodType<BoardTasksDto>;
 

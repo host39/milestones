@@ -17,7 +17,7 @@ export function BoardColumnField({ projectId, value, change, disabled, expire }:
     void readProjectFields(projectId, request.signal).then(
       (result) => {
         if (!request.signal.aborted)
-          setFields(result.filter((field) => field.type === "singleSelect"));
+          setFields(result.filter(({ type }) => type === "singleSelect" || type === "iteration"));
       },
       (error: unknown) => {
         if (request.signal.aborted) return;

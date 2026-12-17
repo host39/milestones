@@ -2,7 +2,7 @@ import type { ProjectDto, RoadmapTaskDto, TaskDto, ViewDto } from "@milestones/c
 import type { ApiError } from "@web/api/errors";
 import type { BoardData, usePlanning } from "@web/planning/data";
 import { taskStatus } from "@web/planning/lists";
-import { ProjectBoard, SelectColumnBoard } from "@web/planning/project-board";
+import { CustomColumnBoard, ProjectBoard } from "@web/planning/project-board";
 import { ProjectTable } from "@web/planning/project-table";
 import type { TaskEdit } from "@web/planning/task-editor";
 import { TaskFilter } from "@web/planning/task-filter";
@@ -254,7 +254,7 @@ function ProjectLayout({
       return <p className="empty">This Board’s column field is unavailable here.</p>;
     if (!board) return null;
     return (
-      <SelectColumnBoard
+      <CustomColumnBoard
         view={view}
         board={board}
         archived={archived}

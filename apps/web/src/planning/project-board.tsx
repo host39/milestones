@@ -83,13 +83,13 @@ function columnFailure(error: unknown) {
 type ColumnCard = {
   id: string;
   title: string;
-  optionId: string | null;
+  columnId: string | null;
   task: TaskDto;
   view: ViewDto;
   board: BoardColumns;
 };
 
-export function SelectColumnBoard(
+export function CustomColumnBoard(
   props: Pick<OrderProps, "view" | "edit" | "archived" | "disabled" | "filtered" | "refresh"> & {
     board: BoardColumns;
     moveColumn: ReturnType<typeof usePlanning>["moveColumn"];
@@ -99,13 +99,13 @@ export function SelectColumnBoard(
   const [failure, setFailure] = useState<{ board: BoardColumns; message: string }>();
   const issue = failure?.board === board ? failure.message : undefined;
   const busy = disabled || Boolean(issue);
-  const options = new Map(board.options.map(({ id, name }) => [id, name]));
-  const columns = [...options.keys(), noValue];
-  const items = board.items.map(({ task, optionId }) => ({
+  const names = new Map(board.columns.map(({ id, name }) => [id, name]));
+  const columns = [...names.keys(), noValue];
+  const items = board.items.map(({ task, columnId }) => ({
     id: task.id,
     title: task.title,
     task,
-    optionId,
+    columnId,
     board,
     view,
   }));
@@ -114,9 +114,9 @@ export function SelectColumnBoard(
     if (busy) return;
     if (item.board !== board || item.view.revision !== view.revision)
       return setFailure({ board, message: staleColumn });
-    const optionId = destination === noValue ? null : destination;
+    const columnId = destination === noValue ? null : destination;
     const peers = item.board.items
-      .filter((row) => row.optionId === optionId)
+      .filter((row) => row.columnId === columnId)
       .map(({ task }) => task);
     const placement = taskPlacement(peers, item.id, before);
     if (placement === null) return setFailure({ board, message: staleColumn });
@@ -126,7 +126,7 @@ export function SelectColumnBoard(
       fieldRevision: item.board.fieldRevision,
       taskRevision: item.task.revision,
       ...placement,
-      value: optionId === null ? null : { type: "singleSelect", value: optionId },
+      value: columnId === null ? null : { type: item.board.type, value: columnId },
     });
     if (failed) setFailure({ board, message: columnFailure(failed.error) });
   }
@@ -144,8 +144,8 @@ export function SelectColumnBoard(
       <LaneBoard
         items={items}
         columns={columns}
-        columnOf={(item) => item.optionId ?? noValue}
-        label={(id) => options.get(id) ?? "No Value"}
+        columnOf={(item) => item.columnId ?? noValue}
+        label={(id) => names.get(id) ?? "No Value"}
         busy={busy}
         move={
           archived || filtered || view.sort.length
