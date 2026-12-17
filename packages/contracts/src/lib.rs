@@ -8,6 +8,7 @@
 //! HTTP framework crates.
 
 pub mod activity;
+pub mod aggregates;
 pub mod attachment;
 pub mod audit;
 pub mod backup;
@@ -31,6 +32,7 @@ pub mod task;
 pub mod view;
 
 pub use crate::activity::{ActivityActionDto, ActivityDto};
+pub use crate::aggregates::{AggregateGroupDto, NumberStatsDto, ViewAggregatesDto};
 pub use crate::attachment::{AttachmentDto, PatchAttachmentRequest};
 pub use crate::audit::{AuditEntryDto, AuditEventDto, AuditOutcomeDto};
 pub use crate::backup::{

@@ -11,12 +11,14 @@ use crate::resources::{Client, FIRST, failure, sessions};
 use crate::tasks::{FOURTH, SECOND, THIRD, create_item, project};
 use crate::{data, request, send, unauthorized};
 
+const AGGREGATES: &str = "/api/v1/projects/{projectId}/views/{viewId}/aggregates";
 const LIST: &str = "/api/v1/projects/{projectId}/views/{viewId}/tasks";
 const MOVE: &str = "/api/v1/projects/{projectId}/views/{viewId}/tasks/{taskId}/move";
 const PATH: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/views/018d0000-0000-7000-8000-000000000002/tasks";
 const ID: &str = "018d0000-0000-7000-8000-000000000003";
 
 pub async fn anonymous(router: &Router, openapi: &Value) {
+    let aggregates = PATH.replace("/tasks", "/aggregates");
     let target = format!("{PATH}/{ID}/move");
     let dates = format!("{PATH}/{ID}/dates");
     let dates_template = "/api/v1/projects/{projectId}/views/{viewId}/tasks/{taskId}/dates";
@@ -24,6 +26,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
     let column_template = "/api/v1/projects/{projectId}/views/{viewId}/tasks/{taskId}/move-column";
     for (path, template, method) in [
         (PATH, LIST, "get"),
+        (aggregates.as_str(), AGGREGATES, "get"),
         (target.as_str(), MOVE, "post"),
         (dates.as_str(), dates_template, "put"),
         (column.as_str(), column_template, "post"),
@@ -38,6 +41,16 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
         let reply = send(router, req).await;
         unauthorized(&reply);
         assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
+    }
+    let aggregate = &openapi["paths"][AGGREGATES]["get"];
+    assert!(aggregate["responses"]["200"]["headers"]["X-View-Revision"].is_object());
+    let parameters = aggregate["parameters"]
+        .as_array()
+        .expect("aggregate parameters");
+    for (name, required) in [("field", true), ("groupBy", false), ("filter", false)] {
+        assert!(parameters.iter().any(|param| param["name"] == name
+            && param["in"] == "query"
+            && param["required"] == required));
     }
     let get = &openapi["paths"][LIST]["get"];
     assert!(get["responses"]["200"]["headers"]["X-View-Revision"].is_object());
@@ -70,6 +83,23 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
 
 pub async fn invalid(router: &Router, token: &str) {
     let client = Client { router, token };
+    let aggregates = PATH.replace("/tasks", "/aggregates");
+    for query in [
+        "",
+        "field=unknown",
+        "field=number.bad",
+        "field=number.018d0000-0000-4000-8000-000000000003",
+        "field=estimate&field=estimate",
+        "field=estimate&groupBy=label",
+        "field=estimate&limit=1",
+        "field=estimate&filter=priority%3Abad",
+    ] {
+        failure(
+            &client.get(&format!("{aggregates}?{query}")).await,
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+        );
+    }
     let path = format!("{PATH}/{ID}/move");
     failure(
         &client.get(&format!("{PATH}?limit=101")).await,
@@ -424,6 +454,15 @@ async fn saved_custom_filter(
     assert_eq!(result.status, StatusCode::OK);
     assert_eq!(result.body["total"], 1);
     assert_eq!(result.body["items"][0]["id"], data(&created, "id"));
+    let stats = owner
+        .get(&format!("{view}/aggregates?field=number.{field}"))
+        .await;
+    if kind == "number" {
+        assert_eq!(stats.status, StatusCode::OK);
+        assert_eq!(stats.body["data"]["overall"]["sum"], field_value);
+    } else {
+        failure(&stats, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    }
     let other = owner
         .get(&format!(
             "{path}?filter={kind}.{field}%3A{override_comparison}"
@@ -431,4 +470,66 @@ async fn saved_custom_filter(
         .await;
     assert_eq!(other.status, StatusCode::OK);
     assert_eq!(other.body, json!({"items":[], "total":0}));
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn view_aggregates_cover_all_filtered_tasks(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let parent = project(&owner).await;
+    let tasks = format!("{parent}/tasks");
+    for (revision, body) in [
+        (FIRST, json!({"title":"First","estimate":0})),
+        (SECOND, json!({"title":"Second","estimate":5})),
+        (THIRD, json!({"title":"Third","priority":"high"})),
+    ] {
+        create_item(&owner, &tasks, revision, body).await;
+    }
+    let views = owner.get(&format!("{parent}/views")).await;
+    let id = views.body["items"][0]["id"].as_str().expect("view ID");
+    let view = format!("{parent}/views/{id}");
+    let saved = owner
+        .write(
+            "PATCH",
+            &view,
+            Some(FIRST),
+            json!({"filter":"has:estimate"}),
+        )
+        .await;
+    assert_eq!(saved.headers[ETAG], SECOND);
+    let before = cursor(&owner).await;
+    let page = owner.get(&format!("{view}/tasks?limit=1")).await;
+    assert_eq!(page.body["items"].as_array().expect("page").len(), 1);
+    assert_eq!(page.body["total"], 2);
+    let url = format!("{view}/aggregates?field=estimate");
+    failure(
+        &other.get(&url).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    let result = owner.get(&format!("{url}&groupBy=status")).await;
+    assert_eq!(result.status, StatusCode::OK);
+    assert_eq!(result.headers[VIEW_REVISION_HEADER], "2");
+    assert_eq!(result.headers[CACHE_CONTROL], "private, no-store");
+    let stats = json!({"taskCount":2,"valueCount":2,"sum":5.0,"average":2.5,"min":0.0,"max":5.0});
+    assert_eq!(
+        result.body,
+        json!({"data":{"overall":stats,"groups":[{"kind":"status","status":"todo","stats":stats}]}})
+    );
+    let all = owner.get(&format!("{url}&filter=&groupBy=priority")).await;
+    assert_eq!(all.body["data"]["overall"]["taskCount"], 3);
+    assert_eq!(all.body["data"]["overall"]["average"], 2.5);
+    assert_eq!(
+        all.body["data"]["groups"][1],
+        json!({"kind":"priority","priority":"high","stats":{"taskCount":1,"valueCount":0,"sum":0.0,"average":null,"min":null,"max":null}})
+    );
+    assert_eq!(cursor(&owner).await, before);
 }

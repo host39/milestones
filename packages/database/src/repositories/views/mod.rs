@@ -9,9 +9,9 @@ use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 use milestones_core::{
-    ColumnLane, DomainError, DomainResult, Edit, FieldType, NewView, PaginatedResult,
-    PaginationOptions, ProjectHeader, ProjectView, RoadmapEdit, TaskFilter, TaskMove, ViewChange,
-    ViewFilter, ViewRepository, WipLimit, WorkHeader,
+    AggregateBy, AggregateField, ColumnLane, DomainError, DomainResult, Edit, FieldType, NewView,
+    PaginatedResult, PaginationOptions, ProjectHeader, ProjectView, RoadmapEdit, TaskFilter,
+    TaskMove, ViewAggregates, ViewChange, ViewFilter, ViewRepository, WipLimit, WorkHeader,
 };
 use sqlx::{Pool, Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
@@ -273,6 +273,18 @@ macro_rules! view_repository {
         impl ViewRepository for $name {
             async fn tasks(&self, owner: Uuid, project: Uuid, view: Uuid, filter: ViewFilter, page: PaginationOptions) -> DomainResult<(i64, PaginatedResult<WorkHeader>)> {
                 self.ordered_tasks(owner, project, view, filter, page).await
+            }
+
+            async fn aggregates(
+                &self,
+                owner: Uuid,
+                project: Uuid,
+                view: Uuid,
+                filter: ViewFilter,
+                field: AggregateField,
+                group_by: Option<AggregateBy>,
+            ) -> DomainResult<(i64, ViewAggregates)> {
+                self.read_aggregates(owner, project, view, filter, field, group_by).await
             }
 
             async fn set_dates(&self, project: Uuid, edit: Edit, dates: RoadmapEdit) -> DomainResult<i64> {

@@ -1,14 +1,20 @@
 use crate::repositories::{PgViewRepository, SqliteViewRepository};
 
-pub(super) const COUNT: &str =
-    "SELECT COUNT(*) FROM work_items w JOIN records t USING(owner_id, id, kind)
-     WHERE w.kind = 'task' AND t.deleted_at IS NULL AND w.owner_id = ";
+macro_rules! rows {
+    () => {
+        " FROM work_items w JOIN records r USING (owner_id, id, kind) "
+    };
+}
+
+pub(super) const ROWS: &str = rows!();
 
 macro_rules! joins {
     () => {
-        " FROM work_items w JOIN records r USING (owner_id, id, kind)
-          LEFT JOIN view_task_order o ON o.owner_id = w.owner_id AND o.project_id = w.project_id
+        concat!(
+            rows!(),
+            "LEFT JOIN view_task_order o ON o.owner_id = w.owner_id AND o.project_id = w.project_id
             AND o.view_id = "
+        )
     };
 }
 

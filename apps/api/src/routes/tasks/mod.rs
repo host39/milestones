@@ -27,6 +27,23 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(subtasks::router())
 }
 
+pub(super) fn priority_dto(value: Priority) -> PriorityDto {
+    match value {
+        Priority::Low => PriorityDto::Low,
+        Priority::Medium => PriorityDto::Medium,
+        Priority::High => PriorityDto::High,
+        Priority::Urgent => PriorityDto::Urgent,
+    }
+}
+
+pub(super) fn status_dto(value: TaskStatus) -> TaskStatusDto {
+    match value {
+        TaskStatus::Todo => TaskStatusDto::Todo,
+        TaskStatus::InProgress => TaskStatusDto::InProgress,
+        TaskStatus::Done => TaskStatusDto::Done,
+    }
+}
+
 pub(crate) fn dto(parent: WorkParent, item: &WorkHeader) -> TaskDto {
     let record = item.record();
     let fields = item.fields();
@@ -37,22 +54,13 @@ pub(crate) fn dto(parent: WorkParent, item: &WorkHeader) -> TaskDto {
         parent_task_id: parent.task_id().map(|id| id.to_string()),
         title: fields.title.clone(),
         description: details.description.clone(),
-        priority: match details.priority {
-            Priority::Low => PriorityDto::Low,
-            Priority::Medium => PriorityDto::Medium,
-            Priority::High => PriorityDto::High,
-            Priority::Urgent => PriorityDto::Urgent,
-        },
+        priority: priority_dto(details.priority),
         order: fields.order,
         estimate: details.estimate.map(Estimate::points),
         tracked_minutes: details.tracked_minutes,
         start: details.schedule.start().map(|date| date.to_string()),
         end: details.schedule.end().map(|date| date.to_string()),
-        status: match item.status() {
-            TaskStatus::Todo => TaskStatusDto::Todo,
-            TaskStatus::InProgress => TaskStatusDto::InProgress,
-            TaskStatus::Done => TaskStatusDto::Done,
-        },
+        status: status_dto(item.status()),
         revision: record.revision().to_string(),
         created_at: record.created_at().to_string(),
         updated_at: record.updated_at().to_string(),

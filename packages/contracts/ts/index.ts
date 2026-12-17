@@ -2,6 +2,7 @@
 // of truth: `make contracts` regenerates the types in `ts/generated/`, and each schema below must
 // satisfy its generated type, so drift fails `make type-check`.
 
+import type { AggregateGroupDto } from "@contracts/generated/AggregateGroupDto";
 import type { AppLinkDto } from "@contracts/generated/AppLinkDto";
 import type { AssignLabelRequest } from "@contracts/generated/AssignLabelRequest";
 import type { AttachmentDto } from "@contracts/generated/AttachmentDto";
@@ -20,6 +21,7 @@ import type { HealthResponse } from "@contracts/generated/HealthResponse";
 import type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto";
 import type { LabelDto } from "@contracts/generated/LabelDto";
 import type { MoveTaskRequest } from "@contracts/generated/MoveTaskRequest";
+import type { NumberStatsDto } from "@contracts/generated/NumberStatsDto";
 import type { PatchAttachmentRequest } from "@contracts/generated/PatchAttachmentRequest";
 import type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 import type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
@@ -33,10 +35,12 @@ import type { ProviderChatRequest } from "@contracts/generated/ProviderChatReque
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 import type { RootResponse } from "@contracts/generated/RootResponse";
 import type { TaskDto } from "@contracts/generated/TaskDto";
+import type { ViewAggregatesDto } from "@contracts/generated/ViewAggregatesDto";
 import type { ViewDto } from "@contracts/generated/ViewDto";
 import type { WeightedProgressDto } from "@contracts/generated/WeightedProgressDto";
 import { z } from "zod";
 
+export type { AggregateGroupDto } from "@contracts/generated/AggregateGroupDto";
 export type { AppLinkDto } from "@contracts/generated/AppLinkDto";
 export type { AssignLabelRequest } from "@contracts/generated/AssignLabelRequest";
 export type { AttachmentDto } from "@contracts/generated/AttachmentDto";
@@ -59,6 +63,7 @@ export type { LabelDto } from "@contracts/generated/LabelDto";
 export type { LinkAppDto } from "@contracts/generated/LinkAppDto";
 export type { ListResponse } from "@contracts/generated/ListResponse";
 export type { MoveTaskRequest } from "@contracts/generated/MoveTaskRequest";
+export type { NumberStatsDto } from "@contracts/generated/NumberStatsDto";
 export type { PatchAttachmentRequest } from "@contracts/generated/PatchAttachmentRequest";
 export type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 export type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
@@ -78,6 +83,7 @@ export type { TaskDto } from "@contracts/generated/TaskDto";
 export type { TaskSortDto } from "@contracts/generated/TaskSortDto";
 export type { TaskSortFieldDto } from "@contracts/generated/TaskSortFieldDto";
 export type { TaskStatusDto } from "@contracts/generated/TaskStatusDto";
+export type { ViewAggregatesDto } from "@contracts/generated/ViewAggregatesDto";
 export type { ViewDto } from "@contracts/generated/ViewDto";
 export type { ViewLayoutDto } from "@contracts/generated/ViewLayoutDto";
 export type { WeightedProgressDto } from "@contracts/generated/WeightedProgressDto";
@@ -420,6 +426,36 @@ export const patchTaskRequestSchema = taskFields
   .refine(orderedDates) satisfies z.ZodType<PatchTaskRequest>;
 
 const count = z.int().nonnegative();
+export const numberStatsSchema = z
+  .strictObject({
+    taskCount: count,
+    valueCount: count,
+    sum: z.number(),
+    average: z.number().nullable(),
+    min: z.number().nullable(),
+    max: z.number().nullable(),
+  })
+  .refine(
+    ({ taskCount, valueCount, sum, average, min, max }) =>
+      valueCount <= taskCount &&
+      (valueCount === 0
+        ? sum === 0 && average === null && min === null && max === null
+        : average !== null && min !== null && max !== null && min <= max)
+  ) satisfies z.ZodType<NumberStatsDto>;
+
+export const aggregateGroupSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("status"), status: taskStatus, stats: numberStatsSchema }),
+  z.strictObject({
+    kind: z.literal("priority"),
+    priority: taskFields.shape.priority,
+    stats: numberStatsSchema,
+  }),
+]) satisfies z.ZodType<AggregateGroupDto>;
+
+export const viewAggregatesSchema = z.strictObject({
+  overall: numberStatsSchema,
+  groups: z.array(aggregateGroupSchema).max(4),
+}) satisfies z.ZodType<ViewAggregatesDto>;
 
 export const projectCountsSchema = z.strictObject({
   open: count,

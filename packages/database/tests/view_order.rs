@@ -1,3 +1,5 @@
+#[path = "view_order/aggregates.rs"]
+mod aggregates;
 #[path = "view_order/associations.rs"]
 mod associations;
 #[path = "view_order/columns.rs"]
@@ -511,6 +513,7 @@ macro_rules! verify {
         $store.race().await?;
         $store.filters().await?;
         $store.estimate_filters().await?;
+        $store.aggregates().await?;
         $store.number_filters().await?;
         $store.date_filters().await?;
         $store.iteration_filters().await?;

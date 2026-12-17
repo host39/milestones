@@ -2,6 +2,7 @@
 //! then the moving task and supplied anchors in ID order. SQLite reserves its
 //! writer before the first read. A single transaction covers rank, field values and progress.
 
+mod aggregates;
 mod filter;
 mod sort;
 mod sql;
@@ -9,8 +10,8 @@ pub(super) mod wip;
 
 use milestones_core::{
     ColumnLane, ColumnValue, DomainError, DomainResult, Edit, FieldValue, PaginatedResult,
-    PaginationOptions, ProjectView, Record, RoadmapEdit, TaskMove, TaskPositions, TaskStatus,
-    ViewFilter, ViewSort, WorkHeader,
+    PaginationOptions, ProjectView, Record, RoadmapEdit, TaskFilter, TaskMove, TaskPositions,
+    TaskStatus, ViewFilter, ViewSort, WorkHeader,
 };
 use sqlx::{Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
@@ -97,6 +98,44 @@ macro_rules! bind_lane {
 macro_rules! ordering {
     ($name:ident, $db:ty, $work:ident, $fields:ident, $read:literal) => {
         impl $name {
+            // Pages and aggregates must use the same live view scope, saved
+            // filter fallback and validation inside their read snapshot.
+            async fn resolve_tasks(
+                tx: &mut Transaction<'_, $db>,
+                owner: Uuid,
+                project: Uuid,
+                view: Uuid,
+                filter: ViewFilter,
+            ) -> DomainResult<(TaskSettings, TaskFilter)> {
+                let settings = sqlx::query_as::<_, TaskSettings>(SETTINGS)
+                    .bind(owner)
+                    .bind(project)
+                    .bind(view)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(read_error)?
+                    .ok_or_else(|| missing(view))?;
+                let filter = filter
+                    .resolve(&settings.task_filter)
+                    .map_err(|err| DomainError::internal("database.views.filter.invalid", err))?;
+                Self::validate_filter_fields(tx, owner, project, &filter).await?;
+                Ok((settings, filter))
+            }
+
+            fn restrict_tasks(
+                query: &mut QueryBuilder<$db>,
+                owner: Uuid,
+                project: Uuid,
+                filter: &TaskFilter,
+            ) {
+                query
+                    .push(" WHERE w.kind = 'task' AND r.deleted_at IS NULL AND w.owner_id = ")
+                    .push_bind(owner)
+                    .push(" AND w.project_id = ")
+                    .push_bind(project);
+                filter::apply(query, filter, Self::DATE_CAST, Self::NAME_COLLATION);
+            }
+
             pub(super) async fn ordered_tasks(
                 &self,
                 owner: Uuid,
@@ -106,45 +145,38 @@ macro_rules! ordering {
                 page: PaginationOptions,
             ) -> DomainResult<(i64, PaginatedResult<WorkHeader>)> {
                 let mut tx = self.pool.begin_with($read).await.map_err(read_error)?;
-                // The settings, revision, total and page must share a single snapshot.
-                let view_settings = sqlx::query_as::<_, TaskSettings>(SETTINGS)
-                    .bind(owner)
-                    .bind(project)
-                    .bind(view)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(read_error)?
-                    .ok_or_else(|| missing(view))?;
-                let sort = ViewSort::try_from(view_settings.sort)?;
-                let filter = filter.resolve(&view_settings.task_filter)
-                    .map_err(|err| DomainError::internal("database.views.filter.invalid", err))?;
-                Self::validate_filter_fields(&mut tx, owner, project, &filter).await?;
+                let (settings, filter) =
+                    Self::resolve_tasks(&mut tx, owner, project, view, filter).await?;
+                let sort = ViewSort::try_from(settings.sort)?;
                 let cache = filter.clauses().is_empty();
-                let mut count = QueryBuilder::<$db>::new(sql::COUNT);
-                count.push_bind(owner).push(" AND w.project_id = ").push_bind(project);
-                filter::apply(&mut count, &filter, Self::DATE_CAST, Self::NAME_COLLATION);
-                let total = count.build_query_scalar::<i64>()
+                let mut count = QueryBuilder::<$db>::new("SELECT COUNT(*)");
+                count.push(sql::ROWS);
+                Self::restrict_tasks(&mut count, owner, project, &filter);
+                let total = count
+                    .build_query_scalar::<i64>()
                     .persistent(cache)
                     .fetch_one(&mut *tx)
                     .await
                     .map_err(read_error)?;
 
                 let mut tasks = QueryBuilder::<$db>::new(Self::ORDERED);
-                tasks.push_bind(view)
-                    .push(" AND o.task_id = w.id WHERE w.kind = 'task' AND r.deleted_at IS NULL AND w.owner_id = ")
-                    .push_bind(owner).push(" AND w.project_id = ").push_bind(project);
-                filter::apply(&mut tasks, &filter, Self::DATE_CAST, Self::NAME_COLLATION);
+                tasks.push_bind(view).push(" AND o.task_id = w.id");
+                Self::restrict_tasks(&mut tasks, owner, project, &filter);
                 sort::apply(&mut tasks, &sort);
-                tasks.push(" LIMIT ").push_bind(i64::from(page.limit))
-                    .push(" OFFSET ").push_bind(i64::from(page.offset));
-                let rows = tasks.build_query_as::<WorkRow>()
+                tasks
+                    .push(" LIMIT ")
+                    .push_bind(i64::from(page.limit))
+                    .push(" OFFSET ")
+                    .push_bind(i64::from(page.offset));
+                let rows = tasks
+                    .build_query_as::<WorkRow>()
                     .persistent(cache && sort.is_manual())
                     .fetch_all(&mut *tx)
                     .await
                     .map_err(read_error)?;
                 tx.commit().await.map_err(read_error)?;
                 Ok((
-                    view_settings.revision,
+                    settings.revision,
                     PaginatedResult {
                         items: rows
                             .into_iter()
@@ -188,13 +220,18 @@ macro_rules! ordering {
                 movement: TaskMove,
                 lane: Lane,
             ) -> DomainResult<bool> {
-                let (peers, current, previous, next, previous_rank, next_rank) =
-                    bind_lane!(sqlx::query_as(sql::POSITIONS), edit, project, lane, movement)
-                        .bind(movement.previous_id)
-                        .bind(movement.next_id)
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(write_error)?;
+                let (peers, current, previous, next, previous_rank, next_rank) = bind_lane!(
+                    sqlx::query_as(sql::POSITIONS),
+                    edit,
+                    project,
+                    lane,
+                    movement
+                )
+                .bind(movement.previous_id)
+                .bind(movement.next_id)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(write_error)?;
                 let positions = TaskPositions {
                     peers,
                     current,
@@ -273,8 +310,13 @@ macro_rules! ordering {
                     if let Some(field) = field {
                         let value = date.map(FieldValue::Date);
                         custom |= $fields::write_value_in(
-                            &mut tx, project, field, task_edit, value.as_ref(),
-                        ).await?;
+                            &mut tx,
+                            project,
+                            field,
+                            task_edit,
+                            value.as_ref(),
+                        )
+                        .await?;
                     }
                 }
                 if current != next {
@@ -295,7 +337,8 @@ macro_rules! ordering {
                     current.start() != next.start(),
                     current.end() != next.end(),
                     custom,
-                ).await?;
+                )
+                .await?;
                 tx.commit().await.map_err(write_error)?;
                 Ok(revision)
             }
@@ -327,8 +370,13 @@ macro_rules! ordering {
                     if let Some(column) = column {
                         let value = column_value(column);
                         $fields::set_value_in(
-                            &mut tx, project, column.field_id, movement.task_edit(edit), value.as_ref()
-                        ).await?;
+                            &mut tx,
+                            project,
+                            column.field_id,
+                            movement.task_edit(edit),
+                            value.as_ref(),
+                        )
+                        .await?;
                     } else if let Some(next) = status
                         && next != current
                     {

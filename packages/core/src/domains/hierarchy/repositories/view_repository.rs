@@ -2,8 +2,9 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::{
-    ColumnLane, DomainResult, Edit, NewView, PaginatedResult, PaginationOptions, ProjectView,
-    RoadmapEdit, TaskMove, ViewChange, ViewFilter, WipLimit, WorkHeader,
+    AggregateBy, AggregateField, ColumnLane, DomainResult, Edit, NewView, PaginatedResult,
+    PaginationOptions, ProjectView, RoadmapEdit, TaskMove, ViewAggregates, ViewChange, ViewFilter,
+    WipLimit, WorkHeader,
 };
 
 #[async_trait]
@@ -16,6 +17,16 @@ pub trait ViewRepository: Send + Sync {
         filter: ViewFilter,
         page: PaginationOptions,
     ) -> DomainResult<(i64, PaginatedResult<WorkHeader>)>;
+    async fn aggregates(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        filter: ViewFilter,
+        field: AggregateField,
+        group_by: Option<AggregateBy>,
+    ) -> DomainResult<(i64, ViewAggregates)>;
+
     async fn set_dates(&self, project: Uuid, edit: Edit, dates: RoadmapEdit) -> DomainResult<i64>;
 
     async fn move_task(
