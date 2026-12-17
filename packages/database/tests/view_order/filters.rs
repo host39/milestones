@@ -1,7 +1,7 @@
 use jiff::civil::date;
 use milestones_core::{
-    BoxError, DomainResult, Edit, PaginationOptions, Priority, ProjectPatch, TaskMove, TaskStatus,
-    ViewChange, ViewFilter, ViewPatch, WorkFields, WorkParent, WorkPatch,
+    BoxError, DomainResult, Edit, Estimate, PaginationOptions, Priority, ProjectPatch, TaskMove,
+    TaskStatus, ViewChange, ViewFilter, ViewPatch, WorkFields, WorkParent, WorkPatch,
 };
 use uuid::Uuid;
 
@@ -143,6 +143,57 @@ impl Store {
         assert_eq!(self.filtered(plan, query, 1, 0).await?, (2, vec![plan.c]));
         assert_eq!(self.filtered(plan, query, 1, 1).await?, (2, vec![plan.b]));
         assert_eq!(self.filtered(plan, query, 1, 2).await?, (2, vec![]));
+        Ok(())
+    }
+
+    pub(crate) async fn estimate_filters(&self) -> TestResult {
+        let plan = self.plan().await?;
+        let Plan {
+            project,
+            table,
+            a,
+            b,
+            c,
+            ..
+        } = plan;
+        for (id, points) in [(a, 0.0), (b, 3.5)] {
+            self.work
+                .update(
+                    WorkParent::Project(project),
+                    self.edit(id, 1),
+                    WorkPatch {
+                        estimate: Some(Some(Estimate::new(points)?)),
+                        ..WorkPatch::default()
+                    },
+                )
+                .await?;
+        }
+        self.views
+            .change(project, self.edit(table, 1), setting("estimate:>3"))
+            .await?;
+        assert_eq!(self.ordered(project, table, 2).await?, [b]);
+        for (filter, expected) in [
+            ("estimate:0", vec![a]),
+            ("estimate:=3.5", vec![b]),
+            ("estimate:<3.5", vec![a]),
+            ("estimate:<=3.5", vec![a, b]),
+            ("estimate:>=3.5", vec![b]),
+            ("estimate:0,>3", vec![a, b]),
+            ("-estimate:0,>3", vec![c]),
+            ("-estimate:>3", vec![a, c]),
+            ("has:estimate", vec![a, b]),
+            ("no:estimate", vec![c]),
+            ("-no:estimate estimate:<=0", vec![a]),
+        ] {
+            let (total, ids) = self.filtered(plan, filter, 100, 0).await?;
+            assert_eq!(total, expected.len() as u64, "{filter}");
+            assert_eq!(ids, expected, "{filter}");
+        }
+        assert_eq!(
+            self.filtered(plan, "estimate:>=0", 1, 1).await?,
+            (2, vec![b])
+        );
+        assert_eq!(self.ordered(project, table, 2).await?, [b]);
         Ok(())
     }
 

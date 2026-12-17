@@ -68,6 +68,8 @@ struct Filters {
     /// Use iteration:@current for a cycle containing today (both dates inclusive),
     /// iteration:@next for the first future cycle, or iteration:@previous for the latest ended cycle.
     /// During a break there is no current cycle.
+    /// Estimate points use estimate:>3 or estimate:0. Use has:estimate or no:estimate
+    /// to distinguish assigned points (including zero) from an unset estimate.
     /// Number fields use number.<field-uuid>:>=3, with =, <, <=, > or >=.
     /// The field must be a live Number field in this project. An unset value only matches a negated clause.
     /// Date fields use date.<field-uuid>:<=@today+7d with the same comparisons as start and due.
