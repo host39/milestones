@@ -9,7 +9,7 @@ pub struct JobDto {
     pub cadence_seconds: i32,
     pub next_run_at: String,
     pub last_started_at: Option<String>,
-    /// Null before the first completion or while an attempt is unfinished.
+    // Null before the first completion or while an attempt is unfinished.
     pub last_finished_at: Option<String>,
     pub failures: i32,
     pub last_error: Option<String>,
