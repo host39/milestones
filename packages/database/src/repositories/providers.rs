@@ -13,6 +13,14 @@ pub struct ProviderMetadata {
     pub has_api_key: bool,
 }
 
+/// The envelope is only fetched for a single authenticated connection test.
+#[derive(FromRow)]
+pub struct ProviderConnection {
+    pub model: String,
+    pub base_url: Option<String>,
+    pub sealed_key: Option<Vec<u8>>,
+}
+
 // Do not attach driver diagnostics (which can contain the failing row) to logs.
 fn failed(_: sqlx::Error) -> DomainError {
     DomainError::internal("database.providers.failed", "Provider storage unavailable")
@@ -21,6 +29,21 @@ fn failed(_: sqlx::Error) -> DomainError {
 impl PgProviderRepository {
     pub fn new(pool: PgPool) -> Self {
         Self(pool)
+    }
+
+    pub async fn connection(
+        &self,
+        owner: Uuid,
+        provider: &str,
+    ) -> DomainResult<Option<ProviderConnection>> {
+        sqlx::query_as(
+            "SELECT model, base_url, sealed_key FROM ai_providers WHERE owner_id=$1 AND provider=$2",
+        )
+        .bind(owner)
+        .bind(provider)
+        .fetch_optional(&self.0)
+        .await
+        .map_err(failed)
     }
 
     pub async fn list(&self, owner: Uuid) -> DomainResult<Vec<ProviderMetadata>> {

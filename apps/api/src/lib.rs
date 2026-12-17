@@ -7,6 +7,7 @@
 pub mod backup;
 pub mod config;
 pub mod helpers;
+mod provider;
 pub mod routes;
 mod storage;
 pub use crate::storage::LocalAttachments;
@@ -84,6 +85,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         audit: PgAuditRepository::new(db.clone()),
         changes: Arc::new(PgChangeRepository::new(db.clone())),
         jobs: PgJobRepository::new(db.clone()),
+        provider_slots: Arc::new(tokio::sync::Semaphore::new(8)),
         providers: PgProviderRepository::new(db.clone()),
         config: Arc::new(config),
         dependencies,
