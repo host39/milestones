@@ -19,9 +19,8 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::LocalAttachments;
+use crate::backup::{MAX_BYTES, attachment_path};
 use crate::storage::{blocking, directory};
-
-const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 
 fn filename(id: Uuid) -> String {
     format!(".backup-{id}.zip")
@@ -196,13 +195,7 @@ fn copy_attachment<W: Write + Seek>(
 ) -> Result<Value, BoxError> {
     let mut item: Value = serde_json::from_str(row)?;
     let id = Uuid::parse_str(item["id"].as_str().ok_or("invalid id")?)?;
-    let ext = match item["mimeType"].as_str() {
-        Some("image/png") => "png",
-        Some("image/jpeg") => "jpg",
-        Some("application/pdf") => "pdf",
-        _ => "bin",
-    };
-    let path = format!("attachments/{id}.{ext}");
+    let path = attachment_path(id, item["mimeType"].as_str().ok_or("invalid media type")?);
     zip.start_file(
         &path,
         SimpleFileOptions::default().compression_method(CompressionMethod::Stored),

@@ -195,6 +195,11 @@ fn inspect_fields(data: &Value) {
 }
 
 fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
+    let preview = milestones_api::backup::preview(Cursor::new(bytes)).expect("valid export");
+    assert_eq!(
+        (preview.projects, preview.tasks, preview.attachments),
+        (1, 1, 1)
+    );
     let mut zip = ZipArchive::new(Cursor::new(bytes))?;
     assert_eq!(zip.len(), 3);
     let manifest: Value = serde_json::from_reader(zip.by_name("manifest.json")?)?;
