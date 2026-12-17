@@ -61,12 +61,10 @@ abstract class Views {
         if (!id.equals(view.get("id")) || !matches(view)) throw new Server.Failure("CONFLICT");
         String revision = text(view, "revision", 19);
         reply.check(revision);
-        JSObject current = summary(view).put("revision", revision);
-        if (route == Server.Route.ROADMAP) {
-            for (String key : new String[]{"roadmapStartFieldId", "roadmapEndFieldId"}) {
-                current.put(key, view.get(key) == JSONObject.NULL ? JSONObject.NULL : Server.record(text(view, key, 36)));
-            }
-        }
+        return settings(view, summary(view).put("revision", revision));
+    }
+
+    JSObject settings(JSONObject view, JSObject current) throws Exception {
         return current;
     }
 

@@ -11,15 +11,19 @@ import {
   logout,
   message,
   needsSession,
+  pageSize,
   read,
   restore,
+  type SavedTable,
   signIn,
+  viewLists,
   watch,
 } from "@web/android/api";
 import { StatusBoard, useBoardMove } from "@web/android/board";
 import { DetailsEditor } from "@web/android/details";
 import { AddButton, QuickAdd, useQuickAdd } from "@web/android/quick-add";
 import { ProjectRoadmap, RoadmapEditor, useRoadmapDates } from "@web/android/roadmap";
+import { ProjectTable } from "@web/android/table";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { ConnectionStatus } from "@web/planning/connection";
@@ -223,6 +227,7 @@ type Selection = {
   layout?: Layout;
   view?: string;
   saved?: Acknowledgement;
+  taskCheck?: Editable;
   revision?: string;
   notice?: string;
 };
@@ -314,9 +319,21 @@ function DirectoryCards({
   );
 }
 
-function stale(page: Page, { revision, saved }: Selection) {
-  if (!revision || (page.kind !== "board" && page.kind !== "roadmap")) return false;
-  if (BigInt(page.view.revision) < BigInt(revision)) return true;
+function staleTask(page: SavedTable, task: Editable) {
+  // Saving can change membership or put the task on a different page.
+  const row = page.items.find((item) => item.id === task.id);
+  return (
+    !!row &&
+    (BigInt(row.revision) < BigInt(task.revision) ||
+      (row.revision === task.revision &&
+        (row.title !== task.title || row.status !== task.status || row.priority !== task.priority)))
+  );
+}
+
+function stale(page: Page, { revision, saved, taskCheck }: Selection) {
+  if (page.kind !== "board" && page.kind !== "roadmap" && page.kind !== "table") return false;
+  if (revision && BigInt(page.view.revision) < BigInt(revision)) return true;
+  if (page.kind === "table") return taskCheck ? staleTask(page, taskCheck) : false;
   if (page.kind !== "roadmap" || !saved) return false;
   // A date filter can legitimately remove the edited task from this view.
   const row = page.items.find((item) => item.id === saved.id);
@@ -327,6 +344,12 @@ function stale(page: Page, { revision, saved }: Selection) {
       page.view.revision === saved.viewRevision &&
       (row.start !== saved.start || row.end !== saved.end))
   );
+}
+
+function lastPage(page: Page, selection: Selection): Selection {
+  if (page.kind !== "table") return { ...selection, offset: 0 };
+  const offset = Math.max(0, Math.floor((page.total - 1) / pageSize) * pageSize);
+  return { ...selection, offset, revision: page.view.revision };
 }
 
 function sameScope(previous: Selection, current: Selection) {
@@ -425,7 +448,7 @@ function useReaderPage({
         if (!active) return;
         if (stale(result, selection)) return setSnapshot({ account, selection, page: null });
         failures.current = 0;
-        if (offset > 0 && !result.items.length) select({ ...selection, offset: 0 });
+        if (offset > 0 && !result.items.length) select(lastPage(result, selection));
         else setSnapshot({ account, selection, page: result });
       },
       (error: unknown) => {
@@ -443,10 +466,13 @@ function useReaderPage({
   // Keep the view mounted during reloads to preserve scroll and focus.
   const savedView =
     snapshot?.account === account &&
-    (snapshot.page?.kind === "board" || snapshot.page?.kind === "roadmap") &&
+    (snapshot.page?.kind === "board" ||
+      snapshot.page?.kind === "roadmap" ||
+      snapshot.page?.kind === "table") &&
     snapshot.page.kind === selection.layout &&
     snapshot.page.view.id === selection.view &&
-    snapshot.page.view.projectId === selection.project?.id
+    snapshot.page.view.projectId === selection.project?.id &&
+    snapshot.selection.offset === selection.offset
       ? snapshot.page
       : undefined;
   const currentRoadmap =
@@ -492,31 +518,35 @@ function Pagination({
   total,
   selection,
   select,
+  revision,
+  busy = false,
 }: {
   total: number;
   selection: Selection;
   select: Select;
+  revision?: string;
+  busy?: boolean;
 }) {
-  if (total <= 20) return null;
+  if (total <= pageSize) return null;
   const { offset } = selection;
   return (
     <nav className="section-heading" aria-label="Pages">
       <button
         type="button"
         className="control"
-        disabled={!offset}
-        onClick={() => select({ ...selection, offset: offset - 20 })}
+        disabled={!offset || busy}
+        onClick={() => select({ ...selection, revision, offset: offset - pageSize })}
       >
         Previous
       </button>
       <span>
-        Page {offset / 20 + 1} of {Math.ceil(total / 20)}
+        Page {offset / pageSize + 1} of {Math.ceil(total / pageSize)}
       </span>
       <button
         type="button"
         className="control"
-        disabled={offset + 20 >= total}
-        onClick={() => select({ ...selection, offset: offset + 20 })}
+        disabled={offset + pageSize >= total || busy}
+        onClick={() => select({ ...selection, revision, offset: offset + pageSize })}
       >
         Next
       </button>
@@ -525,12 +555,14 @@ function Pagination({
 }
 
 const empty = {
+  tables: "No saved Tables. Use Tasks to see this project.",
   roadmaps: "No saved Roadmaps. Use Tasks to see this project.",
   boards: "No unfiltered Status Boards with manual order. Use Tasks to see this project.",
   goals: "No goals yet",
   projects: "No active projects",
   tasks: "No tasks",
 };
+const viewNames = { table: "Tables", board: "Boards", roadmap: "Roadmaps" } as const;
 
 function ProjectViews({
   selection,
@@ -560,7 +592,7 @@ function ProjectViews({
               Tasks
             </button>
           )}
-          {(["board", "roadmap"] as const).map(
+          {(["table", "board", "roadmap"] as const).map(
             (layout) =>
               (selection.layout !== layout || selection.view) && (
                 <button
@@ -570,20 +602,20 @@ function ProjectViews({
                   key={layout}
                   onClick={() => select({ project, goal, layout, offset: 0 })}
                 >
-                  {layout === "board" ? "Boards" : "Roadmaps"}
+                  {viewNames[layout]}
                 </button>
               )
           )}
           {page?.kind === "tasks" && add}
         </nav>
       )}
-      {(page?.kind === "boards" || page?.kind === "roadmaps") &&
+      {(page?.kind === "tables" || page?.kind === "boards" || page?.kind === "roadmaps") &&
         page.items.map((row) => (
           <button
             type="button"
             className="project-card"
             key={row.id}
-            onClick={() => select({ ...selection, view: row.id })}
+            onClick={() => select({ ...selection, view: row.id, offset: 0 })}
           >
             <strong>{row.title}</strong>
           </button>
@@ -610,9 +642,7 @@ function PageStatus({
       </p>
     );
   const list = selection.layout
-    ? selection.layout === "board"
-      ? "boards"
-      : "roadmaps"
+    ? viewLists[selection.layout]
     : selection.project
       ? "tasks"
       : selection.goals
@@ -722,7 +752,11 @@ function EditEntry({
 
 function edited(selection: Selection, target: EditTarget, latest?: Editable): Selection {
   const next = { ...selection, notice: undefined };
-  if (!latest || target.kind === "Task") return next;
+  if (!latest) return next;
+  if (target.kind === "Task")
+    return target.tableRevision && selection.layout === "table"
+      ? { ...next, revision: target.tableRevision, taskCheck: latest }
+      : next;
   const field = target.kind === "Project" ? "project" : "goal";
   if (selection[field]?.id === latest.id) next[field] = { id: latest.id, title: latest.title };
   return next;
@@ -799,6 +833,18 @@ function Reader({
         />
         {selection.notice && !moving && <p role="alert">{selection.notice}</p>}
         <PageStatus page={page} selection={selection} unavailable={unavailable} large={large} />
+        {savedView?.kind === "table" && (
+          <>
+            <ProjectTable table={savedView} busy={busy} edit={edit} />
+            <Pagination
+              total={savedView.total}
+              selection={selection}
+              select={select}
+              revision={savedView.view.revision}
+              busy={busy}
+            />
+          </>
+        )}
         {savedView?.kind === "board" && <StatusBoard board={savedView} busy={busy} move={move} />}
         {savedView?.kind === "roadmap" && (
           <ProjectRoadmap roadmap={savedView} busy={busy} editor={dates} />

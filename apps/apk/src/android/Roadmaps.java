@@ -17,6 +17,14 @@ final class Roadmaps extends Views {
     }
 
     @Override
+    JSObject settings(JSONObject view, JSObject current) throws Exception {
+        for (String key : new String[]{"roadmapStartFieldId", "roadmapEndFieldId"}) {
+            current.put(key, view.get(key) == JSONObject.NULL ? JSONObject.NULL : Server.record(text(view, key, 36)));
+        }
+        return current;
+    }
+
+    @Override
     JSObject row(JSONObject item) throws Exception {
         // A null effective date must never fall back to the built-in task date.
         return super.row(item.getJSONObject("task"))

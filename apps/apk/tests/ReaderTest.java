@@ -248,6 +248,43 @@ public final class ReaderTest {
         }
     }
 
+    private static void table(Server server, Session session) throws Exception {
+        String project = "01994860-38b2-7123-8316-78234be12231";
+        String view = "01994860-38b2-7123-8316-78234be12232";
+        String path = ORIGIN + "/api/v1/projects/" + project + "/views/" + view;
+        String revision = "9007199254740994";
+        Server.Reply rows = server.table(session, project, view, 100);
+        assert connection.getURL().toString().equals(path + "/tasks?limit=20&offset=100");
+        assert connection.getRequestMethod().equals("GET") && connection.output.size() == 0;
+        assert connection.getRequestProperty("If-Match") == null;
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        assert !connection.getInstanceFollowRedirects() && !connection.getUseCaches();
+        rows.checkView(revision);
+        rejects(() -> rows.checkView("9007199254740993"));
+        rejects(() -> new Server.Reply("{}", null, null).checkView(revision));
+        rejects(() -> server.table(null, project, view, 0));
+        rejects(() -> server.table(new Session(ORIGIN, OWNER, 1, TOKEN), project, view, 0));
+        rejects(() -> server.table(session, project, view, -20));
+        rejects(() -> server.table(session, project, view, 21));
+        rejects(() -> server.view(Server.Route.TABLE, session, project, view));
+        rejects(() -> server.request(Server.Route.TABLE, session, null, project, 0));
+        for (String invalid : new String[]{UUID.randomUUID().toString(), "../task", view + "?limit=1"}) {
+            rejects(() -> server.table(session, invalid, view, 0));
+            rejects(() -> server.table(session, project, invalid, 0));
+        }
+        Server.checkTablePage(80, 20, 107);
+        Server.checkTablePage(100, 7, 107);
+        Server.checkTablePage(120, 0, 107);
+        rejects(() -> Server.checkTablePage(100, 0, 107));
+        rejects(() -> Server.checkTablePage(100, 8, 107));
+        rejects(() -> Server.checkTablePage(0, 0, -1));
+        for (int failure : new int[]{201, 301, 401, 403, 404, 500}) {
+            status = failure;
+            rejects(() -> server.table(session, project, view, 0));
+        }
+        status = 200;
+    }
+
     private static void boards(Server server, Session session) throws Exception {
         String project = "01994860-38b2-7123-8316-78234be12231";
         String view = "01994860-38b2-7123-8316-78234be12232";
@@ -434,6 +471,7 @@ public final class ReaderTest {
         createEntries(server, session);
         editEntries(server, session);
         entryBounds(server, session);
+        table(server, session);
         boards(server, session);
         roadmap(server, session);
         changes(server, session);

@@ -483,3 +483,10 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .android-reader .timeline-resize { top: 50%; transform: translateY(-50%); bottom: auto; }
 .android-reader .project-card, .android-reader .task-card { flex-flow: row wrap; align-items: center; gap: 0.6rem; width: 100%; margin-bottom: 0.6rem; padding-block: var(--row-padding); }
 .android-reader .project-card strong, .android-reader .task-card h2 { flex: 1 1 10rem; font-size: 1rem; }
+.reader-table { overflow-wrap: anywhere; }
+.reader-table > h2 { margin-bottom: 0.45rem; }
+.reader-table-fields { display: flex; flex-wrap: wrap; gap: 0.35rem 1rem; margin-bottom: 0.6rem; }
+.reader-table-fields dt { color: var(--ms-muted); font-weight: 500; }
+.android-reader .reader-table-card { flex-direction: column; align-items: flex-start; }
+.reader-table-card h3 { font-size: 1rem; }
+.reader-table-card .reader-table-fields { margin-bottom: 0; }

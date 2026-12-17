@@ -370,6 +370,26 @@ public final class ReaderPlugin extends Plugin {
     }
 
     @Command
+    public void tables(Invoke invoke) {
+        run(invoke, args -> tables(args).list());
+    }
+
+    @Command
+    public void table(Invoke invoke) {
+        run(invoke, args -> {
+            Object offset = args.get("offset");
+            if (!(offset instanceof Integer)) throw new Server.Failure("PAGE");
+            Server.checkTableOffset((int) offset);
+            return tables(args).read(text(args, "view", 36), (int) offset);
+        });
+    }
+
+    private Tables tables(JSONObject args) throws Exception {
+        Server server = selected(args);
+        return new Tables(server, session(server, args), text(args, "project", 36));
+    }
+
+    @Command
     public void boards(Invoke invoke) {
         run(invoke, args -> boards(args).list());
     }
