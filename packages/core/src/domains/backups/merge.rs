@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use crate::{Goal, ProjectHeader, ProjectView, Record, WorkHeader, WorkParent};
+use crate::{
+    Goal, Progress, ProjectHeader, ProjectView, Record, TaskStatus, WorkHeader, WorkParent,
+};
 
 pub struct BackupRank {
     pub project: Uuid,
@@ -113,21 +115,7 @@ impl MergeDraft {
         {
             return None;
         }
-        let mut tasks = HashMap::new();
-        for (parent, item) in &self.work {
-            match *parent {
-                WorkParent::Project(id) => {
-                    projects.contains(&id).then_some(())?;
-                    tasks.insert(item.id(), id);
-                }
-                WorkParent::Task {
-                    project_id,
-                    task_id,
-                } => {
-                    (tasks.get(&task_id) == Some(&project_id)).then_some(())?;
-                }
-            }
-        }
+        let tasks = self.validate_work(&projects)?;
         let mut seen = HashSet::new();
         for rank in &self.ranks {
             if views.get(&rank.view) != Some(&rank.project)
@@ -138,6 +126,37 @@ impl MergeDraft {
             }
         }
         Some(())
+    }
+
+    fn validate_work(&self, projects: &HashSet<Uuid>) -> Option<HashMap<Uuid, Uuid>> {
+        let mut progress = HashMap::<Uuid, Progress>::new();
+        let mut tasks = HashMap::new();
+        for (parent, item) in &self.work {
+            match *parent {
+                WorkParent::Project(id) => {
+                    projects.contains(&id).then_some(())?;
+                    tasks.insert(item.id(), id);
+                    let totals = progress.entry(id).or_default();
+                    totals.total += 1;
+                    totals.done += usize::from(item.status() == TaskStatus::Done);
+                }
+                WorkParent::Task {
+                    project_id,
+                    task_id,
+                } => {
+                    (tasks.get(&task_id) == Some(&project_id)).then_some(())?;
+                }
+            }
+        }
+        // Preserve the archived status exactly. Never silently repair the graph
+        // or manufacture a status change without its corresponding revision.
+        for project in &self.projects {
+            let totals = progress.remove(&project.id()).unwrap_or_default();
+            if project.status().after_progress(totals) != project.status() {
+                return None;
+            }
+        }
+        Some(tasks)
     }
 
     fn activity(&mut self, records: &BTreeMap<Uuid, (&str, Record)>) -> Option<()> {
