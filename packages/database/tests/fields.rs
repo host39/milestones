@@ -4,8 +4,9 @@ use crate::common::{TestResult, owners};
 use jiff::Timestamp;
 use milestones_core::{
     ActivityAction, DomainResult, Edit, FieldChange, FieldPatch, FieldService, FieldType,
-    FieldValue, GoalService, NewField, PaginationOptions, ProjectFields, ProjectPatch,
-    ProjectService, Record, WorkFields, WorkParent, WorkScope, WorkService,
+    FieldValue, GoalService, NewField, PaginationOptions, ProjectField, ProjectFields,
+    ProjectHeader, ProjectPatch, ProjectService, Record, WorkFields, WorkParent, WorkScope,
+    WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -57,6 +58,27 @@ async fn lifecycle(
         )
         .await?;
     let id = project.id();
+    let (number, date) = create_fields(&projects, &fields, &project, other).await?;
+    let winner = update_fields(&fields, owner, id, &number, &date).await?;
+    let current = delete_field(&projects, &fields, owner, id, &date).await?;
+    assert_project_activity(&projects, owner, id).await?;
+    assert_archived_fields(&projects, &fields, &current, &winner).await?;
+    Ok(winner.id())
+}
+
+const FIRST_FIELD: PaginationOptions = PaginationOptions {
+    limit: 1,
+    offset: 0,
+};
+
+async fn create_fields(
+    projects: &ProjectService,
+    fields: &FieldService,
+    project: &ProjectHeader,
+    other: Uuid,
+) -> DomainResult<(ProjectField, ProjectField)> {
+    let owner = project.record().owner();
+    let id = project.id();
     // Reject history after the field and project writes. Both must roll back.
     let failed = fields
         .create(edit(project.record(), 99), input(FieldType::Text))
@@ -100,13 +122,19 @@ async fn lifecycle(
         .create(edit(current.record(), 2), input(FieldType::Date))
         .await?;
     assert_eq!(date.order(), 1);
-    let options = PaginationOptions {
-        limit: 1,
-        offset: 0,
-    };
-    let page = fields.list(owner, id, options).await?;
+    let page = fields.list(owner, id, FIRST_FIELD).await?;
     assert_eq!(page.total, 2);
     assert_eq!(page.items[0], number);
+    Ok((number, date))
+}
+
+async fn update_fields(
+    fields: &FieldService,
+    owner: Uuid,
+    id: Uuid,
+    number: &ProjectField,
+    date: &ProjectField,
+) -> DomainResult<ProjectField> {
     let patch = |order| {
         FieldChange::Update(FieldPatch {
             order: Some(order),
@@ -132,23 +160,41 @@ async fn lifecycle(
     assert_eq!(loser.code(), "STALE_REVISION");
     assert_eq!(winner.unit(), None);
     assert_eq!(winner.record().revision(), 2);
-    assert_eq!(fields.list(owner, id, options).await?.items[0], date);
+    assert_eq!(fields.list(owner, id, FIRST_FIELD).await?.items[0], *date);
     assert_eq!(
         fields
             .change(id, edit(winner.record(), 4), patch(winner.order()))
             .await?,
         winner
     );
+    Ok(winner)
+}
+
+async fn delete_field(
+    projects: &ProjectService,
+    fields: &FieldService,
+    owner: Uuid,
+    id: Uuid,
+    date: &ProjectField,
+) -> DomainResult<ProjectHeader> {
     let current = projects.get(owner, id).await?;
     assert_eq!(current.record().revision(), 3);
     assert!(projects.delete(edit(current.record(), 2)).await.is_err());
-    assert_eq!(fields.get(owner, id, date.id()).await?, date);
+    assert_eq!(fields.get(owner, id, date.id()).await?, *date);
     fields
         .change(id, edit(date.record(), 4), FieldChange::Delete)
         .await?;
     assert!(fields.get(owner, id, date.id()).await.is_err());
     let current = projects.get(owner, id).await?;
     assert_eq!(current.record().revision(), 4);
+    Ok(current)
+}
+
+async fn assert_project_activity(
+    projects: &ProjectService,
+    owner: Uuid,
+    id: Uuid,
+) -> DomainResult<()> {
     let history = projects
         .activity(
             owner,
@@ -168,6 +214,17 @@ async fn lifecycle(
         assert_eq!(entry.occurred_at, at(time));
         assert_eq!(entry.changed_fields, ["fields"]);
     }
+    Ok(())
+}
+
+async fn assert_archived_fields(
+    projects: &ProjectService,
+    fields: &FieldService,
+    current: &ProjectHeader,
+    winner: &ProjectField,
+) -> DomainResult<()> {
+    let owner = current.record().owner();
+    let id = current.id();
     let archived = projects
         .update(
             edit(current.record(), 5),
@@ -177,7 +234,7 @@ async fn lifecycle(
             },
         )
         .await?;
-    assert_eq!(fields.get(owner, id, winner.id()).await?, winner);
+    assert_eq!(fields.get(owner, id, winner.id()).await?, *winner);
     assert_eq!(
         fields
             .change(id, edit(winner.record(), 6), FieldChange::Delete)
@@ -196,10 +253,14 @@ async fn lifecycle(
     );
     projects.delete(edit(archived.record(), 7)).await?;
     assert_eq!(
-        fields.list(owner, id, options).await.unwrap_err().code(),
+        fields
+            .list(owner, id, FIRST_FIELD)
+            .await
+            .unwrap_err()
+            .code(),
         "ENTITY_NOT_FOUND"
     );
-    Ok(winner.id())
+    Ok(())
 }
 
 const TOMBSTONE: &str = "SELECT deleted_at FROM records WHERE id=$1 AND kind='project_field'";
@@ -336,74 +397,122 @@ async fn values(
             .await?;
         let f = field.id();
         assert_eq!(
-            fields.value(owner, id, task.id(), f).await?,
+            fields.value(owner, id, update.id, f).await?,
             (update.expected_revision, None)
         );
-        for (user, project_id, task_id) in [
-            (other, id, task.id()),
-            (owner, id, leaf.id()),
-            (owner, Uuid::now_v7(), task.id()),
-        ] {
-            assert_eq!(
-                fields
-                    .value(user, project_id, task_id, f)
-                    .await
-                    .unwrap_err()
-                    .code(),
-                "ENTITY_NOT_FOUND"
-            );
-            let wrong = Edit {
-                owner: user,
-                id: task_id,
-                ..update
-            };
-            assert_eq!(
-                fields
-                    .set_value(project_id, f, wrong, Some(&value))
-                    .await
-                    .unwrap_err()
-                    .code(),
-                "ENTITY_NOT_FOUND"
-            );
-        }
-        let invalid = if kind == FieldType::Number {
-            FieldValue::Text("3".into())
-        } else {
-            FieldValue::Number(3.0)
-        };
-        assert!(
-            fields
-                .set_value(id, f, update, Some(&invalid))
-                .await
-                .is_err()
-        );
-        let revision = fields.set_value(id, f, update, Some(&value)).await?;
-        assert_eq!(revision, update.expected_revision + 1);
+        assert_value_scope(fields, id, leaf.id(), other, f, update, &value).await?;
+        update = round_trip_value(fields, id, f, update, value, kind).await?;
+    }
+    update = retire_field(projects, fields, id, update).await?;
+    let (text, update) = assert_value_rollback(projects, fields, id, update).await?;
+    assert_task_activity(
+        work,
+        owner,
+        WorkScope {
+            parent,
+            item_id: task.id(),
+        },
+    )
+    .await?;
+    assert_archived_values(projects, fields, work, id, text, update).await
+}
+
+async fn assert_value_scope(
+    fields: &FieldService,
+    id: Uuid,
+    leaf: Uuid,
+    other: Uuid,
+    field: Uuid,
+    update: Edit,
+    value: &FieldValue,
+) -> DomainResult<()> {
+    let owner = update.owner;
+    for (user, project_id, task_id) in [
+        (other, id, update.id),
+        (owner, id, leaf),
+        (owner, Uuid::now_v7(), update.id),
+    ] {
         assert_eq!(
             fields
-                .set_value(id, f, update, Some(&value))
+                .value(user, project_id, task_id, field)
                 .await
                 .unwrap_err()
                 .code(),
-            "STALE_REVISION"
+            "ENTITY_NOT_FOUND"
         );
-        update.expected_revision = revision;
+        let wrong = Edit {
+            owner: user,
+            id: task_id,
+            ..update
+        };
         assert_eq!(
-            fields.set_value(id, f, update, Some(&value)).await?,
-            revision
-        );
-        assert_eq!(
-            fields.value(owner, id, task.id(), f).await?,
-            (revision, Some(value))
-        );
-        assert_eq!(fields.set_value(id, f, update, None).await?, revision + 1);
-        update.expected_revision += 1;
-        assert_eq!(fields.set_value(id, f, update, None).await?, revision + 1);
-        assert_eq!(
-            fields.value(owner, id, task.id(), f).await?,
-            (revision + 1, None)
+            fields
+                .set_value(project_id, field, wrong, Some(value))
+                .await
+                .unwrap_err()
+                .code(),
+            "ENTITY_NOT_FOUND"
         );
     }
+    Ok(())
+}
+
+async fn round_trip_value(
+    fields: &FieldService,
+    id: Uuid,
+    f: Uuid,
+    mut update: Edit,
+    value: FieldValue,
+    kind: FieldType,
+) -> DomainResult<Edit> {
+    let owner = update.owner;
+    let invalid = if kind == FieldType::Number {
+        FieldValue::Text("3".into())
+    } else {
+        FieldValue::Number(3.0)
+    };
+    assert!(
+        fields
+            .set_value(id, f, update, Some(&invalid))
+            .await
+            .is_err()
+    );
+    let revision = fields.set_value(id, f, update, Some(&value)).await?;
+    assert_eq!(revision, update.expected_revision + 1);
+    assert_eq!(
+        fields
+            .set_value(id, f, update, Some(&value))
+            .await
+            .unwrap_err()
+            .code(),
+        "STALE_REVISION"
+    );
+    update.expected_revision = revision;
+    assert_eq!(
+        fields.set_value(id, f, update, Some(&value)).await?,
+        revision
+    );
+    assert_eq!(
+        fields.value(owner, id, update.id, f).await?,
+        (revision, Some(value))
+    );
+    assert_eq!(fields.set_value(id, f, update, None).await?, revision + 1);
+    update.expected_revision += 1;
+    assert_eq!(fields.set_value(id, f, update, None).await?, revision + 1);
+    assert_eq!(
+        fields.value(owner, id, update.id, f).await?,
+        (revision + 1, None)
+    );
+    Ok(update)
+}
+
+async fn retire_field(
+    projects: &ProjectService,
+    fields: &FieldService,
+    id: Uuid,
+    mut update: Edit,
+) -> DomainResult<Edit> {
+    let owner = update.owner;
     let current = projects.get(owner, id).await?;
     let retired = fields
         .create(edit(current.record(), 4), input(FieldType::Number))
@@ -416,7 +525,7 @@ async fn values(
         .await?;
     assert_eq!(
         fields
-            .value(owner, id, task.id(), retired.id())
+            .value(owner, id, update.id, retired.id())
             .await
             .unwrap_err()
             .code(),
@@ -430,6 +539,16 @@ async fn values(
             .code(),
         "ENTITY_NOT_FOUND"
     );
+    Ok(update)
+}
+
+async fn assert_value_rollback(
+    projects: &ProjectService,
+    fields: &FieldService,
+    id: Uuid,
+    mut update: Edit,
+) -> DomainResult<(Uuid, Edit)> {
+    let owner = update.owner;
     let project = projects.get(owner, id).await?;
     let text = fields
         .create(edit(project.record(), 4), input(FieldType::Text))
@@ -439,7 +558,7 @@ async fn values(
         .set_value(id, text.id(), update, Some(&empty))
         .await?;
     assert_eq!(
-        fields.value(owner, id, task.id(), text.id()).await?.1,
+        fields.value(owner, id, update.id, text.id()).await?.1,
         Some(empty)
     );
     let failed = fields
@@ -456,19 +575,24 @@ async fn values(
         .unwrap_err();
     assert_eq!(failed.code(), "INTERNAL_ERROR");
     assert_eq!(
-        fields.value(owner, id, task.id(), text.id()).await?,
+        fields.value(owner, id, update.id, text.id()).await?,
         (
             update.expected_revision,
             Some(FieldValue::Text(String::new()))
         )
     );
+    Ok((text.id(), update))
+}
+
+async fn assert_task_activity(
+    work: &WorkService,
+    owner: Uuid,
+    scope: WorkScope,
+) -> DomainResult<()> {
     let history = work
         .activity(
             owner,
-            WorkScope {
-                parent,
-                item_id: task.id(),
-            },
+            scope,
             PaginationOptions {
                 offset: 2,
                 limit: 20,
@@ -484,6 +608,19 @@ async fn values(
         assert_eq!(entry.occurred_at, at(4));
         assert_eq!(entry.changed_fields, ["customFields"]);
     }
+    Ok(())
+}
+
+async fn assert_archived_values(
+    projects: &ProjectService,
+    fields: &FieldService,
+    work: &WorkService,
+    id: Uuid,
+    text: Uuid,
+    update: Edit,
+) -> DomainResult<()> {
+    let owner = update.owner;
+    let parent = WorkParent::Project(id);
     let current = projects.get(owner, id).await?;
     projects
         .update(
@@ -496,21 +633,15 @@ async fn values(
         .await?;
     assert_eq!(
         fields
-            .set_value(id, text.id(), update, None)
+            .set_value(id, text, update, None)
             .await
             .unwrap_err()
             .code(),
         "PROJECT_ARCHIVED"
     );
-    assert!(
-        fields
-            .value(owner, id, task.id(), text.id())
-            .await?
-            .1
-            .is_some()
-    );
+    assert!(fields.value(owner, id, update.id, text).await?.1.is_some());
     assert_eq!(
-        work.get(owner, parent, task.id())
+        work.get(owner, parent, update.id)
             .await?
             .record()
             .revision(),
