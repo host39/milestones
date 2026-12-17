@@ -135,7 +135,15 @@ async fn download(
             code: "BACKUP_NOT_READY",
         });
     };
-    let file = exporter.open(artifact, size).await?;
+    let file = match exporter.open(artifact, size).await {
+        Ok(file) => file,
+        Err(error) => {
+            // A replacement may have retired the row and unlinked the file
+            // between lookup and open. Keep actual storage failures distinct.
+            exporter.repository.get(caller.user_id, id).await?;
+            return Err(error.into());
+        }
+    };
     let bytes = stream::try_unfold(file, |mut file| async move {
         let mut buffer = Vec::with_capacity(64 * 1024);
         let count = file.read_buf(&mut buffer).await?;

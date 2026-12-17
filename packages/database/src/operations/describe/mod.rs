@@ -99,7 +99,10 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
     TableDoc {
         name: "attachment_storage",
         summary: "Installation identity for local file storage",
-        omitted_columns: &[],
+        omitted_columns: &[OmittedColumn {
+            name: "root_id",
+            reason: "Private storage root marker",
+        }],
     },
     TableDoc {
         name: "attachments",

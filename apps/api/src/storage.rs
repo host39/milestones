@@ -38,11 +38,53 @@ async fn blocking<T: Send + 'static>(
         .map_err(|error| DomainError::internal("api.attachments.storage.failed", error))
 }
 
+// The installation marker identifies the database, while this independent
+// marker distinguishes two directories initially bound to the same database.
+fn root_marker(directory: &std::fs::File) -> io::Result<Uuid> {
+    use std::io::{Read, Write};
+
+    const MARKER: &str = ".milestones-root";
+    const PENDING: &str = ".milestones-root.pending";
+    let mut file = match directory::open(directory, MARKER) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            match directory::create(directory, PENDING) {
+                Ok(mut pending) => {
+                    pending.write_all(Uuid::now_v7().as_bytes())?;
+                    pending.sync_all()?;
+                }
+                // Recover a completed marker interrupted before its link was published.
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                    let pending = directory::open(directory, PENDING)?;
+                    if pending.metadata()?.len() != 16 {
+                        return Err(ErrorKind::InvalidData.into());
+                    }
+                    pending.sync_all()?;
+                }
+                Err(error) => return Err(error),
+            }
+            directory::publish(directory, MARKER)?;
+            directory::open(directory, MARKER)?
+        }
+        Err(error) => return Err(error),
+    };
+    let mut bytes = [0; 16];
+    file.read_exact(&mut bytes)?;
+    if file.metadata()?.len() != 16 {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    Ok(Uuid::from_bytes(bytes))
+}
+
 impl LocalAttachments {
     pub async fn open(path: &Path, pool: DbPool) -> DomainResult<Self> {
         let repository = Arc::new(PgAttachmentRepository::new(pool));
         let identity = repository.storage_id().await?;
-        Self::bind(path, identity, repository).await
+        let storage = Self::bind(path, identity, repository).await?;
+        let directory = storage.directory.clone();
+        let root = blocking(move || root_marker(&directory)).await?;
+        storage.repository.bind_root(identity, root).await?;
+        Ok(storage)
     }
 
     async fn bind(
