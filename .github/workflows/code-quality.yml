@@ -115,7 +115,7 @@ jobs:
 
       - name: Check frontend flows and accessibility
         if: needs.scope.outputs.skip_web != 'true'
-        run: pnpm --filter @milestones/web exec playwright test --workers 2
+        run: pnpm --filter @milestones/web exec playwright test
 
   # Everything that needs Rust or Postgres.
   rust:

@@ -95,14 +95,22 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
+async function revealPlanning(page: Page) {
+  const fallback = page.getByRole("img", { name: "Illustration of the application loading" });
+  await expect(fallback.or(button(page, "New Project"))).toBeVisible();
+  // React throttles Suspense reveals for 300 ms after the fallback appears.
+  await page.clock.runFor(300);
+}
+
 async function warm(page: Page) {
   // Exercise a timely IndexedDB response independent of CI storage latency.
   await page.clock.install();
   await page.clock.pauseAt(new Date(Date.now() + 60_000));
   await Promise.all([page.waitForRequest(me), page.goto("/")]);
-  await page.clock.resume();
+  await revealPlanning(page);
   await expect(button(page, "New Project")).toBeEnabled();
   await expect.poll(() => snapshot(page)).toContain(project.title);
+  await page.clock.resume();
 }
 
 test("shows only a verified recent directory until the complete home refresh replaces it", async ({
@@ -143,13 +151,14 @@ test("shows only a verified recent directory until the complete home refresh rep
     await route.fulfill({ headers: proof, json: { items, total: items.length } });
   });
   try {
+    // Resume wall-clock timers after verifying the cache read and replacement write.
     await page.clock.pauseAt(new Date(Date.now() + 120_000));
     await Promise.all([page.waitForRequest(me), page.reload()]);
-    await page.clock.resume();
     await expect.poll(() => checks).toBe(1);
     await expect(page.getByText(project.title)).toHaveCount(0);
     expect(reads).toBe(0);
     check.resolve();
+    await revealPlanning(page);
     await expect(page.getByText("Showing recent items.", { exact: false })).toBeVisible();
     await expect(page.locator("main").getByText(project.title)).toBeVisible();
     await expect(page.getByText("Private notes")).toHaveCount(0);
@@ -163,6 +172,7 @@ test("shows only a verified recent directory until the complete home refresh rep
     await expect(page.getByText("Private notes")).toBeVisible();
     await expect(button(page, "New Project")).toBeEnabled();
     await expect.poll(() => snapshot(page)).toContain("Porto");
+    await page.clock.resume();
     expect(reads).toBe(2);
     expect(checks).toBe(1);
     expect(writes).toEqual([]);
