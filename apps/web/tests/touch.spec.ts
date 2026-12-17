@@ -103,8 +103,13 @@ test("touch scrolls the phone Roadmap, then moves and resizes a bar", async ({ p
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
   await page.reload();
-  await page.getByRole("link", { name: "Plan", exact: true }).tap();
-  await page.getByRole("button", { name: /^Schedule Nightly Job/ }).tap();
+  const plan = page.getByRole("link", { name: "Plan", exact: true });
+  await plan.tap();
+  await expect(plan).toHaveAttribute("aria-current", "page");
+  await page
+    .locator(".mobile-cards")
+    .getByRole("button", { name: /^Schedule Nightly Job/ })
+    .tap();
   const details = page.getByRole("complementary", { name: "Task details" });
   await expect(details.getByLabel("Start for Schedule Nightly Job")).toHaveValue("2026-12-18");
   await expect(details.getByLabel("Due for Schedule Nightly Job")).toHaveValue("2026-12-25");
