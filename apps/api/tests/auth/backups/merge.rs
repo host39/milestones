@@ -230,7 +230,7 @@ pub(super) async fn merge(owner: &Client<'_>, bytes: &[u8]) -> Reply {
 
 // Simulate an export from an independent installation without deleting
 // the original records. Preserve ID ordering and every reference.
-fn independent(
+pub(super) fn independent(
     bytes: &[u8],
     change: impl FnOnce(&mut Value),
 ) -> Result<(Vec<u8>, Value), BoxError> {

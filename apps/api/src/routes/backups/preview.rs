@@ -40,7 +40,7 @@ fn invalid(error: PreviewError) -> HttpError {
         }
         PreviewError::Archive => (
             "INVALID_ARCHIVE",
-            "Send an unencrypted Milestones ZIP backup.",
+            "The backup must contain a valid Milestones ZIP archive.",
         ),
         PreviewError::Manifest => (
             "INVALID_MANIFEST",
@@ -144,12 +144,13 @@ async fn preview(
     request: Request,
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let exporter = exporter(&state, query)?;
-    let (result, _permit) = verify(exporter, request, backup::preview).await?;
+    let input = plain(exporter, request).await?;
+    let (result, _permit) = verify(input, backup::preview).await?;
     Ok(summary(result))
 }
 
 /// Add an unencrypted backup without replacing any existing record.
-/// Encrypted uploads are supported only by the encrypted preview endpoint.
+/// Use the encrypted merge endpoint for binary age uploads.
 /// Accepts goals, projects, saved views, tasks, subtasks, attachments, labels,
 /// assignments, direct dependencies, manual view order, project fields,
 /// their options, iterations, task values and planning activity. Full archives
@@ -184,8 +185,39 @@ async fn merge(
     request: Request,
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let exporter = exporter(&state, query)?;
-    let mut restore = exporter.restore(caller.user_id, state.config.attachment_max_bytes);
-    let ((result, plan, restore), _permit) = verify(exporter, request, move |file| {
+    let input = plain(exporter, request).await?;
+    apply(
+        exporter,
+        state.config.attachment_max_bytes,
+        caller,
+        peer,
+        input,
+    )
+    .await
+}
+
+struct Upload {
+    file: File,
+    permit: OwnedSemaphorePermit,
+}
+
+async fn plain(exporter: &Exporter, request: Request) -> Result<Upload, HttpError> {
+    let permit = acquire(exporter)?;
+    let file = upload(receive(exporter, request)).await?;
+    Ok(Upload { file, permit })
+}
+
+// Only validated uploads reach the transaction. The same plan, attachment
+// staging, observed peer and conflict handling apply to both transport formats.
+async fn apply(
+    exporter: &Exporter,
+    attachment_limit: u64,
+    caller: Caller,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    input: Upload,
+) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
+    let mut restore = exporter.restore(caller.user_id, attachment_limit);
+    let ((result, plan, restore), _permit) = verify(input, move |file| {
         let (counts, plan) =
             backup::merge::plan(file, caller.user_id, |id, size| restore.stage(id, size))?;
         Ok((counts, plan.into(), restore))
@@ -203,12 +235,9 @@ async fn merge(
 }
 
 async fn verify<T: Send + 'static>(
-    exporter: &Exporter,
-    request: Request,
+    Upload { file, permit }: Upload,
     check: impl FnOnce(File) -> Result<T, PreviewError> + Send + 'static,
 ) -> Result<(T, OwnedSemaphorePermit), HttpError> {
-    let permit = acquire(exporter)?;
-    let file = upload(receive(exporter, request)).await?;
     tokio::task::spawn_blocking(move || {
         // Keep the slot through validation even after disconnection. A
         // cancelled handler drops the plan without starting a transaction.

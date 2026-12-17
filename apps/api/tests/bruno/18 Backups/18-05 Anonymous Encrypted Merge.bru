@@ -1,0 +1,30 @@
+meta {
+  name: 18-05 Anonymous Encrypted Merge
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/api/v1/backups/merge/encrypted
+  body: none
+  auth: none
+}
+
+headers {
+  Content-Type: multipart/form-data; boundary=merge
+  X-Request-Id: bruno-anonymous-encrypted-merge
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-encrypted-merge
+}
+
+docs {
+  **Endpoint:** POST /api/v1/backups/merge/encrypted
+
+  **This test verifies:** The server authenticates the caller before processing the upload.
+}
