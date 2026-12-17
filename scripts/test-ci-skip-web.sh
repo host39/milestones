@@ -90,8 +90,21 @@ check 'Android and native push' native push "$base"
 base=$(git rev-parse HEAD)
 printf 'another frontend change\n' >> 'apps/web/src/old source.ts'
 printf 'pub struct Second;\n' >> packages/native/src/lib.rs
+printf 'apk:\n' > native.mk
 save 'Mixed native and web changes'
-check 'mixed native and web' all pull_request "$base"
+check 'mixed native and web pull request' web pull_request "$base"
+check 'mixed native and web push' web push "$base"
+
+base=$(git rev-parse HEAD)
+printf '# Native build\n' >> native.mk
+save 'Native build target change'
+check 'native makefile only' native pull_request "$base"
+
+base=$(git rev-parse HEAD)
+printf 'another backend change\n' >> apps/api/base.rs
+printf '{}\n' >> apps/apk/tauri.conf.json
+save 'Mixed native and API sources'
+check 'mixed native and API keeps all checks' all pull_request "$base"
 
 base=$(git rev-parse HEAD)
 mkdir -p packages/tools/src packages/tools/tests
