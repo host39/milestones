@@ -38,7 +38,9 @@ pub use crate::repositories::goals::{PgGoalRepository, SqliteGoalRepository};
 pub use crate::repositories::jobs::{JobClaim, JobStatus, PgJobRepository};
 pub use crate::repositories::labels::{PgLabelRepository, SqliteLabelRepository};
 pub use crate::repositories::projects::{PgProjectRepository, SqliteProjectRepository};
-pub use crate::repositories::providers::{PgProviderRepository, ProviderMetadata};
+pub use crate::repositories::providers::{
+    PgProviderRepository, ProviderConnection, ProviderMetadata,
+};
 pub use crate::repositories::search::{PgSearchRepository, SqliteSearchRepository};
 pub use crate::repositories::views::{PgViewRepository, SqliteViewRepository};
 pub use crate::repositories::work::{PgWorkRepository, SqliteWorkRepository};

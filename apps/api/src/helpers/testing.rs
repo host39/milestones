@@ -26,6 +26,7 @@ pub fn config() -> AppConfig {
         log_level: LogLevel::Error,
         cors_allowed_origins: Vec::new(),
         provider_key: None,
+        provider_endpoints: Default::default(),
         audit_retention_days: 90,
         attachment_storage_root: None,
         attachment_max_bytes: 25 * 1024 * 1024,

@@ -22,6 +22,7 @@ pub struct AppState {
     pub fields: Arc<FieldService>,
     pub goals: Arc<GoalService>,
     pub jobs: PgJobRepository,
+    pub(crate) provider_slots: Arc<tokio::sync::Semaphore>,
     pub providers: PgProviderRepository,
     pub labels: Arc<LabelService>,
     pub projects: Arc<ProjectService>,

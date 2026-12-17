@@ -1,12 +1,14 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::StatusCode;
-use axum::http::header::CACHE_CONTROL;
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use milestones_api::AppConfig;
 use milestones_database::DbPool;
 use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 use crate::resources::{Client, sessions, sessions_with_config};
@@ -15,6 +17,7 @@ use crate::{config, data, request, send, unauthorized};
 pub const SERVER_KEY: &str = "0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210";
 pub const SECRET: &str = "disposable-test-provider-secret";
 pub const MODEL: &str = "private-model-v1";
+const PROBE: &str = "/api/v1/ai/providers/openai-compatible/test";
 const LIST: &str = "/api/v1/ai/providers";
 const OPENAI: &str = "/api/v1/ai/providers/openai";
 const LOCAL: &str = "/api/v1/ai/providers/openai-compatible";
@@ -33,8 +36,15 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
         true
     );
     assert!(schemas["ProviderDto"]["properties"].get("apiKey").is_none());
-    for (method, path) in [("get", LIST), ("put", OPENAI), ("delete", OPENAI)] {
-        let template = if path == LIST {
+    for (method, path) in [
+        ("get", LIST),
+        ("put", OPENAI),
+        ("delete", OPENAI),
+        ("post", PROBE),
+    ] {
+        let template = if path == PROBE {
+            "/api/v1/ai/providers/{provider}/test"
+        } else if path == LIST {
             LIST
         } else {
             "/api/v1/ai/providers/{provider}"
@@ -213,4 +223,85 @@ async fn without_server_key_only_explicit_keyless_settings_are_accepted(pool: Db
             StatusCode::BAD_REQUEST
         );
     }
+}
+
+async fn probe(client: &Client<'_>) -> crate::Reply {
+    let req = request("POST", PROBE)
+        .header(AUTHORIZATION, format!("Bearer {}", client.token))
+        .body(Body::empty())
+        .unwrap();
+    send(client.router, req).await
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn probe_only_reads_the_callers_saved_allowlisted_model(pool: DbPool) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = listener.local_addr().unwrap();
+    let base = format!("http://{host}/v1");
+    let config = AppConfig {
+        provider_endpoints: base.parse().unwrap(),
+        ..configured()
+    };
+    let (router, user, admin) = sessions_with_config(pool, None, config).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let save = |url: &str, key: Option<&str>| json!({"model":MODEL, "apiKey":key, "baseUrl":url});
+    owner
+        .write("PUT", LOCAL, None, save(&format!("{base}/other"), None))
+        .await;
+    assert_eq!(probe(&owner).await.status, StatusCode::FORBIDDEN);
+    owner
+        .write("PUT", LOCAL, None, save(&base, Some(SECRET)))
+        .await;
+    assert_eq!(probe(&owner).await.status, StatusCode::FORBIDDEN);
+    owner.write("PUT", LOCAL, None, save(&base, None)).await;
+    assert_eq!(probe(&other).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        owner.write("POST", PROBE, None, settings()).await.status,
+        StatusCode::BAD_REQUEST
+    );
+
+    let serve = async {
+        for (status, body) in [
+            ("200 OK", json!({"data":[{"id":MODEL}]})),
+            ("401 Unauthorized", json!({"message": SECRET})),
+        ] {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut io = BufReader::new(stream);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert!(io.read_line(&mut headers).await.unwrap() > 0);
+            }
+            assert!(headers.starts_with("GET /v1/models HTTP/1.1\r\n"));
+            assert!(headers.contains(&format!("host: {host}\r\n")));
+            assert!(!headers.contains(SECRET));
+            assert!(!headers.to_lowercase().contains("authorization"));
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.to_string().len()
+            );
+            io.write_all(reply.as_bytes()).await.unwrap();
+        }
+    };
+    let check = async {
+        let ok = probe(&owner).await;
+        assert_eq!(ok.status, StatusCode::NO_CONTENT);
+        assert_eq!(ok.headers[CACHE_CONTROL], "private, no-store");
+        let bad = probe(&owner).await;
+        assert_eq!(bad.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(bad.body["code"], "PROVIDER_KEY_REJECTED");
+        assert!(!bad.body.to_string().contains(SECRET));
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        tokio::join!(serve, check);
+    })
+    .await
+    .unwrap();
 }

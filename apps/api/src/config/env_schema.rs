@@ -6,7 +6,7 @@ use milestones_core::{Environment, LogLevel};
 use milestones_database::{DbConfig, Env, EnvError, EnvParser};
 use milestones_middleware::{CorsOrigin, WebOrigin};
 
-use crate::config::ProviderKey;
+use crate::config::{ProviderEndpoints, ProviderKey};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AppConfig {
@@ -15,6 +15,7 @@ pub struct AppConfig {
     pub port: u16,
     pub log_level: LogLevel,
     pub cors_allowed_origins: Vec<CorsOrigin>,
+    pub provider_endpoints: ProviderEndpoints,
     pub provider_key: Option<ProviderKey>,
     pub audit_retention_days: u16,
     pub attachment_storage_root: Option<PathBuf>,
@@ -48,6 +49,9 @@ impl AppConfig {
                         })
                 });
 
+        let provider_endpoints = parser
+            .optional_parse("AI_PROVIDER_ALLOWED_BASE_URLS")
+            .unwrap_or_default();
         let provider_key = parser.optional_parse("AI_PROVIDER_KEY");
         let audit_retention_days = parser.parse_or("AUDIT_RETENTION_DAYS", 90u16);
         if !(1..=3650).contains(&audit_retention_days) {
@@ -81,6 +85,7 @@ impl AppConfig {
             log_level,
             cors_allowed_origins,
             provider_key,
+            provider_endpoints,
             audit_retention_days,
             attachment_storage_root,
             attachment_max_bytes,

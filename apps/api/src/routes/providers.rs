@@ -8,17 +8,17 @@ use milestones_contracts::{
 use milestones_core::DomainError;
 use milestones_database::repositories::ProviderMetadata;
 use milestones_middleware::{Caller, HttpError, JsonBody};
-use url::Url;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use zeroize::Zeroizing;
 
-use crate::config::AppState;
+use crate::config::{AppState, normalize};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list))
         .routes(routes!(replace, remove))
+        .routes(routes!(test_connection))
 }
 
 fn metadata(row: ProviderMetadata) -> ProviderDto {
@@ -51,31 +51,7 @@ fn endpoint(provider: &str, value: Option<&str>) -> Result<Option<String>, HttpE
             Err(invalid())
         };
     }
-    let raw = value.ok_or_else(invalid)?.trim();
-    if raw.len() > 512
-        || !raw.bytes().all(|b| b.is_ascii_graphic())
-        || raw.contains(['@', '\\', '%', '?', '#'])
-        || raw
-            .split_once("://")
-            .is_none_or(|(_, host)| host.starts_with('/'))
-    {
-        return Err(invalid());
-    }
-    let url = Url::parse(raw).map_err(|_| invalid())?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.has_host()
-        || url.port() == Some(0)
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.as_str().len() > 512
-        || !url
-            .path()
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"/._-~".contains(&c))
-    {
-        return Err(invalid());
-    }
-    Ok(Some(url.as_str().trim_end_matches('/').to_owned()))
+    value.and_then(normalize).map(Some).ok_or_else(invalid)
 }
 
 // Avoid attaching serde's detailed errors (potentially including user input) to rejection traces.
@@ -225,5 +201,52 @@ async fn remove(
 ) -> Result<StatusCode, HttpError> {
     validate(query, &provider)?;
     state.providers.remove(caller.user_id, &provider).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Check model availability with the caller's saved settings. No prompt is sent.
+#[utoipa::path(
+    post, path = "/api/v1/ai/providers/{provider}/test", tag = "providers", operation_id = "testAiProvider",
+    params(("provider" = String, Path, description = "openai, anthropic or openai-compatible")),
+    security(("bearerAuth" = [])),
+    responses(
+        (status = 204, description = "Model available"),
+        (status = 400, description = "Invalid provider, body or query", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Endpoint not allowed", body = ErrorResponse),
+        (status = 404, description = "Provider not configured", body = ErrorResponse),
+        (status = 422, description = "Key or model unavailable", body = ErrorResponse),
+        (status = 429, description = "Too many tests", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse),
+        (status = 502, description = "Invalid response or unreachable endpoint", body = ErrorResponse),
+        (status = 503, description = "Saved key unavailable", body = ErrorResponse),
+        (status = 504, description = "Provider timed out", body = ErrorResponse)
+    )
+)]
+async fn test_connection(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(provider): Path<String>,
+    RawQuery(query): RawQuery,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<StatusCode, HttpError> {
+    validate(query, &provider)?;
+    if !body.is_ok_and(|body| body.is_empty()) {
+        return Err(invalid());
+    }
+    let _slot = state
+        .provider_slots
+        .try_acquire()
+        .map_err(|_| HttpError::Status {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "PROVIDER_TEST_BUSY",
+            message: "Too many connection tests. Try again later.",
+        })?;
+    let saved = state
+        .providers
+        .connection(caller.user_id, &provider)
+        .await?
+        .ok_or_else(|| DomainError::not_found("Provider", &provider))?;
+    crate::provider::probe(&state.config, caller.user_id, &provider, saved).await?;
     Ok(StatusCode::NO_CONTENT)
 }
