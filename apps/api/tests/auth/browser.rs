@@ -53,7 +53,9 @@ async fn browser(mfa: bool) -> (Router, String, Arc<MemoryStore>) {
 async fn browser_with(settings: AuthConfig, fakes: &Fakes) -> Router {
     let mut config = config();
     config.web_origin = Some(SITE.parse().expect("origin"));
-    config.cors_allowed_origins.push(".example.org".to_owned());
+    config
+        .cors_allowed_origins
+        .push(".example.org".parse().expect("CORS rule"));
     let mut ports = fakes.ports();
     ports.tokens = Arc::new(RandomTokens);
     let auth = RsAuth::builder()

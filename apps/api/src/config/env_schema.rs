@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use milestones_core::{Environment, LogLevel};
 use milestones_database::{DbConfig, Env, EnvError, EnvParser};
-use milestones_middleware::WebOrigin;
+use milestones_middleware::{CorsOrigin, WebOrigin};
 
 use crate::config::ProviderKey;
 
@@ -14,8 +14,7 @@ pub struct AppConfig {
     pub host: String,
     pub port: u16,
     pub log_level: LogLevel,
-    /// Hostnames (or `.suffix` patterns) browsers may call the API from, besides localhost.
-    pub cors_allowed_origins: Vec<String>,
+    pub cors_allowed_origins: Vec<CorsOrigin>,
     pub provider_key: Option<ProviderKey>,
     pub audit_retention_days: u16,
     pub attachment_storage_root: Option<PathBuf>,
@@ -33,10 +32,21 @@ impl AppConfig {
             .unwrap_or_else(|| "127.0.0.1".to_owned());
         let port = parser.parse_or::<u16>("PORT", 3000);
         let log_level = parser.parse_or("LOG_LEVEL", LogLevel::Info);
-        let cors_allowed_origins = parser
-            .optional("CORS_ALLOWED_ORIGINS")
-            .map(|value| comma_list(&value))
-            .unwrap_or_default();
+        let cors_allowed_origins =
+            parser
+                .optional("CORS_ALLOWED_ORIGINS")
+                .map_or_else(Vec::new, |value| {
+                    value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|entry| !entry.is_empty())
+                        .map(str::parse)
+                        .collect::<Result<_, _>>()
+                        .unwrap_or_else(|()| {
+                            parser.reject("CORS_ALLOWED_ORIGINS");
+                            Vec::new()
+                        })
+                });
 
         let provider_key = parser.optional_parse("AI_PROVIDER_KEY");
         let audit_retention_days = parser.parse_or("AUDIT_RETENTION_DAYS", 90u16);
@@ -78,15 +88,6 @@ impl AppConfig {
             db: DbConfig::parse(env)?,
         })
     }
-}
-
-fn comma_list(value: &str) -> Vec<String> {
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty())
-        .map(str::to_owned)
-        .collect()
 }
 
 #[cfg(test)]
@@ -208,15 +209,32 @@ mod tests {
     }
 
     #[test]
-    fn splits_cors_origins() {
+    fn parses_cors_origins_and_rejects_invalid_entries() {
         let config = AppConfig::parse(&env(&[
             ("ENVIRONMENT", "local"),
-            ("CORS_ALLOWED_ORIGINS", "app.example.com, .example.com,"),
+            (
+                "CORS_ALLOWED_ORIGINS",
+                "app.example.com, .example.com, https://app.example.org:8443,",
+            ),
         ]))
         .expect("valid");
         assert_eq!(
             config.cors_allowed_origins,
-            vec!["app.example.com", ".example.com"]
+            [
+                "app.example.com",
+                ".example.com",
+                "https://app.example.org:8443"
+            ]
+            .map(|entry| entry.parse::<CorsOrigin>().expect("valid CORS rule"))
         );
+        let error = AppConfig::parse(&env(&[
+            ("ENVIRONMENT", "local"),
+            (
+                "CORS_ALLOWED_ORIGINS",
+                "app.example.com,https://app.example.org/path",
+            ),
+        ]))
+        .expect_err("invalid CORS rule");
+        assert_eq!(error.fields, ["CORS_ALLOWED_ORIGINS"]);
     }
 }
