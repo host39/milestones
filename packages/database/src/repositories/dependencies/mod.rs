@@ -3,7 +3,7 @@
 //! already holds the project lock and takes incident records in ID order,
 //! never the graph lock. SQLite acquires its writer before the first read.
 
-mod row;
+pub(crate) mod row;
 mod sql;
 
 use async_trait::async_trait;
@@ -46,22 +46,29 @@ macro_rules! fields {
     }};
 }
 
+pub(crate) async fn lock_graph(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: Uuid,
+) -> sqlx::Result<()> {
+    // "mdep" is separate from Taskies sync locks and single-key rsauth locks.
+    const LOCK_CLASS: i32 = i32::from_be_bytes(*b"mdep");
+    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))")
+        .bind(LOCK_CLASS)
+        .bind(owner)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 impl PgDependencyRepository {
     async fn begin_graph(&self, owner: Uuid) -> DomainResult<Transaction<'static, Postgres>> {
-        // "mdep" is separate from Taskies sync locks and single-key rsauth locks.
-        const LOCK_CLASS: i32 = i32::from_be_bytes(*b"mdep");
         // Each statement after a lock wait must see the previous writer's commit.
         let mut tx = self
             .pool
             .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
             .await
             .map_err(write_error)?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))")
-            .bind(LOCK_CLASS)
-            .bind(owner)
-            .execute(&mut *tx)
-            .await
-            .map_err(write_error)?;
+        lock_graph(&mut tx, owner).await.map_err(write_error)?;
         Ok(tx)
     }
 }

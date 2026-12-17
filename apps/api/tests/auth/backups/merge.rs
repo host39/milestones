@@ -16,7 +16,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::attachments::{downloaded, upload};
-use crate::backups::{AUDIT, IMAGE, PATH, run_export};
+use crate::backups::{AUDIT, IMAGE, PATH, project_id, run_export};
 use crate::resources::{Client, FIRST, sessions_with_storage};
 use crate::tasks::{SECOND, create_item};
 use crate::{Reply, data, request, send};
@@ -48,9 +48,48 @@ async fn fixture(owner: &Client<'_>) -> String {
         json!({"title":"Water"}),
     )
     .await;
+    graph(owner, &project, &task, &leaf).await;
     let file = upload(owner, &format!("{leaf}/attachments"), "photo.png", IMAGE).await;
     assert_eq!(file.status, StatusCode::CREATED);
     file.headers[LOCATION].to_str().unwrap().to_owned()
+}
+
+async fn graph(owner: &Client<'_>, project: &str, task: &str, leaf: &str) {
+    let project_id = project_id(project);
+    let task_id = task.rsplit('/').next().unwrap();
+    let leaf_id = leaf.rsplit('/').next().unwrap();
+    let shared = crate::labels::create(owner, None).await;
+    let local = owner.write("POST", "/api/v1/labels", None, json!({
+        "name":"Nursery", "projectId":project_id, "description":"Leaf label", "color":[0,17,255]
+    })).await;
+    assert_eq!(local.status, StatusCode::CREATED);
+    for (path, label) in [(task, &shared), (leaf, &local.body["data"])] {
+        let reply = owner
+            .write(
+                "POST",
+                &format!("{path}/label-assignments"),
+                None,
+                json!({"labelId":label["id"]}),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::CREATED);
+    }
+    let endpoints = [
+        json!({"kind":"task","projectId":project_id,"taskId":task_id}),
+        json!({"kind":"subtask","projectId":project_id,"taskId":task_id,"subtaskId":leaf_id}),
+        json!({"kind":"project","projectId":project_id}),
+    ];
+    for pair in endpoints.windows(2) {
+        let edge = owner
+            .write(
+                "POST",
+                "/api/v1/dependencies",
+                None,
+                json!({"blocker":pair[0],"blocked":pair[1]}),
+            )
+            .await;
+        assert_eq!(edge.status, StatusCode::CREATED);
+    }
 }
 
 async fn export(
@@ -85,7 +124,10 @@ pub(super) async fn merge(owner: &Client<'_>, bytes: &[u8]) -> Reply {
 
 // Simulate an export from an independent installation without deleting
 // the original records. Preserve ID ordering and every reference.
-fn independent(bytes: &[u8]) -> Result<(Vec<u8>, Value), BoxError> {
+fn independent(
+    bytes: &[u8],
+    change: impl FnOnce(&mut Value),
+) -> Result<(Vec<u8>, Value), BoxError> {
     let mut zip = ZipArchive::new(Cursor::new(bytes))?;
     let mut manifest: Value = serde_json::from_reader(zip.by_name("manifest.json")?)?;
     let mut rows: Value = serde_json::from_reader(zip.by_name("data.json")?)?;
@@ -99,6 +141,7 @@ fn independent(bytes: &[u8]) -> Result<(Vec<u8>, Value), BoxError> {
             }
         }
     }
+    change(&mut rows);
     let file = &mut rows["attachments"][0];
     let old = file["path"].as_str().unwrap().to_owned();
     file["path"] = json!(format!("attachments/{}.png", file["id"].as_str().unwrap()));
@@ -136,6 +179,73 @@ fn restored_url(rows: &Value) -> String {
     )
 }
 
+async fn reject_invalid_graph(destination: &Client<'_>, original: &[u8]) -> Result<(), BoxError> {
+    let (cycle, _) = independent(original, |rows| {
+        let edges = rows["dependencies"].as_array_mut().unwrap();
+        let task = edges
+            .iter()
+            .find(|edge| edge["blockerKind"] == "task")
+            .unwrap()["blockerId"]
+            .clone();
+        let edge = edges
+            .iter_mut()
+            .find(|edge| edge["blockedKind"] == "project")
+            .unwrap();
+        edge["blockedKind"] = json!("task");
+        edge["blockedId"] = task;
+    })?;
+    let (dangling, _) = independent(original, |rows| {
+        rows["labelAssignments"][0]["labelId"] = json!(Uuid::now_v7().to_string());
+    })?;
+    for bytes in [cycle, dangling] {
+        let reply = merge(destination, &bytes).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+        assert_eq!(reply.body["code"], "INVALID_BACKUP_DATA");
+    }
+    Ok(())
+}
+
+async fn visible_graph(destination: &Client<'_>, rows: &Value) {
+    let project = rows["projects"][0]["id"].as_str().unwrap();
+    let root = format!("/api/v1/projects/{project}");
+    assert_eq!(
+        destination
+            .get(&format!("{root}/available-labels"))
+            .await
+            .body["total"],
+        2
+    );
+    assert_eq!(destination.get("/api/v1/labels").await.body["total"], 1);
+    for assignment in rows["labelAssignments"].as_array().unwrap() {
+        let work = assignment["workId"].as_str().unwrap();
+        let path = if assignment["workKind"] == "subtask" {
+            let leaf = restored_url(rows);
+            leaf.split_once("/attachments/").unwrap().0.to_owned()
+        } else {
+            format!("{root}/tasks/{work}")
+        };
+        let link = destination.get(&format!("{path}/label-assignments")).await;
+        assert_eq!(link.body["total"], 1);
+        assert_eq!(link.body["items"][0]["id"], assignment["id"]);
+        assert_eq!(link.body["items"][0]["labelId"], assignment["labelId"]);
+    }
+    for edge in rows["dependencies"].as_array().unwrap() {
+        let id = edge["id"].as_str().unwrap();
+        let link = destination.get(&format!("/api/v1/dependencies/{id}")).await;
+        assert_eq!(link.body["data"]["blocker"]["id"], edge["blockerId"]);
+        assert_eq!(link.body["data"]["blocked"]["id"], edge["blockedId"]);
+    }
+    // Only labels assigned to top-level tasks contribute to search.
+    assert_eq!(
+        destination.get("/api/v1/search?q=review").await.body["total"],
+        1
+    );
+    assert_eq!(
+        destination.get("/api/v1/search?q=nursery").await.body["total"],
+        0
+    );
+}
+
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn merge_preserves_records_relations_history_and_search(
@@ -168,7 +278,10 @@ async fn merge_preserves_records_relations_history_and_search(
         destination.get(&audit).await.body,
         json!({"total":0,"items":[]})
     );
-    let (fixture, expected) = independent(&original)?;
+    reject_invalid_graph(&destination, &original).await?;
+    assert_eq!(destination.get("/api/v1/changes").await.body, before);
+    assert_eq!(destination.get(&audit).await.body["total"], 0);
+    let (fixture, expected) = independent(&original, |_| {})?;
     let actor = Uuid::parse_str(admin["data"]["user"]["id"].as_str().unwrap())?;
     let file = &expected["attachments"][0];
     let restored_path = restored_url(&expected);
@@ -204,6 +317,9 @@ async fn merge_preserves_records_relations_history_and_search(
     assert_eq!(destination.get(&audit).await.body["total"], 0);
     let empty: bool = sqlx::query_scalar(
         "SELECT NOT EXISTS (SELECT FROM records WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM labels WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM label_assignments WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM dependencies WHERE owner_id=$1)
         AND NOT EXISTS (SELECT FROM attachments WHERE owner_id=$1)",
     )
     .bind(actor)
@@ -229,6 +345,7 @@ async fn merge_preserves_records_relations_history_and_search(
     storage.reconcile().await?;
     assert!(target.exists() && !pending.exists());
     downloaded(&destination, &restored_path, IMAGE, FIRST, "photo%2Epng").await;
+    visible_graph(&destination, &expected).await;
     let after = destination.get("/api/v1/changes").await.body;
     assert_ne!(before, after);
     assert_eq!(

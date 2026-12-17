@@ -505,3 +505,66 @@ fn merge_preserves_manual_status_without_tasks() {
         Err(PreviewError::Data)
     ));
 }
+
+#[test]
+fn merge_validates_label_and_dependency_pairs_across_projects() {
+    let owner = Uuid::now_v7();
+    let check = |rows: &Value| {
+        merge::plan(Cursor::new(package(rows, |_| {}, None)), owner, |_, _| {
+            Ok(None)
+        })
+    };
+    let mut rows = merge_rows();
+    let mut other = rows["projects"][0].clone();
+    other["id"] = json!(key(4));
+    rows["projects"].as_array_mut().unwrap().push(other);
+    let mut view = rows["views"][0].clone();
+    view["id"] = json!(key(5));
+    view["projectId"] = json!(key(4));
+    rows["views"].as_array_mut().unwrap().push(view);
+    let mut event = rows["activity"][0].clone();
+    event["recordId"] = json!(key(4));
+    rows["activity"].as_array_mut().unwrap().push(event);
+    let at = "2024-02-01T00:00:00Z";
+    rows["labels"] = json!([{
+        "id":key(6), "revision":"1", "createdAt":at, "updatedAt":at,
+        "projectId":null, "name":"Watering", "color":65536, "description":"Notes"
+    }]);
+    rows["labelAssignments"] = json!([{
+        "id":key(7), "revision":"1", "createdAt":at, "updatedAt":at,
+        "projectId":key(1), "workId":key(2), "workKind":"task", "labelId":key(6)
+    }]);
+    rows["dependencies"] = json!([{
+        "id":key(8), "revision":"1", "createdAt":at, "updatedAt":at,
+        "blockerId":key(4), "blockerKind":"project", "blockedId":key(2), "blockedKind":"task"
+    }]);
+    let (_, plan) = check(&rows).unwrap();
+    assert!(plan.records().all(|(_, record)| record.owner() == owner));
+    assert_eq!(plan.data().labels[0].color(), [1, 0, 0]);
+    rows["labels"][0]["projectId"] = json!(key(1));
+    assert!(check(&rows).is_ok());
+    for (name, field, value) in [
+        ("labels", "color", json!(16777216)),
+        ("labels", "projectId", json!(key(4))),
+        ("labels", "projectId", json!(key(20))),
+        ("labelAssignments", "workKind", json!("subtask")),
+        ("labelAssignments", "projectId", json!(key(4))),
+        ("labelAssignments", "labelId", json!(key(30))),
+        ("dependencies", "blockedKind", json!("project")),
+        ("dependencies", "blockerId", json!(key(20))),
+    ] {
+        let mut invalid = rows.clone();
+        invalid[name][0][field] = value;
+        assert!(
+            matches!(check(&invalid), Err(PreviewError::Data)),
+            "{name}.{field}"
+        );
+    }
+    for name in ["dependencies", "labelAssignments"] {
+        let mut invalid = rows.clone();
+        let mut duplicate = invalid[name][0].clone();
+        duplicate["id"] = json!(key(9));
+        invalid[name].as_array_mut().unwrap().push(duplicate);
+        assert!(matches!(check(&invalid), Err(PreviewError::Data)));
+    }
+}
