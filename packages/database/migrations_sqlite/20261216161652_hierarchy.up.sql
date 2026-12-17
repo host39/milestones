@@ -344,6 +344,11 @@ CREATE INDEX view_task_order_task_idx ON view_task_order (owner_id, project_id, 
 
 CREATE TABLE attachments (
     id BLOB NOT NULL PRIMARY KEY,
+    file_id BLOB NOT NULL UNIQUE CHECK (
+        length(file_id) = 16
+        AND substr(hex(file_id), 13, 1) = '7'
+        AND substr(hex(file_id), 17, 1) IN ('8', '9', 'A', 'B')
+    ),
     owner_id BLOB NOT NULL,
     project_id BLOB NOT NULL,
     work_id BLOB NOT NULL,

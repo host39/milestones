@@ -2,10 +2,16 @@ use std::collections::BTreeMap;
 
 use futures_util::TryStreamExt;
 use milestones_core::BoxError;
+use sqlx::Row;
+use uuid::Uuid;
 
 use crate::repositories::{BackupAttempt, PgBackupRepository};
 
-pub type Snapshot = BTreeMap<&'static str, Vec<String>>;
+pub struct Snapshot {
+    pub data: BTreeMap<&'static str, Vec<String>>,
+    /// Local identities captured alongside attachment metadata. Never serialize these.
+    pub files: BTreeMap<Uuid, Uuid>,
+}
 
 // Every column is intentional. Never serialize a database row wholesale.
 macro_rules! records {
@@ -158,11 +164,15 @@ const COLLECTIONS: &[(&str, &str)] = &[
     ),
     (
         "attachments",
-        records!(
-            "attachments",
-            r#"project_id AS "projectId", work_id AS "workId",
-        work_kind AS "workKind", file_name AS name, media_type AS "mimeType", byte_size AS size"#
-        ),
+        r#"SELECT row_to_json(item)::text, a.id, a.file_id
+        FROM attachments a JOIN records r USING (owner_id, id, kind)
+        CROSS JOIN LATERAL (
+            SELECT r.id, r.revision::text, r.created_at AS "createdAt", r.updated_at AS "updatedAt",
+              a.project_id AS "projectId", a.work_id AS "workId", a.work_kind AS "workKind",
+              a.file_name AS name, a.media_type AS "mimeType", a.byte_size AS size
+        ) item
+        WHERE r.owner_id = $1 AND r.deleted_at IS NULL
+          AND ($2::uuid[] IS NULL OR a.project_id = ANY($2)) ORDER BY r.id"#,
     ),
     (
         "fieldValues",
@@ -227,7 +237,8 @@ impl PgBackupRepository {
         sqlx::query("SET LOCAL DateStyle TO 'ISO, YMD'")
             .execute(&mut *tx)
             .await?;
-        let mut data = Snapshot::new();
+        let mut data = BTreeMap::new();
+        let mut files = BTreeMap::new();
         let mut remaining = 16 * 1024 * 1024usize;
         let mut count = 0;
         for &(name, sql) in COLLECTIONS {
@@ -236,7 +247,7 @@ impl PgBackupRepository {
                 continue;
             }
             let mut items = Vec::new();
-            let mut rows = sqlx::query_scalar::<_, String>(sql)
+            let mut rows = sqlx::query(sql)
                 .bind(attempt.owner_id)
                 .bind(attempt.project_ids.as_deref())
                 .fetch(&mut *tx);
@@ -245,6 +256,10 @@ impl PgBackupRepository {
                 if count > 100_000 || (name == "attachments" && items.len() >= 256) {
                     return Err("backup.rows.exceeded".into());
                 }
+                if name == "attachments" {
+                    files.insert(row.try_get("id")?, row.try_get("file_id")?);
+                }
+                let row: String = row.try_get(0)?;
                 remaining = remaining
                     .checked_sub(row.len())
                     .ok_or("backup.metadata.exceeded")?;
@@ -260,6 +275,6 @@ impl PgBackupRepository {
             return Err("backup.selection.unavailable".into());
         }
         tx.commit().await?;
-        Ok(data)
+        Ok(Snapshot { data, files })
     }
 }

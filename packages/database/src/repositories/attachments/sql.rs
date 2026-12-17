@@ -4,15 +4,15 @@ pub(crate) const INSERT_RECORD: &str =
     "INSERT INTO records (id, owner_id, kind, created_at, updated_at)
      VALUES ($1, $2, 'attachment', $3, $3)";
 pub(crate) const INSERT:&str =
-    "INSERT INTO attachments (id, owner_id, project_id, work_id, file_name, media_type, byte_size, work_kind)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+    "INSERT INTO attachments (id, owner_id, project_id, work_id, file_name, media_type, byte_size, file_id, work_kind)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
 pub(crate) const UPDATE_RECORD: &str =
     "UPDATE records SET updated_at = $1, deleted_at = $2, revision = revision + 1
      WHERE owner_id = $3 AND id = $4 AND kind = 'attachment' AND deleted_at IS NULL
        AND revision = $5 AND created_at = $6 AND updated_at <= $1";
 pub(crate) const UPDATE: &str =
     "UPDATE attachments SET file_name = $5, media_type = $6, byte_size = $7
-     WHERE id = $1 AND owner_id = $2 AND project_id = $3 AND work_id = $4";
+     WHERE id = $1 AND owner_id = $2 AND project_id = $3 AND work_id = $4 AND file_id = $8";
 
 macro_rules! scope {
     () => {
@@ -25,7 +25,7 @@ macro_rules! select_attachments {
     () => {
         concat!(
             "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision,
-                 a.file_name, a.media_type, a.byte_size",
+                 a.file_name, a.media_type, a.byte_size, a.file_id",
             scope!(),
             "AND ",
             live_target!()

@@ -329,6 +329,9 @@ INSERT INTO attachment_storage (id) VALUES (uuidv7());
 
 CREATE TABLE attachments (
   byte_size  bigint NOT NULL CHECK (byte_size >= 0),
+  file_id    uuid   NOT NULL UNIQUE CHECK (
+    (get_byte(uuid_send(file_id), 6) >> 4) = 7 AND (get_byte(uuid_send(file_id), 8) & 192) = 128
+  ),
   id         uuid   PRIMARY KEY,
   owner_id   uuid   NOT NULL,
   project_id uuid   NOT NULL,

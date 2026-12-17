@@ -1,4 +1,4 @@
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -868,4 +868,103 @@ fn assert_reexported_roadmap(rows: &Value) {
             .expect("re-exported Date field");
         assert_eq!(roadmap[property], date["id"]);
     }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn files_follow_only_committed_keys_on_download_export_and_delete(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::run(&pool).await?;
+    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
+    let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
+    let (router, user, admin) =
+        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let actor = Uuid::parse_str(user["data"]["user"]["id"].as_str().unwrap())?;
+    let project = crate::tasks::project(&owner).await;
+    let (task, _) = create_item(
+        &owner,
+        &format!("{project}/tasks"),
+        FIRST,
+        json!({"title":"Plan"}),
+    )
+    .await;
+    let collection = format!("{task}/attachments");
+    let created = upload(&owner, &collection, "photo.png", b"old").await;
+    let id = Uuid::parse_str(data(&created.body, "id"))?;
+    let path = format!("{collection}/{id}");
+    let original = root.join(format!("{actor}.{id}"));
+    let aborted = Uuid::now_v7();
+    let pending = root.join(format!("{actor}.{aborted}.pending"));
+    let switch = "UPDATE attachments SET file_id=$1 WHERE owner_id=$2 AND id=$3";
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))")
+        .bind(i32::from_be_bytes(*b"matt"))
+        .bind(aborted)
+        .execute(&mut *tx)
+        .await?;
+    tokio::fs::write(&pending, b"new").await?;
+    sqlx::query(switch)
+        .bind(aborted)
+        .bind(actor)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    storage.reconcile().await?;
+    assert!(pending.exists());
+    downloaded(&owner, &path, b"old", FIRST, "photo%2Epng").await;
+    tx.rollback().await?;
+    storage.reconcile().await?;
+    assert!(!pending.exists());
+    downloaded(&owner, &path, b"old", FIRST, "photo%2Epng").await;
+
+    let key = Uuid::now_v7();
+    let pending = root.join(format!("{actor}.{key}.pending"));
+    let target = root.join(format!("{actor}.{key}"));
+    tokio::fs::write(&pending, b"new").await?;
+    sqlx::query(switch)
+        .bind(key)
+        .bind(actor)
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    downloaded(&owner, &path, b"new", FIRST, "photo%2Epng").await;
+    assert_eq!(other.get(&path).await.status, StatusCode::NOT_FOUND);
+    storage.reconcile().await?;
+    assert!(target.exists() && !pending.exists());
+    let renamed = owner
+        .write("PATCH", &path, Some(FIRST), json!({"fileName":"fresh.png"}))
+        .await;
+    assert_eq!(renamed.status, StatusCode::OK);
+    assert!(!renamed.body.to_string().contains(&key.to_string()));
+    downloaded(&owner, &path, b"new", SECOND, "fresh%2Epng").await;
+    let archive = export(&pool, &storage, &owner).await?;
+    let mut zip = ZipArchive::new(Cursor::new(archive))?;
+    let rows: Value = serde_json::from_reader(zip.by_name("data.json")?)?;
+    let manifest: Value = serde_json::from_reader(zip.by_name("manifest.json")?)?;
+    for data in [&rows, &manifest] {
+        assert!(!data.to_string().contains(&key.to_string()));
+        assert_eq!(data["attachments"][0]["id"], id.to_string());
+    }
+    let mut bytes = Vec::new();
+    zip.by_name(rows["attachments"][0]["path"].as_str().unwrap())?
+        .read_to_end(&mut bytes)?;
+    assert_eq!(bytes, b"new");
+    let removed = owner
+        .write("DELETE", &path, Some(SECOND), Value::Null)
+        .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+    assert!(!target.exists());
+    storage.reconcile().await?;
+    assert_eq!(tokio::fs::read(original).await?, b"old");
+    tokio::fs::remove_dir_all(root).await?;
+    Ok(())
 }

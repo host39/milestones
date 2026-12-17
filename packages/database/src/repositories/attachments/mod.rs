@@ -20,6 +20,7 @@ use crate::repositories::work_scope::{TARGET, scoped};
 #[derive(sqlx::FromRow)]
 struct AttachmentRow {
     id: Uuid,
+    file_id: Uuid,
     owner_id: Uuid,
     created_at: i64,
     updated_at: i64,
@@ -49,7 +50,7 @@ impl AttachmentRow {
             media_type: self.media_type,
             byte_size: u64::try_from(self.byte_size).map_err(invalid)?,
         };
-        Attachment::restore(record, scope.target(), fields).map_err(invalid)
+        Attachment::restore_stored(record, scope.target(), fields, self.file_id).map_err(invalid)
     }
 }
 
@@ -78,6 +79,7 @@ macro_rules! metadata {
             .bind($item.file_name())
             .bind($item.media_type())
             .bind(i64::try_from($item.byte_size()).map_err(invalid)?)
+            .bind($item.file_id())
     };
 }
 
@@ -174,7 +176,7 @@ macro_rules! attachment_repository {
             ) -> DomainResult<()> {
                 validate_create(owner, item.record(), "attachment")?;
                 let mut tx = self.begin(owner, scope, item).await?;
-                Self::reserve(&mut tx, item.id()).await?;
+                Self::reserve(&mut tx, item.file_id()).await?;
                 sqlx::query(sql::INSERT_RECORD)
                     .bind(item.id())
                     .bind(owner)
@@ -322,8 +324,8 @@ impl PgAttachmentRepository {
 
     /// The local store excludes active uploads before calling this. A cancelled request
     /// or process can still have a COMMIT pending on the server. Skip those IDs and take
-    /// a fresh snapshot *after* acquiring each batch's locks. IDs are globally unique,
-    /// immutable and never reused, including after deletion.
+    /// a fresh snapshot *after* acquiring each batch's locks. These are immutable
+    /// physical file IDs, not the logical attachment IDs used by callers.
     pub async fn file_states(
         &self,
         storage_id: Uuid,
@@ -346,8 +348,8 @@ impl PgAttachmentRepository {
         let rows = sqlx::query_as::<_, (Uuid, Option<Uuid>, bool, Option<i64>)>(
             "SELECT files.id, a.owner_id, r.deleted_at IS NOT NULL, a.byte_size
              FROM unnest($1::uuid[]) AS files(id)
-             LEFT JOIN records r ON r.id = files.id
-             LEFT JOIN attachments a ON a.id = r.id AND a.owner_id = r.owner_id
+             LEFT JOIN attachments a ON a.file_id = files.id
+             LEFT JOIN records r ON r.id = a.id AND r.owner_id = a.owner_id AND r.kind = a.kind
              WHERE EXISTS (SELECT 1 FROM attachment_storage WHERE id = $2)",
         )
         .bind(&locked)

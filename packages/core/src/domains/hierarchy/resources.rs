@@ -197,10 +197,11 @@ pub struct AttachmentFields {
     pub byte_size: u64,
 }
 
-/// File metadata only. Storage addresses uploaded bytes by attachment identity.
+/// A logical attachment and its current immutable file. Only the logical ID is portable.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Attachment {
     record: Record,
+    file_id: Uuid,
     target: AttachmentTarget,
     fields: AttachmentFields,
 }
@@ -261,7 +262,16 @@ impl Attachment {
     pub fn restore(
         record: Record,
         target: AttachmentTarget,
+        fields: AttachmentFields,
+    ) -> DomainResult<Self> {
+        Self::restore_stored(record, target, fields, record.id())
+    }
+
+    pub fn restore_stored(
+        record: Record,
+        target: AttachmentTarget,
         mut fields: AttachmentFields,
+        file_id: Uuid,
     ) -> DomainResult<Self> {
         Self::validate_name(&fields.file_name)?;
         if fields.media_type.trim().is_empty() || fields.media_type.chars().any(char::is_control) {
@@ -278,6 +288,7 @@ impl Attachment {
         fields.media_type = fields.media_type.trim().to_owned();
         Ok(Self {
             record,
+            file_id,
             target,
             fields,
         })
@@ -287,8 +298,12 @@ impl Attachment {
         self.record.id()
     }
 
+    pub fn file_id(&self) -> Uuid {
+        self.file_id
+    }
+
     pub fn update(&mut self, edit: Edit, fields: AttachmentFields) -> DomainResult<()> {
-        let mut next = Self::restore(self.record, self.target, fields)?;
+        let mut next = Self::restore_stored(self.record, self.target, fields, self.file_id)?;
         next.record = self.record.checked(edit, *self != next)?;
         *self = next;
         Ok(())
