@@ -144,7 +144,7 @@ impl<R: Read + Seek> Archive<R> {
                 bytes.extend_from_slice(&buffer[..n]);
             }
         }
-        if remaining != 0 || format!("{:x}", hash.finalize()) != digest {
+        if remaining != 0 || hex::encode(hash.finalize()) != digest {
             return Err(Error::Integrity);
         }
         Ok(())
