@@ -7,6 +7,8 @@ import java.io.OutputStream;
 import java.net.URL;
 import java.net.URLStreamHandler;
 import java.security.cert.Certificate;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.UUID;
 import javax.net.ssl.HttpsURLConnection;
 
@@ -18,6 +20,8 @@ public final class ReaderTest {
     private static int status = 200;
     private static String owner = OWNER;
     private static Fake connection;
+    private static String body = "{}";
+    private static String type = "application/json";
 
     private static final class Fake extends HttpsURLConnection {
         final ByteArrayOutputStream output = new ByteArrayOutputStream();
@@ -38,8 +42,9 @@ public final class ReaderTest {
         }
         public InputStream getInputStream() {
             assert status == 200;
-            return new ByteArrayInputStream(new byte[]{'{', '}'});
+            return new ByteArrayInputStream(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
+        public String getContentType() { return type; }
         public int getResponseCode() { return status; }
     }
 
@@ -101,6 +106,45 @@ public final class ReaderTest {
         status = 200;
     }
 
+    private static void changes(Server server, Session session) throws Exception {
+        URL url = server.url(Server.Route.CHANGES, null, 0);
+        assert url.toString().equals(ORIGIN + "/api/v1/changes/stream");
+        ArrayList<String> values = new ArrayList<>();
+        rejects(() -> server.changes((Fake) url.openConnection(), session, values::add));
+        type = "text/event-stream; charset=utf-8";
+        body = ": keepalive\n\nevent: cursor\ndata: 0\n\n"
+                + "event: cursor\r\ndata: 9223372036854775807\r\n\r\n"
+                + "event: cursor\ndata: 2\n";
+        server.changes((Fake) url.openConnection(), session, values::add);
+        assert values.equals(Arrays.asList("0", "9223372036854775807"));
+        assert connection.getRequestProperty("Accept").equals("text/event-stream");
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        assert connection.getReadTimeout() > 15000;
+        assert !connection.getInstanceFollowRedirects() && !connection.getUseCaches();
+        values.clear();
+        for (String invalid : new String[]{TOKEN, "", "-1", "01", "9223372036854775808", "3\ndata: 2"}) {
+            body = "event: cursor\ndata: " + invalid + "\n\n";
+            rejects(() -> server.changes((Fake) url.openConnection(), session, values::add));
+        }
+        for (String invalid : new String[]{"event: user\ndata: 2\n\n", "data: 2\n\n",
+                ":" + new String(new char[129]), new String(new char[4096]).replace('\0', '\n')}) {
+            body = invalid;
+            rejects(() -> server.changes((Fake) url.openConnection(), session, values::add));
+        }
+        for (int failure : new int[]{301, 307, 401, 403, 429, 500}) {
+            status = failure;
+            try {
+                server.changes((Fake) url.openConnection(), session, values::add);
+                throw new AssertionError("accepted failed stream");
+            } catch (Server.Failure rejected) {
+                assert rejected.code.equals("DENIED") == (failure == 401 || failure == 403);
+            }
+        }
+        assert values.isEmpty();
+        status = 200;
+        body = "{}";
+    }
+
     public static void main(String[] args) throws Exception {
         if (!ReaderTest.class.desiredAssertionStatus()) throw new AssertionError("Run with -ea");
         URL.setURLStreamHandlerFactory(protocol -> !"https".equals(protocol) ? null : new URLStreamHandler() {
@@ -141,6 +185,7 @@ public final class ReaderTest {
             assert !connection.getURL().toString().contains(TOKEN);
         }
         taskRequests(server, session, id);
+        changes(server, session);
         owner = id;
         rejects(() -> server.request(Server.Route.PROJECTS, session, null, null, 0));
         owner = null;

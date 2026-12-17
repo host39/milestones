@@ -28,9 +28,39 @@ async function bridge(page: Page, invoke: (name: string, args: Record<string, st
   await page.setViewportSize({ width: 360, height: 740 });
   await page.exposeFunction("reader", invoke);
   await page.addInitScript(() => {
+    class Channel {
+      onmessage?: (value: unknown) => void;
+    }
+    let events: Channel | undefined;
+    let generation: string | undefined;
+    let watches = 0;
+    let bindings = 0;
+    window.addEventListener("changes", (event) => {
+      events?.onmessage?.({ generation, ...(event as CustomEvent).detail });
+    });
+    Object.assign(window, { stream: () => ({ generation, bindings, watches }) });
     const core = {
+      Channel,
       async invoke(name: string, args: object) {
-        if (name === "app_info") return { platform: "android" };
+        switch (name) {
+          case "app_info":
+            return { platform: "android" };
+          case "plugin:reader|bind": {
+            events = (args as { events: Channel }).events;
+            bindings++;
+            if ("rejectBind" in window) throw new Error("Binding failed");
+            return;
+          }
+          case "plugin:reader|watch": {
+            generation = (args as { generation: string }).generation;
+            watches++;
+            return;
+          }
+          case "plugin:reader|stop": {
+            if (generation === (args as { generation: string }).generation) generation = undefined;
+            return;
+          }
+        }
         const { reader } = window as Window &
           typeof globalThis & {
             reader: (name: string, args: object) => Promise<{ code?: string }>;
@@ -390,3 +420,163 @@ for (const change of [{ owner: project.id }, { origin: "https://second.example.c
     await expect(page.getByText(task.title)).toHaveCount(0);
   });
 }
+
+async function signal(page: Page, detail: object) {
+  await page.evaluate((detail) => {
+    window.dispatchEvent(new CustomEvent("changes", { detail }));
+  }, detail);
+}
+
+function stream(page: Page) {
+  return page.evaluate(() =>
+    (
+      window as Window &
+        typeof globalThis & {
+          stream: () => { generation?: string; bindings: number; watches: number };
+        }
+    ).stream()
+  );
+}
+
+test("Android catches the initial read race and resumes a single channel after reconnect", async ({
+  page,
+}) => {
+  let reads = 0;
+  let next = project;
+  let authorized = true;
+  const first = Promise.withResolvers<void>();
+  await bridge(page, async (name) => {
+    if (name === "plugin:reader|restore") return authorized ? account : { origin };
+    if (name !== "plugin:reader|projects") throw new Error(name);
+    const row = next;
+    if (++reads === 1) await first.promise;
+    return { items: [row], total: 1 };
+  });
+  await page.goto("/");
+  await expect.poll(() => reads).toBe(1);
+  await expect.poll(() => stream(page)).toMatchObject({ bindings: 1, watches: 1 });
+  const initial = await stream(page);
+  next = { ...project, title: "Updated while loading" };
+  await signal(page, { cursor: "9007199254740992" });
+  first.resolve();
+  await expect(page.getByText(next.title)).toBeVisible();
+  expect(reads).toBe(2);
+
+  await signal(page, { code: "RETRY" });
+  await expect.poll(() => stream(page)).toMatchObject({ bindings: 1, watches: 2 });
+  await signal(page, { generation: initial.generation, code: "DENIED" });
+  await signal(page, { cursor: "9007199254740992" });
+  await signal(page, { cursor: "9223372036854775808" });
+  await signal(page, { cursor: 123 });
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  );
+  expect(reads).toBe(2);
+  next = { ...project, title: "Changed on web" };
+  await signal(page, { cursor: "9007199254740993" });
+  await expect(page.getByText(next.title)).toBeVisible();
+  expect(reads).toBe(3);
+  authorized = false;
+  await signal(page, { code: "DENIED" });
+  await expect(page.getByLabel("Password")).toBeVisible();
+  await expect(page.getByText(account.displayName)).toHaveCount(0);
+});
+
+test("Android defers live page reads through a draft, background verification and uncertain save", async ({
+  page,
+}) => {
+  let reads = 0;
+  const writes: object[] = [];
+  let latest = task;
+  const pending = Promise.withResolvers<{ code: string }>();
+  await bridge(page, async (name, args) => {
+    if (name === "plugin:reader|restore") return account;
+    if (name === "plugin:reader|projects") return { items: [project], total: 1 };
+    if (name === "plugin:reader|tasks") {
+      reads++;
+      return { items: [latest], total: 1 };
+    }
+    if (name === "plugin:reader|status") {
+      writes.push(args);
+      return pending.promise;
+    }
+    throw new Error(name);
+  });
+  const { dialog, status, save } = await openEditor(page);
+  const old = await stream(page);
+  await signal(page, { cursor: "0" });
+  await page.evaluate(() =>
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }))
+  );
+  await expect(page.getByText(account.displayName)).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(async () => (await stream(page)).generation).toBeUndefined();
+  await page.evaluate(() =>
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))
+  );
+  await expect.poll(() => stream(page)).toMatchObject({ bindings: 1, watches: 2 });
+  await signal(page, { generation: old.generation, code: "DENIED" });
+  await expect(status).toHaveValue("done");
+  await save.click();
+  await expect.poll(() => writes.length).toBe(1);
+  latest = { ...task, title: "Updated elsewhere", revision: "9007199254740994" };
+  await signal(page, { cursor: "1" });
+  await signal(page, { cursor: "2" });
+  pending.resolve({ code: "UNAVAILABLE" });
+  await expect(dialog.getByRole("alert")).toContainText("Couldn’t confirm");
+  await expect(status).toHaveValue("done");
+  expect(reads).toBe(1);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("heading", { name: latest.title })).toBeVisible();
+  expect(reads).toBe(2);
+  expect(writes).toEqual([{ ...scope, status: "done", revision: task.revision }]);
+});
+
+test("Android keeps manual refresh available after a rejected channel binding", async ({
+  page,
+}) => {
+  await page.addInitScript(() => Object.assign(window, { rejectBind: true }));
+  let row = project;
+  await bridge(page, (name) => {
+    if (name === "plugin:reader|restore") return account;
+    if (name === "plugin:reader|projects") return { items: [row], total: 1 };
+    throw new Error(name);
+  });
+  await page.goto("/");
+  await expect(page.getByText("Live updates unavailable.", { exact: false })).toBeVisible();
+  row = { ...row, title: "Manual change" };
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page.getByText(row.title)).toBeVisible();
+  expect(await stream(page)).toMatchObject({ bindings: 1, watches: 0 });
+});
+
+test("Android keeps the draft when the stream alone is denied and stops reconnecting", async ({
+  page,
+}) => {
+  const check = Promise.withResolvers<typeof account>();
+  let restores = 0;
+  let latest = task;
+  await bridge(page, (name) => {
+    if (name === "plugin:reader|restore") return ++restores === 1 ? account : check.promise;
+    if (name === "plugin:reader|projects") return { items: [project], total: 1 };
+    if (name === "plugin:reader|tasks") return { items: [latest], total: 1 };
+    throw new Error(name);
+  });
+  const { dialog, status, save } = await openEditor(page);
+  await signal(page, { code: "DENIED" });
+  await expect(page.getByRole("status")).toContainText("Checking your session");
+  await expect(page.getByText(account.displayName)).toHaveCount(0);
+  await expect(page.getByText(task.title)).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+  check.resolve(account);
+  await expect(status).toHaveValue("done");
+  await expect(save).toBeEnabled();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByText("Live updates unavailable.", { exact: false })).toBeVisible();
+  await expect(page.getByRole("heading", { name: task.title })).toBeVisible();
+  latest = { ...task, title: "Manual change" };
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page.getByRole("heading", { name: latest.title })).toBeVisible();
+  expect(await stream(page)).toMatchObject({ bindings: 1, watches: 1 });
+  expect(restores).toBe(2);
+});

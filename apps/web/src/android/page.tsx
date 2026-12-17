@@ -10,6 +10,7 @@ import {
   restore,
   signIn,
   type Task,
+  watch,
 } from "@web/android/api";
 import { StatusEditor } from "@web/android/status";
 import { messages } from "@web/auth/messages";
@@ -37,6 +38,7 @@ export default function Android() {
   const { account, guest } = session(connection);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
+  const [hidden, setHidden] = useState(document.hidden);
   const version = useRef(0);
 
   const update = useCallback(async (action: () => Promise<Connection>, clear = false) => {
@@ -66,20 +68,29 @@ export default function Android() {
   const recheck = useCallback(() => void update(restore, true), [update]);
   const verify = useCallback(() => void update(restore), [update]);
   useEffect(() => {
-    if (!account) return;
+    const hide = () => setHidden(true);
     const visible = () => {
-      if (document.visibilityState === "visible") verify();
+      if (document.hidden) return hide();
+      if (account) verify();
+      setHidden(false);
     };
-    const timer = window.setTimeout(
-      verify,
-      Math.min(2147483647, Math.max(0, account.expires - Date.now()))
-    );
+    const show = (event: PageTransitionEvent) => {
+      if (event.persisted) visible();
+    };
+    const timer =
+      account && !hidden
+        ? window.setTimeout(verify, Math.min(2147483647, Math.max(0, account.expires - Date.now())))
+        : undefined;
     document.addEventListener("visibilitychange", visible);
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("pageshow", show);
     return () => {
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", visible);
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("pageshow", show);
     };
-  }, [account, verify]);
+  }, [account, hidden, verify]);
 
   function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -105,7 +116,7 @@ export default function Android() {
         </div>
         {error && <p role="alert">{error}</p>}
         {!guest ? (
-          busy ? (
+          busy || hidden ? (
             <p role="status">{messages.checking}</p>
           ) : (
             <>
@@ -190,7 +201,8 @@ export default function Android() {
       account={account}
       signOut={signOut}
       recheck={recheck}
-      checking={busy || error ? auth : null}
+      verify={verify}
+      checking={busy || error || hidden ? auth : null}
     />
   );
 }
@@ -202,40 +214,70 @@ function Reader({
   checking,
   signOut,
   recheck,
+  verify,
 }: {
   account: Account;
   checking: ReactElement | null;
   signOut: () => void;
   recheck: () => void;
+  verify: () => void;
 }) {
   const [selection, select] = useState<Selection>({ offset: 0 });
   const [page, setPage] = useState<Awaited<ReturnType<typeof read>> | null>();
   const [editing, edit] = useState<{ project: string; task: Task }>();
+  const [unavailable, setUnavailable] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const failures = useRef(0);
   const verified = !checking;
   const { project, offset } = selection;
   const title = project?.title ?? "Projects";
 
   useEffect(() => {
+    if (verified && !unavailable)
+      return watch(
+        account,
+        () => setDirty(true),
+        verify,
+        () => setUnavailable(true)
+      );
+  }, [account, verified, unavailable, verify]);
+
+  // A page read covers only changes received before it began. Coalesce newer
+  // events until the read settles and any conditional edit has closed.
+  useEffect(() => {
+    if (!verified || editing || page === undefined || (!dirty && page !== null)) return;
+    const reload = () => select((current) => ({ ...current }));
+    if (page) return reload();
+    const timer = window.setTimeout(reload, Math.min(30000, 1000 * 2 ** failures.current));
+    return () => window.clearTimeout(timer);
+  }, [dirty, editing, page, verified]);
+
+  useEffect(() => {
     let active = true;
     setPage(undefined);
-    if (!verified) return;
+    if (!verified || editing) return;
+    setDirty(false);
     const { project, offset } = selection;
     void read(account, offset, project?.id).then(
       (result) => {
         if (!active) return;
+        failures.current = 0;
         if (offset > 0 && !result.items.length) select({ project, offset: 0 });
         else setPage(result);
       },
       (error: unknown) => {
         if (!active) return;
         if (needsSession(error)) recheck();
-        else setPage(null);
+        else {
+          failures.current++;
+          setPage(null);
+        }
       }
     );
     return () => {
       active = false;
     };
-  }, [account, recheck, selection, verified]);
+  }, [account, editing, recheck, selection, verified]);
 
   const content = checking ?? (
     <main className="content android-reader">
@@ -265,6 +307,9 @@ function Reader({
           Refresh
         </button>
       </div>
+      {unavailable && (
+        <p role="status">Live updates unavailable. Use Refresh to check for changes.</p>
+      )}
       {page === undefined && <p role="status">Loading…</p>}
       {page === null && (
         <p role="alert">Couldn’t load {project ? "tasks" : "projects"}. Try refreshing.</p>
@@ -332,10 +377,7 @@ function Reader({
           initial={editing.task}
           verified={verified}
           recheck={recheck}
-          close={(refresh) => {
-            edit(undefined);
-            if (refresh) select({ ...selection });
-          }}
+          close={() => edit(undefined)}
         />
       )}
     </>

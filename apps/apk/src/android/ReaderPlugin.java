@@ -1,8 +1,11 @@
 package app.milestones;
 
 import android.app.Activity;
+import androidx.appcompat.app.AppCompatActivity;
 import app.tauri.annotation.Command;
+import app.tauri.annotation.InvokeArg;
 import app.tauri.annotation.TauriPlugin;
+import app.tauri.plugin.Channel;
 import app.tauri.plugin.Invoke;
 import app.tauri.plugin.JSObject;
 import app.tauri.plugin.Plugin;
@@ -21,6 +24,71 @@ public final class ReaderPlugin extends Plugin {
             1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(8));
     private static String pending;
     private final SessionStore store;
+    private volatile Channel channel;
+    private volatile boolean paused;
+    private volatile long lifecycle;
+
+    @InvokeArg
+    public static final class Binding {
+        public Channel events;
+    }
+
+    @Command
+    public void bind(Invoke invoke) {
+        try {
+            if (!text(invoke.getArgs(), "events", 32).matches("__CHANNEL__:[0-9]{1,10}"))
+                throw new Server.Failure("INVALID");
+            channel = invoke.parseArgs(Binding.class).events;
+            invoke.resolve();
+        } catch (Exception invalid) {
+            invoke.reject("Invalid channel", "INVALID");
+        }
+    }
+
+    @Override
+    public void onStop(AppCompatActivity activity) {
+        paused = true;
+        lifecycle++;
+        Changes.stop(null);
+    }
+
+    @Override
+    public void onDestroy(AppCompatActivity activity) {
+        channel = null;
+        Changes.stop(null);
+    }
+
+    @Override
+    public void onResume(AppCompatActivity activity) {
+        paused = false;
+    }
+
+    @Command
+    public void watch(Invoke invoke) {
+        long started = lifecycle;
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session session = session(server, args);
+            String generation = text(args, "generation", 36);
+            Channel events = channel;
+            if (events == null || !generation.matches("[0-9a-f-]{36}")) throw new Server.Failure("INVALID");
+            synchronized (Changes.class) {
+                if (paused || started != lifecycle) throw new Server.Failure("BUSY");
+                Changes.start(server, session, generation,
+                        cursor -> events.send(new JSObject().put("generation", generation).put("cursor", cursor)),
+                        code -> events.send(new JSObject().put("generation", generation).put("code", code)));
+            }
+            return new JSObject();
+        });
+    }
+
+    @Command
+    public void stop(Invoke invoke) {
+        run(invoke, args -> {
+            Changes.stop(text(args, "generation", 36));
+            return new JSObject();
+        });
+    }
 
     public ReaderPlugin(Activity activity) {
         super(activity);
@@ -38,6 +106,7 @@ public final class ReaderPlugin extends Plugin {
                     invoke.resolve(action.run(invoke.getArgs()));
                 } catch (Server.Failure failure) {
                     if ("DENIED".equals(failure.code)) {
+                        Changes.stop(null);
                         try {
                             store.clear();
                         } catch (Exception unavailable) {
@@ -66,6 +135,7 @@ public final class ReaderPlugin extends Plugin {
     @Command
     public void connect(Invoke invoke) {
         run(invoke, args -> {
+            Changes.stop(null);
             pending = null;
             Server server = new Server(text(args, "origin", 512));
             JSONObject setup = new JSONObject(server.request(Server.Route.SETUP, null, null, null, 0))
@@ -114,6 +184,7 @@ public final class ReaderPlugin extends Plugin {
     @Command
     public void finish(Invoke invoke) {
         run(invoke, args -> {
+            Changes.stop(null);
             String login = pending;
             pending = null;
             Server server = selected(args);
@@ -152,6 +223,7 @@ public final class ReaderPlugin extends Plugin {
     @Command
     public void restore(Invoke invoke) {
         run(invoke, args -> {
+            Changes.stop(null);
             pending = null;
             Server server = store.server();
             if (server == null) return new JSObject();
@@ -237,6 +309,7 @@ public final class ReaderPlugin extends Plugin {
     @Command
     public void logout(Invoke invoke) {
         run(invoke, args -> {
+            Changes.stop(null);
             pending = null;
             Server server = store.server();
             Session session = server == null ? null : store.read(server);
