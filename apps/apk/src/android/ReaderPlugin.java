@@ -417,28 +417,88 @@ public final class ReaderPlugin extends Plugin {
         });
     }
 
+    private static final String[] detailFields = {"title", "description", "priority", "status"};
+
+    private static String detail(JSONObject values, String field) throws Exception {
+        Object raw = values.opt(field);
+        if (!(raw instanceof String)) throw new Server.Failure("INVALID");
+        String value = (String) raw;
+        if (value.indexOf('\0') >= 0) throw new Server.Failure("INVALID");
+        boolean valid;
+        switch (field) {
+            case "title":
+                valid = !value.isEmpty() && value.length() <= 320
+                        && value.codePointCount(0, value.length()) <= 160
+                        && !whiteSpace(value.codePointAt(0))
+                        && !whiteSpace(value.codePointBefore(value.length()));
+                break;
+            case "description":
+                valid = value.length() <= 64 * 1024;
+                break;
+            case "priority":
+                valid = value.matches("low|medium|high|urgent");
+                break;
+            case "status":
+                valid = value.matches("todo|inProgress|done");
+                break;
+            default:
+                valid = false;
+        }
+        if (!valid) throw new Server.Failure("INVALID");
+        return value;
+    }
+
+    // Rust trims Unicode White_Space before storing task titles.
+    private static boolean whiteSpace(int codePoint) {
+        return Character.isSpaceChar(codePoint) || (codePoint >= 9 && codePoint <= 13)
+                || codePoint == 0x85;
+    }
+
     @Command
     public void task(Invoke invoke) {
-        run(invoke, args -> details(args, null, null));
+        long started = lifecycle;
+        run(invoke, args -> details(args, null, null, started));
     }
 
     @Command
-    public void status(Invoke invoke) {
-        run(invoke, args -> details(args, text(args, "revision", 19), text(args, "status", 10)));
+    public void patch(Invoke invoke) {
+        long started = lifecycle;
+        run(invoke, args -> {
+            if (paused || started != lifecycle) throw new Server.Failure("BUSY");
+            JSONObject input = args.optJSONObject("patch");
+            if (input == null || input.length() == 0) throw new Server.Failure("INVALID");
+            JSONObject patch = new JSONObject();
+            for (String field : detailFields) {
+                if (input.has(field)) patch.put(field, detail(input, field));
+            }
+            if (input.length() != patch.length()) throw new Server.Failure("INVALID");
+            return details(args, text(args, "revision", 19), patch, started);
+        });
     }
 
-    private JSObject details(JSONObject args, String revision, String status) throws Exception {
+    private JSObject details(JSONObject args, String revision, JSONObject patch, long started) throws Exception {
         Server server = selected(args);
         Session session = session(server, args);
         String project = text(args, "project", 36);
         String task = text(args, "task", 36);
-        Server.Reply reply = server.task(session, project, task, revision, status);
+        if (paused || started != lifecycle) throw new Server.Failure("BUSY");
+        Server.Reply reply = server.task(session, project, task, revision, patch == null ? null : patch.toString());
         session.check(server.origin, session.owner);
         JSONObject data = new JSONObject(reply.body).getJSONObject("data");
-        reply.check(text(data, "revision", 19));
-        if (!task.equals(data.get("id")) || (status != null && !status.equals(data.get("status"))))
+        String latest = text(data, "revision", 19);
+        reply.check(latest);
+        if (!task.equals(data.get("id")) || !project.equals(data.get("projectId"))
+                || !JSONObject.NULL.equals(data.get("parentTaskId"))
+                || (revision != null && Long.parseLong(latest) <= Long.parseLong(revision)))
             throw new Server.Failure("RESPONSE");
-        return row(session, data, project);
+        JSObject result = new JSObject().put("id", task).put("revision", latest);
+        for (String field : detailFields) {
+            String value = detail(data, field);
+            if (patch != null && patch.has(field) && !value.equals(patch.get(field)))
+                throw new Server.Failure("RESPONSE");
+            result.put(field, session.display(value));
+        }
+        return result;
     }
 
     @Command

@@ -8,7 +8,7 @@ fn main() {
         "projects",
         "tasks",
         "task",
-        "status",
+        "patch",
         "create",
         "create_goal",
         "create_project",

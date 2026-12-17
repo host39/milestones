@@ -66,16 +66,17 @@ public final class ReaderTest {
         String task = UUID.randomUUID().toString();
         String path = ORIGIN + "/api/v1/projects/" + project + "/tasks/" + task;
         String revision = "9007199254740993";
-        rejects(() -> server.task(null, project, task, revision, "done"));
-        rejects(() -> server.task(session, "../login", task, revision, "done"));
-        rejects(() -> server.task(session, project, task + "/subtasks", revision, "done"));
-        rejects(() -> server.task(session, project, task, null, "done"));
+        String patch = "{\"status\":\"done\"}";
+        rejects(() -> server.task(null, project, task, revision, patch));
+        rejects(() -> server.task(session, "../login", task, revision, patch));
+        rejects(() -> server.task(session, project, task + "/subtasks", revision, patch));
+        rejects(() -> server.task(session, project, task, null, patch));
         rejects(() -> server.task(session, project, task, revision, null));
-        rejects(() -> server.task(session, project, task, revision, "done\",\"title\":\"new"));
+        rejects(() -> server.task(session, project, task, revision, "x".repeat(64 * 1024 + 1)));
         rejects(() -> server.request(Server.Route.TASK, session, null, project, 0));
         for (String invalid : new String[]{"", "0", "01", "-1", "*", "1\r\nHeader",
                 "\"1\"", "9223372036854775808"}) {
-            rejects(() -> server.task(session, project, task, invalid, "done"));
+            rejects(() -> server.task(session, project, task, invalid, patch));
         }
         assert Server.tag("9223372036854775807").equals("\"9223372036854775807\"");
         server.task(session, project, task, null, null);
@@ -84,7 +85,8 @@ public final class ReaderTest {
         assert connection.getRequestProperty("If-Match") == null;
         assert connection.output.size() == 0;
         for (String value : new String[]{"todo", "inProgress", "done"}) {
-            Server.Reply reply = server.task(session, project, task, revision, value);
+            String change = "{\"status\":\"" + value + "\"}";
+            Server.Reply reply = server.task(session, project, task, revision, change);
             reply.check("9007199254740994");
             rejects(() -> reply.check(revision));
             assert connection.getURL().toString().equals(path);
@@ -93,14 +95,18 @@ public final class ReaderTest {
             assert connection.getRequestProperty("If-Match").equals("\"9007199254740993\"");
             assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
             assert connection.getRequestProperty("Content-Type").equals("application/json");
-            assert connection.output.toString("UTF-8").equals("{\"status\":\"" + value + "\"}");
+            assert connection.output.toString("UTF-8").equals(change);
         }
+        String details = "{\"title\":\"Book tickets\",\"description\":\"\",\"priority\":\"urgent\",\"status\":\"done\"}";
+        server.task(session, project, task, revision, details);
+        assert connection.getRequestProperty("If-Match").equals("\"9007199254740993\"");
+        assert connection.output.toString("UTF-8").equals(details);
         rejects(() -> new Server.Reply("{}", null, null).check(revision));
         rejects(() -> new Server.Reply("{}", "W/" + Server.tag(revision), null).check(revision));
         for (int failure : new int[]{409, 412}) {
             status = failure;
             try {
-                server.task(session, project, task, revision, "done");
+                server.task(session, project, task, revision, patch);
                 throw new AssertionError("accepted stale status");
             } catch (Server.Failure conflict) {
                 assert conflict.code.equals("CONFLICT");
