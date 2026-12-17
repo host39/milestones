@@ -4,6 +4,8 @@
 mod assignments;
 #[path = "auth/attachments.rs"]
 mod attachments;
+#[path = "auth/backups.rs"]
+mod backups;
 #[path = "auth/browser.rs"]
 mod browser;
 #[path = "auth/changes.rs"]
@@ -223,6 +225,7 @@ async fn mounts_public_and_guarded_provider_routes() {
 
     assignments::anonymous(&router, &openapi.body).await;
     attachments::anonymous(&router, &openapi.body).await;
+    backups::anonymous(&router, &openapi.body).await;
     changes::anonymous(&router, &openapi.body).await;
     dependencies::anonymous(&router, &openapi.body).await;
     fields::anonymous(&router, &openapi.body).await;

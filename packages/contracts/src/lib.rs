@@ -9,6 +9,7 @@
 
 pub mod activity;
 pub mod attachment;
+pub mod backup;
 pub mod changes;
 pub mod dependency;
 pub mod envelopes;
@@ -28,6 +29,7 @@ pub mod view;
 
 pub use crate::activity::{ActivityActionDto, ActivityDto};
 pub use crate::attachment::{AttachmentDto, PatchAttachmentRequest};
+pub use crate::backup::{BackupDto, ExportRequest};
 pub use crate::changes::ChangesDto;
 pub use crate::dependency::{
     DependencyDto, DependencyEndpoint, DependencyKind, DependencyPath, DependencyRequest,

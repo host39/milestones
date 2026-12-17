@@ -313,6 +313,17 @@ fn revision(headers: &HeaderMap) -> Result<i64, HttpError> {
         })
 }
 
+pub struct BackupId(pub Uuid);
+
+impl<S: Send + Sync> FromRequestParts<S> for BackupId {
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
+        let params = path_params(parts, state).await?;
+        Ok(Self(named_id(&params, "backupId")?))
+    }
+}
+
 pub struct AttachmentId(pub Uuid);
 
 impl<S: Send + Sync> FromRequestParts<S> for AttachmentId {

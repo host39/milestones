@@ -376,3 +376,35 @@ CREATE TABLE scheduled_jobs (
   last_error      text CHECK (last_error IN ('handler_failed', 'timed_out')),
   CHECK ((failures = 0) = (last_error IS NULL))
 );
+
+-- A ready archive remains available while its successor is built.
+CREATE TABLE backup_exports (
+  requested_at timestamptz NOT NULL DEFAULT now(),
+  next_attempt timestamptz NOT NULL DEFAULT now(),
+  size_bytes   bigint CHECK (size_bytes BETWEEN 1 AND 1073741824),
+  attempts     integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  owner_id     uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  id           uuid PRIMARY KEY,
+  artifact     uuid UNIQUE,
+  state        text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','running','ready','failed')),
+  CHECK ((state = 'ready') = (size_bytes IS NOT NULL)),
+  CHECK ((state IN ('running','ready')) = (artifact IS NOT NULL))
+);
+CREATE UNIQUE INDEX backup_ready ON backup_exports (owner_id) WHERE state = 'ready';
+CREATE UNIQUE INDEX backup_pending ON backup_exports (owner_id) WHERE state <> 'ready';
+
+-- Record positive cleanup intent in the same commit as replacement or account removal.
+CREATE TABLE retired_archives (
+  retired_at timestamptz NOT NULL DEFAULT now(),
+  artifact uuid PRIMARY KEY
+);
+CREATE FUNCTION retire_archive() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.artifact IS NOT NULL AND (TG_OP = 'DELETE' OR OLD.artifact IS DISTINCT FROM NEW.artifact) THEN
+    INSERT INTO retired_archives (artifact) VALUES (OLD.artifact);
+  END IF;
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER retire_archive AFTER DELETE OR UPDATE ON backup_exports
+FOR EACH ROW EXECUTE FUNCTION retire_archive();

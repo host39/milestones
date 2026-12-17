@@ -89,7 +89,7 @@ async fn multipart(client: &Client<'_>, path: &str, mut data: Vec<u8>) -> Reply 
     send(client.router, req).await
 }
 
-async fn upload(client: &Client<'_>, path: &str, name: &str, bytes: &[u8]) -> Reply {
+pub async fn upload(client: &Client<'_>, path: &str, name: &str, bytes: &[u8]) -> Reply {
     multipart(client, path, part(name, bytes)).await
 }
 

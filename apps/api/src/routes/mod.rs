@@ -3,6 +3,7 @@
 mod activity;
 mod assignments;
 mod attachments;
+mod backups;
 mod changes;
 mod dependencies;
 pub mod docs;
@@ -60,6 +61,7 @@ pub fn router(
                 .merge(labels::router())
                 .merge(assignments::router())
                 .merge(attachments::router())
+                .merge(backups::router())
                 .merge(changes)
                 .merge(dependencies::router())
                 .merge(progress::router())

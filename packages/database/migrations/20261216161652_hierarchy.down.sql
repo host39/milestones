@@ -25,3 +25,6 @@ DROP TABLE record_activity;
 DROP TABLE goals;
 DROP TABLE records;
 DROP TABLE scheduled_jobs;
+DROP TABLE backup_exports;
+DROP FUNCTION retire_archive();
+DROP TABLE retired_archives;
