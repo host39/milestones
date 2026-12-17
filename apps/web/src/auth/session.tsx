@@ -5,6 +5,7 @@ import { PageTitle } from "@web/components/Layout/PageTitle";
 import type { PlanningConnection } from "@web/planning/data";
 import { LogOut } from "lucide-react";
 import { lazy, useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 const Planning = lazy(() => import("@web/planning/page"));
 
@@ -39,6 +40,7 @@ export function Session() {
   const channel = useRef<BroadcastChannel | null>(null);
   const revision = useRef(0);
   const foreground = useRef<number | undefined>(undefined);
+  const frozen = useRef(false);
   const [connection, setConnection] = useState<PlanningConnection>(() => ({
     phase: navigator.onLine ? "verified" : "offline",
   }));
@@ -71,6 +73,7 @@ export function Session() {
 
   const refresh = useCallback(
     async ({ confirm = false, background = false } = {}) => {
+      if (frozen.current) return;
       const version = ++revision.current;
       const checking = getConnection();
       if (!background) {
@@ -122,18 +125,30 @@ export function Session() {
       void refresh();
     }
     events.onmessage = recheck;
-    const restore = (event: PageTransitionEvent) => {
-      if (event.persisted) recheck();
-    };
+    function freeze(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      frozen.current = true;
+      revision.current++;
+      // The browser may capture the current DOM before a React update can paint.
+      flushSync(() => setState({ kind: "loading" }));
+    }
+    function restore(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      frozen.current = false;
+      changeConnection(navigator.onLine ? "checking" : "offline");
+      recheck();
+    }
+    window.addEventListener("pagehide", freeze);
     window.addEventListener("pageshow", restore);
     void refresh();
     return () => {
       revision.current++;
+      window.removeEventListener("pagehide", freeze);
       window.removeEventListener("pageshow", restore);
       events.close();
       channel.current = null;
     };
-  }, [refresh]);
+  }, [changeConnection, refresh]);
 
   useEffect(() => {
     if (state.kind !== "account" || leaving) return;
