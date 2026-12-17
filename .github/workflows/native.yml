@@ -11,6 +11,8 @@ on:
       - "apps/dap/**"
       - "apps/ios/**"
       - "apps/web/**"
+      - "!apps/web/tests/**"
+      - "!apps/web/playwright.config.ts"
       - "packages/native/**"
       - ".github/workflows/native.yml"
   push:
@@ -20,6 +22,8 @@ on:
       - "apps/dap/**"
       - "apps/ios/**"
       - "apps/web/**"
+      - "!apps/web/tests/**"
+      - "!apps/web/playwright.config.ts"
       - "packages/native/**"
       - ".github/workflows/native.yml"
   workflow_dispatch:
