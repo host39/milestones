@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Skip a gate only for a classified diff. Mixed code or unknown paths run both gates.
+# Skip a gate only for known inputs. Unknown paths or changes across API and app code run both gates.
 scope() (
   case "$1" in
     pull_request|push) ;;
@@ -23,14 +23,17 @@ scope() (
       packages/contracts/ts/*|*/package.json) exit 1 ;;
       apps/web/src/*|apps/web/public/*|apps/web/tests/*|apps/web/playwright.config.ts) next=web ;;
       *.md) continue ;;
-      apps/apk/*|apps/dap/*|apps/ios/*|packages/native/*) next=native ;;
+      apps/apk/*|apps/dap/*|apps/ios/*|packages/native/*|native.mk) next=native ;;
       apps/api/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*) next=rust ;;
       packages/contracts/src/*|packages/contracts/Cargo.toml|packages/tools/*.rs|packages/tools/Cargo.toml) next=rust ;;
       Cargo.toml|Cargo.lock|rust-toolchain.toml|rustfmt.toml|.cargo/config.toml) next=rust ;;
       *) exit 1 ;;
     esac
-    [[ -z $group || $group == "$next" ]] || exit 1
-    group=$next
+    case "$group:$next" in
+      ":$next"|"$next:$next") group=$next ;;
+      web:native|native:web) group=web ;;
+      *) exit 1 ;;
+    esac
   done < "$paths"
   [[ -z $path ]] || exit 1
 
