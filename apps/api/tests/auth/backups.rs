@@ -23,7 +23,7 @@ use zip::ZipArchive;
 
 use crate::attachments::upload;
 use crate::resources::{Client, FIRST, sessions_with_storage};
-use crate::tasks::{SECOND, THIRD, create_item, project};
+use crate::tasks::{FOURTH, SECOND, THIRD, create_item, project};
 use crate::{PASSWORD, data, request, send, unauthorized};
 
 const PATH: &str = "/api/v1/backups";
@@ -76,6 +76,31 @@ async fn team_options(client: &Client<'_>, parent: &str, revision: &str) -> (Str
     (data(&field, "id").to_owned(), selected.to_owned())
 }
 
+async fn sprints(client: &Client<'_>, parent: &str, revision: &str) -> (String, String) {
+    let (path, field) = create_item(
+        client,
+        &format!("{parent}/fields"),
+        revision,
+        json!({"title":"Sprint","type":"iteration"}),
+    )
+    .await;
+    let cycles = client
+        .write(
+            "POST",
+            &format!("{path}/iterations"),
+            Some(FIRST),
+            json!({
+                "firstDate":"2024-02-28","durationDays":2,"count":2,"breakDays":1
+            }),
+        )
+        .await;
+    assert_eq!(cycles.status, StatusCode::CREATED);
+    let selected = cycles.body["data"]["iterations"][0]["id"]
+        .as_str()
+        .expect("iteration ID");
+    (data(&field, "id").to_owned(), selected.to_owned())
+}
+
 async fn fixture(owner: &Client<'_>) {
     let parent = project(owner).await;
     let (task, _) = create_item(
@@ -112,6 +137,16 @@ async fn fixture(owner: &Client<'_>) {
         )
         .await;
     assert_eq!(selected.status, StatusCode::OK);
+    let (field_id, iteration_id) = sprints(owner, &parent, FOURTH).await;
+    let assigned = owner
+        .write(
+            "PUT",
+            &format!("{task}/fields/{field_id}"),
+            Some(THIRD),
+            json!({"type":"iteration","value":iteration_id}),
+        )
+        .await;
+    assert_eq!(assigned.status, StatusCode::OK);
     let photo = upload(owner, &format!("{task}/attachments"), "photo.png", IMAGE).await;
     assert_eq!(photo.status, StatusCode::CREATED);
 }
@@ -129,6 +164,20 @@ fn inspect_fields(data: &Value) {
     let cost = lookup("fieldValues", "number");
     assert_eq!(cost["numberValue"], 2.5);
     assert_eq!(cost.get("optionId"), Some(&Value::Null));
+    assert_eq!(cost.get("iterationId"), Some(&Value::Null));
+    let sprint = lookup("fields", "iteration");
+    let assignment = lookup("fieldValues", "iteration");
+    assert!(assignment["iterationId"].is_string());
+    assert_eq!(assignment.get("optionId"), Some(&Value::Null));
+    assert_eq!(assignment["fieldId"], sprint["id"]);
+    assert_eq!(
+        data["fieldIterations"][0],
+        json!({
+            "id":assignment["iterationId"],"projectId":sprint["projectId"],"fieldId":sprint["id"],
+            "fieldType":"iteration","ordinal":1,"firstDate":"2024-02-28","lastDate":"2024-02-29","durationDays":2
+        })
+    );
+    assert_eq!(data["fieldIterations"][1]["firstDate"], "2024-03-02");
     let team = lookup("fields", "single_select");
     let selected = lookup("fieldValues", "single_select");
     assert_eq!(selected["taskId"], data["tasks"][0]["id"]);
@@ -153,7 +202,8 @@ fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
     assert_eq!(manifest["version"], 1);
     assert_eq!(manifest["counts"]["projects"], 1);
     assert_eq!(manifest["counts"]["fieldOptions"], 2);
-    assert_eq!(manifest["counts"]["fieldValues"], 2);
+    assert_eq!(manifest["counts"]["fieldValues"], 3);
+    assert_eq!(manifest["counts"]["fieldIterations"], 2);
     let mut text = String::new();
     zip.by_name("data.json")?.read_to_string(&mut text)?;
     assert!(text.starts_with("{\n  \""));
@@ -220,6 +270,7 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
         .await;
     assert_eq!(private.status, StatusCode::CREATED);
     team_options(&other, private.headers[LOCATION].to_str()?, FIRST).await;
+    sprints(&other, private.headers[LOCATION].to_str()?, SECOND).await;
     let invalid = owner
         .write("POST", PATH, None, json!({"ownerId":"other"}))
         .await;
