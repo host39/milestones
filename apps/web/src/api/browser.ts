@@ -1,7 +1,7 @@
 import { REQUEST_ID_HEADER } from "@milestones/contracts";
 
 export type BrowserOptions = {
-  method?: "POST" | "PATCH" | "DELETE";
+  method?: "POST" | "PATCH" | "PUT" | "DELETE";
   body?: object;
   ifMatch?: string;
   signal?: AbortSignal;

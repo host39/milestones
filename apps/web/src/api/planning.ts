@@ -18,6 +18,9 @@ import {
   patchTaskRequestSchema,
   patchViewRequestSchema,
   projectSchema,
+  type RoadmapDatesDto,
+  roadmapDatesSchema,
+  roadmapTaskSchema,
   type TaskDto,
   taskSchema,
   type ViewDto,
@@ -55,11 +58,13 @@ const projects = "/v1/projects";
 const goalList = listResponseSchema(goalSchema);
 const projectList = listResponseSchema(projectSchema);
 const taskList = listResponseSchema(taskSchema);
+const roadmapList = listResponseSchema(roadmapTaskSchema);
 const fieldList = listResponseSchema(fieldChoiceSchema);
 const viewList = listResponseSchema(viewSchema);
 const goalDetails = detailsResponseSchema(goalSchema);
 const projectDetails = detailsResponseSchema(projectSchema);
 const taskDetails = detailsResponseSchema(taskSchema);
+const roadmapDates = detailsResponseSchema(roadmapDatesSchema);
 const viewDetails = detailsResponseSchema(viewSchema);
 const aggregateDetails = detailsResponseSchema(viewAggregatesSchema);
 
@@ -159,8 +164,38 @@ export async function listViewTasks(
   const query = pageQuery(page);
   if (page.filter !== undefined) query.set("filter", page.filter);
   const response = await planningResponse(`${viewPath(view)}/tasks?${query}`, { signal });
-  if (response.headers.get("X-View-Revision") !== view.revision) throw new PlanningDataError();
+  requireViewRevision(view, response);
   return decode(response, taskList);
+}
+
+export async function listRoadmapTasks(
+  view: ViewVersion,
+  page: Page & { filter?: string },
+  signal?: AbortSignal
+) {
+  const query = pageQuery(page);
+  if (page.filter !== undefined) query.set("filter", page.filter);
+  const response = await planningResponse(`${viewPath(view)}/roadmap-tasks?${query}`, { signal });
+  requireViewRevision(view, response);
+  return decode(response, roadmapList);
+}
+
+export async function setRoadmapTaskDates(
+  view: ViewVersion,
+  task: Pick<TaskDto, "id" | "projectId" | "revision">,
+  dates: Pick<RoadmapDatesDto, "start" | "end">,
+  signal?: AbortSignal
+) {
+  if (task.projectId !== view.projectId) throw new PlanningDataError();
+  const taskId = taskSchema.shape.id.parse(task.id);
+  const response = await planningResponse(`${viewPath(view)}/tasks/${taskId}/dates`, {
+    method: "PUT",
+    body: roadmapDatesSchema.parse({ ...dates, taskRevision: task.revision }),
+    ifMatch: viewETag(view),
+    signal,
+  });
+  requireViewRevision(view, response);
+  return (await decode(response, roadmapDates)).data;
 }
 
 export type AggregateGrouping = "status" | "priority";
@@ -179,7 +214,7 @@ export async function getViewAggregates(
   if (groupBy) query.set("groupBy", groupBy);
   if (filter !== undefined) query.set("filter", filter);
   const response = await planningResponse(`${viewPath(view)}/aggregates?${query}`, { signal });
-  if (response.headers.get("X-View-Revision") !== view.revision) throw new PlanningDataError();
+  requireViewRevision(view, response);
   const { data } = await decode(response, aggregateDetails);
   if (data.groups.some((group) => group.kind !== groupBy)) throw new PlanningDataError();
   return data;
@@ -248,6 +283,10 @@ export async function createView(
 }
 
 type ViewVersion = Pick<ViewDto, "id" | "projectId" | "revision">;
+
+function requireViewRevision(view: ViewVersion, response: Response) {
+  if (response.headers.get("X-View-Revision") !== view.revision) throw new PlanningDataError();
+}
 
 function viewPath({ id, projectId }: Pick<ViewDto, "id" | "projectId">) {
   return `${projectPath(projectId)}/views/${viewSchema.shape.id.parse(id)}`;

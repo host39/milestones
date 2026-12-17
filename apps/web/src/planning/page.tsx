@@ -98,13 +98,17 @@ function Page({
     setCreate(undefined);
     recheck();
   }, [recheck]);
-  const { data, filter, savedFilter, status, refresh, expire, changeTask, moveTask } = usePlanning(
-    projectId,
-    viewId,
-    override,
-    recheckAccount,
-    comparison
-  );
+  const {
+    data,
+    filter,
+    savedFilter,
+    status,
+    refresh,
+    expire,
+    changeTask,
+    changeRoadmapDates,
+    moveTask,
+  } = usePlanning(projectId, viewId, override, recheckAccount, comparison);
   const { goals = [], projects = [], project, views = [] } = data ?? {};
   const currentData = data?.override === override ? data : undefined;
   const goal = goals.find((item) => item.id === (goalId ?? project?.goalId));
@@ -179,6 +183,7 @@ function Page({
         <ProjectViews
           project={project}
           tasks={currentData?.tasks}
+          roadmapTasks={currentData?.roadmapTasks}
           views={views}
           viewId={viewId}
           filter={filter}
@@ -189,6 +194,7 @@ function Page({
           saving={status === "saving"}
           edit={setEditing}
           changeTask={changeTask}
+          changeRoadmapDates={changeRoadmapDates}
           moveTask={moveTask}
           disabled={status !== "ready"}
           refresh={refresh}

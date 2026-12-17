@@ -1,4 +1,4 @@
-import type { PatchTaskRequest, ProjectDto, TaskDto, ViewDto } from "@milestones/contracts";
+import type { ProjectDto, RoadmapTaskDto, TaskDto, ViewDto } from "@milestones/contracts";
 import type { ApiError } from "@web/api/errors";
 import type { usePlanning } from "@web/planning/data";
 import { taskStatus } from "@web/planning/lists";
@@ -18,6 +18,7 @@ import { Navigate, NavLink, useNavigate } from "react-router-dom";
 type Props = {
   project: ProjectDto;
   tasks?: TaskDto[];
+  roadmapTasks?: RoadmapTaskDto[];
   views: ViewDto[];
   viewId?: string;
   filter: string;
@@ -28,20 +29,23 @@ type Props = {
   saving: boolean;
   edit: (draft: TaskEdit) => void;
   changeTask: ReturnType<typeof usePlanning>["changeTask"];
+  changeRoadmapDates: ReturnType<typeof usePlanning>["changeRoadmapDates"];
   moveTask: ReturnType<typeof usePlanning>["moveTask"];
   disabled: boolean;
   refresh: ReturnType<typeof usePlanning>["refresh"];
   expire: () => void;
 };
 
-function timelineRow(task: TaskDto) {
+function timelineRow(row: RoadmapTaskDto, view: ViewDto) {
+  const { task } = row;
   return {
     id: task.id,
     title: task.title,
     status: taskStatus[task.status],
-    start: task.start ?? "",
-    due: task.end ?? "",
-    task,
+    start: row.start ?? "",
+    due: row.end ?? "",
+    row,
+    view,
   };
 }
 
@@ -50,6 +54,7 @@ type Row = ReturnType<typeof timelineRow>;
 export function ProjectViews({
   project,
   tasks,
+  roadmapTasks,
   views,
   viewId,
   filter,
@@ -60,6 +65,7 @@ export function ProjectViews({
   saving,
   edit,
   changeTask,
+  changeRoadmapDates,
   moveTask,
   disabled,
   refresh,
@@ -125,8 +131,10 @@ export function ProjectViews({
             archived={project.archived}
             disabled={disabled}
             tasks={tasks}
+            roadmapTasks={roadmapTasks}
             edit={edit}
             changeTask={changeTask}
+            changeRoadmapDates={changeRoadmapDates}
             moveTask={moveTask}
             refresh={refresh}
             filtered={Boolean(filter)}
@@ -155,32 +163,60 @@ function ProjectLayout({
   archived,
   disabled,
   tasks,
+  roadmapTasks,
   edit,
   changeTask,
+  changeRoadmapDates,
   moveTask,
   refresh,
   filtered,
-}: Pick<Props, "disabled" | "edit" | "changeTask" | "moveTask" | "refresh"> & {
+}: Pick<
+  Props,
+  | "disabled"
+  | "edit"
+  | "changeTask"
+  | "changeRoadmapDates"
+  | "moveTask"
+  | "refresh"
+  | "roadmapTasks"
+> & {
   tasks: TaskDto[];
   view: ViewDto;
   archived: boolean;
   filtered: boolean;
 }) {
-  function open({ task }: Row) {
-    if (!disabled && !archived) edit({ initial: task });
+  function open({ row }: Row) {
+    if (!disabled && !archived) edit({ initial: row.task });
   }
 
-  async function reschedule({ task, start, due }: Row) {
-    const changes: PatchTaskRequest = {};
-    if (start !== (task.start ?? "")) changes.start = start || null;
-    if (due !== (task.end ?? "")) changes.end = due || null;
+  function openDates({ row, view }: Row) {
+    if (!disabled && !archived)
+      edit({ initial: row.task, roadmap: { view, dates: { start: row.start, end: row.end } } });
+  }
+
+  async function reschedule({ row, view, start, due }: Row) {
+    const dates = { start: start || null, end: due || null };
+    if (view.roadmapStartFieldId && view.roadmapStartFieldId === view.roadmapEndFieldId) {
+      const moved = dates.start !== row.start ? dates.start : dates.end;
+      dates.start = moved;
+      dates.end = moved;
+    }
+    const changes = {
+      ...(dates.start !== row.start && { start: dates.start }),
+      ...(dates.end !== row.end && { end: dates.end }),
+    };
     if (!Object.keys(changes).length) return;
-    const failed = await changeTask(task, changes);
-    if (failed) edit(failed);
+    const failed = await changeRoadmapDates(view, row.task, dates);
+    if (failed)
+      edit({
+        initial: row.task,
+        roadmap: { view, dates: { start: row.start, end: row.end } },
+        failure: { changes, error: failed.error },
+      });
   }
 
   if (view.layout === "roadmap") {
-    const rows = tasks.map(timelineRow);
+    const rows = (roadmapTasks ?? []).map((row) => timelineRow(row, view));
     return (
       <Roadmap
         tasks={rows}
@@ -188,7 +224,7 @@ function ProjectLayout({
         disabled={archived}
         busy={disabled}
         open={open}
-        dates={open}
+        dates={openDates}
         edit={reschedule}
       />
     );

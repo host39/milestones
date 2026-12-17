@@ -4,6 +4,7 @@ import type {
   MoveTaskRequest,
   PatchTaskRequest,
   ProjectDto,
+  RoadmapTaskDto,
   TaskDto,
   ViewDto,
 } from "@milestones/contracts";
@@ -13,11 +14,13 @@ import {
   listGoals,
   listPlanningTasks,
   listProjects,
+  listRoadmapTasks,
   listViews,
   listViewTasks,
   moveViewTask,
   PlanningDataError,
   patchTask,
+  setRoadmapTaskDates,
   type TaskSelection,
 } from "@web/api/planning";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -91,10 +94,23 @@ async function load(
     : [];
   if (views.some((view) => view.projectId !== projectId)) throw new PlanningDataError();
   const view = views.find((item) => item.id === viewId);
-  const { tasks, filterError } = view ? await loadTasks(view, override, signal) : { tasks: [] };
+  const { tasks, roadmapTasks, filterError } = view
+    ? await loadTasks(view, override, signal)
+    : { tasks: [] };
   if (tasks.some((task) => task.projectId !== projectId || task.parentTaskId !== null))
     throw new PlanningDataError();
-  return { goals, projects, project, tasks, views, view, override, filterError, comparison };
+  return {
+    goals,
+    projects,
+    project,
+    tasks,
+    roadmapTasks,
+    views,
+    view,
+    override,
+    filterError,
+    comparison,
+  };
 }
 
 async function compareProjects(
@@ -154,8 +170,15 @@ async function loadTasks(
   view: ViewDto,
   override: string | undefined,
   signal: AbortSignal
-): Promise<{ tasks: TaskDto[]; filterError?: ApiError }> {
+): Promise<{ tasks: TaskDto[]; roadmapTasks?: RoadmapTaskDto[]; filterError?: ApiError }> {
   try {
+    if (view.layout === "roadmap") {
+      const roadmapTasks = await collect(async (page, signal) => {
+        const result = await listRoadmapTasks(view, { ...page, filter: override }, signal);
+        return { ...result, items: result.items.map((row) => ({ ...row, id: row.task.id })) };
+      }, signal);
+      return { roadmapTasks, tasks: roadmapTasks.map(({ task }) => task) };
+    }
     return {
       tasks: await collect(
         (page, signal) => listViewTasks(view, { ...page, filter: override }, signal),
@@ -258,6 +281,15 @@ export function usePlanning(
     if (failure) return { initial: task, failure: { changes, error: failure.error } };
   }
 
+  function changeRoadmapDates(
+    view: ViewDto,
+    task: TaskDto,
+    dates: Pick<RoadmapTaskDto, "start" | "end">
+  ) {
+    if (view.layout !== "roadmap" || view.id !== viewId || view.projectId !== projectId) return;
+    return saveTaskChange(task, (signal) => setRoadmapTaskDates(view, task, dates, signal));
+  }
+
   const savedFilter = data?.view?.filter ?? "";
   const filter = override ?? savedFilter;
 
@@ -267,5 +299,15 @@ export function usePlanning(
     return saveTaskChange(task, (signal) => moveViewTask(view, task.id, input, signal));
   }
 
-  return { data, filter, savedFilter, status, refresh, expire, changeTask, moveTask };
+  return {
+    data,
+    filter,
+    savedFilter,
+    status,
+    refresh,
+    expire,
+    changeTask,
+    changeRoadmapDates,
+    moveTask,
+  };
 }

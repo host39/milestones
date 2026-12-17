@@ -1,6 +1,6 @@
-import { type TaskDto, taskSchema } from "@milestones/contracts";
+import { type RoadmapTaskDto, type TaskDto, taskSchema, type ViewDto } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
-import { patchTask } from "@web/api/planning";
+import { patchTask, setRoadmapTaskDates } from "@web/api/planning";
 import { unauthorized, type usePlanning } from "@web/planning/data";
 import { taskStatus } from "@web/planning/lists";
 import { Modal } from "@web/workspace/controls";
@@ -8,6 +8,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 
 export type TaskEdit = {
   initial: TaskDto;
+  roadmap?: { view: ViewDto; dates: Pick<RoadmapTaskDto, "start" | "end"> };
   failure?: { changes: Partial<Draft>; error: unknown };
 };
 
@@ -58,24 +59,52 @@ function saveFailure(error: unknown) {
   return { state: "stale", message } as const;
 }
 
-export function TaskEditor({ initial, failure, close, refresh, expire }: Props) {
-  const issue = failure && saveFailure(failure.error);
+function refreshedRoadmap(
+  source: NonNullable<TaskEdit["roadmap"]>,
+  view: ViewDto | undefined,
+  row: RoadmapTaskDto
+) {
+  if (
+    view?.id !== source.view.id ||
+    view.roadmapStartFieldId !== source.view.roadmapStartFieldId ||
+    view.roadmapEndFieldId !== source.view.roadmapEndFieldId
+  )
+    return undefined;
+  return { view, dates: { start: row.start, end: row.end } };
+}
+
+export function TaskEditor({ initial, roadmap, failure, close, refresh, expire }: Props) {
+  const [issue] = useState(() => failure && saveFailure(failure.error));
   const [task, setTask] = useState(initial);
-  const [draft, setDraft] = useState<Draft>(() => ({ ...initial, ...failure?.changes }));
+  const [source, setSource] = useState(roadmap);
+  const [draft, setDraft] = useState<Draft>(() => ({
+    ...initial,
+    ...roadmap?.dates,
+    ...failure?.changes,
+  }));
   const [state, setState] = useState<State>(issue?.state ?? "ready");
   const [error, setError] = useState<string>(issue?.message ?? "");
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
 
-  const busy = state === "saving" || state === "refreshing";
-  const locked = busy || state === "stale" || state === "unavailable";
+  const busy = ["saving", "refreshing"].includes(state);
+  const locked = busy || ["stale", "unavailable"].includes(state);
   const values = { ...draft, title: draft.title.trim() };
-  const changed = fields.filter((field) => values[field] !== task[field]);
+  const current = { ...task, ...source?.dates };
+  const changed = fields.filter((field) => values[field] !== current[field]);
   const patch = Object.fromEntries(changed.map((field) => [field, values[field]]));
 
   function update<Key extends Field>(field: Key, value: Draft[Key]) {
     setDraft({ ...draft, [field]: value });
     setError("");
+  }
+
+  function updateDate(field: "start" | "end", value: string | null) {
+    const start = source?.view.roadmapStartFieldId;
+    if (start && start === source?.view.roadmapEndFieldId) {
+      setDraft({ ...draft, start: value, end: value });
+      setError("");
+    } else update(field, value);
   }
 
   async function reload() {
@@ -87,14 +116,22 @@ export function TaskEditor({ initial, failure, close, refresh, expire }: Props) 
       setError("Couldn’t refresh the task. Try again.");
       return;
     }
-    const latest = data.tasks.find((item) => item.id === task.id);
+    const row = data.roadmapTasks?.find((item) => item.task.id === task.id);
+    const latest = source ? row?.task : data.tasks.find((item) => item.id === task.id);
     if (!latest || data.project?.archived) {
       setState("unavailable");
       setError("This task is no longer available to edit.");
       return;
     }
+    const next = source && row ? refreshedRoadmap(source, data.view, row) : undefined;
+    if (source && !next) {
+      setState("unavailable");
+      setError("The Roadmap date sources changed. Reopen the editor to review the dates.");
+      return;
+    }
     setTask(latest);
-    setDraft({ ...latest, ...patch });
+    setSource(next);
+    setDraft({ ...latest, ...next?.dates, ...patch });
     setState("review");
   }
 
@@ -115,7 +152,12 @@ export function TaskEditor({ initial, failure, close, refresh, expire }: Props) 
     setState("saving");
     setError("");
     try {
-      await patchTask(task, patch, request.signal);
+      if (source) {
+        const { start, end } = values;
+        await setRoadmapTaskDates(source.view, task, { start, end }, request.signal);
+      } else {
+        await patchTask(task, patch, request.signal);
+      }
       if (request.signal.aborted) return;
       close();
       void refresh();
@@ -128,7 +170,7 @@ export function TaskEditor({ initial, failure, close, refresh, expire }: Props) 
 
   return (
     <Modal
-      title="Task Details"
+      title={source ? "Roadmap Dates" : "Task Details"}
       variant="task-editor"
       close={() => {
         if (!busy) close();
@@ -140,46 +182,51 @@ export function TaskEditor({ initial, failure, close, refresh, expire }: Props) 
             aria-label={labels.title}
             className="task-title"
             required
+            readOnly={Boolean(source)}
             value={draft.title}
             onChange={(event) => update("title", event.currentTarget.value)}
           />
-          <label>
-            Status
-            <select
-              value={draft.status}
-              onChange={(event) =>
-                update("status", taskSchema.shape.status.parse(event.currentTarget.value))
-              }
-            >
-              {Object.entries(taskStatus).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Priority
-            <select
-              value={draft.priority}
-              onChange={(event) =>
-                update("priority", taskSchema.shape.priority.parse(event.currentTarget.value))
-              }
-            >
-              {Object.entries(priorities).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
+          {!source && (
+            <>
+              <label>
+                Status
+                <select
+                  value={draft.status}
+                  onChange={(event) =>
+                    update("status", taskSchema.shape.status.parse(event.currentTarget.value))
+                  }
+                >
+                  {Object.entries(taskStatus).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Priority
+                <select
+                  value={draft.priority}
+                  onChange={(event) =>
+                    update("priority", taskSchema.shape.priority.parse(event.currentTarget.value))
+                  }
+                >
+                  {Object.entries(priorities).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
+          )}
           {(["start", "end"] as const).map((field) => (
             <label key={field}>
               {labels[field]}
               <input
                 type="date"
                 value={draft[field] ?? ""}
-                onChange={(event) => update(field, event.currentTarget.value || null)}
+                onChange={(event) => updateDate(field, event.currentTarget.value || null)}
               />
             </label>
           ))}
@@ -192,7 +239,7 @@ export function TaskEditor({ initial, failure, close, refresh, expire }: Props) 
               : "Your edits are already saved."}
             {changed.map((field) => (
               <p key={field}>
-                <strong>{labels[field]}</strong> {display(task, field)}
+                <strong>{labels[field]}</strong> {display(current, field)}
               </p>
             ))}
           </div>
