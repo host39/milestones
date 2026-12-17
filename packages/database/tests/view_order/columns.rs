@@ -221,7 +221,7 @@ impl Store {
         Ok(())
     }
 
-    async fn iteration_move(&self) -> DomainResult<()> {
+    pub(super) async fn iteration_board(&self) -> DomainResult<(Plan, Uuid, Uuid)> {
         let plan = self.plan().await?;
         let field = self.select_column(plan, FieldType::Iteration).await?;
         let (_, cycles) = self
@@ -237,7 +237,11 @@ impl Store {
                 },
             )
             .await?;
-        let cycle = cycles[0].id;
+        Ok((plan, field, cycles[0].id))
+    }
+
+    async fn iteration_move(&self) -> DomainResult<()> {
+        let (plan, field, cycle) = self.iteration_board().await?;
         let target = movement(plan.a, None, None);
         let edit = self.edit(plan.board, 2);
         assert_eq!(
