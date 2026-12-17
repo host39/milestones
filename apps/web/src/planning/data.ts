@@ -257,6 +257,29 @@ async function loadTasks(
   }
 }
 
+export function sameWipConfig(
+  view: ViewDto,
+  limits: ReadonlyMap<string, WipStatusDto>,
+  currentView: ViewDto | undefined,
+  current: WipData | undefined
+) {
+  if (
+    view.id !== currentView?.id ||
+    view.projectId !== currentView.projectId ||
+    view.revision !== currentView.revision ||
+    view.boardColumnFieldId !== currentView.boardColumnFieldId ||
+    !current ||
+    current === "unavailable" ||
+    limits.size !== current.size
+  )
+    return false;
+  for (const [key, { maxItems, lane }] of limits) {
+    const item = current.get(key);
+    if (item?.maxItems !== maxItems || item.lane.kind !== lane.kind) return false;
+  }
+  return true;
+}
+
 async function readWip(
   view: ViewDto,
   board: BoardColumns | undefined,
@@ -264,7 +287,8 @@ async function readWip(
   signal: AbortSignal
 ): Promise<WipData> {
   try {
-    const items = await listWipLimits(view, filter, signal);
+    const budget = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+    const items = await listWipLimits(view, filter, budget);
     const columns = new Set(board?.columns.map(({ id }) => id));
     const limits = new Map<string, WipStatusDto>();
     for (const item of items) {
@@ -278,7 +302,12 @@ async function readWip(
     }
     return limits;
   } catch (error) {
-    if (signal.aborted || unauthorized(error)) throw error;
+    const reason = signal.reason;
+    if (
+      unauthorized(error) ||
+      (signal.aborted && !(reason instanceof DOMException && reason.name === "TimeoutError"))
+    )
+      throw error;
     return "unavailable";
   }
 }
@@ -484,12 +513,10 @@ export function usePlanning(
       data?.project?.archived !== false ||
       data.override !== override ||
       data.filterError ||
-      received.current !== covered.current ||
-      view !== data.view ||
       view.id !== viewId ||
       view.projectId !== projectId ||
       view.layout !== "board" ||
-      data.wip !== snapshot
+      !sameWipConfig(view, snapshot, data.view, data.wip)
     )
       return { error: new PlanningDataError() };
     return saveChange((signal) => replaceWipLimits(view, input, signal));

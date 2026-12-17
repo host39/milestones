@@ -5,7 +5,7 @@ import {
   wipLimitSize,
 } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
-import { type usePlanning, type WipData, wipLaneKey } from "@web/planning/data";
+import { sameWipConfig, type usePlanning, type WipData, wipLaneKey } from "@web/planning/data";
 import type { BoardLaneLimit } from "@web/workspace/board";
 import { Modal } from "@web/workspace/controls";
 import { type FormEvent, type ReactNode, useState } from "react";
@@ -56,7 +56,7 @@ export function BoardLimits({
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const [review, setReview] = useState(false);
-  const changed = draft && (draft.view !== view || draft.snapshot !== wip);
+  const changed = draft && !sameWipConfig(draft.view, draft.snapshot, view, wip);
   const message = failure || (changed ? stale : "");
   const atCapacity = draft?.snapshot.size === 100 && !draft.snapshot.has(wipLaneKey(draft.lane));
 
