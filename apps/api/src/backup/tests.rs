@@ -426,6 +426,8 @@ fn merge_checks_attachment_target_and_project_even_in_full_backups() {
     let (_, plan) = check(&rows).unwrap();
     assert_eq!(plan.data().attachments[0].1.record().owner(), owner);
     for (field, value) in [
+        ("fileId", json!(key(6))),
+        ("file_id", json!(key(6))),
         ("workKind", json!("subtask")),
         ("projectId", json!(key(5))),
         ("workId", json!(key(3))),

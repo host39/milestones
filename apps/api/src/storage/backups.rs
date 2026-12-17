@@ -104,12 +104,16 @@ impl Exporter {
         let mut remaining = MAX_BYTES;
         // File content is immutable. An open handle survives unlink. A deletion
         // between the snapshot and open fails this attempt and retries afresh.
-        for row in &snapshot["attachments"] {
+        for row in &snapshot.data["attachments"] {
             let item: Value = serde_json::from_str(row)?;
             let size = item["size"].as_u64().ok_or("invalid size")?;
             remaining = remaining.checked_sub(size).ok_or("backup.size.exceeded")?;
             let id = Uuid::parse_str(item["id"].as_str().ok_or("invalid id")?)?;
-            let file = self.storage.read_file(attempt.owner_id, id, size).await?;
+            let file_id = *snapshot.files.get(&id).ok_or("missing attachment key")?;
+            let file = self
+                .storage
+                .read_file(attempt.owner_id, file_id, size)
+                .await?;
             files.push(file.into_std().await);
         }
         let dir = self.storage.directory.clone();
@@ -258,6 +262,7 @@ fn archive(
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let mut attachments = Vec::new();
     let rows = snapshot
+        .data
         .get_mut("attachments")
         .ok_or("missing attachments")?;
     if rows.len() != files.len() {
@@ -268,7 +273,7 @@ fn archive(
     }
     let mut counts = BTreeMap::new();
     let mut data = BTreeMap::new();
-    for (&name, rows) in &snapshot {
+    for (&name, rows) in &snapshot.data {
         counts.insert(name, rows.len());
         data.insert(name, Rows(rows));
     }

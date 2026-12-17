@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    Attachment, AttachmentFields, AttachmentService, AttachmentTarget, DomainError, DomainResult,
-    Edit, GoalService, PaginationOptions, ProjectFields, ProjectService, Record, WorkFields,
-    WorkParent, WorkScope, WorkService,
+    Attachment, AttachmentFields, AttachmentRepository, AttachmentService, AttachmentTarget,
+    DomainError, DomainResult, Edit, GoalService, PaginationOptions, ProjectFields, ProjectService,
+    Record, WorkFields, WorkParent, WorkScope, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -633,5 +633,52 @@ async fn sqlite_attachment_connections_serialize_cas_and_parent_deletion() -> Te
     );
     first_pool.close().await;
     second_pool.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_attachment_saves_check_the_exact_file_read() -> TestResult {
+    let pool = database().await?;
+    let service = Services::new(&pool);
+    let scope = service.hierarchy(OWNER).await?.leaf;
+    let original = service.attach(scope, "first.txt").await?;
+    let id = original.id();
+    assert_eq!(original.file_id(), id);
+    let next = Uuid::now_v7();
+    query("UPDATE attachments SET file_id = ? WHERE owner_id = ? AND id = ?")
+        .bind(next)
+        .bind(OWNER)
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    let repo = SqliteAttachmentRepository::new(pool.clone());
+    let change = edit(original.record(), 4);
+    let mut renamed = original.clone();
+    renamed.update(change, file("stale.txt"))?;
+    let mut deleted = original;
+    deleted.delete(change)?;
+    for stale in [renamed, deleted] {
+        assert_eq!(
+            repo.save(scope, change, &stale).await.unwrap_err().code(),
+            "STALE_REVISION"
+        );
+        let current = service.attachments.get(OWNER, scope, id).await?;
+        assert_eq!(current.record().revision(), 1);
+        assert_eq!(current.file_name(), "first.txt");
+        assert_eq!(current.file_id(), next);
+    }
+    assert!(repo.get(OTHER_OWNER, scope, id).await?.is_none());
+    let current = service
+        .attachments
+        .rename(scope, change, "new.txt".into())
+        .await?;
+    assert_eq!(current.file_id(), next);
+    assert_eq!(
+        service
+            .attachments
+            .delete(scope, edit(current.record(), 5))
+            .await?,
+        next
+    );
     Ok(())
 }

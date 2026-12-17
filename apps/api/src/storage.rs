@@ -135,12 +135,12 @@ impl LocalAttachments {
     }
 
     pub(crate) async fn read(&self, item: &Attachment) -> DomainResult<File> {
-        self.read_file(item.record().owner(), item.id(), item.byte_size())
+        self.read_file(item.record().owner(), item.file_id(), item.byte_size())
             .await
     }
 
-    async fn read_file(&self, owner: Uuid, id: Uuid, size: u64) -> DomainResult<File> {
-        let name = format!("{owner}.{id}");
+    async fn read_file(&self, owner: Uuid, file_id: Uuid, size: u64) -> DomainResult<File> {
+        let name = format!("{owner}.{file_id}");
         let directory = self.directory.clone();
         blocking(move || {
             // A committed row can briefly precede promotion, including after a lost COMMIT reply.
@@ -158,11 +158,11 @@ impl LocalAttachments {
         .await
     }
 
-    pub(crate) async fn remove(&self, owner: Uuid, id: Uuid) {
+    pub(crate) async fn remove(&self, owner: Uuid, file_id: Uuid) {
         let directory = self.directory.clone();
         if blocking(move || {
-            directory::remove(&directory, &format!("{owner}.{id}.pending"))?;
-            directory::remove(&directory, &format!("{owner}.{id}"))
+            directory::remove(&directory, &format!("{owner}.{file_id}.pending"))?;
+            directory::remove(&directory, &format!("{owner}.{file_id}"))
         })
         .await
         .is_err()

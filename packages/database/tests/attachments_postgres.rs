@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use milestones_core::{
-    AttachmentFields, AttachmentService, AttachmentTarget, DomainResult, Edit, GoalService,
-    PaginationOptions, ProjectFields, ProjectService, Record, WorkFields, WorkParent, WorkScope,
-    WorkService,
+    AttachmentFields, AttachmentRepository, AttachmentService, AttachmentTarget, DomainResult,
+    Edit, GoalService, PaginationOptions, ProjectFields, ProjectService, Record, WorkFields,
+    WorkParent, WorkScope, WorkService,
 };
 use milestones_database::repositories::{
     PgAttachmentRepository, PgGoalRepository, PgProjectRepository, PgWorkRepository,
@@ -317,5 +317,40 @@ async fn concurrent_updates_and_project_deletion_never_leave_orphans(pool: PgPoo
         Ok(item) => assert_eq!(state(&pool, item.id()).await?, (2, Some(6))),
         Err(error) => assert_eq!(error.code(), "ENTITY_NOT_FOUND"),
     }
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn changing_only_the_file_key_invalidates_inflight_edits(pool: PgPool) -> TestResult {
+    let (owner, other) = owners(&pool).await?;
+    let Fixture { files, task, .. } = fixture(&pool, owner).await?;
+    let original = files
+        .create(owner, task, None, at(3), fields("original"))
+        .await?;
+    let repo = PgAttachmentRepository::new(pool.clone());
+    let id = original.id();
+    let key = Uuid::now_v7();
+    query("UPDATE attachments SET file_id=$1 WHERE owner_id=$2 AND id=$3")
+        .bind(key)
+        .bind(owner)
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    let change = edit(original.record(), 4);
+    let mut rename = original.clone();
+    rename.update(change, fields("wrong"))?;
+    let mut delete = original;
+    delete.delete(change)?;
+    for old in [rename, delete] {
+        let error = repo.save(task, change, &old).await.unwrap_err();
+        assert_eq!(error.code(), "STALE_REVISION");
+        assert_eq!(state(&pool, id).await?, (1, None));
+    }
+    assert!(repo.get(other, task, id).await?.is_none());
+    let current = files.get(owner, task, id).await?;
+    assert_eq!(current.file_name(), "original");
+    assert_eq!(current.file_id(), key);
+    assert_eq!(files.delete(task, change).await?, key);
     Ok(())
 }

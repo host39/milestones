@@ -258,8 +258,8 @@ macro_rules! attachment_routes {
             condition: IfMatch,
         ) -> Result<StatusCode, HttpError> {
             let storage = storage(&state)?;
-            storage.metadata.delete(ids.scope(), condition.edit(caller.user_id, id)).await?;
-            storage.remove(caller.user_id, id).await;
+            let file_id = storage.metadata.delete(ids.scope(), condition.edit(caller.user_id, id)).await?;
+            storage.remove(caller.user_id, file_id).await;
             Ok(StatusCode::NO_CONTENT)
         }
     };

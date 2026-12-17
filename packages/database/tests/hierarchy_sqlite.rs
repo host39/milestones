@@ -122,9 +122,10 @@ async fn sqlite_baseline_can_migrate_and_revert_a_populated_hierarchy_twice() ->
             .await?;
         query(
             "INSERT INTO attachments
-             (id, owner_id, project_id, work_id, work_kind, file_name, media_type, byte_size)
-             VALUES (?, ?, ?, ?, 'subtask', 'Steps.txt', 'text/plain', 0)",
+             (id, file_id, owner_id, project_id, work_id, work_kind, file_name, media_type, byte_size)
+             VALUES (?, ?, ?, ?, ?, 'subtask', 'Steps.txt', 'text/plain', 0)",
         )
+        .bind(attachment)
         .bind(attachment)
         .bind(owner)
         .bind(row.project)

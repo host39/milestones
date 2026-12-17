@@ -89,13 +89,15 @@ impl AttachmentService {
         Ok(item)
     }
 
-    pub async fn delete(&self, scope: WorkScope, edit: Edit) -> DomainResult<()> {
+    /// Return the exact file retired by the committed delete for post-commit cleanup.
+    pub async fn delete(&self, scope: WorkScope, edit: Edit) -> DomainResult<Uuid> {
         let edit = Edit {
             at: instant(edit.at)?,
             ..edit
         };
         let mut item = self.get(edit.owner, scope, edit.id).await?;
         item.delete(edit)?;
-        self.attachments.save(scope, edit, &item).await
+        self.attachments.save(scope, edit, &item).await?;
+        Ok(item.file_id())
     }
 }

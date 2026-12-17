@@ -225,14 +225,17 @@ async fn links(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> 
 async fn attachments(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> {
     for batch in data.attachments.chunks(BATCH) {
         let mut insert = QueryBuilder::<Postgres>::new(
-            "INSERT INTO attachments (owner_id,id,project_id,work_id,work_kind,file_name,media_type,byte_size) ",
+            "INSERT INTO attachments (owner_id,id,file_id,project_id,work_id,work_kind,file_name,media_type,byte_size) ",
         );
         insert.push_values(batch, |mut row, (project, file)| {
             let (work, kind) = match file.target() {
                 AttachmentTarget::Task(id) => (id, "task"),
                 AttachmentTarget::Subtask(id) => (id, "subtask"),
             };
+            // Additive restore reserves the logical ID and publishes under that
+            // same fresh identity. The archive never supplies a storage pointer.
             row.push_bind(owner)
+                .push_bind(file.id())
                 .push_bind(file.id())
                 .push_bind(*project)
                 .push_bind(work)
