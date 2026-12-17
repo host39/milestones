@@ -1,6 +1,7 @@
 import type { ViewDto } from "@milestones/contracts";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { readAppearance, saveAppearance } from "@web/planning/appearance";
 import { usePlanningChanges } from "@web/planning/changes";
 import { Comparison, readTaskSelection } from "@web/planning/comparison";
 import {
@@ -43,10 +44,7 @@ export default function Planning(props: Props) {
   const landing = useMatch("/projects/:projectId")?.params;
   const projectId = viewRoute?.projectId ?? landing?.projectId;
   const goalId = useMatch("/goals/:goalId")?.params.goalId;
-  const [appearance, setAppearance] = useState<AppearanceSettings>({
-    theme: "System",
-    density: "Compact",
-  });
+  const [appearance, setAppearance] = useState(readAppearance);
   useEffect(() => {
     const { dataset } = document.documentElement;
     dataset.theme = appearance.theme;
@@ -377,7 +375,14 @@ function Page({
         <Modal title="Settings" variant="small-dialog" close={close}>
           <div className="dialog-form">
             <Appearance data={appearance} save={setAppearance} />
-            <button type="button" className="primary" onClick={close}>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => {
+                saveAppearance(appearance);
+                close();
+              }}
+            >
               Done
             </button>
           </div>

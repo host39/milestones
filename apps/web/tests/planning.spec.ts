@@ -88,6 +88,12 @@ async function create(page: Page, kind: string, title: string) {
   await button(page, `Create ${kind}`).click();
 }
 
+async function openSettings(page: Page) {
+  await button(page, `${user.displayName} menu`).click();
+  await button(page, "Settings").click();
+  return page.getByRole("dialog", { name: "Settings" });
+}
+
 test.beforeEach(async ({ page }) => {
   await page.route("**/web/api/auth/me", (route) => route.fulfill({ json: { data: user } }));
   await page.route("**/web/api/v1/goals?*", (route) => route.fulfill(list([goal])));
@@ -102,6 +108,74 @@ test.beforeEach(async ({ page }) => {
   await page.route(`${projectPath}/views?*`, (route) =>
     route.fulfill(list(projectViews(project.id)))
   );
+});
+
+test("previews signed-in appearance and persists it only on Done", async ({ page }) => {
+  await page.goto(view);
+  const html = page.locator("html");
+  await expect(html).toHaveAttribute("data-theme", "System");
+  const saved = () =>
+    page.evaluate(() => JSON.parse(localStorage.getItem("milestones.appearance") ?? "null"));
+  expect(await saved()).toBeNull();
+
+  const settings = await openSettings(page);
+  await settings.getByLabel("Theme").selectOption("Dark");
+  await settings.getByLabel("Density").selectOption("Comfortable");
+  await expect(html).toHaveAttribute("data-theme", "Dark");
+  await expect(html).toHaveAttribute("data-density", "Comfortable");
+  expect(await saved()).toBeNull();
+  await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
+  await expect(html).toHaveAttribute("data-theme", "Dark");
+  expect(await saved()).toBeNull();
+
+  await openSettings(page);
+  await expect(settings.getByLabel("Theme")).toHaveValue("Dark");
+  await expect(settings.getByLabel("Density")).toHaveValue("Comfortable");
+  await settings.getByRole("button", { name: "Done" }).click();
+  expect(await saved()).toEqual({ theme: "Dark", density: "Comfortable" });
+  expect(await page.evaluate(() => localStorage.getItem("milestones.workspace"))).toBeNull();
+
+  await page.reload();
+  await expect(html).toHaveAttribute("data-theme", "Dark");
+  await expect(html).toHaveAttribute("data-density", "Comfortable");
+  await expect(html).toHaveCSS("color-scheme", "dark");
+  await openSettings(page);
+  await expect(settings.getByLabel("Theme")).toHaveValue("Dark");
+  await expect(settings.getByLabel("Density")).toHaveValue("Comfortable");
+});
+
+test("uses default appearance for malformed saved settings", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "milestones.appearance",
+      JSON.stringify({ theme: "Dark", density: "Comfortable", extra: true })
+    );
+  });
+  await page.goto(view);
+  const settings = await openSettings(page);
+  await expect(settings.getByLabel("Theme")).toHaveValue("System");
+  await expect(settings.getByLabel("Density")).toHaveValue("Compact");
+});
+
+test("applies appearance for the current workspace when local storage is denied", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "localStorage", {
+      get() {
+        throw new DOMException("Storage denied", "SecurityError");
+      },
+    });
+  });
+  await page.goto(view);
+  const settings = await openSettings(page);
+  await expect(settings.getByLabel("Theme")).toHaveValue("System");
+  await settings.getByLabel("Theme").selectOption("Dark");
+  await settings.getByRole("button", { name: "Done" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "Dark");
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "System");
 });
 
 test("refreshes signed-in planning from streamed changes without replacing drafts", async ({
@@ -545,7 +619,17 @@ test("creates linked items, reopens the project on reload and signs out on a pho
   await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
   await expect(page.getByText(goal.title)).toHaveCount(0);
   await expect(page.locator("html")).not.toHaveAttribute("data-theme", "Dark");
-  expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
+  expect(
+    await page.evaluate(() => ({
+      keys: Object.keys(localStorage),
+      appearance: JSON.parse(localStorage.getItem("milestones.appearance") ?? "null"),
+      sessionEntries: sessionStorage.length,
+    }))
+  ).toEqual({
+    keys: ["milestones.appearance"],
+    appearance: { theme: "Dark", density: "Compact" },
+    sessionEntries: 0,
+  });
 });
 
 test("keeps unassigned projects visible, pages through tasks and never replays a stale write", async ({
