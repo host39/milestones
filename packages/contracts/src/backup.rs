@@ -3,16 +3,15 @@ use utoipa::ToSchema;
 
 use crate::fields::present;
 
+/// Omit `project_ids` to export the whole account. File metadata and contents are included by default.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, optional_fields))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExportRequest {
-    /// Omit to export the whole account.
     #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false, min_items = 1, max_items = 100)]
     pub project_ids: Option<Vec<String>>,
-    /// Omit to include file metadata and contents.
     #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false, default = true)]
