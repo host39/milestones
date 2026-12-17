@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use milestones_core::{DomainError, DomainResult};
+use sqlx::postgres::PgDatabaseError;
 use sqlx::{Connection, Database, Postgres, Sqlite, Transaction, pool::PoolConnection};
 use tokio::time::{Instant, timeout_at};
 
@@ -22,14 +23,22 @@ pub(super) async fn run<T>(
     read: impl Future<Output = DomainResult<T>>,
 ) -> DomainResult<T> {
     let result = timeout_at(until, read).await.map_err(|_| timeout())?;
-    // A ready stream can finish on a single poll. Never return a late result.
+    // The SQLite progress handler uses this same deadline. An earlier
+    // SQLITE_INTERRUPT is unrelated. Also reject late single-poll results.
     if Instant::now() >= until {
         return Err(timeout());
     }
-    if let Err(DomainError::Internal { source: Some(source), .. }) = &result
+    // A stricter PostgreSQL statement_timeout may fire first. SQLSTATE
+    // 57014 alone also covers user cancellation. Fail closed on ambiguous
+    // diagnostics (including localized messages) before our own deadline.
+    if let Err(DomainError::Internal {
+        source: Some(source),
+        ..
+    }) = &result
         && let Some(sqlx::Error::Database(error)) = source.downcast_ref::<sqlx::Error>()
-        // PostgreSQL query_canceled or SQLite SQLITE_INTERRUPT.
-        && matches!(error.code().as_deref(), Some("57014" | "9"))
+        && let Some(pg) = error.try_downcast_ref::<PgDatabaseError>()
+        && pg.code() == "57014"
+        && pg.message() == "canceling statement due to statement timeout"
     {
         return Err(timeout());
     }
@@ -162,6 +171,38 @@ mod tests {
         Ok(())
     }
 
+    #[sqlx::test(migrations = false)]
+    #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+    async fn early_postgres_cancellation_keeps_the_original_error(pool: PgPool) {
+        let error = run(Instant::now() + BUDGET, async {
+            sqlx::query(
+                "DO $$ BEGIN RAISE EXCEPTION USING ERRCODE = '57014',
+                MESSAGE = 'canceling statement due to user request'; END; $$",
+            )
+            .execute(&pool)
+            .await
+            .map_err(read_error)
+        })
+        .await
+        .unwrap_err();
+        assert_original_cancel(error, "57014");
+    }
+
+    fn assert_original_cancel(error: DomainError, code: &str) {
+        let DomainError::Internal {
+            source: Some(source),
+            ..
+        } = error
+        else {
+            panic!("expected original database error")
+        };
+        let db = source
+            .downcast_ref::<sqlx::Error>()
+            .and_then(sqlx::Error::as_database_error)
+            .expect("database error");
+        assert_eq!(db.code().as_deref(), Some(code));
+    }
+
     #[tokio::test]
     async fn sqlite_interrupt_is_scoped_to_the_read() -> Result<(), BoxError> {
         const COUNT: &str = "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL
@@ -174,16 +215,42 @@ mod tests {
             .execute(&pool)
             .await?;
         let mut read = Read::new(pool.acquire().await?);
-        // Expire the VM budget independently of the outer timer.
-        let mut tx = read.begin(Instant::now()).await?;
-        let error = run(Instant::now() + BUDGET, async {
+        // An independent interrupt has the same code as our VM deadline.
+        read.connection
+            .lock_handle()
+            .await?
+            .set_progress_handler(1000, || false);
+        let early = run(Instant::now() + BUDGET, async {
             sqlx::query_scalar::<_, i64>(COUNT)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut *read.connection)
                 .await
                 .map_err(read_error)
         })
         .await
         .unwrap_err();
+        assert_original_cancel(early, "9");
+        read.reset().await?;
+        drop(read);
+
+        let mut read = Read::new(pool.acquire().await?);
+        let until = Instant::now();
+        let mut tx = read.begin(until).await?;
+        // Exercise the actual handler before passing its result to the timer.
+        let interrupt = sqlx::query_scalar::<_, i64>(COUNT)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            interrupt
+                .as_database_error()
+                .expect("interrupt")
+                .code()
+                .as_deref(),
+            Some("9")
+        );
+        let error = run(until, async { Err::<(), _>(read_error(interrupt)) })
+            .await
+            .unwrap_err();
         assert_eq!(error.code(), "AGGREGATE_TIMEOUT");
         drop(tx);
         read.reset().await?;
