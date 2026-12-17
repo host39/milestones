@@ -12,7 +12,7 @@ use milestones_core::{
     ProjectHeader, ProjectRepository, ProjectScope, ProjectStatus, ProjectView, ViewLayout,
     WeightedProgress,
 };
-use sqlx::{Pool, Postgres, Sqlite, Transaction};
+use sqlx::{Pool, Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::activity::{ActivityReader, CASCADE, activity_error};
@@ -58,7 +58,7 @@ macro_rules! bind_project {
 
 // Keep native UUID bindings and driver-specific date SQL while sharing the write protocol.
 macro_rules! project_repository {
-    ($name:ident, $db:ty) => {
+    ($name:ident, $db:ty, $read:literal) => {
         #[derive(Clone, Debug)]
         pub struct $name {
             pool: Pool<$db>,
@@ -67,6 +67,41 @@ macro_rules! project_repository {
         impl $name {
             pub fn new(pool: Pool<$db>) -> Self {
                 Self { pool }
+            }
+
+            fn list_query(
+                select: &'static str,
+                owner: Uuid,
+                scope: &ProjectScope,
+                archived: bool,
+            ) -> QueryBuilder<$db> {
+                let mut query = QueryBuilder::new(select);
+                query
+                    .push(sql::LIST_SCOPE)
+                    .push_bind(owner)
+                    .push(" AND p.archived = ")
+                    .push_bind(archived);
+                match scope {
+                    ProjectScope::All => {}
+                    ProjectScope::Unassigned => {
+                        query.push(" AND p.goal_id IS NULL");
+                    }
+                    ProjectScope::Goal(id) => {
+                        query.push(" AND p.goal_id = ").push_bind(*id);
+                    }
+                    ProjectScope::Goals(ids) if ids.is_empty() => {
+                        query.push(" AND FALSE");
+                    }
+                    ProjectScope::Goals(ids) => {
+                        query.push(sql::LIVE_GOAL).push(" AND p.goal_id IN (");
+                        let mut values = query.separated(", ");
+                        for &id in ids {
+                            values.push_bind(id);
+                        }
+                        values.push_unseparated(")");
+                    }
+                }
+                query
             }
 
             async fn begin(
@@ -191,28 +226,25 @@ macro_rules! project_repository {
                 archived: bool,
                 page: PaginationOptions,
             ) -> DomainResult<PaginatedResult<ProjectHeader>> {
-                let all = scope == ProjectScope::All;
-                let goal = match scope {
-                    ProjectScope::Goal(id) => Some(id),
-                    ProjectScope::All | ProjectScope::Unassigned => None,
-                };
-                let rows = sqlx::query_as::<_, ProjectRow>(Self::LIST)
-                    .bind(owner)
-                    .bind(archived)
-                    .bind(all)
-                    .bind(goal)
-                    .bind(i64::from(page.limit))
-                    .bind(i64::from(page.offset));
-                let count = sqlx::query_scalar::<_, i64>(sql::TOTAL)
-                    .bind(owner)
-                    .bind(archived)
-                    .bind(all)
-                    .bind(goal);
-                let (rows, total) =
-                    tokio::try_join!(rows.fetch_all(&self.pool), count.fetch_one(&self.pool))
-                        .map_err(|err| {
-                            DomainError::internal("database.projects.list.failed", err)
-                        })?;
+                let failed = |err| DomainError::internal("database.projects.list.failed", err);
+                // Keep the total and page on one snapshot, including when a
+                // concurrent goal deletion detaches all of its projects.
+                let mut tx = self.pool.begin_with($read).await.map_err(failed)?;
+                let total: i64 = Self::list_query("SELECT COUNT(*)", owner, &scope, archived)
+                    .build_query_scalar()
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(failed)?;
+                let rows = Self::list_query(Self::LIST_COLUMNS, owner, &scope, archived)
+                    .push(" ORDER BY p.id LIMIT ")
+                    .push_bind(i64::from(page.limit))
+                    .push(" OFFSET ")
+                    .push_bind(i64::from(page.offset))
+                    .build_query_as::<ProjectRow>()
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(failed)?;
+                tx.commit().await.map_err(failed)?;
                 Ok(PaginatedResult {
                     items: rows
                         .into_iter()
@@ -318,5 +350,9 @@ macro_rules! project_repository {
     };
 }
 
-project_repository!(PgProjectRepository, Postgres);
-project_repository!(SqliteProjectRepository, Sqlite);
+project_repository!(
+    PgProjectRepository,
+    Postgres,
+    "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
+);
+project_repository!(SqliteProjectRepository, Sqlite, "BEGIN");

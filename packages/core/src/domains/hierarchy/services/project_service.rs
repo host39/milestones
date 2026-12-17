@@ -115,6 +115,11 @@ impl ProjectService {
         archived: bool,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<ProjectHeader>> {
+        if let ProjectScope::Goals(ids) = &scope
+            && !(1..=50).contains(&ids.len())
+        {
+            return Err(DomainError::validation("Select 1 to 50 goals.").with_field("goalIds"));
+        }
         self.projects.list(owner, scope, archived, page).await
     }
 

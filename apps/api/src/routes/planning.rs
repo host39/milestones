@@ -1,15 +1,14 @@
 use axum::Json;
 use axum::extract::{Query, State, rejection::QueryRejection};
 use milestones_contracts::{ErrorResponse, ListResponse, TaskDto};
-use milestones_core::{DomainError, DomainResult};
+use milestones_core::DomainError;
 use milestones_middleware::{Caller, HttpError};
 use serde::Deserialize;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
-use uuid::Uuid;
 
 use crate::config::AppState;
-use crate::routes::input::{Page, record_id};
+use crate::routes::input::{Page, selectors};
 use crate::routes::tasks::dto;
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -23,23 +22,6 @@ struct Selection {
     goal_ids: Option<String>,
     limit: Option<u32>,
     offset: Option<u32>,
-}
-
-fn selectors(field: &str, input: Option<&str>) -> DomainResult<Vec<Uuid>> {
-    let Some(input) = input else {
-        return Ok(Vec::new());
-    };
-    // The service bounds the combined selection. Stop parsing once it must reject.
-    let mut ids = input
-        .split(',')
-        .take(51)
-        .map(|value| record_id(field, value))
-        .collect::<DomainResult<Vec<_>>>()?;
-    ids.sort_unstable();
-    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(DomainError::validation("Select each ID once.").with_field(field));
-    }
-    Ok(ids)
 }
 
 #[utoipa::path(
