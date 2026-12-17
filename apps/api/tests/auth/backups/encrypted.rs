@@ -164,6 +164,13 @@ pub(super) async fn restore(owner: &Client<'_>, zip: &[u8], actor: &Value) -> Re
     );
     let audit = format!("{AUDIT}?eventType=backup.restore");
     let before = owner.get("/api/v1/changes").await.body;
+    let anonymous = request("POST", MERGE)
+        .header(CONTENT_TYPE, "multipart/form-data; boundary=preview")
+        .body(Body::from(form(&age, PASSPHRASE)))?;
+    assert_eq!(
+        send(owner.router, anonymous).await.status,
+        StatusCode::UNAUTHORIZED
+    );
     reject_invalid_restore(owner, &age, &path, &audit, &before).await?;
 
     let applied = upload(owner, MERGE, form(&age, PASSPHRASE)).await;
@@ -180,11 +187,7 @@ pub(super) async fn restore(owner: &Client<'_>, zip: &[u8], actor: &Value) -> Re
     assert_eq!(duplicate.body["code"], "BACKUP_CONFLICT");
     assert_eq!(owner.get("/api/v1/changes").await.body, after);
     let events = owner.get(&audit).await.body;
-    assert_eq!(events["total"], 1);
-    let event = &events["items"][0];
-    assert_eq!(&event["actorId"], actor);
-    assert_eq!(event["peerAddress"], "192.0.2.1");
-    assert_eq!(event["outcome"], "succeeded");
+    merge::assert_restore_events(&events, &[(actor, "failed"), (actor, "succeeded")]);
     assert!(!events.to_string().contains(PASSPHRASE));
     Ok(())
 }
