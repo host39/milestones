@@ -1,5 +1,7 @@
 //! Read only the grouping key and selected value. The stream has one row per
 //! matching task, including tasks without a value for the selected field.
+mod deadline;
+
 use std::collections::BTreeMap;
 
 use futures_util::TryStreamExt;
@@ -7,7 +9,8 @@ use milestones_core::{
     AggregateBy, AggregateField, AggregateGroup, DomainError, DomainResult, NumberStats,
     ViewAggregates, ViewFilter,
 };
-use sqlx::{Postgres, QueryBuilder, Sqlite};
+use sqlx::{Postgres, QueryBuilder, Sqlite, Transaction};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::repositories::views::ordering::{read_error, sql};
@@ -68,7 +71,7 @@ impl Accumulator {
 }
 
 macro_rules! aggregates {
-    ($repo:ident, $db:ty, $read:literal) => {
+    ($repo:ident, $db:ty) => {
         impl $repo {
             pub(in crate::repositories::views) async fn read_aggregates(
                 &self,
@@ -79,7 +82,29 @@ macro_rules! aggregates {
                 field: AggregateField,
                 group_by: Option<AggregateBy>,
             ) -> DomainResult<(i64, ViewAggregates)> {
-                let mut tx = self.pool.begin_with($read).await.map_err(read_error)?;
+                let until = Instant::now() + deadline::BUDGET;
+                deadline::run(until, async {
+                    let mut read =
+                        deadline::Read::new(self.pool.acquire().await.map_err(read_error)?);
+                    let tx = read.begin(until).await?;
+                    let result =
+                        Self::aggregate_snapshot(tx, owner, project, view, filter, field, group_by)
+                            .await;
+                    read.reset().await?;
+                    result
+                })
+                .await
+            }
+
+            async fn aggregate_snapshot(
+                mut tx: Transaction<'_, $db>,
+                owner: Uuid,
+                project: Uuid,
+                view: Uuid,
+                filter: ViewFilter,
+                field: AggregateField,
+                group_by: Option<AggregateBy>,
+            ) -> DomainResult<(i64, ViewAggregates)> {
                 let (settings, filter) =
                     Self::resolve_tasks(&mut tx, owner, project, view, filter).await?;
                 let mut query = QueryBuilder::<$db>::new("SELECT ");
@@ -128,6 +153,10 @@ macro_rules! aggregates {
                     .fetch(&mut *tx);
                 while let Some((key, value)) = rows.try_next().await.map_err(read_error)? {
                     overall.add(value)?;
+                    // Let the outer deadline run even if every row is buffered.
+                    if overall.stats.task_count.is_multiple_of(1024) {
+                        tokio::task::yield_now().await;
+                    }
                     let key = key.as_deref().unwrap_or_default();
                     let group = match group_by {
                         None => continue,
@@ -151,12 +180,8 @@ macro_rules! aggregates {
     };
 }
 
-aggregates!(
-    PgViewRepository,
-    Postgres,
-    "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
-);
-aggregates!(SqliteViewRepository, Sqlite, "BEGIN");
+aggregates!(PgViewRepository, Postgres);
+aggregates!(SqliteViewRepository, Sqlite);
 
 #[cfg(test)]
 mod tests {

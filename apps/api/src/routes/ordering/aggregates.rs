@@ -99,7 +99,7 @@ fn group((key, values): (AggregateGroup, NumberStats)) -> AggregateGroupDto {
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
         (status = 403, description = "Account pending approval", body = ErrorResponse),
         (status = 404, description = "View not found", body = ErrorResponse),
-        (status = 422, description = "Aggregate outside the supported numeric range", body = ErrorResponse),
+        (status = 422, description = "Aggregate timed out or exceeded the numeric range", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse)
     )
 )]
