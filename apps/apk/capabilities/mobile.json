@@ -1,8 +1,18 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "mobile",
-  "description": "Read app information from the Android window.",
-  "windows": ["main"],
-  "permissions": ["allow-app-info"],
+  "description": "Android server sign-in and read-only planning in the bundled main WebView.",
+  "local": true,
+  "webviews": ["main"],
+  "permissions": [
+    "allow-app-info",
+    "reader:allow-connect",
+    "reader:allow-restore",
+    "reader:allow-start",
+    "reader:allow-finish",
+    "reader:allow-projects",
+    "reader:allow-tasks",
+    "reader:allow-logout"
+  ],
   "platforms": ["android"]
 }

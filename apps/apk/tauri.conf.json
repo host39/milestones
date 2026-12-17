@@ -4,10 +4,13 @@
   "version": "0.1.0",
   "identifier": "app.milestones",
   "build": {
+    "beforeBuildCommand": "node stage.mjs",
+    "beforeDevCommand": { "script": "node stage.mjs", "wait": true },
     "frontendDist": "../web/dist",
     "devUrl": "http://localhost:4000"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
         "label": "main",
@@ -22,7 +25,7 @@
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' blob: data:",
         "font-src": "'self' data:",
-        "connect-src": "'self' ipc: http://ipc.localhost http://localhost:3000",
+        "connect-src": "'self' ipc: http://ipc.localhost",
         "object-src": "'none'",
         "base-uri": "'self'",
         "form-action": "'none'"

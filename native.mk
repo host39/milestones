@@ -12,7 +12,7 @@ desktop:
 	pnpm --filter @milestones/dap tauri build
 
 # `tauri android init` writes the Android Studio project to `apps/apk/gen/android` the first time;
-# commit it once you change it (permissions, Kotlin plugins, signing).
+# apps/apk/stage.mjs adds the reader to its Java source set before each Tauri build.
 apk:
 	pnpm --filter @milestones/web build
 	test -d apps/apk/gen/android || pnpm --filter @milestones/apk tauri android init --ci
