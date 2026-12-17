@@ -2,12 +2,13 @@ mod preview;
 mod protected;
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, RawQuery, State};
+use axum::extract::{ConnectInfo, RawQuery, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{
     CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, LOCATION, X_CONTENT_TYPE_OPTIONS,
 };
-use axum::response::IntoResponse;
+use axum::middleware::{Next, from_fn};
+use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use futures_util::stream;
 use milestones_contracts::{
@@ -23,7 +24,9 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
+use crate::BrowserRequest;
 use crate::config::AppState;
+use crate::routes::OWNER_HEADER;
 use crate::routes::input::{BackupId, record_id};
 use crate::storage::backups::Exporter;
 
@@ -33,6 +36,26 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(preview::router())
         .routes(routes!(status))
         .routes(routes!(download, encrypted))
+        .route_layer(from_fn(check_owner))
+}
+
+// A different tab can switch the session cookie after Settings opens.
+// RSAuth established the caller. The browser can only narrow that identity.
+async fn check_owner(caller: Caller, request: Request, next: Next) -> Result<Response, HttpError> {
+    if request.extensions().get::<BrowserRequest>().is_some()
+        && !request
+            .headers()
+            .get_all(OWNER_HEADER)
+            .iter()
+            .eq([caller.user_id.to_string().as_str()])
+    {
+        return Err(HttpError::Status {
+            status: StatusCode::PRECONDITION_FAILED,
+            message: "The signed-in account has changed. Check your account and try again.",
+            code: "ACCOUNT_CHANGED",
+        });
+    }
+    Ok(next.run(request).await)
 }
 
 fn exporter(state: &AppState, query: Option<String>) -> Result<&Exporter, HttpError> {

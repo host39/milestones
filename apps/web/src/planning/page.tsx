@@ -3,6 +3,7 @@ import type { UserResponse } from "@rsauth/contracts";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { readAppearance, saveAppearance, useAppearance } from "@web/planning/appearance";
+import { Backup, type BackupAccess } from "@web/planning/backup";
 import { usePlanningChanges } from "@web/planning/changes";
 import { Comparison, readTaskSelection } from "@web/planning/comparison";
 import {
@@ -112,19 +113,41 @@ function Settings({
   account,
   appearance,
   setAppearance,
-  verified,
+  backup,
   close,
 }: Pick<Props, "account"> & {
   appearance: AppearanceSettings;
   setAppearance: (settings: AppearanceSettings) => void;
-  verified: boolean;
+  backup: BackupAccess;
   close: () => void;
 }) {
+  const [mode, setMode] = useState<"export" | "import">();
+  const verified = backup.connection.phase === "verified";
+  if (mode)
+    return (
+      <Backup
+        {...backup}
+        owner={account.id}
+        username={account.username}
+        mode={mode}
+        close={() => setMode(undefined)}
+      />
+    );
   return (
     <Modal title="Settings" variant="small-dialog" close={close}>
       <div className="dialog-form">
         {verified && <AccountDetails account={account} />}
         <Appearance data={appearance} save={setAppearance} />
+        {verified && (
+          <>
+            <button type="button" className="control" onClick={() => setMode("export")}>
+              Download Backup
+            </button>
+            <button type="button" className="control" onClick={() => setMode("import")}>
+              Import Backup
+            </button>
+          </>
+        )}
         <button
           type="button"
           className="primary"
@@ -423,7 +446,16 @@ function Page({
           account={account}
           appearance={appearance}
           setAppearance={setAppearance}
-          verified={connection.phase === "verified"}
+          backup={{
+            projects,
+            connection,
+            getConnection,
+            refresh,
+            expire: () => {
+              close();
+              expire();
+            },
+          }}
           close={close}
         />
       )}
