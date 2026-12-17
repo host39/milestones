@@ -11,6 +11,8 @@ mod iterations;
 mod numbers;
 #[path = "view_order/sort.rs"]
 mod sort;
+#[path = "view_order/wip.rs"]
+mod wip;
 
 use std::sync::Arc;
 
@@ -499,6 +501,7 @@ macro_rules! verify {
         $store.exhausted_gap(plan).await?;
         $store.board().await?;
         $store.column_moves().await?;
+        $store.wip_counts().await?;
         $store.scope().await?;
         $store.leaves().await?;
         $store.race().await?;

@@ -10,6 +10,7 @@ mod project;
 mod record;
 mod task;
 mod view;
+mod wip;
 
 pub use crate::domains::hierarchy::entities::activity::{Activity, ActivityAction};
 pub use crate::domains::hierarchy::entities::conversion::{
@@ -36,6 +37,9 @@ pub use crate::domains::hierarchy::entities::task::{
 };
 pub use crate::domains::hierarchy::entities::view::{
     NewView, ProjectView, ViewChange, ViewLayout, ViewPatch,
+};
+pub use crate::domains::hierarchy::entities::wip::{
+    MAX_WIP_COLUMNS, MAX_WIP_ITEMS, WipLane, WipLimit,
 };
 use crate::{DomainError, DomainResult};
 

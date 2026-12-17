@@ -333,6 +333,21 @@ async fn views(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> 
         });
         insert.build().execute(&mut **tx).await?;
     }
+    for batch in data.wip_limits.chunks(BATCH) {
+        let mut insert = QueryBuilder::<Postgres>::new(
+            "INSERT INTO board_wip_limits (owner_id,project_id,view_id,lane_kind,lane_id,max_items) ",
+        );
+        insert.push_values(batch, |mut row, entry| {
+            let (kind, id) = entry.limit.lane.key();
+            row.push_bind(owner)
+                .push_bind(entry.project)
+                .push_bind(entry.view)
+                .push_bind(kind)
+                .push_bind(id)
+                .push_bind(i64::from(entry.limit.max_items));
+        });
+        insert.build().execute(&mut **tx).await?;
+    }
     for batch in data.ranks.chunks(BATCH) {
         let mut insert = QueryBuilder::<Postgres>::new(
             "INSERT INTO view_task_order (owner_id,project_id,view_id,task_id,rank) ",

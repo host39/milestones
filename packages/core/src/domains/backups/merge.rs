@@ -8,8 +8,14 @@ use uuid::Uuid;
 use crate::{
     Attachment, AttachmentTarget, Dependency, DependencyId, FieldOption, FieldType, FieldValue,
     Goal, Iteration, Label, LabelAssignment, Progress, ProjectField, ProjectHeader, ProjectView,
-    Record, TaskStatus, WorkHeader, WorkParent,
+    Record, TaskStatus, WipLane, WipLimit, WorkHeader, WorkParent,
 };
+
+pub struct BackupWipLimit {
+    pub project: Uuid,
+    pub view: Uuid,
+    pub limit: WipLimit,
+}
 
 pub struct BackupRank {
     pub project: Uuid,
@@ -100,6 +106,7 @@ pub struct MergeDraft {
     pub goals: Vec<Goal>,
     pub projects: Vec<ProjectHeader>,
     pub views: Vec<ProjectView>,
+    pub wip_limits: Vec<BackupWipLimit>,
     pub fields: BTreeMap<Uuid, BackupField>,
     pub work: Vec<(WorkParent, WorkHeader)>,
     pub labels: Vec<Label>,
@@ -223,6 +230,7 @@ impl MergeDraft {
         self.validate_fields(&projects, &tasks)?;
         self.validate_view_sources()?;
         self.validate_view_filters()?;
+        self.validate_wip_limits()?;
         self.validate_resources(&projects)?;
         let mut seen = HashSet::new();
         for rank in &self.ranks {
@@ -314,6 +322,43 @@ impl MergeDraft {
                     return None;
                 }
             }
+        }
+        Some(())
+    }
+
+    fn validate_wip_limits(&self) -> Option<()> {
+        let views: HashMap<_, _> = self.views.iter().map(|view| (view.id(), view)).collect();
+        let mut groups = HashMap::<Uuid, Vec<WipLimit>>::new();
+        for entry in &self.wip_limits {
+            let view = views.get(&entry.view)?;
+            let selected = view.board_column_field_id();
+            view.require_board().ok()?;
+            let lane = entry.limit.lane;
+            if view.project_id() != entry.project || !lane.supports(selected.is_some()) {
+                return None;
+            }
+            let valid_lane = match lane {
+                WipLane::SingleSelect(id) => self
+                    .fields
+                    .get(&selected?)?
+                    .options
+                    .iter()
+                    .any(|option| option.id == id),
+                WipLane::Iteration(id) => self
+                    .fields
+                    .get(&selected?)?
+                    .iterations
+                    .iter()
+                    .any(|item| item.id == id),
+                _ => true,
+            };
+            if !valid_lane {
+                return None;
+            }
+            groups.entry(entry.view).or_default().push(entry.limit);
+        }
+        for limits in groups.values_mut() {
+            WipLimit::validate(limits).ok()?;
         }
         Some(())
     }

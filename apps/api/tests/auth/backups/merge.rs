@@ -63,10 +63,31 @@ async fn fixture(owner: &Client<'_>) -> String {
         )
         .await;
     assert_eq!(selected.status, StatusCode::OK, "{}", selected.body);
+    board_limits(owner, &board).await;
     roadmap_dates(owner, &project).await;
     let file = upload(owner, &format!("{leaf}/attachments"), "photo.png", IMAGE).await;
     assert_eq!(file.status, StatusCode::CREATED);
     file.headers[LOCATION].to_str().unwrap().to_owned()
+}
+
+async fn board_limits(owner: &Client<'_>, board: &str) {
+    let path = format!("{board}/wip-limits");
+    let before = owner.get(&path).await;
+    assert_eq!(before.status, StatusCode::OK);
+    assert_eq!(before.body, json!({"total":0,"items":[]}));
+    let input = json!({"limits":[{"lane":{"kind":"unassigned"},"maxItems":0}]});
+    let tag = before.headers[ETAG].to_str().unwrap();
+    let saved = owner.write("PUT", &path, Some(tag), input.clone()).await;
+    assert_eq!(saved.status, StatusCode::NO_CONTENT, "{}", saved.body);
+    let stale = owner.write("PUT", &path, Some(tag), input).await;
+    assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED);
+    let after = owner.get(&path).await;
+    assert_eq!(
+        after.body,
+        json!({"total":1,"items":[
+            {"lane":{"kind":"unassigned"},"maxItems":0,"count":0,"warning":false}
+        ]})
+    );
 }
 
 async fn roadmap_dates(owner: &Client<'_>, project: &str) {
@@ -704,6 +725,13 @@ async fn merge_preserves_records_relations_history_and_search(
         .find(|field| field["fieldType"] == "single_select")
         .expect("re-exported field");
     assert_eq!(board["boardColumnFieldId"], team["id"]);
+    assert_eq!(
+        rows["viewWipLimits"],
+        json!([{
+            "projectId": board["projectId"], "viewId": board["id"],
+            "laneKind": "unassigned", "laneId": null, "maxItems": 0
+        }])
+    );
     assert_reexported_roadmap(&rows);
     assert_eq!(rows, expected);
     tokio::fs::remove_dir_all(root).await?;

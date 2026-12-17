@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use milestones_core::{
     ColumnLane, DomainError, DomainResult, Edit, NewView, PaginatedResult, PaginationOptions,
     ProjectHeader, ProjectView, TaskFilter, TaskMove, ViewChange, ViewFilter, ViewRepository,
-    WorkHeader,
+    WipLimit, WorkHeader,
 };
 use sqlx::{Pool, Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
@@ -242,6 +242,9 @@ macro_rules! view_repository {
             async fn save(tx: &mut Transaction<'_, $db>, edit: Edit, view: &ProjectView) -> DomainResult<()> {
                 Self::save_record(tx, edit, view).await?;
                 if view.record().is_deleted() {
+                    sqlx::query(ordering::wip::CLEAR)
+                        .bind(edit.owner).bind(view.project_id()).bind(edit.id)
+                        .execute(&mut **tx).await.map_err(write_error)?;
                     sqlx::query("DELETE FROM view_task_order WHERE owner_id = $1 AND project_id = $2 AND view_id = $3")
                         .bind(edit.owner).bind(view.project_id()).bind(edit.id).execute(&mut **tx).await.map_err(write_error)?;
                 } else {
@@ -273,6 +276,25 @@ macro_rules! view_repository {
                 lane: ColumnLane,
             ) -> DomainResult<ProjectView> {
                 self.place_task(project, edit, movement, Some(lane)).await
+            }
+
+            async fn wip_status(
+                &self,
+                owner: Uuid,
+                project: Uuid,
+                view: Uuid,
+                filter: ViewFilter,
+            ) -> DomainResult<(i64, Vec<(WipLimit, u64)>)> {
+                self.read_wip(owner, project, view, filter).await
+            }
+
+            async fn replace_wip(
+                &self,
+                project: Uuid,
+                edit: Edit,
+                limits: Vec<WipLimit>,
+            ) -> DomainResult<i64> {
+                self.save_wip(project, edit, limits).await
             }
 
             async fn list(
@@ -365,6 +387,7 @@ macro_rules! view_repository {
                     .await
                     .map_err(write_error)?;
                 let checks_filter = matches!(&change, ViewChange::Update(patch) if patch.filter.is_some());
+                let previous_layout = view.layout();
                 let previous = [
                     view.board_column_field_id(), view.roadmap_start_field_id(), view.roadmap_end_field_id(),
                 ];
@@ -372,6 +395,14 @@ macro_rules! view_repository {
                 Self::validate_sources(&mut tx, edit.owner, &view, previous).await?;
                 if checks_filter {
                     Self::validate_number_fields(&mut tx, edit.owner, project, &view.parsed_filter()?).await?;
+                }
+                if !view.record().is_deleted()
+                    && (view.layout() != previous_layout || view.board_column_field_id() != previous[0])
+                    && sqlx::query_scalar::<_, bool>(ordering::wip::HAS_LIMITS)
+                        .bind(edit.owner).bind(project).bind(edit.id)
+                        .fetch_one(&mut *tx).await.map_err(write_error)?
+                {
+                    return Err(DomainError::business_rule("Clear WIP limits before changing columns or layout.", "WIP_LIMITS_IN_USE"));
                 }
                 if view.record().revision() != edit.expected_revision {
                     Self::save(&mut tx, edit, &view).await?;

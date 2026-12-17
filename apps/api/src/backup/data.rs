@@ -90,6 +90,10 @@ pub(super) const COLLECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "viewWipLimits",
+        &["projectId", "viewId", "laneKind", "laneId", "maxItems"],
+    ),
+    (
         "tasks",
         &[
             "projectId",
@@ -225,7 +229,7 @@ fn valid_field(collection: &str, key: &str, value: &Value) -> bool {
         "name" if collection == "fieldIterations" => value.is_null() || value.is_string(),
         "title" | "name" => value.as_str().is_some_and(|s| !s.trim().is_empty()),
         "archived" => value.is_boolean(),
-        "size" | "sortOrder" | "ordinal" | "durationDays" => value.as_u64().is_some(),
+        "maxItems" | "size" | "sortOrder" | "ordinal" | "durationDays" => value.as_u64().is_some(),
         "rank" => value.as_str().is_some_and(|s| s.parse::<i64>().is_ok()),
         "color" | "trackedMinutes" => value.is_null() || value.as_u64().is_some(),
         "estimatePoints" | "numberValue" => value.is_null() || value.is_number(),
@@ -256,7 +260,12 @@ impl State<'_> {
     fn validate(&mut self, name: &str, keys: &[&str], Fields(row): Fields) -> Option<()> {
         let record = !matches!(
             name,
-            "fieldOptions" | "fieldIterations" | "fieldValues" | "viewTaskOrder" | "activity"
+            "fieldOptions"
+                | "fieldIterations"
+                | "fieldValues"
+                | "viewTaskOrder"
+                | "viewWipLimits"
+                | "activity"
         );
         let common = if record { RECORD } else { &[] };
         if row.len() != common.len() + keys.len()
@@ -271,6 +280,7 @@ impl State<'_> {
                         key.as_str(),
                         "parentId"
                             | "goalId"
+                            | "laneId"
                             | "optionId"
                             | "iterationId"
                             | "boardColumnFieldId"

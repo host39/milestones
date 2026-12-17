@@ -166,6 +166,11 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
+        name: "board_wip_limits",
+        summary: "Per-view warning limits for configured Board columns",
+        omitted_columns: &[],
+    },
+    TableDoc {
         name: "view_task_order",
         summary: "Manual task positions within a saved project view",
         omitted_columns: &[],

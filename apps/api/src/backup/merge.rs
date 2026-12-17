@@ -6,17 +6,17 @@ use std::io::{Read, Seek};
 use jiff::civil::Date;
 use milestones_core::{
     Attachment, AttachmentFields, AttachmentTarget, BackupEvent, BackupField, BackupRank,
-    BackupTombstone, Dependency, DependencyId, Estimate, FieldOption, Goal, Label, LabelAssignment,
-    LabelFields, LabelScope, MergeDraft, MergePlan, Presentation, Priority, ProjectField,
-    ProjectFields, ProjectHeader, ProjectStatus, ProjectView, Record, Schedule, SortDirection,
-    TaskDetails, TaskSort, TaskSortField, TaskStatus, ViewLayout, ViewSort, WorkFields, WorkHeader,
-    WorkParent, WorkScope,
+    BackupTombstone, BackupWipLimit, Dependency, DependencyId, Estimate, FieldOption, Goal, Label,
+    LabelAssignment, LabelFields, LabelScope, MergeDraft, MergePlan, Presentation, Priority,
+    ProjectField, ProjectFields, ProjectHeader, ProjectStatus, ProjectView, Record, Schedule,
+    SortDirection, TaskDetails, TaskSort, TaskSortField, TaskStatus, ViewLayout, ViewSort,
+    WorkFields, WorkHeader, WorkParent, WorkScope,
 };
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::backup::data::{COLLECTIONS, Fields, id};
-use crate::backup::fields::{kind, parse_iteration, parse_value};
+use crate::backup::fields::{kind, parse_iteration, parse_value, parse_wip};
 use crate::backup::{Preview, PreviewError as Error, checked};
 
 type Row = BTreeMap<String, Value>;
@@ -35,6 +35,7 @@ pub(crate) fn plan(
         "fieldIterations",
         "fieldValues",
         "views",
+        "viewWipLimits",
         "tasks",
         "viewTaskOrder",
         "activity",
@@ -119,6 +120,11 @@ fn append(
             field_data(field, name, row)?;
         }
         "views" => draft.views.push(view(owner, row)?),
+        "viewWipLimits" => draft.wip_limits.push(BackupWipLimit {
+            project: id(row["projectId"].as_str()?)?,
+            view: id(row["viewId"].as_str()?)?,
+            limit: parse_wip(row)?,
+        }),
         "tasks" => {
             let (parent, item) = work(owner, row)?;
             parents.insert(item.id(), parent);
