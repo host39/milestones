@@ -15,9 +15,9 @@ import {
   watch,
 } from "@web/android/api";
 import { StatusBoard, useBoardMove } from "@web/android/board";
+import { DetailsEditor } from "@web/android/details";
 import { AddButton, QuickAdd, useQuickAdd } from "@web/android/quick-add";
 import { ProjectRoadmap, RoadmapEditor, useRoadmapDates } from "@web/android/roadmap";
-import { StatusEditor } from "@web/android/status";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { ConnectionStatus } from "@web/planning/connection";
@@ -385,6 +385,14 @@ function useReaderPage({
       mounted.current = undefined;
     };
   }, [account]);
+  const sessionError = useCallback(
+    (error: unknown) => {
+      if (!needsSession(error)) return false;
+      if (mounted.current === account) recheck();
+      return true;
+    },
+    [account, recheck]
+  );
   useEffect(() => {
     if (connected && !unavailable)
       return watch(
@@ -425,9 +433,7 @@ function useReaderPage({
       },
       (error: unknown) => {
         // Native may have cleared this session even after we stopped reading.
-        if (mounted.current !== account) return;
-        if (needsSession(error)) return recheck();
-        if (!active) return;
+        if (sessionError(error) || !active || mounted.current !== account) return;
         failures.current++;
         setSnapshot({ account, selection, page: null, large: code(error) === "LARGE" });
       }
@@ -435,7 +441,7 @@ function useReaderPage({
     return () => {
       active = false;
     };
-  }, [account, editing, moving, online, recheck, select, selection, verified]);
+  }, [account, editing, moving, online, select, selection, sessionError, verified]);
 
   // Keep the view mounted during reloads to preserve scroll and focus.
   const savedView =
@@ -454,6 +460,7 @@ function useReaderPage({
         ? snapshot.page
         : page,
     ready: connected && canCreate(page, dirty),
+    sessionError,
     unavailable,
     savedView,
     currentRoadmap,
@@ -474,7 +481,7 @@ function TaskCards({ page, edit }: { page?: Page | null; edit: (task: Edit) => v
             <button
               type="button"
               className="control"
-              aria-label={`Edit Status for ${row.title}, ${taskStatus[row.status]}`}
+              aria-label={`Edit Task Details for ${row.title}, ${taskStatus[row.status]}`}
               onClick={() => edit({ project: page.project, task: row })}
             >
               <StatusPill status={taskStatus[row.status]} />
@@ -714,18 +721,19 @@ function Reader({
   const add = useQuickAdd(selection, refreshPage);
   const { project, goal, goals } = selection;
   const verified = !checking;
-  const { page, ready, unavailable, savedView, currentRoadmap, large, busy } = useReaderPage({
-    moving,
-    account,
-    selection,
-    select,
-    verified,
-    online,
-    editing: Boolean(editing),
-    drafting: Boolean(editing) || add.taskDraft,
-    recheck,
-    verify,
-  });
+  const { page, ready, unavailable, savedView, currentRoadmap, large, busy, sessionError } =
+    useReaderPage({
+      moving,
+      account,
+      selection,
+      select,
+      verified,
+      online,
+      editing: Boolean(editing),
+      drafting: Boolean(editing) || add.taskDraft,
+      recheck,
+      verify,
+    });
   const title = project?.title ?? goal?.title ?? (goals ? "Goals" : "Projects");
   function refreshPage() {
     if (online) select((current) => ({ ...current, notice: undefined }));
@@ -800,13 +808,13 @@ function Reader({
         />
       )}
       {editing && (
-        <StatusEditor
+        <DetailsEditor
           account={account}
           project={editing.project}
           initial={editing.task}
           network={network}
           verified={verified}
-          recheck={recheck}
+          sessionError={sessionError}
           close={() => {
             edit(undefined);
             refreshPage();

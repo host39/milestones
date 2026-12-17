@@ -32,7 +32,7 @@ type Command =
   | "projects"
   | "tasks"
   | "task"
-  | "status"
+  | "patch"
   | "create"
   | "create_goal"
   | "create_project"
@@ -112,6 +112,18 @@ const task = z.strictObject({
   revision: taskSchema.shape.revision,
 });
 export type Task = z.infer<typeof task>;
+const details = z.strictObject({
+  id: taskSchema.shape.id,
+  revision: taskSchema.shape.revision,
+  title: taskSchema.shape.title,
+  description: taskSchema.shape.description,
+  priority: taskSchema.shape.priority,
+  status: taskSchema.shape.status,
+});
+export type TaskDetails = z.infer<typeof details>;
+export const detailFields = ["title", "description", "priority", "status"] as const;
+export type DetailField = (typeof detailFields)[number];
+export type Draft = Pick<TaskDetails, DetailField>;
 const tasks = listResponseSchema(task);
 
 const summary = viewSchema.pick({ id: true, projectId: true, title: true }).strict();
@@ -327,23 +339,24 @@ async function createTask({ origin, owner }: Account, project: string, title: st
 export async function taskDetails(
   { origin, owner }: Account,
   project: string,
-  current: Task,
-  status?: Task["status"]
+  current: Pick<Task, "id" | "revision">,
+  changes?: Partial<Draft>
 ) {
   const args = { origin, owner, project, task: current.id };
-  const result =
-    status === undefined
+  if (changes) patchTaskRequestSchema.parse(changes);
+  const latest = details.parse(
+    changes === undefined
       ? await invoke("plugin:reader|task", args)
-      : await invoke("plugin:reader|status", {
-          ...args,
-          revision: current.revision,
-          ...patchTaskRequestSchema.parse({ status }),
-        });
-  const latest = task.parse(result);
+      : await invoke("plugin:reader|patch", { ...args, revision: current.revision, patch: changes })
+  );
+  if (latest.id !== current.id || BigInt(latest.revision) < BigInt(current.revision))
+    throw new Error();
   if (
-    latest.id !== current.id ||
-    BigInt(latest.revision) < BigInt(current.revision) ||
-    (status !== undefined && (latest.status !== status || latest.revision === current.revision))
+    changes &&
+    (latest.revision === current.revision ||
+      detailFields.some(
+        (field) => changes[field] !== undefined && changes[field] !== latest[field]
+      ))
   )
     throw new Error();
   return latest;

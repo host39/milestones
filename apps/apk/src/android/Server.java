@@ -269,14 +269,14 @@ final class Server {
         }
     }
 
-    Reply task(Session session, String project, String task, String revision, String status)
+    Reply task(Session session, String project, String task, String revision, String patch)
             throws IOException {
-        if (session == null || (revision == null) != (status == null))
+        if (session == null || (revision == null) != (patch == null))
             throw new Failure("INVALID");
         URL target = URI.create(origin + "/api" + tasks(Route.TASK, project) + "/" + id(task)).toURL();
-        if (status == null) return send(target, Route.TASK, session, null, null);
-        if (!status.matches("todo|inProgress|done")) throw new Failure("INVALID");
-        return send(target, Route.TASK, session, "{\"status\":\"" + status + "\"}", tag(revision));
+        if (patch != null && patch.getBytes(StandardCharsets.UTF_8).length > 64 * 1024)
+            throw new Failure("INVALID");
+        return send(target, Route.TASK, session, patch, revision == null ? null : tag(revision));
     }
 
     private void configure(HttpsURLConnection http, Session session, boolean stream) throws Failure {

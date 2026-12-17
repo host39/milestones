@@ -11,6 +11,7 @@ import { ConnectionStatus, type PlanningWriteAccess } from "@web/planning/connec
 import { unauthorized, type usePlanning } from "@web/planning/data";
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { Subtasks } from "@web/planning/subtasks";
+import { TaskChoices } from "@web/planning/task-choices";
 import { Modal } from "@web/workspace/controls";
 import { type FormEvent, type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
 
@@ -471,40 +472,7 @@ function TaskFields({
         value={draft.title}
         onChange={(event) => update("title", event.currentTarget.value)}
       />
-      {!dateOnly && (
-        <>
-          <label>
-            Status
-            <select
-              value={draft.status}
-              onChange={(event) =>
-                update("status", taskSchema.shape.status.parse(event.currentTarget.value))
-              }
-            >
-              {Object.entries(taskStatus).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Priority
-            <select
-              value={draft.priority}
-              onChange={(event) =>
-                update("priority", taskSchema.shape.priority.parse(event.currentTarget.value))
-              }
-            >
-              {Object.entries(taskPriority).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </>
-      )}
+      {!dateOnly && <TaskChoices draft={draft} update={update} />}
       {(["start", "end"] as const).map((field) => (
         <label key={field}>
           {labels[field]}

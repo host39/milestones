@@ -218,10 +218,14 @@ test("Android drops denied data and ignores a late task page after sign-out", as
 
 const scope = { origin, owner, project: project.id, task: task.id };
 
+function details({ id, title, status, revision } = task) {
+  return { id, title, status, revision, description: "Check the timetable", priority: "medium" };
+}
+
 async function openEditor(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: /Lisbon/ }).click();
-  await page.getByRole("button", { name: /Edit Status for Book the train/ }).click();
+  await page.getByRole("button", { name: /Edit Task Details for Book the train/ }).click();
   const dialog = page.getByRole("dialog", { name: "Task Details" });
   const status = dialog.getByRole("combobox", { name: "Status" });
   const save = dialog.getByRole("button", { name: "Save Changes" });
@@ -245,22 +249,22 @@ test("Android reviews a conflict and only saves the draft on explicit confirmati
         return { items: [project], total: 1 };
       case "plugin:reader|tasks":
         return { items: [current], total: 1 };
-      case "plugin:reader|status":
+      case "plugin:reader|patch":
         writes.push(args);
         if (writes.length === 1) return { code: "CONFLICT", message: "private details" };
         await delayed.promise;
         current = { ...current, status: "done", revision: "9007199254740995" };
-        return current;
+        return details(current);
       case "plugin:reader|task":
         expect(args).toEqual(scope);
-        if (!writes.length) return current;
+        if (!writes.length) return details(current);
         current = {
           ...current,
           title: "Book tickets",
           status: "todo",
           revision: "9007199254740994",
         };
-        return current;
+        return details(current);
       default:
         throw new Error(name);
     }
@@ -283,9 +287,9 @@ test("Android reviews a conflict and only saves the draft on explicit confirmati
   await expect(status).toBeDisabled();
   await refresh.click();
   await expect(dialog.getByRole("status")).toContainText("Todo");
-  await expect(dialog.getByRole("heading", { name: "Book tickets" })).toBeVisible();
+  await expect(dialog.getByRole("textbox", { name: "Task Title" })).toHaveValue("Book tickets");
   await expect(status).toHaveValue("done");
-  expect(writes).toEqual([{ ...scope, status: "done", revision: task.revision }]);
+  expect(writes).toEqual([{ ...scope, patch: { status: "done" }, revision: task.revision }]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
   await save.click();
@@ -295,12 +299,93 @@ test("Android reviews a conflict and only saves the draft on explicit confirmati
   delayed.resolve();
   await expect(dialog).toHaveCount(0);
   await expect(
-    page.getByRole("button", { name: /Edit Status for Book tickets, Done/ })
+    page.getByRole("button", { name: /Edit Task Details for Book tickets, Done/ })
   ).toBeVisible();
   expect(writes).toEqual([
-    { ...scope, status: "done", revision: task.revision },
-    { ...scope, status: "done", revision: "9007199254740994" },
+    { ...scope, patch: { status: "done" }, revision: task.revision },
+    { ...scope, patch: { status: "done" }, revision: "9007199254740994" },
   ]);
+});
+
+test("Android edits all four fields and verifies an uncertain save without replay", async ({
+  page,
+}) => {
+  const writes: object[] = [];
+  let current = details();
+  const patch = { title: "Reserve tickets", description: "", priority: "urgent", status: "done" };
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        return { items: [task], total: 1 };
+      case "plugin:reader|task":
+        expect(args).toEqual(scope);
+        return current;
+      case "plugin:reader|patch":
+        writes.push(args);
+        current = { ...current, ...patch, revision: "9007199254740994" };
+        return { code: "UNAVAILABLE" };
+      default:
+        throw new Error(name);
+    }
+  });
+  const { dialog, save, refresh } = await openEditor(page);
+  const title = dialog.getByRole("textbox", { name: "Task Title" });
+  const description = dialog.getByRole("textbox", { name: "Description" });
+  const priority = dialog.getByRole("combobox", { name: "Priority" });
+  await expect(title).toHaveValue(task.title);
+  await expect(description).toHaveValue("Check the timetable");
+  await expect(priority).toHaveValue("medium");
+  await title.fill(" ");
+  await save.click();
+  await expect(dialog.getByRole("alert")).toContainText("Enter a title");
+  expect(writes).toEqual([]);
+  await title.fill("  Reserve tickets  ");
+  await description.fill("");
+  await priority.selectOption("urgent");
+  await save.click();
+  await expect(dialog.getByRole("alert")).toContainText("Couldn’t confirm the save");
+  await refresh.click();
+  await expect(dialog.getByRole("status")).toContainText("Your edits are already saved.");
+  await expect(save).toBeDisabled();
+  expect(writes).toEqual([{ ...scope, revision: task.revision, patch }]);
+});
+
+test("Android hides an offline snapshot when a cancelled details read clears the session", async ({
+  page,
+}) => {
+  const pending = Promise.withResolvers<{ code: string }>();
+  let reading = false;
+  await bridge(page, (name) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        return { items: [task], total: 1 };
+      case "plugin:reader|task":
+        reading = true;
+        return pending.promise;
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: /Lisbon/ }).click();
+  await page.getByRole("button", { name: /Edit Task Details for Book the train/ }).click();
+  await expect.poll(() => reading).toBe(true);
+  await page.context().setOffline(true);
+  const dialog = page.getByRole("dialog", { name: "Task Details" });
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText(task.title)).toBeVisible();
+  pending.resolve({ code: "DENIED" });
+  await expect(page.getByText(task.title)).toHaveCount(0);
+  await expect(page.getByText(account.displayName)).toHaveCount(0);
 });
 
 test("Android requires review for an invalid save response and drops a denied session", async ({
@@ -317,11 +402,13 @@ test("Android requires review for an invalid save response and drops a denied se
         return { items: [project], total: 1 };
       case "plugin:reader|tasks":
         return { items: [task], total: 1 };
-      case "plugin:reader|status":
+      case "plugin:reader|patch":
         writes++;
-        return { ...task, id: project.id, status: "done", revision: "9007199254740994" };
+        return { ...details(), id: project.id, status: "done", revision: "9007199254740994" };
       case "plugin:reader|task":
-        if (++reads === 1) return { ...task, revision: 1 };
+        reads++;
+        if (reads === 1) return details();
+        if (reads === 2) return { ...details(), revision: 1 };
         signedIn = false;
         return { code: "DENIED" };
       default:
@@ -354,13 +441,13 @@ test("Android hides edits during foreground checks and keeps an uncertain save f
         return { items: [project], total: 1 };
       case "plugin:reader|tasks":
         return { items: [task], total: 1 };
-      case "plugin:reader|status":
+      case "plugin:reader|patch":
         writes++;
         return pending.promise;
       case "plugin:reader|task":
         expect(args).toEqual(scope);
         reviews++;
-        return task;
+        return details();
       default:
         throw new Error(name);
     }
@@ -390,7 +477,7 @@ test("Android hides edits during foreground checks and keeps an uncertain save f
   await expect(save).toHaveCount(0);
   await refresh.click();
   await expect(save).toBeEnabled();
-  expect(reviews).toBe(1);
+  expect(reviews).toBe(2);
   expect(writes).toBe(1);
 
   const last = await foreground();
@@ -414,6 +501,8 @@ for (const change of [{ owner: project.id }, { origin: "https://second.example.c
           return { items: [project], total: 1 };
         case "plugin:reader|tasks":
           return { items: [task], total: 1 };
+        case "plugin:reader|task":
+          return details();
         default:
           throw new Error(name);
       }
@@ -502,7 +591,8 @@ test("Android defers live page reads through a draft, background verification an
       reads++;
       return { items: [latest], total: 1 };
     }
-    if (name === "plugin:reader|status") {
+    if (name === "plugin:reader|task") return details(latest);
+    if (name === "plugin:reader|patch") {
       writes.push(args);
       return pending.promise;
     }
@@ -535,7 +625,7 @@ test("Android defers live page reads through a draft, background verification an
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByRole("heading", { name: latest.title })).toBeVisible();
   expect(reads).toBe(2);
-  expect(writes).toEqual([{ ...scope, status: "done", revision: task.revision }]);
+  expect(writes).toEqual([{ ...scope, patch: { status: "done" }, revision: task.revision }]);
 });
 
 test("Android keeps manual refresh available after a rejected channel binding", async ({
@@ -566,6 +656,7 @@ test("Android keeps the draft when the stream alone is denied and stops reconnec
     if (name === "plugin:reader|restore") return ++restores === 1 ? account : check.promise;
     if (name === "plugin:reader|projects") return { items: [project], total: 1 };
     if (name === "plugin:reader|tasks") return { items: [latest], total: 1 };
+    if (name === "plugin:reader|task") return details(latest);
     throw new Error(name);
   });
   const { dialog, status, save } = await openEditor(page);
@@ -1347,7 +1438,7 @@ test("Android freezes visible projects and tasks and verifies before resuming a 
   await expect(add).toBeEnabled();
   await context.setOffline(true);
   await expect(page.getByRole("heading", { name: task.title })).toBeVisible();
-  await expect(page.getByRole("button", { name: /Edit Status/ })).toBeDisabled();
+  await expect(page.getByRole("button", { name: /Edit Task Details/ })).toBeDisabled();
   await expect(add).toBeDisabled();
   await context.setOffline(false);
   await expect(page.getByRole("status")).toContainText("Checking");
