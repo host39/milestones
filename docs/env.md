@@ -19,7 +19,7 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `HOST` | No | `127.0.0.1` | Bind address (`0.0.0.0` in containers) |
 | `PORT` | No | `3000` | HTTP port |
 | `LOG_LEVEL` | No | `info` | `debug`, `info`, `warn`, or `error` |
-| `CORS_ALLOWED_ORIGINS` | No | none | Comma-separated hostnames (`app.example.com`) or suffixes (`.example.com`) browsers may call from. Localhost is always allowed in `local` |
+| `CORS_ALLOWED_ORIGINS` | No | none | Comma-separated canonical HTTPS origins (`https://app.example.com:8443`), hostnames (`app.example.com`), or hostname suffixes (`.example.com`). Localhost and `127.0.0.1` are allowed in `local` |
 | `WEB_ORIGIN` | No | unset | Exact HTTPS origin for the browser API, for example `https://app.example.com` |
 | `WEB_ROOT` | No | `/usr/local/share/milestones/web` in the container, unset otherwise | Absolute path to the directory containing the built web app and its `index.html`. Read by the long-running `server` |
 | `DB_HOST` | Yes | none | Postgres host |
@@ -55,6 +55,8 @@ Both read the `DB_*` variables above, plus:
 | `SEED_DIR` | No | `packages/database/seed` | Root folder that holds seed folders |
 | `SEED_SKIP_IF_POPULATED` | No | none | `1` enables `SEED_SKIP_QUERY` |
 | `SEED_SKIP_QUERY` | No | none | SQL returning one boolean; `true` skips seed |
+
+An exact CORS origin includes the scheme, hostname, and any non-default port. Use lowercase hostnames and omit credentials, paths, queries, and fragments. A hostname or suffix rule allows either HTTP or HTTPS on any port for the matching hosts.
 
 ## Authentication
 
