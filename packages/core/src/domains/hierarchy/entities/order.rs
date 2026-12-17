@@ -1,8 +1,76 @@
+use jiff::civil::Date;
 use uuid::Uuid;
 
 use crate::{
-    DomainError, DomainResult, Edit, ProjectHeader, ProjectView, Record, TaskStatus, ViewLayout,
+    DomainError, DomainResult, Edit, ProjectHeader, ProjectView, Record, Schedule, TaskStatus,
+    ViewLayout, WorkHeader,
 };
+
+/// Both endpoints come from the locked Roadmap, never from caller-supplied field IDs.
+#[derive(Clone, Copy, Debug)]
+pub struct RoadmapEdit {
+    pub task_id: Uuid,
+    pub task_revision: i64,
+    pub start: Option<Date>,
+    pub end: Option<Date>,
+}
+
+impl RoadmapEdit {
+    pub fn task_edit(self, edit: Edit) -> Edit {
+        Edit {
+            id: self.task_id,
+            expected_revision: self.task_revision,
+            ..edit
+        }
+    }
+
+    /// Validate the visible range and return the resulting ordinary task schedule.
+    pub fn resolve(
+        self,
+        project: &ProjectHeader,
+        view: &ProjectView,
+        edit: Edit,
+        task: &WorkHeader,
+    ) -> DomainResult<Schedule> {
+        if project.id() != view.project_id() {
+            return Err(DomainError::not_found("View", edit.id.to_string()));
+        }
+        project.require_view_edit(edit.owner)?;
+        view.record().checked(edit, false)?;
+        let task_edit = self.task_edit(edit);
+        task.record().checked(task_edit, false)?;
+        if view.layout() != ViewLayout::Roadmap {
+            return Err(DomainError::business_rule(
+                "Choose a Roadmap to edit dates.",
+                "ROADMAP_REQUIRED",
+            ));
+        }
+        Schedule::new(self.start, self.end)?;
+        let start = view.roadmap_start_field_id();
+        let end = view.roadmap_end_field_id();
+        if start.is_some() && start == end && self.start != self.end {
+            return Err(DomainError::validation(
+                "Use the same date for both ends of a single date field.",
+            )
+            .with_field("end"));
+        }
+        let current = task.fields().details.schedule;
+        let next = Schedule::new(
+            if start.is_some() {
+                current.start()
+            } else {
+                self.start
+            },
+            if end.is_some() {
+                current.end()
+            } else {
+                self.end
+            },
+        )?;
+        task.record().checked(task_edit, current != next)?;
+        Ok(next)
+    }
+}
 
 const GAP: i64 = 1 << 20;
 

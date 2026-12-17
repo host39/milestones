@@ -2,10 +2,13 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::http::header::{ETAG, LOCATION};
 use milestones_database::DbPool;
+use milestones_middleware::VIEW_REVISION_HEADER;
 use serde_json::{Value, json};
 
 use crate::resources::{Client, FIRST, failure, guarded, sessions};
-use crate::tasks::{SECOND, THIRD, conditional_writes, create_item, invalid_requests, project};
+use crate::tasks::{
+    FOURTH, SECOND, THIRD, conditional_writes, create_item, invalid_requests, project,
+};
 use crate::{data, projects};
 
 pub const COLLECTION: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/views";
@@ -361,6 +364,7 @@ async fn roadmap_date_sources_patch_independently(pool: DbPool) {
     assert_eq!(selected.headers[ETAG], SECOND);
     assert_eq!(selected.body["data"]["roadmapStartFieldId"], start);
     assert_eq!(selected.body["data"]["roadmapEndFieldId"], end);
+    edit_roadmap_dates(&owner, &project, &path, start, end).await;
 
     let cleared = owner
         .write(
@@ -476,4 +480,59 @@ async fn assert_column_move(
     let selected = owner.get(&format!("{task}/fields/{field_id}")).await;
     assert_eq!(selected.headers[ETAG], THIRD);
     assert!(selected.body["data"].is_null());
+}
+
+async fn edit_roadmap_dates(owner: &Client<'_>, project: &str, view: &str, start: &str, end: &str) {
+    let (task, created) = create_item(
+        owner,
+        &format!("{project}/tasks"),
+        FOURTH,
+        json!({"title":"Launch plan"}),
+    )
+    .await;
+    let path = format!("{view}/tasks/{}/dates", data(&created, "id"));
+    let input = json!({"taskRevision":"1","start":"2028-02-29","end":"2028-03-02"});
+    for invalid in [
+        json!({"taskRevision":"1","start":null}),
+        json!({"taskRevision":1,"start":null,"end":null}),
+        json!({"taskRevision":"1","start":"2027-02-29","end":null}),
+        json!({"taskRevision":"1","start":null,"end":null,"fieldId":start}),
+    ] {
+        assert_eq!(
+            owner
+                .write("PUT", &path, Some(SECOND), invalid)
+                .await
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        owner.write("PUT", &path, None, input.clone()).await.status,
+        StatusCode::PRECONDITION_REQUIRED
+    );
+    failure(
+        &owner.write("PUT", &path, Some(FIRST), input.clone()).await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    let edited = owner.write("PUT", &path, Some(SECOND), input.clone()).await;
+    assert_eq!(edited.status, StatusCode::OK);
+    assert_eq!(edited.headers[VIEW_REVISION_HEADER], "2");
+    assert_eq!(edited.body["data"]["taskRevision"], "2");
+    for (field, key) in [(start, "start"), (end, "end")] {
+        assert_eq!(edited.body["data"][key], input[key]);
+        let value = owner.get(&format!("{task}/fields/{field}")).await;
+        assert_eq!(value.headers[ETAG], SECOND);
+        assert_eq!(value.body["data"]["value"], input[key]);
+    }
+    failure(
+        &owner.write("PUT", &path, Some(SECOND), input).await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    let clear = json!({"taskRevision":"2","start":null,"end":null});
+    let cleared = owner.write("PUT", &path, Some(SECOND), clear).await;
+    assert_eq!(cleared.status, StatusCode::OK);
+    assert_eq!(cleared.body["data"]["taskRevision"], "3");
+    assert_eq!(owner.get(view).await.headers[ETAG], SECOND);
 }

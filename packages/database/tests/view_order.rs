@@ -3,6 +3,8 @@ mod associations;
 #[path = "view_order/columns.rs"]
 mod columns;
 mod common;
+#[path = "view_order/dates.rs"]
+mod dates;
 #[path = "view_order/filters.rs"]
 mod filters;
 #[path = "view_order/iterations.rs"]
@@ -502,6 +504,7 @@ macro_rules! verify {
         $store.board().await?;
         $store.column_moves().await?;
         $store.wip_counts().await?;
+        $store.roadmap_dates().await?;
         $store.scope().await?;
         $store.leaves().await?;
         $store.race().await?;
@@ -532,6 +535,12 @@ async fn sqlite_task_order() -> TestResult {
         )
         .await?;
     SQLITE_MIGRATOR.run(&pool).await?;
+    query(
+        "CREATE TRIGGER fail_dates BEFORE INSERT ON record_activity
+         WHEN NEW.occurred_at = 99 BEGIN SELECT RAISE(ABORT, 'test rollback'); END",
+    )
+    .execute(&pool)
+    .await?;
     let goals = Arc::new(GoalService::new(Arc::new(SqliteGoalRepository::new(
         pool.clone(),
     ))));
@@ -557,6 +566,9 @@ async fn sqlite_task_order() -> TestResult {
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn postgres_task_order(pool: PgPool) -> TestResult {
     let (owner, other) = owners(&pool).await?;
+    query("ALTER TABLE record_activity ADD CONSTRAINT fail_dates CHECK (occurred_at <> 99)")
+        .execute(&pool)
+        .await?;
     let goals = Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
         pool.clone(),
     ))));

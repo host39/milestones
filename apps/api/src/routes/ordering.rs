@@ -6,10 +6,11 @@ use axum::response::IntoResponse;
 use jiff::{Timestamp, tz::Offset};
 use milestones_contracts::{
     BoardColumnValueDto, DetailsResponse, ErrorResponse, ListResponse, MoveBoardTaskRequest,
-    MoveTaskRequest, TaskDto, ViewDto,
+    MoveTaskRequest, RoadmapDatesDto, TaskDto, ViewDto,
 };
 use milestones_core::{
-    ColumnLane, ColumnValue, DomainError, DomainResult, TaskMove, ViewFilter, WorkParent,
+    ColumnLane, ColumnValue, DomainError, DomainResult, RoadmapEdit, TaskMove, ViewFilter,
+    WorkParent,
 };
 use milestones_middleware::{Caller, HttpError, JsonBody, VIEW_REVISION_HEADER};
 use serde::Deserialize;
@@ -19,7 +20,9 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::config::AppState;
-use crate::routes::input::{IfMatch, Page, TaskId, ViewIds, record_id, task_revision};
+use crate::routes::input::{
+    IfMatch, Page, TaskId, ViewIds, calendar_date, record_id, task_revision,
+};
 use crate::routes::{tasks, views};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -27,6 +30,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(list))
         .routes(routes!(move_task))
         .routes(routes!(move_column))
+        .routes(routes!(set_dates))
         .merge(wip::router())
 }
 
@@ -228,6 +232,66 @@ async fn move_column(
         .move_column(ids.project_id, edit, movement, lane)
         .await?;
     Ok(views::details(&view))
+}
+
+/// Set both dates from the Roadmap’s current sources in one task revision.
+#[utoipa::path(
+    put, path = "/api/v1/projects/{projectId}/views/{viewId}/tasks/{taskId}/dates", tag = "views",
+    operation_id = "setRoadmapTaskDates",
+    security(("bearerAuth" = [])),
+    params(
+        ("projectId" = String, Path, format = "uuid"),
+        ("viewId" = String, Path, format = "uuid"),
+        ("taskId" = String, Path, format = "uuid"),
+        ("If-Match" = String, Header, description = "Current view ETag")
+    ),
+    request_body = RoadmapDatesDto,
+    responses(
+        (status = 200, description = "Effective dates and resulting task revision", body = DetailsResponse<RoadmapDatesDto>, headers(("X-View-Revision" = String))),
+        (status = 400, description = "Invalid date range, ID, revision or If-Match", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "View, task or source field not found", body = ErrorResponse),
+        (status = 412, description = "Stale view or task", body = ErrorResponse),
+        (status = 413, description = "Request too large", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 422, description = "The view or project does not allow Roadmap edits", body = ErrorResponse),
+        (status = 428, description = "If-Match required", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn set_dates(
+    State(state): State<AppState>,
+    caller: Caller,
+    ids: ViewIds,
+    TaskId(task_id): TaskId,
+    condition: IfMatch,
+    JsonBody(mut input): JsonBody<RoadmapDatesDto>,
+) -> Result<impl IntoResponse, HttpError> {
+    let edit = condition.edit(caller.user_id, ids.view_id);
+    let dates = RoadmapEdit {
+        task_id,
+        task_revision: task_revision("taskRevision", &input.task_revision)?,
+        start: input
+            .start
+            .as_deref()
+            .map(|value| calendar_date("start", value))
+            .transpose()?,
+        end: input
+            .end
+            .as_deref()
+            .map(|value| calendar_date("end", value))
+            .transpose()?,
+    };
+    input.task_revision = state
+        .views
+        .set_dates(ids.project_id, edit, dates)
+        .await?
+        .to_string();
+    Ok((
+        [(VIEW_REVISION_HEADER, edit.expected_revision.to_string())],
+        Json(DetailsResponse { data: input }),
+    ))
 }
 
 #[cfg(test)]

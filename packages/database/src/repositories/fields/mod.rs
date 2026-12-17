@@ -248,6 +248,18 @@ macro_rules! field_repository {
                 edit: Edit,
                 value: Option<&FieldValue>,
             ) -> DomainResult<i64> {
+                let changed = Self::write_value_in(tx, project, field, edit, value).await?;
+                Self::finish_edit(tx, edit, false, false, changed).await
+            }
+
+            /// The caller must finish the task edit once after all field writes.
+            pub(crate) async fn write_value_in(
+                tx: &mut Transaction<'_, $db>,
+                project: Uuid,
+                field: Uuid,
+                edit: Edit,
+                value: Option<&FieldValue>,
+            ) -> DomainResult<bool> {
                 let row = target!(
                     sqlx::query_as::<_, ValueRow>(Self::LOCK_VALUE),
                     edit.owner,
@@ -321,25 +333,41 @@ macro_rules! field_repository {
                         .map_err(write_error)?
                     };
                     check(result.rows_affected())?;
-                    let advanced = sqlx::query(sql::ADVANCE_TASK)
-                        .bind(edit.at.as_microsecond())
-                        .bind(edit.owner)
-                        .bind(edit.id)
-                        .bind(edit.expected_revision)
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(write_error)?;
-                    check(advanced.rows_affected())?;
-                    sqlx::query(sql::VALUE_ACTIVITY)
-                        .bind(edit.owner)
-                        .bind(edit.id)
-                        .bind(next.revision())
-                        .bind(edit.at.as_microsecond())
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(activity_error)?;
                 }
-                Ok(next.revision())
+                Ok(next.revision() != task.revision())
+            }
+
+            pub(crate) async fn finish_edit(
+                tx: &mut Transaction<'_, $db>,
+                edit: Edit,
+                start: bool,
+                end: bool,
+                custom: bool,
+            ) -> DomainResult<i64> {
+                if !start && !end && !custom {
+                    return Ok(edit.expected_revision);
+                }
+                let advanced = sqlx::query(sql::ADVANCE_TASK)
+                    .bind(edit.at.as_microsecond())
+                    .bind(edit.owner)
+                    .bind(edit.id)
+                    .bind(edit.expected_revision)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(write_error)?;
+                check(advanced.rows_affected())?;
+                sqlx::query(sql::VALUE_ACTIVITY)
+                    .bind(edit.owner)
+                    .bind(edit.id)
+                    .bind(edit.expected_revision + 1)
+                    .bind(edit.at.as_microsecond())
+                    .bind(start)
+                    .bind(end)
+                    .bind(custom)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(activity_error)?;
+                Ok(edit.expected_revision + 1)
             }
 
             async fn check_view_reference(

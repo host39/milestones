@@ -162,6 +162,23 @@ pub struct PatchViewRequest {
     pub order: Option<u32>,
 }
 
+/// Both dates are required. Explicit null clears the corresponding Roadmap source.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RoadmapDatesDto {
+    #[schema(pattern = "^[1-9][0-9]{0,18}$")]
+    pub task_revision: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(required, format = Date)]
+    pub start: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(required, format = Date)]
+    pub end: Option<String>,
+}
+
 /// Supply both neighbors in the destination after removing the moving task.
 /// Null marks an edge. Omitted status keeps the task in its current lane.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]

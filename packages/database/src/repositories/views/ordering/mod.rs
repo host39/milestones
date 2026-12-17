@@ -9,8 +9,8 @@ pub(super) mod wip;
 
 use milestones_core::{
     ColumnLane, ColumnValue, DomainError, DomainResult, Edit, FieldValue, PaginatedResult,
-    PaginationOptions, ProjectView, Record, TaskMove, TaskPositions, TaskStatus, ViewFilter,
-    ViewSort, WorkHeader,
+    PaginationOptions, ProjectView, Record, RoadmapEdit, TaskMove, TaskPositions, TaskStatus,
+    ViewFilter, ViewSort, WorkHeader,
 };
 use sqlx::{Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
@@ -229,6 +229,77 @@ macro_rules! ordering {
                 Ok(true)
             }
 
+            async fn lock_view(
+                tx: &mut Transaction<'_, $db>,
+                project: Uuid,
+                edit: Edit,
+            ) -> DomainResult<ProjectView> {
+                let row = sqlx::query_as::<_, ViewRow>(Self::LOCK_VIEW)
+                    .bind(edit.owner)
+                    .bind(project)
+                    .bind(edit.id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(write_error)?
+                    .ok_or_else(|| missing(edit.id))?;
+                ProjectView::try_from(row)
+            }
+
+            pub(super) async fn save_dates(
+                &self,
+                project: Uuid,
+                edit: Edit,
+                dates: RoadmapEdit,
+            ) -> DomainResult<i64> {
+                let (mut tx, parent) = self.begin(edit.owner, project).await?;
+                let view = Self::lock_view(&mut tx, project, edit).await?;
+                let row = sqlx::query_as::<_, WorkRow>(Self::LOCK_DATES)
+                    .bind(edit.owner)
+                    .bind(project)
+                    .bind(dates.task_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(write_error)?
+                    .ok_or_else(|| DomainError::not_found("Task", dates.task_id.to_string()))?;
+                let task = WorkHeader::try_from(row)?;
+                let current = task.fields().details.schedule;
+                let next = dates.resolve(&parent, &view, edit, &task)?;
+                Self::validate_sources(&mut tx, edit.owner, &view, [None; 3]).await?;
+                let task_edit = dates.task_edit(edit);
+                let start = view.roadmap_start_field_id();
+                let end = view.roadmap_end_field_id().filter(|id| Some(*id) != start);
+                let mut custom = false;
+                for (field, date) in [(start, dates.start), (end, dates.end)] {
+                    if let Some(field) = field {
+                        let value = date.map(FieldValue::Date);
+                        custom |= $fields::write_value_in(
+                            &mut tx, project, field, task_edit, value.as_ref(),
+                        ).await?;
+                    }
+                }
+                if current != next {
+                    let result = sqlx::query(Self::SET_DATES)
+                        .bind(edit.owner)
+                        .bind(project)
+                        .bind(dates.task_id)
+                        .bind(next.start().map(|day| day.to_string()))
+                        .bind(next.end().map(|day| day.to_string()))
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(write_error)?;
+                    check(result.rows_affected())?;
+                }
+                let revision = $fields::finish_edit(
+                    &mut tx,
+                    task_edit,
+                    current.start() != next.start(),
+                    current.end() != next.end(),
+                    custom,
+                ).await?;
+                tx.commit().await.map_err(write_error)?;
+                Ok(revision)
+            }
+
             pub(super) async fn place_task(
                 &self,
                 project: Uuid,
@@ -237,15 +308,7 @@ macro_rules! ordering {
                 column: Option<ColumnLane>,
             ) -> DomainResult<ProjectView> {
                 let (mut tx, parent) = self.begin(edit.owner, project).await?;
-                let row = sqlx::query_as::<_, ViewRow>(Self::LOCK_VIEW)
-                    .bind(edit.owner)
-                    .bind(project)
-                    .bind(edit.id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(write_error)?
-                    .ok_or_else(|| missing(edit.id))?;
-                let mut view = ProjectView::try_from(row)?;
+                let mut view = Self::lock_view(&mut tx, project, edit).await?;
                 let (task, current) =
                     Self::lock_tasks(&mut tx, edit.owner, project, movement).await?;
                 let lane = if let Some(column) = column {

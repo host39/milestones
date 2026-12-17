@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use crate::{
     ColumnLane, DomainResult, Edit, NewView, PaginatedResult, PaginationOptions, ProjectView,
-    TaskMove, ViewChange, ViewFilter, WipLimit, WorkHeader,
+    RoadmapEdit, TaskMove, ViewChange, ViewFilter, WipLimit, WorkHeader,
 };
 
 #[async_trait]
@@ -16,6 +16,8 @@ pub trait ViewRepository: Send + Sync {
         filter: ViewFilter,
         page: PaginationOptions,
     ) -> DomainResult<(i64, PaginatedResult<WorkHeader>)>;
+    async fn set_dates(&self, project: Uuid, edit: Edit, dates: RoadmapEdit) -> DomainResult<i64>;
+
     async fn move_task(
         &self,
         project: Uuid,

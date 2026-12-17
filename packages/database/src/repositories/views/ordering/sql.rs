@@ -90,6 +90,18 @@ macro_rules! queries {
                  FROM project_views v JOIN records r USING (owner_id, id, kind)
                  WHERE v.owner_id = $1 AND v.project_id = $2 AND v.id = $3 AND r.deleted_at IS NULL ", $lock
             );
+            pub(super) const LOCK_DATES: &'static str = concat!(
+                "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision, w.status,
+                        w.title, w.description, w.priority, w.estimate_points, w.tracked_minutes,
+                        w.sort_order, ", $dates, "
+                 FROM work_items w JOIN records r USING (owner_id, id, kind)
+                 WHERE w.owner_id = $1 AND w.project_id = $2 AND w.id = $3 AND w.kind = 'task'
+                   AND r.deleted_at IS NULL ", $lock
+            );
+            pub(super) const SET_DATES: &'static str = concat!(
+                "UPDATE work_items SET start_date = $4", $cast, ", due_date = $5", $cast, "
+                 WHERE owner_id = $1 AND project_id = $2 AND id = $3 AND kind = 'task'"
+            );
             pub(super) const LOCK_TASKS: &'static str = concat!(
                 "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision, w.status
                  FROM work_items w JOIN records r USING (owner_id, id, kind)

@@ -23,7 +23,7 @@ pub use crate::domains::hierarchy::entities::goal::{Goal, ProjectCounts};
 pub use crate::domains::hierarchy::entities::iteration::{Iteration, IterationBatch};
 pub use crate::domains::hierarchy::entities::options::{FieldOption, OptionInput};
 pub use crate::domains::hierarchy::entities::order::{
-    ColumnLane, ColumnValue, Placement, TaskMove, TaskPositions,
+    ColumnLane, ColumnValue, Placement, RoadmapEdit, TaskMove, TaskPositions,
 };
 pub use crate::domains::hierarchy::entities::planning::{
     Estimate, Presentation, Priority, Schedule, TaskDetails,

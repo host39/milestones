@@ -115,8 +115,9 @@ pub(crate) const MEMBERSHIP_ACTIVITY: &str =
      VALUES ($1, $2, 'project', $1, $3, $4, TRUE)";
 
 pub(crate) const VALUE_ACTIVITY: &str =
-    "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, custom_fields)
-     VALUES ($1, $2, 'task', $1, $3, $4, TRUE)";
+    "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at,
+        start_date, end_date, custom_fields)
+     VALUES ($1, $2, 'task', $1, $3, $4, $5, $6, $7)";
 
 pub(crate) const OPTIONS: &str = "SELECT o.id, o.name, o.color, o.description,
         EXISTS (SELECT 1 FROM task_field_values v
