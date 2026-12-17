@@ -5,7 +5,8 @@ use uuid::Uuid;
 use crate::domains::hierarchy::services::instant;
 use crate::{
     ColumnLane, DomainError, DomainResult, Edit, NewView, PaginatedResult, PaginationOptions,
-    ProjectView, TaskMove, ViewChange, ViewFilter, ViewRepository, WipLimit, WorkHeader,
+    ProjectView, RoadmapEdit, TaskMove, ViewChange, ViewFilter, ViewRepository, WipLimit,
+    WorkHeader,
 };
 
 pub struct ViewService {
@@ -26,6 +27,19 @@ impl ViewService {
         page: PaginationOptions,
     ) -> DomainResult<(i64, PaginatedResult<WorkHeader>)> {
         self.views.tasks(owner, project, view, filter, page).await
+    }
+
+    pub async fn set_dates(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        dates: RoadmapEdit,
+    ) -> DomainResult<i64> {
+        let edit = Edit {
+            at: instant(edit.at)?,
+            ..edit
+        };
+        self.views.set_dates(project, edit, dates).await
     }
 
     pub async fn move_task(

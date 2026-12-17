@@ -18,11 +18,14 @@ const ID: &str = "018d0000-0000-7000-8000-000000000003";
 
 pub async fn anonymous(router: &Router, openapi: &Value) {
     let target = format!("{PATH}/{ID}/move");
+    let dates = format!("{PATH}/{ID}/dates");
+    let dates_template = "/api/v1/projects/{projectId}/views/{viewId}/tasks/{taskId}/dates";
     let column = format!("{PATH}/{ID}/move-column");
     let column_template = "/api/v1/projects/{projectId}/views/{viewId}/tasks/{taskId}/move-column";
     for (path, template, method) in [
         (PATH, LIST, "get"),
         (target.as_str(), MOVE, "post"),
+        (dates.as_str(), dates_template, "put"),
         (column.as_str(), column_template, "post"),
     ] {
         assert_eq!(
@@ -44,6 +47,12 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
             .expect("parameters")
             .iter()
             .any(|param| param["name"] == "filter" && param["in"] == "query")
+    );
+    let dates = &openapi["paths"][dates_template]["put"];
+    assert!(dates["responses"]["200"]["headers"]["X-View-Revision"].is_object());
+    assert_eq!(
+        openapi["components"]["schemas"]["RoadmapDatesDto"]["required"],
+        json!(["taskRevision", "start", "end"])
     );
     let post = &openapi["paths"][MOVE]["post"];
     assert_eq!(post["parameters"][3]["name"], "If-Match");
