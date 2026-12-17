@@ -17,7 +17,7 @@ use crate::repositories::labels::row::color as label_color;
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::color;
 use crate::repositories::search::terms;
-use crate::repositories::views::row::{direction, field, layout};
+use crate::repositories::views::row::{direction, field, layout, swimlane};
 use crate::repositories::{PgBackupRepository, projects, work};
 
 type Tx = Transaction<'static, Postgres>;
@@ -394,7 +394,7 @@ async fn views(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> 
     for batch in data.views.chunks(BATCH) {
         let mut insert = QueryBuilder::<Postgres>::new(
             "INSERT INTO project_views (owner_id,id,project_id,title,layout,sort_order,task_filter,
-             sort_field,sort_direction,then_field,then_direction,board_column_field_id,roadmap_start_field_id,roadmap_end_field_id) ",
+             sort_field,sort_direction,then_field,then_direction,board_column_field_id,roadmap_start_field_id,roadmap_end_field_id,board_swimlane) ",
         );
         insert.push_values(batch, |mut row, view| {
             let sort = view.sort().levels();
@@ -411,7 +411,8 @@ async fn views(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> 
                 .push_bind(sort.get(1).map(direction))
                 .push_bind(view.board_column_field_id())
                 .push_bind(view.roadmap_start_field_id())
-                .push_bind(view.roadmap_end_field_id());
+                .push_bind(view.roadmap_end_field_id())
+                .push_bind(swimlane(view.board_swimlane()));
         });
         insert.build().execute(&mut **tx).await?;
     }

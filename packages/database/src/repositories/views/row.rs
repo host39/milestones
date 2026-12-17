@@ -1,6 +1,6 @@
 use milestones_core::{
-    DomainError, DomainResult, ProjectView, SortDirection, TaskSort, TaskSortField, ViewLayout,
-    ViewSort,
+    BoardSwimlane, DomainError, DomainResult, ProjectView, SortDirection, TaskSort, TaskSortField,
+    ViewLayout, ViewSort,
 };
 use uuid::Uuid;
 
@@ -14,6 +14,7 @@ pub(crate) struct ViewRow {
     title: String,
     layout: String,
     board_column_field_id: Option<Uuid>,
+    board_swimlane: String,
     roadmap_start_field_id: Option<Uuid>,
     roadmap_end_field_id: Option<Uuid>,
     task_filter: String,
@@ -100,6 +101,13 @@ pub(crate) fn order(value: i64) -> DomainResult<u32> {
     u32::try_from(value).map_err(invalid)
 }
 
+pub(crate) fn swimlane(value: BoardSwimlane) -> &'static str {
+    match value {
+        BoardSwimlane::None => "none",
+        BoardSwimlane::Priority => "priority",
+    }
+}
+
 impl TryFrom<ViewRow> for ProjectView {
     type Error = DomainError;
 
@@ -109,6 +117,11 @@ impl TryFrom<ViewRow> for ProjectView {
             "board" => ViewLayout::Board,
             "roadmap" => ViewLayout::Roadmap,
             _ => return Err(invalid("layout")),
+        };
+        let grouping = match row.board_swimlane.as_str() {
+            "none" => BoardSwimlane::None,
+            "priority" => BoardSwimlane::Priority,
+            _ => return Err(invalid("board swimlane")),
         };
         Self::restore(
             row.header.record()?,
@@ -120,6 +133,7 @@ impl TryFrom<ViewRow> for ProjectView {
             order(row.sort_order)?,
         )
         .and_then(|view| view.restore_board_column(row.board_column_field_id))
+        .and_then(|view| view.restore_board_swimlane(grouping))
         .and_then(|view| {
             view.restore_roadmap_dates(row.roadmap_start_field_id, row.roadmap_end_field_id)
         })

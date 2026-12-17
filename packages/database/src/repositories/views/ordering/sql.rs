@@ -103,7 +103,7 @@ macro_rules! queries {
             pub(super) const LOCK_VIEW: &'static str = concat!(
                 "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision,
                         v.project_id, v.title, v.layout, v.task_filter, v.sort_order, v.board_column_field_id,
-                        v.roadmap_start_field_id, v.roadmap_end_field_id,
+                        v.roadmap_start_field_id, v.roadmap_end_field_id, v.board_swimlane,
                         v.sort_field, v.sort_direction, v.then_field, v.then_direction
                  FROM project_views v JOIN records r USING (owner_id, id, kind)
                  WHERE v.owner_id = $1 AND v.project_id = $2 AND v.id = $3 AND r.deleted_at IS NULL ", $lock
