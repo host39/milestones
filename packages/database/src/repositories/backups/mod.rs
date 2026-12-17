@@ -1,6 +1,6 @@
 mod snapshot;
 
-use milestones_core::{DomainError, DomainResult};
+use milestones_core::{BackupProjects, DomainError, DomainResult};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -23,6 +23,8 @@ pub struct BackupAttempt {
     pub owner_id: Uuid,
     pub id: Uuid,
     pub artifact: Uuid,
+    pub project_ids: Option<Vec<Uuid>>,
+    pub include_attachments: bool,
 }
 
 impl PgBackupRepository {
@@ -30,18 +32,53 @@ impl PgBackupRepository {
         Self(pool)
     }
 
-    pub async fn enqueue(&self, owner: Uuid, id: Uuid) -> DomainResult<Backup> {
+    /// None indicates an active export with different options. Compare and
+    /// coalesce under the unique owner index, including concurrent requests.
+    pub async fn enqueue(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+        projects: Option<&BackupProjects>,
+        include_attachments: bool,
+    ) -> DomainResult<Option<Backup>> {
+        let ids = projects.map(BackupProjects::ids);
+        if let Some(ids) = ids {
+            let available = sqlx::query_scalar::<_, bool>(
+                "SELECT count(*) = cardinality($2::uuid[]) FROM projects
+                 JOIN records USING (owner_id, id, kind)
+                 WHERE owner_id = $1 AND id = ANY($2) AND deleted_at IS NULL",
+            )
+            .bind(owner)
+            .bind(ids)
+            .fetch_one(&self.0)
+            .await
+            .map_err(|err| DomainError::internal("database.backups.scope.failed", err))?;
+            if !available {
+                return Err(DomainError::validation("Choose only available projects.")
+                    .with_field("projectIds"));
+            }
+        }
         sqlx::query_as(
-            "INSERT INTO backup_exports (owner_id, id) VALUES ($1, $2)
+            "INSERT INTO backup_exports (owner_id, id, project_ids, include_attachments) VALUES ($1, $2, $3, $4)
              ON CONFLICT (owner_id) WHERE state <> 'ready' DO UPDATE SET
                id = CASE WHEN backup_exports.state = 'failed' THEN excluded.id ELSE backup_exports.id END,
                attempts = CASE WHEN backup_exports.state = 'failed' THEN 0 ELSE backup_exports.attempts END,
                requested_at = CASE WHEN backup_exports.state = 'failed' THEN now() ELSE backup_exports.requested_at END,
                next_attempt = CASE WHEN backup_exports.state = 'failed' THEN now() ELSE backup_exports.next_attempt END,
+               project_ids = excluded.project_ids, include_attachments = excluded.include_attachments,
                state = CASE WHEN backup_exports.state = 'failed' THEN 'queued' ELSE backup_exports.state END
+             WHERE backup_exports.state = 'failed' OR (
+               backup_exports.project_ids IS NOT DISTINCT FROM excluded.project_ids
+               AND backup_exports.include_attachments = excluded.include_attachments)
              RETURNING id, state, artifact, size_bytes, to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date",
-        ).bind(owner).bind(id).fetch_one(&self.0).await
-         .map_err(|err| DomainError::internal("database.backups.enqueue.failed", err))
+        )
+        .bind(owner)
+        .bind(id)
+        .bind(ids)
+        .bind(include_attachments)
+        .fetch_optional(&self.0)
+        .await
+        .map_err(|err| DomainError::internal("database.backups.enqueue.failed", err))
     }
 
     pub async fn get(&self, owner: Uuid, id: Uuid) -> DomainResult<Backup> {
@@ -61,7 +98,7 @@ impl PgBackupRepository {
              WHERE id = (SELECT id FROM backup_exports
                WHERE state IN ('queued','running') AND next_attempt <= now()
                ORDER BY next_attempt, id LIMIT 1 FOR UPDATE SKIP LOCKED)
-             RETURNING owner_id, id, artifact",
+             RETURNING owner_id, id, artifact, project_ids, include_attachments",
         )
         .bind(artifact)
         .fetch_optional(&self.0)

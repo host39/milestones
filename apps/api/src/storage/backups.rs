@@ -91,7 +91,11 @@ impl Exporter {
     }
 
     async fn build(&self, attempt: &BackupAttempt) -> Result<i64, BoxError> {
-        let snapshot = self.repository.snapshot(attempt.owner_id).await?;
+        let snapshot = self.repository.snapshot(attempt).await?;
+        let projects = attempt
+            .project_ids
+            .as_ref()
+            .map(|ids| ids.iter().map(Uuid::to_string).collect::<Vec<_>>());
         let mut files = Vec::new();
         let mut remaining = MAX_BYTES;
         // File content is immutable. An open handle survives unlink. A deletion
@@ -111,7 +115,7 @@ impl Exporter {
         // cancellation and cleanup can only write to the original inode.
         let file = directory::create(&dir, &name)?;
         tokio::task::spawn_blocking(move || {
-            let size = archive(file, snapshot, files, &cancel)?;
+            let size = archive(file, snapshot, projects, files, &cancel)?;
             dir.sync_all()?;
             Ok(size)
         })
@@ -242,6 +246,7 @@ fn copy_attachment<W: Write + Seek>(
 fn archive(
     file: File,
     mut snapshot: Snapshot,
+    projects: Option<Vec<String>>,
     files: Vec<File>,
     cancel: &oneshot::Sender<()>,
 ) -> Result<i64, BoxError> {
@@ -272,7 +277,7 @@ fn archive(
     serde_json::to_writer_pretty(&mut writer, &data)?;
     let manifest = json!({
         "format":"milestones-backup", "version":1, "app":env!("CARGO_PKG_VERSION"),
-        "createdAt":Timestamp::now().to_string(), "projects":null, "counts":counts,
+        "createdAt":Timestamp::now().to_string(), "projects":projects, "counts":counts,
         "data":{"path":"data.json","size":writer.size,"sha256":hex::encode(writer.hash.finalize())},
         "attachments":attachments,
     });

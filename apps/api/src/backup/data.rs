@@ -8,6 +8,7 @@ use serde_json::{Value, value::RawValue};
 use uuid::{Uuid, Variant, Version};
 
 use crate::backup::fields::FieldIndex;
+use crate::backup::selection::Selection;
 use crate::backup::{AttachmentEntry, Manifest, Preview, PreviewError};
 
 pub(super) fn id(value: &str) -> Option<Uuid> {
@@ -237,6 +238,7 @@ struct State<'a> {
     ids: HashSet<Uuid>,
     subtasks: u32,
     fields: FieldIndex,
+    selection: Option<Selection>,
 }
 
 impl State<'_> {
@@ -270,6 +272,9 @@ impl State<'_> {
             } else if !valid_field(name, key, value) {
                 return None;
             }
+        }
+        if let Some(selection) = &mut self.selection {
+            selection.record(name, &row)?;
         }
         self.fields.record(name, &row)?;
         if name == "tasks" && !row["parentId"].is_null() {
@@ -387,6 +392,7 @@ pub(super) fn check<'a>(
         ids: HashSet::new(),
         subtasks: 0,
         fields: FieldIndex::default(),
+        selection: manifest.projects.as_ref().map(Selection::new),
     };
     let mut parser = serde_json::Deserializer::from_slice(bytes);
     parser
@@ -396,7 +402,12 @@ pub(super) fn check<'a>(
         })
         .map_err(|_| PreviewError::Data)?;
     parser.end().map_err(|_| PreviewError::Data)?;
-    if !state.files.is_empty() || !state.fields.valid_subtask_parents() {
+    if !state.files.is_empty()
+        || !state.fields.valid_subtask_parents()
+        || state
+            .selection
+            .is_some_and(|s| !s.complete(counts["projects"]))
+    {
         return Err(PreviewError::Data);
     }
     Ok(Preview {

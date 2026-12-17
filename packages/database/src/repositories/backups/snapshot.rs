@@ -2,21 +2,24 @@ use std::collections::BTreeMap;
 
 use futures_util::TryStreamExt;
 use milestones_core::BoxError;
-use uuid::Uuid;
 
-use crate::repositories::PgBackupRepository;
+use crate::repositories::{BackupAttempt, PgBackupRepository};
 
 pub type Snapshot = BTreeMap<&'static str, Vec<String>>;
 
 // Every column is intentional. Never serialize a database row wholesale.
 macro_rules! records {
     ($table:literal, $columns:literal) => {
+        records!($table, $columns, "a.project_id = ANY($2)")
+    };
+    ($table:literal, $columns:literal, $scope:literal) => {
         concat!(
             r#"SELECT row_to_json(item)::text FROM (
                SELECT r.id, r.revision::text, r.created_at AS "createdAt", r.updated_at AS "updatedAt", "#,
             $columns, " FROM ", $table,
             " a JOIN records r USING (owner_id, id, kind)
-              WHERE r.owner_id = $1 AND r.deleted_at IS NULL ORDER BY r.id) item"
+              WHERE r.owner_id = $1 AND r.deleted_at IS NULL AND ($2::uuid[] IS NULL OR ",
+            $scope, ") ORDER BY r.id) item"
         )
     };
 }
@@ -26,7 +29,8 @@ const COLLECTIONS: &[(&str, &str)] = &[
         "goals",
         records!(
             "goals",
-            r#"title, description, color, icon, sort_order AS "sortOrder""#
+            r#"title, description, color, icon, sort_order AS "sortOrder""#,
+            "a.id IN (SELECT goal_id FROM projects WHERE owner_id = $1 AND id = ANY($2))"
         ),
     ),
     (
@@ -34,7 +38,8 @@ const COLLECTIONS: &[(&str, &str)] = &[
         records!(
             "projects",
             r#"title, goal_id AS "goalId", short_description AS "shortDescription",
-        readme, icon, color, start_date AS "startDate", end_date AS "endDate", archived, status"#
+        readme, icon, color, start_date AS "startDate", end_date AS "endDate", archived, status"#,
+            "a.id = ANY($2)"
         ),
     ),
     (
@@ -56,6 +61,7 @@ const COLLECTIONS: &[(&str, &str)] = &[
         JOIN records p ON p.owner_id = o.owner_id AND p.id = o.project_id
           AND p.kind = 'project' AND p.deleted_at IS NULL
         WHERE o.owner_id = $1 AND o.sort_order IS NOT NULL
+          AND ($2::uuid[] IS NULL OR o.project_id = ANY($2))
         ORDER BY o.project_id, o.field_id, o.sort_order) item"#,
     ),
     (
@@ -68,7 +74,7 @@ const COLLECTIONS: &[(&str, &str)] = &[
           AND f.kind = 'project_field' AND f.deleted_at IS NULL
         JOIN records p ON p.owner_id = i.owner_id AND p.id = i.project_id
           AND p.kind = 'project' AND p.deleted_at IS NULL
-        WHERE i.owner_id = $1 ORDER BY i.project_id, i.field_id, i.ordinal) item"#,
+        WHERE i.owner_id = $1 AND ($2::uuid[] IS NULL OR i.project_id = ANY($2)) ORDER BY i.project_id, i.field_id, i.ordinal) item"#,
     ),
     (
         "views",
@@ -92,7 +98,10 @@ const COLLECTIONS: &[(&str, &str)] = &[
         "labels",
         records!(
             "labels",
-            r#"project_id AS "projectId", name, description, color"#
+            r#"project_id AS "projectId", name, description, color"#,
+            "a.project_id = ANY($2) OR (a.project_id IS NULL AND a.id IN (
+                SELECT label_id FROM label_assignments
+                WHERE owner_id = $1 AND project_id = ANY($2) AND active))"
         ),
     ),
     (
@@ -105,10 +114,19 @@ const COLLECTIONS: &[(&str, &str)] = &[
     ),
     (
         "dependencies",
-        records!(
-            "dependencies",
-            r#"blocker_id AS "blockerId", blocker_kind AS "blockerKind",
-        blocked_id AS "blockedId", blocked_kind AS "blockedKind""#
+        concat!(
+            "WITH targets AS (
+                SELECT r.id FROM records r
+                LEFT JOIN work_items w ON w.owner_id = r.owner_id AND w.id = r.id
+                WHERE r.owner_id = $1 AND r.deleted_at IS NULL
+                  AND (r.id = ANY($2::uuid[]) OR w.project_id = ANY($2))
+            ) ",
+            records!(
+                "dependencies",
+                r#"blocker_id AS "blockerId", blocker_kind AS "blockerKind",
+                blocked_id AS "blockedId", blocked_kind AS "blockedKind""#,
+                "(a.blocker_id IN (SELECT id FROM targets) AND a.blocked_id IN (SELECT id FROM targets))"
+            )
         ),
     ),
     (
@@ -128,7 +146,7 @@ const COLLECTIONS: &[(&str, &str)] = &[
         FROM task_field_values v
         JOIN records t ON t.owner_id = v.owner_id AND t.id = v.task_id AND t.deleted_at IS NULL
         JOIN records f ON f.owner_id = v.owner_id AND f.id = v.field_id AND f.deleted_at IS NULL
-        WHERE v.owner_id = $1 ORDER BY v.task_id, v.field_id) item"#,
+        WHERE v.owner_id = $1 AND ($2::uuid[] IS NULL OR v.project_id = ANY($2)) ORDER BY v.task_id, v.field_id) item"#,
     ),
     (
         "viewTaskOrder",
@@ -137,7 +155,7 @@ const COLLECTIONS: &[(&str, &str)] = &[
         FROM view_task_order v
         JOIN records t ON t.owner_id = v.owner_id AND t.id = v.task_id AND t.deleted_at IS NULL
         JOIN records r ON r.owner_id = v.owner_id AND r.id = v.view_id AND r.deleted_at IS NULL
-        WHERE v.owner_id = $1 ORDER BY v.view_id, v.rank, v.task_id) item"#,
+        WHERE v.owner_id = $1 AND ($2::uuid[] IS NULL OR v.project_id = ANY($2)) ORDER BY v.view_id, v.rank, v.task_id) item"#,
     ),
     (
         "activity",
@@ -147,12 +165,18 @@ const COLLECTIONS: &[(&str, &str)] = &[
           readme, start_date AS "startDate", end_date AS "endDate", archived, status, progress,
           views, deleted, priority, estimate, tracked_minutes AS "trackedMinutes", fields,
           custom_fields AS "customFields"
-        FROM record_activity WHERE owner_id = $1 ORDER BY record_id, revision) item"#,
+        FROM record_activity WHERE owner_id = $1 AND (
+          $2::uuid[] IS NULL OR record_id = ANY($2)
+          OR record_id IN (SELECT goal_id FROM projects WHERE owner_id = $1 AND id = ANY($2))
+          OR record_id IN (
+            SELECT id FROM work_items JOIN records USING (owner_id, id, kind)
+            WHERE owner_id = $1 AND project_id = ANY($2) AND deleted_at IS NULL))
+        ORDER BY record_id, revision) item"#,
     ),
 ];
 
 impl PgBackupRepository {
-    pub async fn snapshot(&self, owner: Uuid) -> Result<Snapshot, BoxError> {
+    pub async fn snapshot(&self, attempt: &BackupAttempt) -> Result<Snapshot, BoxError> {
         let mut tx = self
             .0
             .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -164,9 +188,14 @@ impl PgBackupRepository {
         let mut remaining = 16 * 1024 * 1024usize;
         let mut count = 0;
         for &(name, sql) in COLLECTIONS {
+            if name == "attachments" && !attempt.include_attachments {
+                data.insert(name, Vec::new());
+                continue;
+            }
             let mut items = Vec::new();
             let mut rows = sqlx::query_scalar::<_, String>(sql)
-                .bind(owner)
+                .bind(attempt.owner_id)
+                .bind(attempt.project_ids.as_deref())
                 .fetch(&mut *tx);
             while let Some(row) = rows.try_next().await? {
                 count += 1;
@@ -179,6 +208,13 @@ impl PgBackupRepository {
                 items.push(row);
             }
             data.insert(name, items);
+        }
+        // A selected project may have disappeared since enqueue. Never
+        // publish an incomplete selection or silently broaden the request.
+        if let Some(ids) = &attempt.project_ids
+            && (ids.is_empty() || data["projects"].len() != ids.len())
+        {
+            return Err("backup.selection.unavailable".into());
         }
         tx.commit().await?;
         Ok(data)

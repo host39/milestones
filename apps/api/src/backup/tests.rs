@@ -272,3 +272,58 @@ fn tasks_and_subtasks_must_belong_to_an_exported_project() {
     orphan["tasks"][0]["projectId"] = json!(key(14));
     assert_eq!(check(&orphan), Err(PreviewError::Data));
 }
+
+#[test]
+fn selection_requires_a_canonical_manifest_and_exact_project_set() {
+    let rows = scoped_fields();
+    let check = |selection| {
+        preview(Cursor::new(package(
+            &rows,
+            |m| m["projects"] = selection,
+            None,
+        )))
+    };
+    assert!(check(json!([key(1)])).is_ok());
+    for invalid in [
+        json!([]),
+        json!([key(1), key(1)]),
+        json!([key(2), key(1)]),
+        json!(["bad"]),
+        json!((1..=101).map(key).collect::<Vec<_>>()),
+    ] {
+        assert_eq!(check(invalid), Err(PreviewError::Manifest));
+    }
+    for mismatch in [json!([key(2)]), json!([key(1), key(2)])] {
+        assert_eq!(check(mismatch), Err(PreviewError::Data));
+    }
+    let omitted = package(
+        &rows,
+        |m| {
+            m.as_object_mut().unwrap().remove("projects");
+        },
+        None,
+    );
+    assert_eq!(preview(Cursor::new(omitted)), Err(PreviewError::Manifest));
+}
+
+#[test]
+fn selection_rejects_dangling_goals_and_dependencies() {
+    let check = |rows: &Value| {
+        preview(Cursor::new(package(
+            rows,
+            |m| m["projects"] = json!([key(1)]),
+            None,
+        )))
+    };
+    let mut rows = scoped_fields();
+    rows["projects"][0]["goalId"] = json!(key(50));
+    assert_eq!(check(&rows), Err(PreviewError::Data));
+    rows["projects"][0]["goalId"] = Value::Null;
+    rows["dependencies"] = json!([{
+        "id":key(50),"createdAt":"2024-02-01T00:00:00Z","updatedAt":"2024-02-01T00:00:00Z","revision":"1",
+        "blockerId":key(1),"blockerKind":"project","blockedId":key(2),"blockedKind":"task"
+    }]);
+    assert!(check(&rows).is_ok());
+    rows["dependencies"][0]["blockedId"] = json!(key(51));
+    assert_eq!(check(&rows), Err(PreviewError::Data));
+}
