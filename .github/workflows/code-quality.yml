@@ -28,44 +28,53 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      - name: Determine browser and Markdown check scope
+        id: browser_scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        # Manual runs and unclassified changes run every check.
+        run: bash scripts/ci-skip-web.sh "$EVENT" "$BASE" >> "$GITHUB_OUTPUT"
+
+      - name: Test browser check scope
+        run: bash scripts/test-ci-skip-web.sh
+
       - name: Setup pnpm
+        if: steps.browser_scope.outputs.skip_web != 'true' || steps.browser_scope.outputs.check_markdown == 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Run Biome
-        run: pnpm biome ci .
+          cache: ${{ (steps.browser_scope.outputs.skip_web != 'true' || steps.browser_scope.outputs.check_markdown == 'true') && 'pnpm' || '' }}
 
       - name: Check for third-party egress
-        run: pnpm check:egress
+        run: node scripts/check-egress.mjs
+
+      - name: Install dependencies
+        if: steps.browser_scope.outputs.skip_web != 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Markdown tooling
+        if: steps.browser_scope.outputs.skip_web == 'true' && steps.browser_scope.outputs.check_markdown == 'true'
+        run: pnpm --filter milestones install --frozen-lockfile
+
+      - name: Run Biome
+        if: steps.browser_scope.outputs.skip_web != 'true'
+        run: pnpm biome ci .
 
       - name: Run markdownlint
+        if: steps.browser_scope.outputs.check_markdown == 'true'
         run: pnpm check:markdown
 
       - name: Type check
+        if: steps.browser_scope.outputs.skip_web != 'true'
         run: pnpm type-check
 
       - name: Run TypeScript tests
+        if: steps.browser_scope.outputs.skip_web != 'true'
         run: pnpm test
-
-      - name: Test browser check scope
-        run: bash scripts/test-ci-skip-web.sh
-
-      - name: Determine browser check scope
-        id: browser_scope
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          skip_web=$(bash scripts/ci-skip-web.sh "$EVENT" "$BASE") || skip_web=false
-          printf 'skip_web=%s\n' "$skip_web" >> "$GITHUB_OUTPUT"
 
       - name: Audit production JavaScript dependencies
         if: steps.browser_scope.outputs.skip_web != 'true'
@@ -139,7 +148,7 @@ jobs:
 
       - name: Validate lockfiles
         run: |
-          pnpm install --frozen-lockfile
+          pnpm --filter milestones install --frozen-lockfile
           cargo fetch --locked
 
       - name: Prepare API env for CI

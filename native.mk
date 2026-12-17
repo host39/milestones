@@ -5,6 +5,7 @@
 .PHONY: desktop apk native-check dev-desktop desktop-window
 
 NATIVE := packages/native
+NATIVE_CHECK_PACKAGES := -p milestones-native -p milestones-dap -p milestones-apk
 
 desktop:
 	pnpm --filter @milestones/web build
@@ -19,9 +20,9 @@ apk:
 
 native-check:
 	mkdir -p apps/web/dist
-	cargo fmt --manifest-path $(NATIVE)/Cargo.toml --all -- --check
-	cargo clippy --manifest-path $(NATIVE)/Cargo.toml --workspace --all-targets -- -D warnings
-	cargo test --manifest-path $(NATIVE)/Cargo.toml --workspace
+	cargo fmt --manifest-path $(NATIVE)/Cargo.toml $(NATIVE_CHECK_PACKAGES) -- --check
+	cargo clippy --manifest-path $(NATIVE)/Cargo.toml $(NATIVE_CHECK_PACKAGES) --all-targets -- -D warnings
+	cargo test --manifest-path $(NATIVE)/Cargo.toml $(NATIVE_CHECK_PACKAGES)
 
 dev-desktop:
 	$(MAKE) --no-print-directory -j 2 dev-web desktop-window

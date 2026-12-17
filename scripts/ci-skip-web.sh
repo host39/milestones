@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Print true only when the checked-out commit has a known, backend-only diff.
-backend_only() (
+# Skip browser work only for known backend and Markdown paths.
+scope() (
   case "$1" in
     pull_request|push) ;;
     *) exit 1 ;;
@@ -15,19 +15,19 @@ backend_only() (
   git diff --name-only -z --no-renames "$base" HEAD -- > "$paths" || exit 1
   [[ -s $paths ]] || exit 1
 
+  markdown=false
   while IFS= read -r -d '' path; do
     case "$path" in
+      apps/web/*|packages/contracts/ts/*) exit 1 ;;
+      *.md) markdown=true ;;
       apps/api/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*) ;;
-      packages/contracts/src/*|packages/contracts/ts/generated/*.ts|packages/contracts/Cargo.toml) ;;
+      packages/contracts/src/*|packages/contracts/Cargo.toml) ;;
       Cargo.toml|Cargo.lock|rust-toolchain.toml|rustfmt.toml|.cargo/config.toml) ;;
       *) exit 1 ;;
     esac
   done < "$paths"
-  [[ -z $path ]]
+  [[ -z $path ]] || exit 1
+  printf 'skip_web=true\ncheck_markdown=%s\n' "$markdown"
 )
 
-if backend_only "${1-}" "${2-}"; then
-  printf 'true\n'
-else
-  printf 'false\n'
-fi
+scope "${1-}" "${2-}" || printf 'skip_web=false\ncheck_markdown=true\n'

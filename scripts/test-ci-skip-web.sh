@@ -20,10 +20,14 @@ save() {
 }
 
 check() {
-  local label=$1 expected=$2 actual
+  local label=$1 skip_web=$2 actual expected markdown=${5-}
+  if [[ -z $markdown ]]; then
+    if [[ $skip_web == true ]]; then markdown=false; else markdown=true; fi
+  fi
+  printf -v expected 'skip_web=%s\ncheck_markdown=%s' "$skip_web" "$markdown"
   actual=$(bash "$script" "$3" "$4")
   if [[ $actual != "$expected" ]]; then
-    printf '%s: expected %s, got %s\n' "$label" "$expected" "$actual" >&2
+    printf '%s\nExpected:\n%s\nActual:\n%s\n' "$label" "$expected" "$actual" >&2
     exit 1
   fi
 }
@@ -38,6 +42,7 @@ base=$(git rev-parse HEAD)
 printf 'new backend\n' > apps/api/$'space and\nnewline.rs'
 save 'API-only change'
 check 'API-only pull request' true pull_request "$base"
+check 'API-only push' true push "$base"
 check 'manual dispatch' false workflow_dispatch "$base"
 check 'unknown event' false schedule "$base"
 check 'missing base' false pull_request ''
@@ -48,7 +53,13 @@ check 'empty diff' false pull_request "$(git rev-parse HEAD)"
 other=$(git commit-tree "$(git write-tree)" -m 'Unrelated history')
 check 'base is not an ancestor' false push "$other"
 
-for path in package.json pnpm-lock.yaml pnpm-workspace.yaml apps/web/package.json packages/contracts/package.json; do
+base=$(git rev-parse HEAD)
+printf '# API notes\n' > apps/api/README.md
+printf 'another backend change\n' >> apps/api/base.rs
+save 'API code and Markdown'
+check 'API Markdown keeps Markdown gate only' true pull_request "$base" true
+
+for path in package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json apps/web/package.json packages/contracts/package.json; do
   base=$(git rev-parse HEAD)
   printf 'dependency input\n' > "$path"
   save "Dependency input: $path"
@@ -57,9 +68,25 @@ for path in package.json pnpm-lock.yaml pnpm-workspace.yaml apps/web/package.jso
 done
 
 base=$(git rev-parse HEAD)
+mkdir -p packages/contracts/src
+printf 'pub struct Item;\n' > packages/contracts/src/item.rs
+save 'Rust contract source'
+check 'Rust-only contract changes keep the generation gate' true pull_request "$base"
+
+base=$(git rev-parse HEAD)
 printf 'export type Item = number;\n' > packages/contracts/ts/generated/Item.ts
-save 'Generated bindings'
-check 'generated-only push' true push "$base"
+save 'Updated generated binding'
+check 'generated-only push' false push "$base"
+
+base=$(git rev-parse HEAD)
+printf 'export type New = string;\n' > packages/contracts/ts/generated/New.ts
+save 'Added generated binding'
+check 'added generated binding' false pull_request "$base"
+
+base=$(git rev-parse HEAD)
+git rm -q packages/contracts/ts/generated/New.ts
+save 'Removed generated binding'
+check 'removed generated binding' false push "$base"
 
 mkdir bin
 cat > bin/git <<'SHIM'
