@@ -208,6 +208,7 @@ CREATE INDEX view_task_order_task_idx ON view_task_order (owner_id, project_id, 
 -- Bind the local file store to this installation, including across database restores.
 CREATE TABLE attachment_storage (
   id        uuid NOT NULL,
+  root_id   uuid,
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton)
 );
 INSERT INTO attachment_storage (id) VALUES (uuidv7());

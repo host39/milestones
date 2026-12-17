@@ -288,6 +288,27 @@ impl PgAttachmentRepository {
             .map_err(|error| DomainError::internal("database.attachments.identity.failed", error))
     }
 
+    /// The directory lock excludes another writer on this root. The singleton
+    /// prevents different local roots from processing the same retirement queue.
+    pub async fn bind_root(&self, installation: Uuid, root: Uuid) -> DomainResult<()> {
+        let updated = sqlx::query(
+            "UPDATE attachment_storage SET root_id = $2
+             WHERE id = $1 AND (root_id IS NULL OR root_id = $2)",
+        )
+        .bind(installation)
+        .bind(root)
+        .execute(&self.pool)
+        .await
+        .map_err(write_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(DomainError::internal(
+                "database.attachments.root.conflict",
+                "This installation already uses another storage directory.",
+            ));
+        }
+        Ok(())
+    }
+
     async fn reserve(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> DomainResult<()> {
         sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))")
             .bind(LOCK_CLASS)

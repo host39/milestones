@@ -87,6 +87,7 @@ fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
     assert_eq!(manifest["counts"]["projects"], 1);
     let mut text = String::new();
     zip.by_name("data.json")?.read_to_string(&mut text)?;
+    assert!(text.starts_with("{\n  \""));
     for secret in [
         token,
         PASSWORD,
@@ -167,6 +168,36 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
 
     let repo = PgBackupRepository::new(pool.clone());
     let interrupted = repo.claim(Uuid::now_v7()).await?.expect("due");
+    run_export(pool.clone(), storage, &owner, path).await?;
+    assert!(!repo.publish(&interrupted, 1).await?);
+    assert_eq!(other.get(&download).await.status, StatusCode::NOT_FOUND);
+    let next = owner.write("POST", PATH, None, json!({})).await;
+    assert_eq!(next.status, StatusCode::ACCEPTED);
+    let failed = repo.claim(Uuid::now_v7()).await?.expect("replacement");
+    repo.fail(&failed).await?;
+    let req = request("GET", &download)
+        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
+        .body(Body::empty())?;
+    let response = router.clone().oneshot(req).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[CONTENT_TYPE], "application/zip");
+    assert_eq!(response.headers()[CACHE_CONTROL], "private, no-store");
+    // Simulate retirement between opening the stream and consuming it.
+    retire(&pool, &root, &repo, interrupted.id).await?;
+    assert_eq!(owner.get(path).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(owner.get(&download).await.status, StatusCode::NOT_FOUND);
+    let bytes = response.into_body().collect().await?.to_bytes();
+    inspect(&bytes, owner.token)?;
+    tokio::fs::remove_dir_all(root).await?;
+    Ok(())
+}
+
+async fn run_export(
+    pool: DbPool,
+    storage: Arc<LocalAttachments>,
+    owner: &Client<'_>,
+    path: &str,
+) -> Result<(), BoxError> {
     let auth = RsAuth::builder()
         .ports(Fakes::new().ports())
         .config(
@@ -189,21 +220,38 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
     })
     .await?;
     runner.stop().await;
-    assert!(!repo.publish(&interrupted, 1).await?);
-    assert_eq!(other.get(&download).await.status, StatusCode::NOT_FOUND);
-    let next = owner.write("POST", PATH, None, json!({})).await;
-    assert_eq!(next.status, StatusCode::ACCEPTED);
-    let failed = repo.claim(Uuid::now_v7()).await?.expect("replacement");
-    repo.fail(&failed).await?;
-    let req = request("GET", &download)
-        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
-        .body(Body::empty())?;
-    let response = router.clone().oneshot(req).await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()[CONTENT_TYPE], "application/zip");
-    assert_eq!(response.headers()[CACHE_CONTROL], "private, no-store");
-    let bytes = response.into_body().collect().await?.to_bytes();
-    inspect(&bytes, owner.token)?;
+    Ok(())
+}
+
+async fn retire(
+    pool: &DbPool,
+    root: &std::path::Path,
+    repo: &PgBackupRepository,
+    id: Uuid,
+) -> Result<(), BoxError> {
+    let artifact: Uuid = sqlx::query_scalar(
+        "DELETE FROM backup_exports WHERE id = $1 AND state = 'ready' RETURNING artifact",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?;
+    assert!(repo.retired().await?.contains(&artifact));
+    tokio::fs::remove_file(root.join(format!(".backup-{artifact}.zip"))).await?;
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn one_database_rejects_a_second_writable_root(pool: DbPool) -> Result<(), BoxError> {
+    migrate::run(&pool).await?;
+    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
+    let other = std::env::temp_dir().join(Uuid::now_v7().to_string());
+    let original = LocalAttachments::open(&root, pool.clone()).await?;
+    assert!(LocalAttachments::open(&other, pool.clone()).await.is_err());
+    drop(original);
+    assert!(LocalAttachments::open(&other, pool.clone()).await.is_err());
+    drop(LocalAttachments::open(&root, pool).await?);
     tokio::fs::remove_dir_all(root).await?;
+    tokio::fs::remove_dir_all(other).await?;
     Ok(())
 }

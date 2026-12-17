@@ -333,7 +333,7 @@ async fn stores_scoped_files_and_reconciles_deletions(pool: DbPool) {
     invalid(&owner, &parent).await;
     lifecycle(&owner, &other, &parent, &child).await;
     lifecycle(&owner, &other, &child, &parent).await;
-    assert_eq!(std::fs::read_dir(&root).expect("root").count(), 1);
+    assert_eq!(std::fs::read_dir(&root).expect("root").count(), 2);
     let first = upload(&owner, &parent, "empty.png", b"").await;
     let second = upload(&owner, &child, "child.png", b"child").await;
     assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
@@ -385,6 +385,9 @@ async fn stores_scoped_files_and_reconciles_deletions(pool: DbPool) {
     tx.rollback().await.expect("abort publication");
     storage.reconcile().await.expect("retry");
     drop(storage);
+    fs::remove_file(root.join(".milestones-root"))
+        .await
+        .expect("root marker");
     fs::remove_file(root.join(".milestones"))
         .await
         .expect("marker");
@@ -420,6 +423,9 @@ async fn refuses_a_different_database_and_retains_unknown_published_files(pool: 
     assert!(LocalAttachments::open(&root, pool).await.is_err());
     assert_eq!(fs::read(&path).await.expect("first file"), b"published");
     fs::remove_file(path).await.expect("test file");
+    fs::remove_file(root.join(".milestones-root"))
+        .await
+        .expect("root marker");
     fs::remove_file(root.join(".milestones"))
         .await
         .expect("marker");
