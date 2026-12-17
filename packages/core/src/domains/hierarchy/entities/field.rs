@@ -1,3 +1,4 @@
+use jiff::civil::Date;
 use uuid::Uuid;
 
 use crate::domains::hierarchy::entities::{title, validate_text};
@@ -8,6 +9,57 @@ pub enum FieldType {
     Text,
     Number,
     Date,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FieldValue {
+    Text(String),
+    Number(f64),
+    Date(Date),
+}
+
+impl FieldValue {
+    pub fn validate(&self) -> DomainResult<FieldType> {
+        match self {
+            Self::Text(text) => {
+                validate_text("value", text)?;
+                if text.chars().count() > 4096 {
+                    return Err(
+                        DomainError::validation("Use at most 4096 characters.").with_field("value")
+                    );
+                }
+                Ok(FieldType::Text)
+            }
+            Self::Number(number) if number.is_finite() => Ok(FieldType::Number),
+            Self::Number(_) => {
+                Err(DomainError::validation("Enter a finite number.").with_field("value"))
+            }
+            Self::Date(day) if (1..=9999).contains(&day.year()) => Ok(FieldType::Date),
+            Self::Date(_) => Err(
+                DomainError::validation("Enter a year between 0001 and 9999.").with_field("value"),
+            ),
+        }
+    }
+}
+
+impl FieldType {
+    pub fn edit_value(
+        self,
+        task: Record,
+        edit: Edit,
+        current: Option<&FieldValue>,
+        next: Option<&FieldValue>,
+    ) -> DomainResult<Record> {
+        task.checked(edit, false)?;
+        if let Some(value) = next
+            && value.validate()? != self
+        {
+            return Err(
+                DomainError::validation("The value must match the field type.").with_field("type"),
+            );
+        }
+        task.checked(edit, current != next)
+    }
 }
 
 pub struct NewField {
@@ -188,6 +240,21 @@ impl ProjectField {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scalar_values_have_portable_limits() {
+        assert!(FieldValue::Text("🍎".repeat(4096)).validate().is_ok());
+        assert!(FieldValue::Text("x".repeat(4097)).validate().is_err());
+        assert!(FieldValue::Text("a\0b".into()).validate().is_err());
+        for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(FieldValue::Number(number).validate().is_err());
+        }
+        assert!(
+            FieldValue::Date(jiff::civil::date(0, 1, 1))
+                .validate()
+                .is_err()
+        );
+    }
 
     #[test]
     fn field_limits_are_checked_before_creation() {

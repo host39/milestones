@@ -179,6 +179,7 @@ async fn sqlite_baseline_can_migrate_and_revert_a_populated_hierarchy_twice() ->
                             'index_document', 'unindex_document', 'reindex_document',
                             'project_fields', 'project_fields_order_idx',
                             'project_views', 'project_views_order_idx',
+                            'task_field_values', 'task_field_values_field_idx',
                             'view_task_order', 'view_task_order_task_idx',
                             'projects_goal_idx', 'work_items_parent_idx', 'attachments_work_idx',
                             'labels', 'label_assignments', 'labels_project_idx',

@@ -1,0 +1,36 @@
+meta {
+  name: 15-01 Anonymous Task Value
+  type: http
+  seq: 2
+}
+
+put {
+  url: {{baseUrl}}/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks/018d0000-0000-7000-8000-000000000002/fields/018d0000-0000-7000-8000-000000000003
+  body: json
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-task-value
+}
+
+body:json {
+  {
+    "type": "number",
+    "value": 2.5
+  }
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-task-value
+}
+
+docs {
+  **Endpoint:** PUT /api/v1/projects/{projectId}/tasks/{taskId}/fields/{fieldId}
+
+  **This test verifies:** Setting a task field value requires authentication. The response cannot be cached.
+}

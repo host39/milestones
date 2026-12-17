@@ -6,6 +6,7 @@ mod attachments;
 mod changes;
 mod dependencies;
 pub mod docs;
+mod field_values;
 mod fields;
 mod goals;
 pub mod health;
@@ -55,6 +56,7 @@ pub fn router(
             goals::router()
                 .merge(activity::router())
                 .merge(fields::router())
+                .merge(field_values::router())
                 .merge(labels::router())
                 .merge(assignments::router())
                 .merge(attachments::router())

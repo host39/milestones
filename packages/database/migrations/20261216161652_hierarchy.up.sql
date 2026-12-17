@@ -104,7 +104,7 @@ CREATE TABLE project_fields (
   title      text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 160 AND btrim(title) <> ''),
   field_type text NOT NULL CHECK (field_type IN ('text', 'number', 'date')),
   unit       text CHECK (unit IS NULL OR field_type = 'number' AND char_length(unit) BETWEEN 1 AND 16 AND btrim(unit) <> ''),
-  UNIQUE (owner_id, project_id, id),
+  UNIQUE (owner_id, project_id, id, field_type),
   FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
   FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id)
 );
@@ -162,6 +162,28 @@ CREATE TABLE work_items (
 );
 
 CREATE INDEX work_items_parent_idx ON work_items (owner_id, project_id, parent_id);
+
+CREATE TABLE task_field_values (
+  number_value double precision CHECK (number_value > '-Infinity' AND number_value < 'Infinity'),
+  date_value   date CHECK (date_value BETWEEN DATE '0001-01-01' AND DATE '9999-12-31'),
+  owner_id     uuid NOT NULL,
+  project_id   uuid NOT NULL,
+  task_id      uuid NOT NULL,
+  field_id     uuid NOT NULL,
+  task_kind    text NOT NULL DEFAULT 'task' CHECK (task_kind = 'task'),
+  field_type   text NOT NULL,
+  text_value   text CHECK (char_length(text_value) <= 4096),
+  CHECK ((field_type = 'text') = (text_value IS NOT NULL)),
+  CHECK ((field_type = 'number') = (number_value IS NOT NULL)),
+  CHECK ((field_type = 'date') = (date_value IS NOT NULL)),
+  PRIMARY KEY (owner_id, project_id, task_id, field_id),
+  FOREIGN KEY (owner_id, project_id, task_id, task_kind)
+    REFERENCES work_items (owner_id, project_id, id, kind),
+  FOREIGN KEY (owner_id, project_id, field_id, field_type)
+    REFERENCES project_fields (owner_id, project_id, id, field_type)
+);
+
+CREATE INDEX task_field_values_field_idx ON task_field_values (owner_id, project_id, field_id);
 
 CREATE TABLE view_task_order (
   rank       bigint NOT NULL,

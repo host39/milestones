@@ -2,11 +2,28 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::{
-    DomainResult, Edit, FieldChange, NewField, PaginatedResult, PaginationOptions, ProjectField,
+    DomainResult, Edit, FieldChange, FieldValue, NewField, PaginatedResult, PaginationOptions,
+    ProjectField,
 };
 
 #[async_trait]
 pub trait FieldRepository: Send + Sync {
+    async fn value(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        task: Uuid,
+        field: Uuid,
+    ) -> DomainResult<(i64, Option<FieldValue>)>;
+
+    async fn set_value(
+        &self,
+        project: Uuid,
+        field: Uuid,
+        edit: Edit,
+        value: Option<&FieldValue>,
+    ) -> DomainResult<i64>;
+
     async fn list(
         &self,
         owner: Uuid,

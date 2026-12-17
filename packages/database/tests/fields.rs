@@ -3,13 +3,14 @@ mod common;
 use crate::common::{TestResult, owners};
 use jiff::Timestamp;
 use milestones_core::{
-    DomainResult, Edit, FieldChange, FieldPatch, FieldService, FieldType, GoalService, NewField,
-    PaginationOptions, ProjectFields, ProjectPatch, ProjectService, Record,
+    DomainResult, Edit, FieldChange, FieldPatch, FieldService, FieldType, FieldValue, GoalService,
+    NewField, PaginationOptions, ProjectFields, ProjectPatch, ProjectService, Record, WorkFields,
+    WorkParent, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
-    PgFieldRepository, PgGoalRepository, PgProjectRepository, SqliteFieldRepository,
-    SqliteGoalRepository, SqliteProjectRepository,
+    PgFieldRepository, PgGoalRepository, PgProjectRepository, PgWorkRepository,
+    SqliteFieldRepository, SqliteGoalRepository, SqliteProjectRepository, SqliteWorkRepository,
 };
 use sqlx::{PgPool, sqlite::SqlitePoolOptions};
 use std::sync::Arc;
@@ -185,6 +186,15 @@ async fn sqlite_fields() -> TestResult {
         )))),
     );
     let fields = FieldService::new(Arc::new(SqliteFieldRepository::new(pool.clone())));
+    let work = WorkService::new(Arc::new(SqliteWorkRepository::new(pool.clone())));
+    values(
+        &projects,
+        &fields,
+        &work,
+        Uuid::from_u128(1),
+        Uuid::from_u128(2),
+    )
+    .await?;
     let id = lifecycle(projects, fields, Uuid::from_u128(1), Uuid::from_u128(2)).await?;
     assert_eq!(
         sqlx::query_scalar::<_, i64>(TOMBSTONE)
@@ -207,6 +217,8 @@ async fn postgres_fields(pool: PgPool) -> TestResult {
         )))),
     );
     let fields = FieldService::new(Arc::new(PgFieldRepository::new(pool.clone())));
+    let work = WorkService::new(Arc::new(PgWorkRepository::new(pool.clone())));
+    values(&projects, &fields, &work, owner, other).await?;
     let id = lifecycle(projects, fields, owner, other).await?;
     assert_eq!(
         sqlx::query_scalar::<_, i64>(TOMBSTONE)
@@ -214,6 +226,209 @@ async fn postgres_fields(pool: PgPool) -> TestResult {
             .fetch_one(&pool)
             .await?,
         7
+    );
+    Ok(())
+}
+
+async fn values(
+    projects: &ProjectService,
+    fields: &FieldService,
+    work: &WorkService,
+    owner: Uuid,
+    other: Uuid,
+) -> DomainResult<()> {
+    let project = projects
+        .create(
+            owner,
+            None,
+            at(0),
+            None,
+            ProjectFields {
+                title: "Plan".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let id = project.id();
+    let parent = WorkParent::Project(id);
+    let task = work
+        .create(
+            parent,
+            edit(project.record(), 1),
+            None,
+            WorkFields {
+                title: "Grow".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let leaf = work
+        .create(
+            WorkParent::Task {
+                project_id: id,
+                task_id: task.id(),
+            },
+            edit(task.record(), 2),
+            None,
+            WorkFields {
+                title: "Dig".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let task = work.get(owner, parent, task.id()).await?;
+    let mut update = edit(task.record(), 4);
+    for (kind, value) in [
+        (FieldType::Text, FieldValue::Text(" \n  keep\t ".into())),
+        (FieldType::Number, FieldValue::Number(-0.25)),
+        (
+            FieldType::Date,
+            FieldValue::Date(jiff::civil::date(2028, 2, 29)),
+        ),
+    ] {
+        let current = projects.get(owner, id).await?;
+        let field = fields
+            .create(edit(current.record(), 3), input(kind))
+            .await?;
+        let f = field.id();
+        assert_eq!(
+            fields.value(owner, id, task.id(), f).await?,
+            (update.expected_revision, None)
+        );
+        for (user, project_id, task_id) in [
+            (other, id, task.id()),
+            (owner, id, leaf.id()),
+            (owner, Uuid::now_v7(), task.id()),
+        ] {
+            assert_eq!(
+                fields
+                    .value(user, project_id, task_id, f)
+                    .await
+                    .unwrap_err()
+                    .code(),
+                "ENTITY_NOT_FOUND"
+            );
+            let wrong = Edit {
+                owner: user,
+                id: task_id,
+                ..update
+            };
+            assert_eq!(
+                fields
+                    .set_value(project_id, f, wrong, Some(&value))
+                    .await
+                    .unwrap_err()
+                    .code(),
+                "ENTITY_NOT_FOUND"
+            );
+        }
+        let invalid = if kind == FieldType::Number {
+            FieldValue::Text("3".into())
+        } else {
+            FieldValue::Number(3.0)
+        };
+        assert!(
+            fields
+                .set_value(id, f, update, Some(&invalid))
+                .await
+                .is_err()
+        );
+        let revision = fields.set_value(id, f, update, Some(&value)).await?;
+        assert_eq!(revision, update.expected_revision + 1);
+        assert_eq!(
+            fields
+                .set_value(id, f, update, Some(&value))
+                .await
+                .unwrap_err()
+                .code(),
+            "STALE_REVISION"
+        );
+        update.expected_revision = revision;
+        assert_eq!(
+            fields.set_value(id, f, update, Some(&value)).await?,
+            revision
+        );
+        assert_eq!(
+            fields.value(owner, id, task.id(), f).await?,
+            (revision, Some(value))
+        );
+        assert_eq!(fields.set_value(id, f, update, None).await?, revision + 1);
+        update.expected_revision += 1;
+        assert_eq!(fields.set_value(id, f, update, None).await?, revision + 1);
+        assert_eq!(
+            fields.value(owner, id, task.id(), f).await?,
+            (revision + 1, None)
+        );
+    }
+    let current = projects.get(owner, id).await?;
+    let retired = fields
+        .create(edit(current.record(), 4), input(FieldType::Number))
+        .await?;
+    update.expected_revision = fields
+        .set_value(id, retired.id(), update, Some(&FieldValue::Number(0.0)))
+        .await?;
+    fields
+        .change(id, edit(retired.record(), 4), FieldChange::Delete)
+        .await?;
+    assert_eq!(
+        fields
+            .value(owner, id, task.id(), retired.id())
+            .await
+            .unwrap_err()
+            .code(),
+        "ENTITY_NOT_FOUND"
+    );
+    assert_eq!(
+        fields
+            .set_value(id, retired.id(), update, None)
+            .await
+            .unwrap_err()
+            .code(),
+        "ENTITY_NOT_FOUND"
+    );
+    let project = projects.get(owner, id).await?;
+    let text = fields
+        .create(edit(project.record(), 4), input(FieldType::Text))
+        .await?;
+    let empty = FieldValue::Text(String::new());
+    update.expected_revision = fields
+        .set_value(id, text.id(), update, Some(&empty))
+        .await?;
+    assert_eq!(
+        fields.value(owner, id, task.id(), text.id()).await?.1,
+        Some(empty)
+    );
+    let current = projects.get(owner, id).await?;
+    projects
+        .update(
+            edit(current.record(), 5),
+            ProjectPatch {
+                archived: Some(true),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(
+        fields
+            .set_value(id, text.id(), update, None)
+            .await
+            .unwrap_err()
+            .code(),
+        "PROJECT_ARCHIVED"
+    );
+    assert!(
+        fields
+            .value(owner, id, task.id(), text.id())
+            .await?
+            .1
+            .is_some()
+    );
+    assert_eq!(
+        work.get(owner, parent, task.id())
+            .await?
+            .record()
+            .revision(),
+        update.expected_revision
     );
     Ok(())
 }

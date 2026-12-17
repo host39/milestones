@@ -119,7 +119,7 @@ CREATE TABLE project_fields (
     title      TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 160 AND trim(title) <> '' AND instr(title, char(0)) = 0),
     field_type TEXT NOT NULL CHECK (field_type IN ('text', 'number', 'date')),
     unit       TEXT CHECK (unit IS NULL OR field_type = 'number' AND length(unit) BETWEEN 1 AND 16 AND trim(unit) <> '' AND instr(unit, char(0)) = 0),
-    UNIQUE (owner_id, project_id, id),
+    UNIQUE (owner_id, project_id, id, field_type),
     FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
     FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id)
 ) STRICT;
@@ -186,6 +186,29 @@ CREATE TABLE work_items (
 ) STRICT;
 
 CREATE INDEX work_items_parent_idx ON work_items (owner_id, project_id, parent_id);
+
+CREATE TABLE task_field_values (
+    number_value REAL CHECK (number_value BETWEEN -1.7976931348623157e308 AND 1.7976931348623157e308),
+    date_value   TEXT CHECK (date_value IS NULL OR (date_value BETWEEN '0001-01-01' AND '9999-12-31'
+        AND date(date_value, '+0 days') IS date_value)),
+    owner_id     BLOB NOT NULL,
+    project_id   BLOB NOT NULL,
+    task_id      BLOB NOT NULL,
+    field_id     BLOB NOT NULL,
+    task_kind    TEXT NOT NULL DEFAULT 'task' CHECK (task_kind = 'task'),
+    field_type   TEXT NOT NULL,
+    text_value   TEXT CHECK (length(text_value) <= 4096 AND instr(text_value, char(0)) = 0),
+    CHECK ((field_type = 'text') = (text_value IS NOT NULL)),
+    CHECK ((field_type = 'number') = (number_value IS NOT NULL)),
+    CHECK ((field_type = 'date') = (date_value IS NOT NULL)),
+    PRIMARY KEY (owner_id, project_id, task_id, field_id),
+    FOREIGN KEY (owner_id, project_id, task_id, task_kind)
+      REFERENCES work_items (owner_id, project_id, id, kind),
+    FOREIGN KEY (owner_id, project_id, field_id, field_type)
+      REFERENCES project_fields (owner_id, project_id, id, field_type)
+) STRICT;
+
+CREATE INDEX task_field_values_field_idx ON task_field_values (owner_id, project_id, field_id);
 
 CREATE TABLE view_task_order (
     owner_id BLOB NOT NULL,

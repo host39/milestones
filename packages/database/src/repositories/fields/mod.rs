@@ -5,7 +5,7 @@ mod sql;
 use crate::repositories::record::{HeaderRow, stale};
 use async_trait::async_trait;
 use milestones_core::{
-    DomainError, DomainResult, Edit, FieldChange, FieldRepository, FieldType, NewField,
+    DomainError, DomainResult, Edit, FieldChange, FieldRepository, FieldType, FieldValue, NewField,
     PaginatedResult, PaginationOptions, ProjectField, Record,
 };
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
@@ -29,12 +29,7 @@ fn invalid(error: impl Into<milestones_core::BoxError>) -> DomainError {
 impl TryFrom<FieldRow> for ProjectField {
     type Error = DomainError;
     fn try_from(row: FieldRow) -> DomainResult<Self> {
-        let field_type = match row.field_type.as_str() {
-            "text" => FieldType::Text,
-            "number" => FieldType::Number,
-            "date" => FieldType::Date,
-            _ => return Err(invalid("field_type")),
-        };
+        let field_type = parse_type(&row.field_type)?;
         Self::restore(
             row.header.record()?,
             row.project_id,
@@ -45,6 +40,43 @@ impl TryFrom<FieldRow> for ProjectField {
         )
         .map_err(invalid)
     }
+}
+
+fn parse_type(value: &str) -> DomainResult<FieldType> {
+    match value {
+        "text" => Ok(FieldType::Text),
+        "number" => Ok(FieldType::Number),
+        "date" => Ok(FieldType::Date),
+        _ => Err(invalid("field_type")),
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct ValueRow {
+    #[sqlx(flatten)]
+    header: HeaderRow,
+    field_type: String,
+    text_value: Option<String>,
+    number_value: Option<f64>,
+    date_value: Option<String>,
+}
+
+impl ValueRow {
+    fn value(self) -> DomainResult<Option<FieldValue>> {
+        match (self.text_value, self.number_value, self.date_value) {
+            (None, None, None) => Ok(None),
+            (Some(text), None, None) => Ok(Some(FieldValue::Text(text))),
+            (None, Some(number), None) => Ok(Some(FieldValue::Number(number))),
+            (None, None, Some(date)) => Ok(Some(FieldValue::Date(date.parse().map_err(invalid)?))),
+            _ => Err(invalid("field value")),
+        }
+    }
+}
+
+macro_rules! target {
+    ($query:expr,$owner:expr,$project:expr,$task:expr,$field:expr) => {
+        $query.bind($owner).bind($project).bind($task).bind($field)
+    };
 }
 
 fn field_type(kind: FieldType) -> &'static str {
@@ -139,6 +171,98 @@ macro_rules! field_repository {
 
         #[async_trait]
         impl FieldRepository for $name {
+            async fn value(
+                &self,
+                owner: Uuid,
+                project: Uuid,
+                task: Uuid,
+                field: Uuid,
+            ) -> DomainResult<(i64, Option<FieldValue>)> {
+                let row = target!(
+                    sqlx::query_as::<_, ValueRow>(Self::VALUE),
+                    owner,
+                    project,
+                    task,
+                    field
+                )
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(write_error)?
+                .ok_or_else(|| DomainError::not_found("Task field", field.to_string()))?;
+                Ok((row.header.record()?.revision(), row.value()?))
+            }
+
+            async fn set_value(
+                &self,
+                project: Uuid,
+                field: Uuid,
+                edit: Edit,
+                value: Option<&FieldValue>,
+            ) -> DomainResult<i64> {
+                let (mut tx, _) = self.begin(edit.owner, project).await?;
+                let row = target!(
+                    sqlx::query_as::<_, ValueRow>(Self::LOCK_VALUE),
+                    edit.owner,
+                    project,
+                    edit.id,
+                    field
+                )
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(write_error)?
+                .ok_or_else(|| DomainError::not_found("Task field", field.to_string()))?;
+                let task = row.header.record()?;
+                let kind = parse_type(&row.field_type)?;
+                let current = row.value()?;
+                let next = kind.edit_value(task, edit, current.as_ref(), value)?;
+                if next.revision() != task.revision() {
+                    let result = if let Some(value) = value {
+                        let (text, number, date) = match value {
+                            FieldValue::Text(text) => (Some(text.as_str()), None, None),
+                            FieldValue::Number(number) => (None, Some(*number), None),
+                            FieldValue::Date(day) => (None, None, Some(day.to_string())),
+                        };
+                        target!(
+                            sqlx::query(Self::SET_VALUE),
+                            edit.owner,
+                            project,
+                            edit.id,
+                            field
+                        )
+                        .bind(field_type(kind))
+                        .bind(text)
+                        .bind(number)
+                        .bind(date)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(write_error)?
+                    } else {
+                        target!(
+                            sqlx::query(sql::CLEAR_VALUE),
+                            edit.owner,
+                            project,
+                            edit.id,
+                            field
+                        )
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(write_error)?
+                    };
+                    check(result.rows_affected())?;
+                    let advanced = sqlx::query(sql::ADVANCE_TASK)
+                        .bind(edit.at.as_microsecond())
+                        .bind(edit.owner)
+                        .bind(edit.id)
+                        .bind(edit.expected_revision)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(write_error)?;
+                    check(advanced.rows_affected())?;
+                }
+                tx.commit().await.map_err(write_error)?;
+                Ok(next.revision())
+            }
+
             async fn list(
                 &self,
                 owner: Uuid,

@@ -42,7 +42,9 @@ pub use crate::label::{
 };
 pub use crate::progress::{ProgressDto, ProjectCountsDto, WeightedProgressDto};
 pub use crate::project::{CreateProjectRequest, PatchProjectRequest, ProjectDto, ProjectStatusDto};
-pub use crate::project_field::{CreateFieldRequest, FieldDto, FieldTypeDto, PatchFieldRequest};
+pub use crate::project_field::{
+    CreateFieldRequest, FieldDto, FieldTypeDto, FieldValueDto, PatchFieldRequest,
+};
 pub use crate::search::SearchHitDto;
 pub use crate::task::{
     CreateTaskRequest, PatchTaskRequest, PatchTasksRequest, PriorityDto, TaskDto, TaskStatusDto,

@@ -4,18 +4,28 @@ use axum::http::header::ETAG;
 use milestones_database::DbPool;
 use serde_json::{Value, json};
 
-use crate::data;
 use crate::resources::{Client, FIRST, failure, guarded, sessions};
 use crate::tasks::{
     FOURTH, SECOND, THIRD, conditional_writes, create_item, invalid_requests, project,
 };
+use crate::{data, request, send, unauthorized};
 
 pub const COLLECTION: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/fields";
 const ITEM: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/fields/018d0000-0000-7000-8000-000000000002";
 const LIST: &str = "/api/v1/projects/{projectId}/fields";
 const TEMPLATE: &str = "/api/v1/projects/{projectId}/fields/{fieldId}";
 
+const VALUE: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/tasks/018d0000-0000-7000-8000-000000000002/fields/018d0000-0000-7000-8000-000000000003";
+
 pub async fn anonymous(router: &Router, openapi: &Value) {
+    let path = &openapi["paths"]["/api/v1/projects/{projectId}/tasks/{taskId}/fields/{fieldId}"];
+    for method in ["get", "put", "delete"] {
+        let req = request(&method.to_uppercase(), VALUE)
+            .body(axum::body::Body::empty())
+            .expect("request");
+        unauthorized(&send(router, req).await);
+        assert_eq!(path[method]["security"], json!([{"bearerAuth":[]}]));
+    }
     guarded(router, openapi, COLLECTION, ITEM, TEMPLATE).await;
     conditional_writes(openapi, LIST, TEMPLATE, &["projectId", "fieldId"]);
     let schemas = &openapi["components"]["schemas"];
@@ -37,6 +47,27 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
 
 pub async fn invalid(router: &Router, token: &str) {
     let client = Client { router, token };
+    for body in [
+        json!({"type":"number","value":"4"}),
+        json!({"type":"text","value":null}),
+        json!({"type":"date","value":"2025-02-29"}),
+        json!({"type":"date","value":"2028-02-29T00:00:00Z"}),
+        json!({"type":"text","value":"","unit":"km"}),
+        json!({"type":"unknown","value":true}),
+    ] {
+        failure(
+            &client.write("PUT", VALUE, Some(FIRST), body).await,
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+        );
+    }
+    for method in ["PUT", "DELETE"] {
+        failure(
+            &client.write(method, VALUE, None, Value::Null).await,
+            StatusCode::PRECONDITION_REQUIRED,
+            "PRECONDITION_REQUIRED",
+        );
+    }
     invalid_requests(&client, COLLECTION, ITEM).await;
     for body in [
         json!({"title":"Weight","type":"checkbox"}),
@@ -177,5 +208,87 @@ async fn fields_follow_the_project_and_field_etags(pool: DbPool) {
         &denied,
         StatusCode::UNPROCESSABLE_ENTITY,
         "PROJECT_ARCHIVED",
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn task_values_use_task_revisions_and_live_fields(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let parent = project(&owner).await;
+    let (task, _) = create_item(
+        &owner,
+        &format!("{parent}/tasks"),
+        FIRST,
+        json!({"title":"Test"}),
+    )
+    .await;
+    let (field, created) = create_item(
+        &owner,
+        &format!("{parent}/fields"),
+        SECOND,
+        json!({"title":"Cost","type":"number"}),
+    )
+    .await;
+    let path = format!("{task}/fields/{}", data(&created, "id"));
+    let value = json!({"type":"number","value":2.5});
+    assert_eq!(owner.get(&path).await.body, json!({"data":null}));
+    failure(
+        &other.get(&path).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    failure(
+        &owner
+            .write(
+                "PUT",
+                &path,
+                Some(FIRST),
+                json!({"type":"text","value":"2.5"}),
+            )
+            .await,
+        StatusCode::BAD_REQUEST,
+        "VALIDATION_ERROR",
+    );
+    let set = owner.write("PUT", &path, Some(FIRST), value.clone()).await;
+    assert_eq!(set.status, StatusCode::OK);
+    assert_eq!(set.headers[ETAG], SECOND);
+    assert_eq!(set.body, json!({"data":value}));
+    assert_eq!(owner.get(&path).await.body, set.body);
+    assert_eq!(owner.get(&task).await.headers[ETAG], SECOND);
+    failure(
+        &owner.write("DELETE", &path, Some(FIRST), Value::Null).await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    let clear = owner
+        .write("DELETE", &path, Some(SECOND), Value::Null)
+        .await;
+    assert_eq!(clear.status, StatusCode::NO_CONTENT);
+    assert_eq!(clear.headers[ETAG], THIRD);
+    assert_eq!(owner.get(&path).await.body, json!({"data":null}));
+    assert_eq!(
+        owner.write("PUT", &path, Some(THIRD), value).await.headers[ETAG],
+        FOURTH
+    );
+    assert_eq!(
+        owner
+            .write("DELETE", &field, Some(FIRST), Value::Null)
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    failure(
+        &owner.get(&path).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
     );
 }
