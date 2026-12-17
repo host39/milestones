@@ -59,6 +59,20 @@ printf 'another backend change\n' >> apps/api/base.rs
 save 'API code and Markdown'
 check 'API Markdown keeps Markdown gate only' true pull_request "$base" true
 
+base=$(git rev-parse HEAD)
+mkdir -p packages/tools/src packages/tools/tests
+printf '[package]\nname = "tools"\n' > packages/tools/Cargo.toml
+printf 'pub struct Tool;\n' > packages/tools/src/lib.rs
+printf '#[test]\nfn reads() {}\n' > packages/tools/tests/read.rs
+save 'Rust-only tools crate'
+check 'Rust-only tools pull request' true pull_request "$base"
+check 'Rust-only tools push' true push "$base"
+
+base=$(git rev-parse HEAD)
+printf 'unknown tools input\n' > packages/tools/new-input.txt
+save 'Unknown tools input'
+check 'unknown tools path runs full checks' false pull_request "$base"
+
 for path in package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json apps/web/package.json packages/contracts/package.json; do
   base=$(git rev-parse HEAD)
   printf 'dependency input\n' > "$path"
