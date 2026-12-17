@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "mobile",
-  "description": "Android server sign-in and planning with goal, project, and task creation, task details edits, saved Tables, Board moves and Roadmap dates in the bundled main WebView.",
+  "description": "Android server sign-in and planning with goal, project, and task creation, task details edits, saved Tables, Board moves, Roadmap dates and account backups in the bundled main WebView.",
   "local": true,
   "webviews": ["main"],
   "permissions": [
@@ -28,6 +28,12 @@
     "reader:allow-roadmaps",
     "reader:allow-roadmap",
     "reader:allow-dates",
+    "reader:allow-backup-start",
+    "reader:allow-backup-status",
+    "reader:allow-backup-save",
+    "reader:allow-backup-preview",
+    "reader:allow-backup-merge",
+    "reader:allow-backup-discard",
     "reader:allow-bind",
     "reader:allow-watch",
     "reader:allow-stop",

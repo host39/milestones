@@ -56,6 +56,7 @@ final class SessionStore {
     }
 
     void clear() throws Exception {
+        Backup.reset();
         sealed.delete();
         KeyStore store = keys();
         if (store.containsAlias(KEY)) store.deleteEntry(KEY);
@@ -63,6 +64,7 @@ final class SessionStore {
     }
 
     void save(Session session) throws Exception {
+        Backup.reset();
         KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER);
         generator.init(new KeyGenParameterSpec.Builder(KEY,
                 KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)

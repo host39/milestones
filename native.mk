@@ -2,8 +2,9 @@
 # Cargo workspace (`packages/native/README.md`): the root targets never build them, since they need
 # WebKitGTK, the Android NDK, or Xcode. `scripts/create-project.mjs --no-native` removes this file.
 
-.PHONY: desktop apk native-check dev-desktop desktop-window
+.PHONY: desktop apk test-reader native-check dev-desktop desktop-window
 
+JAVAC ?= javac
 NATIVE := packages/native
 NATIVE_CHECK_PACKAGES := -p milestones-native -p milestones-dap -p milestones-apk
 
@@ -13,10 +14,18 @@ desktop:
 
 # `tauri android init` writes the Android Studio project to `apps/apk/gen/android` the first time;
 # apps/apk/stage.mjs adds the reader to its Java source set before each Tauri build.
-apk:
+apk: test-reader
 	pnpm --filter @milestones/web build
 	test -d apps/apk/gen/android || pnpm --filter @milestones/apk tauri android init --ci
 	pnpm --filter @milestones/apk tauri android build --debug --apk --target aarch64
+
+# Exercise native HTTP, session and archive handling before the Android build.
+test-reader:
+	@set -eu; classes=$$(mktemp -d); trap 'rm -rf "$$classes"' EXIT; \
+	$(JAVAC) -encoding UTF-8 -d "$$classes" \
+		$(addprefix apps/apk/src/android/,Server.java Session.java Changes.java Backup.java) \
+		apps/apk/tests/ReaderTest.java; \
+	java -ea -cp "$$classes" app.milestones.ReaderTest
 
 native-check:
 	mkdir -p apps/web/dist

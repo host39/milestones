@@ -2,6 +2,7 @@ package app.milestones;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URL;
@@ -30,6 +31,7 @@ public final class ReaderTest {
         // Capture the Android method without relying on the desktop JDK's method allowlist.
         public void setRequestMethod(String value) { method = value; }
         public OutputStream getOutputStream() { return output; }
+        boolean complete() { return fixedContentLength == output.size(); }
         public void connect() {}
         public void disconnect() {}
         public boolean usingProxy() { return false; }
@@ -44,7 +46,7 @@ public final class ReaderTest {
             return owner;
         }
         public InputStream getInputStream() {
-            assert status == 200 || status == 201;
+            assert status == 200 || status == 201 || status == 202;
             return new ByteArrayInputStream(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
         public String getContentType() { return type; }
@@ -117,18 +119,28 @@ public final class ReaderTest {
 
     private static void planning(Server server, Session session, String project) throws Exception {
         final String projects = ORIGIN + "/api/v1/projects";
-        server.page(Server.Route.GOALS, session, null, 20, null);
+        server.page(Server.Route.GOALS, session, null, 20, null, false);
         assert connection.getURL().toString().equals(ORIGIN + "/api/v1/goals?limit=20&offset=20");
         assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
         owner = project;
-        rejects(() -> server.page(Server.Route.GOALS, session, null, 0, null));
-        rejects(() -> server.page(Server.Route.PROJECTS, session, null, 0, null));
+        rejects(() -> server.page(Server.Route.GOALS, session, null, 0, null, false));
+        rejects(() -> server.page(Server.Route.PROJECTS, session, null, 0, null, false));
+        rejects(() -> server.page(Server.Route.PROJECTS, session, null, 0, null, true));
         owner = OWNER;
-        rejects(() -> server.page(Server.Route.PROJECTS, session, null, 0, "x&archived=true"));
-        rejects(() -> server.page(Server.Route.TASKS, session, project, 0, project));
-        server.page(Server.Route.PROJECTS, session, null, 0, project);
+        rejects(() -> server.page(Server.Route.PROJECTS, session, null, 0, "x&archived=true", false));
+        rejects(() -> server.page(Server.Route.PROJECTS, session, null, 0, project, true));
+        rejects(() -> server.page(Server.Route.PROJECTS, session, null, 0, "unassigned", true));
+        rejects(() -> server.page(Server.Route.GOALS, session, null, 0, null, true));
+        rejects(() -> server.page(Server.Route.TASKS, session, project, 0, null, true));
+        server.page(Server.Route.PROJECTS, session, null, 20, null, true);
+        assert connection.getURL().toString().equals(projects + "?limit=20&offset=20&archived=true");
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        server.page(Server.Route.PROJECTS, session, null, 0, null, false);
+        assert connection.getURL().toString().equals(projects + "?limit=20&offset=0");
+        rejects(() -> server.page(Server.Route.TASKS, session, project, 0, project, false));
+        server.page(Server.Route.PROJECTS, session, null, 0, project, false);
         assert connection.getURL().toString().equals(projects + "?limit=20&offset=0&goalId=" + project);
-        server.page(Server.Route.PROJECTS, session, null, 0, "unassigned");
+        server.page(Server.Route.PROJECTS, session, null, 0, "unassigned", false);
         assert connection.getURL().toString().equals(projects + "?limit=20&offset=0&unassigned=true");
         Server.Reply parent = server.project(session, project);
         parent.check("9007199254740994");
@@ -427,6 +439,141 @@ public final class ReaderTest {
         body = "{}";
     }
 
+    private static void backupRequest(String path, String method) {
+        assert connection.getURL().toString().equals(ORIGIN + "/api/v1/backups" + path);
+        assert connection.getRequestMethod().equals(method);
+        assert !connection.getInstanceFollowRedirects() && !connection.getUseCaches();
+        assert connection.getConnectTimeout() > 0 && connection.getReadTimeout() > 0;
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        assert connection.getRequestProperty("X-Milestones-Owner").equals(OWNER);
+        if ("POST".equals(method)) assert connection.complete();
+    }
+
+    private static void backups(Server server, Session session) throws Exception {
+        Backup backup = new Backup(server, session);
+        String id = "018f6b9d-d988-7481-b11f-b62224807b77";
+        String path = "/" + id + "/download";
+        String selection = "{\"includeAttachments\":false,\"projectIds\":[\"" + id + "\"]}";
+        status = 202;
+        type = "application/json";
+        assert backup.job(null, selection).equals("{}");
+        backupRequest("", "POST");
+        assert connection.output.toString("UTF-8").equals(selection);
+        assert connection.getRequestProperty("Content-Type").equals(type);
+        status = 200;
+        backup.job(id, null);
+        backupRequest("/" + id, "GET");
+        rejects(() -> backup.job("../auth/logout", null));
+        rejects(() -> backup.job(id, selection));
+        rejects(() -> backup.job(null, null));
+        rejects(() -> new Backup(new Server("https://other.example.com"), session).job(id, null));
+        rejects(() -> Backup.size(0));
+        rejects(() -> Backup.size(1073741825));
+        assert Backup.size(1073741824) == 1073741824;
+        body = "x".repeat(65537);
+        rejects(() -> backup.job(id, null));
+        body = "archive";
+        type = "application/zip";
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        backup.save(id, 7, null, download -> download.copy(output));
+        backupRequest(path, "GET");
+        assert output.toString("UTF-8").equals(body);
+        rejects(() -> backup.save(id, 8, null, download -> download.copy(output)));
+        rejects(() -> backup.save(id, 6, null, download -> download.copy(output)));
+        String secret = "{\"password\":\"test\"}";
+        rejects(() -> backup.save(id, 6, secret, download -> { throw new AssertionError(); }));
+        type = "application/octet-stream";
+        output.reset();
+        Runnable unexpected = () -> { throw new AssertionError("Unexpected cancellation"); };
+        backup.transfer(() -> {
+            backup.save(id, 6, secret, download -> download.copy(output));
+            return null;
+        }, unexpected);
+        backupRequest(path, "POST");
+        assert connection.output.toString("UTF-8").equals(secret);
+        assert output.toString("UTF-8").equals(body);
+        rejects(() -> backup.save(id, 7, secret, download -> download.copy(output)));
+        body = "x".repeat(1024 * 1024 + 2);
+        rejects(() -> backup.save(id, 1, secret, download -> download.copy(output)));
+        for (int failure : new int[]{301, 307, 401, 403, 404, 409, 413, 429, 500}) {
+            status = failure;
+            try {
+                backup.save(id, 6, secret, download -> { throw new AssertionError(); });
+                throw new AssertionError("accepted failed download");
+            } catch (Server.Failure error) {
+                assert error.code.equals("DENIED") == (failure == 401 || failure == 403);
+                assert !error.toString().contains(secret);
+            }
+        }
+        status = 200;
+        type = "application/json";
+        body = "{}";
+        File directory = java.nio.file.Files.createTempDirectory("preview").toFile();
+        Backup.Result<String> receipt = (handle, summary) -> {
+            assert directory.list().length == 0;
+            assert summary.equals(body);
+            return handle;
+        };
+        rejects(() -> backup.preview(directory, new ByteArrayInputStream(new byte[0]), null, receipt));
+        byte[] original = {0, 1, 2, 3, -1};
+        byte[] selected = original.clone();
+        String handle = backup.transfer(() -> backup.preview(
+                directory, new ByteArrayInputStream(selected), null, receipt), unexpected);
+        backupRequest("/preview", "POST");
+        assert Arrays.equals(connection.output.toByteArray(), original);
+        assert connection.getRequestProperty("Content-Type").equals("application/zip");
+        selected[0] = 1;
+        rejects(() -> backup.merge(UUID.randomUUID().toString(), null));
+        Session other = new Session(ORIGIN, UUID.randomUUID().toString(), Long.MAX_VALUE, TOKEN);
+        rejects(() -> new Backup(server, other).merge(handle, null));
+        Session renewed = new Session(ORIGIN, OWNER, Long.MAX_VALUE, "Z" + TOKEN.substring(1));
+        rejects(() -> new Backup(server, renewed).merge(handle, null));
+        assert new Backup(server, session).merge(handle, null).equals(body);
+        backupRequest("/merge", "POST");
+        assert Arrays.equals(connection.output.toByteArray(), original);
+        rejects(() -> backup.merge(handle, null));
+        String password = "ñ\r\n🎵";
+        String encrypted = backup.preview(directory, new ByteArrayInputStream(selected), password, receipt);
+        for (String stage : new String[]{"/preview/encrypted", "/merge/encrypted"}) {
+            if (stage.startsWith("/merge")) backup.merge(encrypted, password);
+            backupRequest(stage, "POST");
+            String header = connection.getRequestProperty("Content-Type");
+            assert header.startsWith("multipart/form-data; boundary=");
+            String boundary = header.substring(header.indexOf('=') + 1);
+            String request = connection.output.toString("UTF-8");
+            assert request.contains("name=\"password\"\r\n\r\n" + password + "\r\n--" + boundary);
+            assert request.contains("name=\"file\"; filename=\"backup.zip.age\"");
+            assert request.endsWith("\r\n--" + boundary + "--\r\n");
+            assert !header.contains(password);
+        }
+        String discarded = backup.preview(directory, new ByteArrayInputStream(selected), null, receipt);
+        backup.discard(discarded);
+        rejects(() -> backup.merge(discarded, null));
+        String failed = backup.preview(directory, new ByteArrayInputStream(selected), password, receipt);
+        status = 400;
+        try {
+            backup.merge(failed, "wrong");
+            throw new AssertionError("accepted rejected password");
+        } catch (Server.Failure invalid) {
+            assert invalid.code.equals("INVALID_BACKUP");
+        }
+        status = 200;
+        rejects(() -> backup.merge(failed, password));
+        String stale = backup.preview(directory, new ByteArrayInputStream(selected), null, receipt);
+        Backup.reset();
+        rejects(() -> backup.save(id, 1, null, download -> download.copy(output)));
+        rejects(() -> new Backup(server, session).merge(stale, null));
+        assert directory.delete();
+        Backup interrupted = new Backup(server, session);
+        java.util.concurrent.CountDownLatch aborted = new java.util.concurrent.CountDownLatch(1);
+        rejects(() -> interrupted.transfer(() -> {
+            Backup.reset();
+            assert aborted.await(2, java.util.concurrent.TimeUnit.SECONDS);
+            return null;
+        }, aborted::countDown));
+        assert interrupted.cancelled();
+    }
+
     public static void main(String[] args) throws Exception {
         if (!ReaderTest.class.desiredAssertionStatus()) throw new AssertionError("Run with -ea");
         URL.setURLStreamHandlerFactory(protocol -> !"https".equals(protocol) ? null : new URLStreamHandler() {
@@ -475,6 +622,7 @@ public final class ReaderTest {
         boards(server, session);
         roadmap(server, session);
         changes(server, session);
+        backups(server, session);
         owner = id;
         rejects(() -> server.request(Server.Route.PROJECTS, session, null, null, 0));
         owner = null;
