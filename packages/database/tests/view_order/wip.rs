@@ -2,8 +2,9 @@ use jiff::civil::date;
 use milestones_core::{
     ColumnLane, ColumnValue, DomainResult, TaskStatus, ViewFilter, WipLane, WipLimit,
 };
+use uuid::Uuid;
 
-use crate::{Store, done, movement};
+use crate::{Plan, Store, done, movement};
 
 impl Store {
     pub(crate) async fn wip_counts(&self) -> DomainResult<()> {
@@ -73,7 +74,7 @@ impl Store {
         let edit = self.edit(plan.board, 2);
         let target = movement(plan.b, None, None);
         let cursor = self.changes.cursor(self.owner).await?;
-        for invalid in [foreign, uuid::Uuid::now_v7()] {
+        for invalid in [foreign, Uuid::now_v7()] {
             assert_eq!(
                 self.views
                     .replace_wip(plan.project, edit, vec![empty, limit(invalid)])
@@ -91,17 +92,7 @@ impl Store {
                 "ENTITY_NOT_FOUND"
             );
         }
-        assert_eq!(self.changes.cursor(self.owner).await?, cursor);
-        assert_eq!(
-            self.ordered(plan.project, plan.board, 2).await?,
-            [plan.a, plan.b, plan.c]
-        );
-        assert_eq!(
-            self.fields
-                .value(self.owner, plan.project, plan.b, field)
-                .await?,
-            (1, None)
-        );
+        self.check_iteration_rollback(plan, field, cursor).await?;
 
         self.views
             .replace_wip(plan.project, edit, vec![empty, limit(cycle)])
@@ -143,6 +134,26 @@ impl Store {
                 .wip_status(self.owner, plan.project, plan.board, next)
                 .await?,
             (4, vec![(limit(cycle), 0), (empty, 0)])
+        );
+        Ok(())
+    }
+
+    async fn check_iteration_rollback(
+        &self,
+        plan: Plan,
+        field: Uuid,
+        cursor: i64,
+    ) -> DomainResult<()> {
+        assert_eq!(self.changes.cursor(self.owner).await?, cursor);
+        assert_eq!(
+            self.ordered(plan.project, plan.board, 2).await?,
+            [plan.a, plan.b, plan.c]
+        );
+        assert_eq!(
+            self.fields
+                .value(self.owner, plan.project, plan.b, field)
+                .await?,
+            (1, None)
         );
         Ok(())
     }
