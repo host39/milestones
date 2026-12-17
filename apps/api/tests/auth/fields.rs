@@ -26,22 +26,24 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
         unauthorized(&send(router, req).await);
         assert_eq!(path[method]["security"], json!([{"bearerAuth":[]}]));
     }
-    for method in ["get", "put"] {
-        let req = request(&method.to_uppercase(), &format!("{ITEM}/options"))
-            .body(axum::body::Body::empty())
-            .expect("request");
-        unauthorized(&send(router, req).await);
-        assert_eq!(
-            openapi["paths"][format!("{TEMPLATE}/options")][method]["security"],
-            json!([{"bearerAuth":[]}])
-        );
+    for (suffix, write) in [("options", "put"), ("iterations", "post")] {
+        for method in ["get", write] {
+            let req = request(&method.to_uppercase(), &format!("{ITEM}/{suffix}"))
+                .body(axum::body::Body::empty())
+                .expect("request");
+            unauthorized(&send(router, req).await);
+            assert_eq!(
+                openapi["paths"][format!("{TEMPLATE}/{suffix}")][method]["security"],
+                json!([{"bearerAuth":[]}])
+            );
+        }
     }
     guarded(router, openapi, COLLECTION, ITEM, TEMPLATE).await;
     conditional_writes(openapi, LIST, TEMPLATE, &["projectId", "fieldId"]);
     let schemas = &openapi["components"]["schemas"];
     assert_eq!(
         schemas["FieldTypeDto"]["enum"],
-        json!(["text", "number", "date", "singleSelect"])
+        json!(["text", "number", "date", "singleSelect", "iteration"])
     );
     assert_eq!(schemas["PatchFieldRequest"]["additionalProperties"], false);
     assert!(
@@ -57,6 +59,24 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
 
 pub async fn invalid(router: &Router, token: &str) {
     let client = Client { router, token };
+    let cycles = format!("{ITEM}/iterations");
+    failure(
+        &client.write("POST", &cycles, None, json!({})).await,
+        StatusCode::PRECONDITION_REQUIRED,
+        "PRECONDITION_REQUIRED",
+    );
+    for invalid in [
+        json!({"firstDate":"2028-02-29T00:00:00Z","durationDays":7,"count":1}),
+        json!({"firstDate":"2027-02-29","durationDays":7,"count":1}),
+        json!({"firstDate":"2028-02-29","durationDays":7,"count":1,"breakDays":null}),
+        json!({"firstDate":"2028-02-29","durationDays":7,"count":1,"ownerId":"other"}),
+    ] {
+        failure(
+            &client.write("POST", &cycles, Some(FIRST), invalid).await,
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+        );
+    }
     let path = format!("{ITEM}/options");
     failure(
         &client
@@ -84,6 +104,7 @@ pub async fn invalid(router: &Router, token: &str) {
         json!({"type":"date","value":"2025-02-29"}),
         json!({"type":"date","value":"2028-02-29T00:00:00Z"}),
         json!({"type":"text","value":"","unit":"km"}),
+        json!({"type":"iteration","value":"bad"}),
         json!({"type":"singleSelect","value":"bad"}),
         json!({"type":"unknown","value":true}),
     ] {
@@ -404,4 +425,75 @@ async fn option_order_and_task_selection_have_separate_revisions(pool: DbPool) {
     let selected = owner.get(&value_path).await;
     assert_eq!(selected.headers[ETAG], SECOND);
     assert_eq!(selected.body, json!({"data":value}));
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn iteration_batches_are_append_only_and_assignable(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let parent = project(&owner).await;
+    let (field, created) = create_item(
+        &owner,
+        &format!("{parent}/fields"),
+        FIRST,
+        json!({"title":"Sprint","type":"iteration"}),
+    )
+    .await;
+    let (task, _) = create_item(
+        &owner,
+        &format!("{parent}/tasks"),
+        SECOND,
+        json!({"title":"Cycle task"}),
+    )
+    .await;
+    let path = format!("{field}/iterations");
+    let input = json!({"firstDate":"2028-02-28","durationDays":2,"count":2,"breakDays":1});
+    failure(
+        &other.write("POST", &path, Some(FIRST), input.clone()).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    let result = owner.write("POST", &path, Some(FIRST), input.clone()).await;
+    assert_eq!(result.status, StatusCode::CREATED);
+    assert_eq!(result.headers[ETAG], SECOND);
+    let items = &result.body["data"]["iterations"];
+    assert_eq!(items[0]["lastDate"], "2028-02-29");
+    assert_eq!(items[1]["firstDate"], "2028-03-02");
+    failure(
+        &owner.write("POST", &path, Some(FIRST), input.clone()).await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    failure(
+        &owner.write("POST", &path, Some(SECOND), input).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "ITERATION_OVERLAP",
+    );
+    let value_path = format!("{task}/fields/{}", data(&created, "id"));
+    let value = json!({"type":"iteration","value":items[0]["id"]});
+    let stored = owner
+        .write("PUT", &value_path, Some(FIRST), value.clone())
+        .await;
+    assert_eq!(stored.headers[ETAG], SECOND);
+    let more = owner
+        .write(
+            "POST",
+            &path,
+            Some(SECOND),
+            json!({"firstDate":"2028-03-04","count":1,"durationDays":14}),
+        )
+        .await;
+    assert_eq!(more.headers[ETAG], THIRD);
+    let page = owner.get(&format!("{path}?limit=2")).await;
+    assert_eq!(page.headers[ETAG], THIRD);
+    assert_eq!(page.body, json!({"items":items,"total":3}));
+    assert_eq!(owner.get(&value_path).await.body, json!({"data":value}));
 }

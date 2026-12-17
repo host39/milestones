@@ -2,12 +2,26 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::{
-    DomainResult, Edit, FieldChange, FieldOption, FieldValue, NewField, OptionInput,
-    PaginatedResult, PaginationOptions, ProjectField,
+    DomainResult, Edit, FieldChange, FieldOption, FieldValue, Iteration, IterationBatch, NewField,
+    OptionInput, PaginatedResult, PaginationOptions, ProjectField,
 };
 
 #[async_trait]
 pub trait FieldRepository: Send + Sync {
+    async fn iterations(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        field: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<(i64, PaginatedResult<Iteration>)>;
+    async fn append_iterations(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        batch: IterationBatch,
+    ) -> DomainResult<(i64, Vec<Iteration>)>;
+
     async fn options(
         &self,
         owner: Uuid,

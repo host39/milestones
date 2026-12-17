@@ -4,10 +4,11 @@ mod entities;
 
 pub use crate::domains::hierarchy::entities::{
     Activity, ActivityAction, Edit, Estimate, FieldChange, FieldOption, FieldPatch, FieldType,
-    FieldValue, Goal, NewField, NewView, OptionInput, Placement, Presentation, Priority, Progress,
-    Project, ProjectCounts, ProjectField, ProjectFields, ProjectHeader, ProjectStatus, ProjectView,
-    Record, Schedule, Subtask, Task, TaskDetails, TaskMove, TaskPositions, TaskStatus, ViewChange,
-    ViewLayout, ViewPatch, WeightedProgress, WorkFields, WorkHeader, WorkParent,
+    FieldValue, Goal, Iteration, IterationBatch, NewField, NewView, OptionInput, Placement,
+    Presentation, Priority, Progress, Project, ProjectCounts, ProjectField, ProjectFields,
+    ProjectHeader, ProjectStatus, ProjectView, Record, Schedule, Subtask, Task, TaskDetails,
+    TaskMove, TaskPositions, TaskStatus, ViewChange, ViewLayout, ViewPatch, WeightedProgress,
+    WorkFields, WorkHeader, WorkParent,
 };
 
 mod dependencies;

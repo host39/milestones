@@ -1,0 +1,125 @@
+use axum::{
+    Json,
+    extract::{Query, State, rejection::QueryRejection},
+    http::{StatusCode, header::ETAG},
+    response::IntoResponse,
+};
+use milestones_contracts::{
+    AppendIterationsRequest, DetailsResponse, ErrorResponse, IterationBatchDto, IterationDto,
+    ListResponse,
+};
+use milestones_core::{DomainError, Iteration, IterationBatch};
+use milestones_middleware::{Caller, HttpError, JsonBody};
+use utoipa_axum::{router::OpenApiRouter, routes};
+
+use crate::config::AppState;
+use crate::routes::input::{FieldIds, IfMatch, Page, calendar_date};
+
+pub fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new().routes(routes!(list, append))
+}
+
+fn dto(item: Iteration) -> IterationDto {
+    IterationDto {
+        id: item.id.to_string(),
+        ordinal: item.ordinal,
+        first_date: item.first_date.to_string(),
+        last_date: item.last_date.to_string(),
+        duration_days: item.duration_days,
+    }
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/projects/{projectId}/fields/{fieldId}/iterations", tag = "fields",
+    operation_id = "listFieldIterations",
+    security(("bearerAuth" = [])),
+    params(
+        ("projectId" = String, Path, format = "uuid"),
+        ("fieldId" = String, Path, format = "uuid"), Page
+    ),
+    responses(
+        (status = 200, description = "Calendar cycles ordered by ordinal and the current field ETag", body = ListResponse<IterationDto>, headers(("ETag" = String))),
+        (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Project or field not found", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn list(
+    State(state): State<AppState>,
+    caller: Caller,
+    ids: FieldIds,
+    query: Result<Query<Page>, QueryRejection>,
+) -> Result<impl IntoResponse, HttpError> {
+    let Query(page) =
+        query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
+    let (revision, result) = state
+        .fields
+        .iterations(
+            caller.user_id,
+            ids.project_id,
+            ids.field_id,
+            page.options()?,
+        )
+        .await?;
+    Ok((
+        [(ETAG, format!("\"{revision}\""))],
+        Json(ListResponse {
+            items: result.items.into_iter().map(dto).collect(),
+            total: result.total,
+        }),
+    ))
+}
+
+#[utoipa::path(
+    post, path = "/api/v1/projects/{projectId}/fields/{fieldId}/iterations", tag = "fields",
+    operation_id = "appendFieldIterations",
+    security(("bearerAuth" = [])),
+    params(
+        ("projectId" = String, Path, format = "uuid"),
+        ("fieldId" = String, Path, format = "uuid"),
+        ("If-Match" = String, Header, description = "Current field ETag")
+    ),
+    request_body = AppendIterationsRequest,
+    responses(
+        (status = 201, description = "Appended cycles with inclusive calendar dates and the new field ETag", body = DetailsResponse<IterationBatchDto>, headers(("ETag" = String))),
+        (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Project or field not found", body = ErrorResponse),
+        (status = 412, description = "Stale field revision", body = ErrorResponse),
+        (status = 422, description = "Business rule violation", body = ErrorResponse),
+        (status = 428, description = "If-Match required", body = ErrorResponse),
+        (status = 413, description = "Request too large", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn append(
+    State(state): State<AppState>,
+    caller: Caller,
+    ids: FieldIds,
+    condition: IfMatch,
+    JsonBody(input): JsonBody<AppendIterationsRequest>,
+) -> Result<impl IntoResponse, HttpError> {
+    let edit = condition.edit(caller.user_id, ids.field_id);
+    let batch = IterationBatch {
+        first_date: calendar_date("firstDate", &input.first_date)?,
+        duration_days: input.duration_days,
+        count: input.count,
+        break_days: input.break_days.unwrap_or_default(),
+    };
+    let (revision, items) = state
+        .fields
+        .append_iterations(ids.project_id, edit, batch)
+        .await?;
+    let data = IterationBatchDto {
+        iterations: items.into_iter().map(dto).collect(),
+    };
+    Ok((
+        StatusCode::CREATED,
+        [(ETAG, format!("\"{revision}\""))],
+        Json(DetailsResponse { data }),
+    ))
+}

@@ -10,6 +10,7 @@ pub enum FieldTypeDto {
     Number,
     Date,
     SingleSelect,
+    Iteration,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -91,6 +92,11 @@ pub enum FieldValueDto {
         value: String,
     },
     #[schema(max_properties = 2)]
+    Iteration {
+        #[schema(format = "uuid")]
+        value: String,
+    },
+    #[schema(max_properties = 2)]
     SingleSelect {
         #[schema(format = "uuid")]
         value: String,
@@ -143,4 +149,48 @@ pub struct ReplaceFieldOptionsRequest {
 pub struct FieldOptionsDto {
     #[schema(max_items = 32)]
     pub options: Vec<FieldOptionDto>,
+}
+
+/// A stored cycle with inclusive calendar dates and a stable ordinal within its field.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IterationDto {
+    #[schema(format = "uuid")]
+    pub id: String,
+    #[schema(minimum = 1)]
+    pub ordinal: i32,
+    #[schema(format = Date)]
+    pub first_date: String,
+    #[schema(format = Date)]
+    pub last_date: String,
+    #[schema(minimum = 1, maximum = 366)]
+    pub duration_days: i32,
+}
+
+/// Append cycles after the last saved one. Existing cycles cannot be replaced.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, optional_fields))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppendIterationsRequest {
+    /// Inclusive first calendar date in YYYY-MM-DD format.
+    #[schema(format = Date)]
+    pub first_date: String,
+    #[schema(minimum = 1, maximum = 366)]
+    pub duration_days: i32,
+    #[schema(minimum = 1, maximum = 52)]
+    pub count: i32,
+    /// Unscheduled days between cycles in this batch. Defaults to zero.
+    #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false, minimum = 0, maximum = 365)]
+    pub break_days: Option<i32>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IterationBatchDto {
+    #[schema(min_items = 1, max_items = 52)]
+    pub iterations: Vec<IterationDto>,
 }

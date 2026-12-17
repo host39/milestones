@@ -53,7 +53,7 @@ macro_rules! value {
     ($date:literal) => {
         concat!(
             "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision, f.field_type,
-                    v.text_value, v.number_value, v.option_id, ", $date, " AS date_value
+                    v.text_value, v.number_value, v.option_id, v.iteration_id, ", $date, " AS date_value
              FROM work_items w JOIN records r USING (owner_id, id, kind)
              JOIN records p ON p.id = w.project_id AND p.owner_id = w.owner_id AND p.kind = 'project'
              JOIN project_fields f ON f.owner_id = w.owner_id AND f.project_id = w.project_id AND f.id = $4
@@ -73,11 +73,11 @@ macro_rules! value_queries {
             pub(crate) const LOCK_VALUE: &'static str = concat!(value!($date),$lock);
             pub(crate) const SET_VALUE: &'static str = concat!(
                 "INSERT INTO task_field_values
-                    (owner_id,project_id,task_id,field_id,field_type,text_value,number_value,date_value,option_id)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,", $bind, ",$9)
+                    (owner_id,project_id,task_id,field_id,field_type,text_value,number_value,date_value,option_id,iteration_id)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,", $bind, ",$9,$10)
                  ON CONFLICT (owner_id,project_id,task_id,field_id) DO UPDATE SET
                     text_value = excluded.text_value, number_value = excluded.number_value,
-                    date_value = excluded.date_value, option_id = excluded.option_id"
+                    date_value = excluded.date_value, option_id = excluded.option_id, iteration_id = excluded.iteration_id"
             );
         }
     };
@@ -135,3 +135,35 @@ pub(crate) const PRUNE: &str = "DELETE FROM project_field_options
        AND NOT EXISTS (SELECT 1 FROM task_field_values v
           WHERE v.owner_id = $1 AND v.project_id = $2 AND v.field_id = $3
             AND v.option_id = project_field_options.id)";
+
+pub(crate) const ITERATION: &str = "SELECT EXISTS (SELECT 1 FROM project_field_iterations
+     WHERE owner_id = $1 AND project_id = $2 AND field_id = $3 AND id = $4)";
+
+pub(crate) const INSERT_ITERATIONS: &str =
+    "INSERT INTO project_field_iterations
+        (owner_id, project_id, field_id, id, ordinal, duration_days, first_date, last_date, previous_end) ";
+
+macro_rules! iteration_queries {
+    ($name:ident,$dates:literal,$cast:literal) => {
+        impl $name {
+            pub(crate) const DATE_CAST: &'static str = $cast;
+            pub(crate) const ITERATIONS: &'static str = concat!(
+                "SELECT id, ordinal, duration_days, ",$dates,
+                " FROM project_field_iterations WHERE owner_id = $1 AND project_id = $2 AND field_id = $3
+                  ORDER BY ordinal LIMIT $4 OFFSET $5"
+            );
+            pub(crate) const LAST_ITERATION: &'static str = concat!(
+                "SELECT id, ordinal, duration_days, ",$dates,
+                " FROM project_field_iterations WHERE owner_id = $1 AND project_id = $2 AND field_id = $3
+                  ORDER BY ordinal DESC LIMIT 1"
+            );
+        }
+    };
+}
+
+iteration_queries!(
+    PgFieldRepository,
+    "to_char(first_date,'YYYY-MM-DD') AS first_date, to_char(last_date,'YYYY-MM-DD') AS last_date",
+    "::text::date"
+);
+iteration_queries!(SqliteFieldRepository, "first_date, last_date", "");
