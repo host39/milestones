@@ -83,24 +83,47 @@ async fn assert_retries(
             .execute(pool)
             .await?;
     }
+    assert_terminal_failure(pool, exports, audit, owner, next.id).await?;
+    assert_replacement(exports, audit, owner, next.id).await
+}
+
+async fn assert_terminal_failure(
+    pool: &PgPool,
+    exports: &PgBackupRepository,
+    audit: &PgAuditRepository,
+    owner: Uuid,
+    id: Uuid,
+) -> TestResult {
     let last = exports.claim(Uuid::now_v7()).await?.expect("final attempt");
     sqlx::query(REJECT).execute(pool).await?;
     assert!(exports.fail(&last).await.is_err());
-    assert_eq!(exports.get(owner, next.id).await?.state, "running");
+    assert_eq!(exports.get(owner, id).await?.state, "running");
     sqlx::query(UNBLOCK).execute(pool).await?;
     exports.fail(&last).await?;
     exports.fail(&last).await?;
-    assert_eq!(exports.get(owner, next.id).await?.state, "failed");
-    let outcomes = audit.list(Some("backup.export"), page).await?;
+    assert_eq!(exports.get(owner, id).await?.state, "failed");
+    let outcomes = audit
+        .list(Some("backup.export"), PaginationOptions::default())
+        .await?;
     assert_eq!(outcomes.total, 2);
     assert_eq!(outcomes.items[0].outcome, "failed");
     assert_eq!(outcomes.items[0].peer_address, None);
     assert_eq!(outcomes.items[1].outcome, "succeeded");
+    Ok(())
+}
+
+async fn assert_replacement(
+    exports: &PgBackupRepository,
+    audit: &PgAuditRepository,
+    owner: Uuid,
+    failed_id: Uuid,
+) -> TestResult {
+    let page = PaginationOptions::default();
     let replacement = exports
         .enqueue(owner, Some("192.0.2.4".parse()?), None, true)
         .await?
         .expect("matching options");
-    assert_ne!(replacement.id, next.id);
+    assert_ne!(replacement.id, failed_id);
     assert_eq!(audit.list(None, page).await?.total, 5);
     let fresh = exports.claim(Uuid::now_v7()).await?.expect("replacement");
     assert!(exports.publish(&fresh, 50).await?);
