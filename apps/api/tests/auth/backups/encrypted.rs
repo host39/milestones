@@ -131,6 +131,25 @@ async fn reject_envelopes(owner: &Client<'_>, path: &str, age: &[u8]) {
     }
 }
 
+async fn reject_invalid_restore(
+    owner: &Client<'_>,
+    age: &[u8],
+    path: &str,
+    audit: &str,
+    before: &Value,
+) -> Result<(), BoxError> {
+    reject_envelopes(owner, MERGE, age).await;
+    let invalid = fixture(b"private invalid zip")?;
+    let rejected = upload(owner, MERGE, form(&invalid, PASSPHRASE)).await;
+    assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
+    assert_eq!(rejected.body["code"], "INVALID_ARCHIVE");
+    assert!(!rejected.body.to_string().contains("private invalid zip"));
+    assert_eq!(owner.get(path).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(&owner.get("/api/v1/changes").await.body, before);
+    assert_eq!(owner.get(audit).await.body["total"], 0);
+    Ok(())
+}
+
 // Reuse the download test's process-wide KDF slot sequentially. Remap only the
 // synthetic fixture's identities to represent a separate installation.
 pub(super) async fn restore(owner: &Client<'_>, zip: &[u8], actor: &Value) -> Result<(), BoxError> {
@@ -145,15 +164,7 @@ pub(super) async fn restore(owner: &Client<'_>, zip: &[u8], actor: &Value) -> Re
     );
     let audit = format!("{AUDIT}?eventType=backup.restore");
     let before = owner.get("/api/v1/changes").await.body;
-    reject_envelopes(owner, MERGE, &age).await;
-    let invalid = fixture(b"private invalid zip")?;
-    let rejected = upload(owner, MERGE, form(&invalid, PASSPHRASE)).await;
-    assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
-    assert_eq!(rejected.body["code"], "INVALID_ARCHIVE");
-    assert!(!rejected.body.to_string().contains("private invalid zip"));
-    assert_eq!(owner.get(&path).await.status, StatusCode::NOT_FOUND);
-    assert_eq!(owner.get("/api/v1/changes").await.body, before);
-    assert_eq!(owner.get(&audit).await.body["total"], 0);
+    reject_invalid_restore(owner, &age, &path, &audit, &before).await?;
 
     let applied = upload(owner, MERGE, form(&age, PASSPHRASE)).await;
     assert_eq!(applied.status, StatusCode::OK, "{}", applied.body);
