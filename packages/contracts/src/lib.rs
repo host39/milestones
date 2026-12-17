@@ -24,6 +24,7 @@ pub mod object;
 pub mod progress;
 pub mod project;
 pub mod project_field;
+pub mod provider;
 pub mod search;
 pub mod task;
 pub mod view;
@@ -54,6 +55,7 @@ pub use crate::project_field::{
     FieldOptionInput, FieldOptionsDto, FieldTypeDto, FieldValueDto, IterationBatchDto,
     IterationDto, PatchFieldRequest, RenameIterationRequest, ReplaceFieldOptionsRequest,
 };
+pub use crate::provider::{ProviderDto, PutProviderRequest};
 pub use crate::search::SearchHitDto;
 pub use crate::task::{
     CreateTaskRequest, PatchTaskRequest, PatchTasksRequest, PriorityDto, TaskDto, TaskStatusDto,

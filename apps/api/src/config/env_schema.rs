@@ -6,6 +6,8 @@ use milestones_core::{Environment, LogLevel};
 use milestones_database::{DbConfig, Env, EnvError, EnvParser};
 use milestones_middleware::WebOrigin;
 
+use crate::config::ProviderKey;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AppConfig {
     pub environment: Environment,
@@ -14,6 +16,7 @@ pub struct AppConfig {
     pub log_level: LogLevel,
     /// Hostnames (or `.suffix` patterns) browsers may call the API from, besides localhost.
     pub cors_allowed_origins: Vec<String>,
+    pub provider_key: Option<ProviderKey>,
     pub audit_retention_days: u16,
     pub attachment_storage_root: Option<PathBuf>,
     pub attachment_max_bytes: u64,
@@ -35,6 +38,7 @@ impl AppConfig {
             .map(|value| comma_list(&value))
             .unwrap_or_default();
 
+        let provider_key = parser.optional_parse("AI_PROVIDER_KEY");
         let audit_retention_days = parser.parse_or("AUDIT_RETENTION_DAYS", 90u16);
         if !(1..=3650).contains(&audit_retention_days) {
             parser.reject("AUDIT_RETENTION_DAYS");
@@ -66,6 +70,7 @@ impl AppConfig {
             port,
             log_level,
             cors_allowed_origins,
+            provider_key,
             audit_retention_days,
             attachment_storage_root,
             attachment_max_bytes,
@@ -128,6 +133,25 @@ mod tests {
             error.fields,
             vec!["ATTACHMENT_STORAGE_ROOT", "ATTACHMENT_MAX_BYTES"]
         );
+    }
+
+    #[test]
+    fn provider_key_validation_does_not_disclose_values() {
+        let parse = |value: &str| {
+            AppConfig::parse(&env(&[
+                ("ENVIRONMENT", "local"),
+                ("AI_PROVIDER_KEY", value),
+            ]))
+        };
+        for value in ["short", &"0".repeat(64), &"z".repeat(64)] {
+            let error = parse(value).expect_err("invalid");
+            assert_eq!(error.fields, ["AI_PROVIDER_KEY"]);
+            assert!(!format!("{error:?}").contains(value));
+        }
+        let key = "0123456789abcdef".repeat(4);
+        let config = parse(&key).expect("configured");
+        assert!(config.provider_key.is_some());
+        assert!(!format!("{config:?}").contains(&key));
     }
 
     #[test]
