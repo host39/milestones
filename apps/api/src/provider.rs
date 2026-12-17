@@ -1,4 +1,5 @@
-//! Read-only provider probes. The HTTP exchange never sees user project data.
+//! Fixed provider operations using the authenticated owner’s saved settings.
+pub(crate) mod chat;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -93,11 +94,30 @@ fn prepare(
     provider: &str,
     saved: &ProviderConnection,
 ) -> Result<(Url, Request<Body>), Failure> {
+    let base = endpoint(config, provider, saved)?;
+    let target = if provider == "openai-compatible" {
+        format!("{base}/models")
+    } else {
+        format!("{base}/models/{}", saved.model)
+    };
+    let url = Url::parse(&target).map_err(|_| Failure::Denied)?;
+    let mut request = Request::get(url.path())
+        .header(header::ACCEPT, "application/json")
+        .body(Body::empty())
+        .map_err(|_| Failure::Endpoint)?;
+    authorize(config, owner, provider, saved, &url, &mut request)?;
+    Ok((url, request))
+}
+
+fn endpoint(
+    config: &AppConfig,
+    provider: &str,
+    saved: &ProviderConnection,
+) -> Result<String, Failure> {
     let model = &saved.model;
-    let base = saved.base_url.as_deref();
-    let target = match (provider, base) {
+    match (provider, saved.base_url.as_deref()) {
         ("openai-compatible", Some(base)) if config.provider_endpoints.permits(base) => {
-            format!("{base}/models")
+            Ok(base.to_owned())
         }
         ("openai" | "anthropic", None) => {
             if model.is_empty()
@@ -113,18 +133,25 @@ fn prepare(
             } else {
                 "https://api.anthropic.com"
             };
-            format!("{origin}/v1/models/{model}")
+            Ok(format!("{origin}/v1"))
         }
-        _ => return Err(Failure::Denied),
-    };
-    let url = Url::parse(&target).map_err(|_| Failure::Denied)?;
-    let mut request = Request::get(url.path())
-        .header(
-            header::HOST,
-            &url[Position::BeforeHost..Position::AfterPort],
-        )
-        .header(header::ACCEPT, "application/json")
-        .header(header::CONNECTION, "close");
+        _ => Err(Failure::Denied),
+    }
+}
+
+fn authorize(
+    config: &AppConfig,
+    owner: Uuid,
+    provider: &str,
+    saved: &ProviderConnection,
+    url: &Url,
+    request: &mut Request<Body>,
+) -> Result<(), Failure> {
+    let headers = request.headers_mut();
+    let host = HeaderValue::from_str(&url[Position::BeforeHost..Position::AfterPort])
+        .map_err(|_| Failure::Denied)?;
+    headers.insert(header::HOST, host);
+    headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
     if let Some(sealed) = &saved.sealed_key {
         if url.scheme() != "https" {
             return Err(Failure::Denied);
@@ -132,7 +159,15 @@ fn prepare(
         let key = config
             .provider_key
             .as_ref()
-            .and_then(|key| key.open(owner, provider, model, base, sealed))
+            .and_then(|key| {
+                key.open(
+                    owner,
+                    provider,
+                    &saved.model,
+                    saved.base_url.as_deref(),
+                    sealed,
+                )
+            })
             .ok_or(Failure::Unseal)?;
         let anthropic = provider == "anthropic";
         let mut bytes = Zeroizing::new(Vec::with_capacity(key.len() + 7));
@@ -142,20 +177,16 @@ fn prepare(
         bytes.extend_from_slice(&key);
         let mut value = HeaderValue::from_bytes(&bytes).map_err(|_| Failure::Key)?;
         value.set_sensitive(true);
-        request = if anthropic {
-            request
-                .header("anthropic-version", "2023-06-01")
-                .header("x-api-key", value)
+        if anthropic {
+            headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+            headers.insert("x-api-key", value);
         } else {
-            request.header(header::AUTHORIZATION, value)
-        };
+            headers.insert(header::AUTHORIZATION, value);
+        }
     } else if provider != "openai-compatible" {
         return Err(Failure::Key);
     }
-    Ok((
-        url,
-        request.body(Body::empty()).map_err(|_| Failure::Endpoint)?,
-    ))
+    Ok(())
 }
 
 #[derive(Deserialize)]

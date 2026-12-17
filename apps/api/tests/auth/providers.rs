@@ -1,3 +1,6 @@
+#[path = "providers/chat.rs"]
+mod chat;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::StatusCode;
@@ -17,6 +20,7 @@ use crate::{config, data, request, send, unauthorized};
 pub const SERVER_KEY: &str = "0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210";
 pub const SECRET: &str = "disposable-test-provider-secret";
 pub const MODEL: &str = "private-model-v1";
+const CHAT: &str = "/api/v1/ai/providers/openai-compatible/chat";
 const PROBE: &str = "/api/v1/ai/providers/openai-compatible/test";
 const LIST: &str = "/api/v1/ai/providers";
 const OPENAI: &str = "/api/v1/ai/providers/openai";
@@ -41,8 +45,11 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
         ("put", OPENAI),
         ("delete", OPENAI),
         ("post", PROBE),
+        ("post", CHAT),
     ] {
-        let template = if path == PROBE {
+        let template = if path == CHAT {
+            "/api/v1/ai/providers/{provider}/chat"
+        } else if path == PROBE {
             "/api/v1/ai/providers/{provider}/test"
         } else if path == LIST {
             LIST
@@ -68,6 +75,7 @@ fn settings() -> Value {
 
 pub async fn denied_key(router: &Router, token: &str) {
     let client = Client { router, token };
+    chat::invalid(&client).await;
     let denied = client.write("PUT", OPENAI, None, settings()).await;
     assert_eq!(denied.status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(!denied.body.to_string().contains(SECRET));
