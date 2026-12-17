@@ -417,10 +417,8 @@ fn merge_requires_complete_scoped_references_and_history() {
     let plan = check(&rows).unwrap();
     assert!(plan.records().all(|(_, record)| record.owner() == owner));
     assert_eq!(plan.data().ranks[0].rank, -12);
-    assert!(matches!(
-        check(&scoped_fields()),
-        Err(PreviewError::Unsupported)
-    ));
+    // Definitions alone cannot satisfy the required saved view and history.
+    assert!(matches!(check(&scoped_fields()), Err(PreviewError::Data)));
     for (name, key, value) in [
         ("tasks", "status", json!("other")),
         ("tasks", "estimatePoints", json!(-1)),
@@ -566,5 +564,40 @@ fn merge_validates_label_and_dependency_pairs_across_projects() {
         duplicate["id"] = json!(key(9));
         invalid[name].as_array_mut().unwrap().push(duplicate);
         assert!(matches!(check(&invalid), Err(PreviewError::Data)));
+    }
+}
+
+#[test]
+fn merge_resolves_only_live_values_in_the_declared_field() {
+    let owner = Uuid::now_v7();
+    let check = |rows: &Value| {
+        merge::plan(Cursor::new(package(rows, |_| {}, None)), owner, |_, _| {
+            Ok(None)
+        })
+    };
+    let mut rows = scoped_fields();
+    let planning = merge_rows();
+    rows["views"] = planning["views"].clone();
+    rows["views"][0]["id"] = json!(key(20));
+    rows["activity"] = planning["activity"].clone();
+    let (_, plan) = check(&rows).unwrap();
+    assert_eq!(plan.data().fields.len(), 3);
+    let calendar = &plan.data().fields[&Uuid::parse_str(&key(5)).unwrap()].iterations;
+    assert_eq!(calendar[0].name.as_deref(), Some("First sprint"));
+    assert!(calendar[1].name.is_none());
+    for (path, value) in [
+        ("/fieldValues/0/optionId", json!(key(8))),
+        ("/fieldValues/1/iterationId", json!(key(17))),
+        ("/fieldValues/1/taskId", json!(key(1))),
+        ("/fieldValues/0/projectId", json!(key(20))),
+        ("/fieldIterations/1/ordinal", json!(3)),
+        ("/fieldIterations/0/name", json!(" padded ")),
+        ("/fieldOptions/0/description", json!("a\0b")),
+        ("/fieldOptions/0/sortOrder", json!(1)),
+        ("/fields/0/title", json!(" title ")),
+    ] {
+        let mut invalid = rows.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        assert!(matches!(check(&invalid), Err(PreviewError::Data)), "{path}");
     }
 }

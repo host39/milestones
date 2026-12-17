@@ -40,25 +40,35 @@ impl FieldOption {
         color: [u8; 3],
         description: String,
     ) -> DomainResult<Self> {
-        let name = name.trim();
-        if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        let option = Self {
+            id,
+            name: name.trim().to_owned(),
+            color,
+            description,
+        };
+        option.validate()?;
+        Ok(option)
+    }
+
+    pub(crate) fn validate(&self) -> DomainResult<()> {
+        let name = self.name.as_str();
+        if name.trim() != name
+            || name.is_empty()
+            || name.chars().count() > 64
+            || name.chars().any(char::is_control)
+        {
             return Err(DomainError::validation(
                 "Enter an option name of 1 to 64 printable characters.",
             )
             .with_field("name"));
         }
-        validate_text("description", &description)?;
-        if description.chars().count() > 256 {
+        validate_text("description", &self.description)?;
+        if self.description.chars().count() > 256 {
             return Err(
                 DomainError::validation("Use at most 256 characters.").with_field("description")
             );
         }
-        Ok(FieldOption {
-            id,
-            name: name.to_owned(),
-            color,
-            description,
-        })
+        Ok(())
     }
 }
 

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::StatusCode;
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, LOCATION};
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, ETAG, LOCATION};
 use http_body_util::BodyExt;
 use milestones_api::LocalAttachments;
 use milestones_core::BoxError;
@@ -16,7 +16,9 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::attachments::{downloaded, upload};
-use crate::backups::{AUDIT, IMAGE, PATH, project_id, run_export};
+use crate::backups::{
+    AUDIT, IMAGE, PATH, inspect_fields, project_id, run_export, sprints, team_options,
+};
 use crate::resources::{Client, FIRST, sessions_with_storage};
 use crate::tasks::{SECOND, create_item};
 use crate::{Reply, data, request, send};
@@ -49,9 +51,79 @@ async fn fixture(owner: &Client<'_>) -> String {
     )
     .await;
     graph(owner, &project, &task, &leaf).await;
+    custom_fields(owner, &project, &task).await;
     let file = upload(owner, &format!("{leaf}/attachments"), "photo.png", IMAGE).await;
     assert_eq!(file.status, StatusCode::CREATED);
     file.headers[LOCATION].to_str().unwrap().to_owned()
+}
+
+async fn revision(owner: &Client<'_>, path: &str) -> String {
+    owner.get(path).await.headers[ETAG]
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn custom_fields(owner: &Client<'_>, project: &str, task: &str) {
+    for (field, value) in [
+        (
+            json!({"title":"Cost","type":"number","unit":"USD"}),
+            json!(2.5),
+        ),
+        (json!({"title":"Notes","type":"text"}), json!("Spring work")),
+        (
+            json!({"title":"Deadline","type":"date"}),
+            json!("2028-02-29"),
+        ),
+    ] {
+        let kind = field["type"].clone();
+        let tag = revision(owner, project).await;
+        let (_, created) = create_item(owner, &format!("{project}/fields"), &tag, field).await;
+        let id = data(&created, "id");
+        set_value(owner, task, id, json!({"type":kind,"value":value})).await;
+    }
+    let tag = revision(owner, project).await;
+    let (team, option) = team_options(owner, project, &tag).await;
+    set_value(
+        owner,
+        task,
+        &team,
+        json!({"type":"singleSelect","value":option}),
+    )
+    .await;
+    let tag = revision(owner, project).await;
+    let (sprint, cycle) = sprints(owner, project, &tag).await;
+    // Cross the restore writer's 256-row batch boundary with real persisted
+    // dates. The next batch still needs the previous batch's inclusive end.
+    let path = format!("{project}/fields/{sprint}/iterations");
+    for year in 2025..=2029 {
+        let tag = revision(owner, &path).await;
+        let added = owner
+            .write(
+                "POST",
+                &path,
+                Some(&tag),
+                json!({
+                    "firstDate":format!("{year}-01-01"),"durationDays":2,"count":52,"breakDays":1
+                }),
+            )
+            .await;
+        assert_eq!(added.status, StatusCode::CREATED, "{}", added.body);
+    }
+    set_value(
+        owner,
+        task,
+        &sprint,
+        json!({"type":"iteration","value":cycle}),
+    )
+    .await;
+}
+
+async fn set_value(owner: &Client<'_>, task: &str, field: &str, value: Value) {
+    let tag = revision(owner, task).await;
+    let path = format!("{task}/fields/{field}");
+    let saved = owner.write("PUT", &path, Some(&tag), value).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
 }
 
 async fn graph(owner: &Client<'_>, project: &str, task: &str, leaf: &str) {
@@ -197,12 +269,47 @@ async fn reject_invalid_graph(destination: &Client<'_>, original: &[u8]) -> Resu
     let (dangling, _) = independent(original, |rows| {
         rows["labelAssignments"][0]["labelId"] = json!(Uuid::now_v7().to_string());
     })?;
-    for bytes in [cycle, dangling] {
+    let (wrong_field, _) = independent(original, |rows| {
+        let missing = rows["fieldOptions"][0]["id"].clone();
+        let value = rows["fieldValues"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|item| item["fieldType"] == "iteration")
+            .unwrap();
+        value["iterationId"] = missing;
+    })?;
+    for bytes in [cycle, dangling, wrong_field] {
         let reply = merge(destination, &bytes).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
         assert_eq!(reply.body["code"], "INVALID_BACKUP_DATA");
     }
     Ok(())
+}
+
+async fn visible_fields(destination: &Client<'_>, rows: &Value) {
+    inspect_fields(rows);
+    assert_eq!(rows["fieldIterations"].as_array().unwrap().len(), 262);
+    let values = rows["fieldValues"].as_array().unwrap();
+    assert_eq!(values.len(), 5);
+    for value in values {
+        let project = value["projectId"].as_str().unwrap();
+        let task = value["taskId"].as_str().unwrap();
+        let field = value["fieldId"].as_str().unwrap();
+        let path = format!("/api/v1/projects/{project}/tasks/{task}/fields/{field}");
+        let (kind, column) = match value["fieldType"].as_str().unwrap() {
+            "text" => ("text", "textValue"),
+            "number" => ("number", "numberValue"),
+            "date" => ("date", "dateValue"),
+            "single_select" => ("singleSelect", "optionId"),
+            "iteration" => ("iteration", "iterationId"),
+            _ => panic!("unexpected field type"),
+        };
+        assert_eq!(
+            destination.get(&path).await.body,
+            json!({"data":{"type":kind,"value":value[column]}})
+        );
+    }
 }
 
 async fn visible_graph(destination: &Client<'_>, rows: &Value) {
@@ -317,6 +424,10 @@ async fn merge_preserves_records_relations_history_and_search(
     assert_eq!(destination.get(&audit).await.body["total"], 0);
     let empty: bool = sqlx::query_scalar(
         "SELECT NOT EXISTS (SELECT FROM records WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM project_fields WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM project_field_options WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM project_field_iterations WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM task_field_values WHERE owner_id=$1)
         AND NOT EXISTS (SELECT FROM labels WHERE owner_id=$1)
         AND NOT EXISTS (SELECT FROM label_assignments WHERE owner_id=$1)
         AND NOT EXISTS (SELECT FROM dependencies WHERE owner_id=$1)
@@ -346,6 +457,7 @@ async fn merge_preserves_records_relations_history_and_search(
     assert!(target.exists() && !pending.exists());
     downloaded(&destination, &restored_path, IMAGE, FIRST, "photo%2Epng").await;
     visible_graph(&destination, &expected).await;
+    visible_fields(&destination, &expected).await;
     let after = destination.get("/api/v1/changes").await.body;
     assert_ne!(before, after);
     assert_eq!(

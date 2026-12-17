@@ -33,4 +33,6 @@ impl BackupProjects {
 }
 
 mod merge;
-pub use crate::domains::backups::merge::{BackupEvent, BackupRank, MergeDraft, MergePlan};
+pub use crate::domains::backups::merge::{
+    BackupEvent, BackupField, BackupRank, MergeDraft, MergePlan,
+};

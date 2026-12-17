@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use jiff::{Span, civil::Date};
 use milestones_core::{FieldType, FieldValue, Iteration};
 use serde_json::Value;
 use uuid::Uuid;
@@ -28,11 +27,10 @@ pub(super) struct FieldIndex {
 
 struct Calendar {
     group: (Uuid, Uuid),
-    ordinal: u64,
-    end: Date,
+    item: Iteration,
 }
 
-fn kind(row: &Row) -> Option<FieldType> {
+pub(super) fn kind(row: &Row) -> Option<FieldType> {
     match row["fieldType"].as_str()? {
         "number" => Some(FieldType::Number),
         "text" => Some(FieldType::Text),
@@ -130,39 +128,17 @@ impl FieldIndex {
 
     fn iteration(&mut self, row: &Row, project: Uuid, field: Uuid) -> Option<()> {
         let group = (project, field);
-        let start = row["firstDate"].as_str()?.parse::<Date>().ok()?;
-        let end = row["lastDate"].as_str()?.parse::<Date>().ok()?;
-        let days = row["durationDays"].as_u64()?;
-        if let Some(name) = row["name"].as_str()
-            && Iteration::normalize_name(name).ok() != Some(name)
-        {
-            return None;
-        }
-        if start.year() < 1
-            || !(1..=366).contains(&days)
-            || start.checked_add(Span::new().days(days as i32 - 1)).ok()? != end
-        {
-            return None;
-        }
-        let ordinal = match &self.calendar {
+        let item = parse_iteration(row)?;
+        let previous = match &self.calendar {
             Some(previous) if group < previous.group => return None,
-            Some(previous) if group == previous.group => {
-                if start <= previous.end {
-                    return None;
-                }
-                previous.ordinal + 1
-            }
-            _ => 1,
+            Some(previous) if group == previous.group => Some(&previous.item),
+            _ => None,
         };
-        if row["ordinal"].as_u64()? != ordinal {
+        if !item.follows(previous) {
             return None;
         }
-        self.calendar = Some(Calendar {
-            group,
-            ordinal,
-            end,
-        });
-        self.iterations.insert(id(row["id"].as_str()?)?, field);
+        self.iterations.insert(item.id, field);
+        self.calendar = Some(Calendar { group, item });
         Some(())
     }
 
@@ -171,39 +147,46 @@ impl FieldIndex {
         if self.tasks.get(&task) != Some(&project) || !self.values.insert((task, field)) {
             return None;
         }
-        let populated = [
-            "textValue",
-            "dateValue",
-            "numberValue",
-            "optionId",
-            "iterationId",
-        ]
-        .into_iter()
-        .filter(|key| !row[*key].is_null())
-        .count();
-        if populated != 1 {
-            return None;
+        match parse_value(row, expected)? {
+            FieldValue::SingleSelect(id) => (self.options.get(&id) == Some(&field)).then_some(()),
+            FieldValue::Iteration(id) => (self.iterations.get(&id) == Some(&field)).then_some(()),
+            _ => Some(()),
         }
-        let value = match expected {
-            FieldType::Text => FieldValue::Text(row["textValue"].as_str()?.to_owned()),
-            FieldType::Number => FieldValue::Number(row["numberValue"].as_f64()?),
-            FieldType::Date => FieldValue::Date(row["dateValue"].as_str()?.parse().ok()?),
-            FieldType::Iteration => {
-                let item = id(row["iterationId"].as_str()?)?;
-                if self.iterations.get(&item) != Some(&field) {
-                    return None;
-                }
-                FieldValue::Iteration(item)
-            }
-            FieldType::SingleSelect => {
-                let option = id(row["optionId"].as_str()?)?;
-                if self.options.get(&option) != Some(&field) {
-                    return None;
-                }
-                FieldValue::SingleSelect(option)
-            }
-        };
-        value.validate().ok()?;
-        Some(())
     }
+}
+
+pub(super) fn parse_iteration(row: &Row) -> Option<Iteration> {
+    Some(Iteration {
+        id: id(row["id"].as_str()?)?,
+        ordinal: row["ordinal"].as_i64()?.try_into().ok()?,
+        first_date: row["firstDate"].as_str()?.parse().ok()?,
+        last_date: row["lastDate"].as_str()?.parse().ok()?,
+        duration_days: row["durationDays"].as_i64()?.try_into().ok()?,
+        name: row["name"].as_str().map(str::to_owned),
+    })
+}
+
+pub(super) fn parse_value(row: &Row, expected: FieldType) -> Option<FieldValue> {
+    let populated = [
+        "textValue",
+        "dateValue",
+        "numberValue",
+        "optionId",
+        "iterationId",
+    ]
+    .into_iter()
+    .filter(|key| !row[*key].is_null())
+    .count();
+    if populated != 1 {
+        return None;
+    }
+    let value = match expected {
+        FieldType::Text => FieldValue::Text(row["textValue"].as_str()?.to_owned()),
+        FieldType::Number => FieldValue::Number(row["numberValue"].as_f64()?),
+        FieldType::Date => FieldValue::Date(row["dateValue"].as_str()?.parse().ok()?),
+        FieldType::Iteration => FieldValue::Iteration(id(row["iterationId"].as_str()?)?),
+        FieldType::SingleSelect => FieldValue::SingleSelect(id(row["optionId"].as_str()?)?),
+    };
+    value.validate().ok()?;
+    Some(value)
 }

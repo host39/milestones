@@ -6,8 +6,9 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::{
-    Attachment, AttachmentTarget, Dependency, DependencyId, Goal, Label, LabelAssignment, Progress,
-    ProjectHeader, ProjectView, Record, TaskStatus, WorkHeader, WorkParent,
+    Attachment, AttachmentTarget, Dependency, DependencyId, FieldOption, FieldValue, Goal,
+    Iteration, Label, LabelAssignment, Progress, ProjectField, ProjectHeader, ProjectView, Record,
+    TaskStatus, WorkHeader, WorkParent,
 };
 
 pub struct BackupRank {
@@ -25,11 +26,64 @@ pub struct BackupEvent {
     pub changes: Vec<&'static str>,
 }
 
+/// The child tables are scoped to a definition. Vector position is the
+/// persisted order of the live options or the calendar's one-based ordinal.
+pub struct BackupField {
+    pub definition: ProjectField,
+    pub options: Vec<FieldOption>,
+    pub iterations: Vec<Iteration>,
+    pub values: BTreeMap<Uuid, FieldValue>,
+}
+
+impl BackupField {
+    fn validate(&self, tasks: &HashMap<Uuid, Uuid>) -> Option<()> {
+        let field = &self.definition;
+        let mut choices = HashSet::new();
+        if !self.options.is_empty() {
+            field.require_options().ok()?;
+            if self.options.len() > 32 {
+                return None;
+            }
+            let mut names = HashSet::new();
+            for option in &self.options {
+                option.validate().ok()?;
+                if !choices.insert(option.id) || !names.insert(option.name.to_lowercase()) {
+                    return None;
+                }
+            }
+        }
+        if !self.iterations.is_empty() {
+            field.require_iterations().ok()?;
+            let mut previous = None;
+            for cycle in &self.iterations {
+                if !cycle.follows(previous) || !choices.insert(cycle.id) {
+                    return None;
+                }
+                previous = Some(cycle);
+            }
+        }
+        for (task, value) in &self.values {
+            if tasks.get(task) != Some(&field.project_id())
+                || value.validate().ok()? != field.field_type()
+            {
+                return None;
+            }
+            if let FieldValue::SingleSelect(id) | FieldValue::Iteration(id) = value
+                && !choices.contains(id)
+            {
+                return None;
+            }
+        }
+        Some(())
+    }
+}
+
 #[derive(Default)]
 pub struct MergeDraft {
     pub goals: Vec<Goal>,
     pub projects: Vec<ProjectHeader>,
     pub views: Vec<ProjectView>,
+    pub fields: BTreeMap<Uuid, BackupField>,
     pub work: Vec<(WorkParent, WorkHeader)>,
     pub labels: Vec<Label>,
     pub assignments: Vec<LabelAssignment>,
@@ -71,6 +125,11 @@ impl MergeDraft {
             .iter()
             .map(|g| ("goal", g.record()))
             .chain(self.projects.iter().map(|p| ("project", p.record())))
+            .chain(
+                self.fields
+                    .values()
+                    .map(|f| ("project_field", f.definition.record())),
+            )
             .chain(self.labels.iter().map(|l| ("label", l.record())))
             .chain(
                 self.assignments
@@ -134,6 +193,7 @@ impl MergeDraft {
             return None;
         }
         let tasks = self.validate_work(&projects)?;
+        self.validate_fields(&projects, &tasks)?;
         self.validate_resources(&projects)?;
         let mut seen = HashSet::new();
         for rank in &self.ranks {
@@ -176,6 +236,20 @@ impl MergeDraft {
             }
         }
         Some(tasks)
+    }
+
+    fn validate_fields(&self, projects: &HashSet<Uuid>, tasks: &HashMap<Uuid, Uuid>) -> Option<()> {
+        let mut counts = HashMap::<Uuid, usize>::new();
+        for (id, field) in &self.fields {
+            let project = field.definition.project_id();
+            let count = counts.entry(project).or_default();
+            *count += 1;
+            if field.definition.id() != *id || !projects.contains(&project) || *count > 100 {
+                return None;
+            }
+            field.validate(tasks)?;
+        }
+        Some(())
     }
 
     fn validate_resources(&self, projects: &HashSet<Uuid>) -> Option<()> {
