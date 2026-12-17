@@ -138,31 +138,45 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "oidc")]
-    #[test]
-    fn oidc_requires_explicit_activation_and_complete_provider_settings() {
+    fn oidc_config(methods: &str, issuer: &str, client_id: &str) -> Result<AuthConfig, BoxError> {
         use rsauth::ports::{RandomTokens, TokenIssuer};
-        use rsauth::testing::{FAKE_ISSUER, Fakes};
-        use rsauth::{AuthMethod, NewAccounts};
+        use rsauth::testing::Fakes;
 
         let setup = RandomTokens.issue().0;
         let key = RandomTokens.issue().0;
-        let config = |methods: &str, issuer: &str, client_id: &str| {
-            auth_config(&Env::from([
-                ("AUTH_SETUP_TOKEN", setup.expose()),
-                ("AUTH_NAME_KEY", key.expose()),
-                ("AUTH_OPAQUE_SETUP", Fakes::SETUP),
-                ("AUTH_METHODS", methods),
-                ("AUTH_OIDC_ISSUER", issuer),
-                ("AUTH_OIDC_CLIENT_ID", client_id),
-            ]))
-        };
-        let password = config("password", "unused", "").expect("password only");
+        auth_config(&Env::from([
+            ("AUTH_SETUP_TOKEN", setup.expose()),
+            ("AUTH_NAME_KEY", key.expose()),
+            ("AUTH_OPAQUE_SETUP", Fakes::SETUP),
+            ("AUTH_METHODS", methods),
+            ("AUTH_OIDC_ISSUER", issuer),
+            ("AUTH_OIDC_CLIENT_ID", client_id),
+        ]))
+    }
+
+    #[cfg(not(feature = "oidc"))]
+    #[test]
+    fn rejects_oidc_without_compiled_support() {
+        let error = oidc_config("password,oidc", rsauth::testing::FAKE_ISSUER, "milestones")
+            .expect_err("OIDC is unavailable in this build");
+        let invalid = error
+            .downcast_ref::<rsauth::ConfigError>()
+            .expect("RSAuth configuration error");
+        assert_eq!(invalid.fields, ["AUTH_METHODS"]);
+    }
+
+    #[cfg(feature = "oidc")]
+    #[test]
+    fn oidc_requires_explicit_activation_and_complete_provider_settings() {
+        use rsauth::testing::FAKE_ISSUER;
+        use rsauth::{AuthMethod, NewAccounts};
+
+        let password = oidc_config("password", "unused", "").expect("password only");
         assert!(password.oidc().is_none());
         let methods = "password,oidc";
-        assert!(config(methods, FAKE_ISSUER, "").is_err());
-        assert!(config(methods, "invalid", "milestones").is_err());
-        let both = config(methods, FAKE_ISSUER, "milestones").expect("both methods");
+        assert!(oidc_config(methods, FAKE_ISSUER, "").is_err());
+        assert!(oidc_config(methods, "invalid", "milestones").is_err());
+        let both = oidc_config(methods, FAKE_ISSUER, "milestones").expect("both methods");
         assert!(both.enabled(AuthMethod::Password));
         let provider = both.oidc().expect("provider enabled");
         assert_eq!(provider.issuer(), FAKE_ISSUER);
