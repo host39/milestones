@@ -35,6 +35,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
     assert_eq!(schema("offset")["format"], "int64");
     assert_eq!(schema("offset")["maximum"], u32::MAX);
     assert_eq!(schema("goalId")["format"], "uuid");
+    assert!(schema("goalIds").is_object());
     for filter in ["archived", "unassigned"] {
         assert_eq!(schema(filter)["default"], false);
     }
@@ -89,6 +90,27 @@ fn assert_schemas(schemas: &Value) {
 
 pub async fn invalid(router: &Router, token: &str) {
     let client = Client { router, token };
+    let goal = Uuid::now_v7();
+    let too_many = (0..51)
+        .map(|_| Uuid::now_v7().to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    for filter in [
+        "goalIds=".to_owned(),
+        format!("goalIds={goal},"),
+        format!("goalIds={goal},{goal}"),
+        format!("goalIds={goal}&goalIds={goal}"),
+        format!("goalIds={goal}&goalId={goal}"),
+        format!("goalIds={goal}&unassigned=true"),
+        format!("goalIds={}", Uuid::new_v4()),
+        format!("goalIds={too_many}"),
+    ] {
+        failure(
+            &client.get(&format!("{COLLECTION}?{filter}")).await,
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+        );
+    }
     for path in [
         "/api/v1/projects?limit=0",
         "/api/v1/projects?limit=101",
@@ -447,4 +469,55 @@ async fn scopes_projects_and_links_to_real_sessions(pool: DbPool) {
     let last = owner.get(&format!("{history}?offset=4")).await;
     assert_eq!(last.body["items"][0]["action"], "deleted");
     detach(&owner, &other).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn selected_goals_return_one_private_project_page(pool: DbPool) {
+    let (router, user, admin) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let first = goal(&owner).await;
+    let second = goal(&owner).await;
+    let private = goal(&other).await;
+    let one = create(&owner, &first).await;
+    let two = create(&owner, &second).await;
+    create(&owner, &goal(&owner).await).await;
+    create(&other, &private).await;
+    let mut ids = vec![second, first, private.clone()];
+    ids.extend((0..47).map(|_| Uuid::now_v7().to_string()));
+    let path = format!("{COLLECTION}?goalIds={}&unassigned=false", ids.join(","));
+    let all = owner.get(&path).await;
+    assert_eq!(all.status, StatusCode::OK);
+    assert_eq!(all.headers[CACHE_CONTROL], "private, no-store");
+    assert_eq!(all.body["total"], 2);
+    let mut expected = [one.as_str(), two.as_str()];
+    expected.sort_unstable();
+    let rows = all.body["items"].as_array().unwrap();
+    assert_eq!(rows.len(), expected.len());
+    for (row, path) in rows.iter().zip(expected) {
+        assert_eq!(row, &owner.get(path).await.body["data"]);
+    }
+    let page = owner.get(&format!("{path}&limit=1&offset=1")).await;
+    assert_eq!(page.body, json!({"items":[all.body["items"][1]],"total":2}));
+    let archived = owner
+        .write("PATCH", &two, Some(FIRST), json!({"archived":true}))
+        .await;
+    assert_eq!(archived.status, StatusCode::OK);
+    assert_eq!(owner.get(&path).await.body["total"], 1);
+    assert_eq!(
+        owner.get(&format!("{path}&archived=true")).await.body,
+        json!({"items":[archived.body["data"]],"total":1})
+    );
+    for id in [private, Uuid::now_v7().to_string()] {
+        let hidden = owner.get(&format!("{COLLECTION}?goalIds={id}")).await;
+        assert_eq!(hidden.status, StatusCode::OK);
+        assert_eq!(hidden.body, json!({"items":[],"total":0}));
+    }
 }

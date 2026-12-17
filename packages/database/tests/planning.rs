@@ -5,7 +5,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use milestones_core::{
     DomainResult, Edit, GoalService, PaginationOptions, Presentation, ProjectFields, ProjectPatch,
-    ProjectService, Record, WorkFields, WorkHeader, WorkParent, WorkService,
+    ProjectScope, ProjectService, Record, WorkFields, WorkHeader, WorkParent, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -179,7 +179,17 @@ async fn exercise(
         .await?;
     assert_eq!(single.total, 1);
     assert_eq!(single.items[0].0, second);
-    assert_paging(work, owner, goal.id(), &ids).await
+    assert_paging(work, owner, goal.id(), &ids).await?;
+    assert_project_selection(
+        goals,
+        projects,
+        owner,
+        goal.id(),
+        private_goal.id(),
+        [first.project_id(), second.project_id()],
+        archived.project_id(),
+    )
+    .await
 }
 
 async fn assert_paging(
@@ -214,5 +224,74 @@ async fn assert_paging(
         .await?;
     assert_eq!(beyond.total, 3);
     assert!(beyond.items.is_empty());
+    Ok(())
+}
+
+async fn assert_project_selection(
+    goals: &GoalService,
+    projects: &ProjectService,
+    owner: Uuid,
+    first_goal: Uuid,
+    private_goal: Uuid,
+    active: [Uuid; 2],
+    archived: Uuid,
+) -> DomainResult<()> {
+    let second_goal = goals
+        .create(owner, None, at(4), "Later", Presentation::default(), 0)
+        .await?;
+    let empty = projects
+        .create(
+            owner,
+            None,
+            at(5),
+            Some(second_goal.id()),
+            ProjectFields {
+                title: "Empty".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let scope = ProjectScope::Goals(vec![
+        second_goal.id(),
+        private_goal,
+        Uuid::now_v7(),
+        first_goal,
+    ]);
+    let mut expected = [active[0], active[1], empty.id()];
+    expected.sort_unstable();
+    // Each active project appears exactly once, independent of the number of
+    // tasks, selector order and page boundaries. The fourth page is empty.
+    for offset in 0..=3 {
+        let page = projects
+            .list(
+                owner,
+                scope.clone(),
+                false,
+                PaginationOptions { limit: 1, offset },
+            )
+            .await?;
+        assert_eq!(page.total, 3);
+        assert_eq!(page.items.len(), usize::from(offset < 3));
+        assert_eq!(
+            page.items.first().map(|project| project.id()),
+            expected.get(offset as usize).copied()
+        );
+    }
+    let page = projects
+        .list(owner, scope.clone(), true, PaginationOptions::default())
+        .await?;
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items[0].id(), archived);
+    goals.delete(edit(second_goal.record(), 6)).await?;
+    let after = projects
+        .list(owner, scope, false, PaginationOptions::default())
+        .await?;
+    assert_eq!(after.total, 2);
+    assert!(
+        after
+            .items
+            .iter()
+            .all(|project| project.goal_id() == Some(first_goal))
+    );
     Ok(())
 }

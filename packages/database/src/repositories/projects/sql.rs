@@ -44,19 +44,19 @@ pub(crate) const DELETE_CHILDREN: &str = concat!(
 );
 
 macro_rules! project_filter {
-    () => {
+    (scope) => {
         " FROM projects p JOIN records r USING (owner_id, id, kind)
-        WHERE p.owner_id = $1 AND r.deleted_at IS NULL "
+        WHERE r.deleted_at IS NULL AND p.owner_id = "
     };
-    (page) => {
-        concat!(
-            project_filter!(),
-            "AND p.archived = $2 AND ($3 OR p.goal_id IS NOT DISTINCT FROM $4) "
-        )
+    () => {
+        concat!(project_filter!(scope), "$1 ")
     };
 }
 
-pub(crate) const TOTAL: &str = concat!("SELECT COUNT(*)", project_filter!(page));
+pub(crate) const LIST_SCOPE: &str = project_filter!(scope);
+pub(crate) const LIVE_GOAL: &str =
+    " AND EXISTS (SELECT 1 FROM records gr WHERE gr.owner_id = p.owner_id
+       AND gr.id = p.goal_id AND gr.kind = 'goal' AND gr.deleted_at IS NULL)";
 
 pub(crate) const WEIGHTED_PROGRESS: &str = concat!(
     "SELECT COALESCE(SUM(w.estimate_points) FILTER (WHERE w.status = 'done'), 0.0) AS done_points,
@@ -115,12 +115,7 @@ macro_rules! project_queries {
             );
             pub(crate) const GET: &'static str =
                 concat!(columns!(), $read, project_filter!(), "AND p.id = $2");
-            pub(crate) const LIST: &'static str = concat!(
-                columns!(),
-                $read,
-                project_filter!(page),
-                "ORDER BY p.id LIMIT $5 OFFSET $6"
-            );
+            pub(crate) const LIST_COLUMNS: &'static str = concat!(columns!(), $read);
         }
     };
 }

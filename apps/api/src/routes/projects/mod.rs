@@ -70,6 +70,9 @@ struct Filters {
     /// Limit to this goal. Cannot be combined with unassigned=true.
     #[param(format = "uuid")]
     goal_id: Option<String>,
+    /// Select 1 to 50 distinct comma-separated UUIDv7 goal IDs. Cannot be combined
+    /// with goalId or unassigned=true. Inaccessible goals contribute no projects.
+    goal_ids: Option<String>,
     /// Only projects without a goal.
     #[serde(default)]
     #[param(default = false)]
@@ -104,7 +107,11 @@ async fn list(
         limit: filters.limit,
         offset: filters.offset,
     };
-    let scope = scope(filters.goal_id, filters.unassigned)?;
+    let scope = scope(
+        filters.goal_id,
+        filters.goal_ids.as_deref(),
+        filters.unassigned,
+    )?;
     let page = state
         .projects
         .list(caller.user_id, scope, filters.archived, page.options()?)

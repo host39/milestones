@@ -5,7 +5,7 @@ use milestones_core::{
 };
 use uuid::{Uuid, fmt::Hyphenated};
 
-use crate::routes::input::date;
+use crate::routes::input::{date, selectors};
 
 fn link(value: Option<String>) -> DomainResult<Option<Uuid>> {
     value
@@ -17,7 +17,19 @@ fn link(value: Option<String>) -> DomainResult<Option<Uuid>> {
         .transpose()
 }
 
-pub fn scope(goal_id: Option<String>, unassigned: bool) -> DomainResult<ProjectScope> {
+pub fn scope(
+    goal_id: Option<String>,
+    goal_ids: Option<&str>,
+    unassigned: bool,
+) -> DomainResult<ProjectScope> {
+    if goal_ids.is_some() {
+        if goal_id.is_some() || unassigned {
+            return Err(
+                DomainError::validation("Choose only one goal filter.").with_field("goalIds")
+            );
+        }
+        return Ok(ProjectScope::Goals(selectors("goalIds", goal_ids)?));
+    }
     match (link(goal_id)?, unassigned) {
         (Some(_), true) => Err(DomainError::validation(
             "Choose either a goal or unassigned projects.",

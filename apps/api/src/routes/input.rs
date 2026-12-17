@@ -89,6 +89,23 @@ pub fn record_id(field: &str, value: &str) -> DomainResult<Uuid> {
         .ok_or_else(|| DomainError::validation("Enter a UUIDv7 ID.").with_field(field))
 }
 
+pub fn selectors(field: &str, input: Option<&str>) -> DomainResult<Vec<Uuid>> {
+    let Some(input) = input else {
+        return Ok(Vec::new());
+    };
+    // Services allow at most 50 selected IDs. Stop once they must reject.
+    let mut ids = input
+        .split(',')
+        .take(51)
+        .map(|value| record_id(field, value))
+        .collect::<DomainResult<Vec<_>>>()?;
+    ids.sort_unstable();
+    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(DomainError::validation("Select each ID once.").with_field(field));
+    }
+    Ok(ids)
+}
+
 pub fn task_revision(field: &str, value: &str) -> DomainResult<i64> {
     value
         .parse::<i64>()
