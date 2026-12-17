@@ -302,7 +302,7 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
   .dashboard-row .task-cell { grid-column: 1; grid-row: 1; }
   .dashboard-row .status { grid-column: 2; grid-row: 1; }
   .dashboard-row .project-mark { grid-column: 1; grid-row: 2; padding-left: 1.3rem; }
-  .dashboard-row > small:last-child { grid-column: 2; grid-row: 2; }
+  .dashboard-row > small:last-child, [data-task-row] > small:last-of-type { grid-column: 2; grid-row: 2; }
   .dashboard-labels { display: none; }
   .dashboard-tasks h3, .dashboard-tasks[data-expanded="false"] .dashboard-row[data-extra="true"] { display: none; }
   .dashboard-row { min-height: 2.85rem; }
@@ -515,7 +515,24 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .reader-table-card .reader-table-fields { margin-bottom: 0; }
 
 .field-entry { padding-inline: 1rem; }
-.field-editor form, .field-editor fieldset { display: grid; gap: 0.7rem; grid-template-columns: minmax(0, 1fr); }
+.field-editor form, .field-editor fieldset, .inline-field-editor, .inline-field-editor :is(form, fieldset, label) { display: grid; gap: 0.7rem; grid-template-columns: minmax(0, 1fr); }
+.inline-field-editor { grid-column: 1 / -1; min-width: 0; padding: 0.65rem; background: var(--ms-surface); border: 1px solid var(--ms-line); border-radius: 8px; overflow-wrap: anywhere; }
+.inline-field-editor :is(fieldset, input, select, textarea) { min-width: 0; max-width: none; }
+.inline-field-editor :is(input, select) { border-color: var(--ms-line); background: var(--ms-surface); padding: 0.34rem 0.54rem; }
+.inline-field-editor label { gap: 0.3rem; }
+.inline-field-editor .form-actions { flex-wrap: wrap; }
+.inline-field-trigger { color: var(--ms-muted); }
+.task-cell .inline-field-trigger { flex: none; }
+.project-table .dashboard-row:has(> .inline-field-editor) .row-grip { top: 0.2rem; transform: none; }
+.board-card { --field-button: 2rem; }
+.board-card > .inline-field-editor { margin-top: 0.25rem; }
+.board-card:has(> .inline-field-trigger) > .task-card { min-height: calc(var(--field-button) + 0.55rem); }
+.board-card:has(> .inline-field-trigger):has(> .board-grip) > .task-card { padding-right: calc(var(--field-button) * 2 + 0.55rem); }
+.board-card > .inline-field-trigger { position: absolute; top: 0.28rem; right: 0.26rem; }
+.board-card:has(> .board-grip) > .inline-field-trigger { right: calc(var(--field-button) + 0.26rem); }
+@media (max-width: 840px) {
+  .board-card { --field-button: 2.75rem; }
+}
 .field-editor .dialog-form { grid-template-columns: minmax(0, 1fr); }
 .field-editor label { grid-template-columns: minmax(0, 1fr); }
 .field-editor label:has([type="checkbox"]) { display: flex; min-height: 2.75rem; gap: 0.6rem; }

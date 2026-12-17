@@ -1,5 +1,7 @@
 import type {
   BoardTasksDto,
+  FieldDto,
+  FieldValueDto,
   GoalDto,
   ListResponse,
   MoveBoardTaskRequest,
@@ -14,6 +16,7 @@ import type {
   WipStatusDto,
 } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
+import { setFieldValue } from "@web/api/fields";
 import {
   listBoardTasks,
   listFields,
@@ -591,7 +594,7 @@ export function usePlanning(
 
   async function saveChange(
     operation: (signal: AbortSignal) => Promise<unknown>,
-    { requireRefresh = false } = {}
+    confirm?: (next: Awaited<ReturnType<typeof refresh>>) => boolean
   ) {
     if (!canSaveChanges()) return;
     const request = new AbortController();
@@ -605,7 +608,7 @@ export function usePlanning(
       return failure;
     }
     const refreshed = await refresh();
-    if (requireRefresh && !refreshed) return { error: new PlanningDataError() };
+    if (confirm?.(refreshed) === false) return { error: new PlanningDataError() };
   }
 
   function saveTaskChange(task: TaskDto, operation: (signal: AbortSignal) => Promise<unknown>) {
@@ -660,9 +663,49 @@ export function usePlanning(
       )
     )
       return { error: new PlanningDataError() };
-    return saveChange((signal) => patchTasks(projectId, selected, changes, signal), {
-      requireRefresh: true,
-    });
+    return saveChange((signal) => patchTasks(projectId, selected, changes, signal), Boolean);
+  }
+
+  async function changeFieldValue(
+    view: ViewDto,
+    task: TaskDto,
+    field: FieldDto,
+    value: FieldValueDto | null
+  ) {
+    const board = data?.board;
+    if (
+      !canSaveChanges() ||
+      !data ||
+      data.view?.id !== view.id ||
+      data.view.revision !== view.revision ||
+      data.view.layout !== view.layout ||
+      view.id !== viewId ||
+      view.layout === "roadmap" ||
+      view.projectId !== projectId ||
+      task.projectId !== projectId ||
+      task.parentTaskId !== null ||
+      field.projectId !== projectId ||
+      !data.tasks.some((row) => row.id === task.id && row.revision === task.revision) ||
+      (board &&
+        board !== "unsupported" &&
+        board.fieldId === field.id &&
+        board.fieldRevision !== field.revision)
+    )
+      return { error: new PlanningDataError(), revision: task.revision };
+
+    let revision = task.revision;
+    const failure = await saveChange(
+      async (signal) => {
+        const budget = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+        ({ revision } = await setFieldValue(task, field, value, budget));
+      },
+      (next) => {
+        if (!next || next.filterError || next.board === "unsupported") return false;
+        const current = next.tasks.find((row) => row.id === task.id);
+        return !current || BigInt(current.revision) >= BigInt(revision);
+      }
+    );
+    if (failure) return { ...failure, revision };
   }
 
   function changeRoadmapDates(
@@ -720,6 +763,7 @@ export function usePlanning(
     expire,
     changeTask,
     changeTasks,
+    changeFieldValue,
     changeRoadmapDates,
     moveTask,
     moveColumn,

@@ -86,11 +86,13 @@ test("saves Priority grouping and resets it when a saved Board changes layout", 
     []
   );
   const medium = row(page, "Medium").getByRole("cell");
-  await expect(medium.nth(0).getByRole("button", { name: task.title })).toBeVisible();
-  await expect(medium.nth(1).getByRole("button", { name: companion.title })).toBeVisible();
+  await expect(medium.nth(0).getByRole("button", { name: task.title, exact: true })).toBeVisible();
+  await expect(
+    medium.nth(1).getByRole("button", { name: companion.title, exact: true })
+  ).toBeVisible();
   await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
-  await medium.nth(0).getByRole("button", { name: task.title }).press("ArrowRight");
-  await medium.nth(0).getByRole("button", { name: task.title }).dragTo(medium.nth(1));
+  await medium.nth(0).getByRole("button", { name: task.title, exact: true }).press("ArrowRight");
+  await medium.nth(0).getByRole("button", { name: task.title, exact: true }).dragTo(medium.nth(1));
   expect(server.writes).toEqual([]);
   expect(server.statusWrites).toEqual([]);
 
@@ -123,19 +125,19 @@ test("edits task priority inside a saved matrix and keeps archived cards read-on
   await expect(matrix(page).getByText("Over the work-in-progress limit of 0.")).toHaveCount(1);
   const medium = row(page, "Medium");
   const urgent = row(page, "Urgent");
-  await medium.getByRole("button", { name: task.title }).click();
+  await medium.getByRole("button", { name: task.title, exact: true }).click();
   const details = page.getByRole("dialog", { name: "Task Details" });
   await details.getByLabel("Priority").selectOption("urgent");
   await details.getByRole("button", { name: "Save Changes" }).click();
-  await expect(urgent.getByRole("button", { name: task.title })).toBeVisible();
-  await expect(medium.getByRole("button", { name: task.title })).toHaveCount(0);
+  await expect(urgent.getByRole("button", { name: task.title, exact: true })).toBeVisible();
+  await expect(medium.getByRole("button", { name: task.title, exact: true })).toHaveCount(0);
   expect(server.statusWrites).toEqual([{ input: { priority: "urgent" }, ifMatch: '"12"' }]);
   expect(server.writes).toEqual([]);
 
   server.archived = true;
   await page.reload();
   await expect(urgent.getByText(task.title)).toBeVisible();
-  await expect(urgent.getByRole("button", { name: task.title })).toHaveCount(0);
+  await expect(urgent.getByRole("button", { name: task.title, exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Edit View" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Edit Limit/ })).toHaveCount(0);
 });
