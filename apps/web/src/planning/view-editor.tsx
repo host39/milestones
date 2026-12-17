@@ -1,4 +1,9 @@
-import { createViewRequestSchema, type ProjectDto, type ViewDto } from "@milestones/contracts";
+import {
+  type BoardSwimlaneDto,
+  createViewRequestSchema,
+  type ProjectDto,
+  type ViewDto,
+} from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import { createView, deleteView, PlanningProjectArchivedError, patchView } from "@web/api/planning";
 import { BoardColumnField } from "@web/planning/board-column-field";
@@ -41,17 +46,25 @@ function sameSort(left: ViewDto["sort"], right: ViewDto["sort"]) {
   );
 }
 
-type ViewDraft = Pick<ViewDto, "title" | "layout" | "filter" | "sort" | "boardColumnFieldId">;
+type ViewDraft = Pick<
+  ViewDto,
+  "title" | "layout" | "filter" | "sort" | "boardColumnFieldId" | "boardSwimlane"
+>;
+const swimlanes = [
+  ["none", "None"],
+  ["priority", "Priority"],
+] as const;
 
-function viewChanges(view: ViewDto | undefined, draft: ViewDraft, showColumnSource: boolean) {
-  const { title, layout, filter, sort, boardColumnFieldId } = draft;
+function viewChanges(view: ViewDto | undefined, draft: ViewDraft, showBoardSettings: boolean) {
+  const { title, layout, filter, sort, boardColumnFieldId, boardSwimlane } = draft;
   return {
     ...(title !== view?.title && { title }),
     ...(layout !== view?.layout && { layout }),
     ...(!sameSort(sort, view?.sort ?? []) && { sort }),
     ...(filter.trim() !== (view?.filter ?? "") && { filter }),
-    ...(showColumnSource &&
+    ...(showBoardSettings &&
       boardColumnFieldId !== view?.boardColumnFieldId && { boardColumnFieldId }),
+    ...(showBoardSettings && boardSwimlane !== view?.boardSwimlane && { boardSwimlane }),
   };
 }
 
@@ -61,6 +74,7 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
   const [filter, setFilter] = useState(initial?.filter ?? "");
   const [layout, setLayout] = useState(initial?.layout ?? "table");
   const [columnField, setColumnField] = useState(initial?.boardColumnFieldId ?? null);
+  const [boardSwimlane, setSwimlane] = useState<BoardSwimlaneDto>(initial?.boardSwimlane ?? "none");
   const [sort, setSort] = useState<ViewDto["sort"]>(initial?.sort ?? []);
   const [state, setState] = useState<State>("editing");
   const [confirm, setConfirm] = useState(false);
@@ -76,11 +90,11 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
   const busy = state === "saving" || state === "refreshing";
   const editable = !project.archived && ["editing", "review"].includes(state);
   const trimmed = title.trim();
-  const showColumnSource = view?.layout === "board" && layout === "board";
+  const showBoardSettings = view?.layout === "board" && layout === "board";
   const patch = viewChanges(
     view,
-    { title: trimmed, layout, filter, sort, boardColumnFieldId: columnField },
-    showColumnSource
+    { title: trimmed, layout, filter, sort, boardColumnFieldId: columnField, boardSwimlane },
+    showBoardSettings
   );
   const changed = Object.keys(patch).length > 0;
   let notice = "";
@@ -119,6 +133,7 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
     setTitle(patch.title ?? latest.title);
     setLayout(patch.layout ?? latest.layout);
     setSort(patch.sort ?? latest.sort);
+    setSwimlane(patch.boardSwimlane ?? latest.boardSwimlane);
     setFilter(patch.filter ?? latest.filter);
     setColumnField(
       patch.boardColumnFieldId === undefined ? latest.boardColumnFieldId : patch.boardColumnFieldId
@@ -182,7 +197,9 @@ function useViewEditor({ project, initial, canDelete, close, saved, refresh, exp
     setTitle,
     layout,
     setLayout,
-    showColumnSource,
+    showBoardSettings,
+    boardSwimlane,
+    setSwimlane,
     columnField,
     setColumnField,
     sort,
@@ -211,7 +228,9 @@ export function ViewEditor(props: Props) {
     setTitle,
     layout,
     setLayout,
-    showColumnSource,
+    showBoardSettings,
+    boardSwimlane,
+    setSwimlane,
     columnField,
     setColumnField,
     sort,
@@ -232,14 +251,30 @@ export function ViewEditor(props: Props) {
   } = useViewEditor(props);
 
   const [name, saveLabel] = view ? ["Edit View", "Save Changes"] : ["New View", "Create View"];
-  const columnSource = showColumnSource && (
-    <BoardColumnField
-      projectId={props.project.id}
-      value={columnField}
-      change={setColumnField}
-      disabled={!editable}
-      expire={props.expire}
-    />
+  const boardSettings = showBoardSettings && (
+    <>
+      <BoardColumnField
+        projectId={props.project.id}
+        value={columnField}
+        change={setColumnField}
+        disabled={!editable}
+        expire={props.expire}
+      />
+      <label>
+        Swimlanes
+        <select
+          value={boardSwimlane}
+          disabled={!editable}
+          onChange={(event) => setSwimlane(swimlanes[event.currentTarget.selectedIndex][0])}
+        >
+          {swimlanes.map(([value, name]) => (
+            <option key={value} value={value}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+    </>
   );
   return (
     <Modal title={name} variant="small-dialog" close={() => !busy && close()}>
@@ -277,7 +312,7 @@ export function ViewEditor(props: Props) {
             />
           </label>
           <ViewLayoutField value={layout} onChange={setLayout} disabled={!editable} />
-          {columnSource}
+          {boardSettings}
           <ViewSortFields value={sort} onChange={setSort} disabled={!editable} />
           <label>
             Default Task Filter

@@ -179,6 +179,13 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .board-lane-heading .count { white-space: nowrap; }
 .board-column h2 { display: flex; gap: 0.36rem; align-items: center; font-size: 0.9rem; padding: 0.15rem 0.28rem; }
 .wip { margin: 0; }
+.swimlane-scroll { overflow-x: auto; }
+.swimlane-board { table-layout: fixed; }
+.swimlane-board th, .swimlane-board td { border: 1px solid var(--ms-line); padding: 0.45rem; vertical-align: top; white-space: normal; }
+.swimlane-board th { background: var(--side); color: var(--ms-fg); }
+.swimlane-board th:first-child { width: 6rem; }
+.swimlane-board .lane-title { display: flex; align-items: center; gap: 0.36rem; font-size: 0.9rem; }
+.swimlane-board .wip { margin-top: 0.3rem; }
 .board-stack { min-height: 3rem; display: grid; gap: 0.5rem; }
 .task-card, .project-card { display: flex; flex-direction: column; gap: 0.42rem; width: 100%; font-size: 0.81rem; }
 .card-meta, .label-row { display: flex; flex-wrap: wrap; gap: 0.32rem; align-items: center; font-size: 0.73rem; color: var(--ms-muted); }

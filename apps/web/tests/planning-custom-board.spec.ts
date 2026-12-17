@@ -95,6 +95,7 @@ async function setupColumns(page: Page, selected: string | null = field) {
         ? {
             ...view,
             boardColumnFieldId: state.selected,
+            boardSwimlane: server.boardSwimlane,
             revision: server.revision,
             sort: server.sort,
           }
@@ -565,4 +566,67 @@ test("shows typed single-select, iteration, and No Value limits in saved Boards"
   await written;
   await expect(dialog).toHaveCount(0);
   await expect(lane(page, "No Value").getByRole("heading")).toHaveText("No Value 1 / 5");
+});
+
+test("groups sorted custom columns and applies filters to saved Priority swimlanes", async ({
+  page,
+}) => {
+  const { server, state } = await setupColumns(page);
+  server.boardSwimlane = "priority";
+  server.sort = [{ field: "title", direction: "asc" }];
+  state.rows = [
+    { task: { ...task, priority: "urgent" }, columnId: null },
+    { task: { ...finished, priority: "high" }, columnId: review },
+    { task: { ...companion, priority: "high" }, columnId: review },
+  ];
+  await page.goto(url);
+  const board = page.getByRole("table", { name: "Board by Priority" });
+  const row = (name: string) =>
+    board.getByRole("row").filter({ has: page.getByRole("rowheader", { name }) });
+  const urgent = row("Urgent");
+  const high = row("High");
+  const reviewHeader = board.getByRole("columnheader", { name: "Review", exact: true });
+  const unassignedHeader = board.getByRole("columnheader", { name: "No Value", exact: true });
+  await expect(reviewHeader).toHaveText("Review 2");
+  await expect(high.getByRole("cell").first().getByRole("button")).toHaveText([
+    finished.title,
+    companion.title,
+  ]);
+  await expect(
+    urgent.getByRole("cell").last().getByRole("button", { name: task.title })
+  ).toBeVisible();
+
+  await page.goto(`${url}?filter=status%3Atodo`);
+  await expect(reviewHeader).toHaveText("Review 0");
+  await expect(unassignedHeader).toHaveText("No Value 1");
+  await expect(high.getByRole("button")).toHaveCount(0);
+  await expect(urgent.getByRole("button", { name: task.title })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
+
+  server.sort = [];
+  state.selected = iteration;
+  state.rows = [
+    { task: { ...task, priority: "urgent" }, columnId: null },
+    { task: { ...companion, priority: "high" }, columnId: past },
+  ];
+  await page.goto(url);
+  await expect(board.getByRole("columnheader", { name: "Pilot", exact: true })).toHaveText(
+    "Pilot 1"
+  );
+  await expect(board.getByRole("columnheader", { name: "Iteration 2", exact: true })).toHaveText(
+    "Iteration 2 0"
+  );
+  await expect(
+    high.getByRole("cell").first().getByRole("button", { name: companion.title })
+  ).toBeVisible();
+  await expect(
+    urgent.getByRole("cell").last().getByRole("button", { name: task.title })
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
+  expect(state.moves).toEqual([]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(board).toBeVisible();
+  const scroll = board.locator("..");
+  await page.getByRole("button", { name: "Next column" }).click();
+  await expect.poll(() => scroll.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
 });

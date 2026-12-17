@@ -12,6 +12,12 @@ export const projectStatus = {
   completed: "Done",
 } as const;
 export const taskStatus = { todo: "Todo", inProgress: "In Progress", done: "Done" } as const;
+export const taskPriority = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  urgent: "Urgent",
+} as const;
 
 type Props = {
   goals: GoalDto[];
