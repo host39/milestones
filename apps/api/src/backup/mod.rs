@@ -55,6 +55,7 @@ struct Manifest {
     created_at: String,
     #[serde(deserialize_with = "selection::projects")]
     projects: Option<milestones_core::BackupProjects>,
+    include_attachments: bool,
     counts: Fields,
     #[serde(deserialize_with = "milestones_contracts::object::deserialize")]
     data: Entry,
@@ -122,7 +123,9 @@ fn manifest(bytes: &[u8]) -> Result<Manifest, PreviewError> {
     if value.version != 1 {
         return Err(PreviewError::Version);
     }
-    if value.data.path != "data.json" {
+    if value.data.path != "data.json"
+        || (!value.include_attachments && !value.attachments.is_empty())
+    {
         return Err(PreviewError::Manifest);
     }
     value.created_at = value

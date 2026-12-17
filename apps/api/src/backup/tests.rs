@@ -27,7 +27,7 @@ fn package(data: &Value, change: impl FnOnce(&mut Value), extra: Option<&str>) -
         "format":"milestones-backup", "version":1, "app":"0.0.0",
         "createdAt":"2026-06-01T00:00:00Z", "projects":null,
         "data":{"path":"data.json","size":bytes.len(),"sha256":hex::encode(Sha256::digest(&bytes))},
-        "counts":counts, "attachments":[],
+        "counts":counts, "includeAttachments":true, "attachments":[],
     });
     change(&mut manifest);
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
@@ -61,6 +61,32 @@ fn empty_account_has_no_planning_rows() {
         ),
         (0, 0, 0, 0, 0)
     );
+}
+
+#[test]
+fn attachment_choice_is_required_even_without_files() {
+    for include in [true, false] {
+        let bytes = package(&empty(), |m| m["includeAttachments"] = json!(include), None);
+        let summary = preview(Cursor::new(&bytes)).unwrap();
+        assert_eq!(summary.attachments, 0);
+        let (merged, _) = merge::plan(Cursor::new(bytes), Uuid::now_v7(), |_, _| {
+            panic!("empty archives must not stage files")
+        })
+        .unwrap();
+        assert_eq!(merged, summary);
+    }
+    let missing = package(
+        &empty(),
+        |m| {
+            m.as_object_mut().unwrap().remove("includeAttachments");
+        },
+        None,
+    );
+    assert_eq!(preview(Cursor::new(missing)), Err(PreviewError::Manifest));
+    for invalid in [Value::Null, json!("false"), json!(0)] {
+        let bytes = package(&empty(), |m| m["includeAttachments"] = invalid, None);
+        assert_eq!(preview(Cursor::new(bytes)), Err(PreviewError::Manifest));
+    }
 }
 
 #[test]
@@ -425,6 +451,26 @@ fn merge_checks_attachment_target_and_project_even_in_full_backups() {
     };
     let (_, plan) = check(&rows).unwrap();
     assert_eq!(plan.data().attachments[0].1.record().owner(), owner);
+    let omitted = |m: &mut Value| m["includeAttachments"] = json!(false);
+    let tampered = package(
+        &rows,
+        |m| {
+            omitted(m);
+            m["attachments"] = json!([file]);
+        },
+        Some(&path),
+    );
+    assert_eq!(preview(Cursor::new(&tampered)), Err(PreviewError::Manifest));
+    assert!(matches!(
+        merge::plan(Cursor::new(tampered), owner, |_, _| panic!(
+            "unexpected staging"
+        )),
+        Err(PreviewError::Manifest)
+    ));
+    let rows_only = package(&rows, omitted, None);
+    assert_eq!(preview(Cursor::new(rows_only)), Err(PreviewError::Data));
+    let file_only = package(&empty(), omitted, Some(&path));
+    assert_eq!(preview(Cursor::new(file_only)), Err(PreviewError::Archive));
     for (field, value) in [
         ("fileId", json!(key(6))),
         ("file_id", json!(key(6))),
