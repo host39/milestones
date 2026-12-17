@@ -20,6 +20,8 @@ mod goals;
 mod jobs;
 #[path = "auth/labels.rs"]
 mod labels;
+#[path = "auth/links.rs"]
+mod links;
 #[path = "auth/ordering.rs"]
 mod ordering;
 #[path = "auth/progress.rs"]
@@ -225,24 +227,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     unauthorized(&read(&router, "/api/admin/users", None).await);
     unauthorized(&read(&router, PROBE, None).await);
 
-    assignments::anonymous(&router, &openapi.body).await;
-    attachments::anonymous(&router, &openapi.body).await;
-    backups::anonymous(&router, &openapi.body).await;
-    changes::anonymous(&router, &openapi.body).await;
-    dependencies::anonymous(&router, &openapi.body).await;
-    fields::anonymous(&router, &openapi.body).await;
-    goals::anonymous(&router, &openapi.body).await;
-    jobs::anonymous(&router, &openapi.body).await;
-    labels::anonymous(&router, &openapi.body).await;
-    ordering::anonymous(&router, &openapi.body).await;
-    providers::anonymous(&router, &openapi.body).await;
-    projects::anonymous(&router, &openapi.body).await;
-    search::anonymous(&router, &openapi.body).await;
-    stream::anonymous(&router, &openapi.body).await;
-    tasks::anonymous(&router, &openapi.body).await;
-    views::anonymous(&router, &openapi.body).await;
-    subtasks::anonymous(&router, &openapi.body).await;
-    progress::anonymous(&router, &openapi.body).await;
+    guarded_routes(&router, &openapi.body).await;
 
     let started = post(
         &router,
@@ -271,6 +256,7 @@ async fn mounts_public_and_guarded_provider_routes() {
     fields::invalid(&router, token).await;
     goals::invalid(&router, token).await;
     labels::invalid(&router, token).await;
+    links::invalid(&router, token).await;
     ordering::invalid(&router, token).await;
     projects::invalid(&router, token).await;
     search::invalid(&router, token).await;
@@ -281,6 +267,28 @@ async fn mounts_public_and_guarded_provider_routes() {
     assert_eq!(probe.status, StatusCode::OK);
     assert_eq!(probe.body, registered["data"]["user"]["id"]);
     stream::identity(&auth, &fakes, token).await;
+}
+
+async fn guarded_routes(router: &Router, openapi: &Value) {
+    assignments::anonymous(router, openapi).await;
+    attachments::anonymous(router, openapi).await;
+    backups::anonymous(router, openapi).await;
+    changes::anonymous(router, openapi).await;
+    dependencies::anonymous(router, openapi).await;
+    fields::anonymous(router, openapi).await;
+    goals::anonymous(router, openapi).await;
+    jobs::anonymous(router, openapi).await;
+    labels::anonymous(router, openapi).await;
+    links::anonymous(router, openapi).await;
+    ordering::anonymous(router, openapi).await;
+    providers::anonymous(router, openapi).await;
+    projects::anonymous(router, openapi).await;
+    search::anonymous(router, openapi).await;
+    stream::anonymous(router, openapi).await;
+    tasks::anonymous(router, openapi).await;
+    views::anonymous(router, openapi).await;
+    subtasks::anonymous(router, openapi).await;
+    progress::anonymous(router, openapi).await;
 }
 
 async fn register(router: &Router, username: &str, setup: Option<&str>) -> Value {

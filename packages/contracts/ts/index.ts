@@ -2,6 +2,7 @@
 // of truth: `make contracts` regenerates the types in `ts/generated/`, and each schema below must
 // satisfy its generated type, so drift fails `make type-check`.
 
+import type { AppLinkDto } from "@contracts/generated/AppLinkDto";
 import type { AssignLabelRequest } from "@contracts/generated/AssignLabelRequest";
 import type { AttachmentDto } from "@contracts/generated/AttachmentDto";
 import type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
@@ -35,6 +36,7 @@ import type { ViewDto } from "@contracts/generated/ViewDto";
 import type { WeightedProgressDto } from "@contracts/generated/WeightedProgressDto";
 import { z } from "zod";
 
+export type { AppLinkDto } from "@contracts/generated/AppLinkDto";
 export type { AssignLabelRequest } from "@contracts/generated/AssignLabelRequest";
 export type { AttachmentDto } from "@contracts/generated/AttachmentDto";
 export type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
@@ -53,6 +55,7 @@ export type { GoalDto } from "@contracts/generated/GoalDto";
 export type { HealthResponse } from "@contracts/generated/HealthResponse";
 export type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto";
 export type { LabelDto } from "@contracts/generated/LabelDto";
+export type { LinkAppDto } from "@contracts/generated/LinkAppDto";
 export type { ListResponse } from "@contracts/generated/ListResponse";
 export type { MoveTaskRequest } from "@contracts/generated/MoveTaskRequest";
 export type { PatchAttachmentRequest } from "@contracts/generated/PatchAttachmentRequest";
@@ -189,6 +192,27 @@ export const labelAssignmentSchema = z.strictObject({
   taskId: z.uuidv7(),
   subtaskId: z.uuidv7().nullable(),
 }) satisfies z.ZodType<LabelAssignmentDto>;
+
+function linkServer(server: string) {
+  if (server.length > 2048 || server.endsWith("/")) return false;
+  const url = URL.parse(server);
+  if (!url || url.username || url.password) return false;
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  return (
+    (url.protocol === "https:" || (url.protocol === "http:" && local)) &&
+    !server.includes("?") &&
+    !server.includes("#") &&
+    url.href.replace(/\/$/, "") === server
+  );
+}
+
+export const appLinkSchema = z.strictObject({
+  app: z.enum(["taskies", "habits", "milestones"]),
+  server: z.string().refine(linkServer),
+  id: z
+    .string()
+    .refine((id) => /\P{White_Space}/u.test(id) && !/\p{Cc}/u.test(id) && [...id].length <= 200),
+}) satisfies z.ZodType<AppLinkDto>;
 
 const displayFileName = z
   .string()
