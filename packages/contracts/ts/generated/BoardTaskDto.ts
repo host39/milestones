@@ -2,6 +2,6 @@
 import type { TaskDto } from "./TaskDto";
 
 /**
- * A task and its live single-select option. Null places the task in Unassigned.
+ * A task and its live column ID. Null places the task in No Value.
  */
-export type BoardTaskDto = { task: TaskDto, optionId: string | null, };
+export type BoardTaskDto = { task: TaskDto, columnId: string | null, };
