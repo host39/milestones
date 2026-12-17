@@ -3,13 +3,14 @@
 mod sql;
 
 use crate::repositories::activity::activity_error;
-use crate::repositories::record::{HeaderRow, stale};
+use crate::repositories::record::{HeaderRow, rgb, stale};
 use async_trait::async_trait;
 use milestones_core::{
-    DomainError, DomainResult, Edit, FieldChange, FieldRepository, FieldType, FieldValue, NewField,
-    PaginatedResult, PaginationOptions, ProjectField, Record,
+    DomainError, DomainResult, Edit, FieldChange, FieldOption, FieldRepository, FieldType,
+    FieldValue, NewField, OptionInput, PaginatedResult, PaginationOptions, ProjectField, Record,
 };
-use sqlx::{Pool, Postgres, Sqlite, Transaction};
+use sqlx::{Pool, Postgres, QueryBuilder, Sqlite, Transaction};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 #[derive(sqlx::FromRow)]
@@ -47,6 +48,7 @@ fn parse_type(value: &str) -> DomainResult<FieldType> {
     match value {
         "text" => Ok(FieldType::Text),
         "number" => Ok(FieldType::Number),
+        "single_select" => Ok(FieldType::SingleSelect),
         "date" => Ok(FieldType::Date),
         _ => Err(invalid("field_type")),
     }
@@ -60,18 +62,36 @@ struct ValueRow {
     text_value: Option<String>,
     number_value: Option<f64>,
     date_value: Option<String>,
+    option_id: Option<Uuid>,
 }
 
 impl ValueRow {
     fn value(self) -> DomainResult<Option<FieldValue>> {
-        match (self.text_value, self.number_value, self.date_value) {
-            (None, None, None) => Ok(None),
-            (Some(text), None, None) => Ok(Some(FieldValue::Text(text))),
-            (None, Some(number), None) => Ok(Some(FieldValue::Number(number))),
-            (None, None, Some(date)) => Ok(Some(FieldValue::Date(date.parse().map_err(invalid)?))),
+        match (
+            self.text_value,
+            self.number_value,
+            self.date_value,
+            self.option_id,
+        ) {
+            (None, None, None, Some(id)) => Ok(Some(FieldValue::SingleSelect(id))),
+            (None, None, None, None) => Ok(None),
+            (Some(text), None, None, None) => Ok(Some(FieldValue::Text(text))),
+            (None, Some(number), None, None) => Ok(Some(FieldValue::Number(number))),
+            (None, None, Some(date), None) => {
+                Ok(Some(FieldValue::Date(date.parse().map_err(invalid)?)))
+            }
             _ => Err(invalid("field value")),
         }
     }
+}
+
+#[derive(sqlx::FromRow)]
+struct OptionRow {
+    id: Uuid,
+    name: String,
+    color: i32,
+    description: String,
+    in_use: bool,
 }
 
 macro_rules! target {
@@ -84,6 +104,7 @@ fn field_type(kind: FieldType) -> &'static str {
     match kind {
         FieldType::Text => "text",
         FieldType::Number => "number",
+        FieldType::SingleSelect => "single_select",
         FieldType::Date => "date",
     }
 }
@@ -153,6 +174,47 @@ macro_rules! field_repository {
                 Ok((tx, header))
             }
 
+            async fn load_options(
+                tx: &mut Transaction<'_, $db>,
+                owner: Uuid,
+                project: Uuid,
+                id: Uuid,
+            ) -> DomainResult<(ProjectField, Vec<FieldOption>, HashSet<Uuid>)> {
+                let row = sqlx::query_as::<_, FieldRow>(sql::GET)
+                    .bind(owner)
+                    .bind(project)
+                    .bind(id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(write_error)?
+                    .ok_or_else(|| DomainError::not_found("Field", id.to_string()))?;
+                let field = ProjectField::try_from(row)?;
+                field.require_options()?;
+                let rows = sqlx::query_as::<_, OptionRow>(sql::OPTIONS)
+                    .bind(owner)
+                    .bind(project)
+                    .bind(id)
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(write_error)?;
+                let mut options = Vec::with_capacity(rows.len());
+                let mut used = HashSet::new();
+                for row in rows {
+                    if row.in_use {
+                        used.insert(row.id);
+                    }
+                    options.push(FieldOption {
+                        id: row.id,
+                        name: row.name,
+                        description: row.description,
+                        color: rgb(Some(row.color))
+                            .map_err(invalid)?
+                            .ok_or_else(|| invalid("color"))?,
+                    });
+                }
+                Ok((field, options, used))
+            }
+
             async fn advance(
                 tx: &mut Transaction<'_, $db>,
                 project: Record,
@@ -181,6 +243,79 @@ macro_rules! field_repository {
 
         #[async_trait]
         impl FieldRepository for $name {
+            async fn options(
+                &self,
+                owner: Uuid,
+                project: Uuid,
+                field: Uuid,
+            ) -> DomainResult<(i64, Vec<FieldOption>)> {
+                let mut tx = self.pool.begin_with($read).await.map_err(write_error)?;
+                let (field, options, _) =
+                    Self::load_options(&mut tx, owner, project, field).await?;
+                tx.commit().await.map_err(write_error)?;
+                Ok((field.record().revision(), options))
+            }
+
+            async fn replace_options(
+                &self,
+                project: Uuid,
+                edit: Edit,
+                input: Vec<OptionInput>,
+            ) -> DomainResult<(i64, Vec<FieldOption>)> {
+                let (mut tx, _) = self.begin(edit.owner, project).await?;
+                let (field, current, used) =
+                    Self::load_options(&mut tx, edit.owner, project, edit.id).await?;
+                let (next, options) = field.replace_options(edit, &current, &used, input)?;
+                if next.revision() != edit.expected_revision {
+                    let saved = sqlx::query(sql::UPDATE_RECORD)
+                        .bind(edit.at.as_microsecond())
+                        .bind(None::<i64>)
+                        .bind(edit.owner)
+                        .bind(edit.id)
+                        .bind(edit.expected_revision)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(write_error)?;
+                    check(saved.rows_affected())?;
+                    sqlx::query(sql::RETIRE)
+                        .bind(edit.owner)
+                        .bind(project)
+                        .bind(edit.id)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(write_error)?;
+                    if !options.is_empty() {
+                        let mut insert = QueryBuilder::<$db>::new(sql::INSERT_OPTIONS);
+                        insert.push_values((0i32..).zip(&options), |mut row, (order, choice)| {
+                            let [red, green, blue] = choice.color;
+                            row.push_bind(edit.owner)
+                                .push_bind(project)
+                                .push_bind(edit.id)
+                                .push_bind(choice.id)
+                                .push_bind(order)
+                                .push_bind(&choice.name)
+                                .push_bind(i32::from_be_bytes([0, red, green, blue]))
+                                .push_bind(&choice.description);
+                        });
+                        insert
+                            .push(sql::UPDATE_OPTIONS)
+                            .build()
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(write_error)?;
+                    }
+                    sqlx::query(sql::PRUNE)
+                        .bind(edit.owner)
+                        .bind(project)
+                        .bind(edit.id)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(write_error)?;
+                }
+                tx.commit().await.map_err(write_error)?;
+                Ok((next.revision(), options))
+            }
+
             async fn value(
                 &self,
                 owner: Uuid,
@@ -227,10 +362,27 @@ macro_rules! field_repository {
                 let next = kind.edit_value(task, edit, current.as_ref(), value)?;
                 if next.revision() != task.revision() {
                     let result = if let Some(value) = value {
-                        let (text, number, date) = match value {
-                            FieldValue::Text(text) => (Some(text.as_str()), None, None),
-                            FieldValue::Number(number) => (None, Some(*number), None),
-                            FieldValue::Date(day) => (None, None, Some(day.to_string())),
+                        let (text, number, date, option) = match value {
+                            FieldValue::Text(text) => (Some(text.as_str()), None, None, None),
+                            FieldValue::Number(number) => (None, Some(*number), None, None),
+                            FieldValue::Date(day) => (None, None, Some(day.to_string()), None),
+                            FieldValue::SingleSelect(id) => {
+                                let exists = sqlx::query_scalar::<_, bool>(sql::OPTION)
+                                    .bind(edit.owner)
+                                    .bind(project)
+                                    .bind(field)
+                                    .bind(*id)
+                                    .fetch_one(&mut *tx)
+                                    .await
+                                    .map_err(write_error)?;
+                                if !exists {
+                                    return Err(DomainError::not_found(
+                                        "Field option",
+                                        id.to_string(),
+                                    ));
+                                }
+                                (None, None, None, Some(*id))
+                            }
                         };
                         target!(
                             sqlx::query(Self::SET_VALUE),
@@ -243,6 +395,7 @@ macro_rules! field_repository {
                         .bind(text)
                         .bind(number)
                         .bind(date)
+                        .bind(option)
                         .execute(&mut *tx)
                         .await
                         .map_err(write_error)?

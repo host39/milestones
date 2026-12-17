@@ -26,12 +26,22 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
         unauthorized(&send(router, req).await);
         assert_eq!(path[method]["security"], json!([{"bearerAuth":[]}]));
     }
+    for method in ["get", "put"] {
+        let req = request(&method.to_uppercase(), &format!("{ITEM}/options"))
+            .body(axum::body::Body::empty())
+            .expect("request");
+        unauthorized(&send(router, req).await);
+        assert_eq!(
+            openapi["paths"][format!("{TEMPLATE}/options")][method]["security"],
+            json!([{"bearerAuth":[]}])
+        );
+    }
     guarded(router, openapi, COLLECTION, ITEM, TEMPLATE).await;
     conditional_writes(openapi, LIST, TEMPLATE, &["projectId", "fieldId"]);
     let schemas = &openapi["components"]["schemas"];
     assert_eq!(
         schemas["FieldTypeDto"]["enum"],
-        json!(["text", "number", "date"])
+        json!(["text", "number", "date", "singleSelect"])
     );
     assert_eq!(schemas["PatchFieldRequest"]["additionalProperties"], false);
     assert!(
@@ -47,12 +57,34 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
 
 pub async fn invalid(router: &Router, token: &str) {
     let client = Client { router, token };
+    let path = format!("{ITEM}/options");
+    failure(
+        &client
+            .write("PUT", &path, None, json!({"options":[]}))
+            .await,
+        StatusCode::PRECONDITION_REQUIRED,
+        "PRECONDITION_REQUIRED",
+    );
+    for invalid in [
+        json!({"options":null}),
+        json!({"options":[],"order":1}),
+        json!({"options":[{"name":"A","color":[300,1,2],"description":""}]}),
+        json!({"options":[{"id":null,"name":"A","color":[1,2,3],"description":""}]}),
+        json!({"options":[{"id":"bad","name":"A","color":[1,2,3],"description":""}]}),
+    ] {
+        failure(
+            &client.write("PUT", &path, Some(FIRST), invalid).await,
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+        );
+    }
     for body in [
         json!({"type":"number","value":"4"}),
         json!({"type":"text","value":null}),
         json!({"type":"date","value":"2025-02-29"}),
         json!({"type":"date","value":"2028-02-29T00:00:00Z"}),
         json!({"type":"text","value":"","unit":"km"}),
+        json!({"type":"singleSelect","value":"bad"}),
         json!({"type":"unknown","value":true}),
     ] {
         failure(
@@ -301,4 +333,75 @@ async fn task_values_use_task_revisions_and_live_fields(pool: DbPool) {
         StatusCode::NOT_FOUND,
         "ENTITY_NOT_FOUND",
     );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn option_order_and_task_selection_have_separate_revisions(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let parent = project(&owner).await;
+    let (field, created) = create_item(
+        &owner,
+        &format!("{parent}/fields"),
+        FIRST,
+        json!({"title":"Team","type":"singleSelect"}),
+    )
+    .await;
+    let (task, _) = create_item(
+        &owner,
+        &format!("{parent}/tasks"),
+        SECOND,
+        json!({"title":"Test"}),
+    )
+    .await;
+    let path = format!("{field}/options");
+    assert_eq!(owner.get(&path).await.body, json!({"data":{"options":[]}}));
+    failure(
+        &other.get(&path).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    let input = json!({"options":[{"name":"Red","color":[255,0,0],"description":"Primary"},{"name":"Blue","color":[0,0,255],"description":""}]});
+    let options = owner.write("PUT", &path, Some(FIRST), input.clone()).await;
+    assert_eq!(options.status, StatusCode::OK);
+    assert_eq!(options.headers[ETAG], SECOND);
+    assert_eq!(owner.get(&field).await.headers[ETAG], SECOND);
+    failure(
+        &owner.write("PUT", &path, Some(FIRST), input).await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    let red = &options.body["data"]["options"][0];
+    let blue = &options.body["data"]["options"][1];
+    let value_path = format!("{task}/fields/{}", data(&created, "id"));
+    let value = json!({"type":"singleSelect","value":red["id"]});
+    let stored = owner
+        .write("PUT", &value_path, Some(FIRST), value.clone())
+        .await;
+    assert_eq!(stored.status, StatusCode::OK);
+    assert_eq!(stored.headers[ETAG], SECOND);
+    failure(
+        &owner
+            .write("PUT", &path, Some(SECOND), json!({"options":[blue]}))
+            .await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "OPTION_IN_USE",
+    );
+    let reordered = json!({"options":[blue,red]});
+    let updated = owner
+        .write("PUT", &path, Some(SECOND), reordered.clone())
+        .await;
+    assert_eq!(updated.headers[ETAG], THIRD);
+    assert_eq!(owner.get(&path).await.body, json!({"data":reordered}));
+    let selected = owner.get(&value_path).await;
+    assert_eq!(selected.headers[ETAG], SECOND);
+    assert_eq!(selected.body, json!({"data":value}));
 }

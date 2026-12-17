@@ -9,6 +9,7 @@ pub enum FieldType {
     Text,
     Number,
     Date,
+    SingleSelect,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -16,11 +17,13 @@ pub enum FieldValue {
     Text(String),
     Number(f64),
     Date(Date),
+    SingleSelect(Uuid),
 }
 
 impl FieldValue {
     pub fn validate(&self) -> DomainResult<FieldType> {
         match self {
+            Self::SingleSelect(_) => Ok(FieldType::SingleSelect),
             Self::Text(text) => {
                 validate_text("value", text)?;
                 if text.chars().count() > 4096 {

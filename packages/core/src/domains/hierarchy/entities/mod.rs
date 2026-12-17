@@ -1,6 +1,7 @@
 mod activity;
 mod field;
 mod goal;
+mod options;
 mod order;
 mod planning;
 mod project;
@@ -13,6 +14,7 @@ pub use crate::domains::hierarchy::entities::field::{
     FieldChange, FieldPatch, FieldType, FieldValue, NewField, ProjectField,
 };
 pub use crate::domains::hierarchy::entities::goal::{Goal, ProjectCounts};
+pub use crate::domains::hierarchy::entities::options::{FieldOption, OptionInput};
 pub use crate::domains::hierarchy::entities::order::{Placement, TaskMove, TaskPositions};
 pub use crate::domains::hierarchy::entities::planning::{
     Estimate, Presentation, Priority, Schedule, TaskDetails,

@@ -10,7 +10,7 @@ use milestones_middleware::{Caller, HttpError, JsonBody};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::config::AppState;
-use crate::routes::input::{IfMatch, ValueIds, calendar_date};
+use crate::routes::input::{IfMatch, ValueIds, calendar_date, record_id};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(get, put, clear))
@@ -18,6 +18,9 @@ pub fn router() -> OpenApiRouter<AppState> {
 
 fn details(revision: i64, value: Option<FieldValue>) -> impl IntoResponse + use<> {
     let data = value.map(|value| match value {
+        FieldValue::SingleSelect(value) => FieldValueDto::SingleSelect {
+            value: value.to_string(),
+        },
         FieldValue::Text(value) => FieldValueDto::Text { value },
         FieldValue::Number(value) => FieldValueDto::Number { value },
         FieldValue::Date(value) => FieldValueDto::Date {
@@ -94,6 +97,9 @@ async fn put(
 ) -> Result<impl IntoResponse, HttpError> {
     let edit = condition.edit(caller.user_id, ids.task_id);
     let value = match input {
+        FieldValueDto::SingleSelect { value } => {
+            FieldValue::SingleSelect(record_id("value", &value)?)
+        }
         FieldValueDto::Text { value } => FieldValue::Text(value),
         FieldValueDto::Number { value } => FieldValue::Number(value),
         FieldValueDto::Date { value } => FieldValue::Date(calendar_date("value", &value)?),

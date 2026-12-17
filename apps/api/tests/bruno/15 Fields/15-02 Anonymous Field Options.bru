@@ -1,0 +1,35 @@
+meta {
+  name: 15-02 Anonymous Field Options
+  type: http
+  seq: 3
+}
+
+put {
+  url: {{baseUrl}}/api/v1/projects/018d0000-0000-7000-8000-000000000001/fields/018d0000-0000-7000-8000-000000000002/options
+  body: json
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-field-options
+}
+
+body:json {
+  {
+    "options": [{"name":"High","color":[239,68,68],"description":"High risk"}]
+  }
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-field-options
+}
+
+docs {
+  **Endpoint:** PUT /api/v1/projects/{projectId}/fields/{fieldId}/options
+
+  **This test verifies:** Replacing field options requires authentication. The response cannot be cached.
+}
