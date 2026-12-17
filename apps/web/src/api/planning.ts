@@ -1,4 +1,5 @@
 import {
+  type BoardTasksDto,
   boardTasksSchema,
   type CreateGoalRequest,
   type CreateProjectRequest,
@@ -12,6 +13,7 @@ import {
   detailsResponseSchema,
   fieldChoiceSchema,
   goalSchema,
+  iterationSchema,
   listResponseSchema,
   type MoveBoardTaskRequest,
   type MoveTaskRequest,
@@ -64,6 +66,7 @@ const projectList = listResponseSchema(projectSchema);
 const projectDependencyList = listResponseSchema(dependencySchema);
 const taskList = listResponseSchema(taskSchema);
 const roadmapList = listResponseSchema(roadmapTaskSchema);
+const iterationList = listResponseSchema(iterationSchema);
 const fieldList = listResponseSchema(fieldChoiceSchema);
 const boardDetails = detailsResponseSchema(boardTasksSchema);
 const viewList = listResponseSchema(viewSchema);
@@ -160,6 +163,21 @@ export async function listFields(projectId: string, page: Page, signal?: AbortSi
     signal,
   });
   return decode(response, fieldList);
+}
+
+export async function listBoardIterations(
+  projectId: string,
+  { fieldId, fieldRevision }: Pick<BoardTasksDto, "fieldId" | "fieldRevision">,
+  page: Page,
+  signal?: AbortSignal
+) {
+  const field = fieldChoiceSchema.shape.id.parse(fieldId);
+  const response = await planningResponse(
+    `${projectPath(projectId)}/fields/${field}/iterations?${pageQuery(page)}`,
+    { signal }
+  );
+  if (response.headers.get("ETag") !== `"${fieldRevision}"`) throw new PlanningDataError();
+  return decode(response, iterationList);
 }
 
 export async function listViewTasks(

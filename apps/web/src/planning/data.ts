@@ -12,6 +12,7 @@ import type {
 } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import {
+  listBoardIterations,
   listBoardTasks,
   listFields,
   listGoals,
@@ -36,7 +37,10 @@ type ReadPage<T> = (
 ) => Promise<ListResponse<T>>;
 
 export type ComparisonScope = { mode: "tasks" | "projects"; selection: TaskSelection };
-export type BoardColumns = Omit<BoardTasksDto, "total">;
+export type BoardColumns = Pick<BoardTasksDto, "fieldId" | "fieldRevision" | "items"> & {
+  type: BoardTasksDto["source"]["type"];
+  columns: { id: string; name: string }[];
+};
 export type BoardData = BoardColumns | "unsupported";
 
 // Offset pagination can skip or repeat rows if another client changes the list.
@@ -215,7 +219,7 @@ async function loadTasks(
     if (
       error instanceof ApiError &&
       error.status === 422 &&
-      error.code === "SINGLE_SELECT_BOARD_REQUIRED" &&
+      error.code === "CUSTOM_BOARD_REQUIRED" &&
       view.boardColumnFieldId
     )
       return { tasks: [], board: "unsupported" };
@@ -242,19 +246,44 @@ async function readBoard(
     first ??= result;
     if (
       result.fieldRevision !== first.fieldRevision ||
-      result.options.length !== first.options.length ||
-      result.options.some((option, index) => option.id !== first?.options[index]?.id)
+      !sameBoardSource(result.source, first.source)
     )
       throw new PlanningDataError();
     return { total: result.total, items: result.items.map((row) => ({ ...row, id: row.task.id })) };
   }, signal);
   if (!first) throw new PlanningDataError();
-  return {
-    fieldId: first.fieldId,
-    fieldRevision: first.fieldRevision,
-    options: first.options,
-    items,
-  };
+  const { fieldId, fieldRevision, source } = first;
+  const columns =
+    source.type === "singleSelect"
+      ? source.options
+      : await readBoardCalendar(view.projectId, { fieldId, fieldRevision }, signal);
+  const ids = new Set(columns.map(({ id }) => id));
+  if (items.some(({ columnId }) => columnId !== null && !ids.has(columnId)))
+    throw new PlanningDataError();
+  return { fieldId, fieldRevision, type: source.type, columns, items };
+}
+
+function sameBoardSource(left: BoardTasksDto["source"], right: BoardTasksDto["source"]) {
+  if (left.type === "iteration" || right.type === "iteration") return left.type === right.type;
+  return (
+    left.options.length === right.options.length &&
+    left.options.every(({ id }, index) => id === right.options[index].id)
+  );
+}
+
+async function readBoardCalendar(
+  projectId: string,
+  field: Pick<BoardTasksDto, "fieldId" | "fieldRevision">,
+  signal: AbortSignal
+) {
+  const calendar = await collect(
+    (page, signal) => listBoardIterations(projectId, field, page, signal),
+    signal
+  );
+  return calendar.map(({ id, ordinal, name }, index) => {
+    if (index > 0 && ordinal <= calendar[index - 1].ordinal) throw new PlanningDataError();
+    return { id, name: name ?? `Iteration ${ordinal}` };
+  });
 }
 
 async function readRoadmapDependencies(projectId: string, tasks: TaskDto[], signal: AbortSignal) {

@@ -1,4 +1,9 @@
-import type { BoardTaskDto, MoveBoardTaskRequest, PatchViewRequest } from "@milestones/contracts";
+import type {
+  BoardTaskDto,
+  IterationDto,
+  MoveBoardTaskRequest,
+  PatchViewRequest,
+} from "@milestones/contracts";
 import { expect, type Page, test } from "@playwright/test";
 import {
   center,
@@ -17,8 +22,11 @@ const iteration = "01994860-38b2-7123-8316-78234be12252";
 const review = "01994860-38b2-7123-8316-78234be12253";
 const ready = "01994860-38b2-7123-8316-78234be12254";
 const holding = "01994860-38b2-7123-8316-78234be12255";
+const past = "01994860-38b2-7123-8316-78234be12259";
+const upcoming = "01994860-38b2-7123-8316-78234be12258";
 const fieldRevision = "9007199254741993";
 const url = `${projectUrl}/${viewIds.board}`;
+const fieldsPath = viewsPath.replace(/\/views$/, "/fields");
 const boardPath = `${viewsPath}/${viewIds.board}`;
 const option = (id: string, name: string) => ({ id, name, color: [0, 0, 0], description: "" });
 const nextRevision = (revision: string) => String(BigInt(revision) + 1n);
@@ -30,18 +38,18 @@ function lane(page: Page, name: string) {
 function moveRows(rows: BoardTaskDto[], input: MoveBoardTaskRequest) {
   const moved = rows.find((item) => item.task.id === task.id);
   if (!moved) throw new Error("Expected the moving task");
-  const optionId = input.value?.value ?? null;
+  const columnId = input.value?.value ?? null;
   const rest = rows.filter((item) => item.task.id !== task.id);
-  const peers = rest.filter((item) => item.optionId === optionId);
+  const peers = rest.filter((item) => item.columnId === columnId);
   const anchor = input.nextId;
   const position = anchor ? peers.findIndex((item) => item.task.id === anchor) : peers.length;
   expect(position).toBeGreaterThanOrEqual(0);
   expect(input.previousId).toBe(peers[position - 1]?.task.id ?? null);
   const index = anchor ? rest.findIndex((item) => item.task.id === anchor) : rest.length;
   const revision =
-    moved.optionId === optionId ? moved.task.revision : nextRevision(moved.task.revision);
+    moved.columnId === columnId ? moved.task.revision : nextRevision(moved.task.revision);
   const updated = { ...moved.task, revision };
-  rest.splice(index, 0, { task: updated, optionId });
+  rest.splice(index, 0, { task: updated, columnId });
   return { updated, rows: rest };
 }
 
@@ -50,12 +58,32 @@ async function setupColumns(page: Page, selected: string | null = field) {
   const state = {
     selected,
     rows: [
-      { task, optionId: null },
-      { task: companion, optionId: review },
-      { task: finished, optionId: review },
+      { task, columnId: null },
+      { task: companion, columnId: review },
+      { task: finished, columnId: review },
     ] as BoardTaskDto[],
     options: [option(review, "Review"), option(ready, "Ready")],
     fieldRevision,
+    calendar: [
+      {
+        id: past,
+        ordinal: 1,
+        firstDate: "2020-01-01",
+        lastDate: "2020-01-07",
+        durationDays: 7,
+        name: "Pilot",
+      },
+      {
+        id: upcoming,
+        ordinal: 2,
+        firstDate: "2099-01-01",
+        lastDate: "2099-01-07",
+        durationDays: 7,
+        name: null,
+      },
+    ] as IterationDto[],
+    mixedCalendar: false,
+    calendarRequests: [] as number[],
     mixed: undefined as "field" | "view" | undefined,
     patches: [] as { ifMatch: string; input: PatchViewRequest }[],
     moves: [] as { ifMatch: string; input: MoveBoardTaskRequest }[],
@@ -82,7 +110,7 @@ async function setupColumns(page: Page, selected: string | null = field) {
   await page.route(`${viewsPath}?*`, (route) =>
     route.fulfill({ json: { items: views(), total: 3 } })
   );
-  await page.route(`${viewsPath.replace(/\/views$/, "")}/fields?*`, (route) =>
+  await page.route(`${fieldsPath}?*`, (route) =>
     route.fulfill({
       json: {
         items: [
@@ -104,10 +132,10 @@ async function setupColumns(page: Page, selected: string | null = field) {
     return route.fulfill(viewReply());
   });
   await page.route(`${boardPath}/board-tasks?*`, (route) => {
-    if (state.selected !== field)
+    if (state.selected !== field && state.selected !== iteration)
       return route.fulfill({
         status: 422,
-        json: { error: "Unsupported", code: "SINGLE_SELECT_BOARD_REQUIRED" },
+        json: { error: "Unsupported", code: "CUSTOM_BOARD_REQUIRED" },
       });
     const query = new URL(route.request().url()).searchParams;
     const offset = Number(query.get("offset"));
@@ -122,13 +150,26 @@ async function setupColumns(page: Page, selected: string | null = field) {
       headers: { "X-View-Revision": offset && state.mixed === "view" ? "2" : server.revision },
       json: {
         data: {
-          fieldId: field,
+          fieldId: state.selected,
           fieldRevision: offset && state.mixed === "field" ? "2" : state.fieldRevision,
-          options: state.options,
+          source:
+            state.selected === field
+              ? { type: "singleSelect", options: state.options }
+              : { type: "iteration" },
           items: visible.slice(offset, offset + 1),
           total: visible.length,
         },
       },
+    });
+  });
+  await page.route(`${fieldsPath}/${iteration}/iterations?*`, (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const offset = Number(query.get("offset"));
+    expect(query.get("limit")).toBe("100");
+    state.calendarRequests.push(offset);
+    return route.fulfill({
+      headers: { ETag: `"${offset && state.mixedCalendar ? "2" : state.fieldRevision}"` },
+      json: { items: state.calendar.slice(offset, offset + 1), total: state.calendar.length },
     });
   });
   await page.route(`${boardPath}/tasks/${task.id}/move-column`, (route) => {
@@ -170,7 +211,7 @@ test("selects single-select columns and moves cards with lane neighbors and revi
   await page.getByRole("button", { name: "Edit View" }).click();
   const source = page.getByLabel("Column Source");
   await expect(source.getByRole("option", { name: "Stage" })).toHaveCount(1);
-  await expect(source.getByRole("option", { name: "Cycle" })).toHaveCount(0);
+  await expect(source.getByRole("option", { name: "Cycle" })).toHaveCount(1);
   await source.selectOption(field);
   await page.getByRole("button", { name: "Save Changes" }).click();
 
@@ -374,9 +415,97 @@ test("keeps filtered, sorted, archived and unsupported custom Boards read-only",
   await expect(page.getByRole("button", { name: task.title, exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
 
-  state.selected = iteration;
+  state.selected = holding;
   await page.reload();
   await expect(page.getByText("This Board’s column field is unavailable here.")).toBeVisible();
   await expect(page.locator("[data-board-column]")).toHaveCount(0);
+  expect(state.moves).toEqual([]);
+});
+
+test("selects and moves between retained iteration lanes and No Value", async ({ page }) => {
+  const { state } = await setupColumns(page, null);
+  state.rows = [
+    { task, columnId: null },
+    { task: companion, columnId: past },
+    { task: finished, columnId: past },
+  ];
+  await page.goto(url);
+  await expect(
+    lane(page, "Todo").getByRole("button", { name: task.title, exact: true })
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Edit View" }).click();
+  await page.getByLabel("Column Source").selectOption({ label: "Cycle" });
+  await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.locator("[data-board-column] h2")).toHaveText([
+    "Pilot 2",
+    "Iteration 2 0",
+    "No Value 1",
+  ]);
+  expect(state.calendarRequests).toEqual([0, 1]);
+  expect(state.patches).toEqual([
+    { ifMatch: `"${initialRevision}"`, input: { boardColumnFieldId: iteration } },
+  ]);
+
+  const grip = (name: string) =>
+    lane(page, name).getByRole("button", { name: `Move ${task.title}` });
+  await grip("No Value").click();
+  const destination = page.getByLabel(`Move ${task.title} to column`);
+  await destination.selectOption(past);
+  await expect(grip("Pilot")).toBeFocused();
+  await expect(lane(page, "Pilot").locator("[data-board-card]").last()).toHaveAttribute(
+    "data-board-card",
+    task.id
+  );
+  await grip("Pilot").click();
+  await destination.selectOption("no-value");
+  await expect(grip("No Value")).toBeFocused();
+  expect(state.moves).toEqual([
+    {
+      ifMatch: `"${nextRevision(initialRevision)}"`,
+      input: {
+        fieldId: iteration,
+        fieldRevision,
+        taskRevision: "12",
+        previousId: finished.id,
+        nextId: null,
+        value: { type: "iteration", value: past },
+      },
+    },
+    {
+      ifMatch: '"9007199254740995"',
+      input: {
+        fieldId: iteration,
+        fieldRevision,
+        taskRevision: "13",
+        previousId: null,
+        nextId: null,
+        value: null,
+      },
+    },
+  ]);
+});
+
+test("rejects a later calendar page with a stale field revision and unknown lane assignments", async ({
+  page,
+}) => {
+  const { state } = await setupColumns(page, iteration);
+  state.rows = [{ task, columnId: past }];
+  state.mixedCalendar = true;
+  await page.goto(url);
+  await expect(page.getByRole("alert")).toContainText("Couldn’t load your workspace");
+  await expect(page.locator("[data-board-column]")).toHaveCount(0);
+  expect(state.calendarRequests).toEqual([0, 1]);
+
+  state.mixedCalendar = false;
+  state.rows = [{ task, columnId: holding }];
+  await page.getByRole("button", { name: "Try Again" }).click();
+  await expect.poll(() => state.calendarRequests).toEqual([0, 1, 0, 1]);
+  await expect(page.getByRole("alert")).toContainText("Couldn’t load your workspace");
+  await expect(page.locator("[data-board-column]")).toHaveCount(0);
+
+  state.rows = [{ task, columnId: null }];
+  state.calendar = [];
+  await page.getByRole("button", { name: "Try Again" }).click();
+  await expect(page.locator("[data-board-column] h2")).toHaveText(["No Value 1"]);
   expect(state.moves).toEqual([]);
 });
