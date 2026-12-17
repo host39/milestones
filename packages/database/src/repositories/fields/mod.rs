@@ -106,6 +106,7 @@ struct IterationRow {
     first_date: String,
     last_date: String,
     duration_days: i32,
+    name: Option<String>,
 }
 
 impl TryFrom<IterationRow> for Iteration {
@@ -117,6 +118,7 @@ impl TryFrom<IterationRow> for Iteration {
             first_date: row.first_date.parse().map_err(invalid)?,
             last_date: row.last_date.parse().map_err(invalid)?,
             duration_days: row.duration_days,
+            name: row.name,
         })
     }
 }
@@ -352,7 +354,7 @@ macro_rules! field_repository {
                 let (mut tx, _) = self.begin(edit.owner, project).await?;
                 let field = Self::load_field(&mut tx, edit.owner, project, edit.id).await?;
                 let last = Self::last_iteration(&mut tx, edit.owner, project, edit.id).await?;
-                let (next, items) = field.append_iterations(edit, last, batch)?;
+                let (next, items) = field.append_iterations(edit, last.as_ref(), batch)?;
                 Self::save_field(&mut tx, edit, &next).await?;
                 let mut insert = QueryBuilder::<$db>::new(sql::INSERT_ITERATIONS);
                 let mut previous_end = last.map(|item| item.last_date.to_string());
@@ -377,6 +379,45 @@ macro_rules! field_repository {
                     .map_err(write_error)?;
                 tx.commit().await.map_err(write_error)?;
                 Ok((next.revision(), items))
+            }
+
+            async fn rename_iteration(
+                &self,
+                project: Uuid,
+                edit: Edit,
+                iteration: Uuid,
+                name: Option<&str>,
+            ) -> DomainResult<(i64, Iteration)> {
+                let (mut tx, parent) = self.begin(edit.owner, project).await?;
+                let field = Self::load_field(&mut tx, edit.owner, project, edit.id).await?;
+                field.require_iterations()?;
+                let row = sqlx::query_as::<_, IterationRow>(Self::ITERATION_ROW)
+                    .bind(edit.owner)
+                    .bind(project)
+                    .bind(edit.id)
+                    .bind(iteration)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(write_error)?
+                    .ok_or_else(|| DomainError::not_found("Iteration", iteration.to_string()))?;
+                let mut cycle = Iteration::try_from(row)?;
+                let next = field.rename_iteration(parent, edit, &mut cycle, name)?;
+                if next.revision() != edit.expected_revision {
+                    let result = sqlx::query(sql::RENAME_ITERATION)
+                        .bind(edit.owner)
+                        .bind(project)
+                        .bind(edit.id)
+                        .bind(iteration)
+                        .bind(cycle.name.as_deref())
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(write_error)?;
+                    check(result.rows_affected())?;
+                    Self::save_field(&mut tx, edit, &next).await?;
+                    Self::advance(&mut tx, parent, edit).await?;
+                }
+                tx.commit().await.map_err(write_error)?;
+                Ok((next.revision(), cycle))
             }
 
             async fn options(

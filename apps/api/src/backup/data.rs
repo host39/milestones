@@ -68,6 +68,7 @@ pub(super) const COLLECTIONS: &[(&str, &[&str])] = &[
             "firstDate",
             "lastDate",
             "durationDays",
+            "name",
         ],
     ),
     (
@@ -213,6 +214,7 @@ fn valid_field(collection: &str, key: &str, value: &Value) -> bool {
         return value.is_boolean();
     }
     match key {
+        "name" if collection == "fieldIterations" => value.is_null() || value.is_string(),
         "title" | "name" => value.as_str().is_some_and(|s| !s.trim().is_empty()),
         "archived" => value.is_boolean(),
         "size" | "sortOrder" | "ordinal" | "durationDays" => value.as_u64().is_some(),

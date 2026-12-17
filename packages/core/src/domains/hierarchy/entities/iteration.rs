@@ -3,13 +3,27 @@ use jiff::{Span, civil::Date};
 use uuid::Uuid;
 
 /// Inclusive calendar dates. No instant, clock or time zone participates in the schedule.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Iteration {
     pub id: Uuid,
     pub ordinal: i32,
     pub first_date: Date,
     pub last_date: Date,
     pub duration_days: i32,
+    pub name: Option<String>,
+}
+
+impl Iteration {
+    pub fn normalize_name(name: &str) -> DomainResult<&str> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+            return Err(
+                DomainError::validation("Use a name of 1 to 64 printable characters.")
+                    .with_field("name"),
+            );
+        }
+        Ok(name)
+    }
 }
 
 /// Generate a finite batch. A break follows each cycle except the final one.
@@ -52,7 +66,7 @@ impl IterationBatch {
         Ok(())
     }
 
-    fn generate(self, previous: Option<Iteration>) -> DomainResult<Vec<Iteration>> {
+    fn generate(self, previous: Option<&Iteration>) -> DomainResult<Vec<Iteration>> {
         self.validate()?;
         if previous.is_some_and(|item| item.last_date >= self.first_date) {
             return Err(DomainError::business_rule(
@@ -74,6 +88,7 @@ impl IterationBatch {
                 first_date,
                 last_date,
                 duration_days: self.duration_days,
+                name: None,
             });
             if index + 1 < self.count {
                 first_date = next_date(last_date, self.break_days + 1)?;
@@ -91,10 +106,29 @@ impl ProjectField {
         Ok(())
     }
 
+    pub fn rename_iteration(
+        &self,
+        project: Record,
+        edit: Edit,
+        iteration: &mut Iteration,
+        name: Option<&str>,
+    ) -> DomainResult<Record> {
+        self.require_iterations()?;
+        self.record().checked(edit, false)?;
+        let name = name.map(Iteration::normalize_name).transpose()?;
+        let changed = iteration.name.as_deref() != name;
+        let next = self.record().checked(edit, changed)?;
+        if changed {
+            project.related(edit)?;
+            iteration.name = name.map(str::to_owned);
+        }
+        Ok(next)
+    }
+
     pub fn append_iterations(
         &self,
         edit: Edit,
-        previous: Option<Iteration>,
+        previous: Option<&Iteration>,
         batch: IterationBatch,
     ) -> DomainResult<(Record, Vec<Iteration>)> {
         self.require_iterations()?;
@@ -122,7 +156,7 @@ mod tests {
         assert_eq!(items[1].first_date, date(2028, 3, 2));
         assert_eq!(items[1].last_date, date(2028, 3, 3));
         assert_ne!(items[0].id, items[1].id);
-        let tail = Some(items[1]);
+        let tail = Some(&items[1]);
         let mut next = IterationBatch {
             first_date: items[1].last_date,
             ..BATCH

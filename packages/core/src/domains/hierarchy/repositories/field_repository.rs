@@ -22,6 +22,14 @@ pub trait FieldRepository: Send + Sync {
         batch: IterationBatch,
     ) -> DomainResult<(i64, Vec<Iteration>)>;
 
+    async fn rename_iteration(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        iteration: Uuid,
+        name: Option<&str>,
+    ) -> DomainResult<(i64, Iteration)>;
+
     async fn options(
         &self,
         owner: Uuid,
