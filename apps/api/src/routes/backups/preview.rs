@@ -1,10 +1,11 @@
 use std::fs::File;
+use std::net::SocketAddr;
 use std::time::Duration;
 
-use axum::Json;
-use axum::extract::{RawQuery, Request, State};
+use axum::extract::{ConnectInfo, RawQuery, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
+use axum::{Extension, Json};
 use futures_util::StreamExt;
 use milestones_contracts::{BackupPreviewDto, DetailsResponse, ErrorResponse};
 use milestones_core::DomainError;
@@ -164,6 +165,7 @@ async fn preview(
 async fn merge(
     State(state): State<AppState>,
     caller: Caller,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     RawQuery(query): RawQuery,
     request: Request,
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
@@ -172,7 +174,8 @@ async fn merge(
         backup::merge::plan(file, caller.user_id).map(|(counts, plan)| (counts, plan.into()))
     })
     .await?;
-    if !exporter.repository.merge(&plan).await? {
+    let peer = peer.map(|Extension(ConnectInfo(address))| address.ip());
+    if !exporter.repository.merge(&plan, peer).await? {
         return Err(HttpError::Status {
             status: StatusCode::CONFLICT,
             code: "BACKUP_CONFLICT",

@@ -38,16 +38,16 @@ async fn occupied_id_rolls_back_earlier_batches_across_owners(pool: PgPool) -> T
     let mut ids = (0..300).map(|_| Uuid::now_v7()).collect::<Vec<_>>();
     ids.sort_unstable();
     let last = *ids.last().unwrap();
-    assert!(repo.merge(&plan(other, &[last])).await?);
-    assert!(!repo.merge(&plan(owner, &ids)).await?);
-    assert!(!repo.merge(&plan(other, &ids)).await?);
+    assert!(repo.merge(&plan(other, &[last]), None).await?);
+    assert!(!repo.merge(&plan(owner, &ids), None).await?);
+    assert!(!repo.merge(&plan(other, &ids), None).await?);
     assert_eq!(changes.cursor(owner).await?, 0);
     assert_eq!(changes.cursor(other).await?, 1);
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM records")
         .fetch_one(&pool)
         .await?;
     assert_eq!(count, 1);
-    assert!(repo.merge(&plan(owner, &ids[..299])).await?);
+    assert!(repo.merge(&plan(owner, &ids[..299]), None).await?);
     assert_eq!(changes.cursor(owner).await?, 299);
     GoalService::new(Arc::new(PgGoalRepository::new(pool.clone())))
         .delete(Edit {
@@ -57,9 +57,16 @@ async fn occupied_id_rolls_back_earlier_batches_across_owners(pool: PgPool) -> T
             at: Timestamp::from_microsecond(2)?,
         })
         .await?;
-    assert!(!repo.merge(&plan(owner, &[last])).await?);
+    assert!(!repo.merge(&plan(owner, &[last]), None).await?);
     assert_eq!(changes.cursor(owner).await?, 299);
     assert_eq!(changes.cursor(other).await?, 2);
+    let events: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+        "SELECT actor_id, host(peer_address) FROM security_audit
+         WHERE event_type='backup.restore' AND outcome='succeeded' ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(events, vec![(other, None), (owner, None)]);
     Ok(())
 }
 
@@ -77,7 +84,7 @@ async fn deferred_cursor_failure_rolls_back_planning_history_and_search(
         .execute(&pool)
         .await?;
     assert!(
-        repo.merge(&plan(owner, &[Uuid::now_v7(), Uuid::now_v7()]))
+        repo.merge(&plan(owner, &[Uuid::now_v7(), Uuid::now_v7()]), None)
             .await
             .is_err()
     );
@@ -86,11 +93,32 @@ async fn deferred_cursor_failure_rolls_back_planning_history_and_search(
         "SELECT NOT EXISTS (SELECT FROM records WHERE owner_id=$1)
             AND NOT EXISTS (SELECT FROM goals WHERE owner_id=$1)
             AND NOT EXISTS (SELECT FROM record_activity WHERE owner_id=$1)
-            AND NOT EXISTS (SELECT FROM search_documents WHERE owner_id=$1)",
+            AND NOT EXISTS (SELECT FROM search_documents WHERE owner_id=$1)
+            AND NOT EXISTS (SELECT FROM security_audit WHERE actor_id=$1)",
     )
     .bind(owner)
     .fetch_one(&pool)
     .await?;
     assert!(empty);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn restore_requires_a_successful_audit_write(pool: PgPool) -> TestResult {
+    let (owner, _) = owners(&pool).await?;
+    let repo = PgBackupRepository::new(pool.clone());
+    let changes = PgChangeRepository::new(pool.clone());
+    let draft = plan(owner, &[Uuid::now_v7()]);
+    sqlx::query("ALTER TABLE security_audit ADD CONSTRAINT reject_restore CHECK (false) NOT VALID")
+        .execute(&pool)
+        .await?;
+    assert!(repo.merge(&draft, None).await.is_err());
+    assert_eq!(changes.cursor(owner).await?, 0);
+    sqlx::query("ALTER TABLE security_audit DROP CONSTRAINT reject_restore")
+        .execute(&pool)
+        .await?;
+    assert!(repo.merge(&draft, None).await?);
+    assert_eq!(changes.cursor(owner).await?, 1);
     Ok(())
 }
