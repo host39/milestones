@@ -70,6 +70,13 @@ Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every envi
 | `AUTH_NAME_KEY` | Yes | none | 32 random bytes encoded as unpadded base64url. rsauth uses this key to encrypt account display names at rest |
 | `AUTH_SETUP_TOKEN` | Yes | none | Private token for first-administrator registration. Use a random value with at least 16 characters and no whitespace |
 | `AUTH_TRUSTED_PROXIES` | No | empty | Comma-separated IP addresses or CIDR ranges of proxies trusted to supply `X-Forwarded-For` |
+| `AUTH_LOCKOUT_THRESHOLD` | No | `5` | Failed sign-in attempts within the failure window before the account locks |
+| `AUTH_LOCKOUT_MINUTES` | No | `15` | First account lockout in minutes |
+| `AUTH_LOCKOUT_MAX_MINUTES` | No | `1440` | Maximum lockout in minutes as repeated lockouts double in length |
+| `AUTH_IP_FAILURE_LIMIT` | No | `30` | Failed sign-in attempts per client IP within the failure window |
+| `AUTH_RATE_LIMIT_PER_MINUTE` | No | `60` | Public auth requests per client IP per minute, including bursts up to this value |
+
+The pinned rsauth provider uses a 15-minute failure window. Account lockouts are shared through PostgreSQL. The two per-IP limits are kept in memory by each API instance, and its native and browser routes share those limits.
 
 `make api-env` creates `apps/api/.env.local` with owner-only permissions on Unix and leaves an existing file intact. If the file predates rsauth, add the three required secrets from your secret store or securely transfer fresh values generated on a clean development checkout. Use development secrets for local work.
 
