@@ -18,7 +18,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::attachments::{downloaded, upload};
 use crate::backups::{
-    AUDIT, IMAGE, PATH, app_link, inspect_fields, project_id, run_export, sprints, team_options,
+    AUDIT, ENCRYPTION_FIXTURE, IMAGE, PATH, app_link, inspect_fields, project_id, run_export,
+    sprints, team_options,
 };
 use crate::resources::{Client, FIRST, hidden, sessions_with_storage};
 use crate::tasks::{SECOND, create_item};
@@ -1016,6 +1017,7 @@ async fn uploads_and_both_merge_formats_share_the_live_owner_quota(
         file["projectId"].as_str().unwrap(),
         file["workId"].as_str().unwrap()
     );
+    let _encryption = ENCRYPTION_FIXTURE.lock().await;
     for reply in [
         merge(&owner, &zip).await,
         crate::backups::encrypted::merge_zip(&owner, &zip).await?,
