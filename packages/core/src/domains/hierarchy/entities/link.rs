@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use url::Url;
 
-use crate::{DomainError, DomainResult};
+use crate::{DomainError, DomainResult, Edit, Record};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LinkApp {
@@ -90,7 +90,32 @@ fn valid_server(server: &str) -> bool {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AppLinks(Vec<AppLink>);
 
+#[derive(Clone, Debug)]
+pub enum LinkChange {
+    Add(AppLink),
+    Remove(AppLink),
+}
+
 impl AppLinks {
+    /// Even an already absent reference requires the current work revision.
+    pub fn apply(
+        mut self,
+        record: Record,
+        edit: Edit,
+        change: LinkChange,
+    ) -> DomainResult<(Record, Self)> {
+        record.checked(edit, false)?;
+        match change {
+            LinkChange::Add(link) => self.insert(link)?,
+            LinkChange::Remove(link) => {
+                if !self.unlink(&link) {
+                    return Ok((record, self));
+                }
+            }
+        }
+        Ok((record.checked(edit, true)?, self))
+    }
+
     pub fn as_slice(&self) -> &[AppLink] {
         &self.0
     }

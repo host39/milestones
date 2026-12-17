@@ -40,6 +40,13 @@ pub(crate) const PROJECT_PROGRESS: &str = concat!(
 pub(crate) const TOTALS: &str =
     concat!("SELECT ", counts!(), siblings!(), "HAVING ", live_parent!());
 
+pub(super) const LINK_TARGET: &str = concat!(
+    "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision ",
+    siblings!(),
+    "AND w.id = $4 AND ",
+    live_parent!()
+);
+
 pub(crate) const INSERT_RECORD: &str =
     "INSERT INTO records (id, owner_id, kind, created_at, updated_at)
      VALUES ($1, $2, $3, $4, $4)";
@@ -131,6 +138,9 @@ macro_rules! work_queries {
                  FROM work_items w JOIN records r USING (owner_id, id, kind)
                  WHERE w.owner_id = $1 AND w.project_id = $2 AND w.id = $3
                    AND w.kind = 'task' AND r.deleted_at IS NULL ", $lock);
+            pub(super) const LOCK_LINK_TARGET: &'static str = concat!(
+                "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision ",
+                siblings!(), "AND w.id = $4 ", $lock);
             pub(crate) const PREVIOUS:&'static str = concat!(
                 "SELECT w.status",siblings!(),"AND w.id = $4 ",$lock);
             pub(crate) const GET:&'static str =concat!(columns!($dates),"AND w.id = $4");

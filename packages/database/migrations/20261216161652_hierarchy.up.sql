@@ -73,12 +73,14 @@ CREATE TABLE record_activity (
   tracked_minutes boolean NOT NULL DEFAULT FALSE,
   fields          boolean NOT NULL DEFAULT FALSE,
   custom_fields   boolean NOT NULL DEFAULT FALSE,
+  links           boolean NOT NULL DEFAULT FALSE,
   kind        TEXT NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask')),
   CHECK (title OR description OR icon OR color OR sort_order OR goal_link OR readme
          OR start_date OR end_date OR archived OR status OR progress OR views OR deleted
-         OR priority OR estimate OR tracked_minutes OR fields OR custom_fields),
+         OR priority OR estimate OR tracked_minutes OR fields OR custom_fields OR links),
   CHECK (NOT fields OR kind = 'project'),
   CHECK (NOT custom_fields OR kind = 'task'),
+  CHECK (NOT links OR kind IN ('task', 'subtask')),
   PRIMARY KEY (owner_id, record_id, revision),
   FOREIGN KEY (owner_id, record_id, kind) REFERENCES records (owner_id, id, kind)
 );
@@ -256,6 +258,20 @@ CREATE TABLE work_items (
 );
 
 CREATE INDEX work_items_parent_idx ON work_items (owner_id, project_id, parent_id);
+
+CREATE TABLE work_links (
+  position   integer NOT NULL CHECK (position BETWEEN 0 AND 31),
+  owner_id   uuid    NOT NULL,
+  project_id uuid    NOT NULL,
+  work_id    uuid    NOT NULL,
+  kind       text    NOT NULL CHECK (kind IN ('task', 'subtask')),
+  app        text    NOT NULL CHECK (app IN ('taskies', 'habits', 'milestones')),
+  server     text    NOT NULL CHECK (octet_length(server) BETWEEN 1 AND 2048),
+  remote_id  text    NOT NULL CHECK (char_length(remote_id) BETWEEN 1 AND 200),
+  PRIMARY KEY (owner_id, work_id, position),
+  FOREIGN KEY (owner_id, project_id, work_id, kind)
+    REFERENCES work_items (owner_id, project_id, id, kind)
+);
 
 CREATE TABLE task_field_values (
   number_value double precision CHECK (number_value > '-Infinity' AND number_value < 'Infinity'),
