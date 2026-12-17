@@ -167,7 +167,6 @@ impl<'a> ReadTools<'a> {
                 Ok(ReadResult::Task(TaskSummary::new(parent, task)))
             }
             ReadTool::ListTasks => {
-                let args: ListArgs = arguments(json)?;
                 let ListArgs {
                     project_id,
                     parent_task_id,
