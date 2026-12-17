@@ -220,6 +220,12 @@ impl ProjectField {
         }
     }
 
+    pub(super) fn convert_text(&mut self, edit: Edit) -> DomainResult<()> {
+        self.record = self.record.checked(edit, true)?;
+        self.field_type = FieldType::SingleSelect;
+        Ok(())
+    }
+
     pub fn record(&self) -> &Record {
         &self.record
     }

@@ -1,3 +1,4 @@
+use crate::TaskTargetDto;
 use crate::fields::{present, present_enum, rgb};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -204,4 +205,17 @@ pub struct AppendIterationsRequest {
 pub struct IterationBatchDto {
     #[schema(min_items = 1, max_items = 52)]
     pub iterations: Vec<IterationDto>,
+}
+
+/// Convert only when the field ETag and all captured task revisions still match.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ConvertFieldRequest {
+    #[schema(max_properties = 2)]
+    SingleSelect {
+        /// Every live task with a value in this field. Empty only for an unpopulated field.
+        #[schema(max_items = 1024)]
+        tasks: Vec<TaskTargetDto>,
+    },
 }

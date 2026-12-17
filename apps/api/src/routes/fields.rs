@@ -4,8 +4,8 @@ use axum::http::StatusCode;
 use axum::http::header::{ETAG, LOCATION};
 use axum::response::IntoResponse;
 use milestones_contracts::{
-    CreateFieldRequest, DetailsResponse, ErrorResponse, FieldDto, FieldTypeDto, ListResponse,
-    PatchFieldRequest,
+    ConvertFieldRequest, CreateFieldRequest, DetailsResponse, ErrorResponse, FieldDto,
+    FieldTypeDto, ListResponse, PatchFieldRequest,
 };
 use milestones_core::{DomainError, FieldChange, FieldPatch, FieldType, NewField, ProjectField};
 use milestones_middleware::{Caller, HttpError, JsonBody};
@@ -13,12 +13,13 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
-use crate::routes::input::{FieldIds, IfMatch, Page, ProjectId};
+use crate::routes::input::{FieldIds, IfMatch, Page, ProjectId, task_targets};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list, create))
         .routes(routes!(get, patch, delete))
+        .routes(routes!(convert))
 }
 
 fn dto(field: &ProjectField) -> FieldDto {
@@ -241,4 +242,44 @@ async fn delete(
         .change(ids.project_id, edit, FieldChange::Delete)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    post, path = "/api/v1/projects/{projectId}/fields/{fieldId}/convert", tag = "fields",
+    operation_id = "convertField",
+    security(("bearerAuth" = [])),
+    params(
+        ("projectId" = String, Path, format = "uuid"),
+        ("fieldId" = String, Path, format = "uuid"),
+        ("If-Match" = String, Header, description = "Current field ETag")
+    ),
+    request_body = ConvertFieldRequest,
+    responses(
+        (status = 200, description = "Converted field or unchanged single-select field", body = DetailsResponse<FieldDto>, headers(("ETag" = String))),
+        (status = 400, description = "Invalid IDs, request or unrepresentable text", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Field not found", body = ErrorResponse),
+        (status = 412, description = "Field or task values changed since inspection", body = ErrorResponse),
+        (status = 413, description = "Request too large", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 422, description = "Business rule violation", body = ErrorResponse),
+        (status = 428, description = "If-Match required", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn convert(
+    State(state): State<AppState>,
+    caller: Caller,
+    ids: FieldIds,
+    condition: IfMatch,
+    JsonBody(input): JsonBody<ConvertFieldRequest>,
+) -> Result<impl IntoResponse, HttpError> {
+    let ConvertFieldRequest::SingleSelect { tasks } = input;
+    let edit = condition.edit(caller.user_id, ids.field_id);
+    let field = state
+        .fields
+        .convert_text(ids.project_id, edit, task_targets(tasks)?)
+        .await?;
+    Ok(details(&field))
 }

@@ -47,9 +47,9 @@ pub use crate::label::{
 pub use crate::progress::{ProgressDto, ProjectCountsDto, WeightedProgressDto};
 pub use crate::project::{CreateProjectRequest, PatchProjectRequest, ProjectDto, ProjectStatusDto};
 pub use crate::project_field::{
-    AppendIterationsRequest, CreateFieldRequest, FieldDto, FieldOptionDto, FieldOptionInput,
-    FieldOptionsDto, FieldTypeDto, FieldValueDto, IterationBatchDto, IterationDto,
-    PatchFieldRequest, RenameIterationRequest, ReplaceFieldOptionsRequest,
+    AppendIterationsRequest, ConvertFieldRequest, CreateFieldRequest, FieldDto, FieldOptionDto,
+    FieldOptionInput, FieldOptionsDto, FieldTypeDto, FieldValueDto, IterationBatchDto,
+    IterationDto, PatchFieldRequest, RenameIterationRequest, ReplaceFieldOptionsRequest,
 };
 pub use crate::search::SearchHitDto;
 pub use crate::task::{

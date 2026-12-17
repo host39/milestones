@@ -1,4 +1,6 @@
 mod common;
+#[path = "fields/conversion.rs"]
+mod conversion;
 
 use crate::common::{TestResult, owners};
 use jiff::Timestamp;
@@ -263,6 +265,10 @@ async fn assert_archived_fields(
     Ok(())
 }
 
+const RETAINED_OPTION: &str = "SELECT o.name FROM project_field_options o
+    JOIN task_field_values v USING (owner_id, project_id, field_id)
+    WHERE o.field_id=$1 AND o.sort_order IS NULL AND o.id=v.option_id";
+
 const TOMBSTONE: &str = "SELECT deleted_at FROM records WHERE id=$1 AND kind='project_field'";
 
 #[tokio::test]
@@ -318,6 +324,31 @@ async fn sqlite_fields() -> TestResult {
         Uuid::from_u128(2),
     )
     .await?;
+    let converted = conversion::run(
+        &projects,
+        &fields,
+        &work,
+        Uuid::from_u128(1),
+        Uuid::from_u128(2),
+    )
+    .await?;
+    let error = sqlx::query("UPDATE project_fields SET field_type='text' WHERE id=$1")
+        .bind(converted)
+        .execute(&pool)
+        .await
+        .expect_err("typed assignments keep their field type");
+    assert!(
+        error
+            .as_database_error()
+            .is_some_and(|error| error.is_foreign_key_violation())
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(RETAINED_OPTION)
+            .bind(converted)
+            .fetch_one(&pool)
+            .await?,
+        "Retired"
+    );
     let id = lifecycle(projects, fields, Uuid::from_u128(1), Uuid::from_u128(2)).await?;
     assert_eq!(
         sqlx::query_scalar::<_, i64>(TOMBSTONE)
@@ -355,6 +386,24 @@ async fn postgres_fields(pool: PgPool) -> TestResult {
     values(&projects, &fields, &work, owner, other).await?;
     select_fields(&projects, &fields, &work, owner, other).await?;
     iterations(&projects, &fields, &work, owner, other).await?;
+    let converted = conversion::run(&projects, &fields, &work, owner, other).await?;
+    let error = sqlx::query("UPDATE project_fields SET field_type='text' WHERE id=$1")
+        .bind(converted)
+        .execute(&pool)
+        .await
+        .expect_err("typed assignments keep their field type");
+    assert!(
+        error
+            .as_database_error()
+            .is_some_and(|error| error.is_foreign_key_violation())
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(RETAINED_OPTION)
+            .bind(converted)
+            .fetch_one(&pool)
+            .await?,
+        "Retired"
+    );
     let id = lifecycle(projects, fields, owner, other).await?;
     assert_eq!(
         sqlx::query_scalar::<_, i64>(TOMBSTONE)

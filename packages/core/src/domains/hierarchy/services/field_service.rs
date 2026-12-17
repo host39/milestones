@@ -4,9 +4,9 @@ use uuid::Uuid;
 
 use crate::domains::hierarchy::services::instant;
 use crate::{
-    DomainError, DomainResult, Edit, FieldChange, FieldOption, FieldRepository, FieldValue,
-    Iteration, IterationBatch, NewField, OptionInput, PaginatedResult, PaginationOptions,
-    ProjectField,
+    CapturedTasks, DomainError, DomainResult, Edit, FieldChange, FieldOption, FieldRepository,
+    FieldValue, Iteration, IterationBatch, NewField, OptionInput, PaginatedResult,
+    PaginationOptions, ProjectField,
 };
 
 pub struct FieldService {
@@ -16,6 +16,21 @@ pub struct FieldService {
 impl FieldService {
     pub fn new(fields: Arc<dyn FieldRepository>) -> Self {
         Self { fields }
+    }
+
+    pub async fn convert_text(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        tasks: Vec<(Uuid, i64)>,
+    ) -> DomainResult<ProjectField> {
+        let edit = Edit {
+            at: instant(edit.at)?,
+            ..edit
+        };
+        self.fields
+            .convert_text(project, edit, CapturedTasks::new(tasks)?)
+            .await
     }
 
     pub async fn iterations(

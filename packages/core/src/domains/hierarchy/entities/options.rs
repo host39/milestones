@@ -29,15 +29,26 @@ impl OptionInput {
                 );
             }
         };
-        let name = self.name.trim();
+        FieldOption::new(id, self.name, self.color, self.description)
+    }
+}
+
+impl FieldOption {
+    pub(super) fn new(
+        id: Uuid,
+        name: String,
+        color: [u8; 3],
+        description: String,
+    ) -> DomainResult<Self> {
+        let name = name.trim();
         if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
             return Err(DomainError::validation(
                 "Enter an option name of 1 to 64 printable characters.",
             )
             .with_field("name"));
         }
-        validate_text("description", &self.description)?;
-        if self.description.chars().count() > 256 {
+        validate_text("description", &description)?;
+        if description.chars().count() > 256 {
             return Err(
                 DomainError::validation("Use at most 256 characters.").with_field("description")
             );
@@ -45,8 +56,8 @@ impl OptionInput {
         Ok(FieldOption {
             id,
             name: name.to_owned(),
-            color: self.color,
-            description: self.description,
+            color,
+            description,
         })
     }
 }
