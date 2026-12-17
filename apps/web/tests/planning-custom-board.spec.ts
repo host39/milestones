@@ -117,7 +117,14 @@ async function setupColumns(page: Page, selected: string | null = field) {
         items: [
           { id: field, title: "Stage", type: "singleSelect", projectId: task.projectId },
           { id: iteration, title: "Cycle", type: "iteration", projectId: task.projectId },
-        ],
+        ].map((item, order) => ({
+          ...item,
+          order,
+          unit: null,
+          revision: state.fieldRevision,
+          createdAt: task.createdAt,
+          updatedAt: task.updatedAt,
+        })),
         total: 2,
       },
     })

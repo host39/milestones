@@ -47,6 +47,7 @@ impl Store {
             .set_value(
                 project,
                 field,
+                2,
                 self.edit(task, revision),
                 Some(&FieldValue::Iteration(cycle.id)),
             )

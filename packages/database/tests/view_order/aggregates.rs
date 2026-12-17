@@ -32,6 +32,7 @@ impl Store {
                 .set_value(
                     project,
                     id,
+                    1,
                     self.edit(task, 2),
                     Some(&FieldValue::Number(value)),
                 )
@@ -201,6 +202,7 @@ impl Store {
                 .set_value(
                     project,
                     id,
+                    1,
                     self.edit(task, 1),
                     Some(&FieldValue::Number(f64::MAX)),
                 )

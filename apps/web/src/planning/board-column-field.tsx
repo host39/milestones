@@ -1,4 +1,4 @@
-import type { FieldChoice } from "@milestones/contracts";
+import type { FieldDto } from "@milestones/contracts";
 import { readProjectFields, unauthorized } from "@web/planning/data";
 import { useEffect, useState } from "react";
 
@@ -11,7 +11,7 @@ type Props = {
 };
 
 export function BoardColumnField({ projectId, value, change, disabled, expire }: Props) {
-  const [fields, setFields] = useState<FieldChoice[] | "failed">();
+  const [fields, setFields] = useState<FieldDto[] | "failed">();
   useEffect(() => {
     const request = new AbortController();
     void readProjectFields(projectId, request.signal).then(

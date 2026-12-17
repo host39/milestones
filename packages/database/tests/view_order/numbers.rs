@@ -43,6 +43,7 @@ impl Store {
                 .set_value(
                     plan.project,
                     field.id(),
+                    field.record().revision(),
                     self.edit(task, 1),
                     Some(&FieldValue::Number(value)),
                 )

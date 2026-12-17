@@ -11,7 +11,7 @@ import {
   createViewRequestSchema,
   dependencySchema,
   detailsResponseSchema,
-  fieldChoiceSchema,
+  fieldSchema,
   goalSchema,
   iterationSchema,
   listResponseSchema,
@@ -73,7 +73,7 @@ const projectDependencyList = listResponseSchema(dependencySchema);
 const taskList = listResponseSchema(taskSchema);
 const roadmapList = listResponseSchema(roadmapTaskSchema);
 const iterationList = listResponseSchema(iterationSchema);
-const fieldList = listResponseSchema(fieldChoiceSchema);
+const fieldList = listResponseSchema(fieldSchema);
 const wipList = listResponseSchema(wipStatusSchema);
 const boardDetails = detailsResponseSchema(boardTasksSchema);
 const viewList = listResponseSchema(viewSchema);
@@ -88,11 +88,11 @@ function pageQuery({ limit, offset }: Page) {
   return new URLSearchParams({ limit: String(limit), offset: String(offset) });
 }
 
-function projectPath(id: string) {
+export function projectPath(id: string) {
   return `${projects}/${projectSchema.shape.id.parse(id)}`;
 }
 
-async function planningResponse(
+export async function planningResponse(
   path: string,
   options: BrowserOptions,
   expected = options.method === "POST" ? 201 : options.method === "DELETE" ? 204 : 200
@@ -103,7 +103,7 @@ async function planningResponse(
   return response;
 }
 
-async function decode<T>(response: Response, schema: ZodType<T>): Promise<T> {
+export async function decode<T>(response: Response, schema: ZodType<T>): Promise<T> {
   const data: unknown = await response.json().catch((error: unknown) => {
     if (error instanceof SyntaxError) throw new PlanningDataError();
     throw error;
@@ -190,16 +190,18 @@ export async function listFields(projectId: string, page: Page, signal?: AbortSi
   const response = await planningResponse(`${projectPath(projectId)}/fields?${pageQuery(page)}`, {
     signal,
   });
-  return decode(response, fieldList);
+  const fields = await decode(response, fieldList);
+  if (fields.total > 100) throw new PlanningDataError();
+  return fields;
 }
 
-export async function listBoardIterations(
+export async function listIterations(
   projectId: string,
   { fieldId, fieldRevision }: Pick<BoardTasksDto, "fieldId" | "fieldRevision">,
   page: Page,
   signal?: AbortSignal
 ) {
-  const field = fieldChoiceSchema.shape.id.parse(fieldId);
+  const field = fieldSchema.shape.id.parse(fieldId);
   const response = await planningResponse(
     `${projectPath(projectId)}/fields/${field}/iterations?${pageQuery(page)}`,
     { signal }
@@ -477,7 +479,7 @@ export async function moveViewColumn(
 
 type TaskScope = Pick<TaskDto, "id" | "projectId" | "parentTaskId">;
 
-function taskPath({ id, projectId, parentTaskId }: TaskScope) {
+export function taskPath({ id, projectId, parentTaskId }: TaskScope) {
   const path = `${projectPath(projectId)}/tasks`;
   const task = taskSchema.shape.id.parse(id);
   return parentTaskId === null
@@ -490,7 +492,7 @@ function subtaskPath(parent: TaskScope) {
   return `${taskPath(parent)}/subtasks`;
 }
 
-function taskETag(task: Pick<TaskDto, "revision">) {
+export function taskETag(task: Pick<TaskDto, "revision">) {
   return `"${taskSchema.shape.revision.parse(task.revision)}"`;
 }
 

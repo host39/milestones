@@ -816,10 +816,15 @@ macro_rules! field_repository {
                 &self,
                 project: Uuid,
                 field: Uuid,
+                field_revision: i64,
                 edit: Edit,
                 value: Option<&FieldValue>,
             ) -> DomainResult<i64> {
                 let (mut tx, _) = self.begin(edit.owner, project).await?;
+                let definition = Self::load_field(&mut tx, edit.owner, project, field).await?;
+                if definition.record().revision() != field_revision {
+                    return Err(stale());
+                }
                 let revision = Self::set_value_in(&mut tx, project, field, edit, value).await?;
                 tx.commit().await.map_err(write_error)?;
                 Ok(revision)

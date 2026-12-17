@@ -3,6 +3,7 @@
 // satisfy its generated type, so drift fails `make type-check`.
 
 import type { AggregateGroupDto } from "@contracts/generated/AggregateGroupDto";
+import type { AppendIterationsRequest } from "@contracts/generated/AppendIterationsRequest";
 import type { AppLinkDto } from "@contracts/generated/AppLinkDto";
 import type { AssignLabelRequest } from "@contracts/generated/AssignLabelRequest";
 import type { AttachmentDto } from "@contracts/generated/AttachmentDto";
@@ -11,6 +12,7 @@ import type { BackupPasswordRequest } from "@contracts/generated/BackupPasswordR
 import type { BackupPreviewDto } from "@contracts/generated/BackupPreviewDto";
 import type { BoardTaskDto } from "@contracts/generated/BoardTaskDto";
 import type { BoardTasksDto } from "@contracts/generated/BoardTasksDto";
+import type { CreateFieldRequest } from "@contracts/generated/CreateFieldRequest";
 import type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 import type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
 import type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
@@ -24,15 +26,22 @@ import type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 import type { ExportRequest } from "@contracts/generated/ExportRequest";
 import type { FieldDto } from "@contracts/generated/FieldDto";
 import type { FieldOptionDto } from "@contracts/generated/FieldOptionDto";
+import type { FieldOptionInput } from "@contracts/generated/FieldOptionInput";
+import type { FieldOptionsDto } from "@contracts/generated/FieldOptionsDto";
+import type { FieldValueDto } from "@contracts/generated/FieldValueDto";
 import type { GoalDto } from "@contracts/generated/GoalDto";
 import type { HealthResponse } from "@contracts/generated/HealthResponse";
+import type { IterationBatchDto } from "@contracts/generated/IterationBatchDto";
+import type { IterationCadenceDto } from "@contracts/generated/IterationCadenceDto";
 import type { IterationDto } from "@contracts/generated/IterationDto";
+import type { IterationScheduleDto } from "@contracts/generated/IterationScheduleDto";
 import type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto";
 import type { LabelDto } from "@contracts/generated/LabelDto";
 import type { MoveBoardTaskRequest } from "@contracts/generated/MoveBoardTaskRequest";
 import type { MoveTaskRequest } from "@contracts/generated/MoveTaskRequest";
 import type { NumberStatsDto } from "@contracts/generated/NumberStatsDto";
 import type { PatchAttachmentRequest } from "@contracts/generated/PatchAttachmentRequest";
+import type { PatchFieldRequest } from "@contracts/generated/PatchFieldRequest";
 import type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 import type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
 import type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
@@ -44,6 +53,8 @@ import type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 import type { ProjectDto } from "@contracts/generated/ProjectDto";
 import type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
+import type { RenameIterationRequest } from "@contracts/generated/RenameIterationRequest";
+import type { ReplaceFieldOptionsRequest } from "@contracts/generated/ReplaceFieldOptionsRequest";
 import type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLimitsRequest";
 import type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
 import type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
@@ -56,6 +67,7 @@ import type { WipStatusDto } from "@contracts/generated/WipStatusDto";
 import { z } from "zod";
 
 export type { AggregateGroupDto } from "@contracts/generated/AggregateGroupDto";
+export type { AppendIterationsRequest } from "@contracts/generated/AppendIterationsRequest";
 export type { AppLinkDto } from "@contracts/generated/AppLinkDto";
 export type { AssignLabelRequest } from "@contracts/generated/AssignLabelRequest";
 export type { AttachmentDto } from "@contracts/generated/AttachmentDto";
@@ -65,6 +77,7 @@ export type { BackupPreviewDto } from "@contracts/generated/BackupPreviewDto";
 export type { BoardSwimlaneDto } from "@contracts/generated/BoardSwimlaneDto";
 export type { BoardTaskDto } from "@contracts/generated/BoardTaskDto";
 export type { BoardTasksDto } from "@contracts/generated/BoardTasksDto";
+export type { CreateFieldRequest } from "@contracts/generated/CreateFieldRequest";
 export type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 export type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
 export type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
@@ -78,9 +91,17 @@ export type { DependencyRequest } from "@contracts/generated/DependencyRequest";
 export type { DetailsResponse } from "@contracts/generated/DetailsResponse";
 export type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 export type { ExportRequest } from "@contracts/generated/ExportRequest";
+export type { FieldDto } from "@contracts/generated/FieldDto";
+export type { FieldOptionDto } from "@contracts/generated/FieldOptionDto";
+export type { FieldOptionInput } from "@contracts/generated/FieldOptionInput";
+export type { FieldOptionsDto } from "@contracts/generated/FieldOptionsDto";
+export type { FieldValueDto } from "@contracts/generated/FieldValueDto";
 export type { GoalDto } from "@contracts/generated/GoalDto";
 export type { HealthResponse } from "@contracts/generated/HealthResponse";
+export type { IterationBatchDto } from "@contracts/generated/IterationBatchDto";
+export type { IterationCadenceDto } from "@contracts/generated/IterationCadenceDto";
 export type { IterationDto } from "@contracts/generated/IterationDto";
+export type { IterationScheduleDto } from "@contracts/generated/IterationScheduleDto";
 export type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto";
 export type { LabelDto } from "@contracts/generated/LabelDto";
 export type { LinkAppDto } from "@contracts/generated/LinkAppDto";
@@ -89,6 +110,7 @@ export type { MoveBoardTaskRequest } from "@contracts/generated/MoveBoardTaskReq
 export type { MoveTaskRequest } from "@contracts/generated/MoveTaskRequest";
 export type { NumberStatsDto } from "@contracts/generated/NumberStatsDto";
 export type { PatchAttachmentRequest } from "@contracts/generated/PatchAttachmentRequest";
+export type { PatchFieldRequest } from "@contracts/generated/PatchFieldRequest";
 export type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 export type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
 export type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
@@ -102,6 +124,8 @@ export type { ProjectDto } from "@contracts/generated/ProjectDto";
 export type { ProjectStatusDto } from "@contracts/generated/ProjectStatusDto";
 export type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
+export type { RenameIterationRequest } from "@contracts/generated/RenameIterationRequest";
+export type { ReplaceFieldOptionsRequest } from "@contracts/generated/ReplaceFieldOptionsRequest";
 export type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLimitsRequest";
 export type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
 export type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
@@ -430,13 +454,48 @@ export const projectSchema = projectFields
   .extend({ ...record, ...projectState, goalId: z.uuidv7().nullable() })
   .refine(orderedDates) satisfies z.ZodType<ProjectDto>;
 
-export type FieldChoice = Pick<FieldDto, "id" | "projectId" | "title" | "type">;
-export const fieldChoiceSchema = z.object({
-  id: z.uuidv7(),
-  projectId: z.uuidv7(),
-  title: z.string().min(1),
+const printable = (limit: number) =>
+  text.refine(
+    (value) =>
+      value.trim().length > 0 && !/\p{Cc}/u.test(value) && Array.from(value).length <= limit
+  );
+const unit = printable(16);
+const fieldDefinition = presentation.pick({ title: true }).extend({
   type: z.enum(["text", "number", "date", "singleSelect", "iteration"]),
-}) satisfies z.ZodType<FieldChoice>;
+  unit: unit.nullable(),
+  order: z.uint32(),
+});
+
+function validUnit(field: { type: string; unit?: string | null }) {
+  return field.unit == null || field.type === "number";
+}
+
+export const fieldSchema = fieldDefinition
+  .extend({ ...record, projectId: record.id })
+  .refine(validUnit) satisfies z.ZodType<FieldDto>;
+
+export const createFieldRequestSchema = fieldDefinition
+  .extend({
+    unit: unit.optional(),
+    order: z.uint32().optional(),
+  })
+  .refine(validUnit) satisfies z.ZodType<CreateFieldRequest>;
+
+export const patchFieldRequestSchema = fieldDefinition
+  .omit({ type: true })
+  .partial()
+  .refine(hasChanges) satisfies z.ZodType<PatchFieldRequest>;
+
+export const fieldValueSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("text"),
+    value: text.refine((value) => Array.from(value).length <= 4096),
+  }),
+  z.strictObject({ type: z.literal("number"), value: z.number() }),
+  z.strictObject({ type: z.literal("date"), value: civilDate.unwrap() }),
+  z.strictObject({ type: z.literal("singleSelect"), value: record.id }),
+  z.strictObject({ type: z.literal("iteration"), value: record.id }),
+]) satisfies z.ZodType<FieldValueDto>;
 
 export const createProjectRequestSchema = projectFields
   .extend({ initialLayout: layout.optional() })
@@ -524,10 +583,46 @@ export const taskSchema = taskFields
 
 const fieldOptionSchema = z.strictObject({
   id: record.id,
-  name: text.refine((value) => Array.from(value).length >= 1 && Array.from(value).length <= 64),
+  name: printable(64),
   color: rgb,
   description: text.refine((value) => Array.from(value).length <= 256),
 }) satisfies z.ZodType<FieldOptionDto>;
+
+const optionInput = fieldOptionSchema.partial({ id: true }) satisfies z.ZodType<FieldOptionInput>;
+
+function uniqueOptions(options: FieldOptionInput[]) {
+  const ids = options.flatMap(({ id }) => (id ? [id.toLowerCase()] : []));
+  return (
+    new Set(ids).size === ids.length &&
+    new Set(options.map(({ name }) => name.trim().toLowerCase())).size === options.length
+  );
+}
+
+export const fieldOptionsSchema = z.strictObject({
+  options: z.array(fieldOptionSchema).max(32).refine(uniqueOptions),
+}) satisfies z.ZodType<FieldOptionsDto>;
+
+export const replaceFieldOptionsSchema = z.strictObject({
+  options: z.array(optionInput).max(32).refine(uniqueOptions),
+}) satisfies z.ZodType<ReplaceFieldOptionsRequest>;
+
+const cadence = z.strictObject({
+  durationDays: z.int().min(1).max(366),
+  breakDays: z.int().min(0).max(365),
+}) satisfies z.ZodType<IterationCadenceDto>;
+
+export const iterationScheduleSchema = z.strictObject({
+  schedule: cadence.nullable(),
+}) satisfies z.ZodType<IterationScheduleDto>;
+
+export const appendIterationsSchema = cadence.partial({ breakDays: true }).extend({
+  firstDate: civilDate.unwrap(),
+  count: z.int().min(1).max(52),
+}) satisfies z.ZodType<AppendIterationsRequest>;
+
+export const renameIterationSchema = z.strictObject({
+  name: fieldOptionSchema.shape.name.nullable(),
+}) satisfies z.ZodType<RenameIterationRequest>;
 
 export const iterationSchema = z
   .strictObject({
@@ -535,10 +630,14 @@ export const iterationSchema = z
     ordinal: z.number().int().positive(),
     firstDate: civilDate.unwrap(),
     lastDate: civilDate.unwrap(),
-    durationDays: z.number().int().min(1).max(366),
-    name: fieldOptionSchema.shape.name.nullable(),
+    durationDays: cadence.shape.durationDays,
+    name: renameIterationSchema.shape.name,
   })
   .refine(({ firstDate, lastDate }) => firstDate <= lastDate) satisfies z.ZodType<IterationDto>;
+
+export const iterationBatchSchema = z.strictObject({
+  iterations: z.array(iterationSchema).min(1).max(52),
+}) satisfies z.ZodType<IterationBatchDto>;
 
 const boardTaskSchema = z.strictObject({
   task: taskSchema,

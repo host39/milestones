@@ -440,10 +440,11 @@ async fn saved_custom_filter(
     )
     .await;
     let value = owner
-        .write(
+        .write_value(
             "PUT",
             &format!("{task}/fields/{field}"),
-            Some(FIRST),
+            FIRST,
+            "1",
             json!({"type":kind,"value":field_value}),
         )
         .await;

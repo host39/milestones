@@ -209,7 +209,7 @@ function Page({
   const [editing, setEditing] = useState<TaskEdit>();
   const [dialog, setDialog] = useState<"settings" | "help" | "picker">();
   const [create, setCreate] = useState<Kind>();
-  const [editingView, setEditingView] = useState<"new" | ViewDto>();
+  const [editingView, setEditingView] = useState<"new" | "fields" | ViewDto>();
   const recheckAccount = useCallback(() => {
     setEditing(undefined);
     setCreate(undefined);
@@ -245,6 +245,9 @@ function Page({
   const availability = planningAvailability(connection.phase, reconnecting, recheckStream, refresh);
   const writeAccess = { availability, canWrite };
   const { goals = [], projects = [], project, views = [] } = data ?? {};
+  useEffect(() => {
+    if (status === "ready" && editingView === "fields" && !project) setEditingView(undefined);
+  }, [status, editingView, project]);
   const currentData = data?.override === override ? data : undefined;
   const goal = goals.find((item) => item.id === (goalId ?? project?.goalId));
   const title = comparing ? "Compare work" : (project?.title ?? goal?.title ?? "Home");

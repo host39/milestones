@@ -2,6 +2,7 @@ import type { ProjectDto, RoadmapTaskDto, TaskDto, ViewDto } from "@milestones/c
 import type { ApiError } from "@web/api/errors";
 import { BoardLimits } from "@web/planning/board-limits";
 import type { PlanningWriteAccess } from "@web/planning/connection";
+import { CustomFields } from "@web/planning/custom-fields";
 import type { BoardData, usePlanning, WipData } from "@web/planning/data";
 import { taskStatus } from "@web/planning/lists";
 import { CustomColumnBoard, ProjectBoard } from "@web/planning/project-board";
@@ -33,8 +34,8 @@ type Props = {
   restoreFilter: () => void;
   saving: boolean;
   edit: (draft: TaskEdit) => void;
-  editingView?: "new" | ViewDto;
-  editView: (view?: "new" | ViewDto) => void;
+  editingView?: "new" | "fields" | ViewDto;
+  editView: (view?: "new" | "fields" | ViewDto) => void;
   changeTask: ReturnType<typeof usePlanning>["changeTask"];
   changeTasks: ReturnType<typeof usePlanning>["changeTasks"];
   changeRoadmapDates: ReturnType<typeof usePlanning>["changeRoadmapDates"];
@@ -117,14 +118,19 @@ export function ProjectViews({
           );
         })}
         {!project.archived && (
-          <button type="button" disabled={disabled} onClick={() => editView("new")}>
-            <Plus size={14} aria-hidden /> New View
-          </button>
-        )}
-        {!project.archived && view && (
-          <button type="button" disabled={disabled} onClick={() => editView(view)}>
-            Edit View
-          </button>
+          <>
+            <button type="button" disabled={disabled} onClick={() => editView("new")}>
+              <Plus size={14} aria-hidden /> New View
+            </button>
+            {view && (
+              <button type="button" disabled={disabled} onClick={() => editView(view)}>
+                Edit View
+              </button>
+            )}
+            <button type="button" disabled={disabled} onClick={() => editView("fields")}>
+              Project Fields
+            </button>
+          </>
         )}
       </nav>
       {view && (
@@ -170,7 +176,16 @@ export function ProjectViews({
       {!view && (
         <p className="empty">{viewId ? "This view could not be found." : "No saved views."}</p>
       )}
-      {editingView && (
+      {editingView === "fields" && (
+        <CustomFields
+          project={project}
+          close={() => editView()}
+          writeAccess={writeAccess}
+          refresh={refresh}
+          expire={expire}
+        />
+      )}
+      {editingView && editingView !== "fields" && (
         <ViewEditor
           project={project}
           initial={editingView === "new" ? undefined : editingView}

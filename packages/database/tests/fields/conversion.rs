@@ -85,6 +85,7 @@ async fn prepare(
                 .set_value(
                     id,
                     field.id(),
+                    field.record().revision(),
                     edit(task.record(), 3),
                     Some(&FieldValue::Text(text.into())),
                 )
@@ -133,7 +134,13 @@ async fn assert_validation(
     let third = work.get(owner, parent, tasks[2]).await?;
     let replacement = FieldValue::Text("Blue 🌊".into());
     fields
-        .set_value(id, change.id, edit(third.record(), 5), Some(&replacement))
+        .set_value(
+            id,
+            change.id,
+            change.expected_revision,
+            edit(third.record(), 5),
+            Some(&replacement),
+        )
         .await?;
     let snapshot = vec![(tasks[2], 3), (tasks[1], 2), (tasks[0], 2)];
     for stale in [

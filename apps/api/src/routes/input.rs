@@ -106,11 +106,15 @@ pub fn selectors(field: &str, input: Option<&str>) -> DomainResult<Vec<Uuid>> {
     Ok(ids)
 }
 
+fn positive_revision(value: &str) -> Option<i64> {
+    if value.starts_with(['0', '+']) {
+        return None;
+    }
+    value.parse::<i64>().ok().filter(|n| *n > 0)
+}
+
 pub fn task_revision(field: &str, value: &str) -> DomainResult<i64> {
-    value
-        .parse::<i64>()
-        .ok()
-        .filter(|n| *n > 0 && n.to_string() == value)
+    positive_revision(value)
         .ok_or_else(|| DomainError::validation("Enter a positive task revision.").with_field(field))
 }
 
@@ -351,14 +355,41 @@ fn revision(headers: &HeaderMap) -> Result<i64, HttpError> {
         .to_str()
         .ok()
         .and_then(|value| value.strip_prefix('"')?.strip_suffix('"'))
-        .filter(|digits| values.next().is_none() && !digits.starts_with(['0', '+']))
-        .and_then(|digits| digits.parse::<i64>().ok())
-        .filter(|revision| *revision > 0)
+        .filter(|_| values.next().is_none())
+        .and_then(positive_revision)
         .ok_or_else(|| {
             DomainError::validation("If-Match must contain one quoted positive revision.")
                 .with_field("If-Match")
                 .into()
         })
+}
+
+pub struct FieldRevision(pub i64);
+
+impl<S: Send + Sync> FromRequestParts<S> for FieldRevision {
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, HttpError> {
+        let mut values = parts.headers.get_all("X-Field-Revision").iter();
+        let value = values.next().ok_or(HttpError::Status {
+            status: StatusCode::PRECONDITION_REQUIRED,
+            message: "Send the field's revision in X-Field-Revision.",
+            code: "PRECONDITION_REQUIRED",
+        })?;
+        value
+            .to_str()
+            .ok()
+            .filter(|_| values.next().is_none())
+            .and_then(positive_revision)
+            .map(Self)
+            .ok_or_else(|| {
+                DomainError::validation(
+                    "X-Field-Revision must contain one unquoted positive revision.",
+                )
+                .with_field("X-Field-Revision")
+                .into()
+            })
+    }
 }
 
 pub struct BackupId(pub Uuid);

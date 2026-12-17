@@ -1548,8 +1548,31 @@ test.describe("Android Board touch", () => {
         once: true,
       });
     });
-    await touch("touchStart", { x: 278, y });
-    for (const x of [234, 187, 136, 88, 42]) await touch("touchMove", { x, y });
+    const frame = await scroller.boundingBox();
+    if (!frame) throw new Error("Missing Board");
+    const swipeStart = frame.x + frame.width * 0.78;
+    // Stay clear of the move button, which intentionally blocks native scroll.
+    expect(
+      await first.evaluate(
+        (element, point) => {
+          const hit = document.elementFromPoint(point.x, point.y);
+          return hit && element.contains(hit) && !hit.closest("button");
+        },
+        { x: swipeStart, y }
+      )
+    ).toBe(true);
+    await touch("touchStart", { x: swipeStart, y });
+    // Space touch moves over animation frames so a near-instant synthetic
+    // gesture cannot fling straight past the next column on a busy runner.
+    for (let step = 1; step <= 8; step++) {
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+          )
+      );
+      await touch("touchMove", { x: swipeStart - frame.width * (step / 12), y });
+    }
     await touch("touchEnd");
     await expect(scroller).toHaveAttribute("data-swipe-ended", "");
     await expectSnap(progress);

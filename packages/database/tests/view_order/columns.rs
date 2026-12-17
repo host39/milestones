@@ -58,6 +58,7 @@ impl Store {
             .set_value(
                 plan.project,
                 field,
+                field_revision,
                 self.edit(plan.b, 1),
                 Some(&FieldValue::SingleSelect(option)),
             )
@@ -97,7 +98,7 @@ impl Store {
         let field = self.select_column(plan, FieldType::SingleSelect).await?;
         self.assert_unassigned_board(plan).await?;
         self.reject_foreign_board_reads(plan).await?;
-        let (_, options) = self
+        let (field_revision, options) = self
             .fields
             .replace_options(
                 plan.project,
@@ -117,6 +118,7 @@ impl Store {
             .set_value(
                 plan.project,
                 field,
+                field_revision,
                 self.edit(plan.b, 1),
                 Some(&FieldValue::SingleSelect(options[0].id)),
             )
@@ -586,7 +588,7 @@ impl Store {
                 },
             )
             .await?;
-        let (_, cycles) = self
+        let (field_revision, cycles) = self
             .fields
             .append_iterations(
                 plan.project,
@@ -604,6 +606,7 @@ impl Store {
             .set_value(
                 plan.project,
                 field.id(),
+                field_revision,
                 self.edit(plan.c, 1),
                 Some(&FieldValue::Iteration(cycle)),
             )

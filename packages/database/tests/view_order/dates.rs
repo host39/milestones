@@ -61,6 +61,7 @@ impl Store {
                 .set_value(
                     project,
                     field,
+                    1,
                     self.edit(task, 1),
                     Some(&FieldValue::Date(value)),
                 )
@@ -450,6 +451,7 @@ impl Store {
             .set_value(
                 project,
                 end,
+                1,
                 self.edit(plan.c, 2),
                 Some(&FieldValue::Date(date(2028, 3, 2))),
             )

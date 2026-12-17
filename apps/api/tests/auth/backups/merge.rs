@@ -192,7 +192,7 @@ async fn custom_fields(owner: &Client<'_>, project: &str, task: &str) -> String 
         let tag = revision(owner, project).await;
         let (_, created) = create_item(owner, &format!("{project}/fields"), &tag, field).await;
         let id = data(&created, "id");
-        set_value(owner, task, id, json!({"type":kind,"value":value})).await;
+        set_value(owner, task, id, "1", json!({"type":kind,"value":value})).await;
     }
     let tag = revision(owner, project).await;
     let (team, option) = team_options(owner, project, &tag).await;
@@ -200,6 +200,7 @@ async fn custom_fields(owner: &Client<'_>, project: &str, task: &str) -> String 
         owner,
         task,
         &team,
+        "2",
         json!({"type":"singleSelect","value":option}),
     )
     .await;
@@ -236,16 +237,28 @@ async fn custom_fields(owner: &Client<'_>, project: &str, task: &str) -> String 
         owner,
         task,
         &sprint,
+        scheduled.headers[ETAG]
+            .to_str()
+            .expect("field ETag")
+            .trim_matches('"'),
         json!({"type":"iteration","value":cycle}),
     )
     .await;
     team
 }
 
-async fn set_value(owner: &Client<'_>, task: &str, field: &str, value: Value) {
+async fn set_value(
+    owner: &Client<'_>,
+    task: &str,
+    field: &str,
+    field_revision: &str,
+    value: Value,
+) {
     let tag = revision(owner, task).await;
     let path = format!("{task}/fields/{field}");
-    let saved = owner.write("PUT", &path, Some(&tag), value).await;
+    let saved = owner
+        .write_value("PUT", &path, &tag, field_revision, value)
+        .await;
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
 }
 

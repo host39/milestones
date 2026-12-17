@@ -274,7 +274,15 @@ test("Table summary discovers live Number fields on demand and checks the view r
   const fields = [
     { id: "01994860-38b2-7123-8316-78234be12236", title: "Notes", type: "text" },
     { id: "01994860-38b2-7123-8316-78234be12237", title: "Cost", type: "number" },
-  ].map((field, order) => ({ ...record, ...field, projectId: project.id, order, unit: null }));
+  ].map((field, order) => ({
+    createdAt: date,
+    updatedAt: date,
+    revision: record.revision,
+    ...field,
+    projectId: project.id,
+    order,
+    unit: null,
+  }));
   const retiredField = "01994860-38b2-7123-8316-78234be12238";
   const pages: number[] = [];
   const reads: string[] = [];

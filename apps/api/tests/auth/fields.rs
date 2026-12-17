@@ -27,6 +27,14 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
         unauthorized(&send(router, req).await);
         assert_eq!(path[method]["security"], json!([{"bearerAuth":[]}]));
     }
+    for method in ["put", "delete"] {
+        let params = path[method]["parameters"].as_array().expect("parameters");
+        for name in ["If-Match", "X-Field-Revision"] {
+            assert!(params.iter().any(|param| param["name"] == name
+                && param["in"] == "header"
+                && param["required"] == true));
+        }
+    }
     for (suffix, write) in [
         ("options", "put"),
         ("iterations", "post"),
@@ -123,18 +131,12 @@ pub async fn invalid(router: &Router, token: &str) {
         json!({"type":"unknown","value":true}),
     ] {
         failure(
-            &client.write("PUT", VALUE, Some(FIRST), body).await,
+            &client.write_value("PUT", VALUE, FIRST, "1", body).await,
             StatusCode::BAD_REQUEST,
             "VALIDATION_ERROR",
         );
     }
-    for method in ["PUT", "DELETE"] {
-        failure(
-            &client.write(method, VALUE, None, Value::Null).await,
-            StatusCode::PRECONDITION_REQUIRED,
-            "PRECONDITION_REQUIRED",
-        );
-    }
+    invalid_value_headers(&client).await;
     invalid_requests(&client, COLLECTION, ITEM).await;
     for body in [
         json!({"title":"Weight","type":"checkbox"}),
@@ -171,6 +173,53 @@ pub async fn invalid(router: &Router, token: &str) {
             StatusCode::BAD_REQUEST,
             "VALIDATION_ERROR",
         );
+    }
+}
+
+async fn invalid_value_headers(client: &Client<'_>) {
+    let field = ("X-Field-Revision", "1");
+    let value = json!({"type":"number","value":1});
+    for method in ["PUT", "DELETE"] {
+        for missing in [
+            client.write(method, VALUE, None, value.clone()).await,
+            client
+                .write(method, VALUE, Some(FIRST), value.clone())
+                .await,
+            client
+                .write_with(method, VALUE, None, &[field], value.clone())
+                .await,
+        ] {
+            failure(
+                &missing,
+                StatusCode::PRECONDITION_REQUIRED,
+                "PRECONDITION_REQUIRED",
+            );
+        }
+        let duplicate = client
+            .write_with(method, VALUE, Some(FIRST), &[field, field], value.clone())
+            .await;
+        failure(&duplicate, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+        assert_eq!(duplicate.body["field"], field.0);
+        for invalid in [
+            "",
+            "0",
+            "01",
+            "+1",
+            "-1",
+            "1.0",
+            " 1",
+            "1 ",
+            FIRST,
+            "*",
+            "1, 2",
+            "9223372036854775808",
+        ] {
+            let reply = client
+                .write_value(method, VALUE, FIRST, invalid, value.clone())
+                .await;
+            failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+            assert_eq!(reply.body["field"], field.0);
+        }
     }
 }
 
@@ -315,40 +364,71 @@ async fn task_values_use_task_revisions_and_live_fields(pool: DbPool) {
     );
     failure(
         &owner
-            .write(
+            .write_value(
                 "PUT",
                 &path,
-                Some(FIRST),
+                FIRST,
+                "1",
                 json!({"type":"text","value":"2.5"}),
             )
             .await,
         StatusCode::BAD_REQUEST,
         "VALIDATION_ERROR",
     );
-    let set = owner.write("PUT", &path, Some(FIRST), value.clone()).await;
+    let set = owner
+        .write_value("PUT", &path, FIRST, "1", value.clone())
+        .await;
     assert_eq!(set.status, StatusCode::OK);
     assert_eq!(set.headers[ETAG], SECOND);
     assert_eq!(set.body, json!({"data":value}));
     assert_eq!(owner.get(&path).await.body, set.body);
     assert_eq!(owner.get(&task).await.headers[ETAG], SECOND);
     failure(
-        &owner.write("DELETE", &path, Some(FIRST), Value::Null).await,
+        &owner
+            .write_value("DELETE", &path, FIRST, "1", Value::Null)
+            .await,
         StatusCode::PRECONDITION_FAILED,
         "STALE_REVISION",
     );
+    let changed = owner
+        .write("PATCH", &field, Some(FIRST), json!({"unit":"USD"}))
+        .await;
+    assert_eq!(changed.headers[ETAG], SECOND);
+    for method in ["PUT", "DELETE"] {
+        let hidden = other
+            .write_value(method, &path, SECOND, "1", value.clone())
+            .await;
+        failure(&hidden, StatusCode::NOT_FOUND, "ENTITY_NOT_FOUND");
+        let stale = owner
+            .write_value(
+                method,
+                &path,
+                SECOND,
+                "1",
+                json!({"type":"number","value":3}),
+            )
+            .await;
+        failure(&stale, StatusCode::PRECONDITION_FAILED, "STALE_REVISION");
+    }
+    let unchanged = owner.get(&path).await;
+    assert_eq!(unchanged.headers[ETAG], SECOND);
+    assert_eq!(unchanged.body, set.body);
     let clear = owner
-        .write("DELETE", &path, Some(SECOND), Value::Null)
+        .write_value("DELETE", &path, SECOND, "2", Value::Null)
         .await;
     assert_eq!(clear.status, StatusCode::NO_CONTENT);
     assert_eq!(clear.headers[ETAG], THIRD);
     assert_eq!(owner.get(&path).await.body, json!({"data":null}));
     assert_eq!(
-        owner.write("PUT", &path, Some(THIRD), value).await.headers[ETAG],
+        owner
+            .write_value("PUT", &path, THIRD, "2", value)
+            .await
+            .headers[ETAG],
         FOURTH
     );
     assert_eq!(
         owner
-            .write("DELETE", &field, Some(FIRST), Value::Null)
+            .write("DELETE", &field, Some(SECOND), Value::Null)
             .await
             .status,
         StatusCode::NO_CONTENT
@@ -419,7 +499,7 @@ async fn option_order_and_task_selection_have_separate_revisions(pool: DbPool) {
     let value_path = format!("{task}/fields/{}", data(&created, "id"));
     let value = json!({"type":"singleSelect","value":red["id"]});
     let stored = owner
-        .write("PUT", &value_path, Some(FIRST), value.clone())
+        .write_value("PUT", &value_path, FIRST, "2", value.clone())
         .await;
     assert_eq!(stored.status, StatusCode::OK);
     assert_eq!(stored.headers[ETAG], SECOND);
@@ -430,12 +510,24 @@ async fn option_order_and_task_selection_have_separate_revisions(pool: DbPool) {
         StatusCode::UNPROCESSABLE_ENTITY,
         "OPTION_IN_USE",
     );
-    let reordered = json!({"options":[blue,red]});
+    let mut renamed = blue.clone();
+    renamed["name"] = json!("Green");
+    let reordered = json!({"options":[renamed,red]});
     let updated = owner
         .write("PUT", &path, Some(SECOND), reordered.clone())
         .await;
     assert_eq!(updated.headers[ETAG], THIRD);
     assert_eq!(owner.get(&path).await.body, json!({"data":reordered}));
+    let stale = owner
+        .write_value(
+            "PUT",
+            &value_path,
+            SECOND,
+            "2",
+            json!({"type":"singleSelect","value":blue["id"]}),
+        )
+        .await;
+    failure(&stale, StatusCode::PRECONDITION_FAILED, "STALE_REVISION");
     let selected = owner.get(&value_path).await;
     assert_eq!(selected.headers[ETAG], SECOND);
     assert_eq!(selected.body, json!({"data":value}));
@@ -494,7 +586,7 @@ async fn iteration_batches_are_append_only_and_assignable(pool: DbPool) {
     let value_path = format!("{task}/fields/{}", data(&created, "id"));
     let value = json!({"type":"iteration","value":items[0]["id"]});
     let stored = owner
-        .write("PUT", &value_path, Some(FIRST), value.clone())
+        .write_value("PUT", &value_path, FIRST, "2", value.clone())
         .await;
     assert_eq!(stored.headers[ETAG], SECOND);
     let more = owner
@@ -536,10 +628,14 @@ async fn filter_next_iteration(
     assert_eq!(choices.status, StatusCode::CREATED);
     let future = &choices.body["data"]["iterations"][0]["id"];
     let selected = owner
-        .write(
+        .write_value(
             "PUT",
             value_path,
-            Some(SECOND),
+            SECOND,
+            choices.headers[ETAG]
+                .to_str()
+                .expect("field ETag")
+                .trim_matches('"'),
             json!({"type":"iteration","value":future}),
         )
         .await;
@@ -660,7 +756,7 @@ async fn conversion_checks_live_values_and_is_idempotent(pool: DbPool) {
     let text = |value: &str| json!({"type":"text","value":value});
     assert_eq!(
         owner
-            .write("PUT", &value_path, Some(FIRST), text(" Blue "))
+            .write_value("PUT", &value_path, FIRST, "1", text(" Blue "))
             .await
             .status,
         StatusCode::OK
@@ -681,7 +777,7 @@ async fn conversion_checks_live_values_and_is_idempotent(pool: DbPool) {
     );
     assert_eq!(
         owner
-            .write("PUT", &value_path, Some(SECOND), text("Blue"))
+            .write_value("PUT", &value_path, SECOND, "1", text("Blue"))
             .await
             .status,
         StatusCode::OK
@@ -810,7 +906,7 @@ async fn scheduled_cycles_are_scoped_and_idempotent(pool: DbPool) {
     let assignment = json!({"type":"iteration","value":saved["id"]});
     assert_eq!(
         owner
-            .write("PUT", &path, Some(FIRST), assignment.clone())
+            .write_value("PUT", &path, FIRST, "3", assignment.clone())
             .await
             .status,
         StatusCode::OK

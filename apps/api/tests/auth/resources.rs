@@ -53,11 +53,43 @@ impl Client<'_> {
     }
 
     pub async fn write(&self, method: &str, path: &str, tag: Option<&str>, body: Value) -> Reply {
+        self.write_with(method, path, tag, &[], body).await
+    }
+
+    pub async fn write_value(
+        &self,
+        method: &str,
+        path: &str,
+        task_tag: &str,
+        field_revision: &str,
+        body: Value,
+    ) -> Reply {
+        self.write_with(
+            method,
+            path,
+            Some(task_tag),
+            &[("X-Field-Revision", field_revision)],
+            body,
+        )
+        .await
+    }
+
+    pub async fn write_with(
+        &self,
+        method: &str,
+        path: &str,
+        tag: Option<&str>,
+        headers: &[(&str, &str)],
+        body: Value,
+    ) -> Reply {
         let mut req = request(method, path)
             .header(AUTHORIZATION, format!("Bearer {}", self.token))
             .header(ORIGIN, "http://localhost:4000");
         if let Some(tag) = tag {
             req = req.header(IF_MATCH, tag);
+        }
+        for &(name, value) in headers {
+            req = req.header(name, value);
         }
         let body = if method == "DELETE" {
             Body::empty()

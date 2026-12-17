@@ -528,7 +528,7 @@ async fn assert_value_scope(
         };
         assert_eq!(
             fields
-                .set_value(project_id, field, wrong, Some(value))
+                .set_value(project_id, field, 1, wrong, Some(value))
                 .await
                 .unwrap_err()
                 .code(),
@@ -554,15 +554,15 @@ async fn round_trip_value(
     };
     assert!(
         fields
-            .set_value(id, f, update, Some(&invalid))
+            .set_value(id, f, 1, update, Some(&invalid))
             .await
             .is_err()
     );
-    let revision = fields.set_value(id, f, update, Some(&value)).await?;
+    let revision = fields.set_value(id, f, 1, update, Some(&value)).await?;
     assert_eq!(revision, update.expected_revision + 1);
     assert_eq!(
         fields
-            .set_value(id, f, update, Some(&value))
+            .set_value(id, f, 1, update, Some(&value))
             .await
             .unwrap_err()
             .code(),
@@ -570,16 +570,22 @@ async fn round_trip_value(
     );
     update.expected_revision = revision;
     assert_eq!(
-        fields.set_value(id, f, update, Some(&value)).await?,
+        fields.set_value(id, f, 1, update, Some(&value)).await?,
         revision
     );
     assert_eq!(
         fields.value(owner, id, update.id, f).await?,
         (revision, Some(value))
     );
-    assert_eq!(fields.set_value(id, f, update, None).await?, revision + 1);
+    assert_eq!(
+        fields.set_value(id, f, 1, update, None).await?,
+        revision + 1
+    );
     update.expected_revision += 1;
-    assert_eq!(fields.set_value(id, f, update, None).await?, revision + 1);
+    assert_eq!(
+        fields.set_value(id, f, 1, update, None).await?,
+        revision + 1
+    );
     assert_eq!(
         fields.value(owner, id, update.id, f).await?,
         (revision + 1, None)
@@ -599,7 +605,7 @@ async fn retire_field(
         .create(edit(current.record(), 4), input(FieldType::Number))
         .await?;
     update.expected_revision = fields
-        .set_value(id, retired.id(), update, Some(&FieldValue::Number(0.0)))
+        .set_value(id, retired.id(), 1, update, Some(&FieldValue::Number(0.0)))
         .await?;
     fields
         .change(id, edit(retired.record(), 4), FieldChange::Delete)
@@ -614,7 +620,7 @@ async fn retire_field(
     );
     assert_eq!(
         fields
-            .set_value(id, retired.id(), update, None)
+            .set_value(id, retired.id(), 1, update, None)
             .await
             .unwrap_err()
             .code(),
@@ -636,7 +642,7 @@ async fn assert_value_rollback(
         .await?;
     let empty = FieldValue::Text(String::new());
     update.expected_revision = fields
-        .set_value(id, text.id(), update, Some(&empty))
+        .set_value(id, text.id(), 1, update, Some(&empty))
         .await?;
     assert_eq!(
         fields.value(owner, id, update.id, text.id()).await?.1,
@@ -646,6 +652,7 @@ async fn assert_value_rollback(
         .set_value(
             id,
             text.id(),
+            1,
             Edit {
                 at: at(99),
                 ..update
@@ -714,7 +721,7 @@ async fn assert_archived_values(
         .await?;
     assert_eq!(
         fields
-            .set_value(id, text, update, None)
+            .set_value(id, text, 1, update, None)
             .await
             .unwrap_err()
             .code(),
@@ -881,7 +888,7 @@ async fn select_and_reorder(
 
     assert_eq!(
         fields
-            .set_value(id, second.id(), set, Some(&selected))
+            .set_value(id, second.id(), 1, set, Some(&selected))
             .await
             .unwrap_err()
             .code(),
@@ -897,7 +904,13 @@ async fn select_and_reorder(
     );
     assert_eq!(
         fields
-            .set_value(id, edit_options.id, set, Some(&selected))
+            .set_value(
+                id,
+                edit_options.id,
+                edit_options.expected_revision,
+                set,
+                Some(&selected)
+            )
             .await?,
         2
     );
@@ -944,7 +957,22 @@ async fn remove_options(
         at: at(5),
         ..set
     };
-    assert_eq!(fields.set_value(id, first.id, clear, None).await?, 3);
+    // The selected ID survived a rename. The task revision is still current.
+    for value in [Some(&selected), Some(&FieldValue::SingleSelect(b)), None] {
+        assert_eq!(
+            fields
+                .set_value(id, first.id, first.expected_revision, clear, value)
+                .await
+                .unwrap_err()
+                .code(),
+            "STALE_REVISION"
+        );
+    }
+    assert_eq!(
+        fields.value(clear.owner, id, clear.id, first.id).await?,
+        (2, Some(FieldValue::SingleSelect(a)))
+    );
+    assert_eq!(fields.set_value(id, first.id, 3, clear, None).await?, 3);
     let revision = fields
         .replace_options(
             id,
@@ -965,14 +993,20 @@ async fn remove_options(
     };
     assert_eq!(
         fields
-            .set_value(id, first.id, update, Some(&selected))
+            .set_value(id, first.id, revision, update, Some(&selected))
             .await
             .unwrap_err()
             .code(),
         "ENTITY_NOT_FOUND"
     );
     fields
-        .set_value(id, first.id, update, Some(&FieldValue::SingleSelect(b)))
+        .set_value(
+            id,
+            first.id,
+            revision,
+            update,
+            Some(&FieldValue::SingleSelect(b)),
+        )
         .await?;
     work.delete(
         WorkParent::Project(id),
@@ -1115,13 +1149,16 @@ async fn assert_iteration_assignment(
     let selected = FieldValue::Iteration(items[0].id);
     assert_eq!(
         fields
-            .set_value(id, second, set, Some(&selected))
+            .set_value(id, second, 1, set, Some(&selected))
             .await
             .unwrap_err()
             .code(),
         "ENTITY_NOT_FOUND"
     );
-    assert_eq!(fields.set_value(id, field, set, Some(&selected)).await?, 2);
+    assert_eq!(
+        fields.set_value(id, field, 2, set, Some(&selected)).await?,
+        2
+    );
     extend_calendar(fields, id, initial, items).await?;
     assert_iteration_names(projects, fields, id, initial, &items[0]).await?;
     assert_eq!(
@@ -1133,6 +1170,7 @@ async fn assert_iteration_assignment(
             .set_value(
                 id,
                 field,
+                5,
                 Edit {
                     expected_revision: 2,
                     at: at(6),
