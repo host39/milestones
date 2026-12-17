@@ -67,6 +67,10 @@ jobs:
           skip_web=$(bash scripts/ci-skip-web.sh "$EVENT" "$BASE") || skip_web=false
           printf 'skip_web=%s\n' "$skip_web" >> "$GITHUB_OUTPUT"
 
+      - name: Audit production JavaScript dependencies
+        if: steps.browser_scope.outputs.skip_web != 'true'
+        run: pnpm audit --prod --audit-level=low
+
       - name: Build web
         if: steps.browser_scope.outputs.skip_web != 'true'
         run: pnpm --filter @milestones/web build
