@@ -1,12 +1,17 @@
 import { type Status, statuses } from "@web/workspace/model";
 import { type DragHandlers, type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
-import { ChevronLeft, ChevronRight, GripVertical, Plus } from "lucide-react";
+import { ChevronLeft, ChevronRight, GripVertical, Plus, SlidersHorizontal } from "lucide-react";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 type Card = { id: string; title: string };
 export type Placement = { before?: string };
 type Target<Column extends string> = Placement & { column: Column };
 type Preview<Column extends string> = { item: Card; point: DragPosition; target?: Target<Column> };
+
+export type BoardLaneLimit = {
+  status?: { count: number; maxItems: number; warning: boolean };
+  edit?: () => void;
+};
 
 type Props<T extends Card, Column extends string> = {
   items: T[];
@@ -15,6 +20,7 @@ type Props<T extends Card, Column extends string> = {
   sorted?: boolean;
   busy?: boolean;
   limit?: number;
+  laneLimit?: (column: Column, name: string) => BoardLaneLimit | undefined;
   canAdd?: (column: Column) => boolean;
   canMove?: (item: T, column: Column) => boolean;
   add?: (column: Column) => void;
@@ -90,6 +96,7 @@ export function LaneBoard<T extends Card, Column extends string>({
   busy = false,
   limit,
   limitColumn,
+  laneLimit,
   canAdd,
   canMove,
   add,
@@ -222,6 +229,16 @@ export function LaneBoard<T extends Card, Column extends string>({
         {columns.map((columnId) => {
           const column = items.filter((item) => columnOf(item) === columnId);
           const name = label?.(columnId) ?? columnId;
+          const configured = laneLimit?.(columnId, name);
+          const capped = configured?.status;
+          const heading = (
+            <h2>
+              {name}{" "}
+              <span className="count">
+                {capped ? `${capped.count} / ${capped.maxItems}` : column.length}
+              </span>
+            </h2>
+          );
           const highlighted = Boolean(move && !busy && preview?.target?.column === columnId);
           return (
             <section
@@ -231,9 +248,25 @@ export function LaneBoard<T extends Card, Column extends string>({
               data-board-column={columnId}
               data-drop={highlighted}
             >
-              <h2>
-                {name} <span className="count">{column.length}</span>
-              </h2>
+              {configured?.edit ? (
+                <div className="board-lane-heading">
+                  {heading}
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={`Edit Limit for ${name}`}
+                    disabled={busy}
+                    onClick={configured.edit}
+                  >
+                    <SlidersHorizontal size={15} aria-hidden />
+                  </button>
+                </div>
+              ) : (
+                heading
+              )}
+              {capped?.warning && (
+                <p className="risk wip">Over the work-in-progress limit of {capped.maxItems}.</p>
+              )}
               {columnId === limitColumn && limit && column.length > limit && (
                 <p className="risk wip">Over the work-in-progress limit of {limit}.</p>
               )}
