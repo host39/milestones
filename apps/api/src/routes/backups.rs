@@ -7,7 +7,9 @@ use axum::http::header::{
 };
 use axum::response::IntoResponse;
 use futures_util::stream;
-use milestones_contracts::{BackupDto, DetailsResponse, ErrorResponse, ExportRequest};
+use milestones_contracts::{
+    BackupDto, BackupStatusDto, DetailsResponse, ErrorResponse, ExportRequest,
+};
 use milestones_core::DomainError;
 use milestones_database::repositories::Backup;
 use milestones_middleware::{Caller, HttpError, JsonBody};
@@ -40,14 +42,25 @@ fn exporter(state: &AppState, query: Option<String>) -> Result<&Exporter, HttpEr
     })
 }
 
-fn details(row: Backup) -> Json<DetailsResponse<BackupDto>> {
-    Json(DetailsResponse {
+fn details(row: Backup) -> Result<Json<DetailsResponse<BackupDto>>, HttpError> {
+    let status = match row.state.as_str() {
+        "queued" => BackupStatusDto::Queued,
+        "running" => BackupStatusDto::Running,
+        "ready" => BackupStatusDto::Ready,
+        "failed" => BackupStatusDto::Failed,
+        _ => {
+            return Err(
+                DomainError::internal("api.backups.state.invalid", "Unknown backup status").into(),
+            );
+        }
+    };
+    Ok(Json(DetailsResponse {
         data: BackupDto {
             id: row.id.to_string(),
-            status: row.state,
+            status,
             size_bytes: row.size_bytes.map(|size| size as u32),
         },
-    })
+    }))
 }
 
 /// Queue a full, unencrypted ZIP with attachments. Repeated requests share an active export.
@@ -76,7 +89,7 @@ async fn enqueue(
     Ok((
         StatusCode::ACCEPTED,
         [(LOCATION, format!("/api/v1/backups/{}", row.id))],
-        details(row),
+        details(row)?,
     ))
 }
 
@@ -103,7 +116,7 @@ async fn status(
         .repository
         .get(caller.user_id, id)
         .await?;
-    Ok(details(row))
+    details(row)
 }
 
 #[utoipa::path(

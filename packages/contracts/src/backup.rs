@@ -6,12 +6,23 @@ use utoipa::ToSchema;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExportRequest {}
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub enum BackupStatusDto {
+    Queued,
+    Running,
+    Ready,
+    Failed,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BackupDto {
+    #[schema(format = "uuid")]
     pub id: String,
-    /// queued, running, ready, or failed
-    pub status: String,
+    pub status: BackupStatusDto,
+    #[schema(required, maximum = 1_073_741_824u32)]
     pub size_bytes: Option<u32>,
 }

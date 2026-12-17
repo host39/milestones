@@ -29,7 +29,7 @@ pub mod view;
 
 pub use crate::activity::{ActivityActionDto, ActivityDto};
 pub use crate::attachment::{AttachmentDto, PatchAttachmentRequest};
-pub use crate::backup::{BackupDto, ExportRequest};
+pub use crate::backup::{BackupDto, BackupStatusDto, ExportRequest};
 pub use crate::changes::ChangesDto;
 pub use crate::dependency::{
     DependencyDto, DependencyEndpoint, DependencyKind, DependencyPath, DependencyRequest,
