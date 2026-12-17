@@ -8,6 +8,7 @@ import { useRef, useState } from "react";
 
 type Target = { before?: string };
 type Preview = { item: MoveSource; point: DragPosition; target?: Target };
+const largeTableRows = 100;
 
 function targetAt(
   table: HTMLElement | null,
@@ -68,7 +69,12 @@ export function ProjectTable(props: OrderProps) {
           total={tasks.length}
         />
       </div>
-      <div className="dashboard-tasks project-table" data-movable={movable} ref={table}>
+      <div
+        className="dashboard-tasks project-table"
+        data-movable={movable}
+        data-defer-offscreen={!movable && tasks.length >= largeTableRows ? "" : undefined}
+        ref={table}
+      >
         <div className="dashboard-row dashboard-labels">
           <span>Task</span>
           <span>Priority</span>
