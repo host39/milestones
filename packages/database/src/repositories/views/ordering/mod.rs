@@ -240,7 +240,7 @@ macro_rules! ordering {
                 if field.field_type() != FieldType::SingleSelect {
                     return Err(single_select_board_required());
                 }
-                let (options, _) = $fields::field_options_in(&mut tx, &field).await?;
+                let (options, _) = $fields::field_options_in(&mut tx, &field, false).await?;
                 let tasks = Self::task_page(
                     &mut tx,
                     owner,

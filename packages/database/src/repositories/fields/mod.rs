@@ -506,16 +506,18 @@ macro_rules! field_repository {
                 id: Uuid,
             ) -> DomainResult<(ProjectField, Vec<FieldOption>, HashSet<Uuid>)> {
                 let field = Self::load_field(tx, owner, project, id).await?;
-                let (options, used) = Self::field_options_in(tx, &field).await?;
+                let (options, used) = Self::field_options_in(tx, &field, true).await?;
                 Ok((field, options, used))
             }
 
             pub(crate) async fn field_options_in(
                 tx: &mut Transaction<'_, $db>,
                 field: &ProjectField,
+                track_usage: bool,
             ) -> DomainResult<(Vec<FieldOption>, HashSet<Uuid>)> {
                 field.require_options()?;
-                let rows = sqlx::query_as::<_, OptionRow>(sql::OPTIONS)
+                let query = if track_usage { sql::OPTIONS } else { sql::BOARD_OPTIONS };
+                let rows = sqlx::query_as::<_, OptionRow>(query)
                     .bind(field.record().owner())
                     .bind(field.project_id())
                     .bind(field.id())

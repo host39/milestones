@@ -119,6 +119,10 @@ pub(crate) const VALUE_ACTIVITY: &str =
         start_date, end_date, custom_fields)
      VALUES ($1, $2, 'task', $1, $3, $4, $5, $6, $7)";
 
+pub(crate) const BOARD_OPTIONS: &str = "SELECT id, name, color, description, FALSE AS in_use
+     FROM project_field_options WHERE owner_id = $1 AND project_id = $2 AND field_id = $3
+       AND sort_order IS NOT NULL ORDER BY sort_order";
+
 pub(crate) const OPTIONS: &str = "SELECT o.id, o.name, o.color, o.description,
         EXISTS (SELECT 1 FROM task_field_values v
             JOIN records r ON r.owner_id = v.owner_id AND r.id = v.task_id AND r.kind = 'task'
