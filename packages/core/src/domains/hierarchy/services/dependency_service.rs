@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use crate::domains::hierarchy::services::instant;
 use crate::{
-    Dependency, DependencyRepository, DependencyScope, DomainError, DomainResult, Edit,
-    PaginatedResult, PaginationOptions, Record,
+    Dependency, DependencyRepository, DependencyScheduleWarning, DependencyScope, DomainError,
+    DomainResult, Edit, PaginatedResult, PaginationOptions, Record,
 };
 
 pub struct DependencyService {
@@ -45,6 +45,14 @@ impl DependencyService {
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Dependency>> {
         self.dependencies.list(owner, page).await
+    }
+
+    pub async fn schedule_warnings(
+        &self,
+        owner: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<DependencyScheduleWarning>> {
+        self.dependencies.schedule_warnings(owner, page).await
     }
 
     pub async fn update(

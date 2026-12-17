@@ -80,6 +80,18 @@ pub struct DependencyDto {
     pub updated_at: String,
 }
 
+/// A direct dependency whose scheduled start precedes the prerequisite's finish.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DependencyScheduleWarningDto {
+    pub dependency: DependencyDto,
+    #[schema(format = Date)]
+    pub blocker_finish: String,
+    #[schema(format = Date)]
+    pub blocked_start: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

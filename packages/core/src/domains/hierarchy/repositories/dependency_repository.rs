@@ -2,7 +2,8 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::{
-    Dependency, DependencyScope, DomainResult, Edit, PaginatedResult, PaginationOptions, Record,
+    Dependency, DependencyScheduleWarning, DependencyScope, DomainResult, Edit, PaginatedResult,
+    PaginationOptions, Record,
 };
 
 /// Resolve live endpoints and validate against the owner's graph in the same
@@ -22,6 +23,11 @@ pub trait DependencyRepository: Send + Sync {
         owner: Uuid,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Dependency>>;
+    async fn schedule_warnings(
+        &self,
+        owner: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<DependencyScheduleWarning>>;
     async fn update(
         &self,
         edit: Edit,

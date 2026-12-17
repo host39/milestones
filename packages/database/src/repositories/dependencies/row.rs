@@ -1,5 +1,8 @@
 use jiff::Timestamp;
-use milestones_core::{BoxError, Dependency, DependencyId, DomainError, DomainResult, Record};
+use milestones_core::{
+    BoxError, Dependency, DependencyId, DependencyScheduleWarning, DomainError, DomainResult,
+    Record,
+};
 use uuid::Uuid;
 
 #[derive(sqlx::FromRow)]
@@ -13,6 +16,29 @@ pub(crate) struct DependencyRow {
     blocker_kind: String,
     blocked_id: Uuid,
     blocked_kind: String,
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct ScheduleWarningRow {
+    #[sqlx(flatten)]
+    dependency: DependencyRow,
+    blocker_finish: String,
+    blocked_start: String,
+}
+
+impl TryFrom<ScheduleWarningRow> for DependencyScheduleWarning {
+    type Error = DomainError;
+
+    fn try_from(row: ScheduleWarningRow) -> DomainResult<Self> {
+        let blocker_finish = row.blocker_finish.parse().map_err(invalid)?;
+        let blocked_start = row.blocked_start.parse().map_err(invalid)?;
+        Self::new(
+            row.dependency.try_into()?,
+            Some(blocker_finish),
+            Some(blocked_start),
+        )
+        .ok_or_else(|| invalid("schedule warning"))
+    }
 }
 
 pub(crate) fn invalid(error: impl Into<BoxError>) -> DomainError {

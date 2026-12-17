@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use jiff::civil::Date;
 use uuid::Uuid;
 
 use crate::{
@@ -70,6 +71,28 @@ pub struct Dependency {
     record: Record,
     blocker: DependencyId,
     blocked: DependencyId,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DependencyScheduleWarning {
+    pub dependency: Dependency,
+    pub blocker_finish: Date,
+    pub blocked_start: Date,
+}
+
+impl DependencyScheduleWarning {
+    pub fn new(
+        dependency: Dependency,
+        blocker_finish: Option<Date>,
+        blocked_start: Option<Date>,
+    ) -> Option<Self> {
+        let (blocker_finish, blocked_start) = (blocker_finish?, blocked_start?);
+        (blocked_start < blocker_finish).then_some(Self {
+            dependency,
+            blocker_finish,
+            blocked_start,
+        })
+    }
 }
 
 impl Dependency {
@@ -218,6 +241,35 @@ mod tests {
 
     fn project(name: &str) -> DomainResult<Project> {
         Project::new(Record::sample(), name, None)
+    }
+
+    #[test]
+    fn finish_to_start_requires_two_dates_and_a_strict_overlap() -> DomainResult<()> {
+        let edge = Dependency::restore(
+            Record::sample(),
+            DependencyId::Project(Uuid::from_u128(1)),
+            DependencyId::Task(Uuid::from_u128(2)),
+        )?;
+        let day = jiff::civil::date(2028, 2, 29);
+        let next = jiff::civil::date(2028, 3, 1);
+        let warning = DependencyScheduleWarning::new(edge.clone(), Some(next), Some(day));
+        assert_eq!(
+            warning,
+            Some(DependencyScheduleWarning {
+                dependency: edge.clone(),
+                blocker_finish: next,
+                blocked_start: day,
+            })
+        );
+        for (finish, start) in [
+            (Some(day), Some(day)),
+            (Some(day), Some(next)),
+            (None, Some(day)),
+            (Some(day), None),
+        ] {
+            assert!(DependencyScheduleWarning::new(edge.clone(), finish, start).is_none());
+        }
+        Ok(())
     }
 
     #[test]

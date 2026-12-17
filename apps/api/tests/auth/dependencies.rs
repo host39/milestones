@@ -6,16 +6,23 @@ use serde_json::{Value, json};
 
 use crate::resources::{Client, FIRST, failure, guarded, sessions};
 use crate::tasks::{SECOND, create_item, project};
-use crate::{Reply, data};
+use crate::{Reply, data, read, unauthorized};
 
 const COLLECTION: &str = "/api/v1/dependencies";
+const WARNINGS: &str = "/api/v1/dependencies/schedule-warnings";
 const ITEM: &str = "/api/v1/dependencies/018d0000-0000-7000-8000-000000000001";
 const ID: &str = "018d0000-0000-7000-8000-000000000002";
 
 pub async fn anonymous(router: &Router, openapi: &Value) {
     let item = "/api/v1/dependencies/{dependencyId}";
     guarded(router, openapi, COLLECTION, ITEM, item).await;
+    unauthorized(&read(router, WARNINGS, None).await);
     let paths = &openapi["paths"];
+    assert_eq!(
+        paths[WARNINGS]["get"]["security"],
+        json!([{"bearerAuth":[]}])
+    );
+
     let headers = &paths[COLLECTION]["post"]["responses"]["201"]["headers"];
     assert!(headers["Location"].is_object() && headers["ETag"].is_object());
     for method in ["patch", "delete"] {
@@ -293,4 +300,54 @@ async fn edits_directed_dependencies_within_one_account(pool: DbPool) {
         owner.get(COLLECTION).await.body,
         json!({"items":[],"total":0})
     );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn schedule_warnings_follow_dates_without_revising_the_edge(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let project = project(&owner).await;
+    let (task, created) = create_item(
+        &owner,
+        &format!("{project}/tasks"),
+        FIRST,
+        json!({"title":"Dependent","start":"2028-02-29"}),
+    )
+    .await;
+    let blocker = project_path(&project);
+    let blocked =
+        json!({"kind":"task","projectId":blocker["projectId"],"taskId":data(&created, "id")});
+    let (url, dependency) = create(&owner, &blocker, &blocked).await;
+
+    let empty = json!({"items":[], "total":0});
+    assert_eq!(owner.get(WARNINGS).await.body, empty);
+    let dates = owner
+        .write("PATCH", &project, Some(SECOND), json!({"end":"2028-03-01"}))
+        .await;
+    assert_eq!(dates.status, StatusCode::OK);
+    let warnings = owner.get(WARNINGS).await;
+    assert_eq!(warnings.status, StatusCode::OK);
+    assert_eq!(warnings.headers[CACHE_CONTROL], "private, no-store");
+    assert_eq!(
+        warnings.body,
+        json!({"items":[{
+        "dependency":dependency, "blockerFinish":"2028-03-01", "blockedStart":"2028-02-29"
+    }], "total":1})
+    );
+    assert_eq!(other.get(WARNINGS).await.body, empty);
+
+    let task = owner
+        .write("PATCH", &task, Some(FIRST), json!({"start":"2028-03-01"}))
+        .await;
+    assert_eq!(task.status, StatusCode::OK);
+    assert_eq!(owner.get(WARNINGS).await.body, empty);
+    assert_eq!(owner.get(&url).await.headers[ETAG], FIRST);
 }
