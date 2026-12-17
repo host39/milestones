@@ -1,5 +1,6 @@
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { Comparison, readTaskSelection } from "@web/planning/comparison";
 import { Create, type Kind } from "@web/planning/create";
 import { usePlanning } from "@web/planning/data";
 import { Goals, Projects, Tree } from "@web/planning/lists";
@@ -9,7 +10,7 @@ import { Modal } from "@web/workspace/controls";
 import { Appearance, type AppearanceSettings, Shortcuts } from "@web/workspace/dialogs";
 import { AccountMenu, goalUrl } from "@web/workspace/navigation";
 import { Layers, Plus, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 
 const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
@@ -47,6 +48,7 @@ export default function Planning(props: Props) {
       projectId={projectId}
       viewId={viewRoute?.viewId}
       goalId={goalId}
+      comparing={pathname === "/selection"}
       appearance={appearance}
       setAppearance={setAppearance}
     />
@@ -61,17 +63,25 @@ function Page({
   projectId,
   viewId,
   goalId,
+  comparing,
   appearance,
   setAppearance,
 }: Props & {
   projectId?: string;
   viewId?: string;
   goalId?: string;
+  comparing: boolean;
   appearance: AppearanceSettings;
   setAppearance: (settings: AppearanceSettings) => void;
 }) {
   const navigate = useNavigate();
   const [search, setSearch] = useSearchParams();
+  const goalIds = search.get("goalIds");
+  const projectIds = search.get("projectIds");
+  const selection = useMemo(
+    () => (comparing ? readTaskSelection(goalIds, projectIds) : undefined),
+    [comparing, goalIds, projectIds]
+  );
   const override = viewId ? search.get("filter")?.trim() : undefined;
   const [editing, setEditing] = useState<TaskEdit>();
   const [dialog, setDialog] = useState<"settings" | "help" | "picker">();
@@ -85,12 +95,13 @@ function Page({
     projectId,
     viewId,
     override,
-    recheckAccount
+    recheckAccount,
+    selection
   );
   const { goals = [], projects = [], project, views = [] } = data ?? {};
-  const current = data?.override === override;
+  const currentData = data?.override === override ? data : undefined;
   const goal = goals.find((item) => item.id === (goalId ?? project?.goalId));
-  const title = project?.title ?? goal?.title ?? "Home";
+  const title = comparing ? "Compare tasks" : (project?.title ?? goal?.title ?? "Home");
   useShortcuts(setDialog);
   const menu = {
     name,
@@ -99,7 +110,7 @@ function Page({
     signOut,
   };
   const close = () => setDialog(undefined);
-  const tree = { goals, projects, goal, project };
+  const tree = { goals, projects, goal, project, comparing };
 
   function applyFilter(query: string) {
     const next = new URLSearchParams(search);
@@ -133,6 +144,17 @@ function Page({
   }
 
   function content() {
+    if (selection)
+      return (
+        <Comparison
+          goals={goals}
+          projects={projects}
+          selection={selection}
+          tasks={data?.selection === selection ? data.tasks : undefined}
+          search={search}
+          setSearch={setSearch}
+        />
+      );
     if ((projectId && !project) || (goalId && !goal))
       return (
         <p className="empty">
@@ -146,11 +168,11 @@ function Page({
       return (
         <ProjectViews
           project={project}
-          tasks={current ? data?.tasks : undefined}
+          tasks={currentData?.tasks}
           views={views}
           viewId={viewId}
           filter={filter}
-          filterError={current ? data?.filterError : undefined}
+          filterError={currentData?.filterError}
           applyFilter={applyFilter}
           restoreFilter={restoreFilter}
           saving={status === "saving"}

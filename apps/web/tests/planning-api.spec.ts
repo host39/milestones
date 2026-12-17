@@ -5,6 +5,7 @@ import {
   createProject,
   createTask,
   listGoals,
+  listPlanningTasks,
   listProjects,
   listTasks,
   PlanningDataError,
@@ -111,6 +112,24 @@ test("lists goals, projects and tasks with explicit pagination", async () => {
   expect(await listProjects({ ...page, archived: false })).toEqual(projectPage);
   expect(await listTasks(project.id, page)).toEqual(taskPage);
   complete();
+});
+
+test("sends one aggregate task request for both selectors and decodes subtasks", async () => {
+  const child = { ...task, id: "01994860-38b2-7123-8316-78234be12234", parentTaskId: task.id };
+  const response = { items: [task, child], total: 43 };
+  const done = expectFetch({
+    url: `/web/api/v1/planning/tasks${query}&goalIds=${goal.id}&projectIds=${project.id}`,
+    response: Response.json(response),
+  });
+  const selection = { goalIds: [goal.id], projectIds: [project.id] };
+  expect(await listPlanningTasks(selection, page)).toEqual(response);
+  await expect(
+    listPlanningTasks({ ...selection, goalIds: [goal.id, goal.id] }, page)
+  ).rejects.toBeInstanceOf(PlanningDataError);
+  await expect(listPlanningTasks({ goalIds: [], projectIds: [] }, page)).rejects.toBeInstanceOf(
+    PlanningDataError
+  );
+  done();
 });
 
 test("creates records and sends the current strong project ETag when creating a task", async () => {
