@@ -204,3 +204,71 @@ test("an account change drops the old view even before a new session can be veri
     delayed.resolve();
   }
 });
+
+test("hides planning before the browser freezes the page and verifies again after restore", async ({
+  page,
+}) => {
+  const server = await setup(page, "table");
+  const oldCheck = Promise.withResolvers<void>();
+  const releaseOldCheck = Promise.withResolvers<void>();
+  const restoredCheck = Promise.withResolvers<void>();
+  const releaseRestoredCheck = Promise.withResolvers<void>();
+  const releaseView = Promise.withResolvers<void>();
+  const next = { ...account, id: "01994860-38b2-7123-8316-78234be12237", displayName: "Robin Li" };
+  let checks = 0;
+  await page.route(me, async (route) => {
+    const check = ++checks;
+    if (check === 2) {
+      oldCheck.resolve();
+      await releaseOldCheck.promise;
+    }
+    if (check === 3) {
+      restoredCheck.resolve();
+      await releaseRestoredCheck.promise;
+    }
+    return route.fulfill({ json: { data: check > 2 ? next : account } });
+  });
+  await page.route("**/web/api/v1/changes/stream", (route) =>
+    route.fulfill({ contentType: "text/event-stream", body: "retry: 60000\n\n" })
+  );
+  try {
+    await page.goto(table);
+    await expect(button(page, task.title)).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await oldCheck.promise;
+
+    const frozenContents = await page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      return document.body.textContent;
+    });
+    expect(frozenContents).not.toContain(task.title);
+    expect(frozenContents).not.toContain("Casey Chen");
+    const settled = page.waitForEvent("requestfinished", (request) =>
+      request.url().endsWith("/web/api/auth/me")
+    );
+    releaseOldCheck.resolve();
+    await settled;
+    await expect(button(page, task.title)).toHaveCount(0);
+    expect(checks).toBe(2);
+
+    server.task = { ...server.task, title: "Robin's task" };
+    server.beforeTaskPage = releaseView.promise;
+    await page.evaluate(() =>
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))
+    );
+    await restoredCheck.promise;
+    await expect(button(page, "Casey Chen menu")).toHaveCount(0);
+    await expect(button(page, task.title)).toHaveCount(0);
+
+    releaseRestoredCheck.resolve();
+    await expect(button(page, "Robin Li menu")).toBeVisible();
+    await expect(button(page, "Robin's task")).toHaveCount(0);
+    await expect(button(page, task.title)).toHaveCount(0);
+    releaseView.resolve();
+    await expect(button(page, "Robin's task")).toBeVisible();
+  } finally {
+    releaseOldCheck.resolve();
+    releaseRestoredCheck.resolve();
+    releaseView.resolve();
+  }
+});
