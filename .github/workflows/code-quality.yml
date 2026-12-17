@@ -105,13 +105,13 @@ jobs:
         run: |
           # Ubuntu mirrors can briefly serve mismatched package indexes during a sync.
           for delay in 15 45; do
-            if pnpm --filter @milestones/web exec playwright install --with-deps chromium; then
+            if pnpm --filter @milestones/web exec playwright install --with-deps --no-shell chromium; then
               exit 0
             fi
             printf 'Retrying Chromium setup in %s seconds\n' "$delay"
             sleep "$delay"
           done
-          exec pnpm --filter @milestones/web exec playwright install --with-deps chromium
+          exec pnpm --filter @milestones/web exec playwright install --with-deps --no-shell chromium
 
       - name: Check frontend flows and accessibility
         if: needs.scope.outputs.skip_web != 'true'
@@ -206,4 +206,6 @@ jobs:
         run: cargo build --release --locked -p milestones-api -p milestones-database
 
       - name: Run Bruno smoke tests
+        env:
+          BRUNO_API_EXECUTABLE: target/release/server
         run: make test-bruno
