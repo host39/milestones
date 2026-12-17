@@ -1,5 +1,7 @@
+import type { ViewDto } from "@milestones/contracts";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { usePlanningChanges } from "@web/planning/changes";
 import { Comparison, readTaskSelection } from "@web/planning/comparison";
 import { Create, type Kind } from "@web/planning/create";
 import { type ComparisonScope, usePlanning } from "@web/planning/data";
@@ -20,6 +22,7 @@ type Props = {
   logoutFailed: boolean;
   signOut: () => void;
   recheck: () => void;
+  recheckStream: () => void;
 };
 
 export default function Planning(props: Props) {
@@ -60,6 +63,7 @@ function Page({
   signOut,
   logoutFailed,
   recheck,
+  recheckStream,
   projectId,
   viewId,
   goalId,
@@ -93,9 +97,11 @@ function Page({
   const [editing, setEditing] = useState<TaskEdit>();
   const [dialog, setDialog] = useState<"settings" | "help" | "picker">();
   const [create, setCreate] = useState<Kind>();
+  const [editingView, setEditingView] = useState<"new" | ViewDto>();
   const recheckAccount = useCallback(() => {
     setEditing(undefined);
     setCreate(undefined);
+    setEditingView(undefined);
     recheck();
   }, [recheck]);
   const {
@@ -104,11 +110,20 @@ function Page({
     savedFilter,
     status,
     refresh,
+    invalidate,
     expire,
     changeTask,
     changeRoadmapDates,
     moveTask,
-  } = usePlanning(projectId, viewId, override, recheckAccount, comparison);
+  } = usePlanning(
+    projectId,
+    viewId,
+    override,
+    recheckAccount,
+    comparison,
+    [editing, create, editingView].some(Boolean)
+  );
+  usePlanningChanges(invalidate, recheckStream);
   const { goals = [], projects = [], project, views = [] } = data ?? {};
   const currentData = data?.override === override ? data : undefined;
   const goal = goals.find((item) => item.id === (goalId ?? project?.goalId));
@@ -194,6 +209,8 @@ function Page({
           restoreFilter={restoreFilter}
           saving={status === "saving"}
           edit={setEditing}
+          editingView={editingView}
+          editView={setEditingView}
           changeTask={changeTask}
           changeRoadmapDates={changeRoadmapDates}
           moveTask={moveTask}

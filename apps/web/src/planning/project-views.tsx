@@ -12,7 +12,6 @@ import { planningProjectUrl, planningViewUrl } from "@web/planning/view-path";
 import { ViewSummary } from "@web/planning/view-summary";
 import { Roadmap } from "@web/workspace/roadmap";
 import { Plus } from "lucide-react";
-import { useState } from "react";
 import { Navigate, NavLink, useNavigate } from "react-router-dom";
 
 type Props = {
@@ -29,6 +28,8 @@ type Props = {
   restoreFilter: () => void;
   saving: boolean;
   edit: (draft: TaskEdit) => void;
+  editingView?: "new" | ViewDto;
+  editView: (view?: "new" | ViewDto) => void;
   changeTask: ReturnType<typeof usePlanning>["changeTask"];
   changeRoadmapDates: ReturnType<typeof usePlanning>["changeRoadmapDates"];
   moveTask: ReturnType<typeof usePlanning>["moveTask"];
@@ -67,6 +68,8 @@ export function ProjectViews({
   restoreFilter,
   saving,
   edit,
+  editingView,
+  editView,
   changeTask,
   changeRoadmapDates,
   moveTask,
@@ -75,14 +78,13 @@ export function ProjectViews({
   expire,
 }: Props) {
   const navigate = useNavigate();
-  const [editing, setEditing] = useState<"new" | ViewDto>();
   const view = views.find((item) => item.id === viewId);
 
   if (!viewId && views[0])
     return <Navigate to={planningViewUrl(project.id, views[0].id)} replace />;
 
   function saved(id?: string, filterChanged?: boolean) {
-    setEditing(undefined);
+    editView();
     if (id === viewId && filterChanged) restoreFilter();
     else if (id === viewId) void refresh();
     else if (id) navigate(planningViewUrl(project.id, id));
@@ -101,12 +103,12 @@ export function ProjectViews({
           );
         })}
         {!project.archived && (
-          <button type="button" disabled={disabled} onClick={() => setEditing("new")}>
+          <button type="button" disabled={disabled} onClick={() => editView("new")}>
             <Plus size={14} aria-hidden /> New View
           </button>
         )}
         {!project.archived && view && (
-          <button type="button" disabled={disabled} onClick={() => setEditing(view)}>
+          <button type="button" disabled={disabled} onClick={() => editView(view)}>
             Edit View
           </button>
         )}
@@ -147,12 +149,12 @@ export function ProjectViews({
       {!view && (
         <p className="empty">{viewId ? "This view could not be found." : "No saved views."}</p>
       )}
-      {editing && (
+      {editingView && (
         <ViewEditor
           project={project}
-          initial={editing === "new" ? undefined : editing}
+          initial={editingView === "new" ? undefined : editingView}
           canDelete={views.length > 1}
-          close={() => setEditing(undefined)}
+          close={() => editView()}
           saved={saved}
           refresh={refresh}
           expire={expire}

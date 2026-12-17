@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { createServer, type ServerResponse } from "node:http";
 import AxeBuilder from "@axe-core/playwright";
 import type { GoalDto, ProjectDto, RoadmapTaskDto, TaskDto } from "@milestones/contracts";
 import { expect, type Locator, type Page, test } from "@playwright/test";
@@ -77,6 +79,141 @@ test.beforeEach(async ({ page }) => {
   await page.route(`${projectPath}/views?*`, (route) =>
     route.fulfill(list(projectViews(project.id)))
   );
+});
+
+test("refreshes signed-in planning from streamed changes without replacing drafts", async ({
+  baseURL,
+  page,
+}) => {
+  const connections: ServerResponse[] = [];
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
+    response.write("retry: 10\n\n");
+    connections.push(response);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected a loopback stream port");
+
+  const releaseRead = Promise.withResolvers<void>();
+  const releaseWrite = Promise.withResolvers<void>();
+  try {
+    if (!baseURL) throw new Error("Expected a preview origin");
+    await page.context().addCookies([{ name: "test_session", value: "signed-in", url: baseURL }]);
+    await page.addInitScript(() => {
+      const NativeEventSource = window.EventSource;
+      let deliveries = 0;
+      window.EventSource = class extends NativeEventSource {
+        constructor(url: string | URL, options?: EventSourceInit) {
+          super(url, options);
+          this.addEventListener("cursor", () => {
+            document.documentElement.dataset.streamDeliveries = String(++deliveries);
+          });
+        }
+      };
+    });
+    await page.route("**/web/api/v1/changes/stream", async (route) => {
+      expect(await route.request().headerValue("cookie")).toContain("test_session=signed-in");
+      await route.continue({ url: `http://127.0.0.1:${address.port}/cursor` });
+    });
+    const root = page.locator("html");
+    let stored = task;
+    let reads = 0;
+    await page.route(viewTasksPath, async (route) => {
+      const snapshot = stored;
+      if (++reads === 1) await releaseRead.promise;
+      await route.fulfill(taskList([snapshot]));
+    });
+    const write = Promise.withResolvers<string | undefined>();
+    await page.route(`${projectPath}/tasks/${task.id}`, async (route) => {
+      expect(route.request().method()).toBe("PATCH");
+      write.resolve(route.request().headers()["if-match"]);
+      await releaseWrite.promise;
+      await route.fulfill({ status: 412 });
+    });
+
+    await page.goto(view);
+    await expect.poll(() => reads).toBe(1);
+    await expect.poll(() => connections.length).toBe(1);
+    stored = { ...task, title: "Buy tickets", revision: "13" };
+    connections[0].write("event: cursor\ndata: 9007199254740992\n\n");
+    await expect(root).toHaveAttribute("data-stream-deliveries", "1");
+    releaseRead.resolve();
+    await expect(button(page, stored.title)).toBeVisible();
+    expect(reads).toBe(2);
+
+    connections[0].end();
+    await expect.poll(() => connections.length).toBe(2);
+    connections[1].write(
+      "event: cursor\ndata: 9007199254740992\n\nevent: cursor\ndata: invalid\n\n"
+    );
+    await expect(root).toHaveAttribute("data-stream-deliveries", "3");
+    await button(page, stored.title).click();
+    expect(reads).toBe(2);
+
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Task title").fill("Private unsaved title");
+    await button(page, "Save Changes").click();
+    expect(await write.promise).toBe('"13"');
+    stored = { ...stored, title: "Tickets confirmed", revision: "14" };
+    connections[1].write("event: cursor\ndata: 9007199254740993\n\n");
+    await expect(root).toHaveAttribute("data-stream-deliveries", "4");
+    await expect(dialog.getByLabel("Task title")).toHaveValue("Private unsaved title");
+    expect(reads).toBe(2);
+    releaseWrite.resolve();
+    await expect(dialog.getByRole("alert")).toContainText("task changed");
+    await expect(dialog.getByLabel("Task title")).toHaveValue("Private unsaved title");
+    await button(page, "Cancel").click();
+    await expect(button(page, stored.title)).toBeVisible();
+    expect(reads).toBe(3);
+
+    await page.getByRole("link", { name: "Board" }).click();
+    await expect.poll(() => connections[1].destroyed).toBe(true);
+    await expect.poll(() => connections.length).toBe(3);
+    await button(page, "Casey Chen menu").click();
+    await page.route("**/web/api/auth/me", (route) => route.fulfill({ status: 401 }));
+    await page.route("**/web/api/auth/logout", (route) => route.fulfill({ status: 204 }));
+    await page.route("**/web/api/auth/setup", (route) =>
+      route.fulfill({
+        json: {
+          data: {
+            needsSetup: false,
+            registration: "off",
+            methods: ["password"],
+            passwordRecovery: false,
+          },
+        },
+      })
+    );
+    await button(page, "Sign Out").click();
+    await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
+    await expect.poll(() => connections[2].destroyed).toBe(true);
+  } finally {
+    releaseRead.resolve();
+    releaseWrite.resolve();
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test("a terminal stream error rechecks the session without dropping the signed-in workspace", async ({
+  page,
+}) => {
+  let checks = 0;
+  await page.route("**/web/api/auth/me", (route) =>
+    route.fulfill(++checks === 1 ? { json: { data: user } } : { status: 503 })
+  );
+  let connections = 0;
+  await page.route("**/web/api/v1/changes/stream", (route) => {
+    connections++;
+    return route.fulfill({ status: 429 });
+  });
+  await page.route(viewTasksPath, (route) => route.fulfill(taskList([task])));
+  await page.goto(view);
+  await expect.poll(() => checks).toBe(2);
+  await expect(button(page, task.title)).toBeVisible();
+  expect(connections).toBe(1);
 });
 
 test("creates linked items, reopens the project on reload and signs out on a phone", async ({

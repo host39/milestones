@@ -11,6 +11,10 @@ const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", impo
 type State =
   Awaited<ReturnType<typeof current>> | { kind: "loading" } | { kind: "error"; message: string };
 
+function sessionError(error: unknown) {
+  return error instanceof AuthError && error.status === 429 ? error.message : messages.unavailable;
+}
+
 export function Session() {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [leaving, setLeaving] = useState(false);
@@ -18,9 +22,9 @@ export function Session() {
   const channel = useRef<BroadcastChannel | null>(null);
   const revision = useRef(0);
 
-  const refresh = useCallback(async (confirm = false) => {
+  const refresh = useCallback(async ({ confirm = false, background = false } = {}) => {
     const version = ++revision.current;
-    setError(false);
+    if (!background) setError(false);
     try {
       const result = await current();
       if (version !== revision.current) return;
@@ -30,12 +34,11 @@ export function Session() {
           : result
       );
     } catch (error) {
-      if (version !== revision.current) return;
-      const message =
-        error instanceof AuthError && error.status === 429 ? error.message : messages.unavailable;
-      setState({ kind: "error", message });
+      if (version !== revision.current || background) return;
+      setState({ kind: "error", message: sessionError(error) });
     }
   }, []);
+  const recheckStream = useCallback(() => void refresh({ background: true }), [refresh]);
 
   useEffect(() => {
     const events = new BroadcastChannel("milestones.session");
@@ -68,7 +71,7 @@ export function Session() {
   function changed(action: "login" | "logout") {
     channel.current?.postMessage("changed");
     setState({ kind: "loading" });
-    void refresh(action === "login");
+    void refresh({ confirm: action === "login" });
   }
 
   async function signOut() {
@@ -94,6 +97,7 @@ export function Session() {
         signOut={signOut}
         logoutFailed={error}
         recheck={refresh}
+        recheckStream={recheckStream}
       />
     );
   }

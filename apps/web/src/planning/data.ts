@@ -234,13 +234,17 @@ export function usePlanning(
   viewId: string | undefined,
   override: string | undefined,
   recheck: () => void,
-  comparison?: ComparisonScope
+  comparison: ComparisonScope | undefined,
+  pauseLiveRefresh: boolean
 ) {
   const [data, setData] = useState<Awaited<ReturnType<typeof load>>>();
   const [status, setStatus] = useState<"loading" | "ready" | "saving" | "failed">("loading");
+  const [invalidated, setInvalidated] = useState(false);
   const pending = useRef<AbortController | null>(null);
+  const invalidate = useCallback(() => setInvalidated(true), []);
 
   const expire = useCallback(() => {
+    setInvalidated(false);
     setData(undefined);
     setStatus("failed");
     recheck();
@@ -250,6 +254,7 @@ export function usePlanning(
     pending.current?.abort();
     const request = new AbortController();
     pending.current = request;
+    setInvalidated(false);
     setStatus("loading");
 
     try {
@@ -274,6 +279,18 @@ export function usePlanning(
     void refresh();
     return () => pending.current?.abort();
   }, [refresh]);
+
+  useEffect(() => {
+    // Wait for the current read or write and preserve all editor snapshots.
+    if (
+      invalidated &&
+      !pauseLiveRefresh &&
+      status !== "loading" &&
+      status !== "saving" &&
+      !pending.current
+    )
+      void refresh();
+  }, [invalidated, pauseLiveRefresh, refresh, status]);
 
   async function saveTaskChange(
     task: TaskDto,
@@ -332,6 +349,7 @@ export function usePlanning(
     savedFilter,
     status,
     refresh,
+    invalidate,
     expire,
     changeTask,
     changeRoadmapDates,
