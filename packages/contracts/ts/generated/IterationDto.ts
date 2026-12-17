@@ -3,4 +3,4 @@
 /**
  * A stored cycle with inclusive calendar dates and a stable ordinal within its field.
  */
-export type IterationDto = { id: string, ordinal: number, firstDate: string, lastDate: string, durationDays: number, };
+export type IterationDto = { id: string, ordinal: number, firstDate: string, lastDate: string, durationDays: number, name: string | null, };
