@@ -1,9 +1,4 @@
-import type {
-  FieldChoice,
-  NumberStatsDto,
-  ViewAggregatesDto,
-  ViewDto,
-} from "@milestones/contracts";
+import type { FieldDto, NumberStatsDto, ViewAggregatesDto, ViewDto } from "@milestones/contracts";
 import { type AggregateField, type AggregateGrouping, getViewAggregates } from "@web/api/planning";
 import { readNumberFields, unauthorized } from "@web/planning/data";
 import { taskStatus } from "@web/planning/lists";
@@ -19,7 +14,7 @@ type Props = {
 export function ViewSummary({ view, filter, ready, expire }: Props) {
   const [choice, setChoice] = useState("");
   const [groupBy, setGroupBy] = useState<AggregateGrouping>();
-  const [fields, setFields] = useState<FieldChoice[] | "failed">();
+  const [fields, setFields] = useState<FieldDto[] | "failed">();
   const open = choice !== "";
   const projectId = view.projectId;
   useEffect(() => {
@@ -105,7 +100,7 @@ export function ViewSummary({ view, filter, ready, expire }: Props) {
   );
 }
 
-function NumberFieldStatus({ fields }: { fields?: FieldChoice[] | "failed" }) {
+function NumberFieldStatus({ fields }: { fields?: FieldDto[] | "failed" }) {
   if (!fields) return <p role="status">Loading Number fields…</p>;
   if (fields === "failed") return <p role="alert">Couldn’t load Number fields.</p>;
   if (!fields.length) return <p>No live Number fields.</p>;

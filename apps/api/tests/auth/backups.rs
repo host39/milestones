@@ -156,30 +156,33 @@ async fn fixture(owner: &Client<'_>) {
     .await;
     let path = format!("{task}/fields/{}", data(&field, "id"));
     let saved = owner
-        .write(
+        .write_value(
             "PUT",
             &path,
-            Some(FIRST),
+            FIRST,
+            "1",
             json!({"type":"number","value":2.5}),
         )
         .await;
     assert_eq!(saved.status, StatusCode::OK);
     let (field_id, option_id) = team_options(owner, &parent, THIRD).await;
     let selected = owner
-        .write(
+        .write_value(
             "PUT",
             &format!("{task}/fields/{field_id}"),
-            Some(SECOND),
+            SECOND,
+            "2",
             json!({"type":"singleSelect","value":option_id}),
         )
         .await;
     assert_eq!(selected.status, StatusCode::OK);
     let (field_id, iteration_id) = sprints(owner, &parent, FOURTH).await;
     let assigned = owner
-        .write(
+        .write_value(
             "PUT",
             &format!("{task}/fields/{field_id}"),
-            Some(THIRD),
+            THIRD,
+            "3",
             json!({"type":"iteration","value":iteration_id}),
         )
         .await;

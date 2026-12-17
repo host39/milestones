@@ -132,6 +132,7 @@ impl FieldService {
         &self,
         project: Uuid,
         field: Uuid,
+        field_revision: i64,
         edit: Edit,
         value: Option<&FieldValue>,
     ) -> DomainResult<i64> {
@@ -139,7 +140,9 @@ impl FieldService {
             at: instant(edit.at)?,
             ..edit
         };
-        self.fields.set_value(project, field, edit, value).await
+        self.fields
+            .set_value(project, field, field_revision, edit, value)
+            .await
     }
 
     pub async fn list(

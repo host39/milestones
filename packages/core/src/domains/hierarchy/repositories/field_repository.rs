@@ -76,6 +76,7 @@ pub trait FieldRepository: Send + Sync {
         &self,
         project: Uuid,
         field: Uuid,
+        field_revision: i64,
         edit: Edit,
         value: Option<&FieldValue>,
     ) -> DomainResult<i64>;

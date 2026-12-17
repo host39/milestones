@@ -10,7 +10,7 @@ use milestones_middleware::{Caller, HttpError, JsonBody};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::config::AppState;
-use crate::routes::input::{IfMatch, ValueIds, calendar_date, record_id};
+use crate::routes::input::{FieldRevision, IfMatch, ValueIds, calendar_date, record_id};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(get, put, clear))
@@ -74,7 +74,8 @@ async fn get(
         ("projectId" = String, Path, format = "uuid"),
         ("taskId" = String, Path, format = "uuid"),
         ("fieldId" = String, Path, format = "uuid"),
-        ("If-Match" = String, Header, description = "Current task ETag")
+        ("If-Match" = String, Header, description = "Current task ETag"),
+        ("X-Field-Revision" = String, Header, description = "Current field revision as one unquoted positive decimal integer without leading zeros")
     ),
     request_body = FieldValueDto,
     responses(
@@ -83,9 +84,9 @@ async fn get(
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
         (status = 403, description = "Account pending approval", body = ErrorResponse),
         (status = 404, description = "Task or field not found", body = ErrorResponse),
-        (status = 412, description = "Stale task revision", body = ErrorResponse),
+        (status = 412, description = "Stale task or field revision", body = ErrorResponse),
         (status = 422, description = "Business rule violation", body = ErrorResponse),
-        (status = 428, description = "If-Match required", body = ErrorResponse),
+        (status = 428, description = "If-Match and X-Field-Revision required", body = ErrorResponse),
         (status = 413, description = "Request too large", body = ErrorResponse),
         (status = 415, description = "JSON required", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse)
@@ -96,6 +97,7 @@ async fn put(
     caller: Caller,
     ids: ValueIds,
     condition: IfMatch,
+    FieldRevision(field_revision): FieldRevision,
     JsonBody(input): JsonBody<FieldValueDto>,
 ) -> Result<impl IntoResponse, HttpError> {
     let edit = condition.edit(caller.user_id, ids.task_id);
@@ -110,7 +112,13 @@ async fn put(
     };
     let revision = state
         .fields
-        .set_value(ids.project_id, ids.field_id, edit, Some(&value))
+        .set_value(
+            ids.project_id,
+            ids.field_id,
+            field_revision,
+            edit,
+            Some(&value),
+        )
         .await?;
     Ok(details(revision, Some(value)))
 }
@@ -123,7 +131,8 @@ async fn put(
         ("projectId" = String, Path, format = "uuid"),
         ("taskId" = String, Path, format = "uuid"),
         ("fieldId" = String, Path, format = "uuid"),
-        ("If-Match" = String, Header, description = "Current task ETag")
+        ("If-Match" = String, Header, description = "Current task ETag"),
+        ("X-Field-Revision" = String, Header, description = "Current field revision as one unquoted positive decimal integer without leading zeros")
     ),
     responses(
         (status = 204, description = "Field cleared", headers(("ETag" = String))),
@@ -131,9 +140,9 @@ async fn put(
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
         (status = 403, description = "Account pending approval", body = ErrorResponse),
         (status = 404, description = "Task or field not found", body = ErrorResponse),
-        (status = 412, description = "Stale task revision", body = ErrorResponse),
+        (status = 412, description = "Stale task or field revision", body = ErrorResponse),
         (status = 422, description = "Business rule violation", body = ErrorResponse),
-        (status = 428, description = "If-Match required", body = ErrorResponse),
+        (status = 428, description = "If-Match and X-Field-Revision required", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse)
     )
 )]
@@ -142,11 +151,12 @@ async fn clear(
     caller: Caller,
     ids: ValueIds,
     condition: IfMatch,
+    FieldRevision(field_revision): FieldRevision,
 ) -> Result<impl IntoResponse, HttpError> {
     let edit = condition.edit(caller.user_id, ids.task_id);
     let revision = state
         .fields
-        .set_value(ids.project_id, ids.field_id, edit, None)
+        .set_value(ids.project_id, ids.field_id, field_revision, edit, None)
         .await?;
     Ok((StatusCode::NO_CONTENT, [(ETAG, format!("\"{revision}\""))]))
 }

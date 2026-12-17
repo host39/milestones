@@ -15,10 +15,10 @@ import type {
 } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import {
-  listBoardIterations,
   listBoardTasks,
   listFields,
   listGoals,
+  listIterations,
   listPlanningTasks,
   listProjects,
   listProjectTaskDependencies,
@@ -378,19 +378,32 @@ function sameBoardSource(left: BoardTasksDto["source"], right: BoardTasksDto["so
   );
 }
 
-async function readBoardCalendar(
+export async function readCalendar(
   projectId: string,
   field: Pick<BoardTasksDto, "fieldId" | "fieldRevision">,
   signal: AbortSignal
 ) {
   const calendar = await collect(
-    (page, signal) => listBoardIterations(projectId, field, page, signal),
+    (page, signal) => listIterations(projectId, field, page, signal),
     signal
   );
-  return calendar.map(({ id, ordinal, name }, index) => {
-    if (index > 0 && ordinal <= calendar[index - 1].ordinal) throw new PlanningDataError();
-    return { id, name: name ?? `Iteration ${ordinal}` };
-  });
+  for (const [index, cycle] of calendar.entries()) {
+    if (
+      cycle.ordinal !== index + 1 ||
+      (index > 0 && cycle.firstDate <= calendar[index - 1].lastDate)
+    )
+      throw new PlanningDataError();
+  }
+  return calendar;
+}
+
+async function readBoardCalendar(
+  projectId: string,
+  field: Pick<BoardTasksDto, "fieldId" | "fieldRevision">,
+  signal: AbortSignal
+) {
+  const calendar = await readCalendar(projectId, field, signal);
+  return calendar.map(({ id, ordinal, name }) => ({ id, name: name ?? `Iteration ${ordinal}` }));
 }
 
 async function readRoadmapDependencies(projectId: string, tasks: TaskDto[], signal: AbortSignal) {

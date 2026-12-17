@@ -8,6 +8,7 @@ import {
 import { ApiError } from "@web/api/errors";
 import { createSubtask, getTask, patchTask, setRoadmapTaskDates } from "@web/api/planning";
 import { ConnectionStatus, type PlanningWriteAccess } from "@web/planning/connection";
+import { CustomFields } from "@web/planning/custom-fields";
 import { unauthorized, type usePlanning } from "@web/planning/data";
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { Subtasks } from "@web/planning/subtasks";
@@ -27,7 +28,7 @@ type Props = TaskEdit & {
   refresh: ReturnType<typeof usePlanning>["refresh"];
   expire: () => void;
   writeAccess: PlanningWriteAccess;
-  project?: Pick<ProjectDto, "id" | "archived">;
+  project?: ProjectDto;
 };
 
 const fields = ["title", "status", "priority", "start", "end"] as const;
@@ -99,6 +100,7 @@ function useTaskEditor({
   const [issue] = useState(() => failure && saveFailure(failure.error));
   const [task, setTask] = useState(initial);
   const [parent, setParent] = useState<TaskDto>();
+  const [custom, setCustom] = useState(false);
   const [showSubtasks, setShowSubtasks] = useState(false);
   const [source, setSource] = useState(roadmap);
   const [draft, setDraft] = useState<Draft>(() => ({
@@ -115,7 +117,8 @@ function useTaskEditor({
   const { availability, canWrite } = writeAccess;
   const archived = project?.id !== task.projectId || project.archived;
   const stale = state === "stale" || state === "parent-stale";
-  const locked = archived || busy || Boolean(availability) || stale || state === "unavailable";
+  const locked =
+    custom || archived || busy || Boolean(availability) || stale || state === "unavailable";
   const values = { ...draft, title: draft.title.trim() };
   const current = { ...task, ...source?.dates };
   const changed = fields.filter((field) => values[field] !== current[field]);
@@ -316,6 +319,9 @@ function useTaskEditor({
   }
 
   return {
+    custom,
+    setCustom,
+    showTask,
     task,
     source,
     draft,
@@ -344,6 +350,9 @@ function useTaskEditor({
 export function TaskEditor(props: Props) {
   const { close, expire } = props;
   const {
+    custom,
+    setCustom,
+    showTask,
     task,
     source,
     draft,
@@ -377,72 +386,100 @@ export function TaskEditor(props: Props) {
   }, [locked, task.id]);
 
   return (
-    <Modal
-      title={
-        source ? "Roadmap Dates" : task.parentTaskId !== null ? "Subtask Details" : "Task Details"
-      }
-      variant="task-editor"
-      close={() => {
-        if (!busy) close();
-      }}
-    >
-      <form className="dialog-form" onSubmit={submit}>
-        <ConnectionStatus availability={availability} />
-        <TaskFields
-          titleField={titleField}
-          draft={draft}
-          locked={locked}
-          dateOnly={Boolean(source)}
-          update={update}
-          updateDate={updateDate}
-        />
-        {error && <p role="alert">{error}</p>}
-        {state === "review" && (
-          <div role="status">
-            {changed.length
-              ? "Review your edits before saving. Current values on the server"
-              : "Your edits are already saved."}
-            {changed.map((field) => (
-              <p key={field}>
-                <strong>{labels[field]}</strong> {display(current, field)}
-              </p>
-            ))}
-          </div>
-        )}
-        <div className="form-actions">
-          <button ref={cancel} type="button" className="control" disabled={busy} onClick={back}>
-            Cancel
-          </button>
-          {stale || state === "refreshing" ? (
-            <button type="button" className="primary" disabled={busy} onClick={reload}>
-              {busy ? "Refreshing…" : "Refresh"}
-            </button>
-          ) : (
-            <button type="submit" className="primary" disabled={!canSubmit}>
-              {busy ? "Saving…" : "Save Changes"}
-            </button>
-          )}
-        </div>
-      </form>
-      {!source && task.parentTaskId === null && (
-        <details
-          className="dialog-form"
-          open={showSubtasks}
-          onToggle={(event) => setShowSubtasks(event.currentTarget.open)}
-        >
-          <summary>Subtasks</summary>
-          <Subtasks
-            parent={task}
-            online={!availability}
-            open={showSubtasks}
-            locked={subtasksLocked}
-            expire={expire}
-            edit={openSubtask}
-            create={addSubtask}
+    <>
+      <Modal
+        title={
+          source ? "Roadmap Dates" : task.parentTaskId !== null ? "Subtask Details" : "Task Details"
+        }
+        variant="task-editor"
+        close={() => {
+          if (!busy) close();
+        }}
+      >
+        <form className="dialog-form" onSubmit={submit}>
+          <ConnectionStatus availability={availability} />
+          <TaskFields
+            titleField={titleField}
+            draft={draft}
+            locked={locked}
+            dateOnly={Boolean(source)}
+            update={update}
+            updateDate={updateDate}
           />
-        </details>
+          {error && <p role="alert">{error}</p>}
+          {state === "review" && (
+            <div role="status">
+              {changed.length
+                ? "Review your edits before saving. Current values on the server"
+                : "Your edits are already saved."}
+              {changed.map((field) => (
+                <p key={field}>
+                  <strong>{labels[field]}</strong> {display(current, field)}
+                </p>
+              ))}
+            </div>
+          )}
+          <div className="form-actions">
+            <button ref={cancel} type="button" className="control" disabled={busy} onClick={back}>
+              Cancel
+            </button>
+            {stale || state === "refreshing" ? (
+              <button type="button" className="primary" disabled={busy} onClick={reload}>
+                {busy ? "Refreshing…" : "Refresh"}
+              </button>
+            ) : (
+              <button type="submit" className="primary" disabled={!canSubmit}>
+                {busy ? "Saving…" : "Save Changes"}
+              </button>
+            )}
+          </div>
+        </form>
+        {!source && task.parentTaskId === null && (
+          <>
+            <div className="field-entry">
+              <button
+                className="control"
+                type="button"
+                disabled={subtasksLocked}
+                onClick={() => setCustom(true)}
+              >
+                Custom Fields
+              </button>
+            </div>
+            <details
+              className="dialog-form"
+              open={showSubtasks}
+              onToggle={(event) => setShowSubtasks(event.currentTarget.open)}
+            >
+              <summary>Subtasks</summary>
+              <Subtasks
+                parent={task}
+                online={!availability}
+                open={showSubtasks}
+                locked={subtasksLocked}
+                expire={expire}
+                edit={openSubtask}
+                create={addSubtask}
+              />
+            </details>
+          </>
+        )}
+      </Modal>
+      {custom && props.project && (
+        <CustomFields
+          project={props.project}
+          task={task}
+          writeAccess={props.writeAccess}
+          refresh={props.refresh}
+          expire={expire}
+          close={close}
+          back={(latest) => {
+            setCustom(false);
+            showTask(latest);
+          }}
+        />
       )}
-    </Modal>
+    </>
   );
 }
 
