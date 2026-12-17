@@ -2,13 +2,15 @@
 //! then the target. Hold these locks through the parent revision/status update.
 //! SQLite reserves its writer before the first read. No mutation loads siblings.
 
+mod links;
 mod row;
 mod sql;
 
 use async_trait::async_trait;
 use milestones_core::{
-    Activity, DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, Progress,
-    Record, TaskBatch, TaskStatus, WorkHeader, WorkParent, WorkRepository, WorkScope, title_key,
+    Activity, AppLinks, DomainError, DomainResult, Edit, LinkChange, PaginatedResult,
+    PaginationOptions, Progress, Record, TaskBatch, TaskStatus, WorkHeader, WorkParent,
+    WorkRepository, WorkScope, title_key,
 };
 use sqlx::{Pool, Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
@@ -402,6 +404,33 @@ macro_rules! work_repository {
                     .await
                     .map_err(|err| DomainError::internal("database.work.get.failed", err))?;
                 row.map(WorkHeader::try_from).transpose()
+            }
+
+            async fn links(&self, owner: Uuid, scope: WorkScope) -> DomainResult<(i64, AppLinks)> {
+                let mut tx = self.pool.begin_with($read).await.map_err(links::failed)?;
+                let record = Self::link_target(&mut tx, owner, scope, sql::LINK_TARGET).await?;
+                let links = Self::load_links(&mut tx, owner, scope.item_id).await?;
+                tx.commit().await.map_err(links::failed)?;
+                Ok((record.revision(), links))
+            }
+
+            async fn change_link(
+                &self,
+                parent: WorkParent,
+                edit: Edit,
+                change: LinkChange,
+            ) -> DomainResult<i64> {
+                let (mut tx, _) = self.begin(edit.owner, parent).await?;
+                let scope = WorkScope { parent, item_id: edit.id };
+                let record = Self::link_target(&mut tx, edit.owner, scope, Self::LOCK_LINK_TARGET).await?;
+                let links = Self::load_links(&mut tx, edit.owner, edit.id).await?;
+                let (next, links) = links.apply(record, edit, change)?;
+                if next.revision() != record.revision() {
+                    validate_save(edit, &next, "work item")?;
+                    Self::save_links(&mut tx, scope, &next, &links).await?;
+                }
+                tx.commit().await.map_err(links::failed)?;
+                Ok(next.revision())
             }
 
             async fn activity(

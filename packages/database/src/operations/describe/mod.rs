@@ -161,6 +161,20 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
+        name: "work_links",
+        summary: "Ordered external app references on tasks and subtasks",
+        omitted_columns: &[
+            OmittedColumn {
+                name: "server",
+                reason: "Private peer address",
+            },
+            OmittedColumn {
+                name: "remote_id",
+                reason: "Private peer record identity",
+            },
+        ],
+    },
+    TableDoc {
         name: "task_field_values",
         summary: "Scalar values on top-level tasks for project-defined fields",
         omitted_columns: &[],

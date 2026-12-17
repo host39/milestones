@@ -16,6 +16,7 @@ DROP TABLE labels;
 DROP TABLE attachments;
 DROP TABLE view_task_order;
 DROP TABLE task_field_values;
+DROP TABLE work_links;
 DROP TABLE work_items;
 DROP TABLE board_wip_limits;
 DROP TABLE project_views;
