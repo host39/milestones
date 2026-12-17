@@ -42,6 +42,43 @@ pub(crate) const GRAPH: &str = edges!();
 pub(crate) const LIST: &str = concat!(edges!(), "ORDER BY r.id LIMIT $2 OFFSET $3");
 pub(crate) const COUNT: &str = concat!("SELECT COUNT(*)", live!());
 
+macro_rules! dated_edges {
+    () => {
+        concat!(
+            "WITH live_edges AS (", edges!(), "), dates AS (
+             SELECT e.*, COALESCE(bp.end_date, bw.due_date) AS blocker_finish,
+                    COALESCE(dp.start_date, dw.start_date) AS blocked_start
+             FROM live_edges e
+             LEFT JOIN projects bp ON bp.owner_id = e.owner_id AND bp.id = e.blocker_id AND e.blocker_kind = 'project'
+             LEFT JOIN work_items bw ON bw.owner_id = e.owner_id AND bw.id = e.blocker_id AND bw.kind = e.blocker_kind
+             LEFT JOIN projects dp ON dp.owner_id = e.owner_id AND dp.id = e.blocked_id AND e.blocked_kind = 'project'
+             LEFT JOIN work_items dw ON dw.owner_id = e.owner_id AND dw.id = e.blocked_id AND dw.kind = e.blocked_kind
+             WHERE e.blocked_kind IN ('project', 'task')) "
+        )
+    };
+}
+
+pub(crate) const WARNINGS_COUNT: &str = concat!(
+    dated_edges!(),
+    "SELECT COUNT(*) FROM dates WHERE blocked_start < blocker_finish"
+);
+
+macro_rules! warnings {
+    ($dates:literal) => {
+        concat!(
+            dated_edges!(),
+            "SELECT id, owner_id, created_at, updated_at, revision,
+                blocker_id, blocker_kind, blocked_id, blocked_kind, ",
+            $dates,
+            " FROM dates WHERE blocked_start < blocker_finish ORDER BY id LIMIT $2 OFFSET $3"
+        )
+    };
+}
+pub(crate) const WARNINGS_PG: &str = warnings!(
+    "to_char(blocker_finish,'YYYY-MM-DD') AS blocker_finish, to_char(blocked_start,'YYYY-MM-DD') AS blocked_start"
+);
+pub(crate) const WARNINGS_SQLITE: &str = warnings!("blocker_finish, blocked_start");
+
 pub(crate) const INSERT_RECORD: &str =
     "INSERT INTO records (owner_id, id, kind, created_at, updated_at)
      VALUES ($1, $2, 'dependency', $3, $3)";

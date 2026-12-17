@@ -6,7 +6,7 @@ use axum::response::IntoResponse;
 use jiff::Timestamp;
 use milestones_contracts::{
     DependencyDto, DependencyEndpoint, DependencyKind, DependencyPath, DependencyRequest,
-    DetailsResponse, ErrorResponse, ListResponse,
+    DependencyScheduleWarningDto, DetailsResponse, ErrorResponse, ListResponse,
 };
 use milestones_core::{
     Dependency, DependencyId, DependencyScope, DomainError, DomainResult, WorkParent, WorkScope,
@@ -22,6 +22,7 @@ use crate::routes::input::{IfMatch, Page, ResourceId};
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list, create))
+        .routes(routes!(schedule_warnings))
         .routes(routes!(get, patch, delete))
 }
 
@@ -117,6 +118,48 @@ async fn list(
     Ok(Json(ListResponse {
         items: page.items.iter().map(dto).collect(),
         total: page.total,
+    }))
+}
+
+/// Lists live direct dependencies whose dependent task or project starts strictly
+/// before the prerequisite's scheduled finish. Uses built-in dates only.
+/// Equal dates or either date missing do not warn. No transitive dependencies are inferred.
+/// Archived projects remain visible while their endpoints are live.
+#[utoipa::path(
+    get, path = "/api/v1/dependencies/schedule-warnings", tag = "dependencies",
+    operation_id = "listDependencyScheduleWarnings",
+    security(("bearerAuth" = [])),
+    params(Page),
+    responses(
+        (status = 200, description = "Schedule warnings ordered by dependency ID", body = ListResponse<DependencyScheduleWarningDto>),
+        (status = 400, description = "Invalid pagination", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn schedule_warnings(
+    State(state): State<AppState>,
+    caller: Caller,
+    query: Result<Query<Page>, QueryRejection>,
+) -> Result<Json<ListResponse<DependencyScheduleWarningDto>>, HttpError> {
+    let Query(page) =
+        query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
+    let page = state
+        .dependencies
+        .schedule_warnings(caller.user_id, page.options()?)
+        .await?;
+    Ok(Json(ListResponse {
+        total: page.total,
+        items: page
+            .items
+            .iter()
+            .map(|warning| DependencyScheduleWarningDto {
+                dependency: dto(&warning.dependency),
+                blocker_finish: warning.blocker_finish.to_string(),
+                blocked_start: warning.blocked_start.to_string(),
+            })
+            .collect(),
     }))
 }
 

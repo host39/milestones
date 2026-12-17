@@ -8,13 +8,15 @@ mod sql;
 
 use async_trait::async_trait;
 use milestones_core::{
-    Dependency, DependencyRepository, DependencyScope, DomainError, DomainResult, Edit,
-    PaginatedResult, PaginationOptions, Record,
+    Dependency, DependencyRepository, DependencyScheduleWarning, DependencyScope, DomainError,
+    DomainResult, Edit, PaginatedResult, PaginationOptions, Record,
 };
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
 
-use crate::repositories::dependencies::row::{DependencyRow, endpoint, invalid};
+use crate::repositories::dependencies::row::{
+    DependencyRow, ScheduleWarningRow, endpoint, invalid,
+};
 use crate::repositories::record::{stale, validate_create, validate_save};
 use crate::repositories::work_scope::{TARGET, scoped};
 
@@ -78,7 +80,7 @@ pub(crate) trait DependencyCascade {
 }
 
 macro_rules! dependency_repository {
-    ($name:ident, $db:ty, $begin:literal, $share:literal, $update:literal) => {
+    ($name:ident, $db:ty, $begin:literal, $share:literal, $update:literal, $read:literal, $warnings:path) => {
         #[derive(Clone, Debug)]
         pub struct $name {
             pool: Pool<$db>,
@@ -250,6 +252,32 @@ macro_rules! dependency_repository {
                 })
             }
 
+            async fn schedule_warnings(
+                &self,
+                owner: Uuid,
+                page: PaginationOptions,
+            ) -> DomainResult<PaginatedResult<DependencyScheduleWarning>> {
+                let failed = |err| DomainError::internal("database.dependencies.schedule.failed", err);
+                let mut tx = self.pool.begin_with($read).await.map_err(failed)?;
+                let total = sqlx::query_scalar::<_, i64>(sql::WARNINGS_COUNT)
+                    .bind(owner)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(failed)?;
+                let rows = sqlx::query_as::<_, ScheduleWarningRow>($warnings)
+                    .bind(owner)
+                    .bind(i64::from(page.limit))
+                    .bind(i64::from(page.offset))
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(failed)?;
+                tx.commit().await.map_err(failed)?;
+                Ok(PaginatedResult {
+                    items: rows.into_iter().map(DependencyScheduleWarning::try_from).collect::<DomainResult<_>>()?,
+                    total: u64::try_from(total).map_err(invalid)?,
+                })
+            }
+
             async fn update(
                 &self,
                 edit: Edit,
@@ -299,12 +327,16 @@ dependency_repository!(
     Postgres,
     "BEGIN",
     "FOR SHARE OF r",
-    "FOR UPDATE OF r"
+    "FOR UPDATE OF r",
+    "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+    sql::WARNINGS_PG
 );
 dependency_repository!(
     SqliteDependencyRepository,
     Sqlite,
     "BEGIN IMMEDIATE",
     "",
-    ""
+    "",
+    "BEGIN",
+    sql::WARNINGS_SQLITE
 );

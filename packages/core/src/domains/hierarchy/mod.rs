@@ -24,7 +24,7 @@ pub use crate::domains::hierarchy::search::{SearchHit, SearchQuery, SearchTarget
 pub use crate::domains::hierarchy::sort::{TaskSort, TaskSortField, ViewSort, title_key};
 
 pub use crate::domains::hierarchy::dependencies::{
-    Dependency, DependencyId, DependencyScope, DependencyTarget,
+    Dependency, DependencyId, DependencyScheduleWarning, DependencyScope, DependencyTarget,
 };
 pub use crate::domains::hierarchy::filter::{
     TaskDateComparison, TaskDateField, TaskDateTest, TaskFilter, TaskFilterClause, TaskFilterError,

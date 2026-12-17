@@ -35,6 +35,7 @@ pub use crate::backup::{BackupDto, BackupPreviewDto, BackupStatusDto, ExportRequ
 pub use crate::changes::ChangesDto;
 pub use crate::dependency::{
     DependencyDto, DependencyEndpoint, DependencyKind, DependencyPath, DependencyRequest,
+    DependencyScheduleWarningDto,
 };
 pub use crate::envelopes::{DetailsResponse, ListResponse};
 pub use crate::error::ErrorResponse;
