@@ -6,6 +6,7 @@ use axum::response::{IntoResponse, Sse};
 use milestones_contracts::{ErrorResponse, ProviderChatRequest};
 use milestones_core::DomainError;
 use milestones_middleware::{Caller, HttpError, StreamVerifier};
+use rsauth::AuthError;
 use tokio::sync::watch;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -88,6 +89,11 @@ async fn chat(
         .connection(caller.user_id, &provider)
         .await?
         .ok_or_else(|| DomainError::not_found("Provider", &provider))?;
+    // The guard ran before body extraction and the settings lookup. Check
+    // again before opening the credential or starting the provider request.
+    if !session.valid().await {
+        return Err(AuthError::Unauthorized.into());
+    }
     let turn = prepare(&state.config, caller.user_id, &provider, &saved, &input)?;
     Ok((
         [("x-accel-buffering", "no")],
