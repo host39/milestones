@@ -1,3 +1,8 @@
+import {
+  InlineFieldButton,
+  InlineFieldEditor,
+  type InlineFields,
+} from "@web/planning/inline-fields";
 import { taskStatus } from "@web/planning/lists";
 import { type BulkAccess, TaskBulkEditor, useTaskSelection } from "@web/planning/task-bulk-editor";
 import { type MoveSource, type OrderProps, useTaskOrder } from "@web/planning/task-order";
@@ -10,7 +15,7 @@ import { useRef, useState } from "react";
 type Target = { before?: string };
 type Preview = { item: MoveSource; point: DragPosition; target?: Target };
 const largeTableRows = 100;
-type Props = Omit<OrderProps, "refresh"> & BulkAccess;
+type Props = Omit<OrderProps, "refresh"> & BulkAccess & { inline: InlineFields };
 
 function targetAt(
   table: HTMLElement | null,
@@ -28,16 +33,17 @@ function targetAt(
 }
 
 export function ProjectTable(props: Props) {
-  const { tasks, view, edit, disabled, archived, filtered } = props;
+  const { tasks, view, edit, disabled, archived, filtered, inline } = props;
   const { busy, move, notice } = useTaskOrder(props);
   const table = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<Preview>();
   const [menu, setMenu] = useState<string>();
-  const selection = useTaskSelection(props, busy || Boolean(preview));
+  const selection = useTaskSelection(props, Boolean(preview ?? inline.session ?? busy));
   const selecting = selection.active;
-  const movable =
-    !selecting && !archived && !filtered && view.sort.length === 0 && tasks.length > 1;
-  const target = !busy && movable ? preview?.target : undefined;
+  const editable = !archived && !selecting;
+  const movable = editable && !filtered && view.sort.length === 0 && tasks.length > 1;
+  const moving = movable && !busy;
+  const target = moving ? preview?.target : undefined;
   const { handlers: drag, cancel: cancelDrag } = usePointerDrag<MoveSource>({
     preview(item, point) {
       setMenu(undefined);
@@ -136,7 +142,7 @@ export function ProjectTable(props: Props) {
               key={task.id}
               data-task-row={task.id}
               data-selected={check?.checked ? "" : undefined}
-              data-moving={Boolean(!busy && preview?.item.task.id === task.id)}
+              data-moving={moving && preview?.item.task.id === task.id}
               data-before={target?.before === task.id}
               data-after={Boolean(target && !target.before && index === tasks.length - 1)}
             >
@@ -171,7 +177,7 @@ export function ProjectTable(props: Props) {
                     <GripVertical size={16} aria-hidden />
                   </button>
                 )}
-                {archived || selecting ? (
+                {!editable ? (
                   <strong>{task.title}</strong>
                 ) : (
                   <button
@@ -184,7 +190,7 @@ export function ProjectTable(props: Props) {
                     {task.title}
                   </button>
                 )}
-                {movable && !busy && menu === task.id && (
+                {moving && menu === task.id && (
                   <div className="row-moves">
                     {index > 0 && (
                       <button className="control" type="button" onClick={() => step(index, -1)}>
@@ -198,15 +204,17 @@ export function ProjectTable(props: Props) {
                     )}
                   </div>
                 )}
+                <InlineFieldButton task={task} editor={inline} disabled={busy} hidden={!editable} />
               </div>
               <small className="capitalize">{task.priority}</small>
               <StatusPill status={taskStatus[task.status]} />
               <small>{formatDate(task.end ?? "")}</small>
+              {inline.session?.task.id === task.id && <InlineFieldEditor editor={inline} />}
             </div>
           );
         })}
       </div>
-      {movable && !busy && preview && (
+      {moving && preview && (
         <div
           className="drag-preview row-preview"
           aria-hidden="true"

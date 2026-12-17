@@ -2,6 +2,11 @@ import type { TaskDto, ViewDto } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import type { LaneLimit } from "@web/planning/board-limits";
 import type { BoardColumns, usePlanning } from "@web/planning/data";
+import {
+  InlineFieldButton,
+  InlineFieldEditor,
+  type InlineFields,
+} from "@web/planning/inline-fields";
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { type OrderProps, taskPlacement, useTaskOrder } from "@web/planning/task-order";
 import { Board, LaneBoard } from "@web/workspace/board";
@@ -21,7 +26,12 @@ const priorityGroups = {
 };
 
 function taskCard(
-  { archived, disabled, edit }: Pick<OrderProps, "archived" | "disabled" | "edit">,
+  {
+    archived,
+    disabled,
+    edit,
+    inline,
+  }: Pick<OrderProps, "archived" | "disabled" | "edit"> & { inline: InlineFields },
   task: TaskDto,
   drag: DragHandlers
 ) {
@@ -31,23 +41,31 @@ function taskCard(
       {task.end && <small>{formatDate(task.end)}</small>}
     </>
   );
-  return archived ? (
-    <div className="task-card">{details}</div>
-  ) : (
-    <button
-      type="button"
-      className="task-card"
-      aria-haspopup="dialog"
-      disabled={disabled}
-      onClick={() => edit({ initial: task })}
-      {...drag}
-    >
-      {details}
-    </button>
+  return (
+    <>
+      {archived ? (
+        <div className="task-card">{details}</div>
+      ) : (
+        <>
+          <button
+            type="button"
+            className="task-card"
+            aria-haspopup="dialog"
+            disabled={disabled}
+            onClick={() => edit({ initial: task })}
+            {...drag}
+          >
+            {details}
+          </button>
+          <InlineFieldButton task={task} editor={inline} disabled={disabled} />
+        </>
+      )}
+      {inline.session?.task.id === task.id && <InlineFieldEditor editor={inline} />}
+    </>
   );
 }
 
-export function ProjectBoard(props: OrderProps & { laneLimit: LaneLimit }) {
+export function ProjectBoard(props: OrderProps & { laneLimit: LaneLimit; inline: InlineFields }) {
   const { view, tasks, archived, filtered } = props;
   const groups = view.boardSwimlane === "priority" ? priorityGroups : undefined;
   const { busy, move, notice } = useTaskOrder(props);
@@ -105,6 +123,7 @@ export function CustomColumnBoard(
     board: BoardColumns;
     laneLimit: LaneLimit;
     moveColumn: ReturnType<typeof usePlanning>["moveColumn"];
+    inline: InlineFields;
   }
 ) {
   const { view, board, archived, disabled, filtered, refresh, moveColumn } = props;

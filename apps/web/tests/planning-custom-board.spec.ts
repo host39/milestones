@@ -407,13 +407,17 @@ test("keeps filtered, sorted, archived and unsupported custom Boards read-only",
   const { server, state } = await setupColumns(page);
   await page.goto(`${url}?filter=status%3Atodo`);
   await expect(lane(page, "Review").getByRole("heading")).toHaveText("Review 0");
-  await expect(lane(page, "No Value").getByRole("button", { name: task.title })).toBeVisible();
+  await expect(
+    lane(page, "No Value").getByRole("button", { name: task.title, exact: true })
+  ).toBeVisible();
   await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
   expect(state.requests).toEqual([{ offset: 0, filter: "status:todo" }]);
 
   server.sort = [{ field: "title", direction: "asc" }];
   await page.goto(url);
-  await expect(lane(page, "Review").getByRole("button", { name: companion.title })).toBeVisible();
+  await expect(
+    lane(page, "Review").getByRole("button", { name: companion.title, exact: true })
+  ).toBeVisible();
   await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
 
   server.sort = [];
@@ -595,19 +599,19 @@ test("groups sorted custom columns and applies filters to saved Priority swimlan
   const reviewHeader = board.getByRole("columnheader", { name: "Review", exact: true });
   const unassignedHeader = board.getByRole("columnheader", { name: "No Value", exact: true });
   await expect(reviewHeader).toHaveText("Review 2");
-  await expect(high.getByRole("cell").first().getByRole("button")).toHaveText([
+  await expect(high.getByRole("cell").first().locator(".task-card")).toHaveText([
     finished.title,
     companion.title,
   ]);
   await expect(
-    urgent.getByRole("cell").last().getByRole("button", { name: task.title })
+    urgent.getByRole("cell").last().getByRole("button", { name: task.title, exact: true })
   ).toBeVisible();
 
   await page.goto(`${url}?filter=status%3Atodo`);
   await expect(reviewHeader).toHaveText("Review 0");
   await expect(unassignedHeader).toHaveText("No Value 1");
   await expect(high.getByRole("button")).toHaveCount(0);
-  await expect(urgent.getByRole("button", { name: task.title })).toBeVisible();
+  await expect(urgent.getByRole("button", { name: task.title, exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
 
   server.sort = [];
@@ -624,10 +628,10 @@ test("groups sorted custom columns and applies filters to saved Priority swimlan
     "Iteration 2 0"
   );
   await expect(
-    high.getByRole("cell").first().getByRole("button", { name: companion.title })
+    high.getByRole("cell").first().getByRole("button", { name: companion.title, exact: true })
   ).toBeVisible();
   await expect(
-    urgent.getByRole("cell").last().getByRole("button", { name: task.title })
+    urgent.getByRole("cell").last().getByRole("button", { name: task.title, exact: true })
   ).toBeVisible();
   await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
   expect(state.moves).toEqual([]);

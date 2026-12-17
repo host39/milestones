@@ -27,7 +27,11 @@ function scrollPage({ x, y }: DragPosition, { left, right, top, bottom }: DOMRec
 }
 
 function cardId(target: EventTarget | null) {
-  if (!(target instanceof Element) || target.closest(".board-grip, .board-move")) return;
+  if (
+    !(target instanceof Element) ||
+    target.closest(".board-grip, .board-move, [data-no-card-drag]")
+  )
+    return;
   return target.closest<HTMLElement>("[data-board-card]")?.dataset.boardCard;
 }
 

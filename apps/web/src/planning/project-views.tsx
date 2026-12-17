@@ -4,6 +4,7 @@ import { BoardLimits } from "@web/planning/board-limits";
 import type { PlanningWriteAccess } from "@web/planning/connection";
 import { CustomFields } from "@web/planning/custom-fields";
 import type { BoardData, usePlanning, WipData } from "@web/planning/data";
+import { type InlineAccess, InlineFieldEditor, useInlineFields } from "@web/planning/inline-fields";
 import { taskStatus } from "@web/planning/lists";
 import { CustomColumnBoard, ProjectBoard } from "@web/planning/project-board";
 import { ProjectTable } from "@web/planning/project-table";
@@ -38,6 +39,7 @@ type Props = {
   editView: (view?: "new" | "fields" | ViewDto) => void;
   changeTask: ReturnType<typeof usePlanning>["changeTask"];
   changeTasks: ReturnType<typeof usePlanning>["changeTasks"];
+  changeFieldValue: InlineAccess["changeFieldValue"];
   changeRoadmapDates: ReturnType<typeof usePlanning>["changeRoadmapDates"];
   moveTask: ReturnType<typeof usePlanning>["moveTask"];
   moveColumn: ReturnType<typeof usePlanning>["moveColumn"];
@@ -84,6 +86,7 @@ export function ProjectViews({
   editView,
   changeTask,
   changeTasks,
+  changeFieldValue,
   changeRoadmapDates,
   moveTask,
   moveColumn,
@@ -145,34 +148,31 @@ export function ProjectViews({
           expire={expire}
         />
       )}
-      {view &&
-        tasks &&
-        !filterError &&
-        (filter && !tasks.length && view.layout !== "board" ? (
-          <p className="empty">No tasks match this filter.</p>
-        ) : (
-          <ProjectLayout
-            key={filter}
-            changeTasks={changeTasks}
-            view={view}
-            archived={project.archived}
-            disabled={disabled}
-            writeAccess={writeAccess}
-            tasks={tasks}
-            board={board}
-            wip={wip}
-            saveLimits={saveLimits}
-            roadmapTasks={roadmapTasks}
-            roadmapDependencies={roadmapDependencies}
-            edit={edit}
-            changeTask={changeTask}
-            changeRoadmapDates={changeRoadmapDates}
-            moveTask={moveTask}
-            moveColumn={moveColumn}
-            refresh={refresh}
-            filtered={Boolean(filter)}
-          />
-        ))}
+      {view && tasks && !filterError && (
+        <ProjectLayout
+          key={view.id}
+          changeTasks={changeTasks}
+          changeFieldValue={changeFieldValue}
+          view={view}
+          archived={project.archived}
+          disabled={disabled}
+          writeAccess={writeAccess}
+          tasks={tasks}
+          board={board}
+          wip={wip}
+          saveLimits={saveLimits}
+          roadmapTasks={roadmapTasks}
+          roadmapDependencies={roadmapDependencies}
+          edit={edit}
+          changeTask={changeTask}
+          changeRoadmapDates={changeRoadmapDates}
+          moveTask={moveTask}
+          moveColumn={moveColumn}
+          refresh={refresh}
+          expire={expire}
+          filter={filter}
+        />
+      )}
       {!view && (
         <p className="empty">{viewId ? "This view could not be found." : "No saved views."}</p>
       )}
@@ -216,11 +216,13 @@ function ProjectLayout({
   edit,
   changeTask,
   changeTasks,
+  changeFieldValue,
   changeRoadmapDates,
   moveTask,
   moveColumn,
   refresh,
-  filtered,
+  expire,
+  filter,
 }: Pick<
   Props,
   | "disabled"
@@ -228,6 +230,7 @@ function ProjectLayout({
   | "edit"
   | "changeTask"
   | "changeTasks"
+  | "changeFieldValue"
   | "changeRoadmapDates"
   | "moveTask"
   | "moveColumn"
@@ -235,14 +238,30 @@ function ProjectLayout({
   | "wip"
   | "saveLimits"
   | "refresh"
+  | "expire"
   | "roadmapTasks"
   | "roadmapDependencies"
 > & {
   tasks: TaskDto[];
   view: ViewDto;
   archived: boolean;
-  filtered: boolean;
+  filter: string;
 }) {
+  const filtered = Boolean(filter);
+  const inline = useInlineFields({
+    view,
+    tasks,
+    archived,
+    disabled,
+    writeAccess,
+    changeFieldValue,
+    refresh,
+    expire,
+  });
+  const detached = inline.session && (!inline.current || view.layout === "roadmap") && (
+    <InlineFieldEditor editor={inline} />
+  );
+
   function open({ row }: Row) {
     if (!disabled && !archived) edit({ initial: row.task });
   }
@@ -273,83 +292,109 @@ function ProjectLayout({
       });
   }
 
+  if (filtered && !tasks.length && view.layout !== "board") {
+    return (
+      <>
+        {detached}
+        <p className="empty">No tasks match this filter.</p>
+      </>
+    );
+  }
   if (view.layout === "roadmap") {
     const rows = (roadmapTasks ?? []).map((row) =>
       timelineRow(row, view, roadmapDependencies?.get(row.task.id))
     );
     return (
-      <Roadmap
-        tasks={rows}
-        allTasks={rows}
-        disabled={archived}
-        busy={disabled}
-        open={open}
-        dates={openDates}
-        edit={reschedule}
-      />
+      <>
+        {detached}
+        <Roadmap
+          tasks={rows}
+          allTasks={rows}
+          disabled={archived}
+          busy={disabled}
+          open={open}
+          dates={openDates}
+          edit={reschedule}
+        />
+      </>
     );
   }
   if (view.layout === "board") {
     const custom = view.boardColumnFieldId ? board : undefined;
     if (custom === "unsupported")
-      return <p className="empty">This Board’s column field is unavailable here.</p>;
-    if (view.boardColumnFieldId && custom?.fieldId !== view.boardColumnFieldId) return null;
+      return (
+        <>
+          {detached}
+          <p className="empty">This Board’s column field is unavailable here.</p>
+        </>
+      );
+    if (view.boardColumnFieldId && custom?.fieldId !== view.boardColumnFieldId)
+      return detached || null;
     return (
-      <BoardLimits
-        key={view.id}
-        view={view}
-        wip={wip}
-        saveLimits={saveLimits}
-        archived={archived}
-        disabled={disabled}
-        availability={writeAccess.availability}
-        refresh={refresh}
-      >
-        {(laneLimit) =>
-          custom ? (
-            <CustomColumnBoard
-              view={view}
-              board={custom}
-              archived={archived}
-              disabled={disabled}
-              edit={edit}
-              moveColumn={moveColumn}
-              refresh={refresh}
-              filtered={filtered}
-              laneLimit={laneLimit}
-            />
-          ) : (
-            <ProjectBoard
-              view={view}
-              tasks={tasks}
-              edit={edit}
-              moveTask={moveTask}
-              changeTask={changeTask}
-              refresh={refresh}
-              archived={archived}
-              disabled={disabled}
-              filtered={filtered}
-              laneLimit={laneLimit}
-            />
-          )
-        }
-      </BoardLimits>
+      <>
+        {detached}
+        <BoardLimits
+          key={filter}
+          view={view}
+          wip={wip}
+          saveLimits={saveLimits}
+          archived={archived}
+          disabled={disabled}
+          availability={writeAccess.availability}
+          refresh={refresh}
+        >
+          {(laneLimit) =>
+            custom ? (
+              <CustomColumnBoard
+                view={view}
+                board={custom}
+                archived={archived}
+                disabled={disabled}
+                edit={edit}
+                moveColumn={moveColumn}
+                refresh={refresh}
+                filtered={filtered}
+                laneLimit={laneLimit}
+                inline={inline}
+              />
+            ) : (
+              <ProjectBoard
+                view={view}
+                tasks={tasks}
+                edit={edit}
+                moveTask={moveTask}
+                changeTask={changeTask}
+                refresh={refresh}
+                archived={archived}
+                disabled={disabled}
+                filtered={filtered}
+                laneLimit={laneLimit}
+                inline={inline}
+              />
+            )
+          }
+        </BoardLimits>
+      </>
     );
   }
   return (
-    <ProjectTable
-      key={String(archived)}
-      writeAccess={writeAccess}
-      changeTasks={changeTasks}
-      view={view}
-      tasks={tasks}
-      edit={edit}
-      moveTask={moveTask}
-      changeTask={changeTask}
-      refresh={refresh}
-      archived={archived}
-      disabled={disabled}
-      filtered={filtered}
-    />
+    <>
+      {detached}
+      <ProjectTable
+        key={JSON.stringify([archived, filter])}
+        writeAccess={writeAccess}
+        changeTasks={changeTasks}
+        view={view}
+        tasks={tasks}
+        edit={edit}
+        moveTask={moveTask}
+        changeTask={changeTask}
+        refresh={refresh}
+        inline={inline}
+        archived={archived}
+        disabled={disabled}
+        filtered={filtered}
+      />
+    </>
   );
 }

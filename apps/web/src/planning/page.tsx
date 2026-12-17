@@ -228,6 +228,7 @@ function Page({
     expire,
     changeTask,
     changeTasks,
+    changeFieldValue,
     changeRoadmapDates,
     moveTask,
     moveColumn,
@@ -335,6 +336,7 @@ function Page({
           editView={setEditingView}
           changeTask={changeTask}
           changeTasks={changeTasks}
+          changeFieldValue={changeFieldValue}
           changeRoadmapDates={changeRoadmapDates}
           moveTask={moveTask}
           moveColumn={moveColumn}

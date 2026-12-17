@@ -1,4 +1,9 @@
-import { type FieldDto, fieldValueSchema, type TaskDto } from "@milestones/contracts";
+import {
+  type FieldDto,
+  type FieldValueDto,
+  fieldValueSchema,
+  type TaskDto,
+} from "@milestones/contracts";
 import { fieldOptions, getFieldValue, setFieldValue } from "@web/api/fields";
 import { PlanningDataError } from "@web/api/planning";
 import { calendar, type FieldEdit, useFieldData } from "@web/planning/field-data";
@@ -14,7 +19,7 @@ async function choices(field: FieldDto, signal: AbortSignal) {
     }));
 }
 
-async function read(task: TaskDto, field: FieldDto, signal: AbortSignal) {
+export async function readTaskValue(task: TaskDto, field: FieldDto, signal: AbortSignal) {
   const [current, options] = await Promise.all([
     getFieldValue(task, field, signal),
     choices(field, signal),
@@ -25,8 +30,32 @@ async function read(task: TaskDto, field: FieldDto, signal: AbortSignal) {
 }
 
 export function TaskValue({ task, field, save, failed }: FieldEdit & { task: TaskDto }) {
-  const data = useFieldData((signal) => read(task, field, signal), failed);
+  const data = useFieldData((signal) => readTaskValue(task, field, signal), failed);
   const [draft, setDraft] = useState<string>();
+  return (
+    <TaskValueForm
+      field={field}
+      data={data}
+      draft={draft}
+      setDraft={setDraft}
+      apply={(value) => save((signal) => setFieldValue(task, field, value, signal))}
+    />
+  );
+}
+
+export function TaskValueForm({
+  field,
+  data,
+  draft,
+  setDraft,
+  apply,
+}: {
+  field: FieldDto;
+  data?: Awaited<ReturnType<typeof readTaskValue>>;
+  draft?: string;
+  setDraft: (value: string) => void;
+  apply: (value: FieldValueDto | null) => void;
+}) {
   if (!data) return <p role="status">Loading value…</p>;
   const { options, current } = data;
   const value = draft ?? String(current?.value ?? "");
@@ -44,8 +73,7 @@ export function TaskValue({ task, field, save, failed }: FieldEdit & { task: Tas
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        if (valid && input.success)
-          save((signal) => setFieldValue(task, field, input.data, signal));
+        if (valid && input.success) apply(input.data);
       }}
     >
       <ValueControl type={type} options={options} value={value} setDraft={setDraft} />
@@ -53,11 +81,7 @@ export function TaskValue({ task, field, save, failed }: FieldEdit & { task: Tas
       {type === "text" && !input.success && <p role="alert">Use up to 4,096 characters.</p>}
       <div className="form-actions">
         {current && (
-          <button
-            type="button"
-            className="control"
-            onClick={() => save((signal) => setFieldValue(task, field, null, signal))}
-          >
+          <button type="button" className="control" onClick={() => apply(null)}>
             Clear Value
           </button>
         )}
