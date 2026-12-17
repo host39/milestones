@@ -35,6 +35,7 @@ async fn lambda_only_advertises_polling() {
     let docs = get(app.clone(), "/doc").await;
     assert!(docs.body["paths"]["/api/v1/changes"].is_object());
     assert!(docs.body["paths"]["/api/v1/changes/stream"].is_null());
+    assert!(docs.body["paths"]["/api/v1/ai/providers/{provider}/chat"].is_null());
     assert_eq!(
         get(app.clone(), "/api/v1/changes").await.status,
         StatusCode::UNAUTHORIZED

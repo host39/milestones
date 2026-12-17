@@ -1,0 +1,179 @@
+//! One turn. The provider receives a single user message and no planning context.
+mod decoder;
+
+use std::convert::Infallible;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Request, Response, StatusCode, header};
+use axum::response::sse::Event;
+use futures_util::{Stream, StreamExt, stream};
+use hyper::body::Incoming;
+use milestones_contracts::ProviderChatRequest;
+use milestones_database::repositories::ProviderConnection;
+use milestones_middleware::{HttpError, StreamSession};
+use serde_json::json;
+use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc, watch};
+use tokio::time::{sleep, timeout};
+use url::Url;
+use uuid::Uuid;
+
+use crate::config::{AppConfig, private_address};
+use crate::provider::chat::decoder::{Decoder, Frame};
+use crate::provider::{Failure, authorize, endpoint, transport};
+
+const TOTAL: Duration = Duration::from_secs(60);
+const IDLE: Duration = Duration::from_secs(12);
+const MAX_BODY: usize = 512 * 1024;
+
+pub(crate) struct Turn {
+    url: Url,
+    request: Request<Body>,
+}
+
+pub(crate) fn prepare(
+    config: &AppConfig,
+    owner: Uuid,
+    provider: &str,
+    saved: &ProviderConnection,
+    input: &ProviderChatRequest,
+) -> Result<Turn, HttpError> {
+    let base = endpoint(config, provider, saved)?;
+    if !matches!(provider, "openai" | "openai-compatible") || !input.send_prompt {
+        return Err(Failure::Denied.into());
+    }
+    if input.destination != base || input.model != saved.model {
+        return Err(HttpError::Status {
+            status: StatusCode::CONFLICT,
+            code: "PROVIDER_SETTINGS_CHANGED",
+            message: "Check the current model and destination before sending the prompt.",
+        });
+    }
+    let url = Url::parse(&format!("{base}/chat/completions")).map_err(|_| Failure::Denied)?;
+    if url.scheme() != "https" && private_address(&url).is_none_or(|ip| !ip.is_loopback()) {
+        return Err(Failure::Denied.into());
+    }
+    let mut body = json!({
+        "messages": [{"role":"user","content":input.prompt}],
+        "model": saved.model, "stream":true,
+    });
+    let limit = if provider == "openai" {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    };
+    body[limit] = json!(1024);
+    let mut request = Request::post(url.path())
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "text/event-stream")
+        .body(Body::from(body.to_string()))
+        .map_err(|_| Failure::Endpoint)?;
+    authorize(config, owner, provider, saved, &url, &mut request)?;
+    Ok(Turn { url, request })
+}
+
+pub(crate) fn events(
+    turn: Turn,
+    permit: OwnedSemaphorePermit,
+    session: StreamSession,
+    mut shutdown: watch::Receiver<bool>,
+) -> impl Stream<Item = Result<Event, Infallible>> {
+    // Dropping the HTTP body closes the channel, including before the first
+    // provider byte. No connection task outlives this bounded worker.
+    let (tx, rx) = mpsc::channel(2);
+    tokio::spawn(async move {
+        let _permit = permit;
+        let revoked = async {
+            loop {
+                sleep(Duration::from_secs(10)).await;
+                if !session.valid().await {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = shutdown.wait_for(|stop| *stop) => {},
+            () = tx.closed() => {},
+            () = revoked => {},
+            _ = timeout(TOTAL, run(turn, &tx)) => {},
+        }
+    });
+    // Only an explicit terminal frame means success. A dropped worker, time
+    // limit, invalid response or premature EOF yields the same public error.
+    stream::unfold(Some(rx), |state| async move {
+        let mut rx = state?;
+        let (event, next) = match rx.recv().await {
+            Some(Frame::Text(text)) => (
+                Event::default()
+                    .event("text")
+                    .data(json!({"text":text}).to_string()),
+                Some(rx),
+            ),
+            Some(Frame::Done) => (Event::default().event("done").data("{}"), None),
+            None => (
+                Event::default()
+                    .event("error")
+                    .data(r#"{"code":"PROVIDER_STREAM_FAILED"}"#),
+                None,
+            ),
+        };
+        Some((Ok(event), next))
+    })
+}
+
+async fn run(turn: Turn, tx: &mpsc::Sender<Frame>) -> Result<(), Failure> {
+    let activity = Notify::new();
+    let decoder = Decoder::new(turn.request.headers().get(header::AUTHORIZATION));
+    let exchange = transport::send(&turn.url, turn.request, |response| {
+        read(response, decoder, tx, &activity)
+    });
+    tokio::pin!(exchange);
+    loop {
+        tokio::select! {
+            result = &mut exchange => return result,
+            () = activity.notified() => {},
+            () = sleep(IDLE) => return Err(Failure::Timeout),
+        }
+    }
+}
+
+async fn read(
+    response: Response<Incoming>,
+    mut decoder: Decoder,
+    tx: &mpsc::Sender<Frame>,
+    activity: &Notify,
+) -> Result<(), Failure> {
+    let media = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(';').next());
+    if !media.is_some_and(|m| m.trim().eq_ignore_ascii_case("text/event-stream"))
+        || response.headers().contains_key(header::CONTENT_ENCODING)
+    {
+        return Err(Failure::Endpoint);
+    }
+    let mut remaining = MAX_BODY;
+    let mut body = Body::new(response.into_body()).into_data_stream();
+    while let Some(chunk) = body.next().await {
+        let bytes = chunk.map_err(|_| Failure::Endpoint)?;
+        remaining = remaining
+            .checked_sub(bytes.len())
+            .ok_or(Failure::Endpoint)?;
+        for byte in bytes {
+            if let Some(frame) = decoder.push(byte)? {
+                let done = matches!(frame, Frame::Done);
+                tx.send(frame).await.map_err(|_| Failure::Endpoint)?;
+                if done {
+                    return Ok(());
+                }
+                activity.notify_one();
+            }
+        }
+    }
+    Err(Failure::Endpoint)
+}
+
+#[cfg(test)]
+mod tests;

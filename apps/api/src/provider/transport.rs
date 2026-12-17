@@ -1,11 +1,12 @@
-//! One direct HTTP/1 request per probe. No proxy, redirects, retries or shared cookies.
+//! One direct HTTP/1 request per operation. No proxy, redirects, retries or shared cookies.
 //! Poll the connection in the request future so cancellation drops the socket.
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes, to_bytes};
-use axum::http::{Request, StatusCode};
+use axum::http::{Request, Response, StatusCode};
+use hyper::body::Incoming;
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -20,11 +21,28 @@ use crate::provider::Failure;
 const MAX_BODY: usize = 512 * 1024;
 
 pub(super) async fn get(url: &Url, request: Request<Body>) -> Result<Bytes, Failure> {
+    send(url, request, buffer).await
+}
+
+pub(super) async fn buffer(response: Response<Incoming>) -> Result<Bytes, Failure> {
+    to_bytes(Body::new(response.into_body()), MAX_BODY)
+        .await
+        .map_err(|_| Failure::Endpoint)
+}
+
+pub(super) async fn send<T, F>(
+    url: &Url,
+    request: Request<Body>,
+    read: impl FnOnce(Response<Incoming>) -> F,
+) -> Result<T, Failure>
+where
+    F: Future<Output = Result<T, Failure>>,
+{
     let port = url.port_or_known_default().ok_or(Failure::Denied)?;
     if url.scheme() == "http" {
         let ip = private_address(url).ok_or(Failure::Denied)?;
         let tcp = connect((ip, port)).await?;
-        return exchange(tcp, request).await;
+        return exchange(tcp, request, read).await;
     }
     let (tcp, name) = match url.host().ok_or(Failure::Denied)? {
         Host::Domain(host) => {
@@ -54,7 +72,7 @@ pub(super) async fn get(url: &Url, request: Request<Body>) -> Result<Bytes, Fail
         .connect(name, tcp)
         .await
         .map_err(|_| Failure::Endpoint)?;
-    exchange(stream, request).await
+    exchange(stream, request, read).await
 }
 
 // Private targets require an explicitly listed literal, never a DNS alias.
@@ -86,10 +104,14 @@ async fn connect(address: impl tokio::net::ToSocketAddrs) -> Result<TcpStream, F
         .map_err(|_| Failure::Endpoint)
 }
 
-pub(super) async fn exchange(
+pub(super) async fn exchange<T, F>(
     stream: impl AsyncRead + AsyncWrite + Unpin,
     request: Request<Body>,
-) -> Result<Bytes, Failure> {
+    read: impl FnOnce(Response<Incoming>) -> F,
+) -> Result<T, Failure>
+where
+    F: Future<Output = Result<T, Failure>>,
+{
     let (mut sender, connection) = http1::Builder::new()
         .max_headers(64)
         .max_header_size(32 * 1024)
@@ -103,9 +125,7 @@ pub(super) async fn exchange(
             .await
             .map_err(|_| Failure::Endpoint)?;
         match response.status() {
-            StatusCode::OK => to_bytes(Body::new(response.into_body()), MAX_BODY)
-                .await
-                .map_err(|_| Failure::Endpoint),
+            StatusCode::OK => read(response).await,
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Failure::Key),
             StatusCode::NOT_FOUND => Err(Failure::Model),
             _ => Err(Failure::Endpoint),

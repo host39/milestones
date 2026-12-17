@@ -47,7 +47,12 @@ pub fn router(
     stream_shutdown: Option<watch::Sender<bool>>,
 ) -> OpenApiRouter<AppState> {
     let mut changes = changes::router();
+    let mut providers = providers::router();
     if let Some(shutdown) = stream_shutdown {
+        providers = providers.merge(providers::chat::router(
+            StreamVerifier::new(auth),
+            shutdown.clone(),
+        ));
         changes = changes.merge(stream::router(StreamVerifier::new(auth), shutdown));
     }
 
@@ -77,7 +82,7 @@ pub fn router(
                 .merge(planning::router())
                 .merge(progress::router())
                 .merge(projects::router())
-                .merge(providers::router())
+                .merge(providers)
                 .merge(search::router())
                 .merge(tasks::router())
                 .merge(views::router())

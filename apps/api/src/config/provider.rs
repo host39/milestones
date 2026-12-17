@@ -124,7 +124,7 @@ pub(crate) fn normalize(value: &str) -> Option<String> {
     Some(url.as_str().trim_end_matches('/').to_owned())
 }
 
-/// Only administrator-defined bases may receive compatible-provider probes.
+/// Only administrator-defined bases may receive compatible-provider requests.
 #[derive(Clone, Default, Eq, PartialEq)]
 pub struct ProviderEndpoints(Vec<String>);
 

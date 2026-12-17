@@ -1,3 +1,5 @@
+pub(super) mod chat;
+
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State, rejection::BytesRejection};
@@ -43,6 +45,13 @@ fn validate(query: Option<String>, provider: &str) -> Result<(), HttpError> {
     Ok(())
 }
 
+fn valid_model(model: &str) -> bool {
+    (1..=128).contains(&model.len())
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
+}
+
 fn endpoint(provider: &str, value: Option<&str>) -> Result<Option<String>, HttpError> {
     if provider != "openai-compatible" {
         return if value.is_none() {
@@ -55,10 +64,10 @@ fn endpoint(provider: &str, value: Option<&str>) -> Result<Option<String>, HttpE
 }
 
 // Avoid attaching serde's detailed errors (potentially including user input) to rejection traces.
-fn parse(
+fn parse<T: serde::de::DeserializeOwned>(
     headers: &HeaderMap,
     body: Result<Bytes, BytesRejection>,
-) -> Result<PutProviderRequest, HttpError> {
+) -> Result<T, HttpError> {
     let json = headers
         .get(CONTENT_TYPE)
         .and_then(|h| h.to_str().ok())
@@ -82,7 +91,7 @@ fn parse(
             invalid()
         }
     })?;
-    serde_json::from_slice::<JsonBody<PutProviderRequest>>(&body)
+    serde_json::from_slice::<JsonBody<T>>(&body)
         .map(|body| body.0)
         .map_err(|_| invalid())
 }
@@ -138,14 +147,10 @@ async fn replace(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<DetailsResponse<ProviderDto>>, HttpError> {
     validate(query, &provider)?;
-    let request = parse(&headers, body)?;
+    let request: PutProviderRequest = parse(&headers, body)?;
     let key = request.api_key.map(Zeroizing::new);
     let model = request.model.trim();
-    if !(1..=128).contains(&model.len())
-        || !model
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
-    {
+    if !valid_model(model) {
         return Err(invalid());
     }
     let base = endpoint(&provider, request.base_url.as_deref())?;

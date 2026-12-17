@@ -24,3 +24,19 @@ pub struct PutProviderRequest {
     #[schema(required, write_only)]
     pub api_key: Option<String>,
 }
+
+/// Consent applies only to this prompt and the displayed provider settings.
+#[derive(Deserialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderChatRequest {
+    #[schema(min_length = 1, max_length = 128)]
+    pub model: String,
+    /// Exact normalized provider base, including the API path.
+    #[schema(min_length = 1, max_length = 512)]
+    pub destination: String,
+    /// Confirm sending this prompt to the selected provider for processing.
+    pub send_prompt: bool,
+    #[schema(min_length = 1, max_length = 4096, write_only)]
+    pub prompt: String,
+}

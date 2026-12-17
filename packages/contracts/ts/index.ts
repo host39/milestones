@@ -29,6 +29,7 @@ import type { PatchViewRequest } from "@contracts/generated/PatchViewRequest";
 import type { ProgressDto } from "@contracts/generated/ProgressDto";
 import type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 import type { ProjectDto } from "@contracts/generated/ProjectDto";
+import type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 import type { RootResponse } from "@contracts/generated/RootResponse";
 import type { TaskDto } from "@contracts/generated/TaskDto";
@@ -69,6 +70,7 @@ export type { ProgressDto } from "@contracts/generated/ProgressDto";
 export type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 export type { ProjectDto } from "@contracts/generated/ProjectDto";
 export type { ProjectStatusDto } from "@contracts/generated/ProjectStatusDto";
+export type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 export type { RootResponse } from "@contracts/generated/RootResponse";
 export type { SortDirectionDto } from "@contracts/generated/SortDirectionDto";
@@ -81,6 +83,20 @@ export type { ViewLayoutDto } from "@contracts/generated/ViewLayoutDto";
 export type { WeightedProgressDto } from "@contracts/generated/WeightedProgressDto";
 
 export const REQUEST_ID_HEADER = "X-Request-Id";
+
+export const providerChatRequestSchema = z.strictObject({
+  model: z.string().regex(/^[a-zA-Z0-9._:/-]{1,128}$/),
+  destination: z.string().min(1).max(512),
+  sendPrompt: z.literal(true),
+  prompt: z
+    .string()
+    .refine(
+      (prompt) =>
+        prompt.trim().length > 0 &&
+        new TextEncoder().encode(prompt).length <= 4096 &&
+        !/\p{Cc}/u.test(prompt.replace(/[\t\r\n]/g, ""))
+    ),
+}) satisfies z.ZodType<ProviderChatRequest>;
 
 export const rootResponseSchema = z.object({
   status: z.string(),

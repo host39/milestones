@@ -13,7 +13,7 @@ pub struct ProviderMetadata {
     pub has_api_key: bool,
 }
 
-/// The envelope is only fetched for a single authenticated connection test.
+/// The envelope is only fetched for a single authenticated provider operation.
 #[derive(FromRow)]
 pub struct ProviderConnection {
     pub model: String,

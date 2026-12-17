@@ -101,7 +101,10 @@ async fn mock(request: Request<Body>, response: &'static [u8]) -> (String, Resul
         headers
     };
     tokio::time::timeout(Duration::from_secs(2), async {
-        tokio::join!(serve, transport::exchange(client, request))
+        tokio::join!(
+            serve,
+            transport::exchange(client, request, transport::buffer)
+        )
     })
     .await
     .unwrap()
