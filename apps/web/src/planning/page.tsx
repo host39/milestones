@@ -344,6 +344,7 @@ function Page({
       {editing && (
         <TaskEditor
           {...editing}
+          project={project}
           writeAccess={writeAccess}
           close={() => setEditing(undefined)}
           refresh={refresh}

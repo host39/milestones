@@ -23,6 +23,7 @@ import {
   listProjects,
   listProjectTaskDependencies,
   listRoadmapTasks,
+  listSubtasks,
   listViews,
   listViewTasks,
   listWipLimits,
@@ -81,6 +82,20 @@ async function collect<T extends { id: string }>(read: ReadPage<T>, signal: Abor
     }
   } while (rows.size < total);
   return [...rows.values()];
+}
+
+export async function readSubtasks(parent: TaskDto, signal: AbortSignal) {
+  const tasks = await collect((page, signal) => listSubtasks(parent, page, signal), signal);
+  if (
+    tasks.some(
+      (task) =>
+        task.projectId !== parent.projectId ||
+        task.parentTaskId !== parent.id ||
+        task.id === parent.id
+    )
+  )
+    throw new PlanningDataError();
+  return tasks;
 }
 
 export async function readProjectFields(projectId: string, signal: AbortSignal) {
