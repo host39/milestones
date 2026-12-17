@@ -206,6 +206,7 @@ fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
     let manifest: Value = serde_json::from_reader(zip.by_name("manifest.json")?)?;
     assert_eq!(manifest["format"], "milestones-backup");
     assert_eq!(manifest["version"], 1);
+    assert_eq!(manifest.get("projects"), Some(&Value::Null));
     assert_eq!(manifest["counts"]["projects"], 1);
     assert_eq!(manifest["counts"]["fieldOptions"], 2);
     assert_eq!(manifest["counts"]["fieldValues"], 3);
@@ -286,7 +287,10 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
     let path = accepted.headers[LOCATION].to_str()?;
     let download = format!("{path}/download");
     assert_eq!(
-        owner.write("POST", PATH, None, json!({})).await.body,
+        owner
+            .write("POST", PATH, None, json!({"includeAttachments":true}))
+            .await
+            .body,
         accepted.body
     );
     assert_eq!(owner.get(&download).await.status, StatusCode::CONFLICT);
@@ -434,5 +438,234 @@ async fn one_database_rejects_a_second_writable_root(pool: DbPool) -> Result<(),
     drop(LocalAttachments::open(&root, pool).await?);
     tokio::fs::remove_dir_all(root).await?;
     tokio::fs::remove_dir_all(other).await?;
+    Ok(())
+}
+
+fn project_id(path: &str) -> &str {
+    path.rsplit('/').next().expect("project ID")
+}
+
+async fn scoped_fixture(owner: &Client<'_>, first: &str, second: &str, excluded: &str) {
+    let (task, _) = create_item(
+        owner,
+        &format!("{first}/tasks"),
+        FIRST,
+        json!({"title":"Selected"}),
+    )
+    .await;
+    let photo = upload(owner, &format!("{task}/attachments"), "photo.png", IMAGE).await;
+    assert_eq!(photo.status, StatusCode::CREATED);
+    let shared = crate::labels::create(owner, None).await;
+    let link = owner
+        .write(
+            "POST",
+            &format!("{task}/label-assignments"),
+            None,
+            json!({"labelId":shared["id"]}),
+        )
+        .await;
+    assert_eq!(link.status, StatusCode::CREATED);
+    let unused = owner
+        .write(
+            "POST",
+            "/api/v1/labels",
+            None,
+            json!({"name":"Unused","color":[1,2,3]}),
+        )
+        .await;
+    assert_eq!(unused.status, StatusCode::CREATED);
+    create_item(
+        owner,
+        &format!("{excluded}/tasks"),
+        FIRST,
+        json!({"title":"excluded-task"}),
+    )
+    .await;
+    for target in [second, excluded] {
+        let link = owner
+            .write(
+                "POST",
+                "/api/v1/dependencies",
+                None,
+                json!({
+                    "blocker":{"kind":"project","projectId":project_id(first)},
+                    "blocked":{"kind":"project","projectId":project_id(target)}
+                }),
+            )
+            .await;
+        assert_eq!(link.status, StatusCode::CREATED);
+    }
+}
+
+async fn queue_selection(owner: &Client<'_>, selected: &[&str; 2], foreign: &str) -> String {
+    let [a, b] = *selected;
+    let oversized = (0..101)
+        .map(|_| Uuid::now_v7().to_string())
+        .collect::<Vec<_>>();
+    for invalid in [
+        json!({"projectIds":[]}),
+        json!({"projectIds":null}),
+        json!({"includeAttachments":null}),
+        json!({"projectIds":[a,a]}),
+        json!({"projectIds":[a,foreign]}),
+        json!({"projectIds":["bad"]}),
+        json!({"projectIds":["018d0000-0000-4000-8000-000000000001"]}),
+        json!({"projectIds":oversized}),
+    ] {
+        assert_eq!(
+            owner.write("POST", PATH, None, invalid).await.status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let queued = owner
+        .write(
+            "POST",
+            PATH,
+            None,
+            json!({"projectIds":[b,a],"includeAttachments":false}),
+        )
+        .await;
+    assert_eq!(queued.status, StatusCode::ACCEPTED);
+    let same = owner
+        .write(
+            "POST",
+            PATH,
+            None,
+            json!({"projectIds":selected,"includeAttachments":false}),
+        )
+        .await;
+    assert_eq!(same.body, queued.body);
+    for different in [
+        json!({"includeAttachments":false}),
+        json!({"projectIds":selected}),
+        json!({"projectIds":[a],"includeAttachments":false}),
+    ] {
+        let conflict = owner.write("POST", PATH, None, different).await;
+        assert_eq!(conflict.status, StatusCode::CONFLICT);
+        assert_eq!(conflict.body["code"], "BACKUP_IN_PROGRESS");
+    }
+    queued.headers[LOCATION].to_str().expect("path").to_owned()
+}
+
+async fn inspect_selection(
+    owner: &Client<'_>,
+    path: &str,
+    selected: &[&str; 2],
+    goal: &str,
+    excluded: &[&str],
+) -> Result<(), BoxError> {
+    let req = request("GET", &format!("{path}/download"))
+        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
+        .body(Body::empty())?;
+    let response = owner.router.clone().oneshot(req).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await?.to_bytes();
+    let preview =
+        milestones_api::backup::preview(Cursor::new(&bytes[..])).expect("valid project selection");
+    assert_eq!(
+        (
+            preview.projects,
+            preview.goals,
+            preview.tasks,
+            preview.attachments
+        ),
+        (2, 1, 1, 0)
+    );
+    let mut zip = ZipArchive::new(Cursor::new(bytes))?;
+    assert_eq!(zip.len(), 2);
+    let manifest: Value = serde_json::from_reader(zip.by_name("manifest.json")?)?;
+    assert_eq!(manifest["projects"], json!(selected));
+    assert_eq!(manifest["attachments"], json!([]));
+    let rows: Value = serde_json::from_reader(zip.by_name("data.json")?)?;
+    assert_eq!(rows["attachments"], json!([]));
+    assert_eq!(rows["goals"][0]["id"], goal);
+    assert_eq!(rows["labels"][0]["name"], "Review");
+    assert_eq!(
+        rows["labelAssignments"][0]["labelId"],
+        rows["labels"][0]["id"]
+    );
+    assert_eq!(rows["dependencies"].as_array().unwrap().len(), 1);
+    assert_eq!(rows["tasks"][0]["title"], "Selected");
+    let text = rows.to_string();
+    for &private in excluded {
+        assert!(!text.contains(private));
+        assert!(!manifest.to_string().contains(private));
+    }
+    Ok(())
+}
+
+async fn disappearing_project(
+    owner: &Client<'_>,
+    repo: &PgBackupRepository,
+) -> Result<(), BoxError> {
+    let path = project(owner).await;
+    let body = json!({"projectIds":[project_id(&path)]});
+    assert_eq!(
+        owner.write("POST", PATH, None, body.clone()).await.status,
+        StatusCode::ACCEPTED
+    );
+    let removed = owner.write("DELETE", &path, Some(FIRST), Value::Null).await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        owner.write("POST", PATH, None, body).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    let attempt = repo.claim(Uuid::now_v7()).await?.expect("queued");
+    assert!(attempt.include_attachments);
+    assert!(repo.snapshot(&attempt).await.is_err());
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn selected_archive_survives_reclaim_and_omits_attachment_data(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::run(&pool).await?;
+    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
+    let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
+    let (router, user, admin) =
+        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let goal = crate::projects::goal(&owner).await;
+    let first = crate::projects::create(&owner, &goal).await;
+    let second = project(&owner).await;
+    let excluded = project(&owner).await;
+    let foreign = project(&other).await;
+    scoped_fixture(&owner, &first, &second, &excluded).await;
+    let mut selected = [project_id(&first), project_id(&second)];
+    selected.sort_unstable();
+    let path = queue_selection(&owner, &selected, project_id(&foreign)).await;
+    let repo = PgBackupRepository::new(pool.clone());
+    let attempt = repo.claim(Uuid::now_v7()).await?.expect("due");
+    assert!(!attempt.include_attachments);
+    assert_eq!(
+        attempt.project_ids,
+        Some(selected.map(|s| Uuid::parse_str(s).unwrap()).to_vec())
+    );
+    run_export(pool, storage, &owner, &path).await?;
+    inspect_selection(
+        &owner,
+        &path,
+        &selected,
+        &goal,
+        &[
+            project_id(&excluded),
+            project_id(&foreign),
+            "Unused",
+            "excluded-task",
+            "photo.png",
+        ],
+    )
+    .await?;
+    disappearing_project(&owner, &repo).await?;
+    tokio::fs::remove_dir_all(root).await?;
     Ok(())
 }

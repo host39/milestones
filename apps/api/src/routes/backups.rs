@@ -12,7 +12,7 @@ use futures_util::stream;
 use milestones_contracts::{
     BackupDto, BackupStatusDto, DetailsResponse, ErrorResponse, ExportRequest,
 };
-use milestones_core::DomainError;
+use milestones_core::{BackupProjects, DomainError};
 use milestones_database::repositories::Backup;
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use tokio::io::AsyncReadExt;
@@ -21,7 +21,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::config::AppState;
-use crate::routes::input::BackupId;
+use crate::routes::input::{BackupId, record_id};
 use crate::storage::backups::Exporter;
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -68,7 +68,8 @@ fn details(row: Backup) -> Result<Json<DetailsResponse<BackupDto>>, HttpError> {
     }))
 }
 
-/// Queue a full, unencrypted ZIP with attachments. Repeated requests share an active export.
+/// Queue an unencrypted ZIP of the account or a selection of projects.
+/// Matching requests share one active export. Files are included by default.
 #[utoipa::path(
     post, path = "/api/v1/backups", tag = "backups", operation_id = "createBackup",
     security(("bearerAuth" = [])), request_body = ExportRequest,
@@ -77,6 +78,7 @@ fn details(row: Backup) -> Result<Json<DetailsResponse<BackupDto>>, HttpError> {
         (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 409, description = "Another selection is already being exported", body = ErrorResponse),
         (status = 503, description = "Storage disabled", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse)
     )
@@ -85,12 +87,33 @@ async fn enqueue(
     State(state): State<AppState>,
     caller: Caller,
     RawQuery(query): RawQuery,
-    JsonBody(_): JsonBody<ExportRequest>,
+    JsonBody(request): JsonBody<ExportRequest>,
 ) -> Result<impl IntoResponse, HttpError> {
+    let projects = request
+        .project_ids
+        .map(|ids| {
+            let ids = ids
+                .iter()
+                .take(BackupProjects::MAX + 1)
+                .map(|id| record_id("projectIds", id))
+                .collect::<Result<Vec<_>, _>>()?;
+            BackupProjects::new(ids)
+        })
+        .transpose()?;
     let row = exporter(&state, query)?
         .repository
-        .enqueue(caller.user_id, Uuid::now_v7())
-        .await?;
+        .enqueue(
+            caller.user_id,
+            Uuid::now_v7(),
+            projects.as_ref(),
+            request.include_attachments.unwrap_or(true),
+        )
+        .await?
+        .ok_or(HttpError::Status {
+            status: StatusCode::CONFLICT,
+            code: "BACKUP_IN_PROGRESS",
+            message: "A backup with different options is already in progress.",
+        })?;
     Ok((
         StatusCode::ACCEPTED,
         [(LOCATION, format!("/api/v1/backups/{}", row.id))],

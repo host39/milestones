@@ -437,6 +437,8 @@ CREATE TABLE backup_exports (
   owner_id     uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
   id           uuid PRIMARY KEY,
   artifact     uuid UNIQUE,
+  include_attachments boolean NOT NULL,
+  project_ids  uuid[] CHECK (cardinality(project_ids) BETWEEN 1 AND 100),
   state        text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','running','ready','failed')),
   CHECK ((state = 'ready') = (size_bytes IS NOT NULL)),
   CHECK ((state IN ('running','ready')) = (artifact IS NOT NULL))

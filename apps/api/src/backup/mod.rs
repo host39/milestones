@@ -4,6 +4,7 @@
 mod data;
 mod fields;
 mod reader;
+mod selection;
 #[cfg(test)]
 mod tests;
 
@@ -48,8 +49,8 @@ struct Manifest {
     version: u32,
     app: String,
     created_at: String,
-    #[serde(rename = "projects")]
-    _projects: (),
+    #[serde(deserialize_with = "selection::projects")]
+    projects: Option<milestones_core::BackupProjects>,
     counts: Fields,
     #[serde(deserialize_with = "milestones_contracts::object::deserialize")]
     data: Entry,
