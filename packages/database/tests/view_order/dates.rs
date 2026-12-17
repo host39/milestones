@@ -81,6 +81,19 @@ impl Store {
                 (2, day.map(FieldValue::Date))
             );
         }
+        self.shift_dates(plan, edit, start, end).await?;
+        self.point_dates(plan, start, end).await?;
+        self.mixed_dates(plan, end).await
+    }
+
+    async fn shift_dates(
+        &self,
+        plan: Plan,
+        edit: Edit,
+        start: Uuid,
+        end: Uuid,
+    ) -> DomainResult<()> {
+        let project = plan.project;
         let shifted = RoadmapEdit {
             start: Some(date(2028, 3, 1)),
             end: Some(date(2028, 3, 10)),
@@ -120,8 +133,7 @@ impl Store {
                 (4, day.map(FieldValue::Date))
             );
         }
-        self.point_dates(plan, start, end).await?;
-        self.mixed_dates(plan, end).await
+        Ok(())
     }
 
     async fn invalid_dates(&self, plan: Plan, edit: Edit, fields: [Uuid; 2]) -> DomainResult<()> {
@@ -286,18 +298,7 @@ impl Store {
                 .code(),
             "INTERNAL_ERROR"
         );
-        let task = self
-            .work
-            .get(self.owner, WorkParent::Project(project), plan.b)
-            .await?;
-        assert_eq!(
-            task.fields().details.schedule,
-            Schedule::new(dates.start, dates.end)?
-        );
-        assert_eq!(
-            self.fields.value(self.owner, project, plan.b, end).await?,
-            (2, None)
-        );
+        self.check_mixed_rollback(plan, end, dates).await?;
         assert_eq!(self.changes.cursor(self.owner).await?, cursor);
         assert_eq!(self.views.set_dates(project, edit, mixed).await?, 3);
         let task = self
@@ -328,6 +329,28 @@ impl Store {
             ["start", "customFields"]
         );
         assert_eq!(self.changes.cursor(self.owner).await?, cursor + 1);
+        Ok(())
+    }
+
+    async fn check_mixed_rollback(
+        &self,
+        plan: Plan,
+        end: Uuid,
+        dates: RoadmapEdit,
+    ) -> DomainResult<()> {
+        let project = plan.project;
+        let task = self
+            .work
+            .get(self.owner, WorkParent::Project(project), plan.b)
+            .await?;
+        assert_eq!(
+            task.fields().details.schedule,
+            Schedule::new(dates.start, dates.end)?
+        );
+        assert_eq!(
+            self.fields.value(self.owner, project, plan.b, end).await?,
+            (2, None)
+        );
         Ok(())
     }
 }
