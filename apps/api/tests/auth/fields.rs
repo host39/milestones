@@ -63,7 +63,22 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
     }
     guarded(router, openapi, COLLECTION, ITEM, TEMPLATE).await;
     conditional_writes(openapi, LIST, TEMPLATE, &["projectId", "fieldId"]);
+    assert_field_contracts(openapi);
+}
+
+fn assert_field_contracts(openapi: &Value) {
     let schemas = &openapi["components"]["schemas"];
+    let update = &openapi["paths"][format!("{TEMPLATE}/iterations/{{iterationId}}")]["put"];
+    assert_eq!(update["operationId"], "updateFieldIteration");
+    assert_eq!(update["security"], json!([{"bearerAuth":[]}]));
+    assert_eq!(
+        schemas["UpdateIterationRequest"]["required"],
+        json!(["name", "durationDays"])
+    );
+    assert_eq!(
+        schemas["UpdateIterationRequest"]["additionalProperties"],
+        false
+    );
     assert_eq!(
         schemas["DeleteFieldRequest"]["required"],
         json!(["taskCount"])
@@ -610,7 +625,7 @@ async fn option_order_and_task_selection_have_separate_revisions(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn iteration_batches_are_append_only_and_assignable(pool: DbPool) {
+async fn iteration_edits_preserve_history_and_assignments(pool: DbPool) {
     let (router, user, root) = sessions(pool).await;
     let owner = Client {
         router: &router,
@@ -697,24 +712,27 @@ async fn filter_next_iteration(
             "POST",
             calendar,
             Some(revision),
-            json!({"firstDate":"9999-12-31","count":1,"durationDays":1}),
+            json!({"firstDate":"9999-12-29","count":2,"durationDays":1,"breakDays":1}),
         )
         .await;
     assert_eq!(choices.status, StatusCode::CREATED);
-    let future = &choices.body["data"]["iterations"][0]["id"];
+    let cycles = &choices.body["data"]["iterations"];
+    let future = &cycles[0]["id"];
+    let tag = choices.headers[ETAG].to_str().expect("field ETag");
     let selected = owner
         .write_value(
             "PUT",
             value_path,
             SECOND,
-            choices.headers[ETAG]
-                .to_str()
-                .expect("field ETag")
-                .trim_matches('"'),
+            tag.trim_matches('"'),
             json!({"type":"iteration","value":future}),
         )
         .await;
     assert_eq!(selected.status, StatusCode::OK);
+    resize_future(owner, calendar, cycles, tag).await;
+    let assigned = owner.get(value_path).await;
+    assert_eq!(assigned.headers[ETAG], selected.headers[ETAG]);
+    assert_eq!(&assigned.body["data"]["value"], future);
     let views = owner.get(&format!("{project}/views")).await;
     let view = views.body["items"][0]["id"].as_str().expect("view ID");
     let list = format!("{project}/views/{view}/tasks");
@@ -733,6 +751,38 @@ async fn filter_next_iteration(
     assert_eq!(complement.body["total"], 0);
 }
 
+async fn resize_future(owner: &Client<'_>, calendar: &str, cycles: &Value, revision: &str) {
+    let path = format!("{calendar}/{}", cycles[0]["id"].as_str().unwrap());
+    let edit = |duration| json!({"name":null, "durationDays":duration});
+    failure(
+        &owner.write("PUT", &path, None, edit(2)).await,
+        StatusCode::PRECONDITION_REQUIRED,
+        "PRECONDITION_REQUIRED",
+    );
+    failure(
+        &owner.write("PUT", &path, Some(revision), edit(3)).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "ITERATION_OVERLAP",
+    );
+    let saved = owner.write("PUT", &path, Some(revision), edit(2)).await;
+    assert_eq!(saved.status, StatusCode::OK);
+    assert_ne!(saved.headers[ETAG], revision);
+    let mut expected = cycles[0].clone();
+    expected["lastDate"] = json!("9999-12-30");
+    expected["durationDays"] = json!(2);
+    assert_eq!(saved.body["data"], expected);
+    failure(
+        &owner.write("PUT", &path, Some(revision), edit(2)).await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    let list = owner.get(calendar).await;
+    assert_eq!(list.headers[ETAG], saved.headers[ETAG]);
+    let items = list.body["items"].as_array().unwrap();
+    assert_eq!(items[items.len() - 2], expected);
+    assert_eq!(items[items.len() - 1], cycles[1]);
+}
+
 async fn rename_and_reset(
     owner: &Client<'_>,
     other: &Client<'_>,
@@ -743,20 +793,49 @@ async fn rename_and_reset(
     let path = format!("{calendar}/{id}");
     failure(
         &other
-            .write("PUT", &path, Some(THIRD), json!({"name":"Private"}))
+            .write(
+                "PUT",
+                &path,
+                Some(THIRD),
+                json!({"name":"Private","durationDays":3}),
+            )
             .await,
         StatusCode::NOT_FOUND,
         "ENTITY_NOT_FOUND",
     );
-    assert_eq!(
-        owner
-            .write("PUT", &path, Some(THIRD), json!({}))
-            .await
-            .status,
-        StatusCode::BAD_REQUEST
+    for invalid in [
+        json!({"name":null}),
+        json!({"durationDays":2}),
+        json!({"name":null,"durationDays":0}),
+        json!({"name":null,"durationDays":367}),
+        json!({"name":null,"durationDays":2,"firstDate":"2000-02-28"}),
+        json!([null, 2]),
+    ] {
+        failure(
+            &owner.write("PUT", &path, Some(THIRD), invalid).await,
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+        );
+    }
+    failure(
+        &owner
+            .write(
+                "PUT",
+                &path,
+                Some(THIRD),
+                json!({"name":"Rejected","durationDays":3}),
+            )
+            .await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "ITERATION_COMPLETED",
     );
     let named = owner
-        .write("PUT", &path, Some(THIRD), json!({"name":"  Sprint 1  "}))
+        .write(
+            "PUT",
+            &path,
+            Some(THIRD),
+            json!({"name":"  Sprint 1  ","durationDays":2}),
+        )
         .await;
     assert_eq!(named.status, StatusCode::OK);
     assert_eq!(named.headers[ETAG], FOURTH);
@@ -765,7 +844,12 @@ async fn rename_and_reset(
     assert_eq!(named.body, json!({"data":expected}));
     assert_eq!(owner.get(calendar).await.body["items"][0], expected);
     let reset = owner
-        .write("PUT", &path, Some(FOURTH), json!({"name":null}))
+        .write(
+            "PUT",
+            &path,
+            Some(FOURTH),
+            json!({"name":null,"durationDays":2}),
+        )
         .await;
     assert_eq!(reset.status, StatusCode::OK);
     assert_eq!(reset.headers[ETAG], "\"5\"");

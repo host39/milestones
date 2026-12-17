@@ -327,9 +327,10 @@ test("adds and reorders options with stable IDs and rejects mixed field revision
   await expect(button(page, "Save Options")).toHaveCount(0);
 });
 
-test("saves an iteration batch, renames one cycle and opts into a cadence without implicit writes", async ({
+test("saves an iteration batch, edits one cycle and opts into a cadence without implicit writes", async ({
   page,
 }) => {
+  await page.clock.setFixedTime(new Date("2028-01-05T12:00:00Z"));
   const { rows } = await fixture(page);
   const cycle = rows[4];
   const path = `${fields}/${cycle.id}/iterations`;
@@ -365,13 +366,13 @@ test("saves an iteration batch, renames one cycle and opts into a cadence withou
       headers: headers(),
     });
   });
-  await page.route(`${path}/${saved.id}`, (route) => {
+  await page.route(`${path}/${first.id}`, (route) => {
     checkWrite(route, "PUT", cycle.revision);
-    expect(route.request().postDataJSON()).toEqual({ name: "Launch" });
+    expect(route.request().postDataJSON()).toEqual({ name: "Launch", durationDays: 9 });
     writes++;
-    saved.name = "Launch";
+    items[0] = { ...first, name: "Launch", durationDays: 9, lastDate: "2028-01-09" };
     cycle.revision = next(cycle.revision);
-    return route.fulfill({ json: { data: saved }, headers: headers() });
+    return route.fulfill({ json: { data: items[0] }, headers: headers() });
   });
   await page.route(`${path}/schedule`, (route) => {
     if (route.request().method() !== "GET") {
@@ -393,11 +394,27 @@ test("saves an iteration batch, renames one cycle and opts into a cadence withou
   await label(page, "Duration (Days)").fill("7");
   await label(page, "Break (Days)").fill("2");
   await button(page, "Add Iterations").click();
-  await choice(page, "Iteration").selectOption(saved.id);
+  await choice(page, "Iteration").selectOption(first.id);
+  const duration = label(page, "Duration (Days)");
+  await expect(duration).toHaveValue("7");
+  await expect(duration).toHaveAttribute("min", "5");
+  await expect(duration).toHaveAttribute("max", "9");
   await label(page, "Iteration Name").fill("Launch");
-  await button(page, "Rename Iteration").click();
-  await expect(choice(page, "Iteration").locator("option").last()).toContainText("Launch");
+  await duration.fill("10");
+  await button(page, "Save Iteration").click();
+  expect(writes).toBe(1);
+  await duration.fill("9");
+  await button(page, "Save Iteration").click();
+  await expect(choice(page, "Iteration").locator("option")).toHaveText([
+    "New Iterations",
+    "Launch · 2028-01-01 – 2028-01-09",
+    "Iteration 2 · 2028-01-10 – 2028-01-16",
+  ]);
   expect(writes).toBe(2);
+  await page.clock.setFixedTime(new Date("2028-01-10T00:00:00Z"));
+  await choice(page, "Iteration").selectOption(first.id);
+  await expect(duration).toBeDisabled();
+  await expect(label(page, "Iteration Name")).toBeEnabled();
   await button(page, "Schedule").click();
   await label(page, "Automatic Iterations").check();
   await label(page, "Break (Days)").fill("3");

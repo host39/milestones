@@ -13,6 +13,7 @@ import {
   fieldOptionsSchema,
   fieldSchema,
   fieldValueSchema,
+  type IterationDto,
   type IterationScheduleDto,
   iterationBatchSchema,
   iterationScheduleSchema,
@@ -21,9 +22,10 @@ import {
   type ProjectDto,
   patchFieldRequestSchema,
   type ReplaceFieldOptionsRequest,
-  renameIterationSchema,
   replaceFieldOptionsSchema,
   type TaskDto,
+  type UpdateIterationRequest,
+  updateIterationSchema,
 } from "@milestones/contracts";
 import {
   decode,
@@ -224,16 +226,25 @@ export async function appendIterations(
     throw new PlanningDataError();
 }
 
-export async function renameIteration(
+export async function updateIteration(
   field: FieldDto,
-  id: string,
-  name: string | null,
+  item: IterationDto,
+  input: UpdateIterationRequest,
   signal: AbortSignal
 ) {
-  const path = `iterations/${iterationSchema.shape.id.parse(id)}`;
-  const response = await fieldRequest(field, path, signal, renameIterationSchema.parse({ name }));
+  const path = `iterations/${iterationSchema.shape.id.parse(item.id)}`;
+  const response = await fieldRequest(field, path, signal, updateIterationSchema.parse(input));
   const { data } = await decode(response, iterationDetails);
-  if (data.id !== id || data.name !== name) throw new PlanningDataError();
+  const changed = item.name !== input.name || item.durationDays !== input.durationDays;
+  if (
+    data.id !== item.id ||
+    data.ordinal !== item.ordinal ||
+    data.firstDate !== item.firstDate ||
+    data.name !== input.name ||
+    data.durationDays !== input.durationDays ||
+    changed === (response.headers.get("ETag") === tag(field.revision))
+  )
+    throw new PlanningDataError();
 }
 
 function valuePath(task: TaskDto, field: FieldDto) {

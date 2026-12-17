@@ -825,7 +825,7 @@ async fn assert_iteration_move(owner: &Client<'_>, board: &IterationBoard, forei
             "PUT",
             &format!("{}/iterations/{}", board.field, board.cycle),
             Some(SECOND),
-            json!({"name":"Discovery"}),
+            json!({"name":"Discovery","durationDays":2}),
         )
         .await;
     assert_eq!(renamed.status, StatusCode::OK);

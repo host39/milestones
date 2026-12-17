@@ -636,11 +636,12 @@ impl Store {
             .await?;
         let (revision, renamed) = self
             .fields
-            .rename_iteration(
+            .update_iteration(
                 plan.project,
                 self.edit(field, next),
                 cycle,
                 Some("Discovery"),
+                1,
             )
             .await?;
         assert_eq!(renamed.name.as_deref(), Some("Discovery"));

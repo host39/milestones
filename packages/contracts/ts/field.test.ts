@@ -10,9 +10,10 @@ import {
   fieldSchema,
   fieldValueSchema,
   iterationScheduleSchema,
+  iterationSchema,
   patchFieldRequestSchema,
-  renameIterationSchema,
   replaceFieldOptionsSchema,
+  updateIterationSchema,
 } from "@milestones/contracts";
 
 const id = "01994860-38b2-7123-8316-78234be12251";
@@ -100,7 +101,7 @@ test("option replacement distinguishes new options and rejects duplicate IDs and
     );
 });
 
-test("iteration batches, renaming and opt-in continuation use bounded days", () => {
+test("iteration batches and opt-in continuation use bounded days", () => {
   const schedule = { durationDays: 366, breakDays: 365 };
   const batch = { ...schedule, firstDate: "2028-02-29", count: 52 };
   assert.deepEqual(appendIterationsSchema.parse(batch), batch);
@@ -116,6 +117,32 @@ test("iteration batches, renaming and opt-in continuation use bounded days", () 
   for (const value of [null, schedule])
     assert.deepEqual(iterationScheduleSchema.parse({ schedule: value }), { schedule: value });
   assert.equal(iterationScheduleSchema.safeParse({}).success, false);
-  assert.deepEqual(renameIterationSchema.parse({ name: null }), { name: null });
-  assert.equal(renameIterationSchema.safeParse({ name: "\t" }).success, false);
+});
+
+test("iteration edits require a nullable name and a bounded duration only", () => {
+  const edit = { name: null, durationDays: 1 };
+  assert.deepEqual(updateIterationSchema.parse(edit), edit);
+  for (const bad of [
+    { name: null },
+    { durationDays: 1 },
+    { ...edit, name: "\t" },
+    { ...edit, durationDays: 0 },
+    { ...edit, durationDays: 367 },
+    { ...edit, durationDays: 1.2 },
+    { ...edit, firstDate: "2028-02-29" },
+  ])
+    assert.equal(updateIterationSchema.safeParse(bad).success, false);
+});
+
+test("saved iteration dates must cover the inclusive duration", () => {
+  const cycle = {
+    id,
+    ordinal: 1,
+    firstDate: "2028-02-28",
+    lastDate: "2028-03-01",
+    name: null,
+    durationDays: 3,
+  };
+  assert.deepEqual(iterationSchema.parse(cycle), cycle);
+  assert.equal(iterationSchema.safeParse({ ...cycle, durationDays: 2 }).success, false);
 });
