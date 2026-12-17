@@ -1,4 +1,4 @@
-//! Built-in task filters parsed independently of storage and the system clock.
+//! Task filters parsed independently of storage and the system clock.
 
 use jiff::{Span, civil::Date};
 
@@ -23,10 +23,21 @@ pub enum TaskFilterPredicate {
     Goal(TaskNameTest),
     Status(TaskStatus),
     Priority(Priority),
+    Iteration {
+        relative: TaskIteration,
+        today: Date,
+    },
     Date {
         field: TaskDateField,
         test: TaskDateTest,
     },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskIteration {
+    Current,
+    Next,
+    Previous,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -142,6 +153,7 @@ enum Field {
     Priority,
     Label,
     Goal,
+    Iteration,
     Date(TaskDateField),
     Presence(bool),
 }
@@ -154,6 +166,7 @@ impl Field {
             "priority" => Some(Self::Priority),
             "label" => Some(Self::Label),
             "goal" => Some(Self::Goal),
+            "iteration" => Some(Self::Iteration),
             "start" => Some(Self::Date(TaskDateField::Start)),
             "due" => Some(Self::Date(TaskDateField::Due)),
             "has" => Some(Self::Presence(true)),
@@ -219,6 +232,15 @@ impl Field {
                 "urgent" => Priority::Urgent,
                 _ => return Err("Choose low, medium, high or urgent."),
             }),
+            Self::Iteration => TaskFilterPredicate::Iteration {
+                relative: match value.as_str() {
+                    "@current" => TaskIteration::Current,
+                    "@next" => TaskIteration::Next,
+                    "@previous" => TaskIteration::Previous,
+                    _ => return Err("Choose @current, @next or @previous."),
+                },
+                today,
+            },
             Self::Date(field) => TaskFilterPredicate::Date {
                 field,
                 test: date_test(&value, today)?,
@@ -399,6 +421,36 @@ mod tests {
     use super::*;
 
     use jiff::civil::date;
+
+    #[test]
+    fn iteration_clauses_use_the_supplied_day_and_reject_unknown_choices()
+    -> Result<(), TaskFilterError> {
+        let today = date(2028, 2, 29);
+        let filter = TaskFilter::parse("-iteration:@current,@NEXT iteration:@previous", today)?;
+        assert!(filter.clauses()[0].negated);
+        assert_eq!(
+            filter.clauses()[0].any,
+            [
+                TaskFilterPredicate::Iteration {
+                    relative: TaskIteration::Current,
+                    today
+                },
+                TaskFilterPredicate::Iteration {
+                    relative: TaskIteration::Next,
+                    today
+                },
+            ]
+        );
+        assert_eq!(
+            filter.clauses()[1].any,
+            [TaskFilterPredicate::Iteration {
+                relative: TaskIteration::Previous,
+                today
+            }]
+        );
+        assert!(TaskFilter::parse("iteration:current", today).is_err());
+        Ok(())
+    }
 
     #[test]
     fn groups_quoted_values_and_negates_the_whole_clause() -> Result<(), TaskFilterError> {

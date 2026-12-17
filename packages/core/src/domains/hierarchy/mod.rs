@@ -28,7 +28,7 @@ pub use crate::domains::hierarchy::dependencies::{
 };
 pub use crate::domains::hierarchy::filter::{
     TaskDateComparison, TaskDateField, TaskDateTest, TaskFilter, TaskFilterClause, TaskFilterError,
-    TaskFilterPredicate, TaskNameTest, ViewFilter,
+    TaskFilterPredicate, TaskIteration, TaskNameTest, ViewFilter,
 };
 pub use crate::domains::hierarchy::repositories::{
     AttachmentRepository, ChangeRepository, DependencyRepository, FieldRepository, GoalRepository,

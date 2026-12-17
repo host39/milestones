@@ -93,6 +93,7 @@ async fn invalid_filters(client: &Client<'_>) {
     assert_eq!(invalid.body["details"], json!({"start":7,"end":11}));
     for query in [
         "filter=priority%3Aunknown",
+        "filter=iteration%3Acurrent",
         "filter=label%3A%00",
         "filter=goal%3A%22Unclosed",
         "filter=has%3Alabels",
