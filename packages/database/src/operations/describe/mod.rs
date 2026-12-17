@@ -106,6 +106,11 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
+        name: "record_changes",
+        summary: "Latest committed sequence per planning record, including deletions",
+        omitted_columns: &[],
+    },
+    TableDoc {
         name: "search_documents",
         summary: "Normalized search terms for planning fields and label names",
         omitted_columns: &[],

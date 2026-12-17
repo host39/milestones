@@ -1,5 +1,6 @@
 DROP TRIGGER owner_record_changed;
 DROP TRIGGER owner_record_inserted;
+DROP TABLE record_changes;
 DROP TABLE owner_changes;
 DROP TRIGGER forget_document;
 DROP TRIGGER reindex_document;

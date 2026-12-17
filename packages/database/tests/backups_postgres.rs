@@ -3,7 +3,9 @@ mod common;
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use milestones_core::{BackupEvent, ChangeRepository, Edit, Goal, GoalService, MergeDraft, Record};
+use milestones_core::{
+    BackupEvent, BackupTombstone, ChangeRepository, Edit, Goal, GoalService, MergeDraft, Record,
+};
 use milestones_database::repositories::{
     PgBackupRepository, PgChangeRepository, PgGoalRepository, PreparedMerge,
 };
@@ -91,6 +93,7 @@ async fn deferred_cursor_failure_rolls_back_planning_history_and_search(
     assert_eq!(changes.cursor(owner).await?, i64::MAX - 1);
     let empty: bool = sqlx::query_scalar(
         "SELECT NOT EXISTS (SELECT FROM records WHERE owner_id=$1)
+            AND NOT EXISTS (SELECT FROM record_changes WHERE owner_id=$1)
             AND NOT EXISTS (SELECT FROM goals WHERE owner_id=$1)
             AND NOT EXISTS (SELECT FROM record_activity WHERE owner_id=$1)
             AND NOT EXISTS (SELECT FROM search_documents WHERE owner_id=$1)
@@ -120,5 +123,41 @@ async fn restore_requires_a_successful_audit_write(pool: PgPool) -> TestResult {
         .await?;
     assert!(repo.merge(&draft, None).await?);
     assert_eq!(changes.cursor(owner).await?, 1);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn restored_tombstone_gets_one_local_position_without_live_content(
+    pool: PgPool,
+) -> TestResult {
+    let (owner, other) = owners(&pool).await?;
+    let changes = PgChangeRepository::new(pool.clone());
+    let backups = PgBackupRepository::new(pool.clone());
+    let id = Uuid::now_v7();
+    let start = Timestamp::from_microsecond(1)?;
+    let end = Timestamp::from_microsecond(2)?;
+    let record = Record::restore(owner, id, start, end, 2, Some(end))?;
+    let mut draft = MergeDraft::default();
+    draft.tombstones.push(BackupTombstone::Goal(record));
+    for (revision, at, field) in [(1, start, "title"), (2, end, "deleted")] {
+        draft.history.push(BackupEvent {
+            id,
+            kind: "goal",
+            at,
+            revision,
+            changes: vec![field],
+        });
+    }
+    let imported: PreparedMerge = draft.validate(owner).expect("valid history").into();
+    assert!(backups.merge(&imported, None).await?);
+    assert!(!backups.merge(&imported, None).await?);
+    let page = changes.page(owner, 0, 1).await?;
+    assert_eq!(page.cursor, 1);
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].record, record);
+    assert_eq!(page.items[0].kind, "goal");
+    assert!(!page.more);
+    assert!(changes.page(other, 0, 1).await?.items.is_empty());
     Ok(())
 }

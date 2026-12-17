@@ -413,15 +413,33 @@ CREATE TABLE owner_changes (
   owner_id uuid   PRIMARY KEY REFERENCES auth.users (id) ON DELETE CASCADE
 );
 
+-- The latest committed position of each record, including tombstones.
+-- Coalesce revisions here and read metadata from records in the same statement.
+CREATE TABLE record_changes (
+  seq      bigint NOT NULL CHECK (seq > 0),
+  owner_id uuid   NOT NULL,
+  id       uuid   NOT NULL,
+  kind     text   NOT NULL,
+  PRIMARY KEY (owner_id, id, kind),
+  UNIQUE (owner_id, seq),
+  FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind)
+);
+
 -- Acquire the owner lock after all hierarchy locks, including bulk tombstones.
 -- Concurrent commits serialize here. Bigint overflow aborts the whole commit.
 CREATE FUNCTION advance_owner_cursor() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  position_id bigint;
 BEGIN
   IF TG_OP = 'UPDATE' AND OLD.revision = NEW.revision THEN
     RETURN NULL;
   END IF;
   INSERT INTO owner_changes (owner_id, revision) VALUES (NEW.owner_id, 1)
-  ON CONFLICT (owner_id) DO UPDATE SET revision = owner_changes.revision + 1;
+  ON CONFLICT (owner_id) DO UPDATE SET revision = owner_changes.revision + 1
+  RETURNING revision INTO position_id;
+  INSERT INTO record_changes (owner_id, id, kind, seq)
+  VALUES (NEW.owner_id, NEW.id, NEW.kind, position_id)
+  ON CONFLICT (owner_id, id, kind) DO UPDATE SET seq = EXCLUDED.seq;
   RETURN NULL;
 END;
 $$;

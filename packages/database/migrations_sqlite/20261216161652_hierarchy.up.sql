@@ -430,14 +430,32 @@ CREATE TABLE owner_changes (
     revision INTEGER NOT NULL CHECK (revision > 0)
 ) STRICT;
 
+-- The latest committed position of each record, including tombstones.
+-- Coalesce revisions here and read metadata from records in the same statement.
+CREATE TABLE record_changes (
+    seq      INTEGER NOT NULL CHECK (seq > 0),
+    owner_id BLOB   NOT NULL,
+    id       BLOB   NOT NULL,
+    kind     TEXT   NOT NULL,
+    PRIMARY KEY (owner_id, id, kind),
+    UNIQUE (owner_id, seq),
+    FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind)
+) STRICT;
+
 CREATE TRIGGER owner_record_inserted AFTER INSERT ON records
 BEGIN
     INSERT INTO owner_changes (owner_id, revision) VALUES (NEW.owner_id, 1)
     ON CONFLICT (owner_id) DO UPDATE SET revision = revision + 1;
+    INSERT INTO record_changes (owner_id, id, kind, seq)
+    VALUES (NEW.owner_id, NEW.id, NEW.kind,
+            (SELECT revision FROM owner_changes WHERE owner_id = NEW.owner_id));
 END;
 
 CREATE TRIGGER owner_record_changed AFTER UPDATE OF revision ON records
 WHEN OLD.revision <> NEW.revision
 BEGIN
     UPDATE owner_changes SET revision = revision + 1 WHERE owner_id = NEW.owner_id;
+    UPDATE record_changes
+    SET seq = (SELECT revision FROM owner_changes WHERE owner_id = NEW.owner_id)
+    WHERE owner_id = NEW.owner_id AND id = NEW.id AND kind = NEW.kind;
 END;

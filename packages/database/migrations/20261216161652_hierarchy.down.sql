@@ -1,6 +1,7 @@
 DROP TABLE ai_providers;
 DROP TRIGGER advance_owner_cursor ON records;
 DROP FUNCTION advance_owner_cursor();
+DROP TABLE record_changes;
 DROP TABLE owner_changes;
 DROP TRIGGER forget_document ON records;
 DROP FUNCTION forget_document();
