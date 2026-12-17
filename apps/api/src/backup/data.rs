@@ -7,6 +7,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, value::RawValue};
 use uuid::{Uuid, Variant, Version};
 
+use crate::backup::fields::FieldIndex;
 use crate::backup::{AttachmentEntry, Manifest, Preview, PreviewError};
 
 pub(super) fn id(value: &str) -> Option<Uuid> {
@@ -41,6 +42,32 @@ pub(super) const COLLECTIONS: &[(&str, &[&str])] = &[
     (
         "fields",
         &["projectId", "title", "fieldType", "sortOrder", "unit"],
+    ),
+    (
+        "fieldOptions",
+        &[
+            "id",
+            "projectId",
+            "fieldId",
+            "fieldType",
+            "sortOrder",
+            "name",
+            "color",
+            "description",
+        ],
+    ),
+    (
+        "fieldIterations",
+        &[
+            "id",
+            "projectId",
+            "fieldId",
+            "fieldType",
+            "ordinal",
+            "firstDate",
+            "lastDate",
+            "durationDays",
+        ],
     ),
     (
         "views",
@@ -104,6 +131,8 @@ pub(super) const COLLECTIONS: &[(&str, &[&str])] = &[
             "textValue",
             "dateValue",
             "numberValue",
+            "optionId",
+            "iterationId",
         ],
     ),
     ("viewTaskOrder", &["projectId", "viewId", "taskId", "rank"]),
@@ -185,11 +214,11 @@ fn valid_field(collection: &str, key: &str, value: &Value) -> bool {
     match key {
         "title" | "name" => value.as_str().is_some_and(|s| !s.trim().is_empty()),
         "archived" => value.is_boolean(),
-        "size" | "sortOrder" => value.as_u64().is_some(),
+        "size" | "sortOrder" | "ordinal" | "durationDays" => value.as_u64().is_some(),
         "rank" => value.as_str().is_some_and(|s| s.parse::<i64>().is_ok()),
         "color" | "trackedMinutes" => value.is_null() || value.as_u64().is_some(),
         "estimatePoints" | "numberValue" => value.is_null() || value.is_number(),
-        "startDate" | "endDate" | "dueDate" | "dateValue" => {
+        "startDate" | "endDate" | "dueDate" | "dateValue" | "firstDate" | "lastDate" => {
             value.is_null()
                 || value.as_str().is_some_and(|s| {
                     s.parse::<jiff::civil::Date>()
@@ -207,11 +236,15 @@ struct State<'a> {
     files: BTreeMap<&'a str, &'a AttachmentEntry>,
     ids: HashSet<Uuid>,
     subtasks: u32,
+    fields: FieldIndex,
 }
 
 impl State<'_> {
     fn validate(&mut self, name: &str, keys: &[&str], Fields(row): Fields) -> Option<()> {
-        let record = !matches!(name, "fieldValues" | "viewTaskOrder" | "activity");
+        let record = !matches!(
+            name,
+            "fieldOptions" | "fieldIterations" | "fieldValues" | "viewTaskOrder" | "activity"
+        );
         let common = if record { RECORD } else { &[] };
         if row.len() != common.len() + keys.len()
             || !common.iter().chain(keys).all(|key| row.contains_key(*key))
@@ -221,8 +254,10 @@ impl State<'_> {
         for (key, value) in &row {
             if key == "id" || key.ends_with("Id") {
                 if value.is_null()
-                    && (matches!(key.as_str(), "parentId" | "goalId")
-                        || (name == "labels" && key == "projectId"))
+                    && (matches!(
+                        key.as_str(),
+                        "parentId" | "goalId" | "optionId" | "iterationId"
+                    ) || (name == "labels" && key == "projectId"))
                 {
                     continue;
                 }
@@ -236,6 +271,7 @@ impl State<'_> {
                 return None;
             }
         }
+        self.fields.record(name, &row)?;
         if name == "tasks" && !row["parentId"].is_null() {
             self.subtasks += 1;
         }
@@ -296,28 +332,31 @@ impl<'de> Visitor<'de> for Collections<'_, '_> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        let mut seen = HashSet::new();
+        // Borrow collection slices and validate in dependency order regardless
+        // of object key order. Do not retain a parsed copy of the whole account.
+        let mut collections = BTreeMap::new();
         while let Some(name) = map.next_key::<String>()? {
-            let (_, keys) = COLLECTIONS
-                .iter()
-                .find(|(key, _)| *key == name)
-                .ok_or_else(|| A::Error::custom("unknown collection"))?;
-            if !seen.insert(name.clone()) {
-                return Err(A::Error::custom("duplicate collection"));
+            if !self.expected.contains_key(&name) {
+                return Err(A::Error::custom("unknown collection"));
             }
             let raw = map.next_value::<&RawValue>()?;
+            if collections.insert(name, raw).is_some() {
+                return Err(A::Error::custom("duplicate collection"));
+            }
+        }
+        for &(name, keys) in COLLECTIONS {
+            let raw = collections
+                .get(name)
+                .ok_or_else(|| A::Error::custom("missing collection"))?;
             let mut parser = serde_json::Deserializer::from_str(raw.get());
             parser
                 .deserialize_seq(Rows {
-                    name: &name,
+                    name,
                     keys,
-                    expected: self.expected[&name],
+                    expected: self.expected[name],
                     state: self.state,
                 })
                 .map_err(A::Error::custom)?;
-        }
-        if seen.len() != COLLECTIONS.len() {
-            return Err(A::Error::custom("missing collection"));
         }
         Ok(())
     }
@@ -347,6 +386,7 @@ pub(super) fn check<'a>(
         files,
         ids: HashSet::new(),
         subtasks: 0,
+        fields: FieldIndex::default(),
     };
     let mut parser = serde_json::Deserializer::from_slice(bytes);
     parser

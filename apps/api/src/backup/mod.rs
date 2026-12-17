@@ -2,6 +2,7 @@
 //! No entry is extracted and errors never carry file names or uploaded data.
 
 mod data;
+mod fields;
 mod reader;
 #[cfg(test)]
 mod tests;

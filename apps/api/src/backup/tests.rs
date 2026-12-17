@@ -152,3 +152,95 @@ fn verifies_actual_file_bytes_and_metadata_against_both_json_entries() {
     rows["attachments"][0]["sha256"] = wrong["sha256"].clone();
     assert_eq!(check(&rows, &wrong), Err(PreviewError::Integrity));
 }
+
+fn key(n: u8) -> String {
+    format!("018d0000-0000-7000-8000-{n:012}")
+}
+
+fn scoped_fields() -> Value {
+    let mut rows = empty();
+    let date = "2024-02-01T00:00:00Z";
+    rows["projects"] = json!([{
+        "id":key(1),"createdAt":date,"updatedAt":date,"revision":"1",
+        "title":"Garden","goalId":null,"shortDescription":"","readme":"","icon":"","color":null,
+        "startDate":null,"endDate":null,"archived":false,"status":"open"
+    }]);
+    rows["tasks"] = json!([{
+        "id":key(2),"createdAt":date,"updatedAt":date,"revision":"1",
+        "projectId":key(1),"parentId":null,"title":"Test","description":"","status":"todo",
+        "priority":"medium","sortOrder":0,"startDate":null,"dueDate":null,"estimatePoints":null,"trackedMinutes":null
+    }]);
+    let field = |n, kind: &str| {
+        json!({
+            "id":key(n),"createdAt":date,"updatedAt":date,"revision":"1",
+            "projectId":key(1),"fieldType":kind,"title":kind,"sortOrder":n,"unit":null
+        })
+    };
+    rows["fields"] = json!([
+        field(3, "single_select"),
+        field(4, "single_select"),
+        field(5, "iteration")
+    ]);
+    let option = |n, field, order| {
+        json!({
+            "id":key(n),"projectId":key(1),"fieldId":key(field),"fieldType":"single_select",
+            "sortOrder":order,"name":format!("Option {n}"),"color":255,"description":""
+        })
+    };
+    rows["fieldOptions"] = json!([option(6, 3, 0), option(7, 3, 1), option(8, 4, 0)]);
+    let cycle = |n, ordinal, start: &str, end: &str| {
+        json!({
+            "id":key(n),"projectId":key(1),"fieldId":key(5),"fieldType":"iteration",
+            "ordinal":ordinal,"firstDate":start,"lastDate":end,"durationDays":2
+        })
+    };
+    rows["fieldIterations"] = json!([
+        cycle(9, 1, "2024-02-28", "2024-02-29"),
+        cycle(10, 2, "2024-03-02", "2024-03-03")
+    ]);
+    rows["fieldValues"] = json!([
+        {"projectId":key(1),"taskId":key(2),"fieldId":key(3),"fieldType":"single_select",
+         "textValue":null,"dateValue":null,"numberValue":null,"optionId":key(7),"iterationId":null},
+        {"projectId":key(1),"taskId":key(2),"fieldId":key(5),"fieldType":"iteration",
+         "textValue":null,"dateValue":null,"numberValue":null,"optionId":null,"iterationId":key(9)}
+    ]);
+    rows
+}
+
+#[test]
+fn choices_and_iterations_must_belong_to_the_exported_project_and_field() {
+    let original = scoped_fields();
+    let check = |data: &Value| preview(Cursor::new(package(data, |_| {}, None)));
+    assert_eq!(check(&original).unwrap().tasks, 1);
+    for (path, value) in [
+        ("/fieldOptions", json!([])),
+        ("/fieldOptions/1/sortOrder", json!(0)),
+        ("/fieldOptions/1/projectId", json!(key(14))),
+        ("/fieldValues/0/optionId", json!(key(8))),
+        ("/fieldValues/0/textValue", json!("unexpected")),
+        ("/fieldValues/1/iterationId", json!(key(7))),
+        ("/fieldIterations/0/ordinal", json!(0)),
+        ("/fieldIterations/0/firstDate", json!("2023-02-29")),
+        ("/fieldIterations/0/durationDays", json!(1)),
+        ("/fieldIterations/1/ordinal", json!(3)),
+        ("/fieldIterations/1/firstDate", json!("2024-02-29")),
+        ("/tasks/0/projectId", json!(key(14))),
+    ] {
+        let mut rows = original.clone();
+        *rows.pointer_mut(path).unwrap() = value;
+        assert_eq!(check(&rows), Err(PreviewError::Data), "{path}");
+    }
+    let mut overlap = original.clone();
+    overlap["fieldIterations"][1]["firstDate"] = json!("2024-02-29");
+    overlap["fieldIterations"][1]["lastDate"] = json!("2024-03-01");
+    assert_eq!(check(&overlap), Err(PreviewError::Data));
+    let mut foreign = original.clone();
+    foreign["fieldOptions"][0]["ownerId"] = json!(key(15));
+    assert_eq!(check(&foreign), Err(PreviewError::Data));
+    let mut rows = original;
+    rows["fieldValues"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("optionId");
+    assert_eq!(check(&rows), Err(PreviewError::Data));
+}
