@@ -21,7 +21,8 @@ final class Server {
         ME("/auth/me", false, true),
         LOGOUT("/auth/logout", true, true),
         PROJECTS("/v1/projects", false, true),
-        TASKS("/v1/projects", false, true);
+        TASKS("/v1/projects", false, true),
+        TASK("/v1/projects", false, true);
 
         final String path;
         final boolean post;
@@ -63,13 +64,19 @@ final class Server {
         }
     }
 
+    private static String id(String value) throws Failure {
+        if (value == null || !UUID.fromString(value).toString().equals(value))
+            throw new Failure("INVALID");
+        return value;
+    }
+
+    private static String tasks(Route route, String project) throws Failure {
+        return route.path + "/" + id(project) + "/tasks";
+    }
+
     URL url(Route route, String project, int offset) throws IOException {
-        String path = route.path;
-        if (route == Route.TASKS) {
-            if (project == null || !UUID.fromString(project).toString().equals(project))
-                throw new Failure("PROJECT");
-            path += "/" + project + "/tasks";
-        }
+        if (route == Route.TASK) throw new Failure("INVALID");
+        String path = route == Route.TASKS ? tasks(route, project) : route.path;
         if (route == Route.PROJECTS || route == Route.TASKS) {
             if (offset < 0) throw new Failure("PAGE");
             path += "?limit=20&offset=" + offset;
@@ -81,7 +88,43 @@ final class Server {
             throws IOException {
         if (route.authenticated != (session != null) || route.post != (body != null))
             throw new Failure("INVALID");
-        HttpsURLConnection http = (HttpsURLConnection) url(route, project, offset).openConnection();
+        return send(url(route, project, offset), route, session, body, null).body;
+    }
+
+    static String tag(String revision) throws Failure {
+        if (!revision.matches("[1-9][0-9]{0,18}")
+                || (revision.length() == 19 && revision.compareTo("9223372036854775807") > 0))
+            throw new Failure("INVALID");
+        return "\"" + revision + "\"";
+    }
+
+    static final class Reply {
+        final String body;
+        private final String etag;
+
+        Reply(String body, String etag) {
+            this.body = body;
+            this.etag = etag;
+        }
+
+        void check(String revision) throws Failure {
+            if (!tag(revision).equals(etag)) throw new Failure("RESPONSE");
+        }
+    }
+
+    Reply task(Session session, String project, String task, String revision, String status)
+            throws IOException {
+        if (session == null || (revision == null) != (status == null))
+            throw new Failure("INVALID");
+        URL target = URI.create(origin + "/api" + tasks(Route.TASK, project) + "/" + id(task)).toURL();
+        if (status == null) return send(target, Route.TASK, session, null, null);
+        if (!status.matches("todo|inProgress|done")) throw new Failure("INVALID");
+        return send(target, Route.TASK, session, "{\"status\":\"" + status + "\"}", tag(revision));
+    }
+
+    private Reply send(URL target, Route route, Session session, String body, String condition)
+            throws IOException {
+        HttpsURLConnection http = (HttpsURLConnection) target.openConnection();
         try {
             http.setInstanceFollowRedirects(false);
             http.setUseCaches(false);
@@ -96,7 +139,8 @@ final class Server {
             if (body != null) {
                 byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
                 http.setDoOutput(true);
-                http.setRequestMethod("POST");
+                http.setRequestMethod(condition == null ? "POST" : "PATCH");
+                if (condition != null) http.setRequestProperty("If-Match", condition);
                 http.setRequestProperty("Content-Type", "application/json");
                 http.setFixedLengthStreamingMode(bytes.length);
                 try (OutputStream output = http.getOutputStream()) {
@@ -106,7 +150,9 @@ final class Server {
             int status = http.getResponseCode();
             if (status == 401 || status == 403)
                 throw new Failure(session == null ? "CREDENTIALS" : "DENIED");
-            if (route == Route.LOGOUT && status == 204) return "";
+            if (route == Route.LOGOUT && status == 204) return new Reply("", null);
+            if (route == Route.TASK && status == 404) throw new Failure("MISSING");
+            if (condition != null && (status == 409 || status == 412)) throw new Failure("CONFLICT");
             if (route == Route.FINISH && status == 202) throw new Failure("MFA");
             if (status == 429) throw new Failure("RATE");
             if (status != 200 || route == Route.LOGOUT) throw new Failure("RESPONSE");
@@ -114,7 +160,8 @@ final class Server {
                 session.check(origin, http.getHeaderField("X-Milestones-Owner"));
             boolean page = route == Route.PROJECTS || route == Route.TASKS;
             try (InputStream input = http.getInputStream()) {
-                return read(input, page ? 2 * 1024 * 1024 : 32768);
+                int limit = page ? 2 * 1024 * 1024 : route == Route.TASK ? 128 * 1024 : 32768;
+                return new Reply(read(input, limit), route == Route.TASK ? http.getHeaderField("ETag") : null);
             }
         } finally {
             http.disconnect();

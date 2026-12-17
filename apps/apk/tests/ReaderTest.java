@@ -1,7 +1,9 @@
 package app.milestones;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URL;
 import java.net.URLStreamHandler;
 import java.security.cert.Certificate;
@@ -18,7 +20,11 @@ public final class ReaderTest {
     private static Fake connection;
 
     private static final class Fake extends HttpsURLConnection {
+        final ByteArrayOutputStream output = new ByteArrayOutputStream();
         Fake(URL url) { super(url); }
+        // Capture the Android method without relying on the desktop JDK's method allowlist.
+        public void setRequestMethod(String value) { method = value; }
+        public OutputStream getOutputStream() { return output; }
         public void connect() {}
         public void disconnect() {}
         public boolean usingProxy() { return false; }
@@ -26,6 +32,7 @@ public final class ReaderTest {
         public Certificate[] getLocalCertificates() { throw new AssertionError(); }
         public Certificate[] getServerCertificates() { throw new AssertionError(); }
         public String getHeaderField(String key) {
+            if (key.equals("ETag")) return "\"9007199254740994\"";
             assert key.equals("X-Milestones-Owner");
             return owner;
         }
@@ -45,6 +52,53 @@ public final class ReaderTest {
         } catch (Server.Failure | IllegalArgumentException expected) {
             assert !expected.toString().contains(TOKEN);
         }
+    }
+
+    private static void taskRequests(Server server, Session session, String project) throws Exception {
+        String task = UUID.randomUUID().toString();
+        String path = ORIGIN + "/api/v1/projects/" + project + "/tasks/" + task;
+        String revision = "9007199254740993";
+        rejects(() -> server.task(null, project, task, revision, "done"));
+        rejects(() -> server.task(session, "../login", task, revision, "done"));
+        rejects(() -> server.task(session, project, task + "/subtasks", revision, "done"));
+        rejects(() -> server.task(session, project, task, null, "done"));
+        rejects(() -> server.task(session, project, task, revision, null));
+        rejects(() -> server.task(session, project, task, revision, "done\",\"title\":\"new"));
+        rejects(() -> server.request(Server.Route.TASK, session, null, project, 0));
+        for (String invalid : new String[]{"", "0", "01", "-1", "*", "1\r\nHeader",
+                "\"1\"", "9223372036854775808"}) {
+            rejects(() -> server.task(session, project, task, invalid, "done"));
+        }
+        assert Server.tag("9223372036854775807").equals("\"9223372036854775807\"");
+        server.task(session, project, task, null, null);
+        assert connection.getURL().toString().equals(path);
+        assert connection.getRequestMethod().equals("GET");
+        assert connection.getRequestProperty("If-Match") == null;
+        assert connection.output.size() == 0;
+        for (String value : new String[]{"todo", "inProgress", "done"}) {
+            Server.Reply reply = server.task(session, project, task, revision, value);
+            reply.check("9007199254740994");
+            rejects(() -> reply.check(revision));
+            assert connection.getURL().toString().equals(path);
+            assert !connection.getInstanceFollowRedirects() && !connection.getUseCaches();
+            assert connection.getRequestMethod().equals("PATCH");
+            assert connection.getRequestProperty("If-Match").equals("\"9007199254740993\"");
+            assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+            assert connection.getRequestProperty("Content-Type").equals("application/json");
+            assert connection.output.toString("UTF-8").equals("{\"status\":\"" + value + "\"}");
+        }
+        rejects(() -> new Server.Reply("{}", null).check(revision));
+        rejects(() -> new Server.Reply("{}", "W/" + Server.tag(revision)).check(revision));
+        for (int failure : new int[]{409, 412}) {
+            status = failure;
+            try {
+                server.task(session, project, task, revision, "done");
+                throw new AssertionError("accepted stale status");
+            } catch (Server.Failure conflict) {
+                assert conflict.code.equals("CONFLICT");
+            }
+        }
+        status = 200;
     }
 
     public static void main(String[] args) throws Exception {
@@ -86,6 +140,7 @@ public final class ReaderTest {
             assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
             assert !connection.getURL().toString().contains(TOKEN);
         }
+        taskRequests(server, session, id);
         owner = id;
         rejects(() -> server.request(Server.Route.PROJECTS, session, null, null, 0));
         owner = null;
