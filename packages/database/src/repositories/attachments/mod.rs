@@ -2,6 +2,7 @@
 //! the work path. Project and work deletions already hold a conflicting record lock
 //! through their descendant cascades. SQLite reserves its writer before either read.
 
+mod quota;
 mod sql;
 
 use async_trait::async_trait;
@@ -13,6 +14,8 @@ use milestones_core::{
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
 
+pub use crate::repositories::attachments::quota::ATTACHMENT_QUOTA_EXCEEDED;
+pub(super) use crate::repositories::attachments::quota::AttachmentQuota;
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::{stale, validate_create, validate_save};
 use crate::repositories::work_scope::{TARGET, scoped};
@@ -98,11 +101,20 @@ macro_rules! attachment_repository {
         #[derive(Clone, Debug)]
         pub struct $name {
             pool: Pool<$db>,
+            owner_max_bytes: Option<u64>,
         }
 
         impl $name {
             pub fn new(pool: Pool<$db>) -> Self {
-                Self { pool }
+                Self {
+                    pool,
+                    owner_max_bytes: None,
+                }
+            }
+
+            pub fn with_owner_max_bytes(mut self, limit: Option<u64>) -> Self {
+                self.owner_max_bytes = limit;
+                self
             }
 
             async fn begin(
@@ -110,11 +122,18 @@ macro_rules! attachment_repository {
                 owner: Uuid,
                 scope: WorkScope,
                 item: &Attachment,
+                previous: Option<Uuid>,
             ) -> DomainResult<Transaction<'static, $db>> {
                 if scope.target() != item.target() {
                     return Err(missing(scope));
                 }
                 let mut tx = self.pool.begin_write(owner).await.map_err(write_error)?;
+                if let Some(limit) = self.owner_max_bytes
+                    && !item.record().is_deleted()
+                {
+                    tx.check_quota(owner, limit, item.byte_size(), previous)
+                        .await?;
+                }
                 sqlx::query(concat!(
                     "SELECT id FROM records WHERE owner_id = $1 AND id = $2
                      AND kind = 'project' AND deleted_at IS NULL ",
@@ -175,7 +194,7 @@ macro_rules! attachment_repository {
                 item: &Attachment,
             ) -> DomainResult<()> {
                 validate_create(owner, item.record(), "attachment")?;
-                let mut tx = self.begin(owner, scope, item).await?;
+                let mut tx = self.begin(owner, scope, item, None).await?;
                 Self::reserve(&mut tx, item.file_id()).await?;
                 sqlx::query(sql::INSERT_RECORD)
                     .bind(item.id())
@@ -243,7 +262,7 @@ macro_rules! attachment_repository {
             ) -> DomainResult<()> {
                 let record = item.record();
                 validate_save(edit, record, "attachment")?;
-                let mut tx = self.begin(edit.owner, scope, item).await?;
+                let mut tx = self.begin(edit.owner, scope, item, Some(edit.id)).await?;
                 let changed = sqlx::query(sql::UPDATE_RECORD)
                     .bind(edit.at.as_microsecond())
                     .bind(record.deleted_at().map(|at| at.as_microsecond()))

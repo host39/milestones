@@ -4,6 +4,7 @@ use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use futures_util::StreamExt;
 use jiff::Timestamp;
 use milestones_core::{Attachment, AttachmentFields, DomainError, WorkScope};
+use milestones_database::repositories::ATTACHMENT_QUOTA_EXCEEDED;
 use milestones_middleware::HttpError;
 use multer::{Constraints, Error, Multipart, SizeLimit};
 use tokio::fs::File;
@@ -119,7 +120,7 @@ pub async fn upload(
     scope: WorkScope,
     request: Request,
 ) -> Result<Attachment, HttpError> {
-    let storage = storage(state)?;
+    let (storage, metadata) = storage(state)?;
     // Only this handler consumes a raw body. Multipart enforces both limits while
     // reading frames, independently of Content-Length or the shared JSON limit.
     let limit = state.config.attachment_max_bytes;
@@ -152,12 +153,19 @@ pub async fn upload(
         }
     };
     upload.sync(file).await?;
-    // Even an error here can mean COMMIT succeeded. Leave the bytes to reconciliation.
-    let item = storage
-        .metadata
+    let item = match metadata
         .create(owner, scope, Some(upload.id), Timestamp::now(), fields)
         .await
-        .map_err(|error| error.with_field("fileName"))?;
+    {
+        Ok(item) => item,
+        // Quota rejection precedes all metadata writes. Other errors can
+        // include an uncertain COMMIT and must leave bytes for reconciliation.
+        Err(error) if error.code() == ATTACHMENT_QUOTA_EXCEEDED => {
+            upload.discard().await;
+            return Err(error.into());
+        }
+        Err(error) => return Err(error.with_field("fileName").into()),
+    };
     upload.publish().await?;
     Ok(item)
 }

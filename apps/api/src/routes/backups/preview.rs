@@ -18,7 +18,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::backup::{self, MAX_BYTES, PreviewError};
-use crate::config::AppState;
+use crate::config::{AppConfig, AppState};
 use crate::routes::backups::exporter;
 use crate::storage::backups::Exporter;
 
@@ -171,7 +171,7 @@ async fn preview(
         (status = 409, description = "Overlapping record identities", body = ErrorResponse),
         (status = 413, description = "Merge exceeds size limits", body = ErrorResponse),
         (status = 415, description = "Expected application/zip", body = ErrorResponse),
-        (status = 422, description = "Unsupported backup content", body = ErrorResponse),
+        (status = 422, description = "Unsupported backup content or attachment storage limit exceeded", body = ErrorResponse),
         (status = 429, description = "Backup upload already in progress", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse),
         (status = 503, description = "Storage disabled", body = ErrorResponse)
@@ -186,14 +186,7 @@ async fn merge(
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let exporter = exporter(&state, query)?;
     let input = plain(exporter, request).await?;
-    apply(
-        exporter,
-        state.config.attachment_max_bytes,
-        caller,
-        peer,
-        input,
-    )
-    .await
+    apply(exporter, &state.config, caller, peer, input).await
 }
 
 struct Upload {
@@ -211,12 +204,12 @@ async fn plain(exporter: &Exporter, request: Request) -> Result<Upload, HttpErro
 // staging, observed peer and conflict handling apply to both transport formats.
 async fn apply(
     exporter: &Exporter,
-    attachment_limit: u64,
+    config: &AppConfig,
     caller: Caller,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     input: Upload,
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
-    let mut restore = exporter.restore(caller.user_id, attachment_limit);
+    let mut restore = exporter.restore(caller.user_id, config.attachment_max_bytes);
     let ((result, plan, restore), _permit) = verify(input, move |file| {
         let (counts, plan) =
             backup::merge::plan(file, caller.user_id, |id, size| restore.stage(id, size))?;
@@ -224,7 +217,15 @@ async fn apply(
     })
     .await?;
     let peer = peer.map(|Extension(ConnectInfo(address))| address.ip());
-    if !restore.apply(&exporter.repository, &plan, peer).await? {
+    if !restore
+        .apply(
+            &exporter.repository,
+            &plan,
+            peer,
+            config.attachment_owner_max_bytes,
+        )
+        .await?
+    {
         return Err(HttpError::Status {
             status: StatusCode::CONFLICT,
             code: "BACKUP_CONFLICT",

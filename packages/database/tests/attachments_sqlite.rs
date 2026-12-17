@@ -682,3 +682,98 @@ async fn sqlite_attachment_saves_check_the_exact_file_read() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn owner_quota_charges_live_growth_and_releases_cascaded_bytes() -> TestResult {
+    let pool = database().await?;
+    let service = Services::new(&pool);
+    let row = service.hierarchy(OWNER).await?;
+    let other = service.hierarchy(OWNER).await?;
+    let foreign = service.hierarchy(OTHER_OWNER).await?;
+    let limited = |limit| {
+        AttachmentService::new(Arc::new(
+            SqliteAttachmentRepository::new(pool.clone()).with_owner_max_bytes(Some(limit)),
+        ))
+    };
+    let files = limited(5);
+    let sized = |byte_size| AttachmentFields {
+        byte_size,
+        ..file("report")
+    };
+    let first = files.create(OWNER, row.leaf, None, at(3), sized(3)).await?;
+    files
+        .create(OTHER_OWNER, foreign.task, None, at(3), sized(5))
+        .await?;
+    let second = files
+        .create(OWNER, other.task, None, at(4), sized(2))
+        .await?;
+    let rejected = files
+        .update(other.task, edit(second.record(), 5), sized(3))
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.code(), "ATTACHMENT_QUOTA_EXCEEDED");
+    assert_eq!(files.get(OWNER, other.task, second.id()).await?, second);
+    let reduced_limit = limited(2);
+    let renamed = reduced_limit
+        .rename(row.leaf, edit(first.record(), 5), "renamed".into())
+        .await?;
+    reduced_limit
+        .update(row.leaf, edit(renamed.record(), 6), sized(2))
+        .await?;
+    let rejected = files
+        .create(OWNER, other.leaf, None, at(7), sized(2))
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.code(), "ATTACHMENT_QUOTA_EXCEEDED");
+    service.delete_work(row.task, 8).await?;
+    files
+        .create(OWNER, other.leaf, None, at(9), sized(3))
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn owner_quota_fails_closed_on_existing_sum_overflow() -> TestResult {
+    let pool = database().await?;
+    let service = Services::new(&pool);
+    let row = service.hierarchy(OWNER).await?;
+    for byte_size in [i64::MAX as u64, 1] {
+        service
+            .attachments
+            .create(
+                OWNER,
+                row.task,
+                None,
+                at(3),
+                AttachmentFields {
+                    byte_size,
+                    ..file("old")
+                },
+            )
+            .await?;
+    }
+    let files = AttachmentService::new(Arc::new(
+        SqliteAttachmentRepository::new(pool.clone()).with_owner_max_bytes(Some(5)),
+    ));
+    let rejected = files
+        .create(
+            OWNER,
+            row.task,
+            None,
+            at(4),
+            AttachmentFields {
+                byte_size: 1,
+                ..file("new")
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.code(), "INTERNAL_ERROR");
+    assert_eq!(
+        query_scalar::<_, i64>("SELECT COUNT(*) FROM attachments")
+            .fetch_one(&pool)
+            .await?,
+        2
+    );
+    Ok(())
+}

@@ -13,7 +13,7 @@ use milestones_contracts::{
     AttachmentDto, DetailsResponse, ErrorResponse, ListResponse, PatchAttachmentRequest,
     attachment::UploadAttachment,
 };
-use milestones_core::{Attachment, DomainError, WorkScope};
+use milestones_core::{Attachment, AttachmentService, DomainError, WorkScope};
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::io::AsyncReadExt;
@@ -34,12 +34,16 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(download_subtask, rename_subtask, delete_subtask))
 }
 
-fn storage(state: &AppState) -> Result<&LocalAttachments, HttpError> {
-    state.attachments.as_deref().ok_or(HttpError::Status {
+fn storage(state: &AppState) -> Result<(&LocalAttachments, AttachmentService), HttpError> {
+    let storage = state.attachments.as_deref().ok_or(HttpError::Status {
         status: StatusCode::SERVICE_UNAVAILABLE,
         message: "Attachment storage is unavailable.",
         code: "ATTACHMENTS_UNAVAILABLE",
-    })
+    })?;
+    Ok((
+        storage,
+        storage.metadata(state.config.attachment_owner_max_bytes),
+    ))
 }
 
 fn validate_name(name: &str) -> Result<(), HttpError> {
@@ -88,8 +92,8 @@ async fn download(
     scope: WorkScope,
     id: Uuid,
 ) -> Result<impl IntoResponse, HttpError> {
-    let storage = storage(&state)?;
-    let item = storage.metadata.get(owner, scope, id).await?;
+    let (storage, metadata) = storage(&state)?;
+    let item = metadata.get(owner, scope, id).await?;
     let file = storage.read(&item).await?;
     let bytes = stream::try_unfold(file, |mut file| async move {
         let mut buffer = Vec::with_capacity(64 * 1024);
@@ -138,7 +142,8 @@ macro_rules! attachment_routes {
         ) -> Result<Json<ListResponse<AttachmentDto>>, HttpError> {
             let Query(page) = query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
             let scope = ids.scope();
-            let page = storage(&state)?.metadata.list(caller.user_id, scope, page.options()?).await?;
+            let (_, metadata) = storage(&state)?;
+            let page = metadata.list(caller.user_id, scope, page.options()?).await?;
             Ok(Json(ListResponse {
                 items: page.items.iter().map(|item| dto(scope, item)).collect(),
                 total: page.total,
@@ -157,6 +162,7 @@ macro_rules! attachment_routes {
                 (status = 404, description = "Work item not found", body = ErrorResponse),
                 (status = 413, description = "Upload too large", body = ErrorResponse),
                 (status = 415, description = "Multipart form required", body = ErrorResponse),
+                (status = 422, description = "Attachment storage limit exceeded", body = ErrorResponse),
                 (status = 500, description = "Server error", body = ErrorResponse),
                 (status = 503, description = "Storage disabled", body = ErrorResponse)
             )
@@ -226,7 +232,8 @@ macro_rules! attachment_routes {
             let scope = ids.scope();
             let edit = condition.edit(caller.user_id, id);
             validate_name(&input.file_name)?;
-            let item = storage(&state)?.metadata.rename(scope, edit, input.file_name).await
+            let (_, metadata) = storage(&state)?;
+            let item = metadata.rename(scope, edit, input.file_name).await
                 .map_err(|error| error.with_field("fileName"))?;
             let data = dto(scope, &item);
             let etag = format!("\"{}\"", data.revision);
@@ -257,8 +264,8 @@ macro_rules! attachment_routes {
             AttachmentId(id): AttachmentId,
             condition: IfMatch,
         ) -> Result<StatusCode, HttpError> {
-            let storage = storage(&state)?;
-            let file_id = storage.metadata.delete(ids.scope(), condition.edit(caller.user_id, id)).await?;
+            let (storage, metadata) = storage(&state)?;
+            let file_id = metadata.delete(ids.scope(), condition.edit(caller.user_id, id)).await?;
             storage.remove(caller.user_id, file_id).await;
             Ok(StatusCode::NO_CONTENT)
         }

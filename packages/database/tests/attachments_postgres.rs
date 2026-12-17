@@ -3,6 +3,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use jiff::Timestamp;
 use milestones_core::{
@@ -14,6 +15,7 @@ use milestones_database::repositories::{
     PgAttachmentRepository, PgGoalRepository, PgProjectRepository, PgWorkRepository,
 };
 use sqlx::{PgPool, query, query_as};
+use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
 use crate::common::{TestResult, owners};
@@ -352,5 +354,70 @@ async fn changing_only_the_file_key_invalidates_inflight_edits(pool: PgPool) -> 
     assert_eq!(current.file_name(), "original");
     assert_eq!(current.file_id(), key);
     assert_eq!(files.delete(task, change).await?, key);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn owner_quota_serializes_growth_across_projects_only_for_that_owner(
+    pool: PgPool,
+) -> TestResult {
+    let (owner, other) = owners(&pool).await?;
+    let first = fixture(&pool, owner).await?.task;
+    let second = fixture(&pool, owner).await?.leaf;
+    let foreign = fixture(&pool, other).await?.task;
+    let files = AttachmentService::new(Arc::new(
+        PgAttachmentRepository::new(pool.clone()).with_owner_max_bytes(Some(7)),
+    ));
+    let sized = |byte_size| AttachmentFields {
+        byte_size,
+        ..fields("notes")
+    };
+    let mut gate = pool.begin().await?;
+    query("SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))")
+        .bind(i32::from_be_bytes(*b"mquo"))
+        .bind(owner)
+        .execute(&mut *gate)
+        .await?;
+    // Start both admissions before either can publish. A different owner
+    // must still be able to consume its full allowance while the gate is held.
+    let release = async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks w WHERE locktype='advisory'
+                 AND mode='ExclusiveLock' AND NOT granted
+                 AND pg_backend_pid() = ANY(pg_blocking_pids(w.pid))
+                 AND EXISTS (SELECT FROM pg_locks held WHERE held.pid=w.pid
+                     AND held.locktype='advisory' AND held.granted AND held.mode='ShareLock')",
+            )
+            .fetch_one(&mut *gate)
+            .await?;
+            if waiting == 2 {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        files.create(other, foreign, None, at(3), sized(7)).await?;
+        gate.rollback().await?;
+        Ok::<_, milestones_core::BoxError>(())
+    };
+    let (left, right, released) = timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            files.create(owner, first, None, at(3), sized(4)),
+            files.create(owner, second, None, at(3), sized(4)),
+            release
+        )
+    })
+    .await?;
+    released?;
+    let (scope, winner, rejected) = match (left, right) {
+        (Ok(file), Err(err)) => (first, file, err),
+        (Err(err), Ok(file)) => (second, file, err),
+        result => panic!("expected one winner: {result:?}"),
+    };
+    assert_eq!(rejected.code(), "ATTACHMENT_QUOTA_EXCEEDED");
+    files.create(owner, second, None, at(4), sized(3)).await?;
+    files.delete(scope, edit(winner.record(), 5)).await?;
+    files.create(owner, first, None, at(6), sized(4)).await?;
     Ok(())
 }

@@ -84,6 +84,7 @@ impl Restore {
         repository: &PgBackupRepository,
         plan: &PreparedMerge,
         peer: Option<IpAddr>,
+        owner_max_bytes: Option<u64>,
     ) -> DomainResult<bool> {
         if self.files.is_empty() {
             return repository.merge(plan, peer).await;
@@ -96,7 +97,10 @@ impl Restore {
                 return Ok(false);
             }
         }
-        let Some(tx) = repository.reserve_merge(plan, peer).await? else {
+        let Some(tx) = repository
+            .reserve_merge(plan, peer, owner_max_bytes)
+            .await?
+        else {
             return Ok(false);
         };
         let handoff = blocking(move || {

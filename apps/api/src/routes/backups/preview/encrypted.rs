@@ -264,7 +264,7 @@ async fn encrypted(
         (status = 409, description = "Overlapping record identities", body = ErrorResponse),
         (status = 413, description = "Merge exceeds size limits", body = ErrorResponse),
         (status = 415, description = "Expected multipart/form-data", body = ErrorResponse),
-        (status = 422, description = "Unsupported backup content", body = ErrorResponse),
+        (status = 422, description = "Unsupported backup content or attachment storage limit exceeded", body = ErrorResponse),
         (status = 429, description = "Backup processing busy", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse),
         (status = 503, description = "Storage disabled", body = ErrorResponse)
@@ -279,14 +279,7 @@ async fn merge(
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let exporter = exporter(&state, query)?;
     let input = authenticated(exporter, request).await?;
-    preview::apply(
-        exporter,
-        state.config.attachment_max_bytes,
-        caller,
-        peer,
-        input,
-    )
-    .await
+    preview::apply(exporter, &state.config, caller, peer, input).await
 }
 
 async fn authenticated(
