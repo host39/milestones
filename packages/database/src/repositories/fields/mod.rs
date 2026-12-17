@@ -209,7 +209,7 @@ macro_rules! field_repository {
                 Ok((tx, header))
             }
 
-            async fn load_field(
+            pub(crate) async fn load_field(
                 tx: &mut Transaction<'_, $db>,
                 owner: Uuid,
                 project: Uuid,
@@ -505,12 +505,20 @@ macro_rules! field_repository {
                 project: Uuid,
                 id: Uuid,
             ) -> DomainResult<(ProjectField, Vec<FieldOption>, HashSet<Uuid>)> {
-                let field=Self::load_field(tx,owner,project,id).await?;
+                let field = Self::load_field(tx, owner, project, id).await?;
+                let (options, used) = Self::field_options_in(tx, &field).await?;
+                Ok((field, options, used))
+            }
+
+            pub(crate) async fn field_options_in(
+                tx: &mut Transaction<'_, $db>,
+                field: &ProjectField,
+            ) -> DomainResult<(Vec<FieldOption>, HashSet<Uuid>)> {
                 field.require_options()?;
                 let rows = sqlx::query_as::<_, OptionRow>(sql::OPTIONS)
-                    .bind(owner)
-                    .bind(project)
-                    .bind(id)
+                    .bind(field.record().owner())
+                    .bind(field.project_id())
+                    .bind(field.id())
                     .fetch_all(&mut **tx)
                     .await
                     .map_err(write_error)?;
@@ -529,7 +537,7 @@ macro_rules! field_repository {
                             .ok_or_else(|| invalid("color"))?,
                     });
                 }
-                Ok((field, options, used))
+                Ok((options, used))
             }
 
             async fn advance(

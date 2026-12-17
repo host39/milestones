@@ -1,6 +1,6 @@
 use axum::Router;
 use axum::http::StatusCode;
-use axum::http::header::{ETAG, LOCATION};
+use axum::http::header::{CACHE_CONTROL, ETAG, LOCATION};
 use milestones_database::DbPool;
 use milestones_middleware::VIEW_REVISION_HEADER;
 use serde_json::{Value, json};
@@ -429,10 +429,14 @@ async fn roadmap_date_sources_patch_independently(pool: DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn custom_board_column_move_updates_order_and_field_without_changing_status(pool: DbPool) {
-    let (router, user, _) = sessions(pool).await;
+    let (router, user, admin) = sessions(pool).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&admin, "token"),
     };
     let project = project(&owner).await;
     let (field, created) = create_item(
@@ -448,12 +452,14 @@ async fn custom_board_column_move_updates_order_and_field_without_changing_statu
             &format!("{field}/options"),
             Some(FIRST),
             json!({
-                "options":[{"name":"Review","color":[255,0,0],"description":""}]
+                "options":[{"name":"Review","color":[255,0,0],"description":""},
+                           {"name":"Later","color":[0,0,0],"description":""}]
             }),
         )
         .await;
     assert_eq!(options.status, StatusCode::OK);
-    let option = &options.body["data"]["options"][0]["id"];
+    let choices = &options.body["data"]["options"];
+    let option = &choices[0]["id"];
     let field_id = data(&created, "id");
     let (task, created) = create_item(
         &owner,
@@ -470,20 +476,104 @@ async fn custom_board_column_move_updates_order_and_field_without_changing_statu
         .iter()
         .find(|view| view["layout"] == "board")
         .expect("Board");
-    let board = format!("{project}/views/{}", board["id"].as_str().expect("view ID"));
+    let board_id = board["id"].as_str().expect("view ID");
+    let board = format!("{project}/views/{board_id}");
+    failure(
+        &owner.get(&format!("{board}/board-tasks")).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "SINGLE_SELECT_BOARD_REQUIRED",
+    );
     assert_eq!(
         owner
             .write(
                 "PATCH",
                 &board,
                 Some(FIRST),
-                json!({"boardColumnFieldId":field_id})
+                json!({"boardColumnFieldId":field_id,"filter":"status:done"})
             )
             .await
             .status,
         StatusCode::OK
     );
+    assert_board_read_scope(&owner, &other, &board, board_id).await;
+    assert_board_pages(&owner, &board, &created["data"], field_id, choices).await;
     assert_column_move(&owner, &board, &task, task_id, field_id, option).await;
+    assert_archived_board_read(&owner, &project, &board, task_id).await;
+}
+
+async fn assert_board_read_scope(
+    owner: &Client<'_>,
+    other: &Client<'_>,
+    board: &str,
+    board_id: &str,
+) {
+    let path = format!("{board}/board-tasks");
+    failure(
+        &owner.get(&format!("{path}?limit=101")).await,
+        StatusCode::BAD_REQUEST,
+        "VALIDATION_ERROR",
+    );
+    failure(
+        &other.get(&path).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    let neighbor = crate::tasks::project(owner).await;
+    failure(
+        &owner
+            .get(&format!("{neighbor}/views/{board_id}/board-tasks"))
+            .await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+}
+
+async fn assert_board_pages(
+    owner: &Client<'_>,
+    board: &str,
+    task: &Value,
+    field: &str,
+    options: &Value,
+) {
+    let path = format!("{board}/board-tasks");
+    for (query, total, items) in [
+        ("", 0, json!([])),
+        (
+            "?limit=1&filter=",
+            1,
+            json!([{"task":task,"optionId":null}]),
+        ),
+        ("?limit=1&offset=1&filter=", 1, json!([])),
+    ] {
+        let response = owner.get(&format!("{path}{query}")).await;
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(response.headers[CACHE_CONTROL], "private, no-store");
+        assert_eq!(response.headers[VIEW_REVISION_HEADER], "2");
+        assert_eq!(
+            response.body,
+            json!({"data":{
+                "fieldId":field,"fieldRevision":"2","options":options,"items":items,"total":total
+            }})
+        );
+    }
+}
+
+async fn assert_archived_board_read(owner: &Client<'_>, project: &str, board: &str, task_id: &str) {
+    let current = owner.get(project).await;
+    let archived = owner
+        .write(
+            "PATCH",
+            project,
+            Some(current.headers[ETAG].to_str().unwrap()),
+            json!({"archived":true}),
+        )
+        .await;
+    assert_eq!(archived.status, StatusCode::OK);
+    let page = owner.get(&format!("{board}/board-tasks?filter=")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.headers[VIEW_REVISION_HEADER], "4");
+    assert_eq!(page.body["data"]["items"][0]["task"]["id"], task_id);
+    assert!(page.body["data"]["items"][0]["optionId"].is_null());
 }
 
 async fn assert_column_move(
@@ -512,7 +602,15 @@ async fn assert_column_move(
     let selected = owner.get(&format!("{task}/fields/{field_id}")).await;
     assert_eq!(selected.headers[ETAG], SECOND);
     assert_eq!(selected.body["data"], input["value"]);
-    assert_eq!(owner.get(task).await.body["data"]["status"], "todo");
+    let item = owner.get(task).await;
+    assert_eq!(item.body["data"]["status"], "todo");
+    let page = owner.get(&format!("{board}/board-tasks?filter=")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.headers[VIEW_REVISION_HEADER], "3");
+    assert_eq!(
+        page.body["data"]["items"],
+        json!([{"task":item.body["data"],"optionId":option}])
+    );
     failure(
         &owner.write("POST", &path, Some(THIRD), input.clone()).await,
         StatusCode::PRECONDITION_FAILED,

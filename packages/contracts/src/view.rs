@@ -2,7 +2,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 
 use crate::fields::{present, present_enum};
-use crate::{TaskDto, TaskStatusDto};
+use crate::{FieldOptionDto, TaskDto, TaskStatusDto};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -189,6 +189,32 @@ pub struct RoadmapTaskDto {
     pub start: Option<String>,
     #[schema(required, format = Date)]
     pub end: Option<String>,
+}
+
+/// A task and its live single-select option. Null places the task in Unassigned.
+#[derive(Debug, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct BoardTaskDto {
+    pub task: TaskDto,
+    #[schema(required, format = "uuid")]
+    pub option_id: Option<String>,
+}
+
+/// The ordered live choices and one filtered page of assignments for a single-select Board.
+#[derive(Debug, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct BoardTasksDto {
+    #[schema(format = "uuid")]
+    pub field_id: String,
+    #[schema(pattern = "^[1-9][0-9]{0,18}$")]
+    pub field_revision: String,
+    #[schema(max_items = 32)]
+    pub options: Vec<FieldOptionDto>,
+    pub items: Vec<BoardTaskDto>,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub total: u64,
 }
 
 /// Supply both neighbors in the destination after removing the moving task.
