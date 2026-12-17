@@ -14,6 +14,7 @@ use crate::repositories::attachments::LOCK_CLASS;
 use crate::repositories::dependencies::lock_graph;
 use crate::repositories::dependencies::row::endpoint;
 use crate::repositories::labels::row::color as label_color;
+use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::color;
 use crate::repositories::search::terms;
 use crate::repositories::views::row::{direction, field, layout};
@@ -89,8 +90,8 @@ impl PgBackupRepository {
         peer: Option<IpAddr>,
     ) -> sqlx::Result<Option<ReservedMerge>> {
         let plan = &prepared.plan;
-        let mut tx = self.0.begin().await?;
         let owner = plan.owner();
+        let mut tx = self.0.begin_write(owner).await?;
         let data = plan.data();
         if !data.dependencies.is_empty() {
             lock_graph(&mut tx, owner).await?;

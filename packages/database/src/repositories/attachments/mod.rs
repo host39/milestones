@@ -13,6 +13,7 @@ use milestones_core::{
 use sqlx::{Pool, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
 
+use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::{stale, validate_create, validate_save};
 use crate::repositories::work_scope::{TARGET, scoped};
 
@@ -91,7 +92,7 @@ pub(crate) trait AttachmentCascade {
 }
 
 macro_rules! attachment_repository {
-    ($name:ident,$db:ty,$begin:literal,$lock:literal) => {
+    ($name:ident,$db:ty,$lock:literal) => {
         #[derive(Clone, Debug)]
         pub struct $name {
             pool: Pool<$db>,
@@ -111,7 +112,7 @@ macro_rules! attachment_repository {
                 if scope.target() != item.target() {
                     return Err(missing(scope));
                 }
-                let mut tx = self.pool.begin_with($begin).await.map_err(write_error)?;
+                let mut tx = self.pool.begin_write(owner).await.map_err(write_error)?;
                 sqlx::query(concat!(
                     "SELECT id FROM records WHERE owner_id = $1 AND id = $2
                      AND kind = 'project' AND deleted_at IS NULL ",
@@ -267,8 +268,8 @@ macro_rules! attachment_repository {
     };
 }
 
-attachment_repository!(PgAttachmentRepository, Postgres, "BEGIN", "FOR SHARE");
-attachment_repository!(SqliteAttachmentRepository, Sqlite, "BEGIN IMMEDIATE", "");
+attachment_repository!(PgAttachmentRepository, Postgres, "FOR SHARE");
+attachment_repository!(SqliteAttachmentRepository, Sqlite, "");
 
 // Dedicated namespace for attachment metadata publication and orphan collection.
 pub(crate) const LOCK_CLASS: i32 = i32::from_be_bytes(*b"matt");

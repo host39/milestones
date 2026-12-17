@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::repositories::activity::activity_error;
 use crate::repositories::fields::field_type;
+use crate::repositories::owner::OwnerWrite;
 use crate::repositories::projects::ProjectRow;
 use crate::repositories::record::{stale, validate_create, validate_save};
 use crate::repositories::views::row::{ViewRow, direction, field, layout, order};
@@ -81,7 +82,7 @@ pub(crate) trait ViewWriter {
 }
 
 macro_rules! view_repository {
-    ($name:ident, $db:ty, $projects:ident, $begin:literal, $lock:literal) => {
+    ($name:ident, $db:ty, $projects:ident, $lock:literal) => {
         #[async_trait]
         impl ViewWriter for Transaction<'_, $db> {
             async fn insert_view(&mut self, view: &ProjectView) -> DomainResult<()> {
@@ -117,7 +118,7 @@ macro_rules! view_repository {
                 owner: Uuid,
                 id: Uuid,
             ) -> DomainResult<(Transaction<'static, $db>, ProjectHeader)> {
-                let mut tx = self.pool.begin_with($begin).await.map_err(write_error)?;
+                let mut tx = self.pool.begin_write(owner).await.map_err(write_error)?;
                 sqlx::query_scalar::<_, Uuid>(concat!(
                     "SELECT r.id FROM records r WHERE r.owner_id = $1 AND r.id = $2
                      AND r.kind = 'project' AND r.deleted_at IS NULL ",
@@ -435,13 +436,6 @@ view_repository!(
     PgViewRepository,
     Postgres,
     PgProjectRepository,
-    "BEGIN",
     "FOR UPDATE OF r"
 );
-view_repository!(
-    SqliteViewRepository,
-    Sqlite,
-    SqliteProjectRepository,
-    "BEGIN IMMEDIATE",
-    ""
-);
+view_repository!(SqliteViewRepository, Sqlite, SqliteProjectRepository, "");

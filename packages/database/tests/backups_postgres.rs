@@ -1,15 +1,18 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use jiff::Timestamp;
 use milestones_core::{
-    BackupEvent, BackupTombstone, ChangeRepository, Edit, Goal, GoalService, MergeDraft, Record,
+    BackupEvent, BackupTombstone, ChangeRepository, DependencyRepository, DependencyScope,
+    DomainError, Edit, Goal, GoalService, MergeDraft, Record,
 };
 use milestones_database::repositories::{
-    PgBackupRepository, PgChangeRepository, PgGoalRepository, PreparedMerge,
+    PgBackupRepository, PgChangeRepository, PgDependencyRepository, PgGoalRepository, PreparedMerge,
 };
 use sqlx::PgPool;
+use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
 use crate::common::{TestResult, owners};
@@ -159,5 +162,119 @@ async fn restored_tombstone_gets_one_local_position_without_live_content(
     assert_eq!(page.items[0].kind, "goal");
     assert!(!page.more);
     assert!(changes.page(other, 0, 1).await?.items.is_empty());
+    Ok(())
+}
+
+// Exercise the exclusive side without exposing a destructive restore operation.
+const OWNER_LOCK: i32 = i32::from_be_bytes(*b"mown");
+
+async fn behind_barrier<F: Future>(pool: &PgPool, owner: Uuid, write: F) -> F::Output {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))")
+        .bind(OWNER_LOCK)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+    // Observe a real waiter on this connection, independent of scheduler order.
+    let waiting = async {
+        loop {
+            let blocked: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM pg_locks w WHERE locktype = 'advisory'
+                 AND mode = 'ShareLock' AND NOT granted
+                 AND pg_backend_pid() = ANY(pg_blocking_pids(w.pid))
+                 AND NOT EXISTS (SELECT FROM pg_locks held WHERE held.pid = w.pid
+                     AND held.locktype = 'advisory' AND held.granted))",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            if blocked {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::pin!(write);
+    tokio::select! {
+        _ = &mut write => panic!("write bypassed the owner lock"),
+        result = timeout(Duration::from_secs(5), waiting) => result.expect("writer should queue"),
+    }
+    tx.rollback().await.unwrap();
+    timeout(Duration::from_secs(5), write)
+        .await
+        .expect("writer should resume")
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn owner_barrier_blocks_merge_and_regular_writes(pool: PgPool) -> TestResult {
+    let (owner, _) = owners(&pool).await?;
+    let repo = PgBackupRepository::new(pool.clone());
+    let id = Uuid::now_v7();
+    assert!(behind_barrier(&pool, owner, repo.merge(&plan(owner, &[id]), None)).await?);
+    let edit = Edit {
+        owner,
+        id,
+        expected_revision: 1,
+        at: Timestamp::from_microsecond(2)?,
+    };
+    let goals = GoalService::new(Arc::new(PgGoalRepository::new(pool.clone())));
+    behind_barrier(&pool, owner, goals.delete(edit)).await?;
+
+    // Even a missing edge must wait before its lookup. Delete bypasses the graph lock.
+    let edges = PgDependencyRepository::new(pool.clone());
+    assert!(matches!(
+        behind_barrier(&pool, owner, edges.delete(edit)).await,
+        Err(DomainError::EntityNotFound { .. })
+    ));
+    // Creation takes the graph lock. The waiter must hold no advisory locks yet.
+    let edge = edges.create(
+        owner,
+        Record::new(owner, None, edit.at)?,
+        DependencyScope::Project(Uuid::now_v7()),
+        DependencyScope::Project(Uuid::now_v7()),
+    );
+    assert!(matches!(
+        behind_barrier(&pool, owner, edge).await,
+        Err(DomainError::EntityNotFound { .. })
+    ));
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn reserved_merge_shares_owner_lock_until_rollback(pool: PgPool) -> TestResult {
+    let (owner, other) = owners(&pool).await?;
+    let repo = PgBackupRepository::new(pool.clone());
+    let pending = plan(owner, &[Uuid::now_v7()]);
+    let reservation = repo.reserve_merge(&pending, None).await?.unwrap();
+    let exclusive = |id: Uuid| {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT pg_try_advisory_xact_lock($1, hashtext($2::uuid::text))",
+        )
+        .bind(OWNER_LOCK)
+        .bind(id)
+    };
+    assert!(!exclusive(owner).fetch_one(&pool).await?);
+    assert!(exclusive(other).fetch_one(&pool).await?);
+    assert!(
+        timeout(
+            Duration::from_secs(5),
+            repo.merge(&plan(owner, &[Uuid::now_v7()]), None)
+        )
+        .await??
+    );
+    drop(reservation);
+    timeout(
+        Duration::from_secs(5),
+        sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))")
+            .bind(OWNER_LOCK)
+            .bind(owner)
+            .execute(&pool),
+    )
+    .await??;
+    assert!(repo.merge(&pending, None).await?);
     Ok(())
 }

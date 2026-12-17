@@ -19,6 +19,7 @@ use crate::repositories::activity::{ActivityReader, CASCADE, activity_error};
 use crate::repositories::attachments::AttachmentCascade;
 use crate::repositories::dependencies::DependencyCascade;
 use crate::repositories::labels::LabelCascade;
+use crate::repositories::owner::OwnerWrite;
 use crate::repositories::projects::row::{Counts, WeightedTotals};
 pub(crate) use crate::repositories::projects::row::{ProjectRow, parse_status, status};
 use crate::repositories::record::{color, stale, validate_create, validate_save};
@@ -57,7 +58,7 @@ macro_rules! bind_project {
 
 // Keep native UUID bindings and driver-specific date SQL while sharing the write protocol.
 macro_rules! project_repository {
-    ($name:ident, $db:ty, $begin:literal) => {
+    ($name:ident, $db:ty) => {
         #[derive(Clone, Debug)]
         pub struct $name {
             pool: Pool<$db>,
@@ -74,7 +75,7 @@ macro_rules! project_repository {
                 old: Option<Uuid>,
                 new: Option<Uuid>,
             ) -> DomainResult<Transaction<'static, $db>> {
-                let mut tx = self.pool.begin_with($begin).await.map_err(write_error)?;
+                let mut tx = self.pool.begin_write(owner).await.map_err(write_error)?;
                 if old.is_some() || new.is_some() {
                     let live = sqlx::query_scalar::<_, Uuid>(Self::PARENTS)
                         .bind(owner)
@@ -317,5 +318,5 @@ macro_rules! project_repository {
     };
 }
 
-project_repository!(PgProjectRepository, Postgres, "BEGIN");
-project_repository!(SqliteProjectRepository, Sqlite, "BEGIN IMMEDIATE");
+project_repository!(PgProjectRepository, Postgres);
+project_repository!(SqliteProjectRepository, Sqlite);

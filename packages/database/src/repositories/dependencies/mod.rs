@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::repositories::dependencies::row::{
     DependencyRow, ScheduleWarningRow, endpoint, invalid,
 };
+use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::{stale, validate_create, validate_save};
 use crate::repositories::work_scope::{TARGET, scoped};
 
@@ -62,23 +63,15 @@ pub(crate) async fn lock_graph(
 
 impl PgDependencyRepository {
     async fn begin_graph(&self, owner: Uuid) -> DomainResult<Transaction<'static, Postgres>> {
-        // Each statement after a lock wait must see the previous writer's commit.
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
-            .await
-            .map_err(write_error)?;
+        let mut tx = self.pool.begin_write(owner).await.map_err(write_error)?;
         lock_graph(&mut tx, owner).await.map_err(write_error)?;
         Ok(tx)
     }
 }
 
 impl SqliteDependencyRepository {
-    async fn begin_graph(&self, _: Uuid) -> DomainResult<Transaction<'static, Sqlite>> {
-        self.pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(write_error)
+    async fn begin_graph(&self, owner: Uuid) -> DomainResult<Transaction<'static, Sqlite>> {
+        self.pool.begin_write(owner).await.map_err(write_error)
     }
 }
 
@@ -87,7 +80,7 @@ pub(crate) trait DependencyCascade {
 }
 
 macro_rules! dependency_repository {
-    ($name:ident, $db:ty, $begin:literal, $share:literal, $update:literal, $read:literal, $warnings:path) => {
+    ($name:ident, $db:ty, $share:literal, $update:literal, $read:literal, $warnings:path) => {
         #[derive(Clone, Debug)]
         pub struct $name {
             pool: Pool<$db>,
@@ -312,7 +305,7 @@ macro_rules! dependency_repository {
             }
 
             async fn delete(&self, edit: Edit) -> DomainResult<()> {
-                let mut tx = self.pool.begin_with($begin).await.map_err(write_error)?;
+                let mut tx = self.pool.begin_write(edit.owner).await.map_err(write_error)?;
                 let row = sqlx::query_as::<_, DependencyRow>(sql::GET)
                     .bind(edit.owner)
                     .bind(edit.id)
@@ -332,7 +325,6 @@ macro_rules! dependency_repository {
 dependency_repository!(
     PgDependencyRepository,
     Postgres,
-    "BEGIN",
     "FOR SHARE OF r",
     "FOR UPDATE OF r",
     "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
@@ -341,7 +333,6 @@ dependency_repository!(
 dependency_repository!(
     SqliteDependencyRepository,
     Sqlite,
-    "BEGIN IMMEDIATE",
     "",
     "",
     "BEGIN",
