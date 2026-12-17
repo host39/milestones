@@ -8,7 +8,9 @@ target
 **/dist
 **/.run
 **/.env
-**/.env*.local
+**/.env.*
+!**/.env.example
+!**/.env.sample
 **/test-results
 **/playwright-report
 docs/*
