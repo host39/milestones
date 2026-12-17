@@ -182,6 +182,7 @@ function Page({
           views={views}
           viewId={viewId}
           filter={filter}
+          override={override}
           filterError={currentData?.filterError}
           applyFilter={applyFilter}
           restoreFilter={restoreFilter}

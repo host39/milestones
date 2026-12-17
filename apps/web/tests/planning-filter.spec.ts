@@ -150,6 +150,111 @@ async function serve(page: Page) {
 
 const input = (page: Page) => page.getByRole("searchbox", { name: "Filter tasks" });
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const aggregatePath = `${projectPath}/views/${viewIds.table}/aggregates?*`;
+const twoEstimates = { taskCount: 2, valueCount: 2, sum: 12, average: 6, min: 4, max: 8 };
+
+test("Table summary uses the full saved and explicitly cleared filter results", async ({
+  page,
+}) => {
+  const server = await serve(page);
+  server.views = server.views.map((view) =>
+    view.layout === "table" ? { ...view, filter: query } : view
+  );
+  const requests: string[] = [];
+  await page.route(aggregatePath, (route) => {
+    const search = new URL(route.request().url()).searchParams;
+    requests.push(search.toString());
+    const group = { kind: "status", status: "inProgress", stats: twoEstimates };
+    const overall = search.has("filter") ? { ...twoEstimates, taskCount: 3 } : twoEstimates;
+    return route.fulfill({
+      headers: { "X-View-Revision": "1" },
+      json: { data: { overall, groups: search.has("groupBy") ? [group] : [] } },
+    });
+  });
+  await page.goto(url("table"));
+  await expect(button(page, "Find a guide")).toBeVisible();
+  await expect(button(page, task.title)).toBeVisible();
+  expect(server.pages).toEqual([
+    { filter: null, offset: 0 },
+    { filter: null, offset: 1 },
+  ]);
+  expect(requests).toEqual([]);
+  const summary = page.getByRole("table", { name: "Estimate summary" });
+  await expect(summary).toHaveCount(0);
+  await page.getByLabel("Summarize").selectOption("estimate");
+  const overall = summary.getByRole("row", { name: /^Overall/ });
+  await expect(overall.getByRole("cell")).toHaveText(["2", "2", "12", "6", "4", "8"]);
+  await page.getByLabel("Group by").selectOption("status");
+  await expect(summary.getByRole("row", { name: /^In Progress/ })).toBeVisible();
+  await button(page, "Clear").click();
+  await expect.poll(() => appliedFilter(page)).toBe("");
+  await expect(overall.getByRole("cell")).toHaveText(["3", "2", "12", "6", "4", "8"]);
+  expect(requests).toEqual([
+    "field=estimate",
+    "field=estimate&groupBy=status",
+    "field=estimate&groupBy=status&filter=",
+  ]);
+  await page.getByLabel("Summarize").selectOption("");
+  await expect(summary).toHaveCount(0);
+});
+
+test("Table summary discards a superseded request and clears private data on denial", async ({
+  page,
+}) => {
+  const server = await serve(page);
+  const release = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  let denied = false;
+  await page.route(aggregatePath, async (route) => {
+    const search = new URL(route.request().url()).searchParams;
+    if (denied) return route.fulfill({ status: 403 });
+    if (search.get("filter") === query) {
+      started.resolve();
+      await release.promise;
+      return;
+    }
+    const overall = { ...twoEstimates, taskCount: 3, sum: 8, average: 4, min: 2, max: 6 };
+    return route.fulfill({
+      headers: { "X-View-Revision": "1" },
+      json: { data: { overall, groups: [] } },
+    });
+  });
+
+  await page.goto(url("table", query));
+  await expect(button(page, task.title)).toBeVisible();
+  const summary = page.getByRole("table", { name: "Estimate summary" });
+  const overall = summary.getByRole("row", { name: /^Overall/ });
+  await page.getByLabel("Summarize").selectOption("estimate");
+  await started.promise;
+  const aborted = page.waitForEvent("requestfailed", (request) => {
+    const requestUrl = new URL(request.url());
+    return (
+      requestUrl.pathname.endsWith("/aggregates") && requestUrl.searchParams.get("filter") === query
+    );
+  });
+  try {
+    await button(page, "Clear").click();
+    await aborted;
+    await expect(overall.getByRole("cell")).toHaveText(["3", "2", "8", "4", "2", "6"]);
+  } finally {
+    release.resolve();
+  }
+
+  const recheck = Promise.withResolvers<void>();
+  await page.route("**/web/api/auth/me", async (route) => {
+    await recheck.promise;
+    await route.fulfill({ json: { data: { ...server.user, disabled: true } } });
+  });
+  denied = true;
+  await button(page, "Refresh").click();
+  try {
+    await expect(summary).toHaveCount(0);
+    await expect(button(page, task.title)).toHaveCount(0);
+  } finally {
+    recheck.resolve();
+  }
+  await expect(page.getByText(/account is disabled/)).toBeVisible();
+});
 
 test("applies on Enter, requests each filtered page, and keeps the query in the view link", async ({
   page,
