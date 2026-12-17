@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use milestones_core::{
-    FieldType, FieldValue, Iteration, IterationSchedule, MAX_WIP_COLUMNS, MAX_WIP_ITEMS,
-    TaskFilter, WipLane, WipLimit,
+    AppLink, AppLinks, FieldType, FieldValue, Iteration, IterationSchedule, MAX_WIP_COLUMNS,
+    MAX_WIP_ITEMS, TaskFilter, WipLane, WipLimit,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -19,7 +19,8 @@ pub(super) struct FieldIndex {
     projects: HashSet<Uuid>,
     fields: HashMap<Uuid, (Uuid, FieldType)>,
     tasks: HashMap<Uuid, Uuid>,
-    subtasks: HashSet<(Uuid, Uuid)>,
+    subtasks: HashMap<Uuid, (Uuid, Uuid)>,
+    links: Option<(Uuid, AppLinks)>,
     values: HashSet<(Uuid, Uuid)>,
     options: HashMap<Uuid, Uuid>,
     iterations: HashMap<Uuid, Uuid>,
@@ -89,6 +90,7 @@ impl FieldIndex {
             "views" => self.view(row)?,
             "viewWipLimits" => self.wip(row)?,
             "tasks" => self.task(row)?,
+            "workLinks" => self.link(row)?,
             "fieldOptions" | "fieldIterations" | "fieldValues" => {
                 let project = id(row["projectId"].as_str()?)?;
                 let field = id(row["fieldId"].as_str()?)?;
@@ -176,11 +178,30 @@ impl FieldIndex {
             return None;
         }
         if let Some(parent) = row["parentId"].as_str() {
-            self.subtasks.insert((id(parent)?, project));
+            self.subtasks
+                .insert(id(row["id"].as_str()?)?, (id(parent)?, project));
         } else {
             self.tasks.insert(id(row["id"].as_str()?)?, project);
         }
         Some(())
+    }
+
+    fn link(&mut self, row: &Row) -> Option<()> {
+        let work = id(row["workId"].as_str()?)?;
+        let project = id(row["projectId"].as_str()?)?;
+        match row["workKind"].as_str()? {
+            "task" if self.has_task(work, project) => {}
+            "subtask" if self.subtasks.get(&work)?.1 == project => {}
+            _ => return None,
+        }
+        // A sorted stream needs at most one work item's links in memory.
+        if self.links.as_ref().is_some_and(|(last, _)| *last > work) {
+            return None;
+        }
+        if self.links.as_ref().is_none_or(|(last, _)| *last != work) {
+            self.links = Some((work, AppLinks::default()));
+        }
+        append_link(&mut self.links.as_mut()?.1, row)
     }
 
     pub(super) fn has_project(&self, id: Uuid) -> bool {
@@ -195,7 +216,7 @@ impl FieldIndex {
         self.missing_calendar.is_empty()
             && self
                 .subtasks
-                .iter()
+                .values()
                 .all(|(parent, project)| self.tasks.get(parent) == Some(project))
     }
 
@@ -252,6 +273,19 @@ impl FieldIndex {
             _ => Some(()),
         }
     }
+}
+
+pub(super) fn append_link(links: &mut AppLinks, row: &Row) -> Option<()> {
+    if row["position"].as_u64()? != links.as_slice().len() as u64 {
+        return None;
+    }
+    let link = AppLink::new(
+        row["app"].as_str()?.parse().ok()?,
+        row["server"].as_str()?.to_owned(),
+        row["remoteId"].as_str()?.to_owned(),
+    )
+    .ok()?;
+    links.insert(link).ok()
 }
 
 pub(super) fn parse_wip(row: &Row) -> Option<WipLimit> {

@@ -117,6 +117,18 @@ pub(super) const COLLECTIONS: &[(&str, &[&str])] = &[
             "trackedMinutes",
         ],
     ),
+    (
+        "workLinks",
+        &[
+            "projectId",
+            "workId",
+            "workKind",
+            "position",
+            "app",
+            "server",
+            "remoteId",
+        ],
+    ),
     ("labels", &["projectId", "name", "description", "color"]),
     (
         "labelAssignments",
@@ -184,6 +196,7 @@ pub(super) const COLLECTIONS: &[(&str, &[&str])] = &[
             "trackedMinutes",
             "fields",
             "customFields",
+            "links",
         ],
     ),
 ];
@@ -237,7 +250,13 @@ fn valid_field(collection: &str, key: &str, value: &Value) -> bool {
         "name" if collection == "fieldIterations" => value.is_null() || value.is_string(),
         "title" | "name" => value.as_str().is_some_and(|s| !s.trim().is_empty()),
         "archived" => value.is_boolean(),
-        "maxItems" | "size" | "sortOrder" | "ordinal" | "durationDays" => value.as_u64().is_some(),
+        // Bound allocations before copying into AppLink. A 200-scalar ID can
+        // occupy up to 800 UTF-8 bytes. Core checks the actual character count.
+        "server" => value.as_str().is_some_and(|s| s.len() <= 2048),
+        "remoteId" => value.as_str().is_some_and(|s| s.len() <= 800),
+        "position" | "maxItems" | "size" | "sortOrder" | "ordinal" | "durationDays" => {
+            value.as_u64().is_some()
+        }
         "rank" => value.as_str().is_some_and(|s| s.parse::<i64>().is_ok()),
         "color" | "trackedMinutes" | "autoDurationDays" | "autoBreakDays" => {
             value.is_null() || value.as_u64().is_some()
@@ -267,24 +286,10 @@ struct State<'a> {
 }
 
 impl State<'_> {
-    fn validate(&mut self, name: &str, keys: &[&str], Fields(row): Fields) -> Option<()> {
-        let record = !matches!(
-            name,
-            "fieldOptions"
-                | "fieldIterations"
-                | "fieldValues"
-                | "viewTaskOrder"
-                | "viewWipLimits"
-                | "activity"
-        );
-        let common = if record { RECORD } else { &[] };
-        if row.len() != common.len() + keys.len()
-            || !common.iter().chain(keys).all(|key| row.contains_key(*key))
-        {
-            return None;
-        }
-        for (key, value) in &row {
-            if key == "id" || key.ends_with("Id") {
+    fn validate_values(&mut self, name: &str, row: &BTreeMap<String, Value>) -> Option<()> {
+        for (key, value) in row {
+            // A remote ID is opaque text, never a local record identity.
+            if key == "id" || (key.ends_with("Id") && key != "remoteId") {
                 if value.is_null()
                     && (matches!(
                         key.as_str(),
@@ -309,6 +314,36 @@ impl State<'_> {
             } else if !valid_field(name, key, value) {
                 return None;
             }
+        }
+        Some(())
+    }
+
+    fn validate(&mut self, name: &str, keys: &[&str], Fields(row): Fields) -> Option<()> {
+        let record = !matches!(
+            name,
+            "fieldOptions"
+                | "fieldIterations"
+                | "fieldValues"
+                | "viewTaskOrder"
+                | "viewWipLimits"
+                | "workLinks"
+                | "activity"
+        );
+        let common = if record { RECORD } else { &[] };
+        if row.len() != common.len() + keys.len()
+            || !common.iter().chain(keys).all(|key| row.contains_key(*key))
+        {
+            return None;
+        }
+        self.validate_values(name, &row)?;
+        if name == "activity"
+            && row["links"] == true
+            && (!matches!(row["kind"].as_str()?, "task" | "subtask")
+                || row
+                    .iter()
+                    .any(|(key, value)| key != "links" && value.as_bool() == Some(true)))
+        {
+            return None;
         }
         if let Some(selection) = &mut self.selection {
             selection.record(name, &row)?;

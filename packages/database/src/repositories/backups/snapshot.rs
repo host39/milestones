@@ -111,6 +111,17 @@ const COLLECTIONS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "workLinks",
+        r#"SELECT row_to_json(item)::text FROM (
+        SELECT l.project_id AS "projectId", l.work_id AS "workId", l.kind AS "workKind",
+          l.position, l.app, l.server, l.remote_id AS "remoteId"
+        FROM work_links l
+        JOIN records r ON r.owner_id=l.owner_id AND r.id=l.work_id AND r.kind=l.kind
+        WHERE l.owner_id=$1 AND r.deleted_at IS NULL
+          AND ($2::uuid[] IS NULL OR l.project_id=ANY($2))
+        ORDER BY l.work_id, l.position) item"#,
+    ),
+    (
         "labels",
         records!(
             "labels",
@@ -196,7 +207,7 @@ const COLLECTIONS: &[(&str, &str)] = &[
           title, description, icon, color, sort_order AS "sortOrder", goal_link AS "goalLink",
           readme, start_date AS "startDate", end_date AS "endDate", archived, status, progress,
           views, deleted, priority, estimate, tracked_minutes AS "trackedMinutes", fields,
-          custom_fields AS "customFields"
+          custom_fields AS "customFields", links
         FROM record_activity WHERE owner_id = $1 AND (
           $2::uuid[] IS NULL OR record_id = ANY($2)
           OR record_id IN (SELECT goal_id FROM projects WHERE owner_id = $1 AND id = ANY($2))

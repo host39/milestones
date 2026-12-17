@@ -116,7 +116,7 @@ impl Selection {
             "labels" => {
                 self.labels.insert(id(row["id"].as_str()?)?, Some(project));
             }
-            "labelAssignments" | "attachments" => {
+            "labelAssignments" | "attachments" | "workLinks" => {
                 let &(owner_project, kind) = self.work.get(&id(row["workId"].as_str()?)?)?;
                 if owner_project != project || kind != row["workKind"].as_str()? {
                     return None;
