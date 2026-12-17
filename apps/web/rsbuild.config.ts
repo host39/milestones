@@ -1,7 +1,60 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { defineConfig, type RsbuildConfig } from "@rsbuild/core";
+import { defineConfig, type RsbuildConfig, type RsbuildPlugin } from "@rsbuild/core";
 import { pluginReact } from "@rsbuild/plugin-react";
+
+function sha256(data: string | Uint8Array) {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+function publicShell(): RsbuildPlugin {
+  return {
+    name: "milestones-public-shell",
+    setup(api) {
+      api.processAssets(
+        { stage: "report", targets: ["web"] },
+        ({ assets, compilation, sources }) => {
+          const index = assets["index.html"];
+          const icons = assets["manifest.webmanifest"];
+          if (!index || !icons)
+            throw new Error("The public Milestones shell is missing build output.");
+          const manifest = JSON.stringify({
+            ...JSON.parse(icons.source().toString()),
+            id: "/",
+            start_url: "/",
+            scope: "/",
+            short_name: "Milestones",
+            display: "standalone",
+            background_color: "#f8fafc",
+            theme_color: "#f8fafc",
+          });
+          compilation.updateAsset("manifest.webmanifest", new sources.RawSource(manifest));
+
+          const files = Object.keys(assets)
+            .filter((name) => /^static\/.+\.[a-f0-9]{10}\.(?:js|css|woff2|svg|png)$/.test(name))
+            .sort();
+          const worker = readFileSync(path.join(import.meta.dirname, "src/pwa/worker.js"), "utf8");
+          const marker = '"__MILESTONES_PWA_BUILD__"';
+          if (!files.length || !worker.includes(marker))
+            throw new Error("Invalid public shell build.");
+          const shellDigest = sha256(index.buffer());
+          const version = sha256(
+            JSON.stringify([
+              sha256(worker),
+              sha256(manifest),
+              shellDigest,
+              files.map((name) => [name, sha256(assets[name].buffer())]),
+            ])
+          );
+          const build = { version, shellDigest, assets: files.map((name) => `/${name}`) };
+          const script = worker.replace(marker, () => JSON.stringify(build));
+          compilation.emitAsset("pwa-worker.js", new sources.RawSource(script));
+        }
+      );
+    },
+  };
+}
 
 function httpsServer(): RsbuildConfig["server"] {
   const pem = readFileSync(path.join(import.meta.dirname, ".run/localhost.pem"));
@@ -23,7 +76,7 @@ function httpsServer(): RsbuildConfig["server"] {
 }
 
 export default defineConfig(({ command }) => ({
-  plugins: [pluginReact()],
+  plugins: [pluginReact(), command === "build" && publicShell()],
   html: {
     title: "Milestones",
     template: "./src/index.html",
