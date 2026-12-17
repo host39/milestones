@@ -1,13 +1,14 @@
 import { useEffect } from "react";
 
-const reconnectDelays = [1000, 2000, 4000, 8000, 16000];
+const firstReconnectDelay = 1000;
+const maxReconnectDelay = 30_000;
 
 export function usePlanningChanges(invalidate: () => void, recheck: () => void) {
   useEffect(() => {
     let source: EventSource | undefined;
     let cursor: string | undefined;
     let checkedSession = false;
-    let failures = 0;
+    let reconnectDelay = firstReconnectDelay;
     let retry: number | undefined;
 
     function close() {
@@ -19,7 +20,7 @@ export function usePlanningChanges(invalidate: () => void, recheck: () => void) 
       close();
       window.clearTimeout(retry);
       retry = undefined;
-      failures = 0;
+      reconnectDelay = firstReconnectDelay;
     }
 
     function connect() {
@@ -29,7 +30,7 @@ export function usePlanningChanges(invalidate: () => void, recheck: () => void) 
       stream.addEventListener("cursor", ({ data }: MessageEvent<unknown>) => {
         if (source !== stream || typeof data !== "string" || !/^(0|[1-9][0-9]{0,18})$/.test(data))
           return;
-        failures = 0;
+        reconnectDelay = firstReconnectDelay;
         checkedSession = false;
         if (data === cursor) return;
         cursor = data;
@@ -43,12 +44,12 @@ export function usePlanningChanges(invalidate: () => void, recheck: () => void) 
           checkedSession = true;
           recheck();
         }
-        const delay = reconnectDelays[failures++];
-        if (document.hidden || delay === undefined) return;
+        if (document.hidden) return;
         retry = window.setTimeout(() => {
           retry = undefined;
           connect();
-        }, delay);
+        }, reconnectDelay);
+        reconnectDelay = Math.min(reconnectDelay * 2, maxReconnectDelay);
       };
     }
 

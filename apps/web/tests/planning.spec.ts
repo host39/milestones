@@ -60,6 +60,26 @@ const list = (items: object[]) => ({ json: { items, total: items.length } });
 const taskList = (items: TaskDto[]) => ({ ...list(items), headers: viewRevision });
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 
+function observeStream(page: Page) {
+  return page.addInitScript(() => {
+    const NativeEventSource = window.EventSource;
+    let deliveries = 0;
+    let terminalFailures = 0;
+    window.EventSource = class extends NativeEventSource {
+      constructor(url: string | URL, options?: EventSourceInit) {
+        super(url, options);
+        this.addEventListener("cursor", () => {
+          document.documentElement.dataset.streamDeliveries = String(++deliveries);
+        });
+        this.addEventListener("error", () => {
+          if (this.readyState === NativeEventSource.CLOSED)
+            document.documentElement.dataset.streamFailures = String(++terminalFailures);
+        });
+      }
+    };
+  });
+}
+
 async function create(page: Page, kind: string, title: string) {
   await button(page, `New ${kind}`).click();
   await page.getByLabel(`${kind} Name`).fill(title);
@@ -101,18 +121,7 @@ test("refreshes signed-in planning from streamed changes without replacing draft
   try {
     if (!baseURL) throw new Error("Expected a preview origin");
     await page.context().addCookies([{ name: "test_session", value: "signed-in", url: baseURL }]);
-    await page.addInitScript(() => {
-      const NativeEventSource = window.EventSource;
-      let deliveries = 0;
-      window.EventSource = class extends NativeEventSource {
-        constructor(url: string | URL, options?: EventSourceInit) {
-          super(url, options);
-          this.addEventListener("cursor", () => {
-            document.documentElement.dataset.streamDeliveries = String(++deliveries);
-          });
-        }
-      };
-    });
+    await observeStream(page);
     await page.route("**/web/api/v1/changes/stream", async (route) => {
       expect(await route.request().headerValue("cookie")).toContain("test_session=signed-in");
       await route.continue({ url: `http://127.0.0.1:${address.port}/cursor` });
@@ -230,15 +239,18 @@ test("refreshes signed-in planning from streamed changes without replacing draft
 test("recovers from terminal stream errors without dropping the signed-in workspace", async ({
   page,
 }) => {
+  await page.clock.install();
+  await observeStream(page);
   let checks = 0;
   await page.route("**/web/api/auth/me", (route) =>
     route.fulfill(++checks === 1 ? { json: { data: user } } : { status: 503 })
   );
   let connections = 0;
   let stored = task;
+  const delays = [1000, 2000, 4000, 8000, 16000, 30000, 30000];
   await page.route("**/web/api/v1/changes/stream", (route) => {
     if (++connections === 1) return route.fulfill({ status: 429 });
-    if (connections === 2) return route.fulfill({ status: 503 });
+    if (connections <= delays.length) return route.fulfill({ status: 503 });
     stored = { ...task, title: "Train booking updated", revision: "13" };
     return route.fulfill({
       contentType: "text/event-stream",
@@ -249,8 +261,13 @@ test("recovers from terminal stream errors without dropping the signed-in worksp
   await page.goto(view);
   await expect.poll(() => checks).toBe(2);
   await expect(button(page, task.title)).toBeVisible();
+  const root = page.locator("html");
+  for (const [index, delay] of delays.entries()) {
+    await expect(root).toHaveAttribute("data-stream-failures", String(index + 1));
+    await page.clock.fastForward(delay);
+  }
   await expect(button(page, "Train booking updated")).toBeVisible();
-  expect(connections).toBe(3);
+  expect(connections).toBe(delays.length + 1);
   expect(checks).toBe(2);
 });
 
