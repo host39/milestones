@@ -25,13 +25,13 @@ pub use crate::domains::hierarchy::{
     MAX_WIP_ITEMS, NewField, NewView, NumberStats, OptionInput, Placement, Presentation, Priority,
     Progress, Project, ProjectCounts, ProjectField, ProjectFields, ProjectHeader, ProjectPatch,
     ProjectRepository, ProjectScope, ProjectService, ProjectStatus, ProjectView, Record,
-    RoadmapEdit, Schedule, SearchHit, SearchQuery, SearchRepository, SearchService, SearchTarget,
-    Subtask, Task, TaskBatch, TaskComparison, TaskDateField, TaskDateTest, TaskDetails, TaskFilter,
-    TaskFilterClause, TaskFilterError, TaskFilterPredicate, TaskIteration, TaskMove, TaskNameTest,
-    TaskPositions, TaskSort, TaskSortField, TaskStatus, ViewAggregates, ViewChange, ViewFilter,
-    ViewLayout, ViewPatch, ViewRepository, ViewService, ViewSort, WeightedProgress, WipLane,
-    WipLimit, WorkFields, WorkHeader, WorkParent, WorkPatch, WorkRepository, WorkScope,
-    WorkService, search_words, title_key,
+    RoadmapEdit, RoadmapTask, Schedule, SearchHit, SearchQuery, SearchRepository, SearchService,
+    SearchTarget, Subtask, Task, TaskBatch, TaskComparison, TaskDateField, TaskDateTest,
+    TaskDetails, TaskFilter, TaskFilterClause, TaskFilterError, TaskFilterPredicate, TaskIteration,
+    TaskMove, TaskNameTest, TaskPositions, TaskSort, TaskSortField, TaskStatus, ViewAggregates,
+    ViewChange, ViewFilter, ViewLayout, ViewPatch, ViewRepository, ViewService, ViewSort,
+    WeightedProgress, WipLane, WipLimit, WorkFields, WorkHeader, WorkParent, WorkPatch,
+    WorkRepository, WorkScope, WorkService, search_words, title_key,
 };
 // Ports (interfaces implemented by adapters in other crates)
 pub use crate::domains::hierarchy::ChangeRepository;

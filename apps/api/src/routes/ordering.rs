@@ -7,11 +7,11 @@ use axum::response::IntoResponse;
 use jiff::{Timestamp, tz::Offset};
 use milestones_contracts::{
     BoardColumnValueDto, DetailsResponse, ErrorResponse, ListResponse, MoveBoardTaskRequest,
-    MoveTaskRequest, RoadmapDatesDto, TaskDto, ViewDto,
+    MoveTaskRequest, RoadmapDatesDto, RoadmapTaskDto, TaskDto, ViewDto,
 };
 use milestones_core::{
-    ColumnLane, ColumnValue, DomainError, DomainResult, RoadmapEdit, TaskMove, ViewFilter,
-    WorkParent,
+    ColumnLane, ColumnValue, DomainError, DomainResult, PaginationOptions, RoadmapEdit, TaskMove,
+    ViewFilter, WorkParent,
 };
 use milestones_middleware::{Caller, HttpError, JsonBody, VIEW_REVISION_HEADER};
 use serde::Deserialize;
@@ -29,6 +29,7 @@ use crate::routes::{tasks, views};
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list))
+        .routes(routes!(list_roadmap_tasks))
         .routes(routes!(move_task))
         .routes(routes!(move_column))
         .routes(routes!(set_dates))
@@ -85,6 +86,18 @@ struct Filters {
     filter: Option<String>,
 }
 
+impl Filters {
+    fn resolve(self) -> DomainResult<(ViewFilter, PaginationOptions)> {
+        let page = Page {
+            limit: self.limit,
+            offset: self.offset,
+        }
+        .options()?;
+        let today = Offset::UTC.to_datetime(Timestamp::now()).date();
+        Ok((ViewFilter::parse(self.filter.as_deref(), today)?, page))
+    }
+}
+
 #[utoipa::path(
     get, path = "/api/v1/projects/{projectId}/views/{viewId}/tasks", tag = "views",
     operation_id = "listViewTasks",
@@ -109,13 +122,7 @@ async fn list(
 ) -> Result<impl IntoResponse, HttpError> {
     let Query(filters) =
         query.map_err(|_| DomainError::validation("Enter valid task filters and pagination."))?;
-    let page = Page {
-        limit: filters.limit,
-        offset: filters.offset,
-    }
-    .options()?;
-    let today = Offset::UTC.to_datetime(Timestamp::now()).date();
-    let filter = ViewFilter::parse(filters.filter.as_deref(), today)?;
+    let (filter, page) = filters.resolve()?;
     let (revision, page) = state
         .views
         .tasks(caller.user_id, ids.project_id, ids.view_id, filter, page)
@@ -128,6 +135,56 @@ async fn list(
                 .items
                 .iter()
                 .map(|task| tasks::dto(parent, task))
+                .collect(),
+            total: page.total,
+        }),
+    ))
+}
+
+/// Read the effective start and end from the Roadmap's saved sources.
+/// An unset custom date is null. The embedded task retains its built-in dates.
+#[utoipa::path(
+    get, path = "/api/v1/projects/{projectId}/views/{viewId}/roadmap-tasks", tag = "views",
+    operation_id = "listRoadmapTasks",
+    security(("bearerAuth" = [])),
+    params(("projectId" = String, Path, format = "uuid"),
+        ("viewId" = String, Path, format = "uuid"), Page, Filters),
+    responses(
+        (status = 200, description = "Live top-level tasks in saved sort order with effective dates", body = ListResponse<RoadmapTaskDto>,
+            headers(("X-View-Revision" = String, description = "Decimal saved-view revision read with this page"))),
+        (status = 400, description = "Invalid ID, pagination or filter", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "View not found", body = ErrorResponse),
+        (status = 422, description = "Roadmap layout required", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn list_roadmap_tasks(
+    State(state): State<AppState>,
+    caller: Caller,
+    ids: ViewIds,
+    query: Result<Query<Filters>, QueryRejection>,
+) -> Result<impl IntoResponse, HttpError> {
+    let Query(filters) =
+        query.map_err(|_| DomainError::validation("Enter valid task filters and pagination."))?;
+    let (filter, page) = filters.resolve()?;
+    let (revision, page) = state
+        .views
+        .roadmap_tasks(caller.user_id, ids.project_id, ids.view_id, filter, page)
+        .await?;
+    let parent = WorkParent::Project(ids.project_id);
+    Ok((
+        [(VIEW_REVISION_HEADER, revision.to_string())],
+        Json(ListResponse {
+            items: page
+                .items
+                .into_iter()
+                .map(|row| RoadmapTaskDto {
+                    task: tasks::dto(parent, &row.task),
+                    start: row.start.map(|day| day.to_string()),
+                    end: row.end.map(|day| day.to_string()),
+                })
                 .collect(),
             total: page.total,
         }),

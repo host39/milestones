@@ -1,8 +1,8 @@
 use jiff::{Timestamp, civil::date};
 use milestones_core::{
     DomainResult, Edit, FieldChange, FieldType, FieldValue, NewField, PaginationOptions,
-    RoadmapEdit, Schedule, TaskStatus, ViewChange, ViewFilter, ViewPatch, WipLane, WipLimit,
-    WorkParent, WorkScope,
+    RoadmapEdit, RoadmapTask, Schedule, TaskStatus, ViewChange, ViewFilter, ViewPatch, WipLane,
+    WipLimit, WorkParent, WorkScope,
 };
 use uuid::Uuid;
 
@@ -233,6 +233,7 @@ impl Store {
             2
         );
         assert_eq!(self.changes.cursor(self.owner).await?, cursor + 1);
+        self.custom_roadmap_page(plan, edit, dates, start).await?;
         for (field, day) in [(start, dates.start), (end, dates.end)] {
             assert_eq!(
                 self.fields
@@ -244,6 +245,95 @@ impl Store {
         self.shift_dates(plan, edit, start, end).await?;
         self.point_dates(plan, start, end).await?;
         self.mixed_dates(plan, end).await
+    }
+
+    async fn custom_roadmap_page(
+        &self,
+        plan: Plan,
+        edit: Edit,
+        dates: RoadmapEdit,
+        field: Uuid,
+    ) -> DomainResult<()> {
+        let day = date(2028, 2, 29);
+        let filter = ViewFilter::parse(Some(&format!("has:date.{field}")), day)?;
+        let page = PaginationOptions {
+            limit: 1,
+            offset: 0,
+        };
+        let (revision, result) = self
+            .views
+            .roadmap_tasks(self.owner, plan.project, plan.roadmap, filter, page)
+            .await?;
+        assert_eq!((revision, result.total), (edit.expected_revision, 1));
+        let item = &result.items[0];
+        assert_eq!(
+            (item.task.id(), item.start, item.end),
+            (plan.a, dates.start, dates.end)
+        );
+        assert_eq!(item.task.fields().details.schedule, Schedule::default());
+
+        let page = PaginationOptions {
+            limit: 1,
+            offset: 1,
+        };
+        let (revision, result) = self
+            .views
+            .roadmap_tasks(
+                self.owner,
+                plan.project,
+                plan.roadmap,
+                ViewFilter::Saved(day),
+                page,
+            )
+            .await?;
+        let (ordinary_revision, ordinary) = self
+            .views
+            .tasks(
+                self.owner,
+                plan.project,
+                plan.roadmap,
+                ViewFilter::Saved(day),
+                page,
+            )
+            .await?;
+        assert_eq!(
+            (revision, result.total),
+            (ordinary_revision, ordinary.total)
+        );
+        assert_eq!(result.items[0].task, ordinary.items[0]);
+        assert_eq!((result.items[0].start, result.items[0].end), (None, None));
+        for (owner, view, code) in [
+            (self.other, plan.roadmap, "ENTITY_NOT_FOUND"),
+            (self.owner, plan.table, "ROADMAP_REQUIRED"),
+        ] {
+            assert_eq!(
+                self.views
+                    .roadmap_tasks(owner, plan.project, view, ViewFilter::Saved(day), page)
+                    .await
+                    .unwrap_err()
+                    .code(),
+                code
+            );
+        }
+        Ok(())
+    }
+
+    async fn roadmap_item(&self, plan: Plan, task_id: Uuid) -> DomainResult<RoadmapTask> {
+        let (_, page) = self
+            .views
+            .roadmap_tasks(
+                self.owner,
+                plan.project,
+                plan.roadmap,
+                ViewFilter::Saved(date(2028, 2, 29)),
+                PaginationOptions::default(),
+            )
+            .await?;
+        Ok(page
+            .items
+            .into_iter()
+            .find(|row| row.task.id() == task_id)
+            .expect("visible Roadmap task"))
     }
 
     async fn shift_dates(
@@ -386,6 +476,8 @@ impl Store {
             ..input
         };
         assert_eq!(self.views.set_dates(project, edit, point).await?, 4);
+        let read = self.roadmap_item(plan, plan.c).await?;
+        assert_eq!((read.start, read.end), (point.start, point.start));
         assert_eq!(
             self.fields
                 .value(self.owner, project, plan.c, start)
@@ -426,7 +518,11 @@ impl Store {
         let built_in = self.date_sources(plan, 3, None, None).await?;
         let dates = range(plan.b, 1);
         assert_eq!(self.views.set_dates(project, built_in, dates).await?, 2);
+        let read = self.roadmap_item(plan, plan.b).await?;
+        assert_eq!((read.start, read.end), (dates.start, dates.end));
         let edit = self.date_sources(plan, 4, None, Some(end)).await?;
+        let read = self.roadmap_item(plan, plan.b).await?;
+        assert_eq!((read.start, read.end), (dates.start, None));
         let cursor = self.changes.cursor(self.owner).await?;
         // The visible dates are ordered, but the hidden ordinary due date is earlier.
         let invalid = RoadmapEdit {
@@ -461,6 +557,8 @@ impl Store {
         self.check_mixed_rollback(plan, end, dates).await?;
         assert_eq!(self.changes.cursor(self.owner).await?, cursor);
         assert_eq!(self.views.set_dates(project, edit, mixed).await?, 3);
+        let read = self.roadmap_item(plan, plan.b).await?;
+        assert_eq!((read.start, read.end), (mixed.start, mixed.end));
         let task = self
             .work
             .get(self.owner, WorkParent::Project(project), plan.b)
@@ -469,6 +567,7 @@ impl Store {
             task.fields().details.schedule,
             Schedule::new(mixed.start, dates.end)?
         );
+        assert_eq!(read.task, task);
         assert_eq!(
             self.fields.value(self.owner, project, plan.b, end).await?,
             (3, mixed.end.map(FieldValue::Date))

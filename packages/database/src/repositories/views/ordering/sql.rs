@@ -86,7 +86,7 @@ pub(super) const PLACE: &str = concat!(
 );
 
 macro_rules! queries {
-    ($name:ident, $lock:literal, $dates:literal, $cast:literal, $collation:literal) => {
+    ($name:ident, $lock:literal, $dates:literal, $value_date:literal, $cast:literal, $collation:literal) => {
         impl $name {
             pub(super) const LOCK_VIEW: &'static str = concat!(
                 "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision,
@@ -121,6 +121,14 @@ macro_rules! queries {
                         w.title, w.description, w.priority, w.estimate_points, w.tracked_minutes,
                         w.sort_order, ", $dates, joins!()
             );
+            pub(super) const ROADMAP_DATE_VALUES: &'static str = concat!(
+                "SELECT v.task_id, v.field_id, ", $value_date,
+                " FROM task_field_values v
+                  JOIN project_fields f ON f.owner_id = v.owner_id AND f.project_id = v.project_id
+                      AND f.id = v.field_id AND f.field_type = v.field_type
+                  JOIN records r ON r.owner_id = f.owner_id AND r.id = f.id AND r.kind = f.kind
+                  WHERE v.field_type = 'date' AND r.deleted_at IS NULL AND v.owner_id = "
+            );
         }
     };
 }
@@ -129,6 +137,7 @@ queries!(
     PgViewRepository,
     "FOR UPDATE OF r",
     "to_char(w.start_date,'YYYY-MM-DD') AS start_date, to_char(w.due_date,'YYYY-MM-DD') AS due_date",
+    "to_char(v.date_value,'YYYY-MM-DD')",
     "::text::date",
     r#" COLLATE "C""#
 );
@@ -136,6 +145,7 @@ queries!(
     SqliteViewRepository,
     "",
     "w.start_date, w.due_date",
+    "v.date_value",
     "",
     " COLLATE BINARY"
 );

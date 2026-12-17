@@ -8,16 +8,19 @@ mod sort;
 mod sql;
 pub(super) mod wip;
 
+use std::collections::HashMap;
+
+use jiff::civil::Date;
 use milestones_core::{
     ColumnLane, ColumnValue, DomainError, DomainResult, Edit, FieldValue, PaginatedResult,
-    PaginationOptions, ProjectView, Record, RoadmapEdit, TaskFilter, TaskMove, TaskPositions,
-    TaskStatus, ViewFilter, ViewSort, WorkHeader,
+    PaginationOptions, ProjectView, Record, RoadmapEdit, RoadmapTask, TaskFilter, TaskMove,
+    TaskPositions, TaskStatus, ViewFilter, ViewLayout, ViewSort, WorkHeader,
 };
 use sqlx::{Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::record::HeaderRow;
-use crate::repositories::views::row::{SortRow, ViewRow};
+use crate::repositories::views::row::{SortRow, ViewRow, layout};
 use crate::repositories::views::sql::SETTINGS;
 use crate::repositories::views::{check, write_error};
 use crate::repositories::work::{WorkRow, parse_status, status};
@@ -29,6 +32,9 @@ use crate::repositories::{
 #[derive(sqlx::FromRow)]
 struct TaskSettings {
     revision: i64,
+    layout: String,
+    roadmap_start_field_id: Option<Uuid>,
+    roadmap_end_field_id: Option<Uuid>,
     task_filter: String,
     #[sqlx(flatten)]
     sort: SortRow,
@@ -147,21 +153,43 @@ macro_rules! ordering {
                 let mut tx = self.pool.begin_with($read).await.map_err(read_error)?;
                 let (settings, filter) =
                     Self::resolve_tasks(&mut tx, owner, project, view, filter).await?;
-                let sort = ViewSort::try_from(settings.sort)?;
+                let tasks = Self::task_page(
+                    &mut tx,
+                    owner,
+                    project,
+                    view,
+                    &filter,
+                    ViewSort::try_from(settings.sort)?,
+                    page,
+                )
+                .await?;
+                tx.commit().await.map_err(read_error)?;
+                Ok((settings.revision, tasks))
+            }
+
+            async fn task_page(
+                tx: &mut Transaction<'_, $db>,
+                owner: Uuid,
+                project: Uuid,
+                view: Uuid,
+                filter: &TaskFilter,
+                sort: ViewSort,
+                page: PaginationOptions,
+            ) -> DomainResult<PaginatedResult<WorkHeader>> {
                 let cache = filter.clauses().is_empty();
                 let mut count = QueryBuilder::<$db>::new("SELECT COUNT(*)");
                 count.push(sql::ROWS);
-                Self::restrict_tasks(&mut count, owner, project, &filter);
+                Self::restrict_tasks(&mut count, owner, project, filter);
                 let total = count
                     .build_query_scalar::<i64>()
                     .persistent(cache)
-                    .fetch_one(&mut *tx)
+                    .fetch_one(&mut **tx)
                     .await
                     .map_err(read_error)?;
 
                 let mut tasks = QueryBuilder::<$db>::new(Self::ORDERED);
                 tasks.push_bind(view).push(" AND o.task_id = w.id");
-                Self::restrict_tasks(&mut tasks, owner, project, &filter);
+                Self::restrict_tasks(&mut tasks, owner, project, filter);
                 sort::apply(&mut tasks, &sort);
                 tasks
                     .push(" LIMIT ")
@@ -171,22 +199,121 @@ macro_rules! ordering {
                 let rows = tasks
                     .build_query_as::<WorkRow>()
                     .persistent(cache && sort.is_manual())
-                    .fetch_all(&mut *tx)
+                    .fetch_all(&mut **tx)
                     .await
                     .map_err(read_error)?;
+                Ok(PaginatedResult {
+                    items: rows
+                        .into_iter()
+                        .map(WorkHeader::try_from)
+                        .collect::<DomainResult<_>>()?,
+                    total: u64::try_from(total).map_err(|err| {
+                        DomainError::internal("database.views.count.invalid", err)
+                    })?,
+                })
+            }
+
+            pub(super) async fn read_roadmap_tasks(
+                &self,
+                owner: Uuid,
+                project: Uuid,
+                view: Uuid,
+                filter: ViewFilter,
+                page: PaginationOptions,
+            ) -> DomainResult<(i64, PaginatedResult<RoadmapTask>)> {
+                let mut tx = self.pool.begin_with($read).await.map_err(read_error)?;
+                let (settings, filter) =
+                    Self::resolve_tasks(&mut tx, owner, project, view, filter).await?;
+                if settings.layout != layout(ViewLayout::Roadmap) {
+                    return Err(DomainError::business_rule(
+                        "Choose a Roadmap to read effective dates.",
+                        "ROADMAP_REQUIRED",
+                    ));
+                }
+                let tasks = Self::task_page(
+                    &mut tx,
+                    owner,
+                    project,
+                    view,
+                    &filter,
+                    ViewSort::try_from(settings.sort)?,
+                    page,
+                )
+                .await?;
+                let fields = [
+                    settings.roadmap_start_field_id,
+                    settings.roadmap_end_field_id,
+                ];
+                let values =
+                    Self::roadmap_date_values(&mut tx, owner, project, fields, &tasks.items)
+                        .await?;
                 tx.commit().await.map_err(read_error)?;
+                let items = tasks
+                    .items
+                    .into_iter()
+                    .map(|task| {
+                        let schedule = task.fields().details.schedule;
+                        let date = |field, native| match field {
+                            Some(id) => values.get(&(task.id(), id)).copied(),
+                            None => native,
+                        };
+                        RoadmapTask {
+                            start: date(fields[0], schedule.start()),
+                            end: date(fields[1], schedule.end()),
+                            task,
+                        }
+                    })
+                    .collect();
                 Ok((
                     settings.revision,
                     PaginatedResult {
-                        items: rows
-                            .into_iter()
-                            .map(WorkHeader::try_from)
-                            .collect::<DomainResult<_>>()?,
-                        total: u64::try_from(total).map_err(|err| {
-                            DomainError::internal("database.views.count.invalid", err)
-                        })?,
+                        items,
+                        total: tasks.total,
                     },
                 ))
+            }
+
+            async fn roadmap_date_values(
+                tx: &mut Transaction<'_, $db>,
+                owner: Uuid,
+                project: Uuid,
+                fields: [Option<Uuid>; 2],
+                tasks: &[WorkHeader],
+            ) -> DomainResult<HashMap<(Uuid, Uuid), Date>> {
+                if fields == [None; 2] || tasks.is_empty() {
+                    return Ok(HashMap::new());
+                }
+                let mut query = QueryBuilder::<$db>::new(Self::ROADMAP_DATE_VALUES);
+                query
+                    .push_bind(owner)
+                    .push(" AND v.project_id = ")
+                    .push_bind(project)
+                    .push(" AND v.field_id IN (");
+                query
+                    .separated(", ")
+                    .push_bind(fields[0])
+                    .push_bind(fields[1]);
+                query.push(") AND v.task_id IN (");
+                let mut ids = query.separated(", ");
+                for task in tasks {
+                    ids.push_bind(task.id());
+                }
+                ids.push_unseparated(")");
+                let rows = query
+                    .build_query_as::<(Uuid, Uuid, String)>()
+                    .persistent(false)
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(read_error)?;
+                rows.into_iter()
+                    .map(|(task, field, date)| {
+                        date.parse::<Date>()
+                            .map(|date| ((task, field), date))
+                            .map_err(|error| {
+                                DomainError::internal("database.views.roadmap.date.invalid", error)
+                            })
+                    })
+                    .collect()
             }
 
             async fn lock_tasks(

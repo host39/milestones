@@ -32,7 +32,7 @@ macro_rules! select {
 }
 
 pub(crate) const SETTINGS: &str = concat!(
-    "SELECT ",
+    "SELECT v.layout, v.roadmap_start_field_id, v.roadmap_end_field_id, ",
     settings!(),
     live!(),
     "AND",

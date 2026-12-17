@@ -3,8 +3,8 @@ use uuid::Uuid;
 
 use crate::{
     AggregateBy, AggregateField, ColumnLane, DomainResult, Edit, NewView, PaginatedResult,
-    PaginationOptions, ProjectView, RoadmapEdit, TaskMove, ViewAggregates, ViewChange, ViewFilter,
-    WipLimit, WorkHeader,
+    PaginationOptions, ProjectView, RoadmapEdit, RoadmapTask, TaskMove, ViewAggregates, ViewChange,
+    ViewFilter, WipLimit, WorkHeader,
 };
 
 #[async_trait]
@@ -17,6 +17,16 @@ pub trait ViewRepository: Send + Sync {
         filter: ViewFilter,
         page: PaginationOptions,
     ) -> DomainResult<(i64, PaginatedResult<WorkHeader>)>;
+
+    async fn roadmap_tasks(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        filter: ViewFilter,
+        page: PaginationOptions,
+    ) -> DomainResult<(i64, PaginatedResult<RoadmapTask>)>;
+
     async fn aggregates(
         &self,
         owner: Uuid,
