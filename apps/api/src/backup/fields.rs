@@ -1,0 +1,187 @@
+//! Only relationships inside the uploaded account are consulted. IDs never
+//! resolve against projects or options already present on the receiving server.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use jiff::{Span, civil::Date};
+use milestones_core::{FieldType, FieldValue};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::backup::data::id;
+
+type Row = BTreeMap<String, Value>;
+
+#[derive(Default)]
+pub(super) struct FieldIndex {
+    projects: HashSet<Uuid>,
+    fields: HashMap<Uuid, (Uuid, FieldType)>,
+    tasks: HashMap<Uuid, Uuid>,
+    values: HashSet<(Uuid, Uuid)>,
+    options: HashMap<Uuid, Uuid>,
+    iterations: HashMap<Uuid, Uuid>,
+    calendar: Option<Calendar>,
+    last_group: Option<(Uuid, Uuid)>,
+    names: HashSet<String>,
+}
+
+struct Calendar {
+    group: (Uuid, Uuid),
+    ordinal: u64,
+    end: Date,
+}
+
+fn kind(row: &Row) -> Option<FieldType> {
+    match row["fieldType"].as_str()? {
+        "number" => Some(FieldType::Number),
+        "text" => Some(FieldType::Text),
+        "date" => Some(FieldType::Date),
+        "single_select" => Some(FieldType::SingleSelect),
+        "iteration" => Some(FieldType::Iteration),
+        _ => None,
+    }
+}
+
+impl FieldIndex {
+    pub(super) fn record(&mut self, collection: &str, row: &Row) -> Option<()> {
+        match collection {
+            "projects" => {
+                self.projects.insert(id(row["id"].as_str()?)?);
+            }
+            "fields" => {
+                let project = id(row["projectId"].as_str()?)?;
+                let field = id(row["id"].as_str()?)?;
+                let field_type = kind(row)?;
+                if !self.projects.contains(&project)
+                    || (field_type != FieldType::Number && !row["unit"].is_null())
+                {
+                    return None;
+                }
+                self.fields.insert(field, (project, field_type));
+            }
+            "tasks" if row["parentId"].is_null() => {
+                self.tasks
+                    .insert(id(row["id"].as_str()?)?, id(row["projectId"].as_str()?)?);
+            }
+            "fieldOptions" | "fieldIterations" | "fieldValues" => {
+                let project = id(row["projectId"].as_str()?)?;
+                let field = id(row["fieldId"].as_str()?)?;
+                let field_type = kind(row)?;
+                if self.fields.get(&field) != Some(&(project, field_type)) {
+                    return None;
+                }
+                match collection {
+                    "fieldOptions" if field_type == FieldType::SingleSelect => {
+                        self.option(row, project, field)?
+                    }
+                    "fieldIterations" if field_type == FieldType::Iteration => {
+                        self.iteration(row, project, field)?
+                    }
+                    "fieldValues" => self.value(row, project, field, field_type)?,
+                    _ => return None,
+                }
+            }
+            _ => {}
+        }
+        Some(())
+    }
+
+    fn option(&mut self, row: &Row, project: Uuid, field: Uuid) -> Option<()> {
+        let group = (project, field);
+        if self.last_group != Some(group) {
+            if self.last_group.is_some_and(|last| last > group) {
+                return None;
+            }
+            self.last_group = Some(group);
+            self.names.clear();
+        }
+        let name = row["name"].as_str()?;
+        if self.names.len() >= 32
+            || row["sortOrder"].as_u64()? != self.names.len() as u64
+            || row["color"].as_u64()? > 0xffffff
+            || row["description"].as_str()?.chars().count() > 256
+            || name.trim() != name
+            || name.chars().count() > 64
+            || name.chars().any(char::is_control)
+            || !self.names.insert(name.to_lowercase())
+        {
+            return None;
+        }
+        self.options.insert(id(row["id"].as_str()?)?, field);
+        Some(())
+    }
+
+    fn iteration(&mut self, row: &Row, project: Uuid, field: Uuid) -> Option<()> {
+        let group = (project, field);
+        let start = row["firstDate"].as_str()?.parse::<Date>().ok()?;
+        let end = row["lastDate"].as_str()?.parse::<Date>().ok()?;
+        let days = row["durationDays"].as_u64()?;
+        if start.year() < 1
+            || !(1..=366).contains(&days)
+            || start.checked_add(Span::new().days(days as i32 - 1)).ok()? != end
+        {
+            return None;
+        }
+        let ordinal = match &self.calendar {
+            Some(previous) if group < previous.group => return None,
+            Some(previous) if group == previous.group => {
+                if start <= previous.end {
+                    return None;
+                }
+                previous.ordinal + 1
+            }
+            _ => 1,
+        };
+        if row["ordinal"].as_u64()? != ordinal {
+            return None;
+        }
+        self.calendar = Some(Calendar {
+            group,
+            ordinal,
+            end,
+        });
+        self.iterations.insert(id(row["id"].as_str()?)?, field);
+        Some(())
+    }
+
+    fn value(&mut self, row: &Row, project: Uuid, field: Uuid, expected: FieldType) -> Option<()> {
+        let task = id(row["taskId"].as_str()?)?;
+        if self.tasks.get(&task) != Some(&project) || !self.values.insert((task, field)) {
+            return None;
+        }
+        let populated = [
+            "textValue",
+            "dateValue",
+            "numberValue",
+            "optionId",
+            "iterationId",
+        ]
+        .into_iter()
+        .filter(|key| !row[*key].is_null())
+        .count();
+        if populated != 1 {
+            return None;
+        }
+        let value = match expected {
+            FieldType::Text => FieldValue::Text(row["textValue"].as_str()?.to_owned()),
+            FieldType::Number => FieldValue::Number(row["numberValue"].as_f64()?),
+            FieldType::Date => FieldValue::Date(row["dateValue"].as_str()?.parse().ok()?),
+            FieldType::Iteration => {
+                let item = id(row["iterationId"].as_str()?)?;
+                if self.iterations.get(&item) != Some(&field) {
+                    return None;
+                }
+                FieldValue::Iteration(item)
+            }
+            FieldType::SingleSelect => {
+                let option = id(row["optionId"].as_str()?)?;
+                if self.options.get(&option) != Some(&field) {
+                    return None;
+                }
+                FieldValue::SingleSelect(option)
+            }
+        };
+        value.validate().ok()?;
+        Some(())
+    }
+}
