@@ -13,6 +13,7 @@ mod fields;
 mod goals;
 pub mod health;
 mod input;
+mod iterations;
 mod jobs;
 mod labels;
 mod ordering;
@@ -59,6 +60,7 @@ pub fn router(
                 .merge(activity::router())
                 .merge(fields::router())
                 .merge(field_options::router())
+                .merge(iterations::router())
                 .merge(field_values::router())
                 .merge(labels::router())
                 .merge(assignments::router())

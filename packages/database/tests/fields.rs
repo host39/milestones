@@ -4,9 +4,9 @@ use crate::common::{TestResult, owners};
 use jiff::Timestamp;
 use milestones_core::{
     ActivityAction, DomainResult, Edit, FieldChange, FieldPatch, FieldService, FieldType,
-    FieldValue, GoalService, NewField, OptionInput, PaginationOptions, ProjectField, ProjectFields,
-    ProjectHeader, ProjectPatch, ProjectService, Record, WorkFields, WorkParent, WorkScope,
-    WorkService,
+    FieldValue, GoalService, Iteration, IterationBatch, NewField, OptionInput, PaginationOptions,
+    ProjectField, ProjectFields, ProjectHeader, ProjectPatch, ProjectService, Record, WorkFields,
+    WorkParent, WorkScope, WorkService,
 };
 use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
@@ -284,6 +284,8 @@ async fn sqlite_fields() -> TestResult {
     )
     .execute(&pool)
     .await?;
+    sqlx::query("CREATE TRIGGER fail_iteration BEFORE INSERT ON project_field_iterations
+         WHEN NEW.ordinal = 2 AND NEW.duration_days = 13 BEGIN SELECT RAISE(ABORT, 'test rollback'); END").execute(&pool).await?;
     let projects = ProjectService::new(
         Arc::new(SqliteProjectRepository::new(pool.clone())),
         Arc::new(GoalService::new(Arc::new(SqliteGoalRepository::new(
@@ -301,6 +303,14 @@ async fn sqlite_fields() -> TestResult {
     )
     .await?;
     select_fields(
+        &projects,
+        &fields,
+        &work,
+        Uuid::from_u128(1),
+        Uuid::from_u128(2),
+    )
+    .await?;
+    iterations(
         &projects,
         &fields,
         &work,
@@ -333,6 +343,7 @@ async fn postgres_fields(pool: PgPool) -> TestResult {
     )
     .execute(&pool)
     .await?;
+    sqlx::query("ALTER TABLE project_field_iterations ADD CONSTRAINT fail_iteration CHECK (ordinal <> 2 OR duration_days <> 13)").execute(&pool).await?;
     let projects = ProjectService::new(
         Arc::new(PgProjectRepository::new(pool.clone())),
         Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
@@ -343,6 +354,7 @@ async fn postgres_fields(pool: PgPool) -> TestResult {
     let work = WorkService::new(Arc::new(PgWorkRepository::new(pool.clone())));
     values(&projects, &fields, &work, owner, other).await?;
     select_fields(&projects, &fields, &work, owner, other).await?;
+    iterations(&projects, &fields, &work, owner, other).await?;
     let id = lifecycle(projects, fields, owner, other).await?;
     assert_eq!(
         sqlx::query_scalar::<_, i64>(TOMBSTONE)
@@ -932,5 +944,222 @@ async fn remove_options(
         (5, vec![])
     );
     assert_eq!(fields.options(set.owner, id, first.id).await?, (5, vec![]));
+    Ok(())
+}
+
+fn schedule() -> IterationBatch {
+    IterationBatch {
+        first_date: jiff::civil::date(2028, 2, 28),
+        duration_days: 2,
+        count: 2,
+        break_days: 1,
+    }
+}
+
+async fn iterations(
+    projects: &ProjectService,
+    fields: &FieldService,
+    work: &WorkService,
+    owner: Uuid,
+    other: Uuid,
+) -> DomainResult<()> {
+    let project = projects
+        .create(
+            owner,
+            None,
+            at(0),
+            None,
+            ProjectFields {
+                title: "Calendar".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let id = project.id();
+    let task = work
+        .create(
+            WorkParent::Project(id),
+            edit(project.record(), 1),
+            None,
+            WorkFields {
+                title: "Plan".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let current = projects.get(owner, id).await?;
+    let field = fields
+        .create(edit(current.record(), 2), input(FieldType::Iteration))
+        .await?;
+    let current = projects.get(owner, id).await?;
+    let second = fields
+        .create(edit(current.record(), 2), input(FieldType::Iteration))
+        .await?;
+    let initial = edit(field.record(), 3);
+    let page = PaginationOptions::default();
+    assert_eq!(
+        fields
+            .iterations(other, id, field.id(), page)
+            .await
+            .unwrap_err()
+            .code(),
+        "ENTITY_NOT_FOUND"
+    );
+    assert_eq!(
+        fields
+            .options(owner, id, field.id())
+            .await
+            .unwrap_err()
+            .code(),
+        "VALIDATION_ERROR"
+    );
+    // The second inserted cycle fails. No earlier cycle or revision may survive.
+    let fail = IterationBatch {
+        duration_days: 13,
+        ..schedule()
+    };
+    assert_eq!(
+        fields
+            .append_iterations(id, initial, fail)
+            .await
+            .unwrap_err()
+            .code(),
+        "INTERNAL_ERROR"
+    );
+    let (revision, empty) = fields.iterations(owner, id, field.id(), page).await?;
+    assert_eq!((revision, empty.total), (1, 0));
+    let (revision, items) = fields.append_iterations(id, initial, schedule()).await?;
+    assert_eq!(revision, 2);
+    let selected = FieldValue::Iteration(items[0].id);
+    let set = edit(task.record(), 4);
+    assert_eq!(
+        fields
+            .set_value(id, second.id(), set, Some(&selected))
+            .await
+            .unwrap_err()
+            .code(),
+        "ENTITY_NOT_FOUND"
+    );
+    assert_eq!(
+        fields
+            .set_value(id, field.id(), set, Some(&selected))
+            .await?,
+        2
+    );
+    extend_calendar(fields, id, initial, &items).await?;
+    assert_eq!(
+        fields.value(owner, id, task.id(), field.id()).await?,
+        (2, Some(selected))
+    );
+    assert_eq!(
+        fields
+            .set_value(
+                id,
+                field.id(),
+                Edit {
+                    expected_revision: 2,
+                    at: at(6),
+                    ..set
+                },
+                None
+            )
+            .await?,
+        3
+    );
+    let current = projects.get(owner, id).await?;
+    projects
+        .update(
+            edit(current.record(), 7),
+            ProjectPatch {
+                archived: Some(true),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let next = Edit {
+        expected_revision: 3,
+        at: at(8),
+        ..initial
+    };
+    assert_eq!(
+        fields
+            .append_iterations(id, next, schedule())
+            .await
+            .unwrap_err()
+            .code(),
+        "PROJECT_ARCHIVED"
+    );
+    assert_eq!(
+        fields
+            .iterations(owner, id, field.id(), page)
+            .await?
+            .1
+            .total,
+        3
+    );
+    Ok(())
+}
+
+async fn extend_calendar(
+    fields: &FieldService,
+    id: Uuid,
+    initial: Edit,
+    items: &[Iteration],
+) -> DomainResult<()> {
+    assert_eq!(
+        fields
+            .append_iterations(id, initial, schedule())
+            .await
+            .unwrap_err()
+            .code(),
+        "STALE_REVISION"
+    );
+    let update = Edit {
+        expected_revision: 2,
+        at: at(5),
+        ..initial
+    };
+    assert_eq!(
+        fields
+            .append_iterations(id, update, schedule())
+            .await
+            .unwrap_err()
+            .code(),
+        "ITERATION_OVERLAP"
+    );
+    let next = IterationBatch {
+        first_date: jiff::civil::date(2028, 3, 10),
+        duration_days: 7,
+        count: 1,
+        break_days: 0,
+    };
+    let (revision, appended) = fields.append_iterations(id, update, next).await?;
+    assert_eq!(revision, 3);
+    assert_eq!(appended[0].ordinal, 3);
+    let (version, history) = fields
+        .iterations(
+            initial.owner,
+            id,
+            initial.id,
+            PaginationOptions {
+                limit: 2,
+                offset: 0,
+            },
+        )
+        .await?;
+    assert_eq!((version, history.total), (3, 3));
+    assert_eq!(history.items, items);
+    let (_, tail) = fields
+        .iterations(
+            initial.owner,
+            id,
+            initial.id,
+            PaginationOptions {
+                limit: 1,
+                offset: 2,
+            },
+        )
+        .await?;
+    assert_eq!(tail.items, appended);
     Ok(())
 }

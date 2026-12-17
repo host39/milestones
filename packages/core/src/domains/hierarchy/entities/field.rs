@@ -10,6 +10,7 @@ pub enum FieldType {
     Number,
     Date,
     SingleSelect,
+    Iteration,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -18,11 +19,13 @@ pub enum FieldValue {
     Number(f64),
     Date(Date),
     SingleSelect(Uuid),
+    Iteration(Uuid),
 }
 
 impl FieldValue {
     pub fn validate(&self) -> DomainResult<FieldType> {
         match self {
+            Self::Iteration(_) => Ok(FieldType::Iteration),
             Self::SingleSelect(_) => Ok(FieldType::SingleSelect),
             Self::Text(text) => {
                 validate_text("value", text)?;

@@ -82,6 +82,11 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
+        name: "project_field_iterations",
+        summary: "Append-only iteration calendars with inclusive civil dates",
+        omitted_columns: &[],
+    },
+    TableDoc {
         name: "project_views",
         summary: "Ordered saved task views for each project",
         omitted_columns: &[],

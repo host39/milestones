@@ -1,0 +1,38 @@
+meta {
+  name: 15-03 Anonymous Iterations
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/api/v1/projects/018d0000-0000-7000-8000-000000000001/fields/018d0000-0000-7000-8000-000000000002/iterations
+  body: json
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-iterations
+}
+
+body:json {
+  {
+    "firstDate": "2028-02-28",
+    "durationDays": 14,
+    "count": 3,
+    "breakDays": 1
+  }
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-iterations
+}
+
+docs {
+  **Endpoint:** POST /api/v1/projects/{projectId}/fields/{fieldId}/iterations
+
+  **This test verifies:** Appending iterations requires authentication. The response cannot be cached.
+}

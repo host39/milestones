@@ -106,7 +106,7 @@ CREATE TABLE project_fields (
   project_id uuid NOT NULL,
   kind       text NOT NULL DEFAULT 'project_field' CHECK (kind = 'project_field'),
   title      text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 160 AND btrim(title) <> ''),
-  field_type text NOT NULL CHECK (field_type IN ('text', 'number', 'date', 'single_select')),
+  field_type text NOT NULL CHECK (field_type IN ('text', 'number', 'date', 'single_select', 'iteration')),
   unit       text CHECK (unit IS NULL OR field_type = 'number' AND char_length(unit) BETWEEN 1 AND 16 AND btrim(unit) <> ''),
   UNIQUE (owner_id, project_id, id, field_type),
   FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
@@ -130,6 +130,31 @@ CREATE TABLE project_field_options (
   UNIQUE (owner_id, project_id, field_id, sort_order),
   FOREIGN KEY (owner_id, project_id, field_id, field_type)
     REFERENCES project_fields (owner_id, project_id, id, field_type)
+);
+
+-- Link each cycle to its predecessor's inclusive end, ruling out overlaps and missing cycles.
+CREATE TABLE project_field_iterations (
+  ordinal INTEGER NOT NULL CHECK (ordinal BETWEEN 1 AND 3652059),
+  previous_ordinal INTEGER GENERATED ALWAYS AS (NULLIF(ordinal - 1, 0)) STORED,
+  duration_days INTEGER NOT NULL CHECK (duration_days BETWEEN 1 AND 366),
+  first_date date NOT NULL CHECK (first_date BETWEEN DATE '0001-01-01' AND DATE '9999-12-31'),
+  last_date date NOT NULL CHECK (last_date BETWEEN DATE '0001-01-01' AND DATE '9999-12-31'),
+  previous_end date,
+  owner_id uuid NOT NULL,
+  project_id uuid NOT NULL,
+  field_id uuid NOT NULL,
+  id uuid NOT NULL,
+  field_type TEXT NOT NULL DEFAULT 'iteration' CHECK (field_type = 'iteration'),
+  CHECK (duration_days = last_date - first_date + 1),
+  CHECK ((ordinal = 1) = (previous_end IS NULL)),
+  CHECK (first_date > previous_end),
+  PRIMARY KEY (owner_id, project_id, field_id, id),
+  UNIQUE (owner_id, project_id, field_id, ordinal),
+  UNIQUE (owner_id, project_id, field_id, ordinal, last_date),
+  FOREIGN KEY (owner_id, project_id, field_id, field_type)
+    REFERENCES project_fields (owner_id, project_id, id, field_type),
+  FOREIGN KEY (owner_id, project_id, field_id, previous_ordinal, previous_end)
+    REFERENCES project_field_iterations (owner_id, project_id, field_id, ordinal, last_date)
 );
 
 CREATE TABLE project_views (
@@ -192,15 +217,19 @@ CREATE TABLE task_field_values (
   task_id      uuid NOT NULL,
   field_id     uuid NOT NULL,
   option_id    uuid,
+  iteration_id uuid,
   task_kind    text NOT NULL DEFAULT 'task' CHECK (task_kind = 'task'),
   field_type   text NOT NULL,
   text_value   text CHECK (char_length(text_value) <= 4096),
   CHECK ((field_type = 'single_select') = (option_id IS NOT NULL)),
+  CHECK ((field_type = 'iteration') = (iteration_id IS NOT NULL)),
   CHECK ((field_type = 'text') = (text_value IS NOT NULL)),
   CHECK ((field_type = 'number') = (number_value IS NOT NULL)),
   CHECK ((field_type = 'date') = (date_value IS NOT NULL)),
   FOREIGN KEY (owner_id, project_id, field_id, option_id)
     REFERENCES project_field_options (owner_id, project_id, field_id, id),
+  FOREIGN KEY (owner_id, project_id, field_id, iteration_id)
+    REFERENCES project_field_iterations (owner_id, project_id, field_id, id),
   PRIMARY KEY (owner_id, project_id, task_id, field_id),
   FOREIGN KEY (owner_id, project_id, task_id, task_kind)
     REFERENCES work_items (owner_id, project_id, id, kind),

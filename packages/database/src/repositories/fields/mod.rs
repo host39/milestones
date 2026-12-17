@@ -7,7 +7,8 @@ use crate::repositories::record::{HeaderRow, rgb, stale};
 use async_trait::async_trait;
 use milestones_core::{
     DomainError, DomainResult, Edit, FieldChange, FieldOption, FieldRepository, FieldType,
-    FieldValue, NewField, OptionInput, PaginatedResult, PaginationOptions, ProjectField, Record,
+    FieldValue, Iteration, IterationBatch, NewField, OptionInput, PaginatedResult,
+    PaginationOptions, ProjectField, Record,
 };
 use sqlx::{Pool, Postgres, QueryBuilder, Sqlite, Transaction};
 use std::collections::HashSet;
@@ -48,6 +49,7 @@ fn parse_type(value: &str) -> DomainResult<FieldType> {
     match value {
         "text" => Ok(FieldType::Text),
         "number" => Ok(FieldType::Number),
+        "iteration" => Ok(FieldType::Iteration),
         "single_select" => Ok(FieldType::SingleSelect),
         "date" => Ok(FieldType::Date),
         _ => Err(invalid("field_type")),
@@ -63,6 +65,7 @@ struct ValueRow {
     number_value: Option<f64>,
     date_value: Option<String>,
     option_id: Option<Uuid>,
+    iteration_id: Option<Uuid>,
 }
 
 impl ValueRow {
@@ -72,12 +75,14 @@ impl ValueRow {
             self.number_value,
             self.date_value,
             self.option_id,
+            self.iteration_id,
         ) {
-            (None, None, None, Some(id)) => Ok(Some(FieldValue::SingleSelect(id))),
-            (None, None, None, None) => Ok(None),
-            (Some(text), None, None, None) => Ok(Some(FieldValue::Text(text))),
-            (None, Some(number), None, None) => Ok(Some(FieldValue::Number(number))),
-            (None, None, Some(date), None) => {
+            (None, None, None, None, Some(id)) => Ok(Some(FieldValue::Iteration(id))),
+            (None, None, None, Some(id), None) => Ok(Some(FieldValue::SingleSelect(id))),
+            (None, None, None, None, None) => Ok(None),
+            (Some(text), None, None, None, None) => Ok(Some(FieldValue::Text(text))),
+            (None, Some(number), None, None, None) => Ok(Some(FieldValue::Number(number))),
+            (None, None, Some(date), None, None) => {
                 Ok(Some(FieldValue::Date(date.parse().map_err(invalid)?)))
             }
             _ => Err(invalid("field value")),
@@ -94,6 +99,28 @@ struct OptionRow {
     in_use: bool,
 }
 
+#[derive(sqlx::FromRow)]
+struct IterationRow {
+    id: Uuid,
+    ordinal: i32,
+    first_date: String,
+    last_date: String,
+    duration_days: i32,
+}
+
+impl TryFrom<IterationRow> for Iteration {
+    type Error = DomainError;
+    fn try_from(row: IterationRow) -> DomainResult<Self> {
+        Ok(Self {
+            id: row.id,
+            ordinal: row.ordinal,
+            first_date: row.first_date.parse().map_err(invalid)?,
+            last_date: row.last_date.parse().map_err(invalid)?,
+            duration_days: row.duration_days,
+        })
+    }
+}
+
 macro_rules! target {
     ($query:expr,$owner:expr,$project:expr,$task:expr,$field:expr) => {
         $query.bind($owner).bind($project).bind($task).bind($field)
@@ -104,6 +131,7 @@ fn field_type(kind: FieldType) -> &'static str {
     match kind {
         FieldType::Text => "text",
         FieldType::Number => "number",
+        FieldType::Iteration => "iteration",
         FieldType::SingleSelect => "single_select",
         FieldType::Date => "date",
     }
@@ -174,12 +202,12 @@ macro_rules! field_repository {
                 Ok((tx, header))
             }
 
-            async fn load_options(
+            async fn load_field(
                 tx: &mut Transaction<'_, $db>,
                 owner: Uuid,
                 project: Uuid,
                 id: Uuid,
-            ) -> DomainResult<(ProjectField, Vec<FieldOption>, HashSet<Uuid>)> {
+            ) -> DomainResult<ProjectField> {
                 let row = sqlx::query_as::<_, FieldRow>(sql::GET)
                     .bind(owner)
                     .bind(project)
@@ -188,7 +216,50 @@ macro_rules! field_repository {
                     .await
                     .map_err(write_error)?
                     .ok_or_else(|| DomainError::not_found("Field", id.to_string()))?;
-                let field = ProjectField::try_from(row)?;
+                ProjectField::try_from(row)
+            }
+
+            async fn last_iteration(
+                tx: &mut Transaction<'_, $db>,
+                owner: Uuid,
+                project: Uuid,
+                id: Uuid,
+            ) -> DomainResult<Option<Iteration>> {
+                sqlx::query_as::<_, IterationRow>(Self::LAST_ITERATION)
+                    .bind(owner)
+                    .bind(project)
+                    .bind(id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(write_error)?
+                    .map(Iteration::try_from)
+                    .transpose()
+            }
+
+            async fn save_field(
+                tx: &mut Transaction<'_, $db>,
+                edit: Edit,
+                record: &Record,
+            ) -> DomainResult<()> {
+                let saved = sqlx::query(sql::UPDATE_RECORD)
+                    .bind(edit.at.as_microsecond())
+                    .bind(record.deleted_at().map(|time| time.as_microsecond()))
+                    .bind(edit.owner)
+                    .bind(edit.id)
+                    .bind(edit.expected_revision)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(write_error)?;
+                check(saved.rows_affected())
+            }
+
+            async fn load_options(
+                tx: &mut Transaction<'_, $db>,
+                owner: Uuid,
+                project: Uuid,
+                id: Uuid,
+            ) -> DomainResult<(ProjectField, Vec<FieldOption>, HashSet<Uuid>)> {
+                let field=Self::load_field(tx,owner,project,id).await?;
                 field.require_options()?;
                 let rows = sqlx::query_as::<_, OptionRow>(sql::OPTIONS)
                     .bind(owner)
@@ -243,6 +314,71 @@ macro_rules! field_repository {
 
         #[async_trait]
         impl FieldRepository for $name {
+            async fn iterations(
+                &self,
+                owner: Uuid,
+                project: Uuid,
+                id: Uuid,
+                page: PaginationOptions,
+            ) -> DomainResult<(i64, PaginatedResult<Iteration>)> {
+                let mut tx = self.pool.begin_with($read).await.map_err(write_error)?;
+                let field = Self::load_field(&mut tx, owner, project, id).await?;
+                field.require_iterations()?;
+                let last = Self::last_iteration(&mut tx, owner, project, id).await?;
+                let total = u64::try_from(last.map_or(0, |item| item.ordinal)).map_err(invalid)?;
+                let rows = sqlx::query_as::<_, IterationRow>(Self::ITERATIONS)
+                    .bind(owner)
+                    .bind(project)
+                    .bind(id)
+                    .bind(i64::from(page.limit))
+                    .bind(i64::from(page.offset))
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(write_error)?;
+                tx.commit().await.map_err(write_error)?;
+                let items = rows
+                    .into_iter()
+                    .map(Iteration::try_from)
+                    .collect::<DomainResult<Vec<_>>>()?;
+                Ok((field.record().revision(), PaginatedResult { items, total }))
+            }
+
+            async fn append_iterations(
+                &self,
+                project: Uuid,
+                edit: Edit,
+                batch: IterationBatch,
+            ) -> DomainResult<(i64, Vec<Iteration>)> {
+                let (mut tx, _) = self.begin(edit.owner, project).await?;
+                let field = Self::load_field(&mut tx, edit.owner, project, edit.id).await?;
+                let last = Self::last_iteration(&mut tx, edit.owner, project, edit.id).await?;
+                let (next, items) = field.append_iterations(edit, last, batch)?;
+                Self::save_field(&mut tx, edit, &next).await?;
+                let mut insert = QueryBuilder::<$db>::new(sql::INSERT_ITERATIONS);
+                let mut previous_end = last.map(|item| item.last_date.to_string());
+                insert.push_values(&items, |mut row, item| {
+                    row.push_bind(edit.owner)
+                        .push_bind(project)
+                        .push_bind(edit.id)
+                        .push_bind(item.id)
+                        .push_bind(item.ordinal)
+                        .push_bind(item.duration_days)
+                        .push_bind(item.first_date.to_string())
+                        .push_unseparated(Self::DATE_CAST)
+                        .push_bind(item.last_date.to_string())
+                        .push_unseparated(Self::DATE_CAST)
+                        .push_bind(previous_end.replace(item.last_date.to_string()))
+                        .push_unseparated(Self::DATE_CAST);
+                });
+                insert
+                    .build()
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(write_error)?;
+                tx.commit().await.map_err(write_error)?;
+                Ok((next.revision(), items))
+            }
+
             async fn options(
                 &self,
                 owner: Uuid,
@@ -267,16 +403,7 @@ macro_rules! field_repository {
                     Self::load_options(&mut tx, edit.owner, project, edit.id).await?;
                 let (next, options) = field.replace_options(edit, &current, &used, input)?;
                 if next.revision() != edit.expected_revision {
-                    let saved = sqlx::query(sql::UPDATE_RECORD)
-                        .bind(edit.at.as_microsecond())
-                        .bind(None::<i64>)
-                        .bind(edit.owner)
-                        .bind(edit.id)
-                        .bind(edit.expected_revision)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(write_error)?;
-                    check(saved.rows_affected())?;
+                    Self::save_field(&mut tx, edit, &next).await?;
                     sqlx::query(sql::RETIRE)
                         .bind(edit.owner)
                         .bind(project)
@@ -362,12 +489,20 @@ macro_rules! field_repository {
                 let next = kind.edit_value(task, edit, current.as_ref(), value)?;
                 if next.revision() != task.revision() {
                     let result = if let Some(value) = value {
-                        let (text, number, date, option) = match value {
-                            FieldValue::Text(text) => (Some(text.as_str()), None, None, None),
-                            FieldValue::Number(number) => (None, Some(*number), None, None),
-                            FieldValue::Date(day) => (None, None, Some(day.to_string()), None),
-                            FieldValue::SingleSelect(id) => {
-                                let exists = sqlx::query_scalar::<_, bool>(sql::OPTION)
+                        let (text, number, date, option, iteration) = match value {
+                            FieldValue::Text(text) => (Some(text.as_str()), None, None, None, None),
+                            FieldValue::Number(number) => (None, Some(*number), None, None, None),
+                            FieldValue::Date(day) => {
+                                (None, None, Some(day.to_string()), None, None)
+                            }
+                            FieldValue::SingleSelect(id) | FieldValue::Iteration(id) => {
+                                let (query, entity, option, iteration) =
+                                    if matches!(value, FieldValue::SingleSelect(_)) {
+                                        (sql::OPTION, "Field option", Some(*id), None)
+                                    } else {
+                                        (sql::ITERATION, "Iteration", None, Some(*id))
+                                    };
+                                let exists = sqlx::query_scalar::<_, bool>(query)
                                     .bind(edit.owner)
                                     .bind(project)
                                     .bind(field)
@@ -376,12 +511,9 @@ macro_rules! field_repository {
                                     .await
                                     .map_err(write_error)?;
                                 if !exists {
-                                    return Err(DomainError::not_found(
-                                        "Field option",
-                                        id.to_string(),
-                                    ));
+                                    return Err(DomainError::not_found(entity, id.to_string()));
                                 }
-                                (None, None, None, Some(*id))
+                                (None, None, None, option, iteration)
                             }
                         };
                         target!(
@@ -396,6 +528,7 @@ macro_rules! field_repository {
                         .bind(number)
                         .bind(date)
                         .bind(option)
+                        .bind(iteration)
                         .execute(&mut *tx)
                         .await
                         .map_err(write_error)?
@@ -530,28 +663,11 @@ macro_rules! field_repository {
                 change: FieldChange,
             ) -> DomainResult<ProjectField> {
                 let (mut tx, parent) = self.begin(edit.owner, project).await?;
-                let row = sqlx::query_as::<_, FieldRow>(sql::GET)
-                    .bind(edit.owner)
-                    .bind(project)
-                    .bind(edit.id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(write_error)?
-                    .ok_or_else(|| DomainError::not_found("Field", edit.id.to_string()))?;
-                let mut field = ProjectField::try_from(row)?;
+                let mut field = Self::load_field(&mut tx, edit.owner, project, edit.id).await?;
                 field.apply(parent, edit, change)?;
                 let record = field.record();
                 if record.revision() != edit.expected_revision {
-                    let saved = sqlx::query(sql::UPDATE_RECORD)
-                        .bind(edit.at.as_microsecond())
-                        .bind(record.deleted_at().map(|t| t.as_microsecond()))
-                        .bind(edit.owner)
-                        .bind(edit.id)
-                        .bind(edit.expected_revision)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(write_error)?;
-                    check(saved.rows_affected())?;
+                    Self::save_field(&mut tx, edit, record).await?;
                     if record.is_deleted() {
                         Self::advance(&mut tx, parent, edit).await?;
                     } else {

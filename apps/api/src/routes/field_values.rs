@@ -18,6 +18,9 @@ pub fn router() -> OpenApiRouter<AppState> {
 
 fn details(revision: i64, value: Option<FieldValue>) -> impl IntoResponse + use<> {
     let data = value.map(|value| match value {
+        FieldValue::Iteration(value) => FieldValueDto::Iteration {
+            value: value.to_string(),
+        },
         FieldValue::SingleSelect(value) => FieldValueDto::SingleSelect {
             value: value.to_string(),
         },
@@ -97,6 +100,7 @@ async fn put(
 ) -> Result<impl IntoResponse, HttpError> {
     let edit = condition.edit(caller.user_id, ids.task_id);
     let value = match input {
+        FieldValueDto::Iteration { value } => FieldValue::Iteration(record_id("value", &value)?),
         FieldValueDto::SingleSelect { value } => {
             FieldValue::SingleSelect(record_id("value", &value)?)
         }
