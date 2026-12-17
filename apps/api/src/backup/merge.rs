@@ -5,16 +5,18 @@ use std::io::{Read, Seek};
 
 use jiff::civil::Date;
 use milestones_core::{
-    Attachment, AttachmentFields, AttachmentTarget, BackupEvent, BackupRank, Dependency,
-    DependencyId, Estimate, Goal, Label, LabelAssignment, LabelFields, LabelScope, MergeDraft,
-    MergePlan, Presentation, Priority, ProjectFields, ProjectHeader, ProjectStatus, ProjectView,
-    Record, Schedule, SortDirection, TaskDetails, TaskSort, TaskSortField, TaskStatus, ViewLayout,
-    ViewSort, WorkFields, WorkHeader, WorkParent, WorkScope,
+    Attachment, AttachmentFields, AttachmentTarget, BackupEvent, BackupField, BackupRank,
+    Dependency, DependencyId, Estimate, FieldOption, Goal, Label, LabelAssignment, LabelFields,
+    LabelScope, MergeDraft, MergePlan, Presentation, Priority, ProjectField, ProjectFields,
+    ProjectHeader, ProjectStatus, ProjectView, Record, Schedule, SortDirection, TaskDetails,
+    TaskSort, TaskSortField, TaskStatus, ViewLayout, ViewSort, WorkFields, WorkHeader, WorkParent,
+    WorkScope,
 };
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::backup::data::{COLLECTIONS, Fields, id};
+use crate::backup::fields::{kind, parse_iteration, parse_value};
 use crate::backup::{Preview, PreviewError as Error, checked};
 
 type Row = BTreeMap<String, Value>;
@@ -28,6 +30,10 @@ pub(crate) fn plan(
     let supported = [
         "goals",
         "projects",
+        "fields",
+        "fieldOptions",
+        "fieldIterations",
+        "fieldValues",
         "views",
         "tasks",
         "viewTaskOrder",
@@ -65,8 +71,14 @@ pub(crate) fn plan(
             {
                 return Err(Error::Limit);
             }
-            if name == "activity" && row["deleted"] == true {
-                // v1 does not carry the deleted entity needed by this event.
+            // Never drop a deleted target or a board setting that this
+            // transaction cannot yet persist, even as preview evolves.
+            if (name == "activity" && row["deleted"] == true)
+                || (name == "views"
+                    && row
+                        .get("boardColumnFieldId")
+                        .is_some_and(|id| !id.is_null()))
+            {
                 return Err(Error::Unsupported);
             }
             append(&mut draft, owner, name, &row, &mut parents).ok_or(Error::Data)?;
@@ -93,6 +105,28 @@ fn append(
             .ok()?,
         ),
         "projects" => draft.projects.push(project(owner, row)?),
+        "fields" => {
+            let definition = field(owner, row)?;
+            if draft
+                .fields
+                .insert(
+                    definition.id(),
+                    BackupField {
+                        definition,
+                        options: Vec::new(),
+                        iterations: Vec::new(),
+                        values: BTreeMap::new(),
+                    },
+                )
+                .is_some()
+            {
+                return None;
+            }
+        }
+        "fieldOptions" | "fieldIterations" | "fieldValues" => {
+            let field = draft.fields.get_mut(&id(row["fieldId"].as_str()?)?)?;
+            field_data(field, name, row)?;
+        }
         "views" => draft.views.push(view(owner, row)?),
         "tasks" => {
             let (parent, item) = work(owner, row)?;
@@ -117,6 +151,53 @@ fn append(
         }),
         "attachments" => draft.attachments.push(attachment(owner, row)?),
         "activity" => draft.history.push(event(row)?),
+        _ => return None,
+    }
+    Some(())
+}
+
+fn field(owner: Uuid, row: &Row) -> Option<ProjectField> {
+    let unit = row["unit"].as_str();
+    if unit.is_some_and(|s| s.trim() != s) {
+        return None;
+    }
+    ProjectField::restore(
+        header(owner, row)?,
+        id(row["projectId"].as_str()?)?,
+        title(row)?,
+        kind(row)?,
+        unit,
+        order(row)?,
+    )
+    .ok()
+}
+
+fn field_data(field: &mut BackupField, name: &str, row: &Row) -> Option<()> {
+    if id(row["projectId"].as_str()?)? != field.definition.project_id()
+        || kind(row)? != field.definition.field_type()
+    {
+        return None;
+    }
+    match name {
+        "fieldOptions" => {
+            if order(row)? as usize != field.options.len() {
+                return None;
+            }
+            field.options.push(FieldOption {
+                id: id(row["id"].as_str()?)?,
+                name: row["name"].as_str()?.to_owned(),
+                description: row["description"].as_str()?.to_owned(),
+                color: rgb(&row["color"])?,
+            });
+        }
+        "fieldIterations" => field.iterations.push(parse_iteration(row)?),
+        "fieldValues" => {
+            let task = id(row["taskId"].as_str()?)?;
+            let value = parse_value(row, field.definition.field_type())?;
+            if field.values.insert(task, value).is_some() {
+                return None;
+            }
+        }
         _ => return None,
     }
     Some(())

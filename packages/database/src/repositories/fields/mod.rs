@@ -130,7 +130,7 @@ macro_rules! target {
     };
 }
 
-fn field_type(kind: FieldType) -> &'static str {
+pub(crate) fn field_type(kind: FieldType) -> &'static str {
     match kind {
         FieldType::Text => "text",
         FieldType::Number => "number",

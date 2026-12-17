@@ -1,5 +1,7 @@
 //! One additive transaction. No upload can update an existing row or attach
 //! children to it, even when two imports race for the same IDs.
+mod fields;
+
 use std::net::IpAddr;
 
 use milestones_core::{
@@ -125,6 +127,7 @@ impl PgBackupRepository {
         }
         planning(&mut tx, owner, data).await?;
         work_items(&mut tx, owner, data).await?;
+        fields::insert(&mut tx, owner, data).await?;
         links(&mut tx, owner, data).await?;
         attachments(&mut tx, owner, data).await?;
         history(&mut tx, owner, data).await?;

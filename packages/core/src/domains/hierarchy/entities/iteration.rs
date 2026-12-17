@@ -14,6 +14,26 @@ pub struct Iteration {
 }
 
 impl Iteration {
+    /// Check an already persisted calendar in ordinal order. Restoring a
+    /// calendar must not regenerate its IDs, dates or optional display names.
+    pub fn follows(&self, previous: Option<&Self>) -> bool {
+        let ordered = match previous {
+            Some(item) => {
+                item.ordinal.checked_add(1) == Some(self.ordinal)
+                    && item.last_date < self.first_date
+            }
+            None => self.ordinal == 1,
+        };
+        ordered
+            && self.first_date.year() >= 1
+            && (1..=366).contains(&self.duration_days)
+            && next_date(self.first_date, self.duration_days - 1).ok() == Some(self.last_date)
+            && self
+                .name
+                .as_deref()
+                .is_none_or(|name| Self::normalize_name(name).ok() == Some(name))
+    }
+
     pub fn normalize_name(name: &str) -> DomainResult<&str> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {

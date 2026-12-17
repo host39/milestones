@@ -59,7 +59,7 @@ fn invalid(error: PreviewError) -> HttpError {
             return HttpError::Status {
                 status: StatusCode::UNPROCESSABLE_ENTITY,
                 code: "UNSUPPORTED_BACKUP_CONTENT",
-                message: "Merge accepts only goals, projects, views, tasks, subtasks, attachments, labels, label assignments, dependencies, view order and their live history. No records were imported.",
+                message: "The backup contains unsupported records or deletion history. No records were imported.",
             };
         }
         PreviewError::Limit => {
@@ -147,7 +147,8 @@ async fn preview(
 
 /// Add an unencrypted backup without replacing any existing record.
 /// Accepts goals, projects, saved views, tasks, subtasks, attachments, labels,
-/// assignments, direct dependencies, manual view order and their activity.
+/// assignments, direct dependencies, manual view order, project fields,
+/// their options, iterations, task values and live planning activity.
 /// Other populated collections and deleted history reject the entire merge.
 /// Maximum 10,000 rows and 16 MiB of uncompressed data.json,
 /// and 64 KiB per text field. Each file must respect the configured attachment size limit.

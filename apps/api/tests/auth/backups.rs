@@ -360,9 +360,9 @@ async fn preview_upload(
     bytes: &[u8],
 ) -> Result<(), BoxError> {
     let before = owner.get("/api/v1/changes").await.body;
-    let unsupported = merge::merge(owner, bytes).await;
-    assert_eq!(unsupported.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(unsupported.body["code"], "UNSUPPORTED_BACKUP_CONTENT");
+    let overlap = merge::merge(owner, bytes).await;
+    assert_eq!(overlap.status, StatusCode::CONFLICT);
+    assert_eq!(overlap.body["code"], "BACKUP_CONFLICT");
     let request_zip = || {
         request("POST", "/api/v1/backups/preview")
             .header(AUTHORIZATION, format!("Bearer {}", owner.token))
