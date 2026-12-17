@@ -19,6 +19,8 @@ const ASSET_POLICY: &str =
 // OPAQUE compiles its embedded WebAssembly inside a same-origin worker. The worker
 // uses the policy from its own JavaScript response.
 const WORKER_POLICY: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const PWA_WORKER_PATH: &str = "/pwa-worker.js";
+const PWA_WORKER_POLICY: &str = "default-src 'none'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 #[derive(Clone)]
 struct Web {
@@ -45,12 +47,17 @@ async fn serve(State(web): State<Web>, request: Request, next: Next) -> Response
 
     let path = request.uri().path();
     let root = path == "/";
-    if path.starts_with("/static/") || matches!(path, "/favicon.svg" | "/manifest.webmanifest") {
+    if path.starts_with("/static/")
+        || matches!(
+            path,
+            "/favicon.svg" | "/manifest.webmanifest" | PWA_WORKER_PATH
+        )
+    {
         let immutable = hashed_asset(path);
-        let policy = if path.starts_with("/static/js/") && path.ends_with(".js") {
-            WORKER_POLICY
-        } else {
-            ASSET_POLICY
+        let policy = match path {
+            PWA_WORKER_PATH => PWA_WORKER_POLICY,
+            _ if path.starts_with("/static/js/") && path.ends_with(".js") => WORKER_POLICY,
+            _ => ASSET_POLICY,
         };
         let mut response = respond(web.assets.oneshot(request).await);
         let status = response.status();
@@ -148,6 +155,7 @@ mod tests {
         std::fs::write(root.join("index.html"), "<html>Milestones</html>").expect("write index");
         std::fs::write(root.join("static/js/index.abcd012345.js"), "void 0").expect("write asset");
         std::fs::write(root.join("favicon.svg"), "<svg/>").expect("write favicon");
+        std::fs::write(root.join("pwa-worker.js"), "void 0").expect("write service worker");
         let api = Router::new()
             .route("/", get(|| async { StatusCode::NO_CONTENT }))
             .route(
@@ -197,6 +205,20 @@ mod tests {
         assert_eq!(icon.status(), StatusCode::OK);
         assert!(web_policy(&icon).starts_with("default-src 'none';"));
         assert!(!web_policy(&icon).contains("wasm-unsafe-eval"));
+
+        for method in [Method::GET, Method::HEAD] {
+            let worker = send(&app, method, super::PWA_WORKER_PATH, "*/*").await;
+            assert_eq!(worker.status(), StatusCode::OK);
+            assert!(
+                worker.headers()[CONTENT_TYPE]
+                    .to_str()
+                    .expect("worker content type")
+                    .contains("/javascript")
+            );
+            assert_eq!(worker.headers()[CACHE_CONTROL], "no-cache");
+            assert_eq!(worker.headers()[X_CONTENT_TYPE_OPTIONS], "nosniff");
+            assert_eq!(web_policy(&worker), super::PWA_WORKER_POLICY);
+        }
 
         let docs = send(&app, Method::GET, "/ui", "text/html").await;
         assert_eq!(
