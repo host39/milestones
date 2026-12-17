@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import type { GoalDto, ProjectDto, TaskDto } from "@milestones/contracts";
+import type { GoalDto, ProjectDto, RoadmapTaskDto, TaskDto } from "@milestones/contracts";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { projectViews, viewIds } from "./fixtures/views";
 
@@ -790,12 +790,14 @@ test("draws visible project dependencies and warns using effective Roadmap dates
   ];
   const offsets: number[] = [];
   const release = Promise.withResolvers<void>();
-  let start = "2026-12-16";
+  let start: string | null = "2026-12-16";
+  let end = "2026-12-23";
+  let blockerEnd: string | null = "2026-12-18";
   await page.route(`${projectPath}/views/${viewIds.roadmap}/roadmap-tasks?*`, async (route) => {
     const filtered = new URL(route.request().url()).searchParams.get("filter");
-    const rows = [{ task: blocked, start, end: "2026-12-23" }];
+    const rows: RoadmapTaskDto[] = [{ task: blocked, start, end }];
     if (filtered) await release.promise;
-    else rows.unshift({ task: blocker, start: "2026-12-14", end: "2026-12-18" });
+    else rows.unshift({ task: blocker, start: "2026-12-17", end: blockerEnd });
     return route.fulfill({ ...list(rows), headers: viewRevision });
   });
   await page.route(`${projectPath}/task-dependencies?*`, (route) => {
@@ -814,7 +816,25 @@ test("draws visible project dependencies and warns using effective Roadmap dates
   await expect(bar).toHaveAccessibleName(/depends on Prepare travel/);
   expect(offsets).toEqual([0, 1]);
 
+  start = null;
+  end = "2026-12-16";
+  await button(page, "Refresh").click();
+  await expect(bar).toHaveAccessibleName(/16 Dec to 16 Dec, depends on Prepare travel/);
+  await expect(warning).toHaveCount(0);
+  await expect(arrows).toHaveCount(1);
+
+  start = "2026-12-16";
+  end = "2026-12-23";
+  blockerEnd = null;
+  await button(page, "Refresh").click();
+  await expect(page.getByRole("button", { name: /^Open Prepare travel/ })).toHaveAccessibleName(
+    /17 Dec to 17 Dec/
+  );
+  await expect(warning).toHaveCount(0);
+  await expect(arrows).toHaveCount(1);
+
   start = "2026-12-18";
+  blockerEnd = "2026-12-18";
   await button(page, "Refresh").click();
   await expect(bar).toHaveAccessibleName(/18 Dec to 23 Dec, depends on Prepare travel/);
   await expect(warning).toHaveCount(0);
@@ -832,7 +852,7 @@ test("draws visible project dependencies and warns using effective Roadmap dates
   await expect(bar).toHaveAccessibleName(/18 Dec to 23 Dec$/);
   await expect(arrows).toHaveCount(0);
   await expect(warning).toHaveCount(0);
-  expect(offsets).toEqual([0, 1, 0, 1]);
+  expect(offsets).toEqual([0, 1, 0, 1, 0, 1, 0, 1]);
 });
 
 test("dropping undated work schedules only the due date and preserves single-date tasks", async ({
