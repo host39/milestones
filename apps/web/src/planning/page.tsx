@@ -2,7 +2,7 @@ import type { ViewDto } from "@milestones/contracts";
 import type { UserResponse } from "@rsauth/contracts";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
-import { readAppearance, saveAppearance } from "@web/planning/appearance";
+import { readAppearance, saveAppearance, useAppearance } from "@web/planning/appearance";
 import { usePlanningChanges } from "@web/planning/changes";
 import { Comparison, readTaskSelection } from "@web/planning/comparison";
 import {
@@ -45,15 +45,7 @@ export default function Planning(props: Props) {
   const projectId = viewRoute?.projectId ?? landing?.projectId;
   const goalId = useMatch("/goals/:goalId")?.params.goalId;
   const [appearance, setAppearance] = useState(readAppearance);
-  useEffect(() => {
-    const { dataset } = document.documentElement;
-    dataset.theme = appearance.theme;
-    dataset.density = appearance.density;
-    return () => {
-      delete dataset.theme;
-      delete dataset.density;
-    };
-  }, [appearance]);
+  useAppearance(appearance);
   return (
     <Page
       key={pathname}

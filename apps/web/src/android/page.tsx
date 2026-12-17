@@ -1,3 +1,4 @@
+import { ReaderShell, Wordmark } from "@web/android/account";
 import {
   type Account,
   type Acknowledgement,
@@ -37,8 +38,6 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-
-const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
 
 function session(connection?: Connection) {
   return connection && "owner" in connection ? { account: connection } : { guest: connection };
@@ -121,10 +120,7 @@ export default function Android() {
     <main className="auth">
       <PageTitle page={title} />
       <div className="auth-panel">
-        <div className="wordmark">
-          <img src={logo} alt="" />
-          Milestones
-        </div>
+        <Wordmark />
         {error && <p role="alert">{error}</p>}
         {!guest ? (
           busy || hidden ? (
@@ -776,18 +772,8 @@ function Reader({
   }
 
   const addButton = <AddButton draft={add} ready={ready} />;
-  const content = checking ?? (
-    <main className="content android-reader">
-      <PageTitle page={title} />
-      <header className="page-header">
-        <div>
-          <strong>{account.displayName}</strong>
-          <p>{account.origin}</p>
-        </div>
-        <button type="button" className="control" onClick={signOut}>
-          {messages.signOut}
-        </button>
-      </header>
+  const content = (
+    <ReaderShell account={account} checking={checking} title={title} signOut={signOut}>
       {!online && <ConnectionStatus availability={{ status: "offline" }} />}
       <fieldset disabled={!online} className="contents">
         {project && (
@@ -824,7 +810,7 @@ function Reader({
         )}
       </fieldset>
       <RoadmapEditor current={currentRoadmap} editor={dates} online={online} />
-    </main>
+    </ReaderShell>
   );
   return (
     <>

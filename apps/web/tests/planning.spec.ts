@@ -116,13 +116,16 @@ test("shows verified account details in phone Settings without requesting them a
   await page.setViewportSize({ width: 390, height: 844 });
   const email = `${"a".repeat(64)}@${"b".repeat(63)}.example.com`;
   const methods: string[] = [];
+  // A terminal stream error independently rechecks the session.
+  await page.route("**/web/api/v1/changes/stream", (route) =>
+    route.fulfill({ contentType: "text/event-stream", body: "retry: 60000\n\n" })
+  );
   await page.route("**/web/api/auth/me", (route) => {
     methods.push(route.request().method());
     return route.fulfill({ json: { data: { ...user, email } } });
   });
   await page.goto(view);
   await expect(button(page, `${user.displayName} menu`)).toBeVisible();
-  const reads = methods.length;
   const settings = await openSettings(page);
   await expect(settings.getByRole("heading", { name: "Account" })).toBeVisible();
   await expect(settings.getByText(user.displayName, { exact: true })).toBeVisible();
@@ -131,7 +134,7 @@ test("shows verified account details in phone Settings without requesting them a
   expect(await settings.evaluate((element) => element.scrollWidth)).toBe(
     await settings.evaluate((element) => element.clientWidth)
   );
-  expect(methods).toEqual(Array(reads).fill("GET"));
+  expect(methods).toEqual(["GET"]);
   await page.context().setOffline(true);
   await expect(settings.getByText(email, { exact: true })).toHaveCount(0);
   await expect(settings.getByLabel("Theme")).toBeVisible();

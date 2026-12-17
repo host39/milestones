@@ -21,7 +21,14 @@ export function usePointerDrag<T>({
   drop: (item: T, point: DragPosition) => void;
   clear: () => void;
 }) {
-  const active = useRef<{ item: T; id: number; x: number; y: number; moved: boolean }>(null);
+  const active = useRef<{
+    item: T;
+    id: number;
+    input: string;
+    x: number;
+    y: number;
+    moved: boolean;
+  }>(null);
   const suppressClick = useRef(false);
 
   function position(event: PointerEvent<HTMLElement>) {
@@ -44,11 +51,11 @@ export function usePointerDrag<T>({
     clear();
   }
 
-  function cancel(event: PointerEvent<HTMLElement>) {
+  function cancelPointer(event: PointerEvent<HTMLElement>) {
     if (active.current?.id === event.pointerId) finish(true);
   }
 
-  return function handlers(item: T, allowTouch = true): DragHandlers {
+  function handlers(item: T, allowTouch = true): DragHandlers {
     return {
       onPointerDown(event) {
         if (event.button !== 0 || !event.isPrimary || event.currentTarget.ariaDisabled === "true")
@@ -58,6 +65,7 @@ export function usePointerDrag<T>({
         active.current = {
           item,
           id: event.pointerId,
+          input: event.pointerType,
           x: event.clientX,
           y: event.clientY,
           moved: false,
@@ -77,8 +85,8 @@ export function usePointerDrag<T>({
         finish(sample.drag.moved);
         if (sample.drag.moved) drop(sample.drag.item, sample.point);
       },
-      onPointerCancel: cancel,
-      onLostPointerCapture: cancel,
+      onPointerCancel: cancelPointer,
+      onLostPointerCapture: cancelPointer,
       onKeyDownCapture(event) {
         if (event.key === "Escape" && active.current) finish(true);
       },
@@ -90,5 +98,12 @@ export function usePointerDrag<T>({
         }
       },
     };
+  }
+
+  return {
+    handlers,
+    cancel(input?: string) {
+      if (active.current && (input === undefined || active.current.input === input)) finish(true);
+    },
   };
 }

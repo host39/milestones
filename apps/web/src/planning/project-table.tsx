@@ -33,7 +33,7 @@ export function ProjectTable(props: OrderProps) {
   const [menu, setMenu] = useState<string>();
   const movable = !archived && !filtered && view.sort.length === 0 && tasks.length > 1;
   const target = !busy && movable ? preview?.target : undefined;
-  const drag = usePointerDrag<MoveSource>({
+  const { handlers: drag } = usePointerDrag<MoveSource>({
     preview(item, point) {
       setMenu(undefined);
       if (point.y < 40 || point.y > window.innerHeight - 40)

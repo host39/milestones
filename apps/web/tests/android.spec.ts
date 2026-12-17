@@ -74,6 +74,10 @@ async function bridge(page: Page, invoke: (name: string, args: Record<string, st
   });
 }
 
+function accountMenu(page: Page, name = account.displayName) {
+  return page.getByRole("button", { name: `${name} menu`, exact: true });
+}
+
 test("Android signs in with the password worker and reads projects and tasks only over IPC", async ({
   page,
 }) => {
@@ -169,8 +173,13 @@ test("Android signs in with the password worker and reads projects and tasks onl
   await expect(page.getByText("In Progress")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await page.context().setOffline(true);
+  await expect(page.getByText("Offline. Changes are unavailable.")).toBeVisible();
+  await accountMenu(page).click();
   await page.getByRole("button", { name: "Sign Out" }).click();
   await expect(page.getByRole("alert")).toContainText("on this device");
+  await expect(page.getByText(task.title)).toHaveCount(0);
+  await page.context().setOffline(false);
   await page.reload();
   await expect(page.getByLabel("Password")).toBeVisible();
   expect(failures).toEqual([]);
@@ -210,10 +219,125 @@ test("Android drops denied data and ignores a late task page after sign-out", as
   await page.reload();
   await card.click();
   await expect(page.getByRole("status")).toContainText("Loading");
+  await accountMenu(page).click();
   await page.getByRole("button", { name: "Sign Out" }).click();
   delayed.resolve();
   await expect(page.getByLabel("Password")).toBeVisible();
   await expect(page.getByText(task.title)).toHaveCount(0);
+});
+
+test.describe("Android account menu", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test("fits a long account name and large text, with accessible touch controls and Help", async ({
+    page,
+  }) => {
+    const displayName = "Casey Chen ".repeat(9).trim();
+    const server = "https://milestones-for-the-planning-team.example.com";
+    await bridge(page, (name) => {
+      switch (name) {
+        case "plugin:reader|restore":
+          return { ...account, displayName, origin: server };
+        case "plugin:reader|projects":
+          return { items: [project], total: 1 };
+        default:
+          throw new Error(name);
+      }
+    });
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.goto("/");
+    await expect(page.getByText(server, { exact: true })).toBeVisible();
+    await page.addStyleTag({ content: "html { font-size: 200%; }" });
+    const trigger = accountMenu(page, displayName);
+    const target = await trigger.boundingBox();
+    expect(target?.height).toBeGreaterThanOrEqual(44);
+    expect(target?.width).toBeGreaterThanOrEqual(44);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      320
+    );
+    await trigger.tap();
+    const help = page.getByRole("button", { name: "Help", exact: true });
+    const bounds = await help.boundingBox();
+    expect(bounds?.height).toBeGreaterThanOrEqual(44);
+    expect(bounds?.x).toBeGreaterThanOrEqual(0);
+    expect((bounds?.x ?? 0) + (bounds?.width ?? 0)).toBeLessThanOrEqual(320);
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await help.tap();
+    const dialog = page.getByRole("dialog", { name: "Help" });
+    await expect(dialog.getByText(/Swipe between columns/)).toBeVisible();
+    await expect(dialog.getByText(/pinch to zoom/)).toBeVisible();
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await trigger.press("Enter");
+    await expect(help).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(help).toBeHidden();
+  });
+
+  test("previews, cancels and saves shared appearance while offline", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await bridge(page, (name) => {
+      switch (name) {
+        case "plugin:reader|restore":
+          return account;
+        case "plugin:reader|projects":
+          return { items: [project], total: 1 };
+        default:
+          throw new Error(name);
+      }
+    });
+    const saved = () =>
+      page.evaluate(() => JSON.parse(localStorage.getItem("milestones.appearance") ?? "null"));
+    const html = page.locator("html");
+    await page.goto("/");
+    await expect(html).toHaveAttribute("data-theme", "System");
+    const dark = await html.evaluate((root) => getComputedStyle(root).backgroundColor);
+    await page.emulateMedia({ colorScheme: "light" });
+    await expect(html).not.toHaveCSS("background-color", dark);
+    const card = page.getByRole("button", { name: /Lisbon/ });
+    const compact = await card.evaluate((element) => getComputedStyle(element).paddingTop);
+    await page.context().setOffline(true);
+    await expect(page.getByText(/offline/i)).toBeVisible();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    const open = async () => {
+      await accountMenu(page).tap();
+      await page.getByRole("button", { name: "Settings", exact: true }).tap();
+    };
+    const theme = settings.getByLabel("Theme");
+    const density = settings.getByLabel("Density");
+    await open();
+    await expect(theme).toHaveValue("System");
+    await expect(density).toHaveValue("Compact");
+    await theme.selectOption("Dark");
+    await density.selectOption("Comfortable");
+    await expect(html).toHaveCSS("color-scheme", "dark");
+    await expect(html).toHaveCSS("background-color", dark);
+    await expect(card).not.toHaveCSS("padding-top", compact);
+    expect(await saved()).toBeNull();
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await settings.getByRole("button", { name: "Cancel" }).tap();
+    await expect(html).toHaveAttribute("data-theme", "System");
+    await expect(card).toHaveCSS("padding-top", compact);
+    expect(await saved()).toBeNull();
+    await open();
+    await theme.selectOption("Light");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect(html).toHaveCSS("color-scheme", "light");
+    await density.selectOption("Comfortable");
+    await settings.getByRole("button", { name: "Done" }).tap();
+    expect(await saved()).toEqual({ theme: "Light", density: "Comfortable" });
+    await page.context().setOffline(false);
+    await page.reload();
+    await expect(html).toHaveCSS("color-scheme", "light");
+    await expect(card).not.toHaveCSS("padding-top", compact);
+    await open();
+    await theme.selectOption("Dark");
+    await settings.getByRole("button", { name: "Close Settings" }).tap();
+    await expect(html).toHaveCSS("color-scheme", "light");
+    expect(await saved()).toEqual({ theme: "Light", density: "Comfortable" });
+  });
 });
 
 const scope = { origin, owner, project: project.id, task: task.id };
@@ -1074,6 +1198,116 @@ async function openBoard(
   return page.getByRole("button", { name: `Move ${task.title}`, exact: true });
 }
 
+async function center(locator: Locator) {
+  const box = await locator.boundingBox();
+  if (!box) throw new Error("Missing touch target");
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+test.describe("Android Board touch", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  test("scrolls normally until a card is held, then crosses lanes and moves only on drop", async ({
+    page,
+    context,
+  }) => {
+    const peers = Array.from({ length: 14 }, (_, index) => ({
+      ...task,
+      id: `01994860-38b2-7123-8316-78234be${(12300 + index).toString()}`,
+      title: `Task ${index}`,
+      status: "todo",
+    }));
+    const view = { ...board, revision: "9007199254740995" };
+    const latest = { ...board, revision: "9007199254740996" };
+    const writes: object[] = [];
+    await openBoard(
+      page,
+      () => ({
+        view: writes.length ? latest : view,
+        items: [...peers, { ...task, status: writes.length ? "done" : task.status }],
+        limits: [],
+      }),
+      (args) => {
+        writes.push(args);
+        return latest;
+      }
+    );
+    const session = await context.newCDPSession(page);
+    async function touch(
+      type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+      point?: { x: number; y: number }
+    ) {
+      await session.send("Input.dispatchTouchEvent", { type, touchPoints: point ? [point] : [] });
+    }
+
+    const todo = page.getByRole("region", { name: "Todo" });
+    const progress = page.getByRole("region", { name: "In Progress" });
+    const done = page.getByRole("region", { name: "Done" });
+    const card = progress.getByText(task.title, { exact: true });
+    const preview = page.locator(".drag-preview");
+    const first = todo.locator(".task-card").first();
+    await expect(first).toBeInViewport();
+    const { y } = await center(first);
+    await touch("touchStart", { x: 278, y });
+    for (const x of [234, 187, 136, 88, 42]) await touch("touchMove", { x, y });
+    await touch("touchEnd");
+    await expect(card).toBeInViewport({ ratio: 0.9 });
+    await expect(preview).toHaveCount(0);
+
+    const point = await center(card);
+    await touch("touchStart", point);
+    await expect(preview).toHaveText(task.title);
+    await touch("touchEnd");
+    await expect(preview).toHaveCount(0);
+    expect(writes).toEqual([]);
+
+    await touch("touchStart", point);
+    await expect(preview).toHaveText(task.title);
+    const boardBox = await page.locator(".board").boundingBox();
+    if (!boardBox) throw new Error("Missing Board");
+    const edge = { x: boardBox.x + boardBox.width - 12, y: point.y };
+    await touch("touchMove", edge);
+    await expect(done.getByRole("heading")).toBeInViewport({ ratio: 0.9 });
+    await touch("touchCancel");
+    await expect(preview).toHaveCount(0);
+    expect(writes).toEqual([]);
+
+    await page.getByRole("button", { name: "Previous column" }).tap();
+    await expect(card).toBeInViewport({ ratio: 0.9 });
+    await touch("touchStart", await center(card));
+    await expect(preview).toHaveText(task.title);
+    await touch("touchMove", edge);
+    await expect(done.getByRole("heading")).toBeInViewport({ ratio: 0.9 });
+    expect(writes).toEqual([]);
+    await touch("touchMove", { x: point.x, y: point.y });
+    await touch("touchEnd");
+    await expect(done.getByText(task.title, { exact: true })).toBeInViewport();
+    expect(writes).toEqual([
+      {
+        ...scope,
+        view: board.id,
+        revision: view.revision,
+        taskRevision: task.revision,
+        status: "done",
+        previousId: null,
+        nextId: null,
+      },
+    ]);
+
+    const previous = page.getByRole("button", { name: "Previous column" });
+    await previous.tap();
+    await previous.tap();
+    const peer = todo.getByText("Task 2", { exact: true });
+    await expect(peer).toBeInViewport({ ratio: 0.9 });
+    const start = await center(peer);
+    const scrollTop = await page.evaluate(() => window.scrollY);
+    await touch("touchStart", start);
+    for (const dy of [35, 80, 125]) await touch("touchMove", { x: start.x, y: start.y - dy });
+    await touch("touchEnd");
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(scrollTop + 30);
+    expect(writes).toHaveLength(1);
+  });
+});
+
 test("Android moves a saved Board card once and waits for canonical lanes before reordering", async ({
   page,
 }) => {
@@ -1279,6 +1513,110 @@ async function openRoadmap(
 
 test.describe("Android Roadmap touch", () => {
   test.use({ hasTouch: true, isMobile: true });
+  test("pans and pinches the timeline without turning a two-finger gesture into a date edit", async ({
+    page,
+    context,
+  }) => {
+    await page.clock.setFixedTime(new Date("2026-12-14T12:00:00Z"));
+    const writes: object[] = [];
+    await openRoadmap(
+      page,
+      () => ({ view: timeline, items: [scheduled] }),
+      (args) => {
+        writes.push(args);
+        return { code: "CONFLICT" };
+      },
+      () => ({ ...account, expires: Date.parse("2027-01-01T00:00:00Z") })
+    );
+    const week = page.getByRole("button", { name: "Week", exact: true });
+    const month = page.getByRole("button", { name: "Month", exact: true });
+    const bar = page.getByRole("button", { name: /^Open Book the train/ });
+    const dialog = page.getByRole("dialog", { name: "Roadmap Dates" });
+    const scroll = page.locator(".timeline-scroll");
+    const session = await context.newCDPSession(page);
+    async function touch(
+      type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+      ...points: { x: number; y: number }[]
+    ) {
+      await session.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints: points.map((point, id) => ({ ...point, id })),
+      });
+    }
+
+    await expect(week).toHaveAttribute("aria-pressed", "true");
+    const header = await center(page.locator(".timeline-caption"));
+    await touch("touchStart", { x: 290, y: header.y });
+    await touch("touchMove", { x: 250, y: header.y });
+    await touch("touchMove", { x: 140, y: header.y });
+    await touch("touchEnd");
+    await expect.poll(() => scroll.evaluate((el) => el.scrollLeft)).toBeGreaterThan(20);
+
+    await scroll.evaluate((el) => {
+      el.scrollLeft = el.scrollWidth;
+    });
+    await expect(bar).toBeInViewport();
+    const first = await center(bar);
+    const moved = { x: first.x + 14, y: first.y };
+    const second = { x: moved.x + 80, y: first.y };
+    await touch("touchStart", first);
+    await touch("touchMove", moved);
+    await expect(page.locator(".timeline-bar")).toHaveAttribute("data-moving", "true");
+    await touch("touchStart", moved, second);
+    await expect(page.locator(".timeline-bar")).toHaveAttribute("data-moving", "false");
+    await touch("touchMove", { x: moved.x + 28, y: first.y }, { x: second.x - 24, y: first.y });
+    await touch("touchEnd");
+    await expect(month).toHaveAttribute("aria-pressed", "true");
+    await expect(dialog).toHaveCount(0);
+
+    const left = { x: 145, y: header.y };
+    const right = { x: 225, y: header.y };
+    const spread = [
+      { x: 95, y: header.y },
+      { x: 275, y: header.y },
+    ];
+    await touch("touchStart", left, right);
+    await touch("touchMove", ...spread);
+    await touch("touchCancel");
+    await expect(month).toHaveAttribute("aria-pressed", "true");
+    await touch("touchStart", left, right);
+    await touch("touchMove", ...spread);
+    await touch("touchEnd");
+    await expect(week).toHaveAttribute("aria-pressed", "true");
+    await expect(bar).toHaveAccessibleName(/14 Dec to 19 Dec/);
+    expect(writes).toEqual([]);
+
+    await bar.tap();
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByLabel("Start")).toHaveValue(scheduled.start);
+    await expect(dialog.getByLabel("Due")).toHaveValue(scheduled.end);
+
+    await dialog.getByRole("button", { name: "Cancel" }).tap();
+    const later = page.getByRole("button", { name: "Later dates" });
+    const firstDate = page.locator(".timeline-dates span").first();
+    await page.getByRole("button", { name: "Today", exact: true }).tap();
+    await later.tap();
+    await later.tap();
+    await expect(firstDate).toHaveText("14 Dec");
+    const focus = await page
+      .locator(".timeline-dates")
+      .evaluate((element) => (185 - element.getBoundingClientRect().left) / element.clientWidth);
+    const date = new Date(Date.UTC(2026, 11, 14 + Math.round(focus * 36)));
+    await touch("touchStart", left, right);
+    await touch("touchMove", ...spread);
+    await touch("touchEnd");
+    await expect(page.getByRole("button", { name: "Day", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    await expect(firstDate).toHaveText(
+      new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }).format(
+        date
+      )
+    );
+    expect(writes).toEqual([]);
+  });
+
   test("moves, resizes and clears effective dates with exact, independent revisions", async ({
     page,
     context,
@@ -1321,10 +1659,7 @@ test.describe("Android Roadmap touch", () => {
     async function swipe(control: Locator, days: number) {
       await expect(control).toBeEnabled();
       await expect(control).toBeInViewport();
-      const { x, y } = await control.evaluate((el) => {
-        const rect = el.getBoundingClientRect();
-        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-      });
+      const { x, y } = await center(control);
       await session.send("Input.dispatchTouchEvent", {
         type: "touchStart",
         touchPoints: [{ x, y }],

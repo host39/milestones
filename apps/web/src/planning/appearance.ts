@@ -1,5 +1,6 @@
 import type { AppearanceSettings } from "@web/workspace/dialogs";
 import { workspace } from "@web/workspace/model";
+import { useEffect } from "react";
 
 const key = "milestones.appearance";
 const schema = workspace.pick({ theme: true, density: true }).strict();
@@ -20,4 +21,16 @@ export function saveAppearance(appearance: AppearanceSettings) {
   } catch {
     // The selected appearance still applies while this workspace is open.
   }
+}
+
+export function useAppearance({ theme, density }: AppearanceSettings) {
+  useEffect(() => {
+    const { dataset } = document.documentElement;
+    dataset.theme = theme;
+    dataset.density = density;
+    return () => {
+      delete dataset.theme;
+      delete dataset.density;
+    };
+  }, [theme, density]);
 }
