@@ -107,7 +107,21 @@ async fn assert_validation(
 ) -> DomainResult<(Vec<(Uuid, i64)>, FieldValue)> {
     let owner = change.owner;
     let parent = WorkParent::Project(id);
-    let inspected = vec![(tasks[0], 2), (tasks[1], 2), (tasks[2], 2)];
+    let preview = fields.impact(owner, id, change.id).await?;
+    assert_eq!(preview.revision, change.expected_revision);
+    assert_eq!(preview.task_count, 3);
+    let inspected = preview.conversion_tasks.expect("text field");
+    let mut expected = vec![(tasks[0], 2), (tasks[1], 2), (tasks[2], 2)];
+    expected.sort_unstable();
+    assert_eq!(inspected, expected);
+    assert_eq!(
+        fields
+            .impact(other, id, change.id)
+            .await
+            .unwrap_err()
+            .code(),
+        "ENTITY_NOT_FOUND"
+    );
     assert_eq!(
         fields
             .convert_text(
@@ -142,7 +156,13 @@ async fn assert_validation(
             Some(&replacement),
         )
         .await?;
-    let snapshot = vec![(tasks[2], 3), (tasks[1], 2), (tasks[0], 2)];
+    let snapshot = fields
+        .impact(owner, id, change.id)
+        .await?
+        .conversion_tasks
+        .expect("updated capture");
+    assert_eq!(snapshot.len(), 3);
+    assert!(snapshot.contains(&(tasks[2], 3)));
     for stale in [
         inspected,
         snapshot[1..].to_vec(),
@@ -210,6 +230,10 @@ async fn assert_conversion(
     let converted = fields.convert_text(id, change, snapshot.clone()).await?;
     assert_eq!(converted.field_type(), FieldType::SingleSelect);
     assert_eq!(converted.record().revision(), 2);
+    let preview = fields.impact(change.owner, id, change.id).await?;
+    assert_eq!(preview.revision, 2);
+    assert_eq!(preview.task_count, 3);
+    assert_eq!(preview.conversion_tasks, None);
     assert_eq!(
         fields
             .convert_text(id, change, snapshot)

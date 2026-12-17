@@ -184,7 +184,11 @@ async fn delete_field(
     assert!(projects.delete(edit(current.record(), 2)).await.is_err());
     assert_eq!(fields.get(owner, id, date.id()).await?, *date);
     fields
-        .change(id, edit(date.record(), 4), FieldChange::Delete)
+        .change(
+            id,
+            edit(date.record(), 4),
+            FieldChange::Delete { task_count: 0 },
+        )
         .await?;
     assert!(fields.get(owner, id, date.id()).await.is_err());
     let current = projects.get(owner, id).await?;
@@ -239,7 +243,11 @@ async fn assert_archived_fields(
     assert_eq!(fields.get(owner, id, winner.id()).await?, *winner);
     assert_eq!(
         fields
-            .change(id, edit(winner.record(), 6), FieldChange::Delete)
+            .change(
+                id,
+                edit(winner.record(), 6),
+                FieldChange::Delete { task_count: 0 }
+            )
             .await
             .unwrap_err()
             .code(),
@@ -604,11 +612,33 @@ async fn retire_field(
     let retired = fields
         .create(edit(current.record(), 4), input(FieldType::Number))
         .await?;
+    let preview = fields.impact(owner, id, retired.id()).await?;
+    assert_eq!(preview.task_count, 0);
     update.expected_revision = fields
         .set_value(id, retired.id(), 1, update, Some(&FieldValue::Number(0.0)))
         .await?;
+    let stale = fields
+        .change(
+            id,
+            edit(retired.record(), 4),
+            FieldChange::Delete {
+                task_count: preview.task_count,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code(), "STALE_REVISION");
+    assert_eq!(fields.get(owner, id, retired.id()).await?, retired);
+    assert_eq!(
+        fields.value(owner, id, update.id, retired.id()).await?,
+        (update.expected_revision, Some(FieldValue::Number(0.0)))
+    );
     fields
-        .change(id, edit(retired.record(), 4), FieldChange::Delete)
+        .change(
+            id,
+            edit(retired.record(), 4),
+            FieldChange::Delete { task_count: 1 },
+        )
         .await?;
     assert_eq!(
         fields

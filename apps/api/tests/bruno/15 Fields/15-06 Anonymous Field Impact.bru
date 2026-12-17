@@ -1,0 +1,29 @@
+meta {
+  name: 15-06 Anonymous Field Impact
+  type: http
+  seq: 7
+}
+
+get {
+  url: {{baseUrl}}/api/v1/projects/018d0000-0000-7000-8000-000000000001/fields/018d0000-0000-7000-8000-000000000002/impact
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-field-impact
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-field-impact
+}
+
+docs {
+  **Endpoint:** GET /api/v1/projects/{projectId}/fields/{fieldId}/impact
+
+  **This test verifies:** Reading field impact requires authentication. The response cannot be cached.
+}

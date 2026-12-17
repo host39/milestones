@@ -5,7 +5,7 @@ mod entities;
 pub use crate::domains::hierarchy::entities::{
     Activity, ActivityAction, AppLink, AppLinks, BoardSource, BoardSwimlane, BoardTask, BoardTasks,
     CapturedTasks, ColumnLane, ColumnValue, Edit, Estimate, FieldChange, FieldConversion,
-    FieldOption, FieldPatch, FieldType, FieldValue, Goal, Iteration, IterationBatch,
+    FieldImpact, FieldOption, FieldPatch, FieldType, FieldValue, Goal, Iteration, IterationBatch,
     IterationSchedule, LinkApp, LinkChange, MAX_CONVERSION_VALUES, MAX_WIP_COLUMNS, MAX_WIP_ITEMS,
     NewField, NewView, OptionInput, Placement, Presentation, Priority, Progress, Project,
     ProjectCounts, ProjectField, ProjectFields, ProjectHeader, ProjectStatus, ProjectView, Record,

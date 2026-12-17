@@ -343,7 +343,9 @@ async fn assert_custom_board_write_guards(
     task: &str,
 ) {
     failure(
-        &owner.write("DELETE", field, Some(FIRST), Value::Null).await,
+        &owner
+            .write("DELETE", field, Some(FIRST), json!({"taskCount":0}))
+            .await,
         StatusCode::UNPROCESSABLE_ENTITY,
         "FIELD_IN_USE",
     );
@@ -372,7 +374,7 @@ async fn assert_custom_board_write_guards(
     assert!(cleared.body["data"]["boardColumnFieldId"].is_null());
     assert_eq!(
         owner
-            .write("DELETE", field, Some(FIRST), Value::Null)
+            .write("DELETE", field, Some(FIRST), json!({"taskCount":0}))
             .await
             .status,
         StatusCode::NO_CONTENT

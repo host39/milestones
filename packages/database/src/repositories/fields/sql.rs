@@ -29,6 +29,25 @@ pub(crate) const LIST: &str = concat!(select!(), "ORDER BY f.sort_order, f.id LI
 pub(crate) const TOTAL: &str = concat!("SELECT COUNT(*)", live!(), "HAVING", parent!());
 pub(crate) const STATS: &str = concat!("SELECT COUNT(*), MAX(f.sort_order)", live!());
 
+macro_rules! participants {
+    () => {
+        " FROM task_field_values v JOIN records r
+            ON r.owner_id = v.owner_id AND r.id = v.task_id AND r.kind = v.task_kind
+          WHERE v.owner_id = $1 AND v.project_id = $2 AND v.field_id = $3 "
+    };
+}
+
+pub(crate) const VALUE_COUNTS: &str = concat!(
+    "SELECT COUNT(*) FILTER (WHERE r.deleted_at IS NULL), COUNT(*)",
+    participants!()
+);
+
+pub(crate) const CONVERSION_TASKS: &str = concat!(
+    "SELECT r.id, r.revision",
+    participants!(),
+    "AND r.deleted_at IS NULL"
+);
+
 pub(crate) const INSERT_RECORD: &str =
     "INSERT INTO records (id, owner_id, kind, created_at, updated_at)
      VALUES ($1, $2, 'project_field', $3, $3)";

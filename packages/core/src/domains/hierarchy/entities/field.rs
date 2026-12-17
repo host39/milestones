@@ -2,7 +2,7 @@ use jiff::civil::Date;
 use uuid::Uuid;
 
 use crate::domains::hierarchy::entities::{title, validate_text};
-use crate::{DomainError, DomainResult, Edit, Record};
+use crate::{DomainError, DomainResult, Edit, MAX_CONVERSION_VALUES, Record};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FieldType {
@@ -84,7 +84,14 @@ pub struct FieldPatch {
 
 pub enum FieldChange {
     Update(FieldPatch),
-    Delete,
+    Delete { task_count: u64 },
+}
+
+#[derive(Debug)]
+pub struct FieldImpact {
+    pub revision: i64,
+    pub task_count: u64,
+    pub conversion_tasks: Option<Vec<(Uuid, i64)>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -182,13 +189,29 @@ impl ProjectField {
         )
     }
 
-    pub fn apply(&mut self, project: Record, edit: Edit, change: FieldChange) -> DomainResult<()> {
+    pub fn can_capture(&self, stored: u64) -> bool {
+        self.field_type == FieldType::Text && stored <= MAX_CONVERSION_VALUES as u64
+    }
+
+    pub fn apply(
+        &mut self,
+        project: Record,
+        edit: Edit,
+        change: FieldChange,
+        live_count: Option<u64>,
+    ) -> DomainResult<()> {
         if project.id() != self.project_id {
             return Err(DomainError::not_found("Field", edit.id.to_string()));
         }
         self.record.checked(edit, false)?;
         match change {
-            FieldChange::Delete => {
+            FieldChange::Delete { task_count } => {
+                if live_count != Some(task_count) {
+                    return Err(DomainError::business_rule(
+                        "The number of tasks with values changed. Review the field before deleting it.",
+                        "STALE_REVISION",
+                    ));
+                }
                 project.related(edit)?;
                 self.record.delete(edit, std::iter::empty())
             }
@@ -252,6 +275,19 @@ impl ProjectField {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conversion_capture_is_bounded_by_stored_values() -> DomainResult<()> {
+        let project = Record::sample();
+        let field =
+            |kind| ProjectField::restore(Record::sample(), project.id(), "Notes", kind, None, 0);
+        let text = field(FieldType::Text)?;
+        assert!(text.can_capture(0));
+        assert!(text.can_capture(1024));
+        assert!(!text.can_capture(1025));
+        assert!(!field(FieldType::Number)?.can_capture(1));
+        Ok(())
+    }
 
     #[test]
     fn scalar_values_have_portable_limits() {

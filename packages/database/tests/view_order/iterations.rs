@@ -92,7 +92,11 @@ impl Store {
 
         self.check_iteration_filters(plan).await?;
         self.fields
-            .change(project, self.edit(second, 2), FieldChange::Delete)
+            .change(
+                project,
+                self.edit(second, 2),
+                FieldChange::Delete { task_count: 1 },
+            )
             .await?;
         self.check_archived_iteration_filter(plan).await
     }
