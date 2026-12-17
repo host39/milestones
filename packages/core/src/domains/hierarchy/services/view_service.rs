@@ -5,8 +5,8 @@ use uuid::Uuid;
 use crate::domains::hierarchy::services::instant;
 use crate::{
     AggregateBy, AggregateField, ColumnLane, DomainError, DomainResult, Edit, NewView,
-    PaginatedResult, PaginationOptions, ProjectView, RoadmapEdit, TaskMove, ViewAggregates,
-    ViewChange, ViewFilter, ViewRepository, WipLimit, WorkHeader,
+    PaginatedResult, PaginationOptions, ProjectView, RoadmapEdit, RoadmapTask, TaskMove,
+    ViewAggregates, ViewChange, ViewFilter, ViewRepository, WipLimit, WorkHeader,
 };
 
 pub struct ViewService {
@@ -27,6 +27,19 @@ impl ViewService {
         page: PaginationOptions,
     ) -> DomainResult<(i64, PaginatedResult<WorkHeader>)> {
         self.views.tasks(owner, project, view, filter, page).await
+    }
+
+    pub async fn roadmap_tasks(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        filter: ViewFilter,
+        page: PaginationOptions,
+    ) -> DomainResult<(i64, PaginatedResult<RoadmapTask>)> {
+        self.views
+            .roadmap_tasks(owner, project, view, filter, page)
+            .await
     }
 
     pub async fn aggregates(

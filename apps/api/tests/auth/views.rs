@@ -9,7 +9,7 @@ use crate::resources::{Client, FIRST, failure, guarded, sessions};
 use crate::tasks::{
     FOURTH, SECOND, THIRD, conditional_writes, create_item, invalid_requests, project,
 };
-use crate::{data, projects};
+use crate::{data, projects, read, unauthorized};
 
 pub const COLLECTION: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/views";
 const ITEM: &str = "/api/v1/projects/018d0000-0000-7000-8000-000000000001/views/018d0000-0000-7000-8000-000000000002";
@@ -19,6 +19,10 @@ const TEMPLATE: &str = "/api/v1/projects/{projectId}/views/{viewId}";
 pub async fn anonymous(router: &Router, openapi: &Value) {
     guarded(router, openapi, COLLECTION, ITEM, TEMPLATE).await;
     conditional_writes(openapi, LIST, TEMPLATE, &["projectId", "viewId"]);
+    unauthorized(&read(router, &format!("{ITEM}/roadmap-tasks"), None).await);
+    let roadmap = &openapi["paths"][format!("{TEMPLATE}/roadmap-tasks")]["get"];
+    assert_eq!(roadmap["security"], json!([{"bearerAuth":[]}]));
+    assert!(roadmap["responses"]["200"]["headers"]["X-View-Revision"].is_object());
     let schemas = &openapi["components"]["schemas"];
     assert_eq!(
         schemas["ViewLayoutDto"]["enum"],
@@ -315,10 +319,14 @@ async fn assert_custom_board_write_guards(
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn roadmap_date_sources_patch_independently(pool: DbPool) {
-    let (router, user, _) = sessions(pool).await;
+    let (router, user, admin) = sessions(pool).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&admin, "token"),
     };
     let project = project(&owner).await;
     let fields = format!("{project}/fields");
@@ -356,7 +364,8 @@ async fn roadmap_date_sources_patch_independently(pool: DbPool) {
             Some(FIRST),
             json!({
                 "roadmapStartFieldId":start,
-                "roadmapEndFieldId":end
+                "roadmapEndFieldId":end,
+                "filter":"status:done"
             }),
         )
         .await;
@@ -365,6 +374,27 @@ async fn roadmap_date_sources_patch_independently(pool: DbPool) {
     assert_eq!(selected.body["data"]["roadmapStartFieldId"], start);
     assert_eq!(selected.body["data"]["roadmapEndFieldId"], end);
     edit_roadmap_dates(&owner, &project, &path, start, end).await;
+    failure(
+        &other.get(&format!("{path}/roadmap-tasks")).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    let table = views.body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["layout"] == "table")
+        .unwrap();
+    failure(
+        &owner
+            .get(&format!(
+                "{project}/views/{}/roadmap-tasks",
+                table["id"].as_str().unwrap()
+            ))
+            .await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "ROADMAP_REQUIRED",
+    );
 
     let cleared = owner
         .write(
@@ -378,6 +408,22 @@ async fn roadmap_date_sources_patch_independently(pool: DbPool) {
     assert_eq!(cleared.headers[ETAG], THIRD);
     assert!(cleared.body["data"]["roadmapStartFieldId"].is_null());
     assert_eq!(cleared.body["data"]["roadmapEndFieldId"], end);
+
+    let project_revision = owner.get(&project).await;
+    let archived = owner
+        .write(
+            "PATCH",
+            &project,
+            Some(project_revision.headers[ETAG].to_str().unwrap()),
+            json!({"archived":true}),
+        )
+        .await;
+    assert_eq!(archived.status, StatusCode::OK);
+    let page = owner.get(&format!("{path}/roadmap-tasks?filter=")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.headers[VIEW_REVISION_HEADER], "3");
+    assert_eq!(page.body["items"][0]["start"], "2028-02-18");
+    assert_eq!(page.body["items"][0]["end"], Value::Null);
 }
 
 #[sqlx::test(migrations = false)]
@@ -487,7 +533,7 @@ async fn edit_roadmap_dates(owner: &Client<'_>, project: &str, view: &str, start
         owner,
         &format!("{project}/tasks"),
         FOURTH,
-        json!({"title":"Launch plan"}),
+        json!({"title":"Launch plan","start":"2028-02-18","end":"2028-03-01"}),
     )
     .await;
     let path = format!("{view}/tasks/{}/dates", data(&created, "id"));
@@ -525,6 +571,20 @@ async fn edit_roadmap_dates(owner: &Client<'_>, project: &str, view: &str, start
         assert_eq!(value.headers[ETAG], SECOND);
         assert_eq!(value.body["data"]["value"], input[key]);
     }
+    let listing = format!("{view}/roadmap-tasks");
+    let saved = owner.get(&listing).await;
+    assert_eq!(saved.status, StatusCode::OK);
+    assert_eq!(saved.body, json!({"items":[],"total":0}));
+    let page = owner.get(&format!("{listing}?limit=1&filter=")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.headers[VIEW_REVISION_HEADER], "2");
+    assert_eq!(page.body["total"], 1);
+    let row = &page.body["items"][0];
+    assert_eq!(row["task"], owner.get(&task).await.body["data"]);
+    assert_eq!(row["task"]["start"], "2028-02-18");
+    assert_eq!(row["task"]["end"], "2028-03-01");
+    assert_eq!(row["start"], input["start"]);
+    assert_eq!(row["end"], input["end"]);
     failure(
         &owner.write("PUT", &path, Some(SECOND), input).await,
         StatusCode::PRECONDITION_FAILED,
@@ -535,4 +595,9 @@ async fn edit_roadmap_dates(owner: &Client<'_>, project: &str, view: &str, start
     assert_eq!(cleared.status, StatusCode::OK);
     assert_eq!(cleared.body["data"]["taskRevision"], "3");
     assert_eq!(owner.get(view).await.headers[ETAG], SECOND);
+    let page = owner.get(&format!("{listing}?filter=")).await;
+    let row = &page.body["items"][0];
+    assert_eq!(row["start"], Value::Null);
+    assert_eq!(row["end"], Value::Null);
+    assert_eq!(row["task"]["revision"], "3");
 }

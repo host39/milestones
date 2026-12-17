@@ -1,8 +1,8 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 
-use crate::TaskStatusDto;
 use crate::fields::{present, present_enum};
+use crate::{TaskDto, TaskStatusDto};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -175,6 +175,18 @@ pub struct RoadmapDatesDto {
     pub start: Option<String>,
     #[serde(deserialize_with = "Option::deserialize")]
     #[cfg_attr(test, ts(as = "_"))]
+    #[schema(required, format = Date)]
+    pub end: Option<String>,
+}
+
+/// A task and its effective dates in the selected Roadmap.
+#[derive(Debug, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct RoadmapTaskDto {
+    pub task: TaskDto,
+    #[schema(required, format = Date)]
+    pub start: Option<String>,
     #[schema(required, format = Date)]
     pub end: Option<String>,
 }

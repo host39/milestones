@@ -6,6 +6,14 @@ use crate::{
     ViewLayout, WorkHeader,
 };
 
+/// A saved Roadmap's effective dates alongside the unchanged task.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoadmapTask {
+    pub task: WorkHeader,
+    pub start: Option<Date>,
+    pub end: Option<Date>,
+}
+
 /// Both endpoints come from the locked Roadmap, never from caller-supplied field IDs.
 #[derive(Clone, Copy, Debug)]
 pub struct RoadmapEdit {
