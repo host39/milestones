@@ -3,9 +3,9 @@ import {
   type IterationCadenceDto,
   type IterationDto,
   iterationScheduleSchema,
-  renameIterationSchema,
+  updateIterationSchema,
 } from "@milestones/contracts";
-import { appendIterations, iterationSchedule, renameIteration } from "@web/api/fields";
+import { appendIterations, iterationSchedule, updateIteration } from "@web/api/fields";
 import { calendar, type FieldEdit, useFieldData } from "@web/planning/field-data";
 import { useState } from "react";
 
@@ -13,20 +13,41 @@ export function iterationLabel(cycle: IterationDto) {
   return `${cycle.name ?? `Iteration ${cycle.ordinal}`} · ${cycle.firstDate} – ${cycle.lastDate}`;
 }
 
+function durationBounds(item: IterationDto, next?: IterationDto) {
+  const today = new Date().toISOString().slice(0, 10);
+  if (item.lastDate < today) return { disabled: true };
+  const distance = (end: string) => (Date.parse(end) - Date.parse(item.firstDate)) / 86_400_000;
+  const maximum = next ? distance(next.firstDate) : distance("9999-12-31") + 1;
+  return { min: Math.max(1, distance(today) + 1), max: Math.min(366, maximum) };
+}
+
+function Duration({
+  item,
+  next,
+  days,
+}: {
+  item?: IterationDto;
+  next?: IterationDto;
+  days?: number;
+}) {
+  return (
+    <label>
+      Duration (Days)
+      <input
+        name="duration"
+        type="number"
+        required
+        {...(item ? durationBounds(item, next) : { min: 1, max: 366 })}
+        defaultValue={item?.durationDays ?? days ?? 14}
+      />
+    </label>
+  );
+}
+
 function Cadence({ schedule }: { schedule?: IterationCadenceDto | null }) {
   return (
     <>
-      <label>
-        Duration (Days)
-        <input
-          name="duration"
-          type="number"
-          required
-          min="1"
-          max="366"
-          defaultValue={schedule?.durationDays ?? 14}
-        />
-      </label>
+      <Duration days={schedule?.durationDays} />
       <label>
         Break (Days)
         <input
@@ -115,10 +136,13 @@ export function Iterations({ field, save, failed }: FieldEdit) {
           key={item.id}
           onSubmit={(event) => {
             event.preventDefault();
-            const name = String(new FormData(event.currentTarget).get("name")).trim() || null;
-            if (!renameIterationSchema.safeParse({ name }).success)
-              return setError("Use up to 64 printable characters.");
-            save((signal) => renameIteration(field, item.id, name, signal));
+            const data = new FormData(event.currentTarget);
+            const input = updateIterationSchema.safeParse({
+              name: String(data.get("name")).trim() || null,
+              durationDays: Number(data.get("duration") ?? item.durationDays),
+            });
+            if (!input.success) return setError("Check the iteration name and duration.");
+            save((signal) => updateIteration(field, item, input.data, signal));
           }}
         >
           <p>
@@ -132,9 +156,10 @@ export function Iterations({ field, save, failed }: FieldEdit) {
               placeholder={`Iteration ${item.ordinal}`}
             />
           </label>
+          <Duration item={item} next={cycles[item.ordinal]} />
           <div className="form-actions">
             <button className="primary" type="submit">
-              Rename Iteration
+              Save Iteration
             </button>
           </div>
         </form>

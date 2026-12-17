@@ -6,7 +6,7 @@ use axum::{
 };
 use milestones_contracts::{
     AppendIterationsRequest, DetailsResponse, ErrorResponse, IterationBatchDto,
-    IterationCadenceDto, IterationDto, IterationScheduleDto, ListResponse, RenameIterationRequest,
+    IterationCadenceDto, IterationDto, IterationScheduleDto, ListResponse, UpdateIterationRequest,
 };
 use milestones_core::{DomainError, Iteration, IterationBatch, IterationSchedule};
 use milestones_middleware::{Caller, HttpError, JsonBody};
@@ -19,7 +19,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list, append))
         .routes(routes!(schedule, set_schedule))
-        .routes(routes!(rename))
+        .routes(routes!(update))
 }
 
 fn dto(item: Iteration) -> IterationDto {
@@ -128,9 +128,12 @@ async fn append(
     ))
 }
 
+/// Update the name and inclusive duration without moving this or later starts.
+/// A changed end must be today (UTC) or later and before the next cycle.
+/// Completed cycles can only be renamed.
 #[utoipa::path(
     put, path = "/api/v1/projects/{projectId}/fields/{fieldId}/iterations/{iterationId}", tag = "fields",
-    operation_id = "renameFieldIteration",
+    operation_id = "updateFieldIteration",
     security(("bearerAuth" = [])),
     params(
         ("projectId" = String, Path, format = "uuid"),
@@ -138,7 +141,7 @@ async fn append(
         ("iterationId" = String, Path, format = "uuid"),
         ("If-Match" = String, Header, description = "Current field ETag")
     ),
-    request_body = RenameIterationRequest,
+    request_body = UpdateIterationRequest,
     responses(
         (status = 200, description = "Cycle with the current field ETag. A null name uses its ordinal label.", body = DetailsResponse<IterationDto>, headers(("ETag" = String))),
         (status = 400, description = "Invalid request", body = ErrorResponse),
@@ -153,21 +156,22 @@ async fn append(
         (status = 500, description = "Server error", body = ErrorResponse)
     )
 )]
-async fn rename(
+async fn update(
     State(state): State<AppState>,
     caller: Caller,
     ids: IterationIds,
     condition: IfMatch,
-    JsonBody(input): JsonBody<RenameIterationRequest>,
+    JsonBody(input): JsonBody<UpdateIterationRequest>,
 ) -> Result<impl IntoResponse, HttpError> {
     let edit = condition.edit(caller.user_id, ids.field_id);
     let (revision, item) = state
         .fields
-        .rename_iteration(
+        .update_iteration(
             ids.project_id,
             edit,
             ids.iteration_id,
             input.name.as_deref(),
+            input.duration_days,
         )
         .await?;
     Ok((

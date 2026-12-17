@@ -736,38 +736,50 @@ macro_rules! field_repository {
                 Ok((next.revision(), items))
             }
 
-            async fn rename_iteration(
+            async fn update_iteration(
                 &self,
                 project: Uuid,
                 edit: Edit,
                 iteration: Uuid,
                 name: Option<&str>,
+                duration_days: i32,
             ) -> DomainResult<(i64, Iteration)> {
                 let (mut tx, parent) = self.begin(edit.owner, project).await?;
                 let field = Self::load_field(&mut tx, edit.owner, project, edit.id).await?;
                 field.require_iterations()?;
-                let row = sqlx::query_as::<_, IterationRow>(Self::ITERATION_ROW)
+                let mut pair = sqlx::query_as::<_, IterationRow>(Self::ITERATION_PAIR)
                     .bind(edit.owner)
                     .bind(project)
                     .bind(edit.id)
                     .bind(iteration)
-                    .fetch_optional(&mut *tx)
+                    .fetch_all(&mut *tx)
                     .await
                     .map_err(write_error)?
+                    .into_iter();
+                let row = pair.next()
                     .ok_or_else(|| DomainError::not_found("Iteration", iteration.to_string()))?;
                 let mut cycle = Iteration::try_from(row)?;
-                let next = field.rename_iteration(parent, edit, &mut cycle, name)?;
+                let successor = pair.next().filter(|_| cycle.duration_days != duration_days);
+                let next_start = successor.as_ref()
+                    .map(|row| row.first_date.parse().map_err(invalid))
+                    .transpose()?;
+                let next = field.update_iteration(parent, edit, &mut cycle, name, duration_days, next_start)?;
                 if next.revision() != edit.expected_revision {
-                    let result = sqlx::query(sql::RENAME_ITERATION)
+                    let result = sqlx::query(Self::UPDATE_ITERATION)
                         .bind(edit.owner)
                         .bind(project)
                         .bind(edit.id)
                         .bind(iteration)
                         .bind(cycle.name.as_deref())
+                        .bind(cycle.duration_days)
+                        .bind(cycle.last_date.to_string())
+                        .bind(successor.as_ref().map(|row| row.id))
                         .execute(&mut *tx)
                         .await
                         .map_err(write_error)?;
-                    check(result.rows_affected())?;
+                    if result.rows_affected() != 1 + u64::from(successor.is_some()) {
+                        return Err(stale());
+                    }
                     Self::save_field(&mut tx, edit, &next).await?;
                     Self::advance(&mut tx, parent, edit).await?;
                 }

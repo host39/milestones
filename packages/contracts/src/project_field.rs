@@ -171,14 +171,16 @@ pub struct IterationDto {
     pub name: Option<String>,
 }
 
-/// Set a custom display name or use null to restore the ordinal label.
+/// Use null to restore the ordinal label. Completed iterations keep their duration.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
-#[serde(deny_unknown_fields)]
-pub struct RenameIterationRequest {
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateIterationRequest {
     #[serde(deserialize_with = "Option::deserialize")]
     #[schema(required, min_length = 1, max_length = 64)]
     pub name: Option<String>,
+    #[schema(minimum = 1, maximum = 366)]
+    pub duration_days: i32,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, ToSchema)]

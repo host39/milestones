@@ -178,15 +178,25 @@ pub(crate) const INSERT_ITERATIONS: &str =
     "INSERT INTO project_field_iterations
         (owner_id, project_id, field_id, id, ordinal, duration_days, first_date, last_date, previous_end) ";
 
-pub(crate) const RENAME_ITERATION: &str = "UPDATE project_field_iterations SET name = $5
-    WHERE owner_id = $1 AND project_id = $2 AND field_id = $3 AND id = $4";
-
 macro_rules! iteration_queries {
     ($name:ident,$dates:literal,$cast:literal) => {
         impl $name {
-            pub(crate) const ITERATION_ROW: &'static str = concat!(
+            pub(crate) const ITERATION_PAIR: &'static str = concat!(
                 "SELECT id, ordinal, duration_days, name, ", $dates,
-                " FROM project_field_iterations WHERE owner_id = $1 AND project_id = $2 AND field_id = $3 AND id = $4"
+                " FROM project_field_iterations
+                  WHERE owner_id = $1 AND project_id = $2 AND field_id = $3
+                    AND ordinal >= (SELECT ordinal FROM project_field_iterations
+                        WHERE owner_id = $1 AND project_id = $2 AND field_id = $3 AND id = $4)
+                  ORDER BY ordinal LIMIT 2"
+            );
+            // The immediate foreign key requires both ends of the link to change in one statement.
+            pub(crate) const UPDATE_ITERATION: &'static str = concat!(
+                "UPDATE project_field_iterations SET
+                    name = CASE WHEN id = $4 THEN $5 ELSE name END,
+                    duration_days = CASE WHEN id = $4 THEN $6 ELSE duration_days END,
+                    last_date = CASE WHEN id = $4 THEN $7", $cast, " ELSE last_date END,
+                    previous_end = CASE WHEN id = $4 THEN previous_end ELSE $7", $cast, " END
+                  WHERE owner_id = $1 AND project_id = $2 AND field_id = $3 AND id IN ($4, $8)"
             );
             pub(crate) const DATE_CAST: &'static str = $cast;
             pub(crate) const ITERATIONS: &'static str = concat!(

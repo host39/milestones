@@ -131,7 +131,7 @@ async fn sprints(client: &Client<'_>, parent: &str, revision: &str) -> (String, 
             "PUT",
             &format!("{path}/iterations/{selected}"),
             Some(SECOND),
-            json!({"name":"Seed sprint"}),
+            json!({"name":"Seed sprint","durationDays":2}),
         )
         .await;
     assert_eq!(renamed.status, StatusCode::OK);

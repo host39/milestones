@@ -46,7 +46,11 @@ function failure(error: unknown, action?: Action, fallback = unconfirmed) {
     case "FIELD_CONVERSION_LIMIT":
       return "This field has too many stored values to convert.";
     case "ITERATION_OVERLAP":
-      return "Start after the last iteration.";
+      return "Iterations can’t overlap. Check the dates and duration.";
+    case "ITERATION_COMPLETED":
+      return "Completed iterations keep their dates.";
+    case "ITERATION_END_IN_PAST":
+      return "An active iteration must include today.";
   }
   if ([400, 422].includes(error.status) && fallback === unconfirmed) {
     if (action !== "convert") return "The server rejected this change. Check the field settings.";

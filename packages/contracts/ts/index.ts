@@ -56,13 +56,13 @@ import type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 import type { ProjectDto } from "@contracts/generated/ProjectDto";
 import type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
-import type { RenameIterationRequest } from "@contracts/generated/RenameIterationRequest";
 import type { ReplaceFieldOptionsRequest } from "@contracts/generated/ReplaceFieldOptionsRequest";
 import type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLimitsRequest";
 import type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
 import type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 import type { RootResponse } from "@contracts/generated/RootResponse";
 import type { TaskDto } from "@contracts/generated/TaskDto";
+import type { UpdateIterationRequest } from "@contracts/generated/UpdateIterationRequest";
 import type { ViewAggregatesDto } from "@contracts/generated/ViewAggregatesDto";
 import type { ViewDto } from "@contracts/generated/ViewDto";
 import type { WeightedProgressDto } from "@contracts/generated/WeightedProgressDto";
@@ -130,7 +130,6 @@ export type { ProjectDto } from "@contracts/generated/ProjectDto";
 export type { ProjectStatusDto } from "@contracts/generated/ProjectStatusDto";
 export type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
-export type { RenameIterationRequest } from "@contracts/generated/RenameIterationRequest";
 export type { ReplaceFieldOptionsRequest } from "@contracts/generated/ReplaceFieldOptionsRequest";
 export type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLimitsRequest";
 export type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
@@ -141,6 +140,7 @@ export type { TaskDto } from "@contracts/generated/TaskDto";
 export type { TaskSortDto } from "@contracts/generated/TaskSortDto";
 export type { TaskSortFieldDto } from "@contracts/generated/TaskSortFieldDto";
 export type { TaskStatusDto } from "@contracts/generated/TaskStatusDto";
+export type { UpdateIterationRequest } from "@contracts/generated/UpdateIterationRequest";
 export type { ViewAggregatesDto } from "@contracts/generated/ViewAggregatesDto";
 export type { ViewDto } from "@contracts/generated/ViewDto";
 export type { ViewLayoutDto } from "@contracts/generated/ViewLayoutDto";
@@ -626,9 +626,10 @@ export const appendIterationsSchema = cadence.partial({ breakDays: true }).exten
   count: z.int().min(1).max(52),
 }) satisfies z.ZodType<AppendIterationsRequest>;
 
-export const renameIterationSchema = z.strictObject({
+export const updateIterationSchema = z.strictObject({
   name: fieldOptionSchema.shape.name.nullable(),
-}) satisfies z.ZodType<RenameIterationRequest>;
+  durationDays: cadence.shape.durationDays,
+}) satisfies z.ZodType<UpdateIterationRequest>;
 
 export const iterationSchema = z
   .strictObject({
@@ -637,9 +638,12 @@ export const iterationSchema = z
     firstDate: civilDate.unwrap(),
     lastDate: civilDate.unwrap(),
     durationDays: cadence.shape.durationDays,
-    name: renameIterationSchema.shape.name,
+    name: updateIterationSchema.shape.name,
   })
-  .refine(({ firstDate, lastDate }) => firstDate <= lastDate) satisfies z.ZodType<IterationDto>;
+  .refine(
+    ({ firstDate, lastDate, durationDays }) =>
+      Date.parse(lastDate) - Date.parse(firstDate) === (durationDays - 1) * 86_400_000
+  ) satisfies z.ZodType<IterationDto>;
 
 export const iterationBatchSchema = z.strictObject({
   iterations: z.array(iterationSchema).min(1).max(52),

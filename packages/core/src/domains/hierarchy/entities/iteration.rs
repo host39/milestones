@@ -1,5 +1,5 @@
 use crate::{DomainError, DomainResult, Edit, FieldType, ProjectField, Record};
-use jiff::{Span, civil::Date};
+use jiff::{Span, civil::Date, tz::Offset};
 use uuid::Uuid;
 
 /// Inclusive calendar dates. No instant, clock or time zone participates in the schedule.
@@ -44,6 +44,45 @@ impl Iteration {
         }
         Ok(name)
     }
+
+    fn resized_end(
+        &self,
+        duration_days: i32,
+        today: Date,
+        next_start: Option<Date>,
+    ) -> DomainResult<Date> {
+        validate_duration(duration_days)?;
+        if self.last_date < today {
+            return Err(DomainError::business_rule(
+                "Completed iterations keep their dates.",
+                "ITERATION_COMPLETED",
+            ));
+        }
+        let end = next_date(self.first_date, duration_days - 1)
+            .map_err(|error| error.with_field("durationDays"))?;
+        if end < today {
+            return Err(DomainError::business_rule(
+                "An active iteration must include today.",
+                "ITERATION_END_IN_PAST",
+            ));
+        }
+        if next_start.is_some_and(|start| end >= start) {
+            return Err(DomainError::business_rule(
+                "End before the next iteration starts.",
+                "ITERATION_OVERLAP",
+            ));
+        }
+        Ok(end)
+    }
+}
+
+fn validate_duration(days: i32) -> DomainResult<()> {
+    if !(1..=366).contains(&days) {
+        return Err(
+            DomainError::validation("Use a duration of 1 to 366 days.").with_field("durationDays")
+        );
+    }
+    Ok(())
 }
 
 /// Opt-in continuation of a saved calendar. Dates are inclusive and UTC
@@ -56,10 +95,7 @@ pub struct IterationSchedule {
 
 impl IterationSchedule {
     pub fn new(duration_days: i32, break_days: i32) -> DomainResult<Self> {
-        if !(1..=366).contains(&duration_days) {
-            return Err(DomainError::validation("Use a duration of 1 to 366 days.")
-                .with_field("durationDays"));
-        }
+        validate_duration(duration_days)?;
         if !(0..=365).contains(&break_days) {
             return Err(
                 DomainError::validation("Use a break of 0 to 365 days.").with_field("breakDays")
@@ -198,21 +234,35 @@ impl ProjectField {
         Ok(revision)
     }
 
-    pub fn rename_iteration(
+    pub fn update_iteration(
         &self,
         project: Record,
         edit: Edit,
         iteration: &mut Iteration,
         name: Option<&str>,
+        duration_days: i32,
+        next_start: Option<Date>,
     ) -> DomainResult<Record> {
         self.require_iterations()?;
         self.record().checked(edit, false)?;
         let name = name.map(Iteration::normalize_name).transpose()?;
-        let changed = iteration.name.as_deref() != name;
+        let resized = iteration.duration_days != duration_days;
+        let last_date = if resized {
+            iteration.resized_end(
+                duration_days,
+                Offset::UTC.to_datetime(edit.at).date(),
+                next_start,
+            )?
+        } else {
+            iteration.last_date
+        };
+        let changed = resized || iteration.name.as_deref() != name;
         let next = self.record().checked(edit, changed)?;
         if changed {
             project.related(edit)?;
             iteration.name = name.map(str::to_owned);
+            iteration.duration_days = duration_days;
+            iteration.last_date = last_date;
         }
         Ok(next)
     }
@@ -240,6 +290,47 @@ mod tests {
         count: 2,
         break_days: 1,
     };
+
+    #[test]
+    fn resizing_respects_history_and_inclusive_dates() -> DomainResult<()> {
+        let items = BATCH.generate(None)?;
+        let cycle = &items[0];
+        let next = Some(items[1].first_date);
+        let today = date(2028, 2, 29);
+        assert_eq!(cycle.resized_end(3, today, next)?, date(2028, 3, 1));
+        assert_eq!(
+            cycle.resized_end(1, cycle.first_date, next)?,
+            cycle.first_date
+        );
+        assert_eq!(cycle.resized_end(366, today, None)?, date(2029, 2, 27));
+        assert_eq!(
+            cycle.resized_end(4, today, next).unwrap_err().code(),
+            "ITERATION_OVERLAP"
+        );
+        assert_eq!(
+            cycle.resized_end(1, today, next).unwrap_err().code(),
+            "ITERATION_END_IN_PAST"
+        );
+        assert_eq!(
+            cycle
+                .resized_end(3, date(2028, 3, 1), next)
+                .unwrap_err()
+                .code(),
+            "ITERATION_COMPLETED"
+        );
+        for days in [i32::MIN, 0, 367, i32::MAX] {
+            assert!(cycle.resized_end(days, today, None).is_err());
+        }
+        let edge = IterationBatch {
+            first_date: date(9999, 12, 31),
+            duration_days: 1,
+            count: 1,
+            ..BATCH
+        }
+        .generate(None)?;
+        assert!(edge[0].resized_end(2, today, None).is_err());
+        Ok(())
+    }
 
     #[test]
     fn schedule_respects_breaks_and_stops_at_the_calendar_limit() -> DomainResult<()> {

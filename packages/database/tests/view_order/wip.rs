@@ -162,7 +162,7 @@ impl Store {
             "STALE_REVISION"
         );
 
-        // A zero limit warns but never blocks. Renaming the cycle preserves membership.
+        // A zero limit warns but never blocks. Resizing the cycle preserves membership.
         self.views
             .move_column(
                 plan.project,
@@ -172,11 +172,12 @@ impl Store {
             )
             .await?;
         self.fields
-            .rename_iteration(
+            .update_iteration(
                 plan.project,
                 self.edit(field, field_revision),
                 cycle,
                 Some("Review"),
+                2,
             )
             .await?;
         assert_eq!(status().await?, (4, vec![(limit(cycle), 1), (empty, 2)]));
