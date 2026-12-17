@@ -34,6 +34,8 @@ import type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 import type { ProjectDto } from "@contracts/generated/ProjectDto";
 import type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
+import type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
+import type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 import type { RootResponse } from "@contracts/generated/RootResponse";
 import type { TaskDto } from "@contracts/generated/TaskDto";
 import type { ViewAggregatesDto } from "@contracts/generated/ViewAggregatesDto";
@@ -78,6 +80,8 @@ export type { ProjectDto } from "@contracts/generated/ProjectDto";
 export type { ProjectStatusDto } from "@contracts/generated/ProjectStatusDto";
 export type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
+export type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
+export type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 export type { RootResponse } from "@contracts/generated/RootResponse";
 export type { SortDirectionDto } from "@contracts/generated/SortDirectionDto";
 export type { TaskDto } from "@contracts/generated/TaskDto";
@@ -415,6 +419,20 @@ export const taskSchema = taskFields
     status: taskStatus,
   })
   .refine(orderedDates) satisfies z.ZodType<TaskDto>;
+
+export const roadmapTaskSchema = z.strictObject({
+  task: taskSchema,
+  start: civilDate,
+  end: civilDate,
+}) satisfies z.ZodType<RoadmapTaskDto>;
+
+export const roadmapDatesSchema = z
+  .strictObject({
+    taskRevision: record.revision,
+    start: civilDate,
+    end: civilDate,
+  })
+  .refine(orderedDates) satisfies z.ZodType<RoadmapDatesDto>;
 
 export const createTaskRequestSchema = taskFields
   .partial({

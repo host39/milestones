@@ -76,7 +76,7 @@ async function setup(page: Page) {
       headers: { ETag: `"${server.project.revision}"` },
     })
   );
-  await page.route(`${path}/views/*/tasks?*`, (route) => {
+  await page.route(new RegExp(`${path}/views/[^/]+/(?:roadmap-)?tasks\\?`), (route) => {
     const id = new URL(route.request().url()).pathname.split("/").at(-2);
     const view = server.views.find((item) => item.id === id);
     if (!view) return route.fulfill({ status: 404 });

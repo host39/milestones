@@ -651,19 +651,50 @@ test("rejects tasks outside the selected project and subtasks in a project respo
 const roadmap = `/#/projects/${project.id}/views/${viewIds.roadmap}`;
 const scheduled = { ...task, start: "2026-12-14", end: "2026-12-19" };
 
-async function schedule(page: Page, initial: TaskDto = scheduled) {
+async function schedule(
+  page: Page,
+  initial: TaskDto = scheduled,
+  custom?: Pick<TaskDto, "start" | "end">
+) {
   await page.clock.setFixedTime(new Date("2026-12-14T12:00:00Z"));
-  const server = { task: initial, writes: [] as object[] };
+  const server = { task: { ...initial }, custom, viewRevision: "1", writes: [] as object[] };
+  const savedViews = projectViews(project.id);
+  const selected = savedViews.find((view) => view.id === viewIds.roadmap);
+  if (!selected) throw new Error("Expected a Roadmap fixture");
+  if (custom) {
+    selected.roadmapStartFieldId = "01994860-38b2-7123-8316-78234be12271";
+    selected.roadmapEndFieldId = "01994860-38b2-7123-8316-78234be12272";
+  }
+  const viewHeader = () => ({ "X-View-Revision": server.viewRevision });
+  await page.route(`${projectPath}/views?*`, (route) =>
+    route.fulfill(
+      list(
+        savedViews.map((view) =>
+          view.id === viewIds.roadmap ? { ...view, revision: server.viewRevision } : view
+        )
+      )
+    )
+  );
   await page.route(viewTasksPath, (route) => route.fulfill(taskList([server.task])));
-  await page.route(taskPath, (route) => {
+  const path = `${projectPath}/views/${viewIds.roadmap}`;
+  await page.route(`${path}/roadmap-tasks?*`, (route) => {
+    const { start, end } = server.custom ?? server.task;
+    return route.fulfill({ ...list([{ task: server.task, start, end }]), headers: viewHeader() });
+  });
+  await page.route(`${path}/tasks/${initial.id}/dates`, (route) => {
     const request = route.request();
-    expect(request.method()).toBe("PATCH");
-    const patch = request.postDataJSON();
+    expect(request.method()).toBe("PUT");
+    const body = request.postDataJSON();
     const revision = request.headers()["if-match"];
-    server.writes.push({ revision, patch });
-    if (revision !== `"${server.task.revision}"`) return route.fulfill({ status: 412 });
-    server.task = { ...server.task, ...patch, revision: String(Number(server.task.revision) + 1) };
-    return route.fulfill({ json: { data: server.task } });
+    server.writes.push({ revision, body });
+    if (revision !== `"${server.viewRevision}"` || body.taskRevision !== server.task.revision)
+      return route.fulfill({ status: 412 });
+    const { start, end } = body;
+    const taskRevision = String(Number(server.task.revision) + 1);
+    if (server.custom) server.custom = { start, end };
+    else server.task = { ...server.task, start, end };
+    server.task.revision = taskRevision;
+    return route.fulfill({ headers: viewHeader(), json: { data: { taskRevision, start, end } } });
   });
   return server;
 }
@@ -719,10 +750,10 @@ test("the authenticated Roadmap saves moves and both edges and reloads the table
   await bar.press("Shift+ArrowRight");
   await expect(bar).toHaveAccessibleName(/23 Dec to 27 Dec/);
   expect(server.writes).toEqual([
-    { revision: '"12"', patch: { start: "2026-12-17", end: "2026-12-22" } },
-    { revision: '"13"', patch: { end: "2026-12-20" } },
-    { revision: '"14"', patch: { start: "2026-12-16" } },
-    { revision: '"15"', patch: { start: "2026-12-23", end: "2026-12-27" } },
+    { revision: '"1"', body: { taskRevision: "12", start: "2026-12-17", end: "2026-12-22" } },
+    { revision: '"1"', body: { taskRevision: "13", start: "2026-12-17", end: "2026-12-20" } },
+    { revision: '"1"', body: { taskRevision: "14", start: "2026-12-16", end: "2026-12-20" } },
+    { revision: '"1"', body: { taskRevision: "15", start: "2026-12-23", end: "2026-12-27" } },
   ]);
   await page.reload();
   await expect(bar).toHaveAccessibleName(/23 Dec to 27 Dec/);
@@ -750,12 +781,43 @@ test("dropping undated work schedules only the due date and preserves single-dat
   await button(page, "Change due date for Book train").press("ArrowLeft");
   await expect(bar).toHaveAccessibleName(/16 Dec/);
   expect(server.writes).toEqual([
-    { revision: '"12"', patch: { end: "2026-12-18" } },
-    { revision: '"13"', patch: { end: "2026-12-17" } },
-    { revision: '"14"', patch: { end: "2026-12-16" } },
+    { revision: '"1"', body: { taskRevision: "12", start: null, end: "2026-12-18" } },
+    { revision: '"1"', body: { taskRevision: "13", start: null, end: "2026-12-17" } },
+    { revision: '"1"', body: { taskRevision: "14", start: null, end: "2026-12-16" } },
   ]);
   await bar.click();
   await expect(page.getByRole("dialog").getByLabel("Start")).toHaveValue("");
+});
+
+test("reads and edits effective custom Roadmap dates without changing ordinary task dates", async ({
+  page,
+}) => {
+  const server = await schedule(page, scheduled, { start: null, end: "2026-12-20" });
+  await page.goto(roadmap);
+  const bar = page.getByRole("button", { name: /^Open Book train/ });
+  await expect(bar).toHaveAccessibleName(/20 Dec to 20 Dec/);
+  await button(page, "Change due date for Book train").click();
+  const dates = page.getByRole("dialog", { name: "Roadmap Dates" });
+  await expect(dates.getByLabel("Start")).toHaveValue("");
+  await expect(dates.getByLabel("Due")).toHaveValue("2026-12-20");
+  await dates.getByLabel("Start").fill("2026-12-16");
+  await button(page, "Save Changes").click();
+  await expect(dates).toHaveCount(0);
+  await expect(bar).toHaveAccessibleName(/16 Dec to 20 Dec/);
+  await dragBar(page, bar, 2);
+  await page.mouse.up();
+  await expect(bar).toHaveAccessibleName(/18 Dec to 22 Dec/);
+  expect(server.writes).toEqual([
+    { revision: '"1"', body: { taskRevision: "12", start: "2026-12-16", end: "2026-12-20" } },
+    { revision: '"1"', body: { taskRevision: "13", start: "2026-12-18", end: "2026-12-22" } },
+  ]);
+  await page.reload();
+  await expect(bar).toHaveAccessibleName(/18 Dec to 22 Dec/);
+  await page.getByRole("link", { name: "Table" }).click();
+  await button(page, task.title).click();
+  const details = page.getByRole("dialog", { name: "Task Details" });
+  await expect(details.getByLabel("Start")).toHaveValue("2026-12-14");
+  await expect(details.getByLabel("Due")).toHaveValue("2026-12-19");
 });
 
 test("a refresh mid-drag keeps the original revision and requires review after a conflict", async ({
@@ -766,8 +828,9 @@ test("a refresh mid-drag keeps the original revision and requires review after a
   const bar = page.getByRole("button", { name: /^Open Book train/ });
   await dragBar(page, bar, 2);
   server.task = { ...scheduled, title: "Book ferry", revision: "25", end: "2026-12-18" };
+  server.viewRevision = "2";
   const refreshed = page.waitForResponse((response) =>
-    response.url().includes(`${projectPath}/views/${viewIds.roadmap}/tasks?`)
+    response.url().includes(`${projectPath}/views/${viewIds.roadmap}/roadmap-tasks?`)
   );
   await button(page, "Refresh").evaluate((element: HTMLButtonElement) => element.click());
   await refreshed;
@@ -780,15 +843,15 @@ test("a refresh mid-drag keeps the original revision and requires review after a
   await expect(dialog.getByLabel("Start")).toHaveValue("2026-12-16");
   await expect(dialog.getByLabel("Due")).toHaveValue("2026-12-21");
   await expect(dialog.getByRole("status")).toContainText("2026-12-18");
-  const patch = { start: "2026-12-16", end: "2026-12-21" };
-  expect(server.writes).toEqual([{ revision: '"12"', patch }]);
+  const dates = { start: "2026-12-16", end: "2026-12-21" };
+  expect(server.writes).toEqual([{ revision: '"1"', body: { taskRevision: "12", ...dates } }]);
   await button(page, "Save Changes").click();
   await expect(page.getByRole("button", { name: /^Open Book ferry/ })).toHaveAccessibleName(
     /16 Dec to 21 Dec/
   );
   expect(server.writes).toEqual([
-    { revision: '"12"', patch },
-    { revision: '"25"', patch },
+    { revision: '"1"', body: { taskRevision: "12", ...dates } },
+    { revision: '"2"', body: { taskRevision: "25", ...dates } },
   ]);
 });
 
@@ -844,8 +907,8 @@ test.describe("phone Roadmap", () => {
     await swipe(button(page, "Change start date for Book train"), 1);
     await expect(bar).toHaveAccessibleName(/17 Dec to 21 Dec/);
     expect(server.writes).toEqual([
-      { revision: '"12"', patch: { start: "2026-12-16", end: "2026-12-21" } },
-      { revision: '"13"', patch: { start: "2026-12-17" } },
+      { revision: '"1"', body: { taskRevision: "12", start: "2026-12-16", end: "2026-12-21" } },
+      { revision: '"1"', body: { taskRevision: "13", start: "2026-12-17", end: "2026-12-21" } },
     ]);
     await page.reload();
     await button(page, task.title).tap();

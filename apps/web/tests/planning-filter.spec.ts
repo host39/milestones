@@ -111,7 +111,7 @@ async function serve(page: Page) {
       headers: { ETag: `"${updated.revision}"` },
     });
   });
-  await page.route(`${projectPath}/views/*/tasks?*`, (route) => {
+  await page.route(new RegExp(`${projectPath}/views/[^/]+/(?:roadmap-)?tasks\\?`), (route) => {
     const { searchParams, pathname } = new URL(route.request().url());
     const id = pathname.split("/").at(-2);
     const view = server.views.find((item) => item.id === id);
@@ -119,6 +119,12 @@ async function serve(page: Page) {
     const override = searchParams.get("filter");
     const filter = override ?? view.filter;
     const headers = { "X-View-Revision": view.revision };
+    function rows(items: TaskDto[], total = items.length) {
+      const data = pathname.endsWith("/roadmap-tasks")
+        ? items.map((task) => ({ task, start: task.start, end: task.end }))
+        : items;
+      return { ...list(data, total), headers };
+    }
     const offset = Number(searchParams.get("offset"));
     expect(searchParams.get("limit")).toBe("100");
     server.pages.push({ filter: override, offset });
@@ -137,14 +143,14 @@ async function serve(page: Page) {
       const ordered = view.sort.length
         ? [server.current, matching[0]]
         : [matching[0], server.current];
-      return route.fulfill({ ...list(ordered.slice(offset, offset + 1), ordered.length), headers });
+      return route.fulfill(rows(ordered.slice(offset, offset + 1), ordered.length));
     }
     expect(filter).toBe("");
     if (view.sort.length) {
       const ordered = [task, all[2], all[0]];
-      return route.fulfill({ ...list(ordered.slice(offset, offset + 1), ordered.length), headers });
+      return route.fulfill(rows(ordered.slice(offset, offset + 1), ordered.length));
     }
-    return route.fulfill({ ...list(all), headers });
+    return route.fulfill(rows(all));
   });
   return server;
 }
@@ -395,13 +401,20 @@ test("keeps filtered Board cards editable and archives readable", async ({ page 
 test("saves Roadmap date changes while a filter is active", async ({ page }) => {
   const server = await serve(page);
   await page.clock.setFixedTime(new Date("2026-03-25T12:00:00Z"));
-  await page.route(`${projectPath}/tasks/${task.id}`, (route) => {
+  await page.route(`${projectPath}/views/${viewIds.roadmap}/tasks/${task.id}/dates`, (route) => {
     const request = route.request();
-    expect(request.method()).toBe("PATCH");
-    expect(request.headers()["if-match"]).toBe('"12"');
-    expect(request.postDataJSON()).toEqual({ end: "2026-03-26" });
+    expect(request.method()).toBe("PUT");
+    expect(request.headers()["if-match"]).toBe('"1"');
+    expect(request.postDataJSON()).toEqual({
+      taskRevision: "12",
+      start: task.start,
+      end: "2026-03-26",
+    });
     server.current = { ...task, end: "2026-03-26", revision: "13" };
-    return route.fulfill({ json: { data: server.current } });
+    return route.fulfill({
+      headers: { "X-View-Revision": "1" },
+      json: { data: { taskRevision: "13", start: task.start, end: "2026-03-26" } },
+    });
   });
   await page.goto(url("roadmap", query));
   const due = button(page, `Change due date for ${task.title}`);
