@@ -14,6 +14,22 @@ CREATE TABLE records (
     UNIQUE (owner_id, id, kind)
 ) STRICT;
 
+-- Imported deletion history has no work_items content. Retain only the
+-- scoped activity path, with references to live or deleted identities.
+CREATE TABLE deleted_work_scope (
+    id BLOB PRIMARY KEY NOT NULL,
+    owner_id BLOB NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('task', 'subtask')),
+    project_id BLOB NOT NULL,
+    project_kind TEXT NOT NULL DEFAULT 'project' CHECK (project_kind = 'project'),
+    parent_id BLOB,
+    parent_kind TEXT NOT NULL DEFAULT 'task' CHECK (parent_kind = 'task'),
+    CHECK ((kind = 'task') = (parent_id IS NULL)),
+    FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+    FOREIGN KEY (owner_id, project_id, project_kind) REFERENCES records (owner_id, id, kind),
+    FOREIGN KEY (owner_id, parent_id, parent_kind) REFERENCES records (owner_id, id, kind)
+) STRICT;
+
 CREATE TABLE goals (
     id BLOB NOT NULL PRIMARY KEY,
     owner_id BLOB NOT NULL,

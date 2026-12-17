@@ -94,6 +94,11 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
+        name: "deleted_work_scope",
+        summary: "Imported task and subtask paths for deleted activity only",
+        omitted_columns: &[],
+    },
+    TableDoc {
         name: "record_activity",
         summary: "Goal and project revisions, user actors, timestamps and changed field flags",
         omitted_columns: &[],

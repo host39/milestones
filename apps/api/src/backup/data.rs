@@ -9,6 +9,7 @@ use uuid::{Uuid, Variant, Version};
 
 use crate::backup::fields::FieldIndex;
 use crate::backup::selection::Selection;
+use crate::backup::tombstones::Tombstones;
 use crate::backup::{AttachmentEntry, Manifest, Preview, PreviewError};
 
 pub(super) fn id(value: &str) -> Option<Uuid> {
@@ -139,6 +140,10 @@ pub(super) const COLLECTIONS: &[(&str, &[&str])] = &[
     ),
     ("viewTaskOrder", &["projectId", "viewId", "taskId", "rank"]),
     (
+        "tombstones",
+        &["kind", "deletedAt", "projectId", "parentId"],
+    ),
+    (
         "activity",
         &[
             "recordId",
@@ -240,6 +245,7 @@ struct State<'a> {
     ids: HashSet<Uuid>,
     subtasks: u32,
     fields: FieldIndex,
+    tombstones: Tombstones,
     selection: Option<Selection>,
 }
 
@@ -261,7 +267,7 @@ impl State<'_> {
                     && (matches!(
                         key.as_str(),
                         "parentId" | "goalId" | "optionId" | "iterationId"
-                    ) || (name == "labels" && key == "projectId"))
+                    ) || (matches!(name, "labels" | "tombstones") && key == "projectId"))
                 {
                     continue;
                 }
@@ -279,6 +285,7 @@ impl State<'_> {
             selection.record(name, &row)?;
         }
         self.fields.record(name, &row)?;
+        self.tombstones.record(name, &row)?;
         if name == "tasks" && !row["parentId"].is_null() {
             self.subtasks += 1;
         }
@@ -394,6 +401,7 @@ pub(super) fn check<'a>(
         ids: HashSet::new(),
         subtasks: 0,
         fields: FieldIndex::default(),
+        tombstones: Tombstones::default(),
         selection: manifest.projects.as_ref().map(Selection::new),
     };
     let mut parser = serde_json::Deserializer::from_slice(bytes);
@@ -406,6 +414,7 @@ pub(super) fn check<'a>(
     parser.end().map_err(|_| PreviewError::Data)?;
     if !state.files.is_empty()
         || !state.fields.valid_subtask_parents()
+        || !state.tombstones.complete(&state.fields)
         || state
             .selection
             .is_some_and(|s| !s.complete(counts["projects"]))

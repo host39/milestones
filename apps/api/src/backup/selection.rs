@@ -58,6 +58,7 @@ impl Selection {
 
     pub(super) fn record(&mut self, name: &str, row: &Row) -> Option<()> {
         match name {
+            "tombstones" => return None,
             "goals" => {
                 self.goals.insert(id(row["id"].as_str()?)?);
             }

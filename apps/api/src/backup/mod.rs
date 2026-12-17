@@ -8,6 +8,7 @@ mod reader;
 mod selection;
 #[cfg(test)]
 mod tests;
+mod tombstones;
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek};
