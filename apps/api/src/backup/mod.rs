@@ -107,7 +107,7 @@ impl AttachmentEntry {
 
 fn manifest(bytes: &[u8]) -> Result<Manifest, PreviewError> {
     let mut parser = serde_json::Deserializer::from_slice(bytes);
-    let value: Manifest = milestones_contracts::object::deserialize(&mut parser)
+    let mut value: Manifest = milestones_contracts::object::deserialize(&mut parser)
         .map_err(|_| PreviewError::Manifest)?;
     parser.end().map_err(|_| PreviewError::Manifest)?;
     if value.format != "milestones-backup" || value.app.trim().is_empty() {
@@ -116,9 +116,14 @@ fn manifest(bytes: &[u8]) -> Result<Manifest, PreviewError> {
     if value.version != 1 {
         return Err(PreviewError::Version);
     }
-    if value.data.path != "data.json" || value.created_at.parse::<Timestamp>().is_err() {
+    if value.data.path != "data.json" {
         return Err(PreviewError::Manifest);
     }
+    value.created_at = value
+        .created_at
+        .parse::<Timestamp>()
+        .map_err(|_| PreviewError::Manifest)?
+        .to_string();
     Ok(value)
 }
 

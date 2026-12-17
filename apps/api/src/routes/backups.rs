@@ -1,3 +1,5 @@
+mod preview;
+
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{RawQuery, State};
@@ -25,6 +27,7 @@ use crate::storage::backups::Exporter;
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(enqueue))
+        .merge(preview::router())
         .routes(routes!(status))
         .routes(routes!(download))
 }

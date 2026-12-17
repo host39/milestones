@@ -1,0 +1,30 @@
+meta {
+  name: 18-01 Anonymous Preview
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/api/v1/backups/preview
+  body: none
+  auth: none
+}
+
+headers {
+  Content-Type: application/zip
+  X-Request-Id: bruno-anonymous-preview
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-preview
+}
+
+docs {
+  **Endpoint:** POST /api/v1/backups/preview
+
+  **This test verifies:** The server authenticates the caller before processing the upload.
+}

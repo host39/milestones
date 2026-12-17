@@ -40,6 +40,21 @@ impl Exporter {
         }
     }
 
+    /// Open both handles and durably unlink before writing any uploaded bytes.
+    /// Cancellation then drops the scratch file without a path or cleanup job.
+    pub async fn scratch(&self) -> DomainResult<(tokio::fs::File, File)> {
+        let dir = self.storage.directory.clone();
+        blocking(move || {
+            let name = format!(".preview-{}", Uuid::now_v7());
+            let writer = directory::create(&dir, &name)?;
+            let reader = directory::open(&dir, &name);
+            directory::remove(&dir, &name)?;
+            dir.sync_all()?;
+            Ok((tokio::fs::File::from_std(writer), reader?))
+        })
+        .await
+    }
+
     pub async fn run(&self) -> Result<(), BoxError> {
         self.cleanup().await?;
         let Some(attempt) = self.repository.claim(Uuid::now_v7()).await? else {

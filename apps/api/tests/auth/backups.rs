@@ -32,6 +32,7 @@ const IMAGE: &[u8] = b"raw\0image\xff";
 pub async fn anonymous(router: &Router, openapi: &Value) {
     for (method, suffix) in [
         ("post", ""),
+        ("post", "/preview"),
         ("get", "/{backupId}"),
         ("get", "/{backupId}/download"),
     ] {
@@ -313,7 +314,62 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
     assert_eq!(owner.get(&download).await.status, StatusCode::NOT_FOUND);
     let bytes = response.into_body().collect().await?.to_bytes();
     inspect(&bytes, owner.token)?;
+    preview_upload(&owner, &root, &bytes).await?;
     tokio::fs::remove_dir_all(root).await?;
+    Ok(())
+}
+
+async fn preview_upload(
+    owner: &Client<'_>,
+    root: &std::path::Path,
+    bytes: &[u8],
+) -> Result<(), BoxError> {
+    let before = owner.get("/api/v1/changes").await.body;
+    let request_zip = || {
+        request("POST", "/api/v1/backups/preview")
+            .header(AUTHORIZATION, format!("Bearer {}", owner.token))
+            .header(CONTENT_TYPE, "application/zip")
+    };
+    let invalid = send(
+        owner.router,
+        request_zip().body(Body::from("private-sentinel"))?,
+    )
+    .await;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    assert!(!invalid.body.to_string().contains("private-sentinel"));
+    let oversized = send(
+        owner.router,
+        request_zip()
+            .header("content-length", "1073741825")
+            .body(Body::empty())?,
+    )
+    .await;
+    assert_eq!(oversized.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let wrong = owner
+        .write("POST", "/api/v1/backups/preview", None, json!({}))
+        .await;
+    assert_eq!(wrong.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let frames = bytes
+        .chunks(128)
+        .map(|chunk| Ok::<_, std::io::Error>(chunk.to_vec()))
+        .collect::<Vec<_>>();
+    let body = Body::from_stream(futures_util::stream::iter(frames));
+    let reply = send(owner.router, request_zip().body(body)?).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
+    let summary = &reply.body["data"];
+    assert_eq!(summary["projects"], 1);
+    assert_eq!(summary["tasks"], 1);
+    assert_eq!(summary["attachments"], 1);
+    assert_eq!(owner.get("/api/v1/changes").await.body, before);
+    for entry in std::fs::read_dir(root)? {
+        assert!(
+            !entry?
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".preview-")
+        );
+    }
     Ok(())
 }
 

@@ -24,7 +24,7 @@ fn package(data: &Value, change: impl FnOnce(&mut Value), extra: Option<&str>) -
     let mut manifest = json!({
         "format":"milestones-backup", "version":1, "app":"0.0.0",
         "createdAt":"2026-06-01T00:00:00Z", "projects":null,
-        "data":{"path":"data.json","size":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes))},
+        "data":{"path":"data.json","size":bytes.len(),"sha256":hex::encode(Sha256::digest(&bytes))},
         "counts":counts, "attachments":[],
     });
     change(&mut manifest);
@@ -115,4 +115,40 @@ fn refuses_oversize_catalog_before_indexing() {
         preview(Cursor::new(b"not an archive")),
         Err(PreviewError::Archive)
     );
+}
+
+#[test]
+fn verifies_actual_file_bytes_and_metadata_against_both_json_entries() {
+    let mut rows = empty();
+    let id = Uuid::now_v7();
+    let path = attachment_path(id, "image/png");
+    let file = json!({
+        "id":id.to_string(), "name":"photo.png", "path":path, "mimeType":"image/png",
+        "size":4, "sha256":hex::encode(Sha256::digest(b"file")),
+    });
+    let mut row = file.clone();
+    row["createdAt"] = json!("2026-06-01T00:00:00Z");
+    row["updatedAt"] = row["createdAt"].clone();
+    row["projectId"] = json!(Uuid::now_v7().to_string());
+    row["workId"] = json!(Uuid::now_v7().to_string());
+    row["workKind"] = json!("task");
+    row["revision"] = json!("1");
+    rows["attachments"] = json!([row]);
+    let check = |data: &Value, item: &Value| {
+        preview(Cursor::new(package(
+            data,
+            |m| m["attachments"] = json!([item]),
+            Some(&path),
+        )))
+    };
+    assert_eq!(check(&rows, &file).unwrap().attachments, 1);
+    let mut mismatch = file.clone();
+    mismatch["name"] = json!("changed");
+    assert_eq!(check(&rows, &mismatch), Err(PreviewError::Data));
+    mismatch["path"] = json!("../private");
+    assert_eq!(check(&rows, &mismatch), Err(PreviewError::Manifest));
+    let mut wrong = file.clone();
+    wrong["sha256"] = json!("0".repeat(64));
+    rows["attachments"][0]["sha256"] = wrong["sha256"].clone();
+    assert_eq!(check(&rows, &wrong), Err(PreviewError::Integrity));
 }
