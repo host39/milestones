@@ -16,11 +16,14 @@ permissions:
   contents: read
 
 jobs:
-  # Cheap checks on the smallest runner (1 vCPU, no Docker, no Rust), so they fail fast.
-  lint:
-    name: Lint and web
+  scope:
+    name: CI scope
     runs-on: ubuntu-slim
-    timeout-minutes: 15
+    timeout-minutes: 5
+    outputs:
+      skip_web: ${{ steps.scope.outputs.skip_web }}
+      skip_rust: ${{ steps.scope.outputs.skip_rust }}
+      check_markdown: ${{ steps.scope.outputs.check_markdown }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,64 +31,77 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Determine browser and Markdown check scope
-        id: browser_scope
+      - name: Determine check scope
+        id: scope
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         # Manual runs and unclassified changes run every check.
         run: bash scripts/ci-skip-web.sh "$EVENT" "$BASE" >> "$GITHUB_OUTPUT"
 
-      - name: Test browser check scope
+      - name: Test CI scope
         run: bash scripts/test-ci-skip-web.sh
 
+  # Dependency-free egress runs here even when no browser checks are needed.
+  lint:
+    name: Lint and web
+    needs: scope
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Setup pnpm
-        if: steps.browser_scope.outputs.skip_web != 'true' || steps.browser_scope.outputs.check_markdown == 'true'
+        if: needs.scope.outputs.skip_web != 'true' || needs.scope.outputs.check_markdown != 'false'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: ${{ (steps.browser_scope.outputs.skip_web != 'true' || steps.browser_scope.outputs.check_markdown == 'true') && 'pnpm' || '' }}
+          cache: ${{ (needs.scope.outputs.skip_web != 'true' || needs.scope.outputs.check_markdown != 'false') && 'pnpm' || '' }}
 
       - name: Check for third-party egress
         run: node scripts/check-egress.mjs
 
       - name: Install dependencies
-        if: steps.browser_scope.outputs.skip_web != 'true'
+        if: needs.scope.outputs.skip_web != 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Install Markdown tooling
-        if: steps.browser_scope.outputs.skip_web == 'true' && steps.browser_scope.outputs.check_markdown == 'true'
+        if: needs.scope.outputs.skip_web == 'true' && needs.scope.outputs.check_markdown != 'false'
         run: pnpm --filter milestones install --frozen-lockfile
 
       - name: Run Biome
-        if: steps.browser_scope.outputs.skip_web != 'true'
+        if: needs.scope.outputs.skip_web != 'true'
         run: pnpm biome ci .
 
       - name: Run markdownlint
-        if: steps.browser_scope.outputs.check_markdown == 'true'
+        if: needs.scope.outputs.check_markdown != 'false'
         run: pnpm check:markdown
 
       - name: Type check
-        if: steps.browser_scope.outputs.skip_web != 'true'
+        if: needs.scope.outputs.skip_web != 'true'
         run: pnpm type-check
 
       - name: Run TypeScript tests
-        if: steps.browser_scope.outputs.skip_web != 'true'
+        if: needs.scope.outputs.skip_web != 'true'
         run: pnpm test
 
       - name: Audit production JavaScript dependencies
-        if: steps.browser_scope.outputs.skip_web != 'true'
+        if: needs.scope.outputs.skip_web != 'true'
         run: pnpm audit --prod --audit-level=low
 
       - name: Build web
-        if: steps.browser_scope.outputs.skip_web != 'true'
+        if: needs.scope.outputs.skip_web != 'true'
         run: pnpm --filter @milestones/web build
 
       - name: Install Chromium
-        if: steps.browser_scope.outputs.skip_web != 'true'
+        if: needs.scope.outputs.skip_web != 'true'
         run: |
           # Ubuntu mirrors can briefly serve mismatched package indexes during a sync.
           for delay in 15 45; do
@@ -98,12 +114,14 @@ jobs:
           exec pnpm --filter @milestones/web exec playwright install --with-deps chromium
 
       - name: Check frontend flows and accessibility
-        if: steps.browser_scope.outputs.skip_web != 'true'
+        if: needs.scope.outputs.skip_web != 'true'
         run: pnpm --filter @milestones/web exec playwright test
 
   # Everything that needs Rust or Postgres.
   rust:
     name: Rust and Postgres
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.skip_rust != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
