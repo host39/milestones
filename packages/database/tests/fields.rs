@@ -996,21 +996,38 @@ async fn iterations(
         .create(edit(current.record(), 2), input(FieldType::Iteration))
         .await?;
     let initial = edit(field.record(), 3);
+    let items = start_calendar(fields, id, initial, other).await?;
+    assert_iteration_assignment(
+        fields,
+        id,
+        edit(task.record(), 4),
+        second.id(),
+        initial,
+        &items,
+    )
+    .await?;
+    assert_archived_calendar(projects, fields, id, initial).await
+}
+
+async fn start_calendar(
+    fields: &FieldService,
+    id: Uuid,
+    initial: Edit,
+    other: Uuid,
+) -> DomainResult<Vec<Iteration>> {
+    let owner = initial.owner;
+    let field = initial.id;
     let page = PaginationOptions::default();
     assert_eq!(
         fields
-            .iterations(other, id, field.id(), page)
+            .iterations(other, id, field, page)
             .await
             .unwrap_err()
             .code(),
         "ENTITY_NOT_FOUND"
     );
     assert_eq!(
-        fields
-            .options(owner, id, field.id())
-            .await
-            .unwrap_err()
-            .code(),
+        fields.options(owner, id, field).await.unwrap_err().code(),
         "VALIDATION_ERROR"
     );
     // The second inserted cycle fails. No earlier cycle or revision may survive.
@@ -1026,36 +1043,43 @@ async fn iterations(
             .code(),
         "INTERNAL_ERROR"
     );
-    let (revision, empty) = fields.iterations(owner, id, field.id(), page).await?;
+    let (revision, empty) = fields.iterations(owner, id, field, page).await?;
     assert_eq!((revision, empty.total), (1, 0));
     let (revision, items) = fields.append_iterations(id, initial, schedule()).await?;
     assert_eq!(revision, 2);
+    Ok(items)
+}
+
+async fn assert_iteration_assignment(
+    fields: &FieldService,
+    id: Uuid,
+    set: Edit,
+    second: Uuid,
+    initial: Edit,
+    items: &[Iteration],
+) -> DomainResult<()> {
+    let owner = initial.owner;
+    let field = initial.id;
     let selected = FieldValue::Iteration(items[0].id);
-    let set = edit(task.record(), 4);
     assert_eq!(
         fields
-            .set_value(id, second.id(), set, Some(&selected))
+            .set_value(id, second, set, Some(&selected))
             .await
             .unwrap_err()
             .code(),
         "ENTITY_NOT_FOUND"
     );
+    assert_eq!(fields.set_value(id, field, set, Some(&selected)).await?, 2);
+    extend_calendar(fields, id, initial, items).await?;
     assert_eq!(
-        fields
-            .set_value(id, field.id(), set, Some(&selected))
-            .await?,
-        2
-    );
-    extend_calendar(fields, id, initial, &items).await?;
-    assert_eq!(
-        fields.value(owner, id, task.id(), field.id()).await?,
+        fields.value(owner, id, set.id, field).await?,
         (2, Some(selected))
     );
     assert_eq!(
         fields
             .set_value(
                 id,
-                field.id(),
+                field,
                 Edit {
                     expected_revision: 2,
                     at: at(6),
@@ -1066,6 +1090,16 @@ async fn iterations(
             .await?,
         3
     );
+    Ok(())
+}
+
+async fn assert_archived_calendar(
+    projects: &ProjectService,
+    fields: &FieldService,
+    id: Uuid,
+    initial: Edit,
+) -> DomainResult<()> {
+    let owner = initial.owner;
     let current = projects.get(owner, id).await?;
     projects
         .update(
@@ -1091,7 +1125,7 @@ async fn iterations(
     );
     assert_eq!(
         fields
-            .iterations(owner, id, field.id(), page)
+            .iterations(owner, id, initial.id, PaginationOptions::default())
             .await?
             .1
             .total,

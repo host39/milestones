@@ -121,10 +121,13 @@ pub struct FieldOptionDto {
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, optional_fields))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FieldOptionInput {
-    /// Omit to add a new option. Retain the returned ID when editing or reordering.
     #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "_"))]
-    #[schema(nullable = false, format = "uuid")]
+    #[schema(
+        nullable = false,
+        format = "uuid",
+        description = "Omit to add a new option. Retain the returned ID when editing or reordering."
+    )]
     pub id: Option<String>,
     #[schema(min_length = 1, max_length = 64)]
     pub name: String,
@@ -138,8 +141,10 @@ pub struct FieldOptionInput {
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReplaceFieldOptionsRequest {
-    /// Supply the full ordered list. Omitting an option used by a live task fails.
-    #[schema(max_items = 32)]
+    #[schema(
+        max_items = 32,
+        description = "Supply the full ordered list. Omitting an option used by a live task fails."
+    )]
     pub options: Vec<FieldOptionInput>,
 }
 
@@ -173,17 +178,20 @@ pub struct IterationDto {
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, optional_fields))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppendIterationsRequest {
-    /// Inclusive first calendar date in YYYY-MM-DD format.
-    #[schema(format = Date)]
+    #[schema(format = Date, description = "Inclusive first calendar date in YYYY-MM-DD format.")]
     pub first_date: String,
     #[schema(minimum = 1, maximum = 366)]
     pub duration_days: i32,
     #[schema(minimum = 1, maximum = 52)]
     pub count: i32,
-    /// Unscheduled days between cycles in this batch. Defaults to zero.
     #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "_"))]
-    #[schema(nullable = false, minimum = 0, maximum = 365)]
+    #[schema(
+        nullable = false,
+        minimum = 0,
+        maximum = 365,
+        description = "Unscheduled days between cycles in this batch. Defaults to zero."
+    )]
     pub break_days: Option<i32>,
 }
 
