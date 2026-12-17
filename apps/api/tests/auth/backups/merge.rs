@@ -1,4 +1,5 @@
 use std::io::{Cursor, Write};
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -459,6 +460,56 @@ async fn visible_graph(destination: &Client<'_>, rows: &Value) {
     );
 }
 
+async fn check_attachment_rollback(
+    pool: &DbPool,
+    destination: &Client<'_>,
+    actor: Uuid,
+    fixture: &[u8],
+    pending: &Path,
+    target: &Path,
+) -> Result<(), BoxError> {
+    // An interrupted attempt or an unrelated file must never be overwritten.
+    for path in [pending, target] {
+        tokio::fs::write(path, b"preserve").await?;
+        assert_eq!(
+            merge(destination, fixture).await.status,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(tokio::fs::read(path).await?, b"preserve");
+        tokio::fs::remove_file(path).await?;
+    }
+    // Force a deferred trigger failure after every insert and file sync.
+    sqlx::query("ALTER TABLE owner_changes ADD CONSTRAINT reject_merge CHECK (false) NOT VALID")
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        merge(destination, fixture).await.status,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    sqlx::query("ALTER TABLE owner_changes DROP CONSTRAINT reject_merge")
+        .execute(pool)
+        .await?;
+    assert_eq!(tokio::fs::read(pending).await?, IMAGE);
+    let empty: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT FROM records WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM deleted_work_scope WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM record_activity WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM project_fields WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM project_field_options WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM project_field_iterations WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM task_field_values WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM labels WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM label_assignments WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM dependencies WHERE owner_id=$1)
+        AND NOT EXISTS (SELECT FROM attachments WHERE owner_id=$1)",
+    )
+    .bind(actor)
+    .fetch_one(pool)
+    .await?;
+    assert!(empty);
+    Ok(())
+}
+
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn merge_preserves_records_relations_history_and_search(
@@ -500,51 +551,13 @@ async fn merge_preserves_records_relations_history_and_search(
     let restored_path = restored_url(&expected);
     let target = root.join(format!("{actor}.{}", file["id"].as_str().unwrap()));
     let pending = root.join(format!("{actor}.{}.pending", file["id"].as_str().unwrap()));
-    // An interrupted attempt or an unrelated file must never be overwritten.
-    for path in [&pending, &target] {
-        tokio::fs::write(path, b"preserve").await?;
-        assert_eq!(
-            merge(&destination, &fixture).await.status,
-            StatusCode::CONFLICT
-        );
-        assert_eq!(tokio::fs::read(path).await?, b"preserve");
-        tokio::fs::remove_file(path).await?;
-    }
-    // Force a deferred trigger failure after every insert and file sync.
-    sqlx::query("ALTER TABLE owner_changes ADD CONSTRAINT reject_merge CHECK (false) NOT VALID")
-        .execute(&pool)
-        .await?;
-    assert_eq!(
-        merge(&destination, &fixture).await.status,
-        StatusCode::INTERNAL_SERVER_ERROR
-    );
-    sqlx::query("ALTER TABLE owner_changes DROP CONSTRAINT reject_merge")
-        .execute(&pool)
-        .await?;
-    assert_eq!(tokio::fs::read(&pending).await?, IMAGE);
+    check_attachment_rollback(&pool, &destination, actor, &fixture, &pending, &target).await?;
     assert_eq!(
         destination.get(&restored_path).await.status,
         StatusCode::NOT_FOUND
     );
     assert_eq!(destination.get("/api/v1/changes").await.body, before);
     assert_eq!(destination.get(&audit).await.body["total"], 0);
-    let empty: bool = sqlx::query_scalar(
-        "SELECT NOT EXISTS (SELECT FROM records WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM deleted_work_scope WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM record_activity WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM project_fields WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM project_field_options WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM project_field_iterations WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM task_field_values WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM labels WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM label_assignments WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM dependencies WHERE owner_id=$1)
-        AND NOT EXISTS (SELECT FROM attachments WHERE owner_id=$1)",
-    )
-    .bind(actor)
-    .fetch_one(&pool)
-    .await?;
-    assert!(empty);
     storage.reconcile().await?;
     assert!(!pending.exists() && !target.exists());
     downloaded(&source, &original_path, IMAGE, FIRST, "photo%2Epng").await;
