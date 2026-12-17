@@ -2,10 +2,13 @@
 //! children to it, even when two imports race for the same IDs.
 use std::net::IpAddr;
 
-use milestones_core::{DomainError, DomainResult, MergeDraft, MergePlan, title_key};
+use milestones_core::{
+    AttachmentTarget, DomainError, DomainResult, MergeDraft, MergePlan, title_key,
+};
 use sqlx::{Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
+use crate::repositories::attachments::LOCK_CLASS;
 use crate::repositories::record::color;
 use crate::repositories::search::terms;
 use crate::repositories::views::row::{direction, field, layout};
@@ -32,6 +35,20 @@ impl From<MergePlan> for PreparedMerge {
     }
 }
 
+/// Keep all reservations live until the private directory entries are durable.
+pub struct ReservedMerge(Tx);
+
+fn failed(_: sqlx::Error) -> DomainError {
+    // Database errors can contain uploaded row values.
+    DomainError::internal("database.backups.merge.failed", "Backup transaction failed")
+}
+
+impl ReservedMerge {
+    pub async fn commit(self) -> DomainResult<()> {
+        self.0.commit().await.map_err(failed)
+    }
+}
+
 impl PgBackupRepository {
     /// False means the graph overlaps an existing identity. Do not expose
     /// which ID, kind, deletion state or account caused the conflict.
@@ -40,16 +57,46 @@ impl PgBackupRepository {
         prepared: &PreparedMerge,
         peer: Option<IpAddr>,
     ) -> DomainResult<bool> {
-        self.apply(prepared, peer).await.map_err(|_| {
-            // Database errors can contain uploaded row values.
-            DomainError::internal("database.backups.merge.failed", "Backup transaction failed")
-        })
+        if !prepared.plan.data().attachments.is_empty() {
+            return Err(DomainError::internal(
+                "database.backups.files.required",
+                "Attachment storage is required",
+            ));
+        }
+        let Some(tx) = self.reserve_merge(prepared, peer).await? else {
+            return Ok(false);
+        };
+        tx.commit().await?;
+        Ok(true)
     }
 
-    async fn apply(&self, prepared: &PreparedMerge, peer: Option<IpAddr>) -> sqlx::Result<bool> {
+    pub async fn reserve_merge(
+        &self,
+        prepared: &PreparedMerge,
+        peer: Option<IpAddr>,
+    ) -> DomainResult<Option<ReservedMerge>> {
+        self.apply(prepared, peer).await.map_err(failed)
+    }
+
+    async fn apply(
+        &self,
+        prepared: &PreparedMerge,
+        peer: Option<IpAddr>,
+    ) -> sqlx::Result<Option<ReservedMerge>> {
         let plan = &prepared.plan;
         let mut tx = self.0.begin().await?;
         let owner = plan.owner();
+        let data = plan.data();
+        if !data.attachments.is_empty() {
+            let ids = data
+                .attachments
+                .iter()
+                .map(|(_, file)| file.id())
+                .collect::<Vec<_>>();
+            sqlx::query("SELECT pg_advisory_xact_lock($1, key) FROM
+                (SELECT DISTINCT hashtext(id::text) AS key FROM unnest($2::uuid[]) AS files(id) ORDER BY key) locks")
+                .bind(LOCK_CLASS).bind(ids).execute(&mut *tx).await?;
+        }
         // Sorted globally to avoid deadlocks between overlapping batches.
         let records = plan.records().collect::<Vec<_>>();
         for batch in records.chunks(BATCH) {
@@ -67,12 +114,12 @@ impl PgBackupRepository {
             insert.push(" ON CONFLICT (id) DO NOTHING");
             if insert.build().execute(&mut *tx).await?.rows_affected() != batch.len() as u64 {
                 tx.rollback().await?;
-                return Ok(false);
+                return Ok(None);
             }
         }
-        let data = plan.data();
         planning(&mut tx, owner, data).await?;
         work_items(&mut tx, owner, data).await?;
+        attachments(&mut tx, owner, data).await?;
         history(&mut tx, owner, data).await?;
         index(&mut tx, owner, &prepared.documents).await?;
         // The authenticated caller owns the validated plan. The upload
@@ -85,10 +132,32 @@ impl PgBackupRepository {
         .bind(peer.map(|ip| ip.to_string()))
         .execute(&mut *tx)
         .await?;
-        // Deferred owner_changes triggers run only at this commit.
-        tx.commit().await?;
-        Ok(true)
+        Ok(Some(ReservedMerge(tx)))
     }
+}
+
+async fn attachments(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> {
+    for batch in data.attachments.chunks(BATCH) {
+        let mut insert = QueryBuilder::<Postgres>::new(
+            "INSERT INTO attachments (owner_id,id,project_id,work_id,work_kind,file_name,media_type,byte_size) ",
+        );
+        insert.push_values(batch, |mut row, (project, file)| {
+            let (work, kind) = match file.target() {
+                AttachmentTarget::Task(id) => (id, "task"),
+                AttachmentTarget::Subtask(id) => (id, "subtask"),
+            };
+            row.push_bind(owner)
+                .push_bind(file.id())
+                .push_bind(*project)
+                .push_bind(work)
+                .push_bind(kind)
+                .push_bind(file.file_name())
+                .push_bind(file.media_type())
+                .push_bind(file.byte_size() as i64);
+        });
+        insert.build().execute(&mut **tx).await?;
+    }
+    Ok(())
 }
 
 async fn planning(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> {

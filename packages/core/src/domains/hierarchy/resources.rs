@@ -306,6 +306,17 @@ impl Attachment {
         self.target
     }
 
+    pub fn validate_upload_name(name: &str) -> DomainResult<()> {
+        Self::validate_name(name)?;
+        let bidi = |c| matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if name.len() > 255 || name.chars().any(bidi) {
+            return Err(DomainError::validation(
+                "Enter a file name of up to 255 bytes without directional controls.",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn validate_name(file_name: &str) -> DomainResult<()> {
         if matches!(file_name.trim(), "" | "." | "..")
             || file_name.contains(['/', '\\', ':'])

@@ -25,6 +25,8 @@ pub struct LocalAttachments {
     directory: Arc<std::fs::File>,
     identity: Uuid,
     active: Mutex<HashSet<Uuid>>,
+    // Serializes restore handoff against stale reconciliation decisions only.
+    reconciliation: Arc<tokio::sync::Mutex<()>>,
     repository: Arc<PgAttachmentRepository>,
     pub(crate) metadata: AttachmentService,
 }
@@ -105,6 +107,7 @@ impl LocalAttachments {
             directory: Arc::new(directory),
             identity,
             active: Mutex::default(),
+            reconciliation: Arc::default(),
             metadata: AttachmentService::new(repository.clone()),
             repository,
         })
@@ -169,6 +172,7 @@ impl LocalAttachments {
     }
 
     pub async fn reconcile(&self) -> DomainResult<()> {
+        let guard = Arc::new(self.reconciliation.clone().lock_owned().await);
         let directory = self.directory.clone();
         let mut entries = blocking(move || directory::entries(&directory)).await?;
         loop {
@@ -204,17 +208,36 @@ impl LocalAttachments {
                 .into_iter()
                 .collect::<HashMap<_, _>>();
             let directory = self.directory.clone();
+            let protection = guard.clone();
             blocking(move || {
+                // Cancellation cannot release this gate during a filesystem mutation.
+                let _guard = protection;
                 for (owner, id, pending) in batch {
                     let name = format!("{owner}.{id}");
                     let result = match (states.get(&id), pending) {
-                        (Some(AttachmentState::Live), true) => {
-                            directory::publish(&directory, &name)
+                        (
+                            Some(AttachmentState::Live {
+                                owner: expected,
+                                size,
+                            }),
+                            true,
+                        ) if *expected == owner => {
+                            directory::open(&directory, &format!("{name}.pending")).and_then(
+                                |file| {
+                                    if file.metadata()?.len() != *size {
+                                        return Err(ErrorKind::InvalidData.into());
+                                    }
+                                    directory::publish(&directory, &name)
+                                },
+                            )
                         }
-                        (Some(AttachmentState::Deleted), false) => {
-                            directory::remove(&directory, &name)
+                        (Some(AttachmentState::Deleted { owner: expected }), _)
+                            if *expected == owner =>
+                        {
+                            let suffix = if pending { ".pending" } else { "" };
+                            directory::remove(&directory, &format!("{name}{suffix}"))
                         }
-                        (Some(AttachmentState::Missing | AttachmentState::Deleted), true) => {
+                        (Some(AttachmentState::Missing), true) => {
                             directory::remove(&directory, &format!("{name}.pending"))
                         }
                         _ => continue,

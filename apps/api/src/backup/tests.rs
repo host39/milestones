@@ -144,8 +144,8 @@ fn verifies_actual_file_bytes_and_metadata_against_both_json_entries() {
     assert_eq!(check(&rows, &file).unwrap().attachments, 1);
     let with_file = package(&rows, |m| m["attachments"] = json!([file]), Some(&path));
     assert!(matches!(
-        merge::plan(Cursor::new(with_file), Uuid::now_v7()),
-        Err(PreviewError::Unsupported)
+        merge::plan(Cursor::new(with_file), Uuid::now_v7(), |_, _| Ok(None)),
+        Err(PreviewError::Data)
     ));
     let mut mismatch = file.clone();
     mismatch["name"] = json!("changed");
@@ -371,10 +371,47 @@ fn merge_rows() -> Value {
 }
 
 #[test]
+fn merge_checks_attachment_target_and_project_even_in_full_backups() {
+    let owner = Uuid::now_v7();
+    let mut rows = merge_rows();
+    let path = format!("attachments/{}.png", key(4));
+    let file = json!({
+        "id":key(4), "name":"photo.png", "path":path, "mimeType":"image/png",
+        "size":4, "sha256":hex::encode(Sha256::digest(b"file")),
+    });
+    let mut row = file.clone();
+    row["createdAt"] = rows["tasks"][0]["createdAt"].clone();
+    row["updatedAt"] = row["createdAt"].clone();
+    row["revision"] = json!("1");
+    row["projectId"] = json!(key(1));
+    row["workId"] = json!(key(2));
+    row["workKind"] = json!("task");
+    rows["attachments"] = json!([row]);
+    let check = |rows: &Value| {
+        let bytes = package(rows, |m| m["attachments"] = json!([file]), Some(&path));
+        merge::plan(Cursor::new(bytes), owner, |_, _| Ok(None))
+    };
+    let (_, plan) = check(&rows).unwrap();
+    assert_eq!(plan.data().attachments[0].1.record().owner(), owner);
+    for (field, value) in [
+        ("workKind", json!("subtask")),
+        ("projectId", json!(key(5))),
+        ("workId", json!(key(3))),
+    ] {
+        let mut invalid = rows.clone();
+        invalid["attachments"][0][field] = value;
+        assert!(matches!(check(&invalid), Err(PreviewError::Data)));
+    }
+}
+
+#[test]
 fn merge_requires_complete_scoped_references_and_history() {
     let owner = Uuid::now_v7();
     let check = |rows: &Value| {
-        merge::plan(Cursor::new(package(rows, |_| {}, None)), owner).map(|(_, plan)| plan)
+        merge::plan(Cursor::new(package(rows, |_| {}, None)), owner, |_, _| {
+            Ok(None)
+        })
+        .map(|(_, plan)| plan)
     };
     let rows = merge_rows();
     let plan = check(&rows).unwrap();
@@ -419,7 +456,11 @@ fn merge_requires_complete_scoped_references_and_history() {
 #[test]
 fn merge_checks_project_completion_against_top_level_tasks() {
     let owner = Uuid::now_v7();
-    let check = |rows: &Value| merge::plan(Cursor::new(package(rows, |_| {}, None)), owner);
+    let check = |rows: &Value| {
+        merge::plan(Cursor::new(package(rows, |_| {}, None)), owner, |_, _| {
+            Ok(None)
+        })
+    };
     let mut rows = merge_rows();
     rows["projects"][0]["status"] = json!("completed");
     assert!(matches!(check(&rows), Err(PreviewError::Data)));
@@ -450,12 +491,17 @@ fn merge_preserves_manual_status_without_tasks() {
         ("in_progress", milestones_core::ProjectStatus::InProgress),
     ] {
         rows["projects"][0]["status"] = json!(state);
-        let (_, plan) = merge::plan(Cursor::new(package(&rows, |_| {}, None)), owner).unwrap();
+        let (_, plan) = merge::plan(Cursor::new(package(&rows, |_| {}, None)), owner, |_, _| {
+            Ok(None)
+        })
+        .unwrap();
         assert_eq!(plan.data().projects[0].status(), expected);
     }
     rows["projects"][0]["status"] = json!("completed");
     assert!(matches!(
-        merge::plan(Cursor::new(package(&rows, |_| {}, None)), owner),
+        merge::plan(Cursor::new(package(&rows, |_| {}, None)), owner, |_, _| Ok(
+            None
+        )),
         Err(PreviewError::Data)
     ));
 }

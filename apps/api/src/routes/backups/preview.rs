@@ -28,6 +28,13 @@ pub fn router() -> OpenApiRouter<AppState> {
 
 fn invalid(error: PreviewError) -> HttpError {
     let (code, message) = match error {
+        PreviewError::Storage => {
+            return DomainError::internal(
+                "api.backups.restore.stage.failed",
+                "Backup staging failed",
+            )
+            .into();
+        }
         PreviewError::Archive => (
             "INVALID_ARCHIVE",
             "Send an unencrypted Milestones ZIP backup.",
@@ -52,7 +59,7 @@ fn invalid(error: PreviewError) -> HttpError {
             return HttpError::Status {
                 status: StatusCode::UNPROCESSABLE_ENTITY,
                 code: "UNSUPPORTED_BACKUP_CONTENT",
-                message: "Merge accepts only goals, projects, views, tasks, subtasks, view order and their live history. No records were imported.",
+                message: "Merge accepts only goals, projects, views, tasks, subtasks, attachments, view order and their live history. No records were imported.",
             };
         }
         PreviewError::Limit => {
@@ -139,10 +146,10 @@ async fn preview(
 }
 
 /// Add an unencrypted backup without replacing any existing record.
-/// Accepts goals, projects, saved views, tasks, subtasks, manual view order and
+/// Accepts goals, projects, saved views, tasks, subtasks, attachments, manual view order and
 /// their activity. Other populated collections and deleted history reject the
 /// entire merge. Maximum 10,000 rows and 16 MiB of uncompressed data.json,
-/// and 64 KiB per text field.
+/// and 64 KiB per text field. Each file must respect the configured attachment size limit.
 #[utoipa::path(
     post, path = "/api/v1/backups/merge", tag = "backups", operation_id = "mergeBackup",
     security(("bearerAuth" = [])),
@@ -170,12 +177,15 @@ async fn merge(
     request: Request,
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let exporter = exporter(&state, query)?;
-    let ((result, plan), _permit) = verify(exporter, request, move |file| {
-        backup::merge::plan(file, caller.user_id).map(|(counts, plan)| (counts, plan.into()))
+    let mut restore = exporter.restore(caller.user_id, state.config.attachment_max_bytes);
+    let ((result, plan, restore), _permit) = verify(exporter, request, move |file| {
+        let (counts, plan) =
+            backup::merge::plan(file, caller.user_id, |id, size| restore.stage(id, size))?;
+        Ok((counts, plan.into(), restore))
     })
     .await?;
     let peer = peer.map(|Extension(ConnectInfo(address))| address.ip());
-    if !exporter.repository.merge(&plan, peer).await? {
+    if !restore.apply(&exporter.repository, &plan, peer).await? {
         return Err(HttpError::Status {
             status: StatusCode::CONFLICT,
             code: "BACKUP_CONFLICT",

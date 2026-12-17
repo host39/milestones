@@ -6,7 +6,8 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::{
-    Goal, Progress, ProjectHeader, ProjectView, Record, TaskStatus, WorkHeader, WorkParent,
+    Attachment, AttachmentTarget, Goal, Progress, ProjectHeader, ProjectView, Record, TaskStatus,
+    WorkHeader, WorkParent,
 };
 
 pub struct BackupRank {
@@ -30,6 +31,7 @@ pub struct MergeDraft {
     pub projects: Vec<ProjectHeader>,
     pub views: Vec<ProjectView>,
     pub work: Vec<(WorkParent, WorkHeader)>,
+    pub attachments: Vec<(Uuid, Attachment)>,
     pub ranks: Vec<BackupRank>,
     pub history: Vec<BackupEvent>,
 }
@@ -67,6 +69,11 @@ impl MergeDraft {
             .map(|g| ("goal", g.record()))
             .chain(self.projects.iter().map(|p| ("project", p.record())))
             .chain(self.views.iter().map(|v| ("project_view", v.record())))
+            .chain(
+                self.attachments
+                    .iter()
+                    .map(|(_, a)| ("attachment", a.record())),
+            )
             .chain(self.work.iter().map(|(parent, w)| {
                 (
                     if parent.task_id().is_some() {
@@ -89,6 +96,7 @@ impl MergeDraft {
             }
         }
         self.references()?;
+        self.validate_attachments()?;
         self.activity(&records)?;
         Some(MergePlan {
             owner,
@@ -159,12 +167,29 @@ impl MergeDraft {
         Some(tasks)
     }
 
+    fn validate_attachments(&self) -> Option<()> {
+        let parents: HashMap<_, _> = self
+            .work
+            .iter()
+            .map(|(parent, item)| (item.id(), parent))
+            .collect();
+        for (project, file) in &self.attachments {
+            let (id, leaf) = match file.target() {
+                AttachmentTarget::Task(id) => (id, false),
+                AttachmentTarget::Subtask(id) => (id, true),
+            };
+            let parent = parents.get(&id)?;
+            (parent.project_id() == *project && parent.task_id().is_some() == leaf).then_some(())?;
+        }
+        Some(())
+    }
+
     fn activity(&mut self, records: &BTreeMap<Uuid, (&str, Record)>) -> Option<()> {
         self.history
             .sort_unstable_by_key(|entry| (entry.id, entry.revision));
         let mut events = self.history.iter().peekable();
         for (id, (kind, record)) in records {
-            if *kind == "project_view" {
+            if matches!(*kind, "project_view" | "attachment") {
                 continue;
             }
             let mut revision = 0;

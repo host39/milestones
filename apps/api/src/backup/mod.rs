@@ -1,5 +1,5 @@
-//! Read-only validation of the stored ZIP format emitted by the server.
-//! No entry is extracted and errors never carry file names or uploaded data.
+//! Validation of the stored ZIP format emitted by the server.
+//! Preview never extracts files. Merge streams bytes to server-chosen private files.
 
 mod data;
 mod fields;
@@ -24,6 +24,7 @@ pub(crate) const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PreviewError {
+    Storage,
     Archive,
     Limit,
     Unsupported,
@@ -132,10 +133,13 @@ fn manifest(bytes: &[u8]) -> Result<Manifest, PreviewError> {
 }
 
 pub fn preview(input: impl Read + Seek) -> Result<Preview, PreviewError> {
-    checked(input).map(|(summary, _, _)| summary)
+    checked(input, |_, _| Ok(None)).map(|(summary, _, _)| summary)
 }
 
-fn checked(input: impl Read + Seek) -> Result<(Preview, Fields, Vec<u8>), PreviewError> {
+fn checked(
+    input: impl Read + Seek,
+    mut stage: impl FnMut(Uuid, u64) -> Result<Option<std::fs::File>, PreviewError>,
+) -> Result<(Preview, Fields, Vec<u8>), PreviewError> {
     let mut archive = Archive::open(input)?;
     let manifest = manifest(&archive.manifest()?)?;
     if archive.len() != manifest.attachments.len() + 2 {
@@ -151,7 +155,17 @@ fn checked(input: impl Read + Seek) -> Result<(Preview, Fields, Vec<u8>), Previe
     let bytes = archive.data(manifest.data.size, &manifest.data.sha256)?;
     let summary = data::check(&bytes, &manifest, files)?;
     for AttachmentObject(item) in &manifest.attachments {
-        archive.check(&item.path, item.size, &item.sha256)?;
+        let id = data::id(&item.id).ok_or(PreviewError::Manifest)?;
+        let mut file = stage(id, item.size)?;
+        archive.read(
+            &item.path,
+            item.size,
+            &item.sha256,
+            file.as_mut().map(|f| f as &mut dyn std::io::Write),
+        )?;
+        if let Some(file) = file {
+            file.sync_all().map_err(|_| PreviewError::Storage)?;
+        }
     }
     Ok((summary, manifest.counts, bytes))
 }

@@ -271,12 +271,12 @@ attachment_repository!(PgAttachmentRepository, Postgres, "BEGIN", "FOR SHARE");
 attachment_repository!(SqliteAttachmentRepository, Sqlite, "BEGIN IMMEDIATE", "");
 
 // Dedicated namespace for attachment metadata publication and orphan collection.
-const LOCK_CLASS: i32 = i32::from_be_bytes(*b"matt");
+pub(crate) const LOCK_CLASS: i32 = i32::from_be_bytes(*b"matt");
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AttachmentState {
-    Live,
-    Deleted,
+    Live { owner: Uuid, size: u64 },
+    Deleted { owner: Uuid },
     Missing,
 }
 
@@ -342,10 +342,11 @@ impl PgAttachmentRepository {
         .fetch_all(&mut *tx)
         .await
         .map_err(write_error)?;
-        let rows = sqlx::query_as::<_, (Uuid, Option<bool>)>(
-            "SELECT files.id, CASE WHEN r.id IS NOT NULL THEN r.deleted_at IS NOT NULL END
+        let rows = sqlx::query_as::<_, (Uuid, Option<Uuid>, bool, Option<i64>)>(
+            "SELECT files.id, a.owner_id, r.deleted_at IS NOT NULL, a.byte_size
              FROM unnest($1::uuid[]) AS files(id)
              LEFT JOIN records r ON r.id = files.id
+             LEFT JOIN attachments a ON a.id = r.id AND a.owner_id = r.owner_id
              WHERE EXISTS (SELECT 1 FROM attachment_storage WHERE id = $2)",
         )
         .bind(&locked)
@@ -362,13 +363,16 @@ impl PgAttachmentRepository {
         }
         Ok(rows
             .into_iter()
-            .map(|(id, deleted)| {
+            .map(|(id, owner, deleted, size)| {
                 (
                     id,
-                    match deleted {
-                        Some(false) => AttachmentState::Live,
-                        Some(true) => AttachmentState::Deleted,
-                        None => AttachmentState::Missing,
+                    match (owner, deleted, size) {
+                        (Some(owner), false, Some(size)) => AttachmentState::Live {
+                            owner,
+                            size: size as u64,
+                        },
+                        (Some(owner), true, _) => AttachmentState::Deleted { owner },
+                        _ => AttachmentState::Missing,
                     },
                 )
             })
