@@ -655,6 +655,133 @@ test("Android filters projects by goal and keeps an uncertain quick-add draft fo
   expect(projectScopes).toEqual(expect.arrayContaining([undefined, "unassigned", goal.id]));
 });
 
+test("Android creates goals and projects in the current planning scope", async ({ page }) => {
+  const goal = { id: "01994860-38b2-7123-8316-78234be12233", title: "Travel" };
+  const goals: (typeof goal)[] = [];
+  const projects: (typeof project & { goalId: string | null })[] = [];
+  const writes: object[] = [];
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|goals":
+        return { items: goals, total: goals.length };
+      case "plugin:reader|projects": {
+        const scope = args.goal === "unassigned" ? null : args.goal;
+        const items = projects
+          .filter(({ goalId }) => scope === undefined || goalId === scope)
+          .map(({ goalId: _goalId, ...row }) => row);
+        return { items, total: items.length };
+      }
+      case "plugin:reader|create_goal":
+        writes.push(args);
+        goals.push(goal);
+        return { ...goal, revision: "1" };
+      case "plugin:reader|create_project": {
+        writes.push(args);
+        const row = {
+          ...project,
+          id: `01994860-38b2-7123-8316-78234be1224${projects.length}`,
+          title: args.title,
+          goalId: args.goalId ?? null,
+        };
+        projects.push(row);
+        return { ...row, revision: "1" };
+      }
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  async function add(kind: "Goal" | "Project", title: string) {
+    await page.getByRole("button", { name: `New ${kind}` }).click();
+    await page.getByLabel(`${kind} Name`).fill(title);
+    await page.getByRole("button", { name: `Create ${kind}` }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: title })).toBeVisible();
+  }
+  await add("Project", "Personal");
+  await page.getByRole("button", { name: "Goals", exact: true }).click();
+  await add("Goal", goal.title);
+  await page.getByRole("button", { name: goal.title }).click();
+  await add("Project", project.title);
+  await expect(page.getByRole("button", { name: "Personal" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Unassigned", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Personal" })).toBeVisible();
+  await expect(page.getByRole("button", { name: project.title })).toHaveCount(0);
+  await add("Project", "Household");
+  expect(writes).toEqual([
+    { origin, owner, title: "Personal" },
+    { origin, owner, title: goal.title },
+    { origin, owner, title: project.title, goalId: goal.id },
+    { origin, owner, title: "Household" },
+  ]);
+});
+
+test("Android preserves an uncertain project draft through reconnect and scoped review", async ({
+  page,
+  context,
+}) => {
+  const check = Promise.withResolvers<typeof account>();
+  const reload = Promise.withResolvers<void>();
+  const saved = Promise.withResolvers<void>();
+  const goal = { id: "01994860-38b2-7123-8316-78234be12233", title: "Travel" };
+  const writes: object[] = [];
+  let restores = 0;
+  let created = false;
+  await bridge(page, async (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return ++restores === 2 ? check.promise : account;
+      case "plugin:reader|goals":
+        return { items: [goal], total: 1 };
+      case "plugin:reader|projects":
+        if (restores === 2) await reload.promise;
+        return args.goal === goal.id && created
+          ? { items: [project], total: 1 }
+          : { items: [], total: 0 };
+      case "plugin:reader|create_project":
+        writes.push(args);
+        await saved.promise;
+        created = true;
+        return { ...project, goalId: null, revision: "1" };
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Goals", exact: true }).click();
+  await page.getByRole("button", { name: goal.title }).click();
+  await page.getByRole("button", { name: "New Project" }).click();
+  const input = page.getByLabel("Project Name");
+  await input.fill(project.title);
+  await context.setOffline(true);
+  await expect(input).toBeDisabled();
+  await page.locator("dialog form").evaluate((form: HTMLFormElement) => form.requestSubmit());
+  await context.setOffline(false);
+  await expect(page.getByRole("status")).toContainText("Checking");
+  check.resolve(account);
+  await expect(input).toHaveValue(project.title);
+  const submit = page.getByRole("button", { name: "Create Project" });
+  await expect(submit).toBeDisabled();
+  reload.resolve();
+  await submit.click();
+  await expect.poll(() => writes.length).toBe(1);
+  await page.locator("dialog form").evaluate((form: HTMLFormElement) => form.requestSubmit());
+  saved.resolve();
+  await expect(page.getByRole("alert")).toContainText("Couldn’t confirm the save.");
+  await page.getByRole("button", { name: "Review Projects", exact: true }).click();
+  await expect(page.getByRole("button", { name: project.title })).toBeVisible();
+  await page.getByRole("button", { name: "All Projects", exact: true }).click();
+  await expect(page.getByRole("button", { name: "New Project" })).toBeVisible();
+  await page.getByRole("button", { name: "Goals", exact: true }).click();
+  await page.getByRole("button", { name: goal.title }).click();
+  await page.getByRole("button", { name: "Review Project Draft" }).click();
+  await expect(input).toHaveValue(project.title);
+  await expect(page.getByRole("button", { name: "Create Again" })).toBeEnabled();
+  expect(writes).toEqual([{ origin, owner, title: project.title, goalId: goal.id }]);
+});
+
 const board = {
   id: "01994860-38b2-7123-8316-78234be12236",
   projectId: project.id,

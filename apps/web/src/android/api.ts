@@ -1,4 +1,7 @@
 import {
+  createGoalRequestSchema,
+  createProjectRequestSchema,
+  createTaskRequestSchema,
   goalSchema,
   listResponseSchema,
   moveTaskRequestSchema,
@@ -31,6 +34,8 @@ type Command =
   | "task"
   | "status"
   | "create"
+  | "create_goal"
+  | "create_project"
   | "boards"
   | "board"
   | "move"
@@ -277,9 +282,42 @@ export async function read(
   return page;
 }
 
-export async function createTask({ origin, owner }: Account, project: string, title: string) {
+export type Creation =
+  { kind: "Goal" } | { kind: "Project"; goalId?: string } | { kind: "Task"; project: string };
+
+const createdGoal = goalSchema.pick({ id: true, title: true, revision: true }).strict();
+const createdProject = z.strictObject({
+  ...fields,
+  goalId: goalSchema.shape.id.nullable(),
+  revision: projectSchema.shape.revision,
+  status: z.literal("open"),
+});
+
+export async function create(account: Account, target: Creation, title: string) {
+  const { origin, owner } = account;
+  const session = { origin, owner };
+  if (target.kind === "Task") return createTask(account, target.project, title);
+  if (target.kind === "Goal") {
+    const input = createGoalRequestSchema.parse({ title });
+    const result = createdGoal.parse(
+      await invoke("plugin:reader|create_goal", { ...session, ...input })
+    );
+    if (result.title !== title) throw new Error();
+    return;
+  }
+  const { goalId } = target;
+  const input = createProjectRequestSchema.parse({ title, ...(goalId && { goalId }) });
+  const result = createdProject.parse(
+    await invoke("plugin:reader|create_project", { ...session, ...input })
+  );
+  if (result.title !== title || result.end !== null || result.goalId !== (goalId ?? null))
+    throw new Error();
+}
+
+async function createTask({ origin, owner }: Account, project: string, title: string) {
+  const input = createTaskRequestSchema.parse({ title });
   const created = task.parse(
-    await invoke("plugin:reader|create", { origin, owner, project, title })
+    await invoke("plugin:reader|create", { origin, owner, project, ...input })
   );
   if (created.title !== title || created.status !== "todo" || created.end !== null)
     throw new Error();
