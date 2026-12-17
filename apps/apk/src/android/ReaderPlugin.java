@@ -417,6 +417,7 @@ public final class ReaderPlugin extends Plugin {
         });
     }
 
+    private static final String[] entryFields = {"title", "description"};
     private static final String[] detailFields = {"title", "description", "priority", "status"};
 
     private static String detail(JSONObject values, String field) throws Exception {
@@ -465,15 +466,50 @@ public final class ReaderPlugin extends Plugin {
         long started = lifecycle;
         run(invoke, args -> {
             if (paused || started != lifecycle) throw new Server.Failure("BUSY");
-            JSONObject input = args.optJSONObject("patch");
-            if (input == null || input.length() == 0) throw new Server.Failure("INVALID");
-            JSONObject patch = new JSONObject();
-            for (String field : detailFields) {
-                if (input.has(field)) patch.put(field, detail(input, field));
-            }
-            if (input.length() != patch.length()) throw new Server.Failure("INVALID");
-            return details(args, text(args, "revision", 19), patch, started);
+            return details(args, text(args, "revision", 19), patch(args, detailFields), started);
         });
+    }
+
+    private static JSONObject patch(JSONObject args, String[] fields) throws Exception {
+        JSONObject input = args.optJSONObject("patch");
+        if (input == null || input.length() == 0) throw new Server.Failure("INVALID");
+        JSONObject patch = new JSONObject();
+        for (String field : fields) {
+            if (input.has(field)) patch.put(field, detail(input, field));
+        }
+        if (input.length() != patch.length()) throw new Server.Failure("INVALID");
+        return patch;
+    }
+
+    @Command
+    public void goalDetails(Invoke invoke) {
+        long started = lifecycle;
+        run(invoke, args -> entryDetails(args, Server.Route.GOAL, started));
+    }
+
+    @Command
+    public void projectDetails(Invoke invoke) {
+        long started = lifecycle;
+        run(invoke, args -> entryDetails(args, Server.Route.PROJECT, started));
+    }
+
+    private JSObject entryDetails(JSONObject args, Server.Route route, long started) throws Exception {
+        Server server = selected(args);
+        Session session = session(server, args);
+        String entry = text(args, "entry", 36);
+        String revision = args.has("revision") ? text(args, "revision", 19) : null;
+        JSONObject patch = args.has("patch") ? patch(args, entryFields) : null;
+        String scope = route == Server.Route.PROJECT && args.has("goal") ? text(args, "goal", 36) : null;
+        Object goal = scope == null || scope.equals("unassigned") ? JSONObject.NULL : Server.record(scope);
+        if (paused || started != lifecycle) throw new Server.Failure("BUSY");
+        Server.Reply reply = server.entry(route, session, entry, revision, patch == null ? null : patch.toString());
+        session.check(server.origin, session.owner);
+        JSONObject data = new JSONObject(reply.body).getJSONObject("data");
+        if (!entry.equals(data.get("id"))) throw new Server.Failure("RESPONSE");
+        if (route == Server.Route.PROJECT && (!Boolean.FALSE.equals(data.get("archived"))
+                || (scope != null && !goal.equals(data.get("goalId")))))
+            throw new Server.Failure(revision == null ? "MISSING" : "RESPONSE");
+        return detailResult(session, reply, data, entry, revision, patch, entryFields);
     }
 
     private JSObject details(JSONObject args, String revision, JSONObject patch, long started) throws Exception {
@@ -485,14 +521,20 @@ public final class ReaderPlugin extends Plugin {
         Server.Reply reply = server.task(session, project, task, revision, patch == null ? null : patch.toString());
         session.check(server.origin, session.owner);
         JSONObject data = new JSONObject(reply.body).getJSONObject("data");
+        if (!task.equals(data.get("id")) || !project.equals(data.get("projectId"))
+                || !JSONObject.NULL.equals(data.get("parentTaskId")))
+            throw new Server.Failure("RESPONSE");
+        return detailResult(session, reply, data, task, revision, patch, detailFields);
+    }
+
+    private static JSObject detailResult(Session session, Server.Reply reply, JSONObject data,
+            String id, String revision, JSONObject patch, String[] fields) throws Exception {
         String latest = text(data, "revision", 19);
         reply.check(latest);
-        if (!task.equals(data.get("id")) || !project.equals(data.get("projectId"))
-                || !JSONObject.NULL.equals(data.get("parentTaskId"))
-                || (revision != null && Long.parseLong(latest) <= Long.parseLong(revision)))
+        if (revision != null && Long.parseLong(latest) <= Long.parseLong(revision))
             throw new Server.Failure("RESPONSE");
-        JSObject result = new JSObject().put("id", task).put("revision", latest);
-        for (String field : detailFields) {
+        JSObject result = new JSObject().put("id", id).put("revision", latest);
+        for (String field : fields) {
             String value = detail(data, field);
             if (patch != null && patch.has(field) && !value.equals(patch.get(field)))
                 throw new Server.Failure("RESPONSE");

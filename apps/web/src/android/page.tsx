@@ -4,6 +4,8 @@ import {
   type Connection,
   code,
   connect,
+  type Editable,
+  type EditTarget,
   type Layout,
   logout,
   message,
@@ -11,7 +13,6 @@ import {
   read,
   restore,
   signIn,
-  type Task,
   watch,
 } from "@web/android/api";
 import { StatusBoard, useBoardMove } from "@web/android/board";
@@ -469,9 +470,7 @@ function useReaderPage({
   };
 }
 
-type Edit = { project: string; task: Task };
-
-function TaskCards({ page, edit }: { page?: Page | null; edit: (task: Edit) => void }) {
+function TaskCards({ page, edit }: { page?: Page | null; edit: (target: EditTarget) => void }) {
   return (
     <>
       {page?.kind === "tasks" &&
@@ -482,7 +481,7 @@ function TaskCards({ page, edit }: { page?: Page | null; edit: (task: Edit) => v
               type="button"
               className="control"
               aria-label={`Edit Task Details for ${row.title}, ${taskStatus[row.status]}`}
-              onClick={() => edit({ project: page.project, task: row })}
+              onClick={() => edit({ kind: "Task", project: page.project, initial: row })}
             >
               <StatusPill status={taskStatus[row.status]} />
             </button>
@@ -674,12 +673,14 @@ function useNetwork(verify: () => void) {
 function PageHeading({
   title,
   add,
+  edit,
   page,
   refresh,
   moving,
 }: {
   title: string;
   add: ReactElement;
+  edit?: ReactElement;
   page?: Page | null;
   refresh: () => void;
   moving: boolean;
@@ -688,6 +689,7 @@ function PageHeading({
     <div className="section-heading">
       <h1>{title}</h1>
       {directory(page) && add}
+      {edit}
       <button
         type="button"
         className="control"
@@ -698,6 +700,36 @@ function PageHeading({
       </button>
     </div>
   );
+}
+
+function EditEntry({
+  selection: { project, goal },
+  edit,
+  disabled,
+}: {
+  selection: Selection;
+  edit: (target: EditTarget) => void;
+  disabled: boolean;
+}) {
+  const target: EditTarget | undefined = project
+    ? { kind: "Project", id: project.id, goal: goal?.id }
+    : goal && goal.id !== "unassigned"
+      ? { kind: "Goal", id: goal.id }
+      : undefined;
+  if (!target) return null;
+  return (
+    <button type="button" className="control" disabled={disabled} onClick={() => edit(target)}>
+      {`Edit ${target.kind}`}
+    </button>
+  );
+}
+
+function edited(selection: Selection, target: EditTarget, latest?: Editable): Selection {
+  const next = { ...selection, notice: undefined };
+  if (!latest || target.kind === "Task") return next;
+  const field = target.kind === "Project" ? "project" : "goal";
+  if (selection[field]?.id === latest.id) next[field] = { id: latest.id, title: latest.title };
+  return next;
 }
 
 function Reader({
@@ -714,7 +746,7 @@ function Reader({
   verify: () => void;
 }) {
   const [selection, select] = useState<Selection>({ offset: 0 });
-  const [editing, edit] = useState<Edit>();
+  const [editing, edit] = useState<EditTarget>();
   const network = useNetwork(verify);
   const { online } = network;
   const { moving, move, dates } = useViewActions(account, recheck, selection, select);
@@ -767,6 +799,7 @@ function Reader({
         <PageHeading
           title={title}
           add={addButton}
+          edit={<EditEntry selection={selection} edit={edit} disabled={page == null || moving} />}
           page={page}
           refresh={refreshPage}
           moving={moving}
@@ -810,14 +843,13 @@ function Reader({
       {editing && (
         <DetailsEditor
           account={account}
-          project={editing.project}
-          initial={editing.task}
+          target={editing}
           network={network}
           verified={verified}
           sessionError={sessionError}
-          close={() => {
+          close={(latest) => {
             edit(undefined);
-            refreshPage();
+            select((current) => edited(current, editing, latest));
           }}
         />
       )}

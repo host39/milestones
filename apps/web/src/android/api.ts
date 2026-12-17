@@ -5,6 +5,8 @@ import {
   goalSchema,
   listResponseSchema,
   moveTaskRequestSchema,
+  patchGoalRequestSchema,
+  patchProjectRequestSchema,
   patchTaskRequestSchema,
   projectSchema,
   roadmapDatesSchema,
@@ -33,6 +35,8 @@ type Command =
   | "tasks"
   | "task"
   | "patch"
+  | "goal_details"
+  | "project_details"
   | "create"
   | "create_goal"
   | "create_project"
@@ -336,7 +340,60 @@ async function createTask({ origin, owner }: Account, project: string, title: st
   return created;
 }
 
-export async function taskDetails(
+export type EditTarget =
+  | { kind: "Task"; project: string; initial: Task }
+  | { kind: "Goal"; id: string }
+  | { kind: "Project"; id: string; goal?: string };
+
+const entryDetails = goalSchema
+  .pick({ id: true, revision: true, title: true, description: true })
+  .strict();
+type EntryDetails = z.infer<typeof entryDetails>;
+export type Editable = EntryDetails & Partial<Pick<TaskDetails, "priority" | "status">>;
+export type EditDraft = Omit<Editable, "id" | "revision">;
+
+export async function editDetails(
+  account: Account,
+  target: EditTarget,
+  current?: Editable,
+  changes?: Partial<EditDraft>
+): Promise<Editable> {
+  if (target.kind === "Task")
+    return taskDetails(account, target.project, current ?? target.initial, changes);
+
+  const { origin, owner } = account;
+  const { id } = target;
+  const project = target.kind === "Project";
+  const goal = project ? target.goal : undefined;
+  const args = { origin, owner, entry: id, ...(goal && { goal }) };
+  if (changes && !current) throw new Error();
+  const schema = project ? patchProjectRequestSchema : patchGoalRequestSchema;
+  const patch = changes ? schema.parse(changes) : undefined;
+  const latest = entryDetails.parse(
+    await invoke(project ? "plugin:reader|project_details" : "plugin:reader|goal_details", {
+      ...args,
+      ...(current && patch && { revision: current.revision, patch }),
+    })
+  );
+  checkEdit(latest, id, current?.revision, changes);
+  return latest;
+}
+
+function checkEdit(latest: Editable, id: string, revision?: string, changes?: Partial<EditDraft>) {
+  if (latest.id !== id || (revision && BigInt(latest.revision) < BigInt(revision)))
+    throw new Error();
+  if (
+    changes &&
+    (latest.revision === revision ||
+      detailFields.some(
+        (field) => changes[field] !== undefined && changes[field] !== latest[field]
+      ))
+  ) {
+    throw new Error();
+  }
+}
+
+async function taskDetails(
   { origin, owner }: Account,
   project: string,
   current: Pick<Task, "id" | "revision">,
@@ -349,16 +406,7 @@ export async function taskDetails(
       ? await invoke("plugin:reader|task", args)
       : await invoke("plugin:reader|patch", { ...args, revision: current.revision, patch: changes })
   );
-  if (latest.id !== current.id || BigInt(latest.revision) < BigInt(current.revision))
-    throw new Error();
-  if (
-    changes &&
-    (latest.revision === current.revision ||
-      detailFields.some(
-        (field) => changes[field] !== undefined && changes[field] !== latest[field]
-      ))
-  )
-    throw new Error();
+  checkEdit(latest, current.id, current.revision, changes);
   return latest;
 }
 

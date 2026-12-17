@@ -873,6 +873,167 @@ test("Android preserves an uncertain project draft through reconnect and scoped 
   expect(writes).toEqual([{ origin, owner, title: project.title, goalId: goal.id }]);
 });
 
+test("Android edits Goal and Project details in scope and keeps a long heading on screen", async ({
+  page,
+}) => {
+  let goal = { id: project.id, title: "Travel", description: "", revision: "9007199254740993" };
+  let mirror = { ...project, description: "Original", revision: goal.revision };
+  const writes: object[] = [];
+  const longTitle = "Lisbon".repeat(26);
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|goals":
+        return { items: [{ id: goal.id, title: goal.title }], total: 1 };
+      case "plugin:reader|projects":
+        expect([undefined, goal.id]).toContain(args.goal);
+        return { items: [{ ...project, title: mirror.title }], total: 1 };
+      case "plugin:reader|tasks":
+        return { items: [], total: 0 };
+      case "plugin:reader|goal_details":
+        if (args.patch) {
+          writes.push(args);
+          goal = {
+            ...goal,
+            title: "Travel Plans",
+            description: "Summer",
+            revision: "9007199254740994",
+          };
+        }
+        return goal;
+      case "plugin:reader|project_details": {
+        expect(args.goal).toBe(goal.id);
+        if (args.patch) {
+          writes.push(args);
+          mirror = { ...mirror, title: longTitle, description: "", revision: "9007199254740994" };
+        }
+        const { id, title, description, revision } = mirror;
+        return { id, title, description, revision };
+      }
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Goals", exact: true }).click();
+  await page.getByRole("button", { name: goal.title }).click();
+  await page.getByRole("button", { name: "Edit Goal" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Goal Title").fill("Travel Plans");
+  await dialog.getByLabel("Description").fill("Summer");
+  await dialog.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByRole("heading", { name: "Travel Plans" })).toBeVisible();
+
+  await page.getByRole("button", { name: project.title }).click();
+  await page.getByRole("button", { name: "Edit Project" }).click();
+  await dialog.getByLabel("Project Title").fill(longTitle);
+  await dialog.getByLabel("Description").fill("");
+  await dialog.getByRole("button", { name: "Save Changes" }).click();
+  const heading = page.getByRole("heading", { name: longTitle });
+  await expect(heading).toBeVisible();
+  expect(
+    await heading.evaluate((element) => element.getBoundingClientRect().right)
+  ).toBeLessThanOrEqual(360);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+  await page.getByRole("button", { name: "Back to Projects" }).click();
+  await expect(page.getByRole("heading", { name: "Travel Plans" })).toBeVisible();
+  expect(writes).toEqual([
+    {
+      origin,
+      owner,
+      entry: goal.id,
+      revision: "9007199254740993",
+      patch: { title: "Travel Plans", description: "Summer" },
+    },
+    {
+      origin,
+      owner,
+      entry: project.id,
+      goal: goal.id,
+      revision: "9007199254740993",
+      patch: { title: longTitle, description: "" },
+    },
+  ]);
+});
+
+test("Android reviews Project edits after reconnect and hides them after a late denial", async ({
+  page,
+  context,
+}) => {
+  const write = Promise.withResolvers<unknown>();
+  const check = Promise.withResolvers<typeof account>();
+  const latest = {
+    id: project.id,
+    title: project.title,
+    description: "Current",
+    revision: "9007199254740993",
+  };
+  const writes: object[] = [];
+  let restores = 0;
+  let reads = 0;
+  let denied = false;
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        if (denied) return { code: "DENIED" };
+        return ++restores === 3 ? check.promise : account;
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        return { items: [], total: 0 };
+      case "plugin:reader|project_details":
+        if (args.patch) {
+          writes.push(args);
+          return write.promise;
+        }
+        return ++reads === 1
+          ? latest
+          : { ...latest, title: "By Another Client", revision: "9007199254740994" };
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: project.title }).click();
+  await page.getByRole("button", { name: "Edit Project" }).click();
+  const dialog = page.getByRole("dialog", { name: "Project Details" });
+  const title = dialog.getByLabel("Project Title");
+  const save = dialog.getByRole("button", { name: "Save Changes" });
+  await title.fill("My Draft");
+  await context.setOffline(true);
+  await expect(title).toBeDisabled();
+  await page.locator("dialog form").evaluate((form: HTMLFormElement) => form.requestSubmit());
+  await context.setOffline(false);
+  await expect(title).toHaveValue("My Draft");
+  await expect(save).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Refresh" }).click();
+  await expect(dialog.getByRole("status")).toContainText("By Another Client");
+  await expect(title).toHaveValue("My Draft");
+  await save.click();
+  await expect.poll(() => writes.length).toBe(1);
+
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.getByRole("status")).toContainText("Checking your session");
+  check.resolve(account);
+  await expect(dialog.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  denied = true;
+  write.resolve({ code: "DENIED" });
+  await expect(page.getByRole("alert")).toContainText("Your session ended");
+  await expect(title).toHaveCount(0);
+  await expect(page.getByText(account.displayName)).toHaveCount(0);
+  expect(reads).toBe(2);
+  expect(writes).toEqual([
+    {
+      origin,
+      owner,
+      entry: project.id,
+      revision: "9007199254740994",
+      patch: { title: "My Draft" },
+    },
+  ]);
+});
+
 const board = {
   id: "01994860-38b2-7123-8316-78234be12236",
   projectId: project.id,

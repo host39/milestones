@@ -9,6 +9,8 @@ fn main() {
         "tasks",
         "task",
         "patch",
+        "goal_details",
+        "project_details",
         "create",
         "create_goal",
         "create_project",
