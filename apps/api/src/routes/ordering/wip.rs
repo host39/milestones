@@ -34,7 +34,7 @@ fn lane(input: WipLaneDto) -> DomainResult<WipLane> {
         WipLaneDto::Status { status } => WipLane::Status(tasks::status(status)),
         WipLaneDto::SingleSelect { id } => WipLane::SingleSelect(record_id("id", &id)?),
         WipLaneDto::Iteration { id } => WipLane::Iteration(record_id("id", &id)?),
-        WipLaneDto::Unassigned => WipLane::Unassigned,
+        WipLaneDto::Unassigned {} => WipLane::Unassigned,
     })
 }
 
@@ -49,7 +49,7 @@ fn dto((limit, count): (WipLimit, u64)) -> WipStatusDto {
         },
         WipLane::SingleSelect(id) => WipLaneDto::SingleSelect { id: id.to_string() },
         WipLane::Iteration(id) => WipLaneDto::Iteration { id: id.to_string() },
-        WipLane::Unassigned => WipLaneDto::Unassigned,
+        WipLane::Unassigned => WipLaneDto::Unassigned {},
     };
     WipStatusDto {
         lane,

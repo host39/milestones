@@ -264,7 +264,7 @@ pub enum WipLaneDto {
         id: String,
     },
     #[schema(max_properties = 1)]
-    Unassigned,
+    Unassigned {},
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
@@ -300,6 +300,16 @@ pub struct WipStatusDto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unassigned_wip_lane_requires_only_its_kind() {
+        let body = r#"{"lane":{"kind":"unassigned"},"maxItems":2}"#;
+        let limit = serde_json::from_str::<WipLimitDto>(body).expect("unassigned lane");
+        assert_eq!(limit.lane, WipLaneDto::Unassigned {});
+        assert_eq!(serde_json::to_string(&limit).expect("serialize lane"), body);
+        let unknown_property = r#"{"lane":{"kind":"unassigned","id":"extra"},"maxItems":2}"#;
+        assert!(serde_json::from_str::<WipLimitDto>(unknown_property).is_err());
+    }
 
     #[test]
     fn moves_require_explicit_boundaries_and_never_accept_ranks() {
