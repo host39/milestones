@@ -17,6 +17,7 @@ pub(super) struct FieldIndex {
     projects: HashSet<Uuid>,
     fields: HashMap<Uuid, (Uuid, FieldType)>,
     tasks: HashMap<Uuid, Uuid>,
+    subtasks: HashSet<(Uuid, Uuid)>,
     values: HashSet<(Uuid, Uuid)>,
     options: HashMap<Uuid, Uuid>,
     iterations: HashMap<Uuid, Uuid>,
@@ -59,10 +60,7 @@ impl FieldIndex {
                 }
                 self.fields.insert(field, (project, field_type));
             }
-            "tasks" if row["parentId"].is_null() => {
-                self.tasks
-                    .insert(id(row["id"].as_str()?)?, id(row["projectId"].as_str()?)?);
-            }
+            "tasks" => self.task(row)?,
             "fieldOptions" | "fieldIterations" | "fieldValues" => {
                 let project = id(row["projectId"].as_str()?)?;
                 let field = id(row["fieldId"].as_str()?)?;
@@ -84,6 +82,25 @@ impl FieldIndex {
             _ => {}
         }
         Some(())
+    }
+
+    fn task(&mut self, row: &Row) -> Option<()> {
+        let project = id(row["projectId"].as_str()?)?;
+        if !self.projects.contains(&project) {
+            return None;
+        }
+        if let Some(parent) = row["parentId"].as_str() {
+            self.subtasks.insert((id(parent)?, project));
+        } else {
+            self.tasks.insert(id(row["id"].as_str()?)?, project);
+        }
+        Some(())
+    }
+
+    pub(super) fn valid_subtask_parents(&self) -> bool {
+        self.subtasks
+            .iter()
+            .all(|(parent, project)| self.tasks.get(parent) == Some(project))
     }
 
     fn option(&mut self, row: &Row, project: Uuid, field: Uuid) -> Option<()> {
