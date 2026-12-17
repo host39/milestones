@@ -108,6 +108,7 @@ async fn invalid_filters(client: &Client<'_>) {
     assert_eq!(invalid.body["details"], json!({"start":7,"end":11}));
     for query in [
         "filter=priority%3Aunknown",
+        "filter=estimate%3A%3ENaN",
         "filter=iteration%3Acurrent",
         "filter=label%3A%00",
         "filter=goal%3A%22Unclosed",
@@ -188,6 +189,8 @@ async fn change_lane(owner: &Client<'_>, board: &str, first: &str, second: &str)
 async fn filtered(owner: &Client<'_>, other: &Client<'_>, table: &str, first: &str, second: &str) {
     for (query, expected) in [
         ("priority%3Ahigh%20is%3Aopen", first),
+        ("estimate%3A%3E3", first),
+        ("no%3Aestimate", second),
         ("-due%3A%3C2028-03-01", second),
         ("status%3Atodo%2Cdone%20no%3Adue", second),
     ] {
@@ -321,7 +324,7 @@ async fn authenticated_moves_use_view_and_task_preconditions(pool: DbPool) {
         &owner,
         &tasks,
         FIRST,
-        json!({"title":"A","order":10,"priority":"high","end":"2028-02-29"}),
+        json!({"title":"A","order":10,"priority":"high","end":"2028-02-29","estimate":3.5}),
     )
     .await;
     let (_, b) = create_item(

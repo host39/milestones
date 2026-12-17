@@ -510,6 +510,7 @@ macro_rules! verify {
         $store.leaves().await?;
         $store.race().await?;
         $store.filters().await?;
+        $store.estimate_filters().await?;
         $store.number_filters().await?;
         $store.date_filters().await?;
         $store.iteration_filters().await?;

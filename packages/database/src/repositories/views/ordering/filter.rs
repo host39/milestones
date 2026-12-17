@@ -203,6 +203,25 @@ pub(super) fn apply<DB: Database>(
                 TaskFilterPredicate::Priority(value) => {
                     query.push("w.priority = ").push_bind(priority(value));
                 }
+                TaskFilterPredicate::EstimatePresent(present) => {
+                    query.push(if present {
+                        "w.estimate_points IS NOT NULL"
+                    } else {
+                        "w.estimate_points IS NULL"
+                    });
+                }
+                TaskFilterPredicate::Estimate {
+                    comparison: operator,
+                    value,
+                } => {
+                    // An unset estimate is distinct from zero and must match
+                    // a negated comparison, just like an unset date.
+                    query
+                        .push("COALESCE(w.estimate_points")
+                        .push(comparison(operator))
+                        .push_bind(value)
+                        .push(", FALSE)");
+                }
                 TaskFilterPredicate::Number {
                     field,
                     comparison: operator,

@@ -24,6 +24,11 @@ pub enum TaskFilterPredicate {
     Goal(TaskNameTest),
     Status(TaskStatus),
     Priority(Priority),
+    EstimatePresent(bool),
+    Estimate {
+        comparison: TaskComparison,
+        value: f64,
+    },
     Number {
         field: Uuid,
         comparison: TaskComparison,
@@ -179,6 +184,7 @@ enum Field {
     Label,
     Goal,
     Iteration,
+    Estimate,
     Number(Uuid),
     Date(TaskDateField),
     Presence(bool),
@@ -193,6 +199,7 @@ impl Field {
             "label" => Some(Self::Label),
             "goal" => Some(Self::Goal),
             "iteration" => Some(Self::Iteration),
+            "estimate" => Some(Self::Estimate),
             "start" => Some(Self::Date(TaskDateField::Start)),
             "due" => Some(Self::Date(TaskDateField::Due)),
             "has" => Some(Self::Presence(true)),
@@ -266,13 +273,12 @@ impl Field {
                 "urgent" => Priority::Urgent,
                 _ => return Err("Choose low, medium, high or urgent."),
             }),
+            Self::Estimate => {
+                let (comparison, value) = number_test(&value)?;
+                TaskFilterPredicate::Estimate { comparison, value }
+            }
             Self::Number(field) => {
-                let (comparison, numeric) = comparison(&value);
-                let value = numeric
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|value| value.is_finite())
-                    .ok_or("Enter a finite number with an optional comparison operator.")?;
+                let (comparison, value) = number_test(&value)?;
                 TaskFilterPredicate::Number {
                     field,
                     comparison,
@@ -295,6 +301,7 @@ impl Field {
             Self::Presence(present) => match value.as_str() {
                 "label" => TaskFilterPredicate::Label(TaskNameTest::Present(present)),
                 "goal" => TaskFilterPredicate::Goal(TaskNameTest::Present(present)),
+                "estimate" => TaskFilterPredicate::EstimatePresent(present),
                 "start" | "due" => TaskFilterPredicate::Date {
                     field: if value == "start" {
                         TaskDateField::Start
@@ -305,7 +312,7 @@ impl Field {
                 },
                 field => {
                     let id = field.strip_prefix("date.").and_then(field_id).ok_or(
-                        "Choose start, due, label, goal or date.<field-uuid> for a presence check.",
+                        "Choose start, due, estimate, label, goal or date.<field-uuid> for a presence check.",
                     )?;
                     TaskFilterPredicate::Date {
                         field: TaskDateField::Custom(id),
@@ -433,6 +440,16 @@ fn comparison(value: &str) -> (TaskComparison, &str) {
     .unwrap_or((TaskComparison::Equal, value))
 }
 
+fn number_test(value: &str) -> Result<(TaskComparison, f64), &'static str> {
+    let (comparison, numeric) = comparison(value);
+    let value = numeric
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+        .ok_or("Enter a finite number with an optional comparison operator.")?;
+    Ok((comparison, value))
+}
+
 fn date_test(value: &str, today: Date) -> Result<TaskDateTest, &'static str> {
     let (comparison, value) = comparison(value);
     let date = match value.strip_prefix("@today") {
@@ -522,6 +539,49 @@ mod tests {
             "number.018d0000-0000-4000-8000-0000000000a1:3".into(),
         ] {
             assert!(TaskFilter::parse(&query, today).is_err(), "{query}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn estimate_filters_use_finite_numbers_and_presence() -> Result<(), TaskFilterError> {
+        let today = date(2028, 2, 29);
+        let filter = TaskFilter::parse("-Estimate:>3,0,=2.5 has:ESTIMATE no:estimate", today)?;
+        assert_eq!(filter.field_references().count(), 0);
+        assert!(filter.clauses()[0].negated);
+        assert_eq!(
+            filter.clauses()[0].any,
+            [
+                TaskFilterPredicate::Estimate {
+                    comparison: TaskComparison::Greater,
+                    value: 3.0
+                },
+                TaskFilterPredicate::Estimate {
+                    comparison: TaskComparison::Equal,
+                    value: 0.0
+                },
+                TaskFilterPredicate::Estimate {
+                    comparison: TaskComparison::Equal,
+                    value: 2.5
+                },
+            ]
+        );
+        assert_eq!(
+            filter.clauses()[1].any,
+            [TaskFilterPredicate::EstimatePresent(true)]
+        );
+        assert_eq!(
+            filter.clauses()[2].any,
+            [TaskFilterPredicate::EstimatePresent(false)]
+        );
+        for query in [
+            "estimate:NaN",
+            "estimate:>=1e999",
+            "estimate:>",
+            "estimate:!=3",
+        ] {
+            let err = TaskFilter::parse(query, today).expect_err(query);
+            assert_eq!((err.start, err.end), (9, query.len()));
         }
         Ok(())
     }
@@ -817,9 +877,9 @@ mod tests {
                 "This task filter field is unsupported.",
             ),
             (
-                "has:estimate",
+                "has:unknowns",
                 (4, 12),
-                "Choose start, due, label, goal or date.<field-uuid> for a presence check.",
+                "Choose start, due, estimate, label, goal or date.<field-uuid> for a presence check.",
             ),
             (
                 "labels:work",
