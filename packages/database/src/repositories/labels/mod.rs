@@ -2,7 +2,7 @@
 //! ID. Shared label removal never takes a project lock. Hierarchy deletion holds the
 //! project exclusively and needs no shared-label lock. SQLite obtains its writer first.
 
-mod row;
+pub(crate) mod row;
 mod sql;
 
 use async_trait::async_trait;

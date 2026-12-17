@@ -9,6 +9,9 @@ use sqlx::{Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::attachments::LOCK_CLASS;
+use crate::repositories::dependencies::lock_graph;
+use crate::repositories::dependencies::row::endpoint;
+use crate::repositories::labels::row::color as label_color;
 use crate::repositories::record::color;
 use crate::repositories::search::terms;
 use crate::repositories::views::row::{direction, field, layout};
@@ -87,6 +90,9 @@ impl PgBackupRepository {
         let mut tx = self.0.begin().await?;
         let owner = plan.owner();
         let data = plan.data();
+        if !data.dependencies.is_empty() {
+            lock_graph(&mut tx, owner).await?;
+        }
         if !data.attachments.is_empty() {
             let ids = data
                 .attachments
@@ -119,6 +125,7 @@ impl PgBackupRepository {
         }
         planning(&mut tx, owner, data).await?;
         work_items(&mut tx, owner, data).await?;
+        links(&mut tx, owner, data).await?;
         attachments(&mut tx, owner, data).await?;
         history(&mut tx, owner, data).await?;
         index(&mut tx, owner, &prepared.documents).await?;
@@ -134,6 +141,60 @@ impl PgBackupRepository {
         .await?;
         Ok(Some(ReservedMerge(tx)))
     }
+}
+
+async fn links(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> {
+    for batch in data.labels.chunks(BATCH) {
+        let mut insert = QueryBuilder::<Postgres>::new(
+            "INSERT INTO labels (owner_id,id,project_id,name,color,description) ",
+        );
+        insert.push_values(batch, |mut row, label| {
+            row.push_bind(owner)
+                .push_bind(label.id())
+                .push_bind(label.scope().project_id())
+                .push_bind(label.name())
+                .push_bind(label_color(label))
+                .push_bind(label.description());
+        });
+        insert.build().execute(&mut **tx).await?;
+    }
+    for batch in data.assignments.chunks(BATCH) {
+        let mut insert = QueryBuilder::<Postgres>::new(
+            "INSERT INTO label_assignments (owner_id,id,label_id,project_id,work_id,work_kind) ",
+        );
+        insert.push_values(batch, |mut row, assignment| {
+            let work = assignment.scope();
+            let kind = if work.parent.task_id().is_some() {
+                "subtask"
+            } else {
+                "task"
+            };
+            row.push_bind(owner)
+                .push_bind(assignment.id())
+                .push_bind(assignment.label_id())
+                .push_bind(work.parent.project_id())
+                .push_bind(work.item_id)
+                .push_bind(kind);
+        });
+        insert.build().execute(&mut **tx).await?;
+    }
+    for batch in data.dependencies.chunks(BATCH) {
+        let mut insert = QueryBuilder::<Postgres>::new(
+            "INSERT INTO dependencies (owner_id,id,blocker_id,blocker_kind,blocked_id,blocked_kind) ",
+        );
+        insert.push_values(batch, |mut row, edge| {
+            let (blocker, blocker_kind) = endpoint(edge.blocker());
+            let (blocked, blocked_kind) = endpoint(edge.blocked());
+            row.push_bind(owner)
+                .push_bind(edge.id())
+                .push_bind(blocker)
+                .push_bind(blocker_kind)
+                .push_bind(blocked)
+                .push_bind(blocked_kind);
+        });
+        insert.build().execute(&mut **tx).await?;
+    }
+    Ok(())
 }
 
 async fn attachments(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> {
@@ -319,6 +380,9 @@ async fn history(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()
 
 fn documents(data: &MergeDraft) -> Vec<Document> {
     let mut documents = Vec::new();
+    for label in &data.labels {
+        documents.push((label.id(), "label", 2, terms(label.name())));
+    }
     for goal in &data.goals {
         documents.push((goal.id(), "goal", 3, terms(goal.title())));
         documents.push((

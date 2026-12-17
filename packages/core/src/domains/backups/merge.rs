@@ -6,8 +6,8 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::{
-    Attachment, AttachmentTarget, Goal, Progress, ProjectHeader, ProjectView, Record, TaskStatus,
-    WorkHeader, WorkParent,
+    Attachment, AttachmentTarget, Dependency, DependencyId, Goal, Label, LabelAssignment, Progress,
+    ProjectHeader, ProjectView, Record, TaskStatus, WorkHeader, WorkParent,
 };
 
 pub struct BackupRank {
@@ -31,6 +31,9 @@ pub struct MergeDraft {
     pub projects: Vec<ProjectHeader>,
     pub views: Vec<ProjectView>,
     pub work: Vec<(WorkParent, WorkHeader)>,
+    pub labels: Vec<Label>,
+    pub assignments: Vec<LabelAssignment>,
+    pub dependencies: Vec<Dependency>,
     pub attachments: Vec<(Uuid, Attachment)>,
     pub ranks: Vec<BackupRank>,
     pub history: Vec<BackupEvent>,
@@ -68,6 +71,13 @@ impl MergeDraft {
             .iter()
             .map(|g| ("goal", g.record()))
             .chain(self.projects.iter().map(|p| ("project", p.record())))
+            .chain(self.labels.iter().map(|l| ("label", l.record())))
+            .chain(
+                self.assignments
+                    .iter()
+                    .map(|a| ("label_assignment", a.record())),
+            )
+            .chain(self.dependencies.iter().map(|d| ("dependency", d.record())))
             .chain(self.views.iter().map(|v| ("project_view", v.record())))
             .chain(
                 self.attachments
@@ -96,7 +106,7 @@ impl MergeDraft {
             }
         }
         self.references()?;
-        self.validate_attachments()?;
+        self.validate_dependencies()?;
         self.activity(&records)?;
         Some(MergePlan {
             owner,
@@ -124,6 +134,7 @@ impl MergeDraft {
             return None;
         }
         let tasks = self.validate_work(&projects)?;
+        self.validate_resources(&projects)?;
         let mut seen = HashSet::new();
         for rank in &self.ranks {
             if views.get(&rank.view) != Some(&rank.project)
@@ -167,12 +178,35 @@ impl MergeDraft {
         Some(tasks)
     }
 
-    fn validate_attachments(&self) -> Option<()> {
+    fn validate_resources(&self, projects: &HashSet<Uuid>) -> Option<()> {
         let parents: HashMap<_, _> = self
             .work
             .iter()
-            .map(|(parent, item)| (item.id(), parent))
+            .map(|(parent, item)| (item.id(), *parent))
             .collect();
+        let mut labels = HashMap::new();
+        for label in &self.labels {
+            if label
+                .scope()
+                .project_id()
+                .is_some_and(|id| !projects.contains(&id))
+            {
+                return None;
+            }
+            labels.insert(label.id(), label.scope());
+        }
+        let mut pairs = HashSet::new();
+        for assignment in &self.assignments {
+            let work = assignment.scope();
+            let label = assignment.label_id();
+            if parents.get(&work.item_id)? != &work.parent || !pairs.insert((work.item_id, label)) {
+                return None;
+            }
+            labels
+                .get(&label)?
+                .require_project(work.parent.project_id())
+                .ok()?;
+        }
         for (project, file) in &self.attachments {
             let (id, leaf) = match file.target() {
                 AttachmentTarget::Task(id) => (id, false),
@@ -184,12 +218,56 @@ impl MergeDraft {
         Some(())
     }
 
+    // Only explicit edges count. Every endpoint must be a newly imported
+    // identity, so an existing database path cannot close a cycle.
+    fn validate_dependencies(&self) -> Option<()> {
+        if self.dependencies.is_empty() {
+            return Some(());
+        }
+        let mut incoming = HashMap::<DependencyId, usize>::new();
+        for project in &self.projects {
+            incoming.insert(DependencyId::Project(project.id()), 0);
+        }
+        for (parent, item) in &self.work {
+            let target = match parent {
+                WorkParent::Project(_) => DependencyId::Task(item.id()),
+                WorkParent::Task { .. } => DependencyId::Subtask(item.id()),
+            };
+            incoming.insert(target, 0);
+        }
+        let mut outgoing = HashMap::<DependencyId, HashSet<DependencyId>>::new();
+        for edge in &self.dependencies {
+            let (from, to) = (edge.blocker(), edge.blocked());
+            if !incoming.contains_key(&from) || !outgoing.entry(from).or_default().insert(to) {
+                return None;
+            }
+            *incoming.get_mut(&to)? += 1;
+        }
+        // Avoid recursion even for a long chain of explicit links.
+        let mut ready = incoming
+            .iter()
+            .filter_map(|(&id, &n)| (n == 0).then_some(id))
+            .collect::<Vec<_>>();
+        while let Some(id) = ready.pop() {
+            if let Some(children) = outgoing.remove(&id) {
+                for child in children {
+                    let count = incoming.get_mut(&child)?;
+                    *count -= 1;
+                    if *count == 0 {
+                        ready.push(child);
+                    }
+                }
+            }
+        }
+        outgoing.is_empty().then_some(())
+    }
+
     fn activity(&mut self, records: &BTreeMap<Uuid, (&str, Record)>) -> Option<()> {
         self.history
             .sort_unstable_by_key(|entry| (entry.id, entry.revision));
         let mut events = self.history.iter().peekable();
         for (id, (kind, record)) in records {
-            if matches!(*kind, "project_view" | "attachment") {
+            if !matches!(*kind, "goal" | "project" | "task" | "subtask") {
                 continue;
             }
             let mut revision = 0;

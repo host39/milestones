@@ -5,10 +5,11 @@ use std::io::{Read, Seek};
 
 use jiff::civil::Date;
 use milestones_core::{
-    Attachment, AttachmentFields, AttachmentTarget, BackupEvent, BackupRank, Estimate, Goal,
-    MergeDraft, MergePlan, Presentation, Priority, ProjectFields, ProjectHeader, ProjectStatus,
-    ProjectView, Record, Schedule, SortDirection, TaskDetails, TaskSort, TaskSortField, TaskStatus,
-    ViewLayout, ViewSort, WorkFields, WorkHeader, WorkParent,
+    Attachment, AttachmentFields, AttachmentTarget, BackupEvent, BackupRank, Dependency,
+    DependencyId, Estimate, Goal, Label, LabelAssignment, LabelFields, LabelScope, MergeDraft,
+    MergePlan, Presentation, Priority, ProjectFields, ProjectHeader, ProjectStatus, ProjectView,
+    Record, Schedule, SortDirection, TaskDetails, TaskSort, TaskSortField, TaskStatus, ViewLayout,
+    ViewSort, WorkFields, WorkHeader, WorkParent, WorkScope,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -31,6 +32,9 @@ pub(crate) fn plan(
         "tasks",
         "viewTaskOrder",
         "activity",
+        "labels",
+        "labelAssignments",
+        "dependencies",
         "attachments",
     ];
     let mut total = 0;
@@ -46,12 +50,14 @@ pub(crate) fn plan(
     if total > 10_000 || bytes.len() > 16 * 1024 * 1024 {
         return Err(Error::Limit);
     }
-    let rows: BTreeMap<String, Vec<Fields>> =
+    let mut rows: BTreeMap<String, Vec<Fields>> =
         serde_json::from_slice(&bytes).map_err(|_| Error::Data)?;
     drop(bytes);
     let mut draft = MergeDraft::default();
-    for (name, collection) in rows {
-        for Fields(row) in collection {
+    // The schema orders work before assignments, regardless of JSON key order.
+    let mut parents = BTreeMap::new();
+    for &(name, _) in COLLECTIONS {
+        for Fields(row) in rows.remove(name).ok_or(Error::Data)? {
             // Match the API's planning input bound before search tokenization.
             if row
                 .values()
@@ -63,13 +69,19 @@ pub(crate) fn plan(
                 // v1 does not carry the deleted entity needed by this event.
                 return Err(Error::Unsupported);
             }
-            append(&mut draft, owner, &name, &row).ok_or(Error::Data)?;
+            append(&mut draft, owner, name, &row, &mut parents).ok_or(Error::Data)?;
         }
     }
     Ok((summary, draft.validate(owner).ok_or(Error::Data)?))
 }
 
-fn append(draft: &mut MergeDraft, owner: Uuid, name: &str, row: &Row) -> Option<()> {
+fn append(
+    draft: &mut MergeDraft,
+    owner: Uuid,
+    name: &str,
+    row: &Row,
+    parents: &mut BTreeMap<Uuid, WorkParent>,
+) -> Option<()> {
     match name {
         "goals" => draft.goals.push(
             Goal::restore(
@@ -82,7 +94,21 @@ fn append(draft: &mut MergeDraft, owner: Uuid, name: &str, row: &Row) -> Option<
         ),
         "projects" => draft.projects.push(project(owner, row)?),
         "views" => draft.views.push(view(owner, row)?),
-        "tasks" => draft.work.push(work(owner, row)?),
+        "tasks" => {
+            let (parent, item) = work(owner, row)?;
+            parents.insert(item.id(), parent);
+            draft.work.push((parent, item));
+        }
+        "labels" => draft.labels.push(label(owner, row)?),
+        "labelAssignments" => draft.assignments.push(assignment(owner, row, parents)?),
+        "dependencies" => draft.dependencies.push(
+            Dependency::restore(
+                header(owner, row)?,
+                endpoint(&row["blockerId"], &row["blockerKind"])?,
+                endpoint(&row["blockedId"], &row["blockedKind"])?,
+            )
+            .ok()?,
+        ),
         "viewTaskOrder" => draft.ranks.push(BackupRank {
             project: id(row["projectId"].as_str()?)?,
             view: id(row["viewId"].as_str()?)?,
@@ -94,6 +120,59 @@ fn append(draft: &mut MergeDraft, owner: Uuid, name: &str, row: &Row) -> Option<
         _ => return None,
     }
     Some(())
+}
+
+fn label(owner: Uuid, row: &Row) -> Option<Label> {
+    let scope = match row["projectId"].as_str() {
+        Some(value) => LabelScope::Project(id(value)?),
+        None => LabelScope::Shared,
+    };
+    let name = row["name"].as_str()?;
+    if name.trim() != name {
+        return None;
+    }
+    Label::restore(
+        header(owner, row)?,
+        scope,
+        LabelFields {
+            name: name.to_owned(),
+            description: row["description"].as_str()?.to_owned(),
+            color: rgb(&row["color"])?,
+        },
+    )
+    .ok()
+}
+
+fn assignment(
+    owner: Uuid,
+    row: &Row,
+    parents: &BTreeMap<Uuid, WorkParent>,
+) -> Option<LabelAssignment> {
+    let item_id = id(row["workId"].as_str()?)?;
+    let parent = *parents.get(&item_id)?;
+    let kind = if parent.task_id().is_some() {
+        "subtask"
+    } else {
+        "task"
+    };
+    if row["workKind"] != kind || parent.project_id() != id(row["projectId"].as_str()?)? {
+        return None;
+    }
+    Some(LabelAssignment::new(
+        header(owner, row)?,
+        WorkScope { parent, item_id },
+        id(row["labelId"].as_str()?)?,
+    ))
+}
+
+fn endpoint(value: &Value, kind: &Value) -> Option<DependencyId> {
+    let target = id(value.as_str()?)?;
+    match kind.as_str()? {
+        "project" => Some(DependencyId::Project(target)),
+        "task" => Some(DependencyId::Task(target)),
+        "subtask" => Some(DependencyId::Subtask(target)),
+        _ => None,
+    }
 }
 
 fn attachment(owner: Uuid, row: &Row) -> Option<(Uuid, Attachment)> {
@@ -147,14 +226,18 @@ fn order(row: &Row) -> Option<u32> {
     row["sortOrder"].as_u64()?.try_into().ok()
 }
 
+fn rgb(value: &Value) -> Option<[u8; 3]> {
+    let [0, r, g, b] = u32::try_from(value.as_u64()?).ok()?.to_be_bytes() else {
+        return None;
+    };
+    Some([r, g, b])
+}
+
 fn presentation(row: &Row, description: &str) -> Option<Presentation> {
     let color = if row["color"].is_null() {
         None
     } else {
-        let [0, r, g, b] = u32::try_from(row["color"].as_u64()?).ok()?.to_be_bytes() else {
-            return None;
-        };
-        Some([r, g, b])
+        Some(rgb(&row["color"])?)
     };
     Some(Presentation {
         description: row[description].as_str()?.to_owned(),
