@@ -481,7 +481,7 @@ async fn custom_board_column_move_updates_order_and_field_without_changing_statu
     failure(
         &owner.get(&format!("{board}/board-tasks")).await,
         StatusCode::UNPROCESSABLE_ENTITY,
-        "SINGLE_SELECT_BOARD_REQUIRED",
+        "CUSTOM_BOARD_REQUIRED",
     );
     assert_eq!(
         owner
@@ -541,7 +541,7 @@ async fn assert_board_pages(
         (
             "?limit=1&filter=",
             1,
-            json!([{"task":task,"optionId":null}]),
+            json!([{"task":task,"columnId":null}]),
         ),
         ("?limit=1&offset=1&filter=", 1, json!([])),
     ] {
@@ -552,7 +552,8 @@ async fn assert_board_pages(
         assert_eq!(
             response.body,
             json!({"data":{
-                "fieldId":field,"fieldRevision":"2","options":options,"items":items,"total":total
+                "fieldId":field,"fieldRevision":"2","source":{"type":"singleSelect","options":options},
+                "items":items,"total":total
             }})
         );
     }
@@ -573,7 +574,7 @@ async fn assert_archived_board_read(owner: &Client<'_>, project: &str, board: &s
     assert_eq!(page.status, StatusCode::OK);
     assert_eq!(page.headers[VIEW_REVISION_HEADER], "4");
     assert_eq!(page.body["data"]["items"][0]["task"]["id"], task_id);
-    assert!(page.body["data"]["items"][0]["optionId"].is_null());
+    assert!(page.body["data"]["items"][0]["columnId"].is_null());
 }
 
 async fn assert_column_move(
@@ -620,7 +621,7 @@ async fn assert_column_move(
     assert_eq!(page.headers[VIEW_REVISION_HEADER], "3");
     assert_eq!(
         page.body["data"]["items"],
-        json!([{"task":item.body["data"],"optionId":option}])
+        json!([{"task":item.body["data"],"columnId":option}])
     );
     failure(
         &owner.write("POST", &path, Some(THIRD), input.clone()).await,
@@ -635,6 +636,182 @@ async fn assert_column_move(
     let selected = owner.get(&format!("{task}/fields/{field_id}")).await;
     assert_eq!(selected.headers[ETAG], THIRD);
     assert!(selected.body["data"].is_null());
+}
+
+struct IterationBoard {
+    view: String,
+    field: String,
+    field_id: String,
+    task_id: String,
+    cycle: String,
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn iteration_board_reads_assignments_and_guards_moves(pool: DbPool) {
+    let (router, user, admin) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let board = setup_iteration_board(&owner).await;
+    let view_id = board.view.rsplit('/').next().expect("view ID");
+    assert_board_read_scope(&owner, &other, &board.view, view_id).await;
+    let before = iteration_board_page(&owner, &board, "2", "2").await;
+    assert_eq!(before["items"][0]["columnId"], Value::Null);
+    assert_eq!(before["items"][0]["task"]["id"], board.task_id);
+    let other_project = project(&owner).await;
+    let (_, _, foreign_cycle) = create_board_calendar(&owner, &other_project).await;
+    assert_iteration_move(&owner, &board, &foreign_cycle).await;
+}
+
+async fn create_board_calendar(owner: &Client<'_>, project: &str) -> (String, String, String) {
+    let (field, created) = create_item(
+        owner,
+        &format!("{project}/fields"),
+        FIRST,
+        json!({"title":"Calendar","type":"iteration"}),
+    )
+    .await;
+    let result = owner
+        .write(
+            "POST",
+            &format!("{field}/iterations"),
+            Some(FIRST),
+            json!({"firstDate":"2000-02-28","count":2,"durationDays":2,"breakDays":1}),
+        )
+        .await;
+    assert_eq!(result.status, StatusCode::CREATED);
+    assert_eq!(result.headers[ETAG], SECOND);
+    let cycles = &result.body["data"]["iterations"];
+    assert_eq!(cycles[0]["lastDate"], "2000-02-29");
+    assert_eq!(cycles[1]["firstDate"], "2000-03-02");
+    (
+        field,
+        data(&created, "id").to_owned(),
+        cycles[0]["id"].as_str().expect("cycle ID").to_owned(),
+    )
+}
+
+async fn setup_iteration_board(owner: &Client<'_>) -> IterationBoard {
+    let project = project(owner).await;
+    let (field, field_id, cycle) = create_board_calendar(owner, &project).await;
+    let (_, task) = create_item(
+        owner,
+        &format!("{project}/tasks"),
+        SECOND,
+        json!({"title":"Draft"}),
+    )
+    .await;
+    let views = owner.get(&format!("{project}/views")).await;
+    let board = views.body["items"]
+        .as_array()
+        .expect("views")
+        .iter()
+        .find(|view| view["layout"] == "board")
+        .expect("Board");
+    let view_id = board["id"].as_str().expect("view ID");
+    let view = format!("{project}/views/{view_id}");
+    let selected = owner
+        .write(
+            "PATCH",
+            &view,
+            Some(FIRST),
+            json!({"boardColumnFieldId":field_id}),
+        )
+        .await;
+    assert_eq!(selected.status, StatusCode::OK);
+    IterationBoard {
+        view,
+        field,
+        field_id,
+        task_id: data(&task, "id").to_owned(),
+        cycle,
+    }
+}
+
+async fn iteration_board_page(
+    owner: &Client<'_>,
+    board: &IterationBoard,
+    view_revision: &str,
+    field_revision: &str,
+) -> Value {
+    let page = owner
+        .get(&format!("{}/board-tasks?limit=1", board.view))
+        .await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.headers[CACHE_CONTROL], "private, no-store");
+    assert_eq!(page.headers[VIEW_REVISION_HEADER], view_revision);
+    let data = &page.body["data"];
+    assert_eq!(data["fieldId"], board.field_id);
+    assert_eq!(data["fieldRevision"], field_revision);
+    assert_eq!(data["source"], json!({"type":"iteration"}));
+    assert_eq!(data["total"], 1);
+    data.clone()
+}
+
+async fn assert_iteration_move(owner: &Client<'_>, board: &IterationBoard, foreign_cycle: &str) {
+    let renamed = owner
+        .write(
+            "PUT",
+            &format!("{}/iterations/{}", board.field, board.cycle),
+            Some(SECOND),
+            json!({"name":"Discovery"}),
+        )
+        .await;
+    assert_eq!(renamed.status, StatusCode::OK);
+    assert_eq!(renamed.headers[ETAG], THIRD);
+    let calendar = owner
+        .get(&format!("{}/iterations?limit=1&offset=1", board.field))
+        .await;
+    assert_eq!(calendar.headers[ETAG], THIRD);
+    assert_eq!(calendar.body["total"], 2);
+    assert_eq!(calendar.body["items"][0]["ordinal"], 2);
+    assert_eq!(calendar.body["items"][0]["firstDate"], "2000-03-02");
+
+    let path = format!("{}/tasks/{}/move-column", board.view, board.task_id);
+    let mut input = json!({"taskRevision":"1","fieldId":board.field_id,"fieldRevision":"2",
+        "previousId":null,"nextId":null,"value":{"type":"iteration","value":board.cycle}});
+    failure(
+        &owner
+            .write("POST", &path, Some(SECOND), input.clone())
+            .await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    assert_eq!(
+        iteration_board_page(owner, board, "2", "3").await["items"][0]["columnId"],
+        Value::Null
+    );
+    input["fieldRevision"] = json!("3");
+    input["value"]["value"] = json!(foreign_cycle);
+    failure(
+        &owner
+            .write("POST", &path, Some(SECOND), input.clone())
+            .await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    input["value"]["value"] = json!(board.cycle);
+    let moved = owner
+        .write("POST", &path, Some(SECOND), input.clone())
+        .await;
+    assert_eq!(moved.status, StatusCode::OK);
+    assert_eq!(moved.headers[ETAG], THIRD);
+    let page = iteration_board_page(owner, board, "3", "3").await;
+    assert_eq!(page["items"][0]["columnId"], board.cycle);
+    assert_eq!(page["items"][0]["task"]["revision"], "2");
+    assert_eq!(page["items"][0]["task"]["status"], "todo");
+    input["taskRevision"] = json!("2");
+    input["value"] = Value::Null;
+    let cleared = owner.write("POST", &path, Some(THIRD), input).await;
+    assert_eq!(cleared.status, StatusCode::OK);
+    let page = iteration_board_page(owner, board, "4", "3").await;
+    assert_eq!(page["items"][0]["columnId"], Value::Null);
 }
 
 async fn edit_roadmap_dates(owner: &Client<'_>, project: &str, view: &str, start: &str, end: &str) {

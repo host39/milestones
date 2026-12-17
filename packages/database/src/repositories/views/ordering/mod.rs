@@ -12,9 +12,10 @@ use std::collections::HashMap;
 
 use jiff::civil::Date;
 use milestones_core::{
-    BoardTask, BoardTasks, ColumnLane, ColumnValue, DomainError, DomainResult, Edit, FieldType,
-    FieldValue, PaginatedResult, PaginationOptions, ProjectView, Record, RoadmapEdit, RoadmapTask,
-    TaskFilter, TaskMove, TaskPositions, TaskStatus, ViewFilter, ViewLayout, ViewSort, WorkHeader,
+    BoardSource, BoardTask, BoardTasks, ColumnLane, ColumnValue, DomainError, DomainResult, Edit,
+    FieldType, FieldValue, PaginatedResult, PaginationOptions, ProjectView, Record, RoadmapEdit,
+    RoadmapTask, TaskFilter, TaskMove, TaskPositions, TaskStatus, ViewFilter, ViewLayout, ViewSort,
+    WorkHeader,
 };
 use sqlx::{Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
@@ -56,10 +57,10 @@ fn read_error(error: sqlx::Error) -> DomainError {
     DomainError::internal("database.views.tasks.failed", error)
 }
 
-fn single_select_board_required() -> DomainError {
+fn custom_board_required() -> DomainError {
     DomainError::business_rule(
-        "Choose a Board with a single-select column field.",
-        "SINGLE_SELECT_BOARD_REQUIRED",
+        "Choose a Board with a custom column field.",
+        "CUSTOM_BOARD_REQUIRED",
     )
 }
 
@@ -235,12 +236,22 @@ macro_rules! ordering {
                 let field_id = settings
                     .board_column_field_id
                     .filter(|_| settings.layout == layout(ViewLayout::Board))
-                    .ok_or_else(single_select_board_required)?;
+                    .ok_or_else(custom_board_required)?;
                 let field = $fields::load_field(&mut tx, owner, project, field_id).await?;
-                if field.field_type() != FieldType::SingleSelect {
-                    return Err(single_select_board_required());
-                }
-                let (options, _) = $fields::field_options_in(&mut tx, &field, false).await?;
+                let (source, assignment_query) = match field.field_type() {
+                    FieldType::SingleSelect => {
+                        let (options, _) =
+                            $fields::field_options_in(&mut tx, &field, false).await?;
+                        (
+                            BoardSource::SingleSelect(options),
+                            sql::BOARD_OPTION_ASSIGNMENTS,
+                        )
+                    }
+                    FieldType::Iteration => {
+                        (BoardSource::Iteration, sql::BOARD_ITERATION_ASSIGNMENTS)
+                    }
+                    _ => return Err(custom_board_required()),
+                };
                 let tasks = Self::task_page(
                     &mut tx,
                     owner,
@@ -251,15 +262,21 @@ macro_rules! ordering {
                     page,
                 )
                 .await?;
-                let assignments =
-                    Self::board_assignments(&mut tx, owner, project, field_id, &tasks.items)
-                        .await?;
+                let assignments = Self::board_assignments(
+                    &mut tx,
+                    owner,
+                    project,
+                    field_id,
+                    &tasks.items,
+                    assignment_query,
+                )
+                .await?;
                 tx.commit().await.map_err(read_error)?;
                 let items = tasks
                     .items
                     .into_iter()
                     .map(|task| BoardTask {
-                        option_id: assignments.get(&task.id()).copied(),
+                        column_id: assignments.get(&task.id()).copied(),
                         task,
                     })
                     .collect();
@@ -268,7 +285,7 @@ macro_rules! ordering {
                     BoardTasks {
                         field_id,
                         field_revision: field.record().revision(),
-                        options,
+                        source,
                         page: PaginatedResult {
                             items,
                             total: tasks.total,
@@ -283,11 +300,12 @@ macro_rules! ordering {
                 project: Uuid,
                 field: Uuid,
                 tasks: &[WorkHeader],
+                assignment_query: &'static str,
             ) -> DomainResult<HashMap<Uuid, Uuid>> {
                 if tasks.is_empty() {
                     return Ok(HashMap::new());
                 }
-                let mut query = QueryBuilder::<$db>::new(sql::BOARD_ASSIGNMENTS);
+                let mut query = QueryBuilder::<$db>::new(assignment_query);
                 query
                     .push_bind(owner)
                     .push(" AND v.project_id = ")

@@ -1,8 +1,9 @@
 use jiff::civil::date;
 use milestones_core::{
-    ColumnLane, ColumnValue, DomainResult, Edit, FieldType, FieldValue, IterationBatch, NewField,
-    OptionInput, PaginationOptions, ProjectPatch, SortDirection, TaskMove, TaskSort, TaskSortField,
-    TaskStatus, ViewChange, ViewFilter, ViewPatch, ViewSort, WorkParent, WorkPatch, WorkScope,
+    BoardSource, ColumnLane, ColumnValue, DomainResult, Edit, FieldType, FieldValue,
+    IterationBatch, NewField, OptionInput, PaginationOptions, ProjectPatch, SortDirection,
+    TaskMove, TaskSort, TaskSortField, TaskStatus, ViewChange, ViewFilter, ViewPatch, ViewSort,
+    WorkParent, WorkPatch, WorkScope,
 };
 use uuid::Uuid;
 
@@ -92,7 +93,7 @@ impl Store {
 
     pub(super) async fn board_read(&self) -> DomainResult<(Plan, Uuid, Uuid)> {
         let plan = self.plan().await?;
-        self.reject_non_select_board_reads(plan).await?;
+        self.reject_non_custom_board_reads(plan).await?;
         let field = self.select_column(plan, FieldType::SingleSelect).await?;
         self.assert_unassigned_board(plan).await?;
         self.reject_foreign_board_reads(plan).await?;
@@ -159,7 +160,7 @@ impl Store {
         Ok((plan, field, options[0].id))
     }
 
-    async fn reject_non_select_board_reads(&self, plan: Plan) -> DomainResult<()> {
+    async fn reject_non_custom_board_reads(&self, plan: Plan) -> DomainResult<()> {
         for view in [plan.board, plan.table] {
             assert_eq!(
                 self.views
@@ -173,7 +174,7 @@ impl Store {
                     .await
                     .unwrap_err()
                     .code(),
-                "SINGLE_SELECT_BOARD_REQUIRED"
+                "CUSTOM_BOARD_REQUIRED"
             );
         }
         Ok(())
@@ -213,10 +214,10 @@ impl Store {
             .await?;
         assert_eq!(revision, 2);
         assert_eq!(board.field_revision, 1);
-        assert!(board.options.is_empty());
+        assert!(matches!(board.source, BoardSource::SingleSelect(options) if options.is_empty()));
         assert_eq!(board.page.total, 3);
         assert_eq!(board.page.items.len(), 3);
-        assert!(board.page.items.iter().all(|row| row.option_id.is_none()));
+        assert!(board.page.items.iter().all(|row| row.column_id.is_none()));
         Ok(())
     }
 
@@ -245,12 +246,11 @@ impl Store {
             assert_eq!(revision, 3);
             assert_eq!(board.field_id, field);
             assert_eq!(board.field_revision, 2);
+            let BoardSource::SingleSelect(choices) = board.source else {
+                panic!("expected single-select choices");
+            };
             assert_eq!(
-                board
-                    .options
-                    .iter()
-                    .map(|option| option.id)
-                    .collect::<Vec<_>>(),
+                choices.iter().map(|option| option.id).collect::<Vec<_>>(),
                 options
             );
             assert_eq!(board.page.total, total);
@@ -259,7 +259,7 @@ impl Store {
                     .page
                     .items
                     .into_iter()
-                    .map(|row| (row.task.id(), row.option_id))
+                    .map(|row| (row.task.id(), row.column_id))
                     .collect::<Vec<_>>(),
                 expected.into_iter().collect::<Vec<_>>()
             );
@@ -283,10 +283,13 @@ impl Store {
             .await?;
         assert_eq!(revision, 3);
         assert_eq!(board.page.total, 2);
-        assert_eq!(board.options.len(), 1);
-        assert_ne!(board.options[0].id, retired);
+        let BoardSource::SingleSelect(options) = board.source else {
+            panic!("expected single-select choices");
+        };
+        assert_eq!(options.len(), 1);
+        assert_ne!(options[0].id, retired);
         assert_eq!(board.page.items[0].task.id(), plan.b);
-        assert_eq!(board.page.items[0].option_id, None);
+        assert_eq!(board.page.items[0].column_id, None);
         Ok(())
     }
 
@@ -477,41 +480,44 @@ impl Store {
     }
 
     async fn iteration_move(&self) -> DomainResult<()> {
-        let (plan, field, field_revision, cycle) = self.iteration_board().await?;
+        let (plan, field, original_revision, cycle) = self.iteration_board().await?;
+        let foreign_cycle = self.assign_other_calendar(plan).await?;
+        self.reject_foreign_board_reads(plan).await?;
+        let field_revision = self
+            .extend_board_calendar(plan, field, original_revision, cycle)
+            .await?;
+        self.assert_iteration_pages(plan, field, (2, field_revision), None)
+            .await?;
         let lane = |value| ColumnLane {
             field_id: field,
             field_revision,
             value,
         };
-        assert_eq!(
-            self.views
-                .board_tasks(
-                    self.owner,
-                    plan.project,
-                    plan.board,
-                    ViewFilter::Saved(date(2028, 2, 29)),
-                    PaginationOptions::default()
-                )
-                .await
-                .unwrap_err()
-                .code(),
-            "SINGLE_SELECT_BOARD_REQUIRED"
-        );
         let target = movement(plan.a, None, None);
         let edit = self.edit(plan.board, 2);
-        assert_eq!(
-            self.views
-                .move_column(
-                    plan.project,
-                    edit,
-                    target,
-                    lane(Some(ColumnValue::Option(cycle)))
-                )
-                .await
-                .unwrap_err()
-                .code(),
-            "VALIDATION_ERROR"
-        );
+        for (destination, code) in [
+            (lane(Some(ColumnValue::Option(cycle))), "VALIDATION_ERROR"),
+            (
+                lane(Some(ColumnValue::Iteration(foreign_cycle))),
+                "ENTITY_NOT_FOUND",
+            ),
+            (
+                ColumnLane {
+                    field_revision: original_revision,
+                    ..lane(Some(ColumnValue::Iteration(cycle)))
+                },
+                "STALE_REVISION",
+            ),
+        ] {
+            assert_eq!(
+                self.views
+                    .move_column(plan.project, edit, target, destination)
+                    .await
+                    .unwrap_err()
+                    .code(),
+                code
+            );
+        }
         let moved = self
             .views
             .move_column(
@@ -522,6 +528,21 @@ impl Store {
             )
             .await?;
         assert_eq!(moved.record().revision(), 3);
+        self.assert_iteration_pages(plan, field, (3, field_revision), Some(cycle))
+            .await?;
+        let (_, previous) = self
+            .views
+            .board_tasks(
+                self.owner,
+                plan.project,
+                plan.board,
+                ViewFilter::parse(Some("iteration:@previous"), date(2028, 3, 1))?,
+                PaginationOptions::default(),
+            )
+            .await?;
+        assert_eq!(previous.page.total, 1);
+        assert_eq!(previous.page.items[0].task.id(), plan.a);
+        assert_eq!(previous.page.items[0].column_id, Some(cycle));
         assert_eq!(
             self.fields
                 .value(self.owner, plan.project, plan.a, field)
@@ -538,6 +559,8 @@ impl Store {
                 },
             )
             .await?;
+        self.assert_iteration_pages(plan, field, (3, field_revision), Some(cycle))
+            .await?;
         assert_eq!(
             self.views
                 .move_column(plan.project, self.edit(plan.board, 3), target, lane(None))
@@ -546,6 +569,134 @@ impl Store {
                 .code(),
             "PROJECT_ARCHIVED"
         );
+        Ok(())
+    }
+
+    async fn assign_other_calendar(&self, plan: Plan) -> DomainResult<Uuid> {
+        let project = self.projects.get(self.owner, plan.project).await?;
+        let field = self
+            .fields
+            .create(
+                self.edit(plan.project, project.record().revision()),
+                NewField {
+                    title: "Other calendar".into(),
+                    field_type: FieldType::Iteration,
+                    unit: None,
+                    order: None,
+                },
+            )
+            .await?;
+        let (_, cycles) = self
+            .fields
+            .append_iterations(
+                plan.project,
+                self.edit(field.id(), 1),
+                IterationBatch {
+                    first_date: date(2028, 3, 10),
+                    duration_days: 1,
+                    count: 1,
+                    break_days: 0,
+                },
+            )
+            .await?;
+        let cycle = cycles[0].id;
+        self.fields
+            .set_value(
+                plan.project,
+                field.id(),
+                self.edit(plan.c, 1),
+                Some(&FieldValue::Iteration(cycle)),
+            )
+            .await?;
+        Ok(cycle)
+    }
+
+    async fn extend_board_calendar(
+        &self,
+        plan: Plan,
+        field: Uuid,
+        revision: i64,
+        cycle: Uuid,
+    ) -> DomainResult<i64> {
+        let (next, upcoming) = self
+            .fields
+            .append_iterations(
+                plan.project,
+                self.edit(field, revision),
+                IterationBatch {
+                    first_date: date(2028, 3, 2),
+                    duration_days: 2,
+                    count: 1,
+                    break_days: 0,
+                },
+            )
+            .await?;
+        let (revision, renamed) = self
+            .fields
+            .rename_iteration(
+                plan.project,
+                self.edit(field, next),
+                cycle,
+                Some("Discovery"),
+            )
+            .await?;
+        assert_eq!(renamed.name.as_deref(), Some("Discovery"));
+        for (offset, early, late, id) in [
+            (0, date(2028, 2, 29), date(2028, 2, 29), cycle),
+            (1, date(2028, 3, 2), date(2028, 3, 3), upcoming[0].id),
+        ] {
+            let (observed, calendar) = self
+                .fields
+                .iterations(
+                    self.owner,
+                    plan.project,
+                    field,
+                    PaginationOptions { limit: 1, offset },
+                )
+                .await?;
+            assert_eq!(observed, revision);
+            assert_eq!(calendar.total, 2);
+            let item = &calendar.items[0];
+            assert_eq!(
+                (item.id, item.first_date, item.last_date),
+                (id, early, late)
+            );
+        }
+        Ok(revision)
+    }
+
+    async fn assert_iteration_pages(
+        &self,
+        plan: Plan,
+        field: Uuid,
+        revisions: (i64, i64),
+        assigned: Option<Uuid>,
+    ) -> DomainResult<()> {
+        let ordered = self.ordered(plan.project, plan.board, revisions.0).await?;
+        for (offset, id) in (0..).zip(ordered.into_iter().map(Some).chain([None])) {
+            let (view_revision, board) = self
+                .views
+                .board_tasks(
+                    self.owner,
+                    plan.project,
+                    plan.board,
+                    ViewFilter::Saved(date(2028, 3, 1)),
+                    PaginationOptions { limit: 1, offset },
+                )
+                .await?;
+            assert_eq!((view_revision, board.field_revision), revisions);
+            assert_eq!(board.field_id, field);
+            assert!(matches!(board.source, BoardSource::Iteration));
+            assert_eq!(board.page.total, 3);
+            let expected = id.map(|id| (id, assigned.filter(|_| id == plan.a)));
+            let actual = board
+                .page
+                .items
+                .into_iter()
+                .map(|row| (row.task.id(), row.column_id))
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected.into_iter().collect::<Vec<_>>());
+        }
         Ok(())
     }
 }
