@@ -20,6 +20,7 @@ DROP TABLE task_field_values;
 DROP TABLE work_links;
 DROP TABLE work_items;
 DROP TABLE board_wip_limits;
+DROP TABLE view_visible_fields;
 DROP TABLE project_views;
 DROP TABLE project_field_iterations;
 DROP TABLE project_field_options;

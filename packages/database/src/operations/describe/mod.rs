@@ -180,6 +180,11 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
+        name: "view_visible_fields",
+        summary: "Custom fields shown on saved Tables and Boards",
+        omitted_columns: &[],
+    },
+    TableDoc {
         name: "board_wip_limits",
         summary: "Per-view warning limits for configured Board columns",
         omitted_columns: &[],

@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::repositories::views::ordering::filter;
 use crate::repositories::views::row::ViewRow;
-use crate::repositories::views::{sql, write_error};
+use crate::repositories::views::write_error;
 use crate::repositories::{PgViewRepository, SqliteViewRepository};
 
 pub(in crate::repositories::views) const HAS_LIMITS: &str = "SELECT EXISTS (SELECT 1 FROM board_wip_limits WHERE owner_id=$1 AND project_id=$2 AND view_id=$3)";
@@ -73,7 +73,7 @@ macro_rules! wip {
                 filter: ViewFilter,
             ) -> DomainResult<(i64, Vec<(WipLimit, u64)>)> {
                 let mut tx = self.pool.begin_with($read).await.map_err(write_error)?;
-                let current: milestones_core::ProjectView = sqlx::query_as::<_, ViewRow>(sql::GET)
+                let current: milestones_core::ProjectView = sqlx::query_as::<_, ViewRow>(Self::GET)
                     .bind(owner)
                     .bind(project)
                     .bind(view)
@@ -161,15 +161,16 @@ macro_rules! wip {
             ) -> DomainResult<i64> {
                 let (mut tx, parent) = self.begin(edit.owner, project).await?;
                 parent.require_view_edit(edit.owner)?;
-                let mut view: milestones_core::ProjectView = sqlx::query_as::<_, ViewRow>(sql::GET)
-                    .bind(edit.owner)
-                    .bind(project)
-                    .bind(edit.id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(write_error)?
-                    .ok_or_else(|| DomainError::not_found("View", edit.id.to_string()))?
-                    .try_into()?;
+                let mut view: milestones_core::ProjectView =
+                    sqlx::query_as::<_, ViewRow>(Self::GET)
+                        .bind(edit.owner)
+                        .bind(project)
+                        .bind(edit.id)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(write_error)?
+                        .ok_or_else(|| DomainError::not_found("View", edit.id.to_string()))?
+                        .try_into()?;
                 view.check_revision(edit)?;
                 view.require_board()?;
                 let previous = Self::wip_limits(&mut tx, edit.owner, project, edit.id).await?;

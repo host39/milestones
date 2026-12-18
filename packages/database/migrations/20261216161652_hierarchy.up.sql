@@ -220,7 +220,18 @@ CREATE INDEX project_views_order_idx ON project_views (owner_id, project_id, sor
 CREATE INDEX project_views_board_field_idx ON project_views (owner_id, project_id, board_column_field_id)
   WHERE board_column_field_id IS NOT NULL;
 
--- Only a task in this project can be a parent. A subtask can never be the parent of a row.
+CREATE TABLE view_visible_fields (
+  owner_id uuid NOT NULL,
+  project_id uuid NOT NULL,
+  view_id uuid NOT NULL,
+  field_id uuid NOT NULL,
+  PRIMARY KEY (owner_id, project_id, view_id, field_id),
+  FOREIGN KEY (owner_id, project_id, view_id) REFERENCES project_views (owner_id, project_id, id),
+  FOREIGN KEY (owner_id, project_id, field_id) REFERENCES project_fields (owner_id, project_id, id)
+);
+
+CREATE INDEX view_visible_fields_field_idx ON view_visible_fields (owner_id, project_id, field_id);
+
 CREATE TABLE board_wip_limits (
   max_items integer NOT NULL CHECK (max_items BETWEEN 0 AND 100000),
   owner_id uuid NOT NULL,
@@ -233,6 +244,7 @@ CREATE TABLE board_wip_limits (
   FOREIGN KEY (owner_id, project_id, view_id) REFERENCES project_views (owner_id, project_id, id)
 );
 
+-- Only a task in this project can be a parent. A subtask can never be the parent of a row.
 CREATE TABLE work_items (
   estimate_points double precision CHECK (estimate_points BETWEEN 0 AND 100000),
   tracked_minutes bigint CHECK (tracked_minutes BETWEEN 0 AND 4294967295),

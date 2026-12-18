@@ -62,9 +62,11 @@ import type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
 import type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 import type { RootResponse } from "@contracts/generated/RootResponse";
 import type { TaskDto } from "@contracts/generated/TaskDto";
+import type { TaskValuesDto } from "@contracts/generated/TaskValuesDto";
 import type { UpdateIterationRequest } from "@contracts/generated/UpdateIterationRequest";
 import type { ViewAggregatesDto } from "@contracts/generated/ViewAggregatesDto";
 import type { ViewDto } from "@contracts/generated/ViewDto";
+import type { ViewValuesDto } from "@contracts/generated/ViewValuesDto";
 import type { WeightedProgressDto } from "@contracts/generated/WeightedProgressDto";
 import type { WipStatusDto } from "@contracts/generated/WipStatusDto";
 import { z } from "zod";
@@ -140,10 +142,12 @@ export type { TaskDto } from "@contracts/generated/TaskDto";
 export type { TaskSortDto } from "@contracts/generated/TaskSortDto";
 export type { TaskSortFieldDto } from "@contracts/generated/TaskSortFieldDto";
 export type { TaskStatusDto } from "@contracts/generated/TaskStatusDto";
+export type { TaskValuesDto } from "@contracts/generated/TaskValuesDto";
 export type { UpdateIterationRequest } from "@contracts/generated/UpdateIterationRequest";
 export type { ViewAggregatesDto } from "@contracts/generated/ViewAggregatesDto";
 export type { ViewDto } from "@contracts/generated/ViewDto";
 export type { ViewLayoutDto } from "@contracts/generated/ViewLayoutDto";
+export type { ViewValuesDto } from "@contracts/generated/ViewValuesDto";
 export type { WeightedProgressDto } from "@contracts/generated/WeightedProgressDto";
 
 export type { WipLaneDto } from "@contracts/generated/WipLaneDto";
@@ -420,7 +424,15 @@ const viewFields = presentation.pick({ title: true }).extend({
   order: z.uint32(),
 });
 
+const visibleFieldIds = z
+  .array(z.uuidv7())
+  .max(100)
+  .refine((ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length);
+
 export const viewSchema = viewFields.extend({
+  visibleFieldIds: visibleFieldIds.refine((ids) =>
+    ids.every((id, index) => !index || ids[index - 1] < id)
+  ),
   ...record,
   projectId: z.uuidv7(),
   boardColumnFieldId: z.uuidv7().nullable(),
@@ -437,13 +449,17 @@ export const createViewRequestSchema = viewFields.partial({
 
 export const patchViewRequestSchema = viewFields
   .extend({
+    visibleFieldIds,
     boardColumnFieldId: z.uuidv7().nullable(),
     boardSwimlane,
     roadmapStartFieldId: z.uuidv7().nullable(),
     roadmapEndFieldId: z.uuidv7().nullable(),
   })
   .partial()
-  .refine(hasChanges) satisfies z.ZodType<PatchViewRequest>;
+  .refine(hasChanges)
+  .refine(
+    (patch) => patch.layout !== "roadmap" || !patch.visibleFieldIds?.length
+  ) satisfies z.ZodType<PatchViewRequest>;
 
 const projectFields = presentation.extend({
   goalId: z.guid().nullable(),
@@ -479,6 +495,26 @@ function validUnit(field: { type: string; unit?: string | null }) {
 export const fieldSchema = fieldDefinition
   .extend({ ...record, projectId: record.id })
   .refine(validUnit) satisfies z.ZodType<FieldDto>;
+
+const taskValuesSchema = z.strictObject({
+  taskId: record.id,
+  taskRevision: record.revision,
+  values: z.array(text.refine((value) => Array.from(value).length <= 161).nullable()).max(100),
+}) satisfies z.ZodType<TaskValuesDto>;
+
+export const viewValuesSchema = z
+  .strictObject({
+    boardFieldRevision: record.revision.nullable(),
+    fields: z.array(fieldSchema).min(1).max(100),
+    items: z.array(taskValuesSchema).max(50),
+  })
+  .refine(
+    ({ fields, items }) =>
+      fields.length * items.length <= 400 &&
+      new Set(fields.map(({ id }) => id)).size === fields.length &&
+      new Set(items.map(({ taskId }) => taskId)).size === items.length &&
+      items.every(({ values }) => values.length === fields.length)
+  ) satisfies z.ZodType<ViewValuesDto>;
 
 export const createFieldRequestSchema = fieldDefinition
   .extend({

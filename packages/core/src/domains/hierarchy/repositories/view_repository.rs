@@ -4,11 +4,20 @@ use uuid::Uuid;
 use crate::{
     AggregateBy, AggregateField, BoardTasks, ColumnLane, DomainResult, Edit, NewView,
     PaginatedResult, PaginationOptions, ProjectView, RoadmapEdit, RoadmapTask, TaskMove,
-    ViewAggregates, ViewChange, ViewFilter, WipLimit, WorkHeader,
+    ViewAggregates, ViewChange, ViewFilter, ViewValues, WipLimit, WorkHeader,
 };
 
 #[async_trait]
 pub trait ViewRepository: Send + Sync {
+    async fn field_values(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        filter: ViewFilter,
+        tasks: &[Uuid],
+    ) -> DomainResult<(i64, ViewValues)>;
+
     async fn tasks(
         &self,
         owner: Uuid,

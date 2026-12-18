@@ -33,6 +33,7 @@ pub struct ViewPatch {
     pub layout: Option<ViewLayout>,
     pub filter: Option<String>,
     pub sort: Option<ViewSort>,
+    pub visible_field_ids: Option<Vec<Uuid>>,
     pub board_column_field_id: Option<Option<Uuid>>,
     pub board_swimlane: Option<BoardSwimlane>,
     pub roadmap_start_field_id: Option<Option<Uuid>>,
@@ -53,6 +54,7 @@ pub struct ProjectView {
     layout: ViewLayout,
     filter: String,
     sort: ViewSort,
+    visible_field_ids: Vec<Uuid>,
     board_column_field_id: Option<Uuid>,
     board_swimlane: BoardSwimlane,
     roadmap_start_field_id: Option<Uuid>,
@@ -134,6 +136,50 @@ fn roadmap_date(
     Ok(None)
 }
 
+fn visible_fields(layout: ViewLayout, mut ids: Vec<Uuid>) -> DomainResult<Vec<Uuid>> {
+    if layout == ViewLayout::Roadmap && !ids.is_empty() {
+        return Err(
+            DomainError::validation("Show custom fields on a Table or Board.")
+                .with_field("visibleFieldIds"),
+        );
+    }
+    if ids.len() > 100 {
+        return Err(DomainError::validation("Choose at most 100 custom fields.")
+            .with_field("visibleFieldIds"));
+    }
+    ids.sort_unstable();
+    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(
+            DomainError::validation("Choose each field once.").with_field("visibleFieldIds")
+        );
+    }
+    Ok(ids)
+}
+
+pub struct ViewValues {
+    pub board_field_revision: Option<i64>,
+    pub fields: Vec<crate::ProjectField>,
+    pub items: Vec<TaskValues>,
+}
+
+pub struct TaskValues {
+    pub task_id: Uuid,
+    pub task_revision: i64,
+    pub values: Vec<Option<String>>,
+}
+
+impl ViewValues {
+    pub fn check_size(tasks: usize, fields: usize) -> DomainResult<()> {
+        if !(1..=50).contains(&tasks) || tasks.saturating_mul(fields) > 400 {
+            return Err(DomainError::validation(
+                "Request up to 50 tasks and 400 field values at a time.",
+            )
+            .with_field("taskIds"));
+        }
+        Ok(())
+    }
+}
+
 impl ProjectView {
     /// The first live view in (order, id) order is the project's landing view.
     pub fn defaults(project: &ProjectHeader, first: ViewLayout) -> DomainResult<[Self; 3]> {
@@ -182,6 +228,7 @@ impl ProjectView {
             title: view_title(name)?,
             filter: view_filter(filter, record.updated_at())?,
             sort,
+            visible_field_ids: Vec::new(),
             board_column_field_id: None,
             board_swimlane: BoardSwimlane::None,
             roadmap_start_field_id: None,
@@ -224,6 +271,15 @@ impl ProjectView {
 
     pub fn sort(&self) -> &ViewSort {
         &self.sort
+    }
+
+    pub fn visible_field_ids(&self) -> &[Uuid] {
+        &self.visible_field_ids
+    }
+
+    pub fn restore_visible_fields(mut self, ids: Vec<Uuid>) -> DomainResult<Self> {
+        self.visible_field_ids = visible_fields(self.layout, ids)?;
+        Ok(self)
     }
 
     pub fn board_column_field_id(&self) -> Option<Uuid> {
@@ -317,7 +373,7 @@ impl ProjectView {
     }
 
     /// Validate membership, revision and the last-view rule against the locked collection.
-    /// Membership, ordering and custom source changes also advance the project.
+    /// Membership, ordering, visibility and custom source changes also advance the project.
     pub fn apply(
         &mut self,
         project: &ProjectHeader,
@@ -374,7 +430,15 @@ impl ProjectView {
                     patch.roadmap_end_field_id,
                     "roadmapEndFieldId",
                 )?;
+                let visible = match patch.visible_field_ids {
+                    Some(ids) => Some(visible_fields(layout, ids)?),
+                    None if layout == ViewLayout::Roadmap => Some(Vec::new()),
+                    None => None,
+                };
                 let project_changed = order != self.order
+                    || visible
+                        .as_ref()
+                        .is_some_and(|ids| *ids != self.visible_field_ids)
                     || (column, start, end)
                         != (
                             self.board_column_field_id,
@@ -399,6 +463,9 @@ impl ProjectView {
                 }
                 if let Some(sort) = patch.sort {
                     self.sort = sort;
+                }
+                if let Some(ids) = visible {
+                    self.visible_field_ids = ids;
                 }
                 self.layout = layout;
                 self.order = order;
@@ -427,6 +494,64 @@ mod tests {
                 ..ProjectFields::default()
             },
         )
+    }
+
+    #[test]
+    fn visible_fields_are_a_set_and_follow_the_effective_layout() -> DomainResult<()> {
+        let project = project()?;
+        let [mut view, ..] = ProjectView::defaults(&project, ViewLayout::Table)?;
+        let mut ids = [Uuid::now_v7(), Uuid::now_v7()];
+        ids.sort();
+        let patch = |visible_field_ids, layout| {
+            ViewChange::Update(ViewPatch {
+                visible_field_ids,
+                layout,
+                ..ViewPatch::default()
+            })
+        };
+        let original = view.record().edit();
+        assert!(view.apply(
+            &project,
+            original,
+            patch(Some(vec![ids[1], ids[0]]), None),
+            3
+        )?);
+        assert_eq!(view.visible_field_ids(), ids);
+        let edit = view.record().edit();
+        let same = || patch(Some(ids.to_vec()), None);
+        assert_eq!(
+            view.apply(&project, original, same(), 3)
+                .unwrap_err()
+                .code(),
+            "STALE_REVISION"
+        );
+        assert!(!view.apply(&project, edit, same(), 3)?);
+        assert_eq!(view.record().revision(), 2);
+        for invalid in [
+            patch(Some(vec![ids[0]; 2]), None),
+            patch(Some(vec![ids[0]; 101]), None),
+            patch(Some(ids.to_vec()), Some(ViewLayout::Roadmap)),
+        ] {
+            let before = view.clone();
+            assert!(view.apply(&project, edit, invalid, 3).is_err());
+            assert_eq!(before, view);
+        }
+        assert!(!view.apply(&project, edit, patch(None, Some(ViewLayout::Board)), 3)?);
+        assert_eq!(view.visible_field_ids(), ids);
+        let edit = view.record().edit();
+        assert!(view.apply(&project, edit, patch(None, Some(ViewLayout::Roadmap)), 3)?);
+        assert!(view.visible_field_ids().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn value_batches_bound_tasks_and_cells() {
+        for (tasks, fields) in [(50, 8), (4, 100), (1, 1)] {
+            assert!(ViewValues::check_size(tasks, fields).is_ok());
+        }
+        for (tasks, fields) in [(0, 8), (51, 1), (50, 9), (5, 100)] {
+            assert!(ViewValues::check_size(tasks, fields).is_err());
+        }
     }
 
     #[test]

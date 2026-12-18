@@ -1,3 +1,5 @@
+use crate::repositories::{PgViewRepository, SqliteViewRepository};
+
 macro_rules! live {
     () => {
         " FROM project_views v JOIN records r USING (owner_id, id, kind)
@@ -19,11 +21,13 @@ macro_rules! settings {
 }
 
 macro_rules! select {
-    () => {
+    ($ids:literal) => {
         concat!(
             "SELECT r.id, r.owner_id, r.created_at, r.updated_at,
                     v.project_id, v.title, v.layout, v.sort_order, v.board_column_field_id, v.board_swimlane,
-                    v.roadmap_start_field_id, v.roadmap_end_field_id, ",
+                    v.roadmap_start_field_id, v.roadmap_end_field_id,
+                    (SELECT ", $ids, " FROM view_visible_fields s
+                     WHERE s.owner_id=v.owner_id AND s.project_id=v.project_id AND s.view_id=v.id) AS visible_ids, ",
             settings!(),
             live!(),
             "AND",
@@ -40,8 +44,27 @@ pub(crate) const SETTINGS: &str = concat!(
     parent!(),
     "AND v.id = $3"
 );
-pub(crate) const GET: &str = concat!(select!(), "AND v.id = $3");
-pub(crate) const LIST: &str = concat!(select!(), "ORDER BY v.sort_order, v.id LIMIT $3 OFFSET $4");
+macro_rules! queries {
+    ($repo:ident, $ids:literal, $lock:literal) => {
+        impl $repo {
+            pub(super) const GET: &'static str = concat!(select!($ids), "AND v.id = $3");
+            pub(super) const LOCK_VIEW: &'static str =
+                concat!(select!($ids), "AND v.id = $3 ", $lock);
+            pub(super) const LIST: &'static str = concat!(
+                select!($ids),
+                "ORDER BY v.sort_order, v.id LIMIT $3 OFFSET $4"
+            );
+        }
+    };
+}
+
+queries!(
+    PgViewRepository,
+    "string_agg(s.field_id::text, ',')",
+    "FOR UPDATE OF r"
+);
+queries!(SqliteViewRepository, "group_concat(hex(s.field_id))", "");
+
 pub(crate) const TOTAL: &str = concat!("SELECT COUNT(*)", live!(), "HAVING", parent!());
 pub(crate) const LAST: &str = concat!("SELECT MAX(v.sort_order)", live!());
 

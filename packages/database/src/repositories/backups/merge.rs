@@ -416,6 +416,27 @@ async fn views(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> 
         });
         insert.build().execute(&mut **tx).await?;
     }
+    let visible = data
+        .views
+        .iter()
+        .flat_map(|view| {
+            view.visible_field_ids()
+                .iter()
+                .map(|field| (view.project_id(), view.id(), *field))
+        })
+        .collect::<Vec<_>>();
+    for batch in visible.chunks(BATCH) {
+        let mut insert = QueryBuilder::<Postgres>::new(
+            "INSERT INTO view_visible_fields (owner_id,project_id,view_id,field_id) ",
+        );
+        insert.push_values(batch, |mut row, &(project, view, field)| {
+            row.push_bind(owner)
+                .push_bind(project)
+                .push_bind(view)
+                .push_bind(field);
+        });
+        insert.build().execute(&mut **tx).await?;
+    }
     for batch in data.wip_limits.chunks(BATCH) {
         let mut insert = QueryBuilder::<Postgres>::new(
             "INSERT INTO board_wip_limits (owner_id,project_id,view_id,lane_kind,lane_id,max_items) ",

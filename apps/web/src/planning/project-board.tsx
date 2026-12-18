@@ -9,6 +9,7 @@ import {
 } from "@web/planning/inline-fields";
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { type OrderProps, taskPlacement, useTaskOrder } from "@web/planning/task-order";
+import { ViewFieldValue, type ViewValues } from "@web/planning/view-values";
 import { Board, LaneBoard } from "@web/workspace/board";
 import { formatDate, type Status } from "@web/workspace/model";
 import type { DragHandlers } from "@web/workspace/pointer-drag";
@@ -25,16 +26,23 @@ const priorityGroups = {
   name: ({ task }: { task: TaskDto }) => taskPriority[task.priority],
 };
 
+type FieldProps = { inline: InlineFields; projection: ViewValues };
+
 function taskCard(
   {
     archived,
     disabled,
     edit,
     inline,
-  }: Pick<OrderProps, "archived" | "disabled" | "edit"> & { inline: InlineFields },
+    projection,
+  }: Pick<OrderProps, "archived" | "disabled" | "edit"> & FieldProps,
   task: TaskDto,
   drag: DragHandlers
 ) {
+  const { values, fields, watch } = projection;
+  const row = values?.get(task.id);
+  const visible = row?.some((value) => value !== null);
+  const observation = { ref: watch, "data-view-task": watch ? task.id : undefined };
   const details = (
     <>
       <strong>{task.title}</strong>
@@ -44,28 +52,39 @@ function taskCard(
   return (
     <>
       {archived ? (
-        <div className="task-card">{details}</div>
+        <div className="task-card" {...observation}>
+          {details}
+        </div>
       ) : (
-        <>
-          <button
-            type="button"
-            className="task-card"
-            aria-haspopup="dialog"
-            disabled={disabled}
-            onClick={() => edit({ initial: task })}
-            {...drag}
-          >
-            {details}
-          </button>
-          <InlineFieldButton task={task} editor={inline} disabled={disabled} />
-        </>
+        <button
+          type="button"
+          className="task-card"
+          aria-haspopup="dialog"
+          disabled={disabled}
+          {...observation}
+          onClick={() => edit({ initial: task })}
+          {...drag}
+        >
+          {details}
+        </button>
       )}
+      {visible && fields && row && (
+        <div className="board-fields">
+          {fields.map(
+            (field, index) =>
+              row[index] !== null && (
+                <ViewFieldValue key={field.id} field={field} value={row[index]} />
+              )
+          )}
+        </div>
+      )}
+      {!archived && <InlineFieldButton task={task} editor={inline} disabled={disabled} />}
       {inline.session?.task.id === task.id && <InlineFieldEditor editor={inline} />}
     </>
   );
 }
 
-export function ProjectBoard(props: OrderProps & { laneLimit: LaneLimit; inline: InlineFields }) {
+export function ProjectBoard(props: OrderProps & { laneLimit: LaneLimit } & FieldProps) {
   const { view, tasks, archived, filtered } = props;
   const groups = view.boardSwimlane === "priority" ? priorityGroups : undefined;
   const { busy, move, notice } = useTaskOrder(props);
@@ -119,12 +138,12 @@ type ColumnCard = {
 };
 
 export function CustomColumnBoard(
-  props: Pick<OrderProps, "view" | "edit" | "archived" | "disabled" | "filtered" | "refresh"> & {
-    board: BoardColumns;
-    laneLimit: LaneLimit;
-    moveColumn: ReturnType<typeof usePlanning>["moveColumn"];
-    inline: InlineFields;
-  }
+  props: Pick<OrderProps, "view" | "edit" | "archived" | "disabled" | "filtered" | "refresh"> &
+    FieldProps & {
+      board: BoardColumns;
+      laneLimit: LaneLimit;
+      moveColumn: ReturnType<typeof usePlanning>["moveColumn"];
+    }
 ) {
   const { view, board, archived, disabled, filtered, refresh, moveColumn } = props;
   const groups = view.boardSwimlane === "priority" ? priorityGroups : undefined;

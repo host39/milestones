@@ -6,7 +6,7 @@ use crate::domains::hierarchy::services::instant;
 use crate::{
     AggregateBy, AggregateField, BoardTasks, ColumnLane, DomainError, DomainResult, Edit, NewView,
     PaginatedResult, PaginationOptions, ProjectView, RoadmapEdit, RoadmapTask, TaskMove,
-    ViewAggregates, ViewChange, ViewFilter, ViewRepository, WipLimit, WorkHeader,
+    ViewAggregates, ViewChange, ViewFilter, ViewRepository, ViewValues, WipLimit, WorkHeader,
 };
 
 pub struct ViewService {
@@ -16,6 +16,20 @@ pub struct ViewService {
 impl ViewService {
     pub fn new(views: Arc<dyn ViewRepository>) -> Self {
         Self { views }
+    }
+
+    pub async fn field_values(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        filter: ViewFilter,
+        tasks: &[Uuid],
+    ) -> DomainResult<(i64, ViewValues)> {
+        ViewValues::check_size(tasks.len(), 0)?;
+        self.views
+            .field_values(owner, project, view, filter, tasks)
+            .await
     }
 
     pub async fn tasks(

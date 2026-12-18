@@ -10,8 +10,8 @@ pub use crate::domains::hierarchy::entities::{
     NewField, NewView, OptionInput, Placement, Presentation, Priority, Progress, Project,
     ProjectCounts, ProjectField, ProjectFields, ProjectHeader, ProjectStatus, ProjectView, Record,
     RoadmapEdit, RoadmapTask, Schedule, Subtask, Task, TaskDetails, TaskMove, TaskPositions,
-    TaskStatus, ViewChange, ViewLayout, ViewPatch, WeightedProgress, WipLane, WipLimit, WorkFields,
-    WorkHeader, WorkParent,
+    TaskStatus, TaskValues, ViewChange, ViewLayout, ViewPatch, ViewValues, WeightedProgress,
+    WipLane, WipLimit, WorkFields, WorkHeader, WorkParent,
 };
 
 mod aggregates;

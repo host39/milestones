@@ -15,6 +15,8 @@ mod iterations;
 mod numbers;
 #[path = "view_order/sort.rs"]
 mod sort;
+#[path = "view_order/values.rs"]
+mod values;
 #[path = "view_order/wip.rs"]
 mod wip;
 
@@ -510,6 +512,8 @@ macro_rules! verify {
         query("UPDATE project_field_options SET sort_order = NULL WHERE owner_id = $1 AND project_id = $2 AND field_id = $3 AND id = $4")
             .bind($store.owner).bind(board.project).bind(field).bind(retired).execute(&$pool).await?;
         $store.board_retired_option(board, retired).await?;
+        $store.display_values().await?;
+        $store.visibility_race().await?;
         $store.wip_counts().await?;
         $store.iteration_limits().await?;
         $store.roadmap_dates().await?;

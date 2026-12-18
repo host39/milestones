@@ -37,6 +37,7 @@ pub(crate) fn plan(
         "fieldIterations",
         "fieldValues",
         "views",
+        "viewVisibleFields",
         "viewWipLimits",
         "tasks",
         "workLinks",
@@ -67,6 +68,7 @@ pub(crate) fn plan(
     let mut draft = MergeDraft::default();
     // The schema orders work before assignments, regardless of JSON key order.
     let mut parents = BTreeMap::new();
+    let mut visible = BTreeMap::<Uuid, Vec<Uuid>>::new();
     for &(name, _) in COLLECTIONS {
         for Fields(row) in rows.remove(name).ok_or(Error::Data)? {
             // Match the API's planning input bound before search tokenization.
@@ -76,8 +78,25 @@ pub(crate) fn plan(
             {
                 return Err(Error::Limit);
             }
-            append(&mut draft, owner, name, &row, &mut parents).ok_or(Error::Data)?;
+            if name == "viewVisibleFields" {
+                let field = row["fieldId"].as_str().and_then(id).ok_or(Error::Data)?;
+                let view = row["viewId"].as_str().and_then(id).ok_or(Error::Data)?;
+                visible.entry(view).or_default().push(field);
+            } else {
+                append(&mut draft, owner, name, &row, &mut parents).ok_or(Error::Data)?;
+            }
         }
+    }
+    draft.views = draft
+        .views
+        .into_iter()
+        .map(|view| {
+            let fields = visible.remove(&view.id()).unwrap_or_default();
+            view.restore_visible_fields(fields).map_err(|_| Error::Data)
+        })
+        .collect::<Result<_, _>>()?;
+    if !visible.is_empty() {
+        return Err(Error::Data);
     }
     Ok((summary, draft.validate(owner).ok_or(Error::Data)?))
 }

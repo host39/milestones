@@ -98,6 +98,7 @@ pub(super) const COLLECTIONS: &[(&str, &[&str])] = &[
             "thenDirection",
         ],
     ),
+    ("viewVisibleFields", &["projectId", "viewId", "fieldId"]),
     (
         "viewWipLimits",
         &["projectId", "viewId", "laneKind", "laneId", "maxItems"],
@@ -326,6 +327,7 @@ impl State<'_> {
                 | "fieldIterations"
                 | "fieldValues"
                 | "viewTaskOrder"
+                | "viewVisibleFields"
                 | "viewWipLimits"
                 | "workLinks"
                 | "activity"

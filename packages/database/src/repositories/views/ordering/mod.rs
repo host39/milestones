@@ -6,6 +6,7 @@ mod aggregates;
 mod filter;
 mod sort;
 mod sql;
+mod values;
 pub(super) mod wip;
 
 use std::collections::HashMap;
@@ -113,6 +114,8 @@ macro_rules! bind_lane {
 macro_rules! ordering {
     ($name:ident, $db:ty, $work:ident, $fields:ident, $read:literal) => {
         impl $name {
+            const SNAPSHOT: &'static str = $read;
+
             // Pages and aggregates must use the same live view scope, saved
             // filter fallback and validation inside their read snapshot.
             async fn resolve_tasks(

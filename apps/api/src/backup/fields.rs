@@ -24,6 +24,8 @@ pub(super) struct FieldIndex {
     values: HashSet<(Uuid, Uuid)>,
     options: HashMap<Uuid, Uuid>,
     iterations: HashMap<Uuid, Uuid>,
+    display_views: HashMap<Uuid, Uuid>,
+    visible: HashMap<Uuid, HashSet<Uuid>>,
     boards: HashMap<Uuid, (Uuid, Option<Uuid>)>,
     limits: HashMap<Uuid, LaneKeys>,
     missing_calendar: HashSet<Uuid>,
@@ -96,6 +98,19 @@ impl FieldIndex {
                 self.fields.insert(field, (project, field_type));
             }
             "views" => self.view(row)?,
+            "viewVisibleFields" => {
+                let project = id(row["projectId"].as_str()?)?;
+                let view = id(row["viewId"].as_str()?)?;
+                let field = id(row["fieldId"].as_str()?)?;
+                let selected = self.visible.entry(view).or_default();
+                if self.display_views.get(&view) != Some(&project)
+                    || self.fields.get(&field)?.0 != project
+                    || selected.len() >= 100
+                    || !selected.insert(field)
+                {
+                    return None;
+                }
+            }
             "viewWipLimits" => self.wip(row)?,
             "tasks" => self.task(row)?,
             "workLinks" => self.link(row)?,
@@ -142,6 +157,9 @@ impl FieldIndex {
                     return None;
                 }
             }
+        }
+        if matches!(layout, "table" | "board") {
+            self.display_views.insert(id(row["id"].as_str()?)?, project);
         }
         if layout == "board" {
             let selected = match row["boardColumnFieldId"].as_str() {

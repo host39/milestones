@@ -20,6 +20,12 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
     guarded(router, openapi, COLLECTION, ITEM, TEMPLATE).await;
     conditional_writes(openapi, LIST, TEMPLATE, &["projectId", "viewId"]);
     unauthorized(&read(router, &format!("{ITEM}/roadmap-tasks"), None).await);
+    unauthorized(&read(router, &format!("{ITEM}/field-values"), None).await);
+    let values = &openapi["paths"][format!("{TEMPLATE}/field-values")]["get"];
+    assert_eq!(values["security"], json!([{"bearerAuth":[]}]));
+    for name in ["X-View-Revision", "X-Milestones-Owner"] {
+        assert!(values["responses"]["200"]["headers"][name].is_object());
+    }
     let roadmap = &openapi["paths"][format!("{TEMPLATE}/roadmap-tasks")]["get"];
     assert_eq!(roadmap["security"], json!([{"bearerAuth":[]}]));
     assert!(roadmap["responses"]["200"]["headers"]["X-View-Revision"].is_object());
@@ -45,6 +51,12 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
         let filter = &schemas[name]["properties"]["filter"];
         assert_eq!(filter["type"], "string");
         assert_eq!(filter["maxLength"], 2048);
+    }
+    for name in ["ViewDto", "PatchViewRequest"] {
+        assert_eq!(
+            schemas[name]["properties"]["visibleFieldIds"]["maxItems"],
+            100
+        );
     }
     assert_eq!(schemas["PatchViewRequest"]["minProperties"], 1);
     assert_eq!(schemas["PatchViewRequest"]["additionalProperties"], false);
@@ -81,6 +93,10 @@ pub async fn invalid(router: &Router, token: &str) {
             let reply = client.write(method, path, Some(FIRST), body).await;
             failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
         }
+    }
+    for query in ["", "?taskIds=bad", "?taskIds=", "?fieldIds=bad"] {
+        let reply = client.get(&format!("{ITEM}/field-values{query}")).await;
+        failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
     }
     let invalid = client
         .write(
@@ -278,6 +294,114 @@ async fn board_swimlane_is_conditional_view_only_and_resets_on_layout_change(poo
     assert_eq!(data(&left_board.body, "boardSwimlane"), "none");
     assert_eq!(owner.get(&board).await.body, left_board.body);
     assert_eq!(owner.get(&parent).await.headers[ETAG], FIRST);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn saved_field_selection_is_conditional_scoped_and_protects_references(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let parent = project(&owner).await;
+    let page = owner.get(&format!("{parent}/views")).await;
+    let table = format!(
+        "{parent}/views/{}",
+        page.body["items"][0]["id"].as_str().unwrap()
+    );
+    assert_eq!(page.body["items"][0]["visibleFieldIds"], json!([]));
+    let (field, created) = create_item(
+        &owner,
+        &format!("{parent}/fields"),
+        FIRST,
+        json!({"title":"Memo","type":"text"}),
+    )
+    .await;
+    let id = data(&created, "id");
+    let (_, task) = create_item(
+        &owner,
+        &format!("{parent}/tasks"),
+        SECOND,
+        json!({"title":"Card"}),
+    )
+    .await;
+    let task_id = data(&task, "id");
+    let path = format!("{table}/field-values?taskIds={task_id}");
+    let select = json!({"visibleFieldIds":[id]});
+    for ids in [
+        json!([id, id]),
+        json!(null),
+        json!([task_id]),
+        json!(["bad"]),
+    ] {
+        failure(
+            &owner
+                .write("PATCH", &table, Some(FIRST), json!({"visibleFieldIds":ids}))
+                .await,
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+        );
+    }
+    let saved = owner
+        .write("PATCH", &table, Some(FIRST), select.clone())
+        .await;
+    assert_eq!(saved.headers[ETAG], SECOND);
+    assert_eq!(saved.body["data"]["visibleFieldIds"], json!([id]));
+    assert_eq!(owner.get(&parent).await.headers[ETAG], FOURTH);
+    failure(
+        &owner.write("PATCH", &table, Some(FIRST), select).await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    failure(
+        &other.get(&path).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    failure(
+        &owner.get(&format!("{path},{task_id}")).await,
+        StatusCode::BAD_REQUEST,
+        "VALIDATION_ERROR",
+    );
+    let page = owner.get(&path).await;
+    assert_eq!(page.headers[VIEW_REVISION_HEADER], "2");
+    assert_eq!(
+        page.headers["X-Milestones-Owner"],
+        user["data"]["user"]["id"].as_str().unwrap()
+    );
+    assert_eq!(page.body["data"]["fields"][0]["id"], id);
+    assert_eq!(
+        page.body["data"]["items"],
+        json!([{"taskId":task_id,"taskRevision":"1","values":[null]}])
+    );
+    failure(
+        &owner
+            .write("DELETE", &field, Some(FIRST), json!({"taskCount":0}))
+            .await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "FIELD_IN_USE",
+    );
+    let clear = owner
+        .write("PATCH", &table, Some(SECOND), json!({"visibleFieldIds":[]}))
+        .await;
+    assert_eq!(clear.headers[ETAG], THIRD);
+    failure(
+        &owner.get(&path).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "VISIBLE_FIELDS_REQUIRED",
+    );
+    assert_eq!(
+        owner
+            .write("DELETE", &field, Some(FIRST), json!({"taskCount":0}))
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
 }
 
 #[sqlx::test(migrations = false)]

@@ -8,7 +8,7 @@ use jiff::{Timestamp, tz::Offset};
 use milestones_contracts::{
     BoardColumnValueDto, BoardSourceDto, BoardTaskDto, BoardTasksDto, DetailsResponse,
     ErrorResponse, ListResponse, MoveBoardTaskRequest, MoveTaskRequest, RoadmapDatesDto,
-    RoadmapTaskDto, TaskDto, ViewDto,
+    RoadmapTaskDto, TaskDto, TaskValuesDto, ViewDto, ViewValuesDto,
 };
 use milestones_core::{
     BoardSource, ColumnLane, ColumnValue, DomainError, DomainResult, PaginationOptions,
@@ -23,13 +23,14 @@ use uuid::Uuid;
 
 use crate::config::AppState;
 use crate::routes::input::{
-    IfMatch, Page, TaskId, ViewIds, calendar_date, record_id, task_revision,
+    IfMatch, Page, TaskId, ViewIds, calendar_date, record_id, selectors, task_revision,
 };
-use crate::routes::{field_options, tasks, views};
+use crate::routes::{OWNER_HEADER, field_options, fields, tasks, views};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list))
+        .routes(routes!(field_values))
         .routes(routes!(list_board_tasks))
         .routes(routes!(list_roadmap_tasks))
         .routes(routes!(move_task))
@@ -140,6 +141,69 @@ async fn list(
                 .collect(),
             total: page.total,
         }),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ValueSelection {
+    task_ids: String,
+    filter: Option<String>,
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/projects/{projectId}/views/{viewId}/field-values", tag = "views",
+    operation_id = "listViewFieldValues",
+    security(("bearerAuth" = [])),
+    params(("projectId" = String, Path, format = "uuid"),
+        ("viewId" = String, Path, format = "uuid"),
+        ("taskIds" = String, Query, description = "1 to 50 distinct comma-separated UUIDv7 IDs. Task count times visible field count must be at most 400."),
+        ("filter" = Option<String>, Query, description = "Omit for the saved filter or send an empty value for all tasks.")),
+    responses(
+        (status = 200, description = "Display values for the requested live top-level tasks within the effective Table or Board filter. Inaccessible and nonmatching IDs are omitted.", body = DetailsResponse<ViewValuesDto>,
+            headers(("X-View-Revision" = String), ("X-Milestones-Owner" = String))),
+        (status = 400, description = "Invalid IDs, filter or batch size", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "View not found", body = ErrorResponse),
+        (status = 422, description = "Table or Board with visible fields required", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn field_values(
+    State(state): State<AppState>,
+    caller: Caller,
+    ids: ViewIds,
+    query: Result<Query<ValueSelection>, QueryRejection>,
+) -> Result<impl IntoResponse, HttpError> {
+    let Query(input) =
+        query.map_err(|_| DomainError::validation("Enter task IDs and an optional filter."))?;
+    let tasks = selectors("taskIds", Some(&input.task_ids))?;
+    let today = Offset::UTC.to_datetime(Timestamp::now()).date();
+    let filter = ViewFilter::parse(input.filter.as_deref(), today)?;
+    let (revision, values) = state
+        .views
+        .field_values(caller.user_id, ids.project_id, ids.view_id, filter, &tasks)
+        .await?;
+    let data = ViewValuesDto {
+        board_field_revision: values.board_field_revision.map(|value| value.to_string()),
+        fields: values.fields.iter().map(fields::dto).collect(),
+        items: values
+            .items
+            .into_iter()
+            .map(|item| TaskValuesDto {
+                task_id: item.task_id.to_string(),
+                task_revision: item.task_revision.to_string(),
+                values: item.values,
+            })
+            .collect(),
+    };
+    Ok((
+        [
+            (VIEW_REVISION_HEADER, revision.to_string()),
+            (OWNER_HEADER, caller.user_id.to_string()),
+        ],
+        Json(DetailsResponse { data }),
     ))
 }
 

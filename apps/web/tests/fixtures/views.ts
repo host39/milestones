@@ -20,6 +20,7 @@ export function projectViews(projectId: string): ViewDto[] {
     roadmapEndFieldId: null,
     filter: "",
     sort: [],
+    visibleFieldIds: [],
     order,
     revision: "1",
     createdAt: date,
