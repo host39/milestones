@@ -339,6 +339,16 @@ async fn completion(client: &Client<'_>, project: &str, collection: &str, path: 
     let completed = client.get(project).await;
     assert_eq!(completed.headers[ETAG], THIRD);
     assert_eq!(completed.body["data"]["status"], "completed");
+    for filter in ["is:done", "status:done"] {
+        let reply = client
+            .get(&format!("/api/v1/projects?filter={filter}"))
+            .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(
+            reply.body,
+            json!({"items":[completed.body["data"]],"total":1})
+        );
+    }
     paging(client, collection, path).await;
     let reopened = client.get(project).await;
     assert_eq!(reopened.headers[ETAG], FOURTH);
@@ -395,7 +405,6 @@ async fn scopes_tasks_and_updates_project_progress(pool: DbPool) {
         router: &router,
         token: data(&root, "token"),
     };
-    batch(&owner, &other).await;
     let parent = project(&owner).await;
     let project_id = parent.rsplit('/').next().expect("project ID");
     let collection = format!("{parent}/tasks");
@@ -441,6 +450,7 @@ async fn scopes_tasks_and_updates_project_progress(pool: DbPool) {
         .await;
     assert_eq!(removed.status, StatusCode::NO_CONTENT);
     unavailable(&owner, &collection).await;
+    batch(&owner, &other).await;
 }
 
 async fn batch(owner: &Client<'_>, other: &Client<'_>) {

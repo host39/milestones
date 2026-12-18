@@ -155,3 +155,20 @@ fn only_incomplete_pending_root_markers_are_replaced() -> io::Result<()> {
     drop(directory);
     std::fs::remove_dir_all(root)
 }
+
+#[test]
+fn pending_uploads_hold_their_slots_while_resuming() {
+    let slots = Arc::default();
+    let owner = Uuid::new_v4();
+    let first = ChunkSlot::reserve(&slots, owner).unwrap();
+    let second = ChunkSlot::reserve(&slots, owner).unwrap();
+    let mut pending = vec![first, second];
+    let resuming = pending.pop().unwrap();
+    assert!(ChunkSlot::reserve(&slots, owner).is_none());
+    for _ in 2..16 {
+        pending.push(ChunkSlot::reserve(&slots, Uuid::new_v4()).unwrap());
+    }
+    assert!(ChunkSlot::reserve(&slots, Uuid::new_v4()).is_none());
+    drop(resuming);
+    assert!(ChunkSlot::reserve(&slots, owner).is_some());
+}

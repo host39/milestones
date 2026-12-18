@@ -7,6 +7,7 @@ test("attachments expose a display name and immutable upload metadata", () => {
   const file = {
     ...rename,
     id: "018d0000-0000-7000-8000-000000000001",
+    goalId: null,
     projectId: "018d0000-0000-7000-8000-000000000002",
     taskId: "018d0000-0000-7000-8000-000000000003",
     subtaskId: null,
@@ -17,6 +18,12 @@ test("attachments expose a display name and immutable upload metadata", () => {
     updatedAt: "2025-01-01T00:00:00Z",
   };
   assert.deepEqual(attachmentSchema.parse(file), file);
+  const goal = { ...file, goalId: file.projectId, projectId: null, taskId: null };
+  assert.deepEqual(attachmentSchema.parse(goal), goal);
+  for (const change of [{ goalId: null }, { taskId: file.taskId }, { subtaskId: file.taskId }]) {
+    assert.equal(attachmentSchema.safeParse({ ...goal, ...change }).success, false);
+  }
+  assert.equal(attachmentSchema.safeParse({ ...file, goalId: goal.goalId }).success, false);
   assert.deepEqual(patchAttachmentRequestSchema.parse(rename), rename);
   const storedFile = { ...file, fileName: "é".repeat(128) };
   assert.deepEqual(attachmentSchema.parse(storedFile), storedFile);

@@ -43,9 +43,13 @@ A dependency points from a blocker to a blocked project, task or subtask. An own
 
 Deleting a project, task or subtask also tombstones live dependencies in either direction on the removed items and their descendants. The entire deletion rolls back if an affected edge cannot advance its timestamp or revision.
 
-Task and subtask attachment metadata contains a pathless display name, declared media type and byte size. Reads and writes require a matching owner and live project, task or subtask path. Lists order attachments on one work item by UUID. Metadata edits advance only the attachment revision. Deleting a project, task or subtask tombstones its live attachments in the same transaction and preserves existing attachment tombstones.
+An attachment belongs to exactly one goal, task or subtask. Metadata includes a pathless display name, declared media type and byte size. Reads and writes require a matching owner and live parent path. Lists order attachments on one parent by UUID. Metadata edits advance only the attachment revision. All live files count toward the same account quota.
 
-With local storage enabled, the PostgreSQL API streams uploads to a private pending file and checks the live work path again when recording its metadata. Files are identified by owner and attachment ID. The API stores the original bytes and streams authorized downloads as binary attachments. Startup and five-minute reconciliation recover interrupted publication and remove abandoned pending files and files with confirmed tombstones. Unknown published files are retained. Goal attachments, thumbnails and resumable uploads remain in [#5](https://github.com/host39/milestones/issues/5). [Attachment storage configuration](../env.md#attachment-storage)
+Deleting a goal tombstones its live attachments in the same transaction. Linked projects detach and keep their files. Deleting a project, task or subtask tombstones attachments on the affected work. Each cascade preserves existing tombstones and rolls back if any live attachment cannot advance its timestamp or revision.
+
+With [local storage enabled](../env.md#attachment-storage), the API streams uploads to private pending files and checks the live parent again before saving metadata. Downloads stream the original bytes as binary attachments. At startup and every five minutes, reconciliation recovers interrupted uploads and removes abandoned pending files and files with confirmed tombstones. Unknown published files are retained.
+
+Full account backups with attachments include goal files and restore them under the imported goals. Project selections omit goal files even when a selected project references the goal.
 
 ## Database Baseline
 

@@ -1,18 +1,21 @@
+mod chunks;
+
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
+use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use jiff::Timestamp;
-use milestones_core::{Attachment, AttachmentFields, DomainError, WorkScope};
+use milestones_core::{AttachmentFields, AttachmentScope, DomainError};
 use milestones_database::repositories::ATTACHMENT_QUOTA_EXCEEDED;
 use milestones_middleware::HttpError;
 use multer::{Constraints, Error, Multipart, SizeLimit};
-use tokio::fs::File;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use uuid::Uuid;
 
 use crate::config::AppState;
-use crate::routes::attachments::{storage, validate_name};
+use crate::routes::attachments::upload::chunks::Chunk;
+use crate::routes::attachments::{created, storage, validate_name};
 
 const OVERHEAD: u64 = 64 * 1024;
 
@@ -44,7 +47,7 @@ fn multipart_error(error: Error) -> HttpError {
 
 async fn copy_file(
     multipart: &mut Multipart<'_>,
-    file: &mut File,
+    file: &mut (impl AsyncWrite + Unpin),
 ) -> Result<AttachmentFields, HttpError> {
     let mut field = multipart
         .next_field()
@@ -84,7 +87,7 @@ async fn receive(
     request: Request,
     boundary: String,
     limit: u64,
-    file: &mut File,
+    file: &mut (impl AsyncWrite + Unpin),
 ) -> Result<AttachmentFields, HttpError> {
     let constraints = Constraints::new().allowed_fields(vec!["file"]).size_limit(
         SizeLimit::new()
@@ -117,14 +120,15 @@ async fn receive(
 pub async fn upload(
     state: &AppState,
     owner: Uuid,
-    scope: WorkScope,
+    scope: AttachmentScope,
     request: Request,
-) -> Result<Attachment, HttpError> {
+) -> Result<Response, HttpError> {
     let (storage, metadata) = storage(state)?;
     // Only this handler consumes a raw body. Multipart enforces both limits while
     // reading frames, independently of Content-Length or the shared JSON limit.
     let limit = state.config.attachment_max_bytes;
     let headers = request.headers();
+    let chunk = Chunk::parse(headers, limit)?;
     if headers
         .get(CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
@@ -140,17 +144,48 @@ pub async fn upload(
     if boundary.is_empty() || boundary.len() > 70 {
         return Err(invalid());
     }
-    // Reject a foreign or stale work path before allocating storage. The
-    // repository verifies it again under the project lock at publication.
-    state.work.get(owner, scope.parent, scope.item_id).await?;
-    let (upload, mut file) = storage.begin(owner).await?;
-    let fields = match receive(request, boundary, limit, &mut file).await {
-        Ok(fields) => fields,
-        Err(error) => {
-            drop(file);
-            upload.discard().await;
-            return Err(error);
+    // Reject foreign paths before allocating storage. Publication rechecks under lock.
+    match scope {
+        AttachmentScope::Goal(id) => {
+            state.goals.get(owner, id).await?;
         }
+        AttachmentScope::Work(work) => {
+            state.work.get(owner, work.parent, work.item_id).await?;
+        }
+    }
+    let (upload, file, fields) = if let Some(chunk) = chunk {
+        let part = chunk
+            .append(storage, owner, scope, request, boundary)
+            .await?;
+        if part.offset < part.fields.byte_size {
+            let id = part.upload.id;
+            let offset = part.offset;
+            storage
+                .uploads
+                .lock()
+                .expect("chunk registry")
+                .insert(id, part);
+            return Ok((
+                StatusCode::NO_CONTENT,
+                [
+                    ("upload-id", id.to_string()),
+                    ("upload-offset", offset.to_string()),
+                ],
+            )
+                .into_response());
+        }
+        (part.upload, part.file, part.fields)
+    } else {
+        let (upload, mut file) = storage.begin(owner).await?;
+        let fields = match receive(request, boundary, limit, &mut file).await {
+            Ok(fields) => fields,
+            Err(error) => {
+                drop(file);
+                upload.discard().await;
+                return Err(error);
+            }
+        };
+        (upload, file, fields)
     };
     upload.sync(file).await?;
     let item = match metadata
@@ -167,5 +202,5 @@ pub async fn upload(
         Err(error) => return Err(error.with_field("fileName").into()),
     };
     upload.publish().await?;
-    Ok(item)
+    Ok(created(scope, &item).into_response())
 }

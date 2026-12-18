@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use milestones_core::{
-    AttachmentFields, AttachmentRepository, AttachmentService, AttachmentTarget, DomainError,
-    DomainResult, Edit, GoalService, PaginationOptions, ProjectFields, ProjectService, Record,
-    WorkFields, WorkParent, WorkScope, WorkService,
+    AttachmentFields, AttachmentRepository, AttachmentScope, AttachmentService, AttachmentTarget,
+    DomainError, DomainResult, Edit, GoalService, PaginationOptions, ProjectFields, ProjectService,
+    Record, WorkFields, WorkParent, WorkScope, WorkService,
 };
 use milestones_database::repositories::{
     PgAttachmentRepository, PgGoalRepository, PgProjectRepository, PgWorkRepository,
@@ -117,6 +117,89 @@ async fn state(pool: &PgPool, id: Uuid) -> sqlx::Result<(i64, Option<i64>)> {
         .bind(id)
         .fetch_one(pool)
         .await
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn goal_files_enforce_owner_type_and_atomic_deletion(pool: PgPool) -> TestResult {
+    let (owner, other) = owners(&pool).await?;
+    let goals = GoalService::new(Arc::new(PgGoalRepository::new(pool.clone())));
+    let goal = goals
+        .create(owner, None, at(1), "Garden", Default::default(), 0)
+        .await?;
+    let foreign = goals
+        .create(other, None, at(1), "Race", Default::default(), 0)
+        .await?;
+    let task = fixture(&pool, owner).await?.task;
+    let files = AttachmentService::new(Arc::new(
+        PgAttachmentRepository::new(pool.clone()).with_owner_max_bytes(Some(5)),
+    ));
+    let scope = AttachmentScope::Goal(goal.id());
+    let sized = || AttachmentFields {
+        byte_size: 5,
+        ..fields("plan")
+    };
+    let file = files.create(owner, scope, None, at(5), sized()).await?;
+    assert_eq!(file.target(), AttachmentTarget::Goal(goal.id()));
+    assert_eq!(files.get(owner, scope, file.id()).await?, file);
+    for id in [foreign.id(), task.item_id] {
+        let rejected = query("UPDATE attachments SET goal_id=$1 WHERE id=$2")
+            .bind(id)
+            .bind(file.id())
+            .execute(&pool)
+            .await
+            .unwrap_err();
+        assert!(
+            rejected
+                .as_database_error()
+                .unwrap()
+                .is_foreign_key_violation()
+        );
+        let rejected = files
+            .create(
+                owner,
+                AttachmentScope::Goal(id),
+                None,
+                at(6),
+                fields("empty"),
+            )
+            .await;
+        assert_eq!(rejected.unwrap_err().code(), "ENTITY_NOT_FOUND");
+    }
+    for sql in [
+        "UPDATE attachments SET goal_id=NULL",
+        "UPDATE attachments SET project_id=uuidv7()",
+        "UPDATE attachments SET work_id=uuidv7(),work_kind='task'",
+    ] {
+        let rejected = query(sql).execute(&pool).await.unwrap_err();
+        assert!(rejected.as_database_error().unwrap().is_check_violation());
+    }
+    let rejected = files.create(owner, task, None, at(6), sized()).await;
+    assert_eq!(rejected.unwrap_err().code(), "ATTACHMENT_QUOTA_EXCEEDED");
+    let stale = goals.delete(edit(goal.record(), 4)).await.unwrap_err();
+    assert_eq!(stale.code(), "STALE_REVISION");
+    assert_eq!(goals.get(owner, goal.id()).await?.record(), goal.record());
+    assert_eq!(files.get(owner, scope, file.id()).await?, file);
+    let (deleted, racing) = tokio::join!(
+        goals.delete(edit(goal.record(), 7)),
+        files.create(owner, scope, None, at(6), fields("concurrent"))
+    );
+    deleted?;
+    match racing {
+        Ok(item) => assert_eq!(state(&pool, item.id()).await?, (2, Some(7))),
+        Err(error) => assert_eq!(error.code(), "ENTITY_NOT_FOUND"),
+    }
+    assert_eq!(state(&pool, file.id()).await?, (2, Some(7)));
+    assert_eq!(
+        files
+            .list(owner, scope, PaginationOptions::default())
+            .await
+            .unwrap_err()
+            .code(),
+        "ENTITY_NOT_FOUND"
+    );
+    files.create(owner, task, None, at(8), sized()).await?;
+    Ok(())
 }
 
 #[sqlx::test(migrations = false)]
@@ -345,11 +428,11 @@ async fn changing_only_the_file_key_invalidates_inflight_edits(pool: PgPool) -> 
     let mut delete = original;
     delete.delete(change)?;
     for old in [rename, delete] {
-        let error = repo.save(task, change, &old).await.unwrap_err();
+        let error = repo.save(task.into(), change, &old).await.unwrap_err();
         assert_eq!(error.code(), "STALE_REVISION");
         assert_eq!(state(&pool, id).await?, (1, None));
     }
-    assert!(repo.get(other, task, id).await?.is_none());
+    assert!(repo.get(other, task.into(), id).await?.is_none());
     let current = files.get(owner, task, id).await?;
     assert_eq!(current.file_name(), "original");
     assert_eq!(current.file_id(), key);

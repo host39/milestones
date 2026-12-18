@@ -10,7 +10,7 @@ use milestones_contracts::{
     CreateProjectRequest, DetailsResponse, ErrorResponse, ListResponse, PatchProjectRequest,
     ProjectDto, ProjectStatusDto,
 };
-use milestones_core::{DomainError, ProjectHeader, ProjectStatus};
+use milestones_core::{DomainError, ProjectFilter, ProjectHeader, ProjectStatus};
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -82,6 +82,17 @@ struct Filters {
     #[serde(default)]
     #[param(default = false)]
     archived: bool,
+    /// Use goal names, has:goal, no:goal, is:open, is:done, status, start or due.
+    /// Status values are todo, inprogress and done. Due tests the project's end date.
+    /// Dates support comparisons, presence and relative dates using the UTC calendar day.
+    /// Goal titles match exactly, including case. Quote spaces and commas in names.
+    /// Use spaces for AND, commas for OR within a field, and a leading minus for NOT.
+    /// The expression further limits the results selected by goal IDs, unassigned and archived.
+    #[param(
+        max_length = 2048,
+        example = "goal:\"Launch Plan\" is:open due:<=@today+7d"
+    )]
+    filter: Option<String>,
 }
 
 #[utoipa::path(
@@ -114,9 +125,20 @@ async fn list(
         filters.goal_ids.as_deref(),
         filters.unassigned,
     )?;
+    let filter = ProjectFilter::parse_at(
+        filters.filter.as_deref().unwrap_or_default(),
+        Timestamp::now(),
+    )
+    .map_err(DomainError::from)?;
     let page = state
         .projects
-        .list(caller.user_id, scope, filters.archived, page.options()?)
+        .list(
+            caller.user_id,
+            scope,
+            filters.archived,
+            &filter,
+            page.options()?,
+        )
         .await?;
     Ok((
         [(OWNER_HEADER, caller.user_id.to_string())],

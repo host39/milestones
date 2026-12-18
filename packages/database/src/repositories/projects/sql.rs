@@ -58,6 +58,10 @@ pub(crate) const LIVE_GOAL: &str =
     " AND EXISTS (SELECT 1 FROM records gr WHERE gr.owner_id = p.owner_id
        AND gr.id = p.goal_id AND gr.kind = 'goal' AND gr.deleted_at IS NULL)";
 
+pub(crate) const GOAL_LOOKUP: &str = "EXISTS (
+    SELECT 1 FROM goals g JOIN records gr USING (owner_id, id, kind)
+    WHERE g.owner_id = p.owner_id AND g.id = p.goal_id AND gr.deleted_at IS NULL";
+
 pub(crate) const WEIGHTED_PROGRESS: &str = concat!(
     "SELECT COALESCE(SUM(w.estimate_points) FILTER (WHERE w.status = 'done'), 0.0) AS done_points,
             COALESCE(SUM(w.estimate_points), 0.0) AS total_points

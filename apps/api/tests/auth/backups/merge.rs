@@ -304,8 +304,9 @@ async fn export(
     pool: &DbPool,
     storage: &Arc<LocalAttachments>,
     owner: &Client<'_>,
+    options: Value,
 ) -> Result<Vec<u8>, BoxError> {
-    let accepted = owner.write("POST", PATH, None, json!({})).await;
+    let accepted = owner.write("POST", PATH, None, options).await;
     assert_eq!(accepted.status, StatusCode::ACCEPTED);
     let path = accepted.headers[LOCATION].to_str()?;
     sqlx::query("UPDATE scheduled_jobs SET next_run_at=now() WHERE name='backup.export'")
@@ -689,6 +690,63 @@ async fn check_attachment_rollback(
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn only_full_backups_restore_goal_files(pool: DbPool) -> Result<(), BoxError> {
+    migrate::run(&pool).await?;
+    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
+    let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
+    let (router, user, admin) =
+        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+    let source = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let destination = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let goal = crate::projects::goal(&source).await;
+    let project = crate::projects::create(&source, &goal).await;
+    let path = format!("/api/v1/goals/{goal}/attachments");
+    let photo = upload(&source, &path, "goal.png", IMAGE).await;
+    assert_eq!(photo.status, StatusCode::CREATED);
+    let selected = export(
+        &pool,
+        &storage,
+        &source,
+        json!({"projectIds":[project_id(&project)],"includeAttachments":true}),
+    )
+    .await?;
+    let summary =
+        milestones_api::backup::preview(Cursor::new(&selected)).expect("valid selected archive");
+    assert_eq!(
+        (summary.projects, summary.goals, summary.attachments),
+        (1, 1, 0)
+    );
+    assert_eq!(ZipArchive::new(Cursor::new(selected))?.len(), 2);
+
+    let archive = export(&pool, &storage, &source, json!({})).await?;
+    let (bytes, rows) = independent(&archive, |_| {})?;
+    let file = &rows["attachments"][0];
+    assert_eq!(file["goalId"], rows["goals"][0]["id"]);
+    for key in ["projectId", "workId", "workKind"] {
+        assert_eq!(file.get(key), Some(&Value::Null));
+    }
+    let reply = merge(&destination, &bytes).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["data"]["attachments"], 1);
+    let restored = format!(
+        "/api/v1/goals/{}/attachments/{}",
+        file["goalId"].as_str().unwrap(),
+        file["id"].as_str().unwrap()
+    );
+    downloaded(&destination, &restored, IMAGE, FIRST, "goal%2Epng").await;
+    assert_eq!(source.get(&restored).await.status, StatusCode::NOT_FOUND);
+    tokio::fs::remove_dir_all(root).await?;
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn merge_preserves_records_relations_history_and_search(
     pool: DbPool,
 ) -> Result<(), BoxError> {
@@ -706,7 +764,7 @@ async fn merge_preserves_records_relations_history_and_search(
         token: data(&admin, "token"),
     };
     let original_path = fixture(&pool, &source).await;
-    let original = export(&pool, &storage, &source).await?;
+    let original = export(&pool, &storage, &source, json!({})).await?;
     let before = destination.get("/api/v1/changes").await.body;
     let audit = format!("{AUDIT}?eventType=backup.restore");
     let anonymous = request("POST", "/api/v1/backups/merge")
@@ -800,7 +858,7 @@ async fn merge_preserves_records_relations_history_and_search(
             (user_id, "failed"),
         ],
     );
-    let again = export(&pool, &storage, &destination).await?;
+    let again = export(&pool, &storage, &destination, json!({})).await?;
     let mut zip = ZipArchive::new(Cursor::new(again))?;
     let rows: Value = serde_json::from_reader(zip.by_name("data.json")?)?;
     assert_reexported_board(&rows);
@@ -971,7 +1029,7 @@ async fn files_follow_only_committed_keys_on_download_export_and_delete(
     assert_eq!(renamed.status, StatusCode::OK);
     assert!(!renamed.body.to_string().contains(&key.to_string()));
     downloaded(&owner, &path, b"new", SECOND, "fresh%2Epng").await;
-    let archive = export(&pool, &storage, &owner).await?;
+    let archive = export(&pool, &storage, &owner, json!({})).await?;
     let mut zip = ZipArchive::new(Cursor::new(archive))?;
     let rows: Value = serde_json::from_reader(zip.by_name("data.json")?)?;
     let manifest: Value = serde_json::from_reader(zip.by_name("manifest.json")?)?;
@@ -1031,7 +1089,7 @@ async fn uploads_and_both_merge_formats_share_the_live_owner_quota(
     assert_eq!(rejected.body["code"], "ATTACHMENT_QUOTA_EXCEEDED");
     assert_eq!(std::fs::read_dir(&root)?.count(), files_before);
 
-    let archive = export(&pool, &storage, &owner).await?;
+    let archive = export(&pool, &storage, &owner, json!({})).await?;
     let (zip, rows) = independent(&archive, |_| {})?;
     let file = &rows["attachments"][0];
     let id = file["id"].as_str().unwrap();

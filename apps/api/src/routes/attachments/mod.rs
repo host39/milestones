@@ -1,3 +1,4 @@
+mod preview;
 mod upload;
 
 use axum::Json;
@@ -7,13 +8,13 @@ use axum::http::StatusCode;
 use axum::http::header::{
     CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, LOCATION, X_CONTENT_TYPE_OPTIONS,
 };
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use futures_util::stream;
 use milestones_contracts::{
     AttachmentDto, DetailsResponse, ErrorResponse, ListResponse, PatchAttachmentRequest,
     attachment::UploadAttachment,
 };
-use milestones_core::{Attachment, AttachmentService, DomainError, WorkScope};
+use milestones_core::{Attachment, AttachmentScope, AttachmentService, DomainError, WorkParent};
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::io::AsyncReadExt;
@@ -24,10 +25,12 @@ use uuid::Uuid;
 use crate::LocalAttachments;
 use crate::config::AppState;
 use crate::routes::attachments::upload::upload;
-use crate::routes::input::{AttachmentId, IfMatch, Page, SubtaskIds, TaskIds};
+use crate::routes::input::{AttachmentId, IfMatch, Page, ResourceId, SubtaskIds, TaskIds};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
+        .routes(routes!(list_goal, upload_goal))
+        .routes(routes!(download_goal, rename_goal, delete_goal))
         .routes(routes!(list_task, upload_task))
         .routes(routes!(download_task, rename_task, delete_task))
         .routes(routes!(list_subtask, upload_subtask))
@@ -51,14 +54,26 @@ fn validate_name(name: &str) -> Result<(), HttpError> {
     Ok(())
 }
 
-fn dto(scope: WorkScope, item: &Attachment) -> AttachmentDto {
+fn dto(scope: AttachmentScope, item: &Attachment) -> AttachmentDto {
     let record = item.record();
-    let parent_task = scope.parent.task_id();
+    let (goal_id, project_id, task_id, subtask_id) = match scope {
+        AttachmentScope::Goal(id) => (Some(id), None, None, None),
+        AttachmentScope::Work(work) => {
+            let parent = work.parent.task_id();
+            (
+                None,
+                Some(work.parent.project_id()),
+                Some(parent.unwrap_or(work.item_id)),
+                parent.map(|_| work.item_id),
+            )
+        }
+    };
     AttachmentDto {
         id: item.id().to_string(),
-        project_id: scope.parent.project_id().to_string(),
-        task_id: parent_task.unwrap_or(scope.item_id).to_string(),
-        subtask_id: parent_task.map(|_| scope.item_id.to_string()),
+        goal_id: goal_id.map(|id| id.to_string()),
+        project_id: project_id.map(|id| id.to_string()),
+        task_id: task_id.map(|id| id.to_string()),
+        subtask_id: subtask_id.map(|id| id.to_string()),
         revision: record.revision().to_string(),
         created_at: record.created_at().to_string(),
         updated_at: record.updated_at().to_string(),
@@ -68,14 +83,22 @@ fn dto(scope: WorkScope, item: &Attachment) -> AttachmentDto {
     }
 }
 
-fn created(data: AttachmentDto) -> impl IntoResponse {
-    let task = format!(
-        "/api/v1/projects/{}/tasks/{}",
-        data.project_id, data.task_id
-    );
-    let target = match &data.subtask_id {
-        Some(id) => format!("{task}/subtasks/{id}"),
-        None => task,
+fn created(scope: AttachmentScope, item: &Attachment) -> impl IntoResponse {
+    let data = dto(scope, item);
+    let target = match scope {
+        AttachmentScope::Goal(id) => format!("/api/v1/goals/{id}"),
+        AttachmentScope::Work(work) => match work.parent {
+            WorkParent::Project(project) => {
+                format!("/api/v1/projects/{project}/tasks/{}", work.item_id)
+            }
+            WorkParent::Task {
+                project_id,
+                task_id,
+            } => format!(
+                "/api/v1/projects/{project_id}/tasks/{task_id}/subtasks/{}",
+                work.item_id
+            ),
+        },
     };
     let location = format!("{target}/attachments/{}", data.id);
     let etag = format!("\"{}\"", data.revision);
@@ -86,15 +109,29 @@ fn created(data: AttachmentDto) -> impl IntoResponse {
     )
 }
 
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+struct Download {
+    /// Return a PNG thumbnail of a JPEG or PNG file, up to 320 pixels per side.
+    #[serde(default)]
+    #[param(default = false)]
+    thumbnail: bool,
+}
+
 async fn download(
     state: AppState,
     owner: Uuid,
-    scope: WorkScope,
+    scope: AttachmentScope,
     id: Uuid,
-) -> Result<impl IntoResponse, HttpError> {
+    options: Download,
+) -> Result<Response, HttpError> {
     let (storage, metadata) = storage(&state)?;
     let item = metadata.get(owner, scope, id).await?;
     let file = storage.read(&item).await?;
+    if options.thumbnail {
+        return preview::response(file, item.byte_size()).await;
+    }
     let bytes = stream::try_unfold(file, |mut file| async move {
         let mut buffer = Vec::with_capacity(64 * 1024);
         let count = file.read_buf(&mut buffer).await?;
@@ -113,12 +150,13 @@ async fn download(
             (ETAG, format!("\"{}\"", item.record().revision())),
         ],
         Body::from_stream(bytes),
-    ))
+    )
+        .into_response())
 }
 
-// Task and subtask routes differ only in the WorkScope extractor and OpenAPI paths.
+// All attachment routes share the same lifecycle and differ only in the parent path.
 macro_rules! attachment_routes {
-    ($ids:ident, $collection:literal, $item:literal,
+    ($ids:ident, $scope:expr, $collection:literal, $item:literal,
      $list:ident, $upload:ident, $download:ident, $rename:ident, $delete:ident,
      $($param:literal),+) => {
         #[utoipa::path(
@@ -129,7 +167,7 @@ macro_rules! attachment_routes {
                 (status = 400, description = "Invalid ID or pagination", body = ErrorResponse),
                 (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
                 (status = 403, description = "Account pending approval", body = ErrorResponse),
-                (status = 404, description = "Work item not found", body = ErrorResponse),
+                (status = 404, description = "Attachment parent not found", body = ErrorResponse),
                 (status = 500, description = "Server error", body = ErrorResponse),
                 (status = 503, description = "Storage disabled", body = ErrorResponse)
             )
@@ -141,7 +179,7 @@ macro_rules! attachment_routes {
             query: Result<Query<Page>, QueryRejection>,
         ) -> Result<Json<ListResponse<AttachmentDto>>, HttpError> {
             let Query(page) = query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
-            let scope = ids.scope();
+            let scope = ($scope)(ids);
             let (_, metadata) = storage(&state)?;
             let page = metadata.list(caller.user_id, scope, page.options()?).await?;
             Ok(Json(ListResponse {
@@ -152,14 +190,21 @@ macro_rules! attachment_routes {
 
         #[utoipa::path(
             post, path = $collection, tag = "attachments", security(("bearerAuth" = [])),
-            params($(($param = String, Path, format = "uuid")),+),
+            params($(($param = String, Path, format = "uuid"),)+
+                ("Upload-Length" = Option<u64>, Header, description = "Total file bytes for a chunked upload"),
+                ("Upload-Offset" = Option<u64>, Header, description = "Starting byte offset of this chunk, initially zero"),
+                ("Upload-Id" = Option<Uuid>, Header, description = "Session ID returned for subsequent chunks")),
             request_body(content = UploadAttachment, content_type = "multipart/form-data"),
             responses(
                 (status = 201, description = "File uploaded", body = DetailsResponse<AttachmentDto>, headers(("Location" = String), ("ETag" = String))),
+                (status = 204, description = "Chunk accepted", headers(("Upload-Id" = String), ("Upload-Offset" = u64))),
+                (status = 408, description = "Chunk timed out", body = ErrorResponse),
+                (status = 409, description = "Chunk offset or metadata mismatch", body = ErrorResponse),
+                (status = 429, description = "Too many pending uploads", body = ErrorResponse),
                 (status = 400, description = "Invalid ID or multipart upload", body = ErrorResponse),
                 (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
                 (status = 403, description = "Account pending approval", body = ErrorResponse),
-                (status = 404, description = "Work item not found", body = ErrorResponse),
+                (status = 404, description = "Attachment parent not found", body = ErrorResponse),
                 (status = 413, description = "Upload too large", body = ErrorResponse),
                 (status = 415, description = "Multipart form required", body = ErrorResponse),
                 (status = 422, description = "Attachment storage limit exceeded", body = ErrorResponse),
@@ -173,21 +218,21 @@ macro_rules! attachment_routes {
             ids: $ids,
             request: Request,
         ) -> Result<impl IntoResponse, HttpError> {
-            let scope = ids.scope();
-            let item = upload(&state, caller.user_id, scope, request).await?;
-            Ok(created(dto(scope, &item)))
+            upload(&state, caller.user_id, ($scope)(ids), request).await
         }
 
         #[utoipa::path(
             get, path = $item, tag = "attachments", security(("bearerAuth" = [])),
-            params($(($param = String, Path, format = "uuid"),)+ ("attachmentId" = String, Path, format = "uuid")),
+            params($(($param = String, Path, format = "uuid"),)+ ("attachmentId" = String, Path, format = "uuid"), Download),
             responses(
-                (status = 200, description = "Download the original bytes", body = [u8], content_type = "application/octet-stream",
+                (status = 200, description = "Original download or PNG thumbnail", content(([u8] = "application/octet-stream"), ([u8] = "image/png")),
                     headers(("ETag" = String), ("Content-Disposition" = String), ("Content-Length" = String), ("X-Content-Type-Options" = String))),
                 (status = 400, description = "Invalid ID", body = ErrorResponse),
                 (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
                 (status = 403, description = "Account pending approval", body = ErrorResponse),
                 (status = 404, description = "Attachment not found", body = ErrorResponse),
+                (status = 415, description = "Cannot safely preview this file", body = ErrorResponse),
+                (status = 429, description = "Thumbnail workers busy", body = ErrorResponse),
                 (status = 500, description = "Server error", body = ErrorResponse),
                 (status = 503, description = "Storage disabled", body = ErrorResponse)
             )
@@ -197,8 +242,10 @@ macro_rules! attachment_routes {
             caller: Caller,
             ids: $ids,
             AttachmentId(id): AttachmentId,
+            query: Result<Query<Download>, QueryRejection>,
         ) -> Result<impl IntoResponse, HttpError> {
-            download(state, caller.user_id, ids.scope(), id).await
+            let Query(options) = query.map_err(|_| DomainError::validation("Use true or false for thumbnail."))?;
+            download(state, caller.user_id, ($scope)(ids), id, options).await
         }
 
         #[utoipa::path(
@@ -229,7 +276,7 @@ macro_rules! attachment_routes {
             condition: IfMatch,
             JsonBody(input): JsonBody<PatchAttachmentRequest>,
         ) -> Result<impl IntoResponse, HttpError> {
-            let scope = ids.scope();
+            let scope = ($scope)(ids);
             let edit = condition.edit(caller.user_id, id);
             validate_name(&input.file_name)?;
             let (_, metadata) = storage(&state)?;
@@ -265,7 +312,7 @@ macro_rules! attachment_routes {
             condition: IfMatch,
         ) -> Result<StatusCode, HttpError> {
             let (storage, metadata) = storage(&state)?;
-            let file_id = metadata.delete(ids.scope(), condition.edit(caller.user_id, id)).await?;
+            let file_id = metadata.delete(($scope)(ids), condition.edit(caller.user_id, id)).await?;
             storage.remove(caller.user_id, file_id).await;
             Ok(StatusCode::NO_CONTENT)
         }
@@ -273,7 +320,21 @@ macro_rules! attachment_routes {
 }
 
 attachment_routes!(
+    ResourceId,
+    |ResourceId(id)| AttachmentScope::Goal(id),
+    "/api/v1/goals/{goalId}/attachments",
+    "/api/v1/goals/{goalId}/attachments/{attachmentId}",
+    list_goal,
+    upload_goal,
+    download_goal,
+    rename_goal,
+    delete_goal,
+    "goalId"
+);
+
+attachment_routes!(
     TaskIds,
+    |ids: TaskIds| AttachmentScope::Work(ids.scope()),
     "/api/v1/projects/{projectId}/tasks/{taskId}/attachments",
     "/api/v1/projects/{projectId}/tasks/{taskId}/attachments/{attachmentId}",
     list_task,
@@ -287,6 +348,7 @@ attachment_routes!(
 
 attachment_routes!(
     SubtaskIds,
+    |ids: SubtaskIds| AttachmentScope::Work(ids.scope()),
     "/api/v1/projects/{projectId}/tasks/{taskId}/subtasks/{subtaskId}/attachments",
     "/api/v1/projects/{projectId}/tasks/{taskId}/subtasks/{subtaskId}/attachments/{attachmentId}",
     list_subtask,

@@ -143,6 +143,7 @@ pub(super) const COLLECTIONS: &[(&str, &[&str])] = &[
     (
         "attachments",
         &[
+            "goalId",
             "projectId",
             "workId",
             "workKind",
@@ -289,7 +290,12 @@ struct State<'a> {
 
 impl State<'_> {
     fn validate_values(&mut self, name: &str, row: &BTreeMap<String, Value>) -> Option<()> {
+        let goal_file = name == "attachments" && !row["goalId"].is_null();
         for (key, value) in row {
+            if goal_file && matches!(key.as_str(), "projectId" | "workId" | "workKind") {
+                value.is_null().then_some(())?;
+                continue;
+            }
             // A remote ID is opaque text, never a local record identity.
             if key == "id" || (key.ends_with("Id") && key != "remoteId") {
                 if value.is_null()

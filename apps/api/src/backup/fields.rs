@@ -16,6 +16,7 @@ type Row = BTreeMap<String, Value>;
 
 #[derive(Default)]
 pub(super) struct FieldIndex {
+    goals: HashSet<Uuid>,
     projects: HashSet<Uuid>,
     fields: HashMap<Uuid, (Uuid, FieldType)>,
     tasks: HashMap<Uuid, Uuid>,
@@ -80,6 +81,14 @@ pub(super) fn parse_schedule(row: &Row) -> Option<Option<IterationSchedule>> {
 impl FieldIndex {
     pub(super) fn record(&mut self, collection: &str, row: &Row) -> Option<()> {
         match collection {
+            "goals" => {
+                self.goals.insert(id(row["id"].as_str()?)?);
+            }
+            "attachments" if !row["goalId"].is_null() => {
+                self.goals
+                    .contains(&id(row["goalId"].as_str()?)?)
+                    .then_some(())?;
+            }
             "projects" => {
                 self.projects.insert(id(row["id"].as_str()?)?);
             }

@@ -18,12 +18,28 @@ The API serves the bundled Swagger UI assets locally. The explorer disables the 
 Under `/api/v1`, an RSAuth bearer session scopes requests to the account. Nested routes also check the project and immediate parent. Responses use `Cache-Control: private, no-store`.
 
 - `/goals` and `/projects` provide CRUD. Use `/goals/{goalId}/project-counts` for the three project status counts and `/projects/{projectId}/progress` or `/projects/{projectId}/weighted-progress` for project progress.
+- `GET /goals` accepts `filter=goal:"Launch Plan"` for exact, case-sensitive titles.
+- `GET /projects` applies the saved-view filter syntax to the results selected by `goalId`, `goalIds`, `unassigned` and `archived`. Use `goal:"Launch Plan"`, `has:goal` or `no:goal` for goal links. Use `is:open` for Open and In Progress or `is:done` for Completed. The `status:todo,inprogress,done` values correspond to Open, In Progress and Completed. The `start` and `due` fields accept dates such as `start:>=2028-01-01`, relative dates such as `due:<=@today+7d` using the UTC calendar day, and presence checks such as `has:start` and `no:due`. Project `due` refers to its end date.
 - `/projects/{projectId}/tasks` provides task CRUD. A task's `/subtasks` collection provides leaf subtask CRUD. Its `/progress` endpoint counts immediate children.
 - `/labels` provides shared and project-scoped label CRUD. Projects list both scopes at `/available-labels`. Tasks and subtasks list, add and remove labels at `/label-assignments`.
 - `/dependencies` provides CRUD for directed edges between projects, tasks and subtasks. Both endpoints must be live and owned by the same caller.
-- Tasks and subtasks list and upload files at `/attachments`. Use `multipart/form-data` with one named `file` field. At `/attachments/{attachmentId}`, `GET` downloads the original bytes as `application/octet-stream`, `PATCH` renames the file and `DELETE` removes it. Attachment routes return `503` when [storage is disabled](./env.md#attachment-storage).
+- Goals, tasks and subtasks list and upload files at `/attachments` under the parent route, for example `/goals/{goalId}/attachments`. Goal files carry `goalId` and null project, task and subtask IDs. Task and subtask files carry a null `goalId`. Use `multipart/form-data` with one named `file` field. At `/attachments/{attachmentId}`, `GET` downloads the original bytes as `application/octet-stream`, `PATCH` renames the file and `DELETE` removes it. Attachment routes return `503` when [storage is disabled](./env.md#attachment-storage).
+
+For list filters, spaces join clauses with AND, commas join values within a field with OR, and a leading minus negates the entire clause. Quote names containing spaces or commas. Omit the expression or leave it blank to apply only the other list parameters. Unsupported and malformed expressions return `400`. The filtered total is independent of page size and offset.
 
 Send the item's strong quoted `ETag` as `If-Match` for updates and deletions, including assignment removal and attachment rename or deletion. Creating a task requires its project's current `ETag`. Creating a subtask requires its parent task's current `ETag`. Missing, malformed and stale preconditions return `428`, `400` and `412` respectively. Read the parent again after changing its child membership or progress to get its current revision.
+
+## Attachment Uploads and Previews
+
+For a single request, post one multipart `file` to the parent's attachment collection. To send a larger file in chunks, use that same route and field for each request.
+
+1. Send up to 4 MiB of file data per request. Set `Upload-Length` to the total file size in bytes and `Upload-Offset` to `0` for the first chunk. Keep the parent, filename, media type and total length unchanged throughout the upload.
+2. On `204`, include the returned `Upload-Id` and `Upload-Offset` in the next request. Send one chunk at a time. An offset or metadata conflict returns `409`. A chunk that takes over 60 seconds to receive returns `408` and can be retried at the last acknowledged offset.
+3. The final chunk returns `201` with the attachment, `Location` and `ETag`. Only completed files appear in listings and count toward the account quota. The configured file size limit applies to the whole upload.
+
+Each account can have two pending uploads, with 16 across the server. Restart an incomplete upload after a server restart or 30 minutes of inactivity. A busy server can return `429`.
+
+Use `GET` on an attachment with `?thumbnail=true` to preview a JPEG or PNG. The API returns a PNG up to 320 pixels on its longest side. Unsupported images and files that exceed decoding limits return `415`. Download the original by omitting the query parameter.
 
 ## Adding a Documented Route
 

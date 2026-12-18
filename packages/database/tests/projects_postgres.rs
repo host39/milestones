@@ -7,8 +7,8 @@ use std::sync::Arc;
 use jiff::{Timestamp, civil::date};
 use milestones_core::{
     ActivityAction, DomainResult, Edit, Goal, GoalService, PaginationOptions, Presentation,
-    ProjectCounts, ProjectFields, ProjectHeader, ProjectPatch, ProjectRepository, ProjectScope,
-    ProjectService, ProjectStatus, Record, Schedule, ViewLayout,
+    ProjectCounts, ProjectFields, ProjectFilter, ProjectHeader, ProjectPatch, ProjectRepository,
+    ProjectScope, ProjectService, ProjectStatus, Record, Schedule, ViewLayout,
 };
 use milestones_database::repositories::{PgGoalRepository, PgProjectRepository};
 use sqlx::{PgPool, query, query_as};
@@ -126,23 +126,30 @@ async fn metadata_pages_and_counts_preserve_scope_and_calendar_days(pool: PgPool
         .create(other_owner, None, at(0), None, fields("Other"))
         .await?;
     let page = PaginationOptions::default();
+    let dated = ProjectFilter::parse_at("goal:Health is:open has:start due:>@today+7d", at(0))?;
     assert_eq!(
         projects
-            .list(owner, ProjectScope::Goal(goal.id()), false, page)
+            .list(owner, ProjectScope::Goal(goal.id()), false, &dated, page)
             .await?
             .items,
         std::slice::from_ref(&active)
     );
     assert_eq!(
         projects
-            .list(owner, ProjectScope::Unassigned, false, page)
+            .list(
+                owner,
+                ProjectScope::Unassigned,
+                false,
+                &Default::default(),
+                page
+            )
             .await?
             .items,
         [unassigned]
     );
     assert_eq!(
         projects
-            .list(owner, ProjectScope::All, false, page)
+            .list(owner, ProjectScope::All, false, &Default::default(), page)
             .await?
             .total,
         2
@@ -165,7 +172,7 @@ async fn metadata_pages_and_counts_preserve_scope_and_calendar_days(pool: PgPool
         .await?;
     assert_eq!(
         projects
-            .list(owner, ProjectScope::All, true, page)
+            .list(owner, ProjectScope::All, true, &dated, page)
             .await?
             .items,
         [archived]

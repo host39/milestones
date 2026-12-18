@@ -332,7 +332,7 @@ CREATE TABLE view_task_order (
 
 CREATE INDEX view_task_order_task_idx ON view_task_order (owner_id, project_id, task_id);
 
--- File references use typed owner/project keys. File contents live outside this table.
+-- File references use typed owner/goal or owner/project keys. File contents live outside this table.
 -- Bind the local file store to this installation, including across database restores.
 CREATE TABLE attachment_storage (
   id        uuid NOT NULL,
@@ -348,22 +348,29 @@ CREATE TABLE attachments (
   ),
   id         uuid   PRIMARY KEY,
   owner_id   uuid   NOT NULL,
-  project_id uuid   NOT NULL,
-  work_id    uuid   NOT NULL,
+  goal_id    uuid,
+  project_id uuid,
+  work_id    uuid,
   kind       text   NOT NULL DEFAULT 'attachment' CHECK (kind = 'attachment'),
-  work_kind  text   NOT NULL CHECK (work_kind IN ('task', 'subtask')),
+  work_kind  text   CHECK (work_kind IN ('task', 'subtask')),
   file_name  text   NOT NULL CHECK (
     btrim(file_name) NOT IN ('', '.', '..')
     AND position('/' IN file_name) = 0 AND position(chr(92) IN file_name) = 0
     AND position(':' IN file_name) = 0
   ),
   media_type text   NOT NULL CHECK (btrim(media_type) <> ''),
+  CHECK (
+    (goal_id IS NOT NULL AND project_id IS NULL AND work_id IS NULL AND work_kind IS NULL)
+    OR (goal_id IS NULL AND project_id IS NOT NULL AND work_id IS NOT NULL AND work_kind IS NOT NULL)
+  ),
+  FOREIGN KEY (owner_id, goal_id) REFERENCES goals (owner_id, id),
   FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
   FOREIGN KEY (owner_id, project_id, work_id, work_kind)
     REFERENCES work_items (owner_id, project_id, id, kind)
 );
 
-CREATE INDEX attachments_work_idx ON attachments (owner_id, project_id, work_id, id);
+CREATE INDEX attachments_goal_idx ON attachments (owner_id, goal_id, id) WHERE goal_id IS NOT NULL;
+CREATE INDEX attachments_work_idx ON attachments (owner_id, project_id, work_id, id) WHERE work_id IS NOT NULL;
 
 CREATE TABLE labels (
   color       integer NOT NULL CHECK (color BETWEEN 0 AND 16777215),

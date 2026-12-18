@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use uuid::Uuid;
 
-use crate::{Activity, DomainResult, Edit, Goal, PaginatedResult, PaginationOptions};
+use crate::{Activity, DomainResult, Edit, Goal, GoalFilter, PaginatedResult, PaginationOptions};
 
 /// Only activity reads include tombstones. Every operation is scoped to the authorized owner's namespace.
 #[async_trait]
@@ -17,6 +17,7 @@ pub trait GoalRepository: Send + Sync {
     async fn list(
         &self,
         owner: Uuid,
+        filter: &GoalFilter,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Goal>>;
 

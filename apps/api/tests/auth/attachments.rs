@@ -26,10 +26,15 @@ const SECOND: &str = "\"2\"";
 const LIMIT: usize = 75_000;
 
 pub async fn anonymous(router: &Router, openapi: &Value) {
-    for suffix in ["", "/subtasks/{subtaskId}"] {
-        let collection = format!("{TASK}{suffix}/attachments");
+    for parent in [
+        "/api/v1/goals/{goalId}".to_owned(),
+        TASK.to_owned(),
+        format!("{TASK}/subtasks/{{subtaskId}}"),
+    ] {
+        let collection = format!("{parent}/attachments");
         let item = format!("{collection}/{{attachmentId}}");
         let path = collection
+            .replace("{goalId}", ID)
             .replace("{taskId}", ID)
             .replace("{projectId}", ID)
             .replace("{subtaskId}", ID);
@@ -241,9 +246,15 @@ async fn lifecycle(owner: &Client<'_>, other: &Client<'_>, collection: &str, sib
     let path = created_path(owner, collection, &bytes).await;
     let (_, item_id) = path.rsplit_once('/').expect("attachment ID");
     downloaded(owner, &path, &bytes, FIRST, "caf%C3%A9%2Epng").await;
+    let preview = format!("{path}?thumbnail=true");
+    assert_eq!(
+        owner.get(&preview).await.status,
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
     let rename = json!({"fileName":"new name"});
     for reply in [
         other.get(collection).await,
+        other.get(&preview).await,
         other.get(&path).await,
         upload(other, collection, "x", b"").await,
         other
@@ -334,8 +345,15 @@ async fn stores_scoped_files_and_reconciles_deletions(pool: DbPool) {
         json!({"title":"Sow"}),
     )
     .await;
+    let goal_id = crate::projects::goal(&owner).await;
+    let goal = format!("/api/v1/goals/{goal_id}");
+    let goal_files = format!("{goal}/attachments");
     let parent = format!("{task}/attachments");
     let child = format!("{leaf}/attachments");
+    invalid(&owner, &goal_files).await;
+    lifecycle(&owner, &other, &goal_files, &parent).await;
+    verify_chunks(&owner, &other, &goal_files, &parent).await;
+    verify_preview(&owner, &parent).await;
     invalid(&owner, &parent).await;
     lifecycle(&owner, &other, &parent, &child).await;
     lifecycle(&owner, &other, &child, &parent).await;
@@ -344,6 +362,14 @@ async fn stores_scoped_files_and_reconciles_deletions(pool: DbPool) {
     let second = upload(&owner, &child, "child.png", b"child").await;
     assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
     assert_eq!(second.status, StatusCode::CREATED, "{}", second.body);
+    assert_eq!(first.body["data"].get("goalId"), Some(&Value::Null));
+    let plan = upload(&owner, &goal_files, "plan.png", b"goal").await;
+    assert_eq!(plan.status, StatusCode::CREATED);
+    assert_eq!(plan.body["data"]["goalId"], goal_id);
+    for key in ["projectId", "taskId", "subtaskId"] {
+        assert_eq!(plan.body["data"].get(key), Some(&Value::Null));
+    }
+    let goal_file = format!("{goal_files}/{}", data(&plan.body, "id"));
     let task_file = format!("{parent}/{}", data(&first.body, "id"));
     let leaf_file = format!("{child}/{}", data(&second.body, "id"));
     interrupted_promotion(
@@ -354,6 +380,23 @@ async fn stores_scoped_files_and_reconciles_deletions(pool: DbPool) {
     )
     .await;
     storage.reconcile().await.expect("reconcile live files");
+    downloaded(&owner, &goal_file, b"goal", FIRST, "plan%2Epng").await;
+    assert_eq!(
+        remove(&owner, &goal, FIRST).await.status,
+        StatusCode::NO_CONTENT
+    );
+    for path in [&goal_files, &goal_file] {
+        failure(
+            &owner.get(path).await,
+            StatusCode::NOT_FOUND,
+            "ENTITY_NOT_FOUND",
+        );
+    }
+    failure(
+        &upload(&owner, &goal_files, "late", b"x").await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
     downloaded(&owner, &task_file, b"", FIRST, "empty%2Epng").await;
     downloaded(&owner, &leaf_file, b"child", FIRST, "child%2Epng").await;
     assert_eq!(
@@ -436,4 +479,94 @@ async fn refuses_a_different_database_and_retains_unknown_published_files(pool: 
         .await
         .expect("marker");
     fs::remove_dir(root).await.expect("test directory");
+}
+
+async fn verify_preview(owner: &Client<'_>, collection: &str) {
+    let mut file = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(640, 320)
+        .write_to(&mut file, image::ImageFormat::Png)
+        .unwrap();
+    let reply = upload(owner, collection, "picture.png", file.get_ref()).await;
+    assert_eq!(reply.status, StatusCode::CREATED);
+    let path = reply.headers[LOCATION].to_str().unwrap();
+    let req = request("GET", &format!("{path}?thumbnail=true"))
+        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
+        .body(Body::empty())
+        .unwrap();
+    let response = owner.router.clone().oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers();
+    assert_eq!(headers[CONTENT_TYPE], "image/png");
+    assert_eq!(headers[X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(headers[CACHE_CONTROL], "private, no-store");
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let image = image::load_from_memory(&bytes).unwrap();
+    assert_eq!((image.width(), image.height()), (320, 160));
+    assert_eq!(
+        remove(owner, path, FIRST).await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        owner.get(&format!("{path}?thumbnail=true")).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+async fn chunk(
+    client: &Client<'_>,
+    path: &str,
+    id: Option<&str>,
+    offset: u64,
+    bytes: &[u8],
+) -> Reply {
+    let mut data = part("file", bytes);
+    data.extend_from_slice(b"--boundary--\r\n");
+    let mut req = request("POST", path)
+        .header(AUTHORIZATION, format!("Bearer {}", client.token))
+        .header(CONTENT_TYPE, "multipart/form-data; boundary=boundary")
+        .header("upload-length", "6")
+        .header("upload-offset", offset);
+    if let Some(id) = id {
+        req = req.header("upload-id", id);
+    }
+    send(client.router, req.body(Body::from(data)).unwrap()).await
+}
+
+async fn verify_chunks(owner: &Client<'_>, other: &Client<'_>, path: &str, different: &str) {
+    let first = chunk(owner, path, None, 0, b"abc").await;
+    assert_eq!(first.status, StatusCode::NO_CONTENT);
+    assert_eq!(first.headers["upload-offset"], "3");
+    let id = Some(first.headers["upload-id"].to_str().unwrap());
+    assert_eq!(
+        chunk(owner, path, None, 3, b"def").await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        chunk(owner, path, id, 2, b"def").await.status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        chunk(other, path, id, 3, b"def").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        chunk(owner, different, id, 3, b"def").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        chunk(owner, path, id, 3, b"defg").await.status,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    let last = chunk(owner, path, id, 3, b"def").await;
+    assert_eq!(last.status, StatusCode::CREATED);
+    let item = last.headers[LOCATION].to_str().unwrap();
+    downloaded(owner, item, b"abcdef", FIRST, "file").await;
+    assert_eq!(
+        chunk(owner, path, id, 3, b"def").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        remove(owner, item, FIRST).await.status,
+        StatusCode::NO_CONTENT
+    );
 }

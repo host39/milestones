@@ -7,10 +7,12 @@ use utoipa::ToSchema;
 pub struct AttachmentDto {
     #[schema(format = "uuid")]
     pub id: String,
-    #[schema(format = "uuid")]
-    pub project_id: String,
-    #[schema(format = "uuid")]
-    pub task_id: String,
+    #[schema(required, format = "uuid")]
+    pub goal_id: Option<String>,
+    #[schema(required, format = "uuid")]
+    pub project_id: Option<String>,
+    #[schema(required, format = "uuid")]
+    pub task_id: Option<String>,
     #[schema(required, format = "uuid")]
     pub subtask_id: Option<String>,
     #[schema(min_length = 1)]

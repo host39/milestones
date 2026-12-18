@@ -28,12 +28,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
 fn assert_openapi(openapi: &Value) {
     let collection = &openapi["paths"][COLLECTION];
     let params = &collection["get"]["parameters"];
-    assert_eq!(params[0]["name"], "limit");
-    assert_eq!(params[0]["schema"]["default"], 25);
-    assert_eq!(params[0]["schema"]["minimum"], 1);
-    assert_eq!(params[0]["schema"]["maximum"], 100);
-    assert_eq!(params[1]["name"], "offset");
-    assert_eq!(params[1]["schema"]["default"], 0);
+    assert_list_parameters(params);
     let created = &collection["post"]["responses"]["201"]["headers"];
     assert!(created["Location"].is_object() && created["ETag"].is_object());
     let item = &openapi["paths"]["/api/v1/goals/{goalId}"];
@@ -89,6 +84,11 @@ pub async fn invalid(router: &Router, token: &str) {
             StatusCode::BAD_REQUEST,
             "VALIDATION_ERROR",
         );
+    }
+    for filter in ["status:todo", "has:goal", "goal:%22unclosed"] {
+        let reply = client.get(&format!("{COLLECTION}?filter={filter}")).await;
+        failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+        assert_eq!(reply.body["field"], "filter");
     }
     for method in ["PATCH", "DELETE"] {
         let missing = client.write(method, ITEM, None, json!({})).await;
@@ -230,13 +230,17 @@ async fn scopes_goals_and_conditional_writes_to_real_sessions(pool: DbPool) {
         other.get(COLLECTION).await.body,
         json!({"items":[],"total":0})
     );
+    assert_eq!(
+        other.get("/api/v1/goals?filter=goal:Garden").await.body,
+        json!({"items":[],"total":0})
+    );
     edits(&owner, &path).await;
     let second = owner
         .write(
             "POST",
             COLLECTION,
             None,
-            json!({"title":"Plants","order":1,"color":[1,2,3]}),
+            json!({"title":"Plants, House","order":1,"color":[1,2,3]}),
         )
         .await;
     assert_eq!(second.status, StatusCode::CREATED);
@@ -245,6 +249,21 @@ async fn scopes_goals_and_conditional_writes_to_real_sessions(pool: DbPool) {
         page.body,
         json!({"items":[owner.get(&path).await.body["data"]],"total":2})
     );
+    for (filter, items, total) in [
+        (
+            "goal:Garden,%22Plants,%20House%22&limit=1",
+            json!([second.body["data"]]),
+            2,
+        ),
+        ("goal:Garden,%22Plants,%20House%22&offset=2", json!([]), 2),
+        ("-goal:Garden", json!([second.body["data"]]), 1),
+        ("goal:garden", json!([]), 0),
+        ("goal:Plants", json!([]), 0),
+    ] {
+        let reply = owner.get(&format!("{COLLECTION}?filter={filter}")).await;
+        assert_eq!(reply.status, StatusCode::OK, "{filter}");
+        assert_eq!(reply.body, json!({"items":items,"total":total}), "{filter}");
+    }
     competing_writes(&owner, &path).await;
     let deleted = owner
         .write("DELETE", &path, Some("\"4\""), Value::Null)
@@ -296,4 +315,15 @@ async fn activity(owner: &Client<'_>, other: &Client<'_>, path: &str, user: &Val
     }
     let page = owner.get(&format!("{history}?limit=1&offset=3")).await;
     assert_eq!(page.body, json!({"items":[entries[3]],"total":5}));
+}
+
+fn assert_list_parameters(params: &Value) {
+    assert_eq!(params[0]["name"], "limit");
+    assert_eq!(params[0]["schema"]["default"], 25);
+    assert_eq!(params[0]["schema"]["minimum"], 1);
+    assert_eq!(params[0]["schema"]["maximum"], 100);
+    assert_eq!(params[1]["name"], "offset");
+    assert_eq!(params[1]["schema"]["default"], 0);
+    assert_eq!(params[2]["name"], "filter");
+    assert_eq!(params[2]["schema"]["maxLength"], 2048);
 }

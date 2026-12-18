@@ -160,6 +160,7 @@ fn verifies_actual_file_bytes_and_metadata_against_both_json_entries() {
     row["updatedAt"] = row["createdAt"].clone();
     row["projectId"] = json!(Uuid::now_v7().to_string());
     row["workId"] = json!(Uuid::now_v7().to_string());
+    row["goalId"] = Value::Null;
     row["workKind"] = json!("task");
     row["revision"] = json!("1");
     rows["attachments"] = json!([row]);
@@ -444,6 +445,7 @@ fn merge_checks_attachment_target_and_project_even_in_full_backups() {
     row["revision"] = json!("1");
     row["projectId"] = json!(key(1));
     row["workId"] = json!(key(2));
+    row["goalId"] = Value::Null;
     row["workKind"] = json!("task");
     rows["attachments"] = json!([row]);
     let check = |rows: &Value| {
@@ -452,6 +454,13 @@ fn merge_checks_attachment_target_and_project_even_in_full_backups() {
     };
     let (_, plan) = check(&rows).unwrap();
     assert_eq!(plan.data().attachments[0].1.record().owner(), owner);
+    let mut missing = rows.clone();
+    let file_row = &mut missing["attachments"][0];
+    file_row["goalId"] = json!(key(1));
+    for field in ["projectId", "workId", "workKind"] {
+        file_row[field] = Value::Null;
+    }
+    assert!(matches!(check(&missing), Err(PreviewError::Data)));
     let omitted = |m: &mut Value| m["includeAttachments"] = json!(false);
     let tampered = package(
         &rows,
@@ -475,6 +484,7 @@ fn merge_checks_attachment_target_and_project_even_in_full_backups() {
     for (field, value) in [
         ("fileId", json!(key(6))),
         ("file_id", json!(key(6))),
+        ("goalId", json!(key(1))),
         ("workKind", json!("subtask")),
         ("projectId", json!(key(5))),
         ("workId", json!(key(3))),

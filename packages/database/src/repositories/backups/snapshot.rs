@@ -180,7 +180,7 @@ const COLLECTIONS: &[(&str, &str)] = &[
         FROM attachments a JOIN records r USING (owner_id, id, kind)
         CROSS JOIN LATERAL (
             SELECT r.id, r.revision::text, r.created_at AS "createdAt", r.updated_at AS "updatedAt",
-              a.project_id AS "projectId", a.work_id AS "workId", a.work_kind AS "workKind",
+              a.goal_id AS "goalId", a.project_id AS "projectId", a.work_id AS "workId", a.work_kind AS "workKind",
               a.file_name AS name, a.media_type AS "mimeType", a.byte_size AS size
         ) item
         WHERE r.owner_id = $1 AND r.deleted_at IS NULL

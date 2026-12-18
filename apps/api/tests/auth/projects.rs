@@ -36,6 +36,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
     assert_eq!(schema("offset")["maximum"], u32::MAX);
     assert_eq!(schema("goalId")["format"], "uuid");
     assert!(schema("goalIds").is_object());
+    assert_eq!(schema("filter")["maxLength"], 2048);
     for filter in ["archived", "unassigned"] {
         assert_eq!(schema(filter)["default"], false);
     }
@@ -132,6 +133,17 @@ pub async fn invalid(router: &Router, token: &str) {
             StatusCode::BAD_REQUEST,
             "VALIDATION_ERROR",
         );
+    }
+    for filter in [
+        "label:work",
+        "has:estimate",
+        "end:2028-01-01",
+        "due:2028-02-30",
+        "goal:%22unclosed",
+    ] {
+        let reply = client.get(&format!("{COLLECTION}?filter={filter}")).await;
+        failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+        assert_eq!(reply.body["field"], "filter");
     }
     for method in ["PATCH", "DELETE"] {
         let missing = client.write(method, ITEM, None, json!({})).await;
@@ -329,7 +341,7 @@ async fn edits(client: &Client<'_>, path: &str, goal_id: &str) {
     );
     assert_eq!(
         client
-            .get(&format!("{COLLECTION}?archived=true&goalId={goal_id}"))
+            .get(&format!("{COLLECTION}?archived=true&goalId={goal_id}&filter=has:goal+is:open+status:inprogress+start:%3E%3D2028-02-29+due:2028-03-01"))
             .await
             .body,
         json!({"items":[changed.body["data"]],"total":1})
@@ -345,7 +357,7 @@ async fn clear(client: &Client<'_>, path: &str) {
     }
     assert_eq!(cleared.body["data"]["readme"], "# Crops");
     assert_eq!(
-        client.get("/api/v1/projects?unassigned=true").await.body,
+        client.get("/api/v1/projects?unassigned=true&filter=no:goal+status:todo+-due:%3C2028-03-01+no:start").await.body,
         json!({"items":[cleared.body["data"]],"total":1})
     );
     let second = client
@@ -504,8 +516,17 @@ async fn selected_goals_return_one_private_project_page(pool: DbPool) {
     for (row, path) in rows.iter().zip(expected) {
         assert_eq!(row, &owner.get(path).await.body["data"]);
     }
-    let page = owner.get(&format!("{path}&limit=1&offset=1")).await;
+    let filtered =
+        format!("{path}&filter=goal:%22No,%20match%22,%22Garden%22+-status:inprogress,done");
+    let page = owner.get(&format!("{filtered}&limit=1&offset=1")).await;
     assert_eq!(page.body, json!({"items":[all.body["items"][1]],"total":2}));
+    assert_eq!(
+        owner
+            .get(&format!("{filtered}&limit=1&offset=2"))
+            .await
+            .body,
+        json!({"items":[],"total":2})
+    );
     let archived = owner
         .write("PATCH", &two, Some(FIRST), json!({"archived":true}))
         .await;

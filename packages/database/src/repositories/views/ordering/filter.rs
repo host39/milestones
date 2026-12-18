@@ -1,21 +1,11 @@
 use jiff::civil::Date;
 use milestones_core::{
-    TaskComparison, TaskDateField, TaskDateTest, TaskFilter, TaskFilterPredicate, TaskIteration,
-    TaskNameTest,
+    TaskDateField, TaskDateTest, TaskFilter, TaskFilterPredicate, TaskIteration,
 };
 use sqlx::{Postgres, QueryBuilder};
 
+use crate::repositories::filter::{association, clauses, comparison, date as date_test};
 use crate::repositories::work::{priority, status};
-
-fn comparison(value: TaskComparison) -> &'static str {
-    match value {
-        TaskComparison::Equal => " = ",
-        TaskComparison::Less => " < ",
-        TaskComparison::LessOrEqual => " <= ",
-        TaskComparison::Greater => " > ",
-        TaskComparison::GreaterOrEqual => " >= ",
-    }
-}
 
 // Check membership without multiplying the task rows used by count and page.
 // The outer snapshot already verified the live project and task.
@@ -34,27 +24,6 @@ const GOAL: &str = "EXISTS (
     JOIN goals g ON g.owner_id = p.owner_id AND g.id = p.goal_id
     JOIN records gr ON gr.owner_id = g.owner_id AND gr.id = g.id AND gr.kind = g.kind
     WHERE p.owner_id = w.owner_id AND p.id = w.project_id AND gr.deleted_at IS NULL";
-
-fn association(
-    query: &mut QueryBuilder<Postgres>,
-    lookup: &'static str,
-    name: &'static str,
-    test: &TaskNameTest,
-) {
-    if matches!(test, TaskNameTest::Present(false)) {
-        query.push("NOT ");
-    }
-    query.push(lookup);
-    if let TaskNameTest::Any(names) = test {
-        query.push(" AND ").push(name).push(r#" COLLATE "C" IN ("#);
-        let mut list = query.separated(", ");
-        for value in names {
-            list.push_bind(value.as_str());
-        }
-        query.push(")");
-    }
-    query.push(")");
-}
 
 // Resolve the target independently for each assigned field. The cycle ordinal
 // follows its dates, so the nearest previous or next cycle can use ordinal order.
@@ -121,28 +90,12 @@ fn date(query: &mut QueryBuilder<Postgres>, field: TaskDateField, test: TaskDate
         }
     };
     let custom = matches!(field, TaskDateField::Custom(_));
-    match test {
-        TaskDateTest::Present(present) => {
-            query.push(column).push(if present || custom {
-                " IS NOT NULL"
-            } else {
-                " IS NULL"
-            });
-        }
-        TaskDateTest::Compare {
-            comparison: op,
-            date,
-        } => {
-            // NULL must be false before applying the outer NOT.
-            query
-                .push("COALESCE(")
-                .push(column)
-                .push(comparison(op))
-                .push_bind(date.to_string())
-                .push("::text::date")
-                .push(", FALSE)");
-        }
-    }
+    let test = if custom && test == TaskDateTest::Present(false) {
+        TaskDateTest::Present(true)
+    } else {
+        test
+    };
+    date_test(query, column, test);
     if custom {
         query.push(")");
     }
@@ -150,65 +103,54 @@ fn date(query: &mut QueryBuilder<Postgres>, field: TaskDateField, test: TaskDate
 
 // Only typed column and operator choices become SQL.
 pub(super) fn apply(query: &mut QueryBuilder<Postgres>, filter: &TaskFilter) {
-    for clause in filter.clauses() {
-        query.push(if clause.negated {
-            " AND NOT ("
-        } else {
-            " AND ("
-        });
-        for (index, predicate) in clause.any.iter().enumerate() {
-            if index != 0 {
-                query.push(" OR ");
+    clauses(query, filter.clauses(), |query, predicate| {
+        match *predicate {
+            TaskFilterPredicate::Label(ref test) => association(query, LABEL, "l.name", test),
+            TaskFilterPredicate::Goal(ref test) => association(query, GOAL, "g.title", test),
+            TaskFilterPredicate::Status(value) => {
+                query.push("w.status = ").push_bind(status(value));
             }
-            match *predicate {
-                TaskFilterPredicate::Label(ref test) => association(query, LABEL, "l.name", test),
-                TaskFilterPredicate::Goal(ref test) => association(query, GOAL, "g.title", test),
-                TaskFilterPredicate::Status(value) => {
-                    query.push("w.status = ").push_bind(status(value));
-                }
-                TaskFilterPredicate::Priority(value) => {
-                    query.push("w.priority = ").push_bind(priority(value));
-                }
-                TaskFilterPredicate::EstimatePresent(present) => {
-                    query.push(if present {
-                        "w.estimate_points IS NOT NULL"
-                    } else {
-                        "w.estimate_points IS NULL"
-                    });
-                }
-                TaskFilterPredicate::Estimate {
-                    comparison: operator,
-                    value,
-                } => {
-                    // An unset estimate is distinct from zero and must match
-                    // a negated comparison, just like an unset date.
-                    query
-                        .push("COALESCE(w.estimate_points")
-                        .push(comparison(operator))
-                        .push_bind(value)
-                        .push(", FALSE)");
-                }
-                TaskFilterPredicate::Number {
-                    field,
-                    comparison: operator,
-                    value,
-                } => {
-                    query
-                        .push(NUMBER_VALUE)
-                        .push_bind(field)
-                        .push(" AND v.number_value")
-                        .push(comparison(operator))
-                        .push_bind(value)
-                        .push(")");
-                }
-                TaskFilterPredicate::Iteration { relative, today } => {
-                    iteration(query, relative, today);
-                }
-                TaskFilterPredicate::Date { field, test } => {
-                    date(query, field, test);
-                }
+            TaskFilterPredicate::Priority(value) => {
+                query.push("w.priority = ").push_bind(priority(value));
+            }
+            TaskFilterPredicate::EstimatePresent(present) => {
+                query.push(if present {
+                    "w.estimate_points IS NOT NULL"
+                } else {
+                    "w.estimate_points IS NULL"
+                });
+            }
+            TaskFilterPredicate::Estimate {
+                comparison: operator,
+                value,
+            } => {
+                // An unset estimate is distinct from zero and must match
+                // a negated comparison, just like an unset date.
+                query
+                    .push("COALESCE(w.estimate_points")
+                    .push(comparison(operator))
+                    .push_bind(value)
+                    .push(", FALSE)");
+            }
+            TaskFilterPredicate::Number {
+                field,
+                comparison: operator,
+                value,
+            } => {
+                query
+                    .push(NUMBER_VALUE)
+                    .push_bind(field)
+                    .push(" AND v.number_value")
+                    .push(comparison(operator))
+                    .push_bind(value)
+                    .push(")");
+            }
+            TaskFilterPredicate::Iteration { relative, today } => {
+                iteration(query, relative, today);
+            }
+            TaskFilterPredicate::Date { field, test } => {
+                date(query, field, test);
             }
         }
-        query.push(")");
-    }
+    });
 }

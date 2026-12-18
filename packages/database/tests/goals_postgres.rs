@@ -101,6 +101,7 @@ async fn round_trips_complete_goals_and_scopes_pages_by_owner(pool: PgPool) -> T
     let page = service
         .list(
             owner,
+            &Default::default(),
             PaginationOptions {
                 limit: 2,
                 offset: 0,
@@ -112,6 +113,7 @@ async fn round_trips_complete_goals_and_scopes_pages_by_owner(pool: PgPool) -> T
     let page = service
         .list(
             owner,
+            &Default::default(),
             PaginationOptions {
                 limit: 2,
                 offset: 2,

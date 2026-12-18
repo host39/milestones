@@ -14,7 +14,9 @@ use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use milestones_core::{Attachment, AttachmentService, DomainError, DomainResult};
+use milestones_core::{
+    Attachment, AttachmentFields, AttachmentScope, AttachmentService, DomainError, DomainResult,
+};
 use milestones_database::DbPool;
 use milestones_database::repositories::{AttachmentState, PgAttachmentRepository};
 use tokio::fs::File;
@@ -24,7 +26,9 @@ use uuid::{Uuid, Variant, Version};
 pub struct LocalAttachments {
     directory: Arc<std::fs::File>,
     identity: Uuid,
-    active: Mutex<HashSet<Uuid>>,
+    active: Arc<Mutex<HashSet<Uuid>>>,
+    chunk_slots: Arc<Mutex<Vec<Uuid>>>,
+    pub(crate) uploads: Mutex<HashMap<Uuid, PartialUpload>>,
     // Serializes restore handoff against stale reconciliation decisions only.
     reconciliation: Arc<tokio::sync::Mutex<()>>,
     repository: Arc<PgAttachmentRepository>,
@@ -105,7 +109,9 @@ impl LocalAttachments {
         Ok(Self {
             directory: Arc::new(directory),
             identity,
-            active: Mutex::default(),
+            active: Arc::default(),
+            uploads: Mutex::default(),
+            chunk_slots: Arc::default(),
             reconciliation: Arc::default(),
             repository,
         })
@@ -124,7 +130,15 @@ impl LocalAttachments {
         AttachmentService::new(repository)
     }
 
-    pub(crate) async fn begin(&self, owner: Uuid) -> DomainResult<(Upload<'_>, File)> {
+    pub(crate) fn reserve_chunk_slot(&self, owner: Uuid) -> Option<ChunkSlot> {
+        self.uploads
+            .lock()
+            .expect("chunk registry")
+            .retain(|_, s| !s.expired());
+        ChunkSlot::reserve(&self.chunk_slots, owner)
+    }
+
+    pub(crate) async fn begin(&self, owner: Uuid) -> DomainResult<(Upload, File)> {
         let id = Uuid::now_v7();
         // Register before creating the directory entry, including across cancellation.
         if !self.active.lock().expect("upload registry").insert(id) {
@@ -134,7 +148,8 @@ impl LocalAttachments {
             ));
         }
         let upload = Upload {
-            storage: self,
+            directory: self.directory.clone(),
+            active: self.active.clone(),
             owner,
             id,
         };
@@ -183,6 +198,10 @@ impl LocalAttachments {
     }
 
     pub async fn reconcile(&self) -> DomainResult<()> {
+        self.uploads
+            .lock()
+            .expect("chunk registry")
+            .retain(|_, s| !s.expired());
         let guard = Arc::new(self.reconciliation.clone().lock_owned().await);
         let directory = self.directory.clone();
         let mut entries = blocking(move || directory::entries(&directory)).await?;
@@ -276,13 +295,62 @@ fn key(name: &str) -> Option<(Uuid, Uuid, bool)> {
     .then_some((owner, id, pending.is_some()))
 }
 
-pub(crate) struct Upload<'a> {
-    storage: &'a LocalAttachments,
+// Keep the reservation while a chunk is being written outside the registry.
+// Completion, expiry and cancellation all release it through Drop.
+pub(crate) struct ChunkSlot {
+    slots: Arc<Mutex<Vec<Uuid>>>,
     owner: Uuid,
+}
+
+impl ChunkSlot {
+    fn reserve(slots: &Arc<Mutex<Vec<Uuid>>>, owner: Uuid) -> Option<Self> {
+        let mut active = slots.lock().expect("chunk slots");
+        if active.len() >= 16 || active.iter().filter(|id| **id == owner).count() >= 2 {
+            return None;
+        }
+        active.push(owner);
+        Some(Self {
+            slots: Arc::clone(slots),
+            owner,
+        })
+    }
+}
+
+impl Drop for ChunkSlot {
+    fn drop(&mut self) {
+        let mut active = self.slots.lock().expect("chunk slots");
+        let index = active
+            .iter()
+            .position(|id| *id == self.owner)
+            .expect("reserved slot");
+        active.swap_remove(index);
+    }
+}
+
+pub(crate) struct PartialUpload {
+    pub _slot: ChunkSlot,
+    pub upload: Upload,
+    pub file: File,
+    pub scope: AttachmentScope,
+    pub fields: AttachmentFields,
+    pub offset: u64,
+    pub updated: std::time::Instant,
+}
+
+impl PartialUpload {
+    pub fn expired(&self) -> bool {
+        self.updated.elapsed() >= std::time::Duration::from_secs(30 * 60)
+    }
+}
+
+pub(crate) struct Upload {
+    directory: Arc<std::fs::File>,
+    active: Arc<Mutex<HashSet<Uuid>>>,
+    pub owner: Uuid,
     pub id: Uuid,
 }
 
-impl Upload<'_> {
+impl Upload {
     pub async fn sync(&self, mut file: File) -> DomainResult<()> {
         file.flush()
             .await
@@ -290,12 +358,12 @@ impl Upload<'_> {
         file.sync_all()
             .await
             .map_err(|error| DomainError::internal("api.attachments.sync.failed", error))?;
-        let directory = self.storage.directory.clone();
+        let directory = self.directory.clone();
         blocking(move || directory.sync_all()).await
     }
 
     pub async fn discard(&self) {
-        let directory = self.storage.directory.clone();
+        let directory = self.directory.clone();
         let name = format!("{}.{}.pending", self.owner, self.id);
         if blocking(move || directory::remove(&directory, &name))
             .await
@@ -306,16 +374,15 @@ impl Upload<'_> {
     }
 
     pub async fn publish(&self) -> DomainResult<()> {
-        let directory = self.storage.directory.clone();
+        let directory = self.directory.clone();
         let name = format!("{}.{}", self.owner, self.id);
         blocking(move || directory::publish(&directory, &name)).await
     }
 }
 
-impl Drop for Upload<'_> {
+impl Drop for Upload {
     fn drop(&mut self) {
-        self.storage
-            .active
+        self.active
             .lock()
             .expect("upload registry")
             .remove(&self.id);

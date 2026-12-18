@@ -8,8 +8,8 @@ mod sql;
 use async_trait::async_trait;
 use milestones_core::{
     Activity, DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts,
-    ProjectHeader, ProjectRepository, ProjectScope, ProjectStatus, ProjectView, ViewLayout,
-    WeightedProgress,
+    ProjectFilter, ProjectHeader, ProjectPredicate, ProjectRepository, ProjectScope, ProjectStatus,
+    ProjectView, ViewLayout, WeightedProgress,
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::repositories::activity::{ActivityReader, CASCADE, activity_error};
 use crate::repositories::attachments::AttachmentCascade;
 use crate::repositories::dependencies::DependencyCascade;
+use crate::repositories::filter::{association, clauses, date};
 use crate::repositories::labels::LabelCascade;
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::projects::row::{Counts, WeightedTotals};
@@ -70,6 +71,7 @@ impl PgProjectRepository {
         owner: Uuid,
         scope: &ProjectScope,
         archived: bool,
+        filter: &ProjectFilter,
     ) -> QueryBuilder<Postgres> {
         let mut query = QueryBuilder::new(select);
         query
@@ -97,6 +99,20 @@ impl PgProjectRepository {
                 values.push_unseparated(")");
             }
         }
+        clauses(
+            &mut query,
+            filter.clauses(),
+            |query, predicate| match predicate {
+                ProjectPredicate::Goal(test) => {
+                    association(query, sql::GOAL_LOOKUP, "g.title", test)
+                }
+                ProjectPredicate::Status(value) => {
+                    query.push("p.status = ").push_bind(status(*value));
+                }
+                ProjectPredicate::Start(test) => date(query, "p.start_date", *test),
+                ProjectPredicate::Due(test) => date(query, "p.end_date", *test),
+            },
+        );
         query
     }
 
@@ -220,6 +236,7 @@ impl ProjectRepository for PgProjectRepository {
         owner: Uuid,
         scope: ProjectScope,
         archived: bool,
+        filter: &ProjectFilter,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<ProjectHeader>> {
         let failed = |err| DomainError::internal("database.projects.list.failed", err);
@@ -230,12 +247,12 @@ impl ProjectRepository for PgProjectRepository {
             .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .await
             .map_err(failed)?;
-        let total: i64 = Self::list_query("SELECT COUNT(*)", owner, &scope, archived)
+        let total: i64 = Self::list_query("SELECT COUNT(*)", owner, &scope, archived, filter)
             .build_query_scalar()
             .fetch_one(&mut *tx)
             .await
             .map_err(failed)?;
-        let rows = Self::list_query(Self::LIST_COLUMNS, owner, &scope, archived)
+        let rows = Self::list_query(Self::LIST_COLUMNS, owner, &scope, archived, filter)
             .push(" ORDER BY p.id LIMIT ")
             .push_bind(i64::from(page.limit))
             .push(" OFFSET ")
