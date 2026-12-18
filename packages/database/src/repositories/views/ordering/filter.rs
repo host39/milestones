@@ -3,8 +3,7 @@ use milestones_core::{
     TaskComparison, TaskDateField, TaskDateTest, TaskFilter, TaskFilterPredicate, TaskIteration,
     TaskNameTest,
 };
-use sqlx::{Database, Encode, QueryBuilder, Type};
-use uuid::Uuid;
+use sqlx::{Postgres, QueryBuilder};
 
 use crate::repositories::work::{priority, status};
 
@@ -36,21 +35,18 @@ const GOAL: &str = "EXISTS (
     JOIN records gr ON gr.owner_id = g.owner_id AND gr.id = g.id AND gr.kind = g.kind
     WHERE p.owner_id = w.owner_id AND p.id = w.project_id AND gr.deleted_at IS NULL";
 
-fn association<DB: Database>(
-    query: &mut QueryBuilder<DB>,
+fn association(
+    query: &mut QueryBuilder<Postgres>,
     lookup: &'static str,
     name: &'static str,
-    collation: &'static str,
     test: &TaskNameTest,
-) where
-    for<'a> &'a str: Encode<'a, DB> + Type<DB>,
-{
+) {
     if matches!(test, TaskNameTest::Present(false)) {
         query.push("NOT ");
     }
     query.push(lookup);
     if let TaskNameTest::Any(names) = test {
-        query.push(" AND ").push(name).push(collation).push(" IN (");
+        query.push(" AND ").push(name).push(r#" COLLATE "C" IN ("#);
         let mut list = query.separated(", ");
         for value in names {
             list.push_bind(value.as_str());
@@ -62,14 +58,7 @@ fn association<DB: Database>(
 
 // Resolve the target independently for each assigned field. The cycle ordinal
 // follows its dates, so the nearest previous or next cycle can use ordinal order.
-fn iteration<DB: Database>(
-    query: &mut QueryBuilder<DB>,
-    relative: TaskIteration,
-    today: Date,
-    date_cast: &'static str,
-) where
-    String: Encode<'static, DB> + Type<DB>,
-{
+fn iteration(query: &mut QueryBuilder<Postgres>, relative: TaskIteration, today: Date) {
     query.push(
         "EXISTS (
             SELECT 1 FROM task_field_values v
@@ -85,24 +74,24 @@ fn iteration<DB: Database>(
             query
                 .push(" AND i.first_date <= ")
                 .push_bind(today.to_string())
-                .push(date_cast);
+                .push("::text::date");
             query
                 .push(" AND i.last_date >= ")
                 .push_bind(today.to_string())
-                .push(date_cast);
+                .push("::text::date");
         }
         TaskIteration::Next => {
             query
                 .push(" AND i.first_date > ")
                 .push_bind(today.to_string())
-                .push(date_cast);
+                .push("::text::date");
             query.push(" ORDER BY i.ordinal ASC");
         }
         TaskIteration::Previous => {
             query
                 .push(" AND i.last_date < ")
                 .push_bind(today.to_string())
-                .push(date_cast);
+                .push("::text::date");
             query.push(" ORDER BY i.ordinal DESC");
         }
     }
@@ -119,15 +108,7 @@ const DATE_VALUE: &str = "EXISTS (
     WHERE v.owner_id = w.owner_id AND v.project_id = w.project_id
       AND v.task_id = w.id AND v.field_type = 'date' AND v.field_id = ";
 
-fn date<DB: Database>(
-    query: &mut QueryBuilder<DB>,
-    field: TaskDateField,
-    test: TaskDateTest,
-    date_cast: &'static str,
-) where
-    String: Encode<'static, DB> + Type<DB>,
-    Uuid: Encode<'static, DB> + Type<DB>,
-{
+fn date(query: &mut QueryBuilder<Postgres>, field: TaskDateField, test: TaskDateTest) {
     let column = match field {
         TaskDateField::Start => "w.start_date",
         TaskDateField::Due => "w.due_date",
@@ -158,7 +139,7 @@ fn date<DB: Database>(
                 .push(column)
                 .push(comparison(op))
                 .push_bind(date.to_string())
-                .push(date_cast)
+                .push("::text::date")
                 .push(", FALSE)");
         }
     }
@@ -167,42 +148,21 @@ fn date<DB: Database>(
     }
 }
 
-// Only typed column/operator choices become SQL. Date values are canonical ISO
-// text on both drivers, with an explicit cast for PostgreSQL's native dates.
-pub(super) fn apply<DB: Database>(
-    query: &mut QueryBuilder<DB>,
-    filter: &TaskFilter,
-    date_cast: &'static str,
-    collation: &'static str,
-) where
-    for<'a> &'a str: Encode<'a, DB> + Type<DB>,
-    String: Encode<'static, DB> + Type<DB>,
-    Uuid: Encode<'static, DB> + Type<DB>,
-    f64: Encode<'static, DB> + Type<DB>,
-{
+// Only typed column and operator choices become SQL.
+pub(super) fn apply(query: &mut QueryBuilder<Postgres>, filter: &TaskFilter) {
     for clause in filter.clauses() {
-        // A 2048-character filter can exceed SQLite's expression depth of 1000.
-        // Group alternatives in blocks of 32 under the same optional negation.
         query.push(if clause.negated {
-            " AND NOT (("
+            " AND NOT ("
         } else {
-            " AND (("
+            " AND ("
         });
         for (index, predicate) in clause.any.iter().enumerate() {
             if index != 0 {
-                query.push(if index.is_multiple_of(32) {
-                    ") OR ("
-                } else {
-                    " OR "
-                });
+                query.push(" OR ");
             }
             match *predicate {
-                TaskFilterPredicate::Label(ref test) => {
-                    association(query, LABEL, "l.name", collation, test)
-                }
-                TaskFilterPredicate::Goal(ref test) => {
-                    association(query, GOAL, "g.title", collation, test)
-                }
+                TaskFilterPredicate::Label(ref test) => association(query, LABEL, "l.name", test),
+                TaskFilterPredicate::Goal(ref test) => association(query, GOAL, "g.title", test),
                 TaskFilterPredicate::Status(value) => {
                     query.push("w.status = ").push_bind(status(value));
                 }
@@ -242,13 +202,13 @@ pub(super) fn apply<DB: Database>(
                         .push(")");
                 }
                 TaskFilterPredicate::Iteration { relative, today } => {
-                    iteration(query, relative, today, date_cast);
+                    iteration(query, relative, today);
                 }
                 TaskFilterPredicate::Date { field, test } => {
-                    date(query, field, test, date_cast);
+                    date(query, field, test);
                 }
             }
         }
-        query.push("))");
+        query.push(")");
     }
 }

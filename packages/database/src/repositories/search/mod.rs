@@ -6,7 +6,7 @@ use milestones_core::{
     DomainError, DomainResult, PaginatedResult, PaginationOptions, SearchHit, SearchQuery,
     SearchRepository, SearchTarget,
 };
-use sqlx::{Pool, Postgres, QueryBuilder, Sqlite};
+use sqlx::{PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 
 pub(crate) use crate::repositories::search::index::{SearchWriter, terms};
@@ -48,66 +48,53 @@ fn results(rows: Vec<Row>) -> DomainResult<PaginatedResult<SearchHit>> {
     Ok(PaginatedResult { items, total })
 }
 
-macro_rules! repository {
-    ($name:ident, $db:ty, $lookup:expr, $suffix:literal, $cast:literal) => {
-        #[derive(Clone, Debug)]
-        pub struct $name {
-            pool: Pool<$db>,
-        }
-
-        impl $name {
-            pub fn new(pool: Pool<$db>) -> Self {
-                Self { pool }
-            }
-        }
-
-        #[async_trait]
-        impl SearchRepository for $name {
-            async fn search(
-                &self,
-                owner: Uuid,
-                query: SearchQuery,
-                page: PaginationOptions,
-            ) -> DomainResult<PaginatedResult<SearchHit>> {
-                let mut sql = QueryBuilder::<$db>::new("WITH matched AS MATERIALIZED (");
-                for (term, prefix) in query.prefixes().iter().enumerate() {
-                    if term > 0 {
-                        sql.push(" UNION ALL ");
-                    }
-                    let mut token = String::new();
-                    index::encode(prefix, &mut token);
-                    token.push_str($suffix);
-                    sql.push(sql::SELECT)
-                        .push(term)
-                        .push($lookup)
-                        .push_bind(token)
-                        .push($cast)
-                        .push(" AND d.owner_id = ")
-                        .push_bind(owner);
-                }
-                sql.push(sql::SCORES)
-                    .push(query.prefixes().len())
-                    .push(sql::RESULTS)
-                    .push_bind(i64::from(page.limit))
-                    .push(" OFFSET ")
-                    .push_bind(i64::from(page.offset))
-                    .push(sql::PAGE);
-                let rows = sql
-                    .build_query_as::<Row>()
-                    .fetch_all(&self.pool)
-                    .await
-                    .map_err(|err| DomainError::internal("database.search.read.failed", err))?;
-                results(rows)
-            }
-        }
-    };
+#[derive(Clone, Debug)]
+pub struct PgSearchRepository {
+    pool: PgPool,
 }
 
-repository!(
-    PgSearchRepository,
-    Postgres,
-    sql::POSTGRES,
-    ":*",
-    " AS tsquery)"
-);
-repository!(SqliteSearchRepository, Sqlite, sql::SQLITE, "*", "");
+impl PgSearchRepository {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl SearchRepository for PgSearchRepository {
+    async fn search(
+        &self,
+        owner: Uuid,
+        query: SearchQuery,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<SearchHit>> {
+        let mut sql = QueryBuilder::<Postgres>::new("WITH matched AS MATERIALIZED (");
+        for (term, prefix) in query.prefixes().iter().enumerate() {
+            if term > 0 {
+                sql.push(" UNION ALL ");
+            }
+            let mut token = String::new();
+            index::encode(prefix, &mut token);
+            token.push_str(":*");
+            sql.push(sql::SELECT)
+                .push(term)
+                .push(sql::MATCH)
+                .push_bind(token)
+                .push(" AS tsquery)")
+                .push(" AND d.owner_id = ")
+                .push_bind(owner);
+        }
+        sql.push(sql::SCORES)
+            .push(query.prefixes().len())
+            .push(sql::RESULTS)
+            .push_bind(i64::from(page.limit))
+            .push(" OFFSET ")
+            .push_bind(i64::from(page.offset))
+            .push(sql::PAGE);
+        let rows = sql
+            .build_query_as::<Row>()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|err| DomainError::internal("database.search.read.failed", err))?;
+        results(rows)
+    }
+}

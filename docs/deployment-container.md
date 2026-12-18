@@ -1,47 +1,74 @@
-# Container Deployment
+# Homelab Deployment
 
-[`apps/api/Dockerfile`](../apps/api/Dockerfile) builds a non-root Debian image with the `server` and `migrate` binaries and the compiled web app. The server serves the web app and the PostgreSQL-backed API on the same port.
+Use Docker Compose v2 on a Linux host. The [image](../apps/api/Dockerfile) uses a scratch runtime. One non-root Rust binary serves the bundled web app and API. [Compose](../compose.self-host.postgres.yml) keeps PostgreSQL and attachments on separate local volumes.
 
-## Build
+## First Start
 
-From the repository root:
-
-```bash
-docker build -f apps/api/Dockerfile -t milestones-api .
-```
-
-## Run
-
-Run the migrate binary as a one-off task before starting the API. It applies the RSAuth schema before the Milestones migrations. The API must connect to PostgreSQL and verify the RSAuth schema before it can listen for requests.
+Build the image from the repository root. Store the environment file outside the checkout.
 
 ```bash
-docker run --rm --env-file api.env milestones-api migrate
+docker build -f apps/api/Dockerfile -t milestones-api:self-host .
+mkdir -p -m 700 "$HOME/.config/milestones"
 ```
+
+If you supply all four secrets in `~/.config/milestones/.env`, skip `setup`. Otherwise, run it once. It creates the file with mode `0600` or appends missing keys to a private file. Omit keys you want generated. Existing entries, including empty values, are left untouched.
 
 ```bash
-docker run -d --env-file api.env -p 127.0.0.1:3000:3000 milestones-api
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+  -v "$HOME/.config/milestones:/config" -w /config milestones-api:self-host setup
 ```
 
-The image sets `HOST=0.0.0.0` and `PORT=3000`. In production set `ENVIRONMENT=production` and inject `DB_PASSWORD`, `AUTH_NAME_KEY`, `AUTH_OPAQUE_SETUP`, and `AUTH_SETUP_TOKEN` from your secret store. See [Environment Variables](./env.md) for first-administrator setup and proxy configuration.
+Open `~/.config/milestones/.env` in a private editor. Add `WEB_ORIGIN=https://milestones.example.com` using your public origin. Keep these values private.
 
-The [PostgreSQL Compose example](../compose.self-host.postgres.yml) prepares an attachment volume, applies migrations, and starts the server. Supply the production secrets and `WEB_ORIGIN` in the shell or through a Compose environment file, then run `docker compose -f compose.self-host.postgres.yml up -d --build`.
-
-Set `WEB_ORIGIN` to the exact public HTTPS origin, such as `https://milestones.example.com`. Terminate HTTPS at your reverse proxy and forward requests to port `3000`. Preserve the `Origin` header and the `/web/api` prefix so the browser can sign in from that origin. The image sets `WEB_ROOT` to the bundled files at `/usr/local/share/milestones/web`.
-
-Health checks:
-
-| Probe | Path |
+| Setting | Purpose |
 | --- | --- |
-| Liveness | `GET /health` |
-| Readiness | `GET /health/ready` (`503` if PostgreSQL becomes unreachable after startup) |
+| `DB_PASSWORD` | Password for the PostgreSQL role |
+| `AUTH_NAME_KEY` | RSAuth key that encrypts display names |
+| `AUTH_OPAQUE_SETUP` | RSAuth server setup for password sign-in |
+| `AUTH_SETUP_TOKEN` | First administrator registration token |
 
-The server purges expired sessions and sign-in failure records hourly. On `SIGTERM` it stops accepting connections, finishes in-flight requests, stops the purge task and then closes the pool.
+Keep the database password and RSAuth keys stable across restarts. Store a secure copy with your backups. [Environment Variables](./env.md) lists the accepted formats.
 
-## Separate Web Hosting
+Forward that origin through your reverse proxy to `http://127.0.0.1:3000`. Terminate TLS at the proxy, preserve the `Origin` header and request paths, and disable buffering for event streams.
 
 ```bash
-pnpm install --frozen-lockfile
-PUBLIC_API_URL=https://api.example.com pnpm --filter @milestones/web build
+docker compose --env-file "$HOME/.config/milestones/.env" \
+  -f compose.self-host.postgres.yml up -d
+curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:3000/health/ready
 ```
 
-Serve `apps/web/dist` from a static host or CDN with a fallback to `index.html` for client-side routes. Forward `/web/api` from the web app's HTTPS origin to Milestones and set `WEB_ORIGIN` to that origin. If `PUBLIC_API_URL` points to a different origin, add the web hostname to `CORS_ALLOWED_ORIGINS` for public API requests.
+Open the public origin and enter `AUTH_SETUP_TOKEN` from the private file when prompted to create the first administrator. Keep registration closed for a personal installation.
+
+`GET /health` checks the process. `GET /health/ready` also checks PostgreSQL and returns HTTP 503 during a database outage. See [Environment Variables](./env.md) for the host port, upload limit and account quota.
+
+## Startup and Migrations
+
+Run `setup` only on first installation. Subsequent starts reuse the private file and volumes. With the default `AUTO_MIGRATE=true`, the server checks the embedded RSAuth and Milestones migrations against PostgreSQL and applies pending versions before listening. Incompatible migration history stops startup.
+
+For manual control, set `AUTO_MIGRATE=false` in the environment file. Run the following before starting a new version. In this mode the server checks both schemas without applying migrations.
+
+```bash
+docker compose --env-file "$HOME/.config/milestones/.env" \
+  -f compose.self-host.postgres.yml run --rm api migrate
+```
+
+## Backups and Upgrades
+
+Stop writes before taking a backup. From the repository root, run the following in a shell with enough disk space for both volumes.
+
+```bash
+milestones_compose() {
+  docker compose --env-file "$HOME/.config/milestones/.env" \
+    -f compose.self-host.postgres.yml "$@"
+}
+umask 077
+backup="$(mktemp -d "$HOME/milestones-backup.XXXXXXXX")"
+milestones_compose stop api
+milestones_compose exec -T postgres pg_dump -U milestones -Fc milestones > "$backup/database.dump"
+docker cp "$(milestones_compose ps --all -q api):/attachments/." - > "$backup/attachments.tar"
+milestones_compose start api
+```
+
+Check both commands succeeded. Keep the dump, the full attachment archive including its hidden installation marker, and the matching environment file together in encrypted storage. Test recovery on an isolated stack with the same application version. Restore both the database and attachment volume before starting the API. The server rejects a volume bound to another database.
+
+Before upgrading, keep the current image tag or Git revision and take a backup. Check the release notes for changes to the pre-1.0 migration baseline. With the new checkout, run `milestones_compose build api` and `milestones_compose stop api`. If automatic migration is disabled, run `milestones_compose run --rm api migrate`. Start the new image with `milestones_compose up -d`. Check readiness and sign in. If migrations fail, inspect `milestones_compose logs api` and preserve both volumes. Roll back using the saved version and its matching backup.

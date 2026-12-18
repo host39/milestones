@@ -1,8 +1,6 @@
 //! Goal writes reserve IDs and advance revisions in the same transaction as their fields.
-//! A future project writer must first lock both old and new live parent records in ID order.
-//! On PostgreSQL use FOR SHARE on records, which conflicts with the deletion UPDATE's
-//! NO KEY UPDATE lock. FOR KEY SHARE is insufficient. On SQLite acquire the write lock
-//! before testing the parent. Hold those locks until the project write commits.
+//! Project writers lock the old and new live goals in ID order with FOR SHARE,
+//! which conflicts with the goal tombstone's NO KEY UPDATE lock.
 
 mod row;
 
@@ -11,7 +9,7 @@ use milestones_core::{
     Activity, DomainError, DomainResult, Edit, Goal, GoalRepository, PaginatedResult,
     PaginationOptions,
 };
-use sqlx::{PgPool, SqlitePool};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::repositories::activity::{ActivityReader, activity_error};
@@ -104,163 +102,153 @@ macro_rules! bind_goal {
     }};
 }
 
-// Both drivers accept numbered $N parameters. Compile these queries once per concrete
-// pool so UUIDs bind as native PostgreSQL UUIDs or SQLite blobs without driver erasure.
-macro_rules! goal_repository {
-    ($name:ident, $pool:ty) => {
-        #[derive(Clone, Debug)]
-        pub struct $name {
-            pool: $pool,
-        }
-
-        impl $name {
-            pub fn new(pool: $pool) -> Self {
-                Self { pool }
-            }
-        }
-
-        #[async_trait]
-        impl GoalRepository for $name {
-            async fn create(&self, owner: Uuid, goal: &Goal) -> DomainResult<()> {
-                validate_create(owner, goal.record(), "goal")?;
-                let mut transaction = self.pool.begin_write(owner).await.map_err(write_error)?;
-                sqlx::query(INSERT_RECORD)
-                    .bind(goal.id())
-                    .bind(owner)
-                    .bind(goal.record().created_at().as_microsecond())
-                    .execute(&mut *transaction)
-                    .await
-                    .map_err(write_error)?;
-                bind_goal!(sqlx::query(INSERT_GOAL), owner, goal)
-                    .execute(&mut *transaction)
-                    .await
-                    .map_err(write_error)?;
-                sqlx::query(CREATED)
-                    .bind(goal.id())
-                    .bind(owner)
-                    .bind(goal.record().created_at().as_microsecond())
-                    .execute(&mut *transaction)
-                    .await
-                    .map_err(activity_error)?;
-                transaction.index_goal(goal).await?;
-                transaction.commit().await.map_err(write_error)
-            }
-
-            async fn get(&self, owner: Uuid, id: Uuid) -> DomainResult<Option<Goal>> {
-                let row = sqlx::query_as::<_, GoalRow>(GET)
-                    .bind(owner)
-                    .bind(id)
-                    .fetch_optional(&self.pool)
-                    .await
-                    .map_err(|err| DomainError::internal("database.goals.get.failed", err))?;
-                row.map(Goal::try_from).transpose()
-            }
-
-            async fn activity(
-                &self,
-                owner: Uuid,
-                id: Uuid,
-                page: PaginationOptions,
-            ) -> DomainResult<PaginatedResult<Activity>> {
-                self.pool.history(owner, id, "goal", None, page).await
-            }
-
-            async fn list(
-                &self,
-                owner: Uuid,
-                page: PaginationOptions,
-            ) -> DomainResult<PaginatedResult<Goal>> {
-                let rows = sqlx::query_as::<_, GoalRow>(LIST)
-                    .bind(owner)
-                    .bind(i64::from(page.limit))
-                    .bind(i64::from(page.offset));
-                let count = sqlx::query_scalar::<_, i64>(COUNT).bind(owner);
-                let (rows, total) =
-                    tokio::try_join!(rows.fetch_all(&self.pool), count.fetch_one(&self.pool))
-                        .map_err(|err| DomainError::internal("database.goals.list.failed", err))?;
-                Ok(PaginatedResult {
-                    items: rows
-                        .into_iter()
-                        .map(Goal::try_from)
-                        .collect::<DomainResult<_>>()?,
-                    total: u64::try_from(total).map_err(|err| {
-                        DomainError::internal("database.goals.count.invalid", err)
-                    })?,
-                })
-            }
-
-            async fn save(&self, edit: Edit, goal: &Goal) -> DomainResult<()> {
-                let record = goal.record();
-                validate_save(edit, record, "goal")?;
-                let mut transaction = self
-                    .pool
-                    .begin_write(edit.owner)
-                    .await
-                    .map_err(write_error)?;
-                let updated = sqlx::query(UPDATE_RECORD)
-                    .bind(edit.at.as_microsecond())
-                    .bind(record.deleted_at().map(|at| at.as_microsecond()))
-                    .bind(edit.owner)
-                    .bind(edit.id)
-                    .bind(edit.expected_revision)
-                    .bind(record.created_at().as_microsecond())
-                    .execute(&mut *transaction)
-                    .await
-                    .map_err(write_error)?;
-                if updated.rows_affected() != 1 {
-                    return Err(stale());
-                }
-                let updated = bind_goal!(sqlx::query(CHANGED), edit.owner, goal)
-                    .bind(record.revision())
-                    .bind(edit.at.as_microsecond())
-                    .bind(record.is_deleted())
-                    .execute(&mut *transaction)
-                    .await
-                    .map_err(activity_error)?;
-                if updated.rows_affected() != 1 {
-                    return Err(stale());
-                }
-                let updated = bind_goal!(sqlx::query(UPDATE_GOAL), edit.owner, goal)
-                    .execute(&mut *transaction)
-                    .await
-                    .map_err(write_error)?;
-                if updated.rows_affected() != 1 {
-                    return Err(stale());
-                }
-                if record.is_deleted() {
-                    let advanced = sqlx::query(ADVANCE_PROJECTS)
-                        .bind(edit.at.as_microsecond())
-                        .bind(edit.owner)
-                        .bind(edit.id)
-                        .execute(&mut *transaction)
-                        .await
-                        .map_err(write_error)?;
-                    let entries = sqlx::query(DETACHED)
-                        .bind(edit.owner)
-                        .bind(edit.id)
-                        .bind(edit.at.as_microsecond())
-                        .execute(&mut *transaction)
-                        .await
-                        .map_err(activity_error)?;
-                    if entries.rows_affected() != advanced.rows_affected() {
-                        return Err(stale());
-                    }
-                    let detached = sqlx::query(DETACH_PROJECTS)
-                        .bind(edit.owner)
-                        .bind(edit.id)
-                        .execute(&mut *transaction)
-                        .await
-                        .map_err(write_error)?;
-                    if advanced.rows_affected() != detached.rows_affected() {
-                        return Err(stale());
-                    }
-                }
-                transaction.index_goal(goal).await?;
-                transaction.commit().await.map_err(write_error)
-            }
-        }
-    };
+#[derive(Clone, Debug)]
+pub struct PgGoalRepository {
+    pool: PgPool,
 }
 
-goal_repository!(PgGoalRepository, PgPool);
-goal_repository!(SqliteGoalRepository, SqlitePool);
+impl PgGoalRepository {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl GoalRepository for PgGoalRepository {
+    async fn create(&self, owner: Uuid, goal: &Goal) -> DomainResult<()> {
+        validate_create(owner, goal.record(), "goal")?;
+        let mut transaction = self.pool.begin_write(owner).await.map_err(write_error)?;
+        sqlx::query(INSERT_RECORD)
+            .bind(goal.id())
+            .bind(owner)
+            .bind(goal.record().created_at().as_microsecond())
+            .execute(&mut *transaction)
+            .await
+            .map_err(write_error)?;
+        bind_goal!(sqlx::query(INSERT_GOAL), owner, goal)
+            .execute(&mut *transaction)
+            .await
+            .map_err(write_error)?;
+        sqlx::query(CREATED)
+            .bind(goal.id())
+            .bind(owner)
+            .bind(goal.record().created_at().as_microsecond())
+            .execute(&mut *transaction)
+            .await
+            .map_err(activity_error)?;
+        transaction.index_goal(goal).await?;
+        transaction.commit().await.map_err(write_error)
+    }
+
+    async fn get(&self, owner: Uuid, id: Uuid) -> DomainResult<Option<Goal>> {
+        let row = sqlx::query_as::<_, GoalRow>(GET)
+            .bind(owner)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|err| DomainError::internal("database.goals.get.failed", err))?;
+        row.map(Goal::try_from).transpose()
+    }
+
+    async fn activity(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<Activity>> {
+        self.pool.history(owner, id, "goal", None, page).await
+    }
+
+    async fn list(
+        &self,
+        owner: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<Goal>> {
+        let rows = sqlx::query_as::<_, GoalRow>(LIST)
+            .bind(owner)
+            .bind(i64::from(page.limit))
+            .bind(i64::from(page.offset));
+        let count = sqlx::query_scalar::<_, i64>(COUNT).bind(owner);
+        let (rows, total) =
+            tokio::try_join!(rows.fetch_all(&self.pool), count.fetch_one(&self.pool))
+                .map_err(|err| DomainError::internal("database.goals.list.failed", err))?;
+        Ok(PaginatedResult {
+            items: rows
+                .into_iter()
+                .map(Goal::try_from)
+                .collect::<DomainResult<_>>()?,
+            total: u64::try_from(total)
+                .map_err(|err| DomainError::internal("database.goals.count.invalid", err))?,
+        })
+    }
+
+    async fn save(&self, edit: Edit, goal: &Goal) -> DomainResult<()> {
+        let record = goal.record();
+        validate_save(edit, record, "goal")?;
+        let mut transaction = self
+            .pool
+            .begin_write(edit.owner)
+            .await
+            .map_err(write_error)?;
+        let updated = sqlx::query(UPDATE_RECORD)
+            .bind(edit.at.as_microsecond())
+            .bind(record.deleted_at().map(|at| at.as_microsecond()))
+            .bind(edit.owner)
+            .bind(edit.id)
+            .bind(edit.expected_revision)
+            .bind(record.created_at().as_microsecond())
+            .execute(&mut *transaction)
+            .await
+            .map_err(write_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(stale());
+        }
+        let updated = bind_goal!(sqlx::query(CHANGED), edit.owner, goal)
+            .bind(record.revision())
+            .bind(edit.at.as_microsecond())
+            .bind(record.is_deleted())
+            .execute(&mut *transaction)
+            .await
+            .map_err(activity_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(stale());
+        }
+        let updated = bind_goal!(sqlx::query(UPDATE_GOAL), edit.owner, goal)
+            .execute(&mut *transaction)
+            .await
+            .map_err(write_error)?;
+        if updated.rows_affected() != 1 {
+            return Err(stale());
+        }
+        if record.is_deleted() {
+            let advanced = sqlx::query(ADVANCE_PROJECTS)
+                .bind(edit.at.as_microsecond())
+                .bind(edit.owner)
+                .bind(edit.id)
+                .execute(&mut *transaction)
+                .await
+                .map_err(write_error)?;
+            let entries = sqlx::query(DETACHED)
+                .bind(edit.owner)
+                .bind(edit.id)
+                .bind(edit.at.as_microsecond())
+                .execute(&mut *transaction)
+                .await
+                .map_err(activity_error)?;
+            if entries.rows_affected() != advanced.rows_affected() {
+                return Err(stale());
+            }
+            let detached = sqlx::query(DETACH_PROJECTS)
+                .bind(edit.owner)
+                .bind(edit.id)
+                .execute(&mut *transaction)
+                .await
+                .map_err(write_error)?;
+            if advanced.rows_affected() != detached.rows_affected() {
+                return Err(stale());
+            }
+        }
+        transaction.index_goal(goal).await?;
+        transaction.commit().await.map_err(write_error)
+    }
+}

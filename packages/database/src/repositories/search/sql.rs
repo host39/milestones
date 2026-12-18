@@ -1,14 +1,10 @@
 // Each branch supplies one (prefix, document) match from the native index.
 pub(super) const SELECT: &str = "SELECT d.owner_id, d.id, d.kind, d.weight, ";
-pub(super) const POSTGRES: &str = " AS term FROM search_documents d
+pub(super) const MATCH: &str = " AS term FROM search_documents d
     WHERE d.words @@ CAST(";
-pub(super) const SQLITE: &str = " AS term FROM search_index
-    JOIN search_documents d ON d.doc_id = search_index.rowid
-    WHERE search_index MATCH ";
 
 // Project-local labels follow the assignment's project. The work foreign key
-// also includes that project, the owner and the task kind. CROSS JOIN keeps
-// SQLite probing the assignment index by matching label instead of scanning it.
+// also includes that project, the owner and the task kind.
 pub(super) const SCORES: &str = "), candidates AS (
     SELECT owner_id, id, kind, term, weight FROM matched WHERE kind <> 'label'
     UNION ALL

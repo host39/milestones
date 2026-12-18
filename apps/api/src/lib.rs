@@ -1,7 +1,6 @@
 //! HTTP adapter: builds the axum app from its dependencies.
 //!
-//! Entrypoints live in `src/bin/` (`server` by default, `lambda` behind the `lambda` feature) and
-//! get their dependencies from [`helpers::bootstrap::ApiContext::create`], the composition root.
+//! The server gets its dependencies from [`helpers::bootstrap::ApiContext::create`].
 //! Route handlers never wire services themselves.
 
 pub mod backup;
@@ -38,8 +37,7 @@ pub use crate::config::{AppConfig, AppState, ProviderKey};
 struct BrowserRequest;
 
 pub struct AppDependencies {
-    /// Only long-running servers can stream responses.
-    pub stream_shutdown: Option<watch::Sender<bool>>,
+    pub stream_shutdown: watch::Sender<bool>,
     pub config: AppConfig,
     pub db: DbPool,
     pub auth: RsAuth,

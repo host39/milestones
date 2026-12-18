@@ -18,7 +18,8 @@ COPY docs/brand/ docs/brand/
 COPY tsconfig.json ./
 RUN umask 022 && PUBLIC_API_URL= pnpm --filter @milestones/web build
 
-FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS build
+FROM rust:1.100.1-alpine@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0 AS build
+RUN apk add --no-cache build-base cmake perl git
 WORKDIR /app
 
 COPY .cargo/ .cargo/
@@ -28,24 +29,22 @@ COPY packages/ packages/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/app/target \
-    cargo build --release --locked -p milestones-api --bin server -p milestones-database --bin migrate \
-    && mkdir -p /out \
-    && cp target/release/server target/release/migrate /out/
+    target="$(rustc -vV | sed -n 's/^host: //p')" \
+    && RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked \
+        --target "$target" -p milestones-api --bin server \
+    && cp "target/$target/release/server" /server \
+    && ! readelf -l /server | grep -q INTERP
 
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
+# Docker copies the private directory into a fresh named volume on first use.
+RUN mkdir -p /data/attachments && chmod 0700 /data/attachments
 
-RUN groupadd --system --gid 10001 app \
-    && useradd --system --uid 10001 --gid app --no-create-home app
-
+FROM scratch
+COPY --from=build /server /server
+COPY --from=build --chown=10001:10001 /data/ /
 COPY --from=web /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=web /app/apps/web/dist/ /usr/local/share/milestones/web/
-COPY --from=build /out/ /usr/local/bin/
+COPY --from=web /app/apps/web/dist/ /web/
 
-USER app
-ENV HOST=0.0.0.0 \
-    PORT=3000 \
-    WEB_ROOT=/usr/local/share/milestones/web
+USER 10001:10001
+ENV HOST=0.0.0.0 PORT=3000 WEB_ROOT=/web
 EXPOSE 3000
-
-# Run `migrate` as a one-off task before rolling out a new version.
-CMD ["server"]
+ENTRYPOINT ["/server"]

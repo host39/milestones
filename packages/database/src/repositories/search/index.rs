@@ -3,10 +3,10 @@ use milestones_core::{
     DomainError, DomainResult, Goal, Label, ProjectHeader, Record, SearchQuery, WorkHeader,
     WorkParent, search_words,
 };
-use sqlx::{Postgres, Sqlite, Transaction};
+use sqlx::{Postgres, Transaction};
 
-// ASCII words keep the engines' different tokenizers and query grammars out
-// of matching. Hex preserves every UTF-8 prefix. No user text becomes syntax.
+// Hex preserves UTF-8 prefixes and gives the text search parser ASCII tokens
+// without query syntax.
 pub(super) fn encode(word: &str, token: &mut String) {
     const HEX: &[u8] = b"0123456789abcdef";
     token.push('x');
@@ -91,38 +91,31 @@ pub(crate) trait SearchWriter: Send {
     ) -> DomainResult<()>;
 }
 
-macro_rules! writer {
-    ($db:ty) => {
-        #[async_trait]
-        impl SearchWriter for Transaction<'_, $db> {
-            async fn index(
-                &mut self,
-                record: &Record,
-                kind: &str,
-                name: &str,
-                body: Option<&str>,
-            ) -> DomainResult<()> {
-                // The records trigger also removes documents during cascades.
-                if record.is_deleted() {
-                    return Ok(());
-                }
-                let mut query = sqlx::query(if body.is_some() { CONTENT } else { LABEL })
-                    .bind(record.owner())
-                    .bind(record.id())
-                    .bind(kind)
-                    .bind(terms(name));
-                if let Some(text) = body {
-                    query = query.bind(terms(text));
-                }
-                query
-                    .execute(&mut **self)
-                    .await
-                    .map_err(|err| DomainError::internal("database.search.index.failed", err))?;
-                Ok(())
-            }
+#[async_trait]
+impl SearchWriter for Transaction<'_, Postgres> {
+    async fn index(
+        &mut self,
+        record: &Record,
+        kind: &str,
+        name: &str,
+        body: Option<&str>,
+    ) -> DomainResult<()> {
+        // The records trigger also removes documents during cascades.
+        if record.is_deleted() {
+            return Ok(());
         }
-    };
+        let mut query = sqlx::query(if body.is_some() { CONTENT } else { LABEL })
+            .bind(record.owner())
+            .bind(record.id())
+            .bind(kind)
+            .bind(terms(name));
+        if let Some(text) = body {
+            query = query.bind(terms(text));
+        }
+        query
+            .execute(&mut **self)
+            .await
+            .map_err(|err| DomainError::internal("database.search.index.failed", err))?;
+        Ok(())
+    }
 }
-
-writer!(Postgres);
-writer!(Sqlite);

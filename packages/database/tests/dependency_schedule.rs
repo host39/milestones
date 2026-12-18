@@ -8,42 +8,13 @@ use milestones_core::{
     ProjectFields, ProjectPatch, ProjectService, Schedule, TaskDetails, WorkFields, WorkParent,
     WorkScope, WorkService,
 };
-use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
     PgDependencyRepository, PgGoalRepository, PgProjectRepository, PgWorkRepository,
-    SqliteDependencyRepository, SqliteGoalRepository, SqliteProjectRepository,
-    SqliteWorkRepository,
 };
-use sqlx::{PgPool, sqlite::SqlitePoolOptions};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::common::{TestResult, owners};
-
-#[tokio::test]
-async fn sqlite_dependency_schedule() -> TestResult {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await?;
-    SQLITE_MIGRATOR.run(&pool).await?;
-    let projects = ProjectService::new(
-        Arc::new(SqliteProjectRepository::new(pool.clone())),
-        Arc::new(GoalService::new(Arc::new(SqliteGoalRepository::new(
-            pool.clone(),
-        )))),
-    );
-    let work = WorkService::new(Arc::new(SqliteWorkRepository::new(pool.clone())));
-    let dependencies = DependencyService::new(Arc::new(SqliteDependencyRepository::new(pool)));
-    exercise(
-        &projects,
-        &work,
-        &dependencies,
-        Uuid::from_u128(1),
-        Uuid::from_u128(2),
-    )
-    .await?;
-    Ok(())
-}
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]

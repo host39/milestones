@@ -12,12 +12,9 @@ use milestones_core::{
     ProjectHeader, ProjectPatch, ProjectService, ProjectStatus, ProjectView, Record, ViewChange,
     ViewLayout, ViewPatch, ViewService,
 };
-use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
     PgFieldRepository, PgGoalRepository, PgProjectRepository, PgViewRepository,
-    SqliteFieldRepository, SqliteGoalRepository, SqliteProjectRepository, SqliteViewRepository,
 };
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{PgPool, query, query_scalar};
 use uuid::Uuid;
 
@@ -326,29 +323,21 @@ async fn competing_deletes(
 const DELETED: &str = "SELECT COUNT(*) FROM project_views JOIN records USING(owner_id,id,kind)
     WHERE project_id = $1 AND deleted_at = 7000000";
 
-#[tokio::test]
-async fn sqlite_views_are_atomic_and_scoped() -> TestResult {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(
-            SqliteConnectOptions::new()
-                .in_memory(true)
-                .foreign_keys(true),
-        )
-        .await?;
-    SQLITE_MIGRATOR.run(&pool).await?;
-    let owner = Uuid::from_u128(1);
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn views_are_atomic_and_scoped(pool: PgPool) -> TestResult {
+    let (owner, other) = owners(&pool).await?;
     let projects = ProjectService::new(
-        Arc::new(SqliteProjectRepository::new(pool.clone())),
-        Arc::new(GoalService::new(Arc::new(SqliteGoalRepository::new(
+        Arc::new(PgProjectRepository::new(pool.clone())),
+        Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
             pool.clone(),
         )))),
     );
-    let views = ViewService::new(Arc::new(SqliteViewRepository::new(pool.clone())));
-    let fields = FieldService::new(Arc::new(SqliteFieldRepository::new(pool.clone())));
-    board::verify(&projects, &views, &fields, owner, Uuid::from_u128(2)).await?;
-    roadmap::verify(&projects, &views, &fields, owner, Uuid::from_u128(2)).await?;
-    let deleted = lifecycle(&projects, &views, owner, Uuid::from_u128(2)).await?;
+    let views = ViewService::new(Arc::new(PgViewRepository::new(pool.clone())));
+    let fields = FieldService::new(Arc::new(PgFieldRepository::new(pool.clone())));
+    board::verify(&projects, &views, &fields, owner, other).await?;
+    roadmap::verify(&projects, &views, &fields, owner, other).await?;
+    let deleted = lifecycle(&projects, &views, owner, other).await?;
     assert_eq!(
         query_scalar::<_, i64>(DELETED)
             .bind(deleted)
@@ -383,8 +372,8 @@ async fn sqlite_views_are_atomic_and_scoped() -> TestResult {
         3
     );
     query(
-        "CREATE TRIGGER fail_defaults BEFORE INSERT ON project_views WHEN NEW.sort_order = 1
-        BEGIN SELECT RAISE(ABORT, 'injected failure'); END",
+        "ALTER TABLE project_views ADD CONSTRAINT fail_defaults
+         CHECK (sort_order <> 1) NOT VALID",
     )
     .execute(&pool)
     .await?;
@@ -392,31 +381,5 @@ async fn sqlite_views_are_atomic_and_scoped() -> TestResult {
     let before = count().await?;
     assert!(project(&projects, owner).await.is_err());
     assert_eq!(count().await?, before);
-    Ok(())
-}
-
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn postgres_views_serialize_concurrent_deletions(pool: PgPool) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
-    let projects = ProjectService::new(
-        Arc::new(PgProjectRepository::new(pool.clone())),
-        Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
-            pool.clone(),
-        )))),
-    );
-    let views = ViewService::new(Arc::new(PgViewRepository::new(pool.clone())));
-    let fields = FieldService::new(Arc::new(PgFieldRepository::new(pool.clone())));
-    board::verify(&projects, &views, &fields, owner, other).await?;
-    roadmap::verify(&projects, &views, &fields, owner, other).await?;
-    let deleted = lifecycle(&projects, &views, owner, other).await?;
-    assert_eq!(
-        query_scalar::<_, i64>(DELETED)
-            .bind(deleted)
-            .fetch_one(&pool)
-            .await?,
-        4
-    );
-    competing_deletes(&projects, &views, owner).await?;
     Ok(())
 }

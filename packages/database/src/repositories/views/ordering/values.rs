@@ -3,14 +3,12 @@
 use milestones_core::{
     DomainError, DomainResult, ProjectField, TaskValues, ViewFilter, ViewValues,
 };
-use sqlx::{Postgres, QueryBuilder, Sqlite};
+use sqlx::{Postgres, QueryBuilder};
 use uuid::Uuid;
 
 use crate::repositories::fields::FieldRow;
 use crate::repositories::views::ordering::read_error;
-use crate::repositories::{
-    PgFieldRepository, PgViewRepository, SqliteFieldRepository, SqliteViewRepository,
-};
+use crate::repositories::{PgFieldRepository, PgViewRepository};
 
 const FIELDS: &str = "SELECT f.id, f.owner_id, r.created_at, r.updated_at, r.revision,
         f.project_id, f.title, f.field_type, f.unit, f.sort_order
@@ -93,46 +91,78 @@ fn task_values(rows: Vec<Cell>, field_count: usize) -> DomainResult<Vec<TaskValu
     Ok(items)
 }
 
-macro_rules! projection {
-    ($repo:ident, $db:ty, $fields:ident) => {
-        impl $repo {
-            pub(in crate::repositories::views) async fn read_values(
-                &self, owner: Uuid, project: Uuid, view: Uuid, filter: ViewFilter, tasks: &[Uuid],
-            ) -> DomainResult<(i64, ViewValues)> {
-                let mut tx = self.pool.begin_with(Self::SNAPSHOT).await.map_err(read_error)?;
-                let (settings, filter) = Self::resolve_tasks(&mut tx, owner, project, view, filter).await?;
-                let fields = sqlx::query_as::<_, FieldRow>(FIELDS)
-                    .bind(owner).bind(project).bind(view)
-                    .fetch_all(&mut *tx).await.map_err(read_error)?
-                    .into_iter().map(ProjectField::try_from).collect::<DomainResult<Vec<_>>>()?;
-                if fields.is_empty() || fields.len() > 100 || settings.layout == "roadmap" {
-                    return Err(DomainError::business_rule("Select visible fields on a Table or Board.", "VISIBLE_FIELDS_REQUIRED"));
-                }
-                ViewValues::check_size(tasks.len(), fields.len())?;
-                let board_field_revision = match settings.board_column_field_id {
-                    Some(id) => Some($fields::load_field(&mut tx, owner, project, id).await?.record().revision()),
-                    None => None,
-                };
-                // Fetch one extra scalar to distinguish truncated text from exactly 160 characters.
-                let mut query = QueryBuilder::<$db>::new(
-                    "SELECT w.id AS task_id, r.revision, substr(v.text_value,1,161) AS text_value, v.number_value, ");
-                query.push(Self::VALUE_DATE).push(CELL_SOURCES).push_bind(view).push(VALUES);
-                Self::restrict_tasks(&mut query, owner, project, &filter);
-                query.push(" AND w.id IN (");
-                let mut ids = query.separated(", ");
-                for &task in tasks {
-                    ids.push_bind(task);
-                }
-                ids.push_unseparated(") ORDER BY w.id, f.sort_order, f.id");
-                let rows = query.build_query_as::<Cell>().persistent(false)
-                    .fetch_all(&mut *tx).await.map_err(read_error)?;
-                tx.commit().await.map_err(read_error)?;
-                let items = task_values(rows, fields.len())?;
-                Ok((settings.revision, ViewValues { board_field_revision, fields, items }))
-            }
+impl PgViewRepository {
+    pub(in crate::repositories::views) async fn read_values(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        filter: ViewFilter,
+        tasks: &[Uuid],
+    ) -> DomainResult<(i64, ViewValues)> {
+        let mut tx = self
+            .pool
+            .begin_with(Self::SNAPSHOT)
+            .await
+            .map_err(read_error)?;
+        let (settings, filter) = Self::resolve_tasks(&mut tx, owner, project, view, filter).await?;
+        let fields = sqlx::query_as::<_, FieldRow>(FIELDS)
+            .bind(owner)
+            .bind(project)
+            .bind(view)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(read_error)?
+            .into_iter()
+            .map(ProjectField::try_from)
+            .collect::<DomainResult<Vec<_>>>()?;
+        if fields.is_empty() || fields.len() > 100 || settings.layout == "roadmap" {
+            return Err(DomainError::business_rule(
+                "Select visible fields on a Table or Board.",
+                "VISIBLE_FIELDS_REQUIRED",
+            ));
         }
-    };
+        ViewValues::check_size(tasks.len(), fields.len())?;
+        let board_field_revision = match settings.board_column_field_id {
+            Some(id) => Some(
+                PgFieldRepository::load_field(&mut tx, owner, project, id)
+                    .await?
+                    .record()
+                    .revision(),
+            ),
+            None => None,
+        };
+        // Fetch one extra scalar to distinguish truncated text from exactly 160 characters.
+        let mut query = QueryBuilder::<Postgres>::new(
+            "SELECT w.id AS task_id, r.revision, substr(v.text_value,1,161) AS text_value, v.number_value, ",
+        );
+        query
+            .push(Self::VALUE_DATE)
+            .push(CELL_SOURCES)
+            .push_bind(view)
+            .push(VALUES);
+        Self::restrict_tasks(&mut query, owner, project, &filter);
+        query.push(" AND w.id IN (");
+        let mut ids = query.separated(", ");
+        for &task in tasks {
+            ids.push_bind(task);
+        }
+        ids.push_unseparated(") ORDER BY w.id, f.sort_order, f.id");
+        let rows = query
+            .build_query_as::<Cell>()
+            .persistent(false)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(read_error)?;
+        tx.commit().await.map_err(read_error)?;
+        let items = task_values(rows, fields.len())?;
+        Ok((
+            settings.revision,
+            ViewValues {
+                board_field_revision,
+                fields,
+                items,
+            },
+        ))
+    }
 }
-
-projection!(PgViewRepository, Postgres, PgFieldRepository);
-projection!(SqliteViewRepository, Sqlite, SqliteFieldRepository);

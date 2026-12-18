@@ -10,12 +10,10 @@ use milestones_core::{
     PaginationOptions, ProjectField, ProjectFields, ProjectHeader, ProjectPatch, ProjectService,
     Record, WorkFields, WorkParent, WorkScope, WorkService,
 };
-use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
     PgFieldRepository, PgGoalRepository, PgProjectRepository, PgWorkRepository,
-    SqliteFieldRepository, SqliteGoalRepository, SqliteProjectRepository, SqliteWorkRepository,
 };
-use sqlx::{PgPool, sqlite::SqlitePoolOptions};
+use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -278,95 +276,6 @@ const RETAINED_OPTION: &str = "SELECT o.name FROM project_field_options o
     WHERE o.field_id=$1 AND o.sort_order IS NULL AND o.id=v.option_id";
 
 const TOMBSTONE: &str = "SELECT deleted_at FROM records WHERE id=$1 AND kind='project_field'";
-
-#[tokio::test]
-async fn sqlite_fields() -> TestResult {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await?;
-    SQLITE_MIGRATOR.run(&pool).await?;
-    sqlx::query(
-        "CREATE TRIGGER fail_history BEFORE INSERT ON record_activity
-                 WHEN NEW.occurred_at = 99 BEGIN SELECT RAISE(ABORT, 'test rollback'); END",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        "CREATE TRIGGER fail_option BEFORE INSERT ON project_field_options
-         WHEN NEW.name = 'Fail' BEGIN SELECT RAISE(ABORT, 'test rollback'); END",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query("CREATE TRIGGER fail_iteration BEFORE INSERT ON project_field_iterations
-         WHEN NEW.ordinal = 2 AND NEW.duration_days = 13 BEGIN SELECT RAISE(ABORT, 'test rollback'); END").execute(&pool).await?;
-    let projects = ProjectService::new(
-        Arc::new(SqliteProjectRepository::new(pool.clone())),
-        Arc::new(GoalService::new(Arc::new(SqliteGoalRepository::new(
-            pool.clone(),
-        )))),
-    );
-    let fields = FieldService::new(Arc::new(SqliteFieldRepository::new(pool.clone())));
-    let work = WorkService::new(Arc::new(SqliteWorkRepository::new(pool.clone())));
-    values(
-        &projects,
-        &fields,
-        &work,
-        Uuid::from_u128(1),
-        Uuid::from_u128(2),
-    )
-    .await?;
-    select_fields(
-        &projects,
-        &fields,
-        &work,
-        Uuid::from_u128(1),
-        Uuid::from_u128(2),
-    )
-    .await?;
-    iterations(
-        &projects,
-        &fields,
-        &work,
-        Uuid::from_u128(1),
-        Uuid::from_u128(2),
-    )
-    .await?;
-    let converted = conversion::run(
-        &projects,
-        &fields,
-        &work,
-        Uuid::from_u128(1),
-        Uuid::from_u128(2),
-    )
-    .await?;
-    let error = sqlx::query("UPDATE project_fields SET field_type='text' WHERE id=$1")
-        .bind(converted)
-        .execute(&pool)
-        .await
-        .expect_err("typed assignments keep their field type");
-    assert!(
-        error
-            .as_database_error()
-            .is_some_and(|error| error.is_foreign_key_violation())
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, String>(RETAINED_OPTION)
-            .bind(converted)
-            .fetch_one(&pool)
-            .await?,
-        "Retired"
-    );
-    let id = lifecycle(projects, fields, Uuid::from_u128(1), Uuid::from_u128(2)).await?;
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>(TOMBSTONE)
-            .bind(id)
-            .fetch_one(&pool)
-            .await?,
-        7
-    );
-    Ok(())
-}
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]

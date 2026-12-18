@@ -24,24 +24,22 @@ mod work;
 mod work_scope;
 
 pub use crate::repositories::attachments::{
-    ATTACHMENT_QUOTA_EXCEEDED, AttachmentState, PgAttachmentRepository, SqliteAttachmentRepository,
+    ATTACHMENT_QUOTA_EXCEEDED, AttachmentState, PgAttachmentRepository,
 };
 pub use crate::repositories::audit::{AuditEntry, PgAuditRepository};
 pub use crate::repositories::backups::{
     Backup, BackupAttempt, PgBackupRepository, PreparedMerge, ReservedMerge, Snapshot,
 };
-pub use crate::repositories::changes::{
-    ChangePage, PgChangeRepository, RecordChange, SqliteChangeRepository,
-};
-pub use crate::repositories::dependencies::{PgDependencyRepository, SqliteDependencyRepository};
-pub use crate::repositories::fields::{PgFieldRepository, SqliteFieldRepository};
-pub use crate::repositories::goals::{PgGoalRepository, SqliteGoalRepository};
+pub use crate::repositories::changes::{ChangePage, PgChangeRepository, RecordChange};
+pub use crate::repositories::dependencies::PgDependencyRepository;
+pub use crate::repositories::fields::PgFieldRepository;
+pub use crate::repositories::goals::PgGoalRepository;
 pub use crate::repositories::jobs::{JobClaim, JobStatus, PgJobRepository};
-pub use crate::repositories::labels::{PgLabelRepository, SqliteLabelRepository};
-pub use crate::repositories::projects::{PgProjectRepository, SqliteProjectRepository};
+pub use crate::repositories::labels::PgLabelRepository;
+pub use crate::repositories::projects::PgProjectRepository;
 pub use crate::repositories::providers::{
     PgProviderRepository, ProviderConnection, ProviderMetadata,
 };
-pub use crate::repositories::search::{PgSearchRepository, SqliteSearchRepository};
-pub use crate::repositories::views::{PgViewRepository, SqliteViewRepository};
-pub use crate::repositories::work::{PgWorkRepository, SqliteWorkRepository};
+pub use crate::repositories::search::PgSearchRepository;
+pub use crate::repositories::views::PgViewRepository;
+pub use crate::repositories::work::PgWorkRepository;

@@ -99,32 +99,23 @@ macro_rules! value {
     };
 }
 
-macro_rules! value_queries {
-    ($name:ident,$date:literal,$bind:literal,$lock:literal) => {
-        impl $name {
-            pub(crate) const VALUE: &'static str = value!($date);
-            pub(crate) const LOCK_VALUE: &'static str = concat!(value!($date),$lock);
-            pub(crate) const SET_VALUE: &'static str = concat!(
-                "INSERT INTO task_field_values
-                    (owner_id,project_id,task_id,field_id,field_type,text_value,number_value,date_value,option_id,iteration_id)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,", $bind, ",$9,$10)
-                 ON CONFLICT (owner_id,project_id,task_id,field_id) DO UPDATE SET
-                    text_value = excluded.text_value, number_value = excluded.number_value,
-                    date_value = excluded.date_value, option_id = excluded.option_id, iteration_id = excluded.iteration_id"
-            );
-        }
-    };
+impl PgFieldRepository {
+    pub(crate) const VALUE: &'static str = value!("to_char(v.date_value,'YYYY-MM-DD')");
+    pub(crate) const LOCK_VALUE: &'static str = concat!(
+        value!("to_char(v.date_value,'YYYY-MM-DD')"),
+        "FOR UPDATE OF r"
+    );
+    pub(crate) const SET_VALUE: &'static str = concat!(
+        "INSERT INTO task_field_values
+            (owner_id,project_id,task_id,field_id,field_type,text_value,number_value,date_value,option_id,iteration_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,", "$8::text::date", ",$9,$10)
+         ON CONFLICT (owner_id,project_id,task_id,field_id) DO UPDATE SET
+            text_value = excluded.text_value, number_value = excluded.number_value,
+            date_value = excluded.date_value, option_id = excluded.option_id, iteration_id = excluded.iteration_id"
+    );
 }
 
-use crate::repositories::{PgFieldRepository, SqliteFieldRepository};
-
-value_queries!(
-    PgFieldRepository,
-    "to_char(v.date_value,'YYYY-MM-DD')",
-    "$8::text::date",
-    "FOR UPDATE OF r"
-);
-value_queries!(SqliteFieldRepository, "v.date_value", "$8", "");
+use crate::repositories::PgFieldRepository;
 
 pub(crate) const CLEAR_VALUE: &str = "DELETE FROM task_field_values WHERE owner_id = $1 AND project_id = $2 AND task_id = $3 AND field_id = $4";
 
@@ -181,44 +172,40 @@ pub(crate) const INSERT_ITERATIONS: &str =
     "INSERT INTO project_field_iterations
         (owner_id, project_id, field_id, id, ordinal, duration_days, first_date, last_date, previous_end) ";
 
-macro_rules! iteration_queries {
-    ($name:ident,$dates:literal,$cast:literal) => {
-        impl $name {
-            pub(crate) const ITERATION_PAIR: &'static str = concat!(
-                "SELECT id, ordinal, duration_days, name, ", $dates,
-                " FROM project_field_iterations
-                  WHERE owner_id = $1 AND project_id = $2 AND field_id = $3
-                    AND ordinal >= (SELECT ordinal FROM project_field_iterations
-                        WHERE owner_id = $1 AND project_id = $2 AND field_id = $3 AND id = $4)
-                  ORDER BY ordinal LIMIT 2"
-            );
-            // The immediate foreign key requires both ends of the link to change in one statement.
-            pub(crate) const UPDATE_ITERATION: &'static str = concat!(
-                "UPDATE project_field_iterations SET
-                    name = CASE WHEN id = $4 THEN $5 ELSE name END,
-                    duration_days = CASE WHEN id = $4 THEN $6 ELSE duration_days END,
-                    last_date = CASE WHEN id = $4 THEN $7", $cast, " ELSE last_date END,
-                    previous_end = CASE WHEN id = $4 THEN previous_end ELSE $7", $cast, " END
-                  WHERE owner_id = $1 AND project_id = $2 AND field_id = $3 AND id IN ($4, $8)"
-            );
-            pub(crate) const DATE_CAST: &'static str = $cast;
-            pub(crate) const ITERATIONS: &'static str = concat!(
-                "SELECT id, ordinal, duration_days, name, ",$dates,
-                " FROM project_field_iterations WHERE owner_id = $1 AND project_id = $2 AND field_id = $3
-                  ORDER BY ordinal LIMIT $4 OFFSET $5"
-            );
-            pub(crate) const LAST_ITERATION: &'static str = concat!(
-                "SELECT id, ordinal, duration_days, name, ",$dates,
-                " FROM project_field_iterations WHERE owner_id = $1 AND project_id = $2 AND field_id = $3
-                  ORDER BY ordinal DESC LIMIT 1"
-            );
-        }
-    };
+impl PgFieldRepository {
+    pub(crate) const ITERATION_PAIR: &'static str = concat!(
+        "SELECT id, ordinal, duration_days, name, ",
+        "to_char(first_date,'YYYY-MM-DD') AS first_date, to_char(last_date,'YYYY-MM-DD') AS last_date",
+        " FROM project_field_iterations
+          WHERE owner_id = $1 AND project_id = $2 AND field_id = $3
+            AND ordinal >= (SELECT ordinal FROM project_field_iterations
+                WHERE owner_id = $1 AND project_id = $2 AND field_id = $3 AND id = $4)
+          ORDER BY ordinal LIMIT 2"
+    );
+    // The immediate foreign key requires both ends of the link to change in one statement.
+    pub(crate) const UPDATE_ITERATION: &'static str = concat!(
+        "UPDATE project_field_iterations SET
+            name = CASE WHEN id = $4 THEN $5 ELSE name END,
+            duration_days = CASE WHEN id = $4 THEN $6 ELSE duration_days END,
+            last_date = CASE WHEN id = $4 THEN $7",
+        "::text::date",
+        " ELSE last_date END,
+            previous_end = CASE WHEN id = $4 THEN previous_end ELSE $7",
+        "::text::date",
+        " END
+          WHERE owner_id = $1 AND project_id = $2 AND field_id = $3 AND id IN ($4, $8)"
+    );
+    pub(crate) const DATE_CAST: &'static str = "::text::date";
+    pub(crate) const ITERATIONS: &'static str = concat!(
+        "SELECT id, ordinal, duration_days, name, ",
+        "to_char(first_date,'YYYY-MM-DD') AS first_date, to_char(last_date,'YYYY-MM-DD') AS last_date",
+        " FROM project_field_iterations WHERE owner_id = $1 AND project_id = $2 AND field_id = $3
+          ORDER BY ordinal LIMIT $4 OFFSET $5"
+    );
+    pub(crate) const LAST_ITERATION: &'static str = concat!(
+        "SELECT id, ordinal, duration_days, name, ",
+        "to_char(first_date,'YYYY-MM-DD') AS first_date, to_char(last_date,'YYYY-MM-DD') AS last_date",
+        " FROM project_field_iterations WHERE owner_id = $1 AND project_id = $2 AND field_id = $3
+          ORDER BY ordinal DESC LIMIT 1"
+    );
 }
-
-iteration_queries!(
-    PgFieldRepository,
-    "to_char(first_date,'YYYY-MM-DD') AS first_date, to_char(last_date,'YYYY-MM-DD') AS last_date",
-    "::text::date"
-);
-iteration_queries!(SqliteFieldRepository, "first_date, last_date", "");

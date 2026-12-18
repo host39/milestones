@@ -44,19 +44,12 @@ use crate::routes::docs::ApiDoc;
 const OWNER_HEADER: HeaderName = HeaderName::from_static("x-milestones-owner");
 
 /// Every documented route, collected into one router plus the OpenAPI document.
-pub fn router(
-    auth: &RsAuth,
-    stream_shutdown: Option<watch::Sender<bool>>,
-) -> OpenApiRouter<AppState> {
-    let mut changes = changes::router();
-    let mut providers = providers::router();
-    if let Some(shutdown) = stream_shutdown {
-        providers = providers.merge(providers::chat::router(
-            StreamVerifier::new(auth),
-            shutdown.clone(),
-        ));
-        changes = changes.merge(stream::router(StreamVerifier::new(auth), shutdown));
-    }
+pub fn router(auth: &RsAuth, shutdown: watch::Sender<bool>) -> OpenApiRouter<AppState> {
+    let providers = providers::router().merge(providers::chat::router(
+        StreamVerifier::new(auth),
+        shutdown.clone(),
+    ));
+    let changes = changes::router().merge(stream::router(StreamVerifier::new(auth), shutdown));
 
     // utoipa fills `info.license` from the workspace `license` in Cargo.toml.
     OpenApiRouter::with_openapi(ApiDoc::openapi())

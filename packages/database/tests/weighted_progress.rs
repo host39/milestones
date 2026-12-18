@@ -8,13 +8,8 @@ use milestones_core::{
     ProjectService, ProjectStatus, Record, TaskDetails, TaskStatus, WeightedProgress, WorkFields,
     WorkHeader, WorkParent, WorkPatch, WorkService,
 };
-use milestones_database::operations::migrate::SQLITE_MIGRATOR;
-use milestones_database::repositories::{
-    PgGoalRepository, PgProjectRepository, PgWorkRepository, SqliteGoalRepository,
-    SqliteProjectRepository, SqliteWorkRepository,
-};
+use milestones_database::repositories::{PgGoalRepository, PgProjectRepository, PgWorkRepository};
 use sqlx::PgPool;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use uuid::Uuid;
 
 use crate::common::{TestResult, owners};
@@ -172,31 +167,6 @@ async fn check_scope(
             .code(),
         "ENTITY_NOT_FOUND"
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn sqlite_projects_report_weighted_progress() -> TestResult {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(
-            SqliteConnectOptions::new()
-                .in_memory(true)
-                .foreign_keys(true),
-        )
-        .await?;
-    SQLITE_MIGRATOR.run(&pool).await?;
-    check_progress(
-        ProjectService::new(
-            Arc::new(SqliteProjectRepository::new(pool.clone())),
-            Arc::new(GoalService::new(Arc::new(SqliteGoalRepository::new(
-                pool.clone(),
-            )))),
-        ),
-        WorkService::new(Arc::new(SqliteWorkRepository::new(pool))),
-        (Uuid::from_u128(1), Uuid::from_u128(2)),
-    )
-    .await?;
     Ok(())
 }
 

@@ -22,6 +22,7 @@ pub struct AppConfig {
     pub attachment_max_bytes: u64,
     pub attachment_owner_max_bytes: Option<u64>,
     pub web_origin: Option<WebOrigin>,
+    pub auto_migrate: bool,
     pub db: DbConfig,
 }
 
@@ -33,6 +34,7 @@ impl AppConfig {
             .optional("HOST")
             .unwrap_or_else(|| "127.0.0.1".to_owned());
         let port = parser.parse_or::<u16>("PORT", 3000);
+        let auto_migrate = parser.parse_or("AUTO_MIGRATE", true);
         let log_level = parser.parse_or("LOG_LEVEL", LogLevel::Info);
         let cors_allowed_origins =
             parser
@@ -97,6 +99,7 @@ impl AppConfig {
             attachment_max_bytes,
             attachment_owner_max_bytes,
             web_origin,
+            auto_migrate,
             db: DbConfig::parse(env)?,
         })
     }
@@ -126,6 +129,7 @@ mod tests {
         let config = AppConfig::parse(&env(&[("ENVIRONMENT", "local")])).expect("valid");
         assert_eq!(config.host, "127.0.0.1");
         assert_eq!(config.port, 3000);
+        assert!(config.auto_migrate);
         assert_eq!(config.log_level, LogLevel::Info);
         assert!(config.cors_allowed_origins.is_empty());
         assert_eq!(config.audit_retention_days, 90);
@@ -133,6 +137,18 @@ mod tests {
         assert_eq!(config.attachment_max_bytes, 25 * 1024 * 1024);
         assert_eq!(config.attachment_owner_max_bytes, None);
         assert_eq!(config.web_origin, None);
+    }
+
+    #[test]
+    fn auto_migrate_requires_a_boolean() {
+        let parse =
+            |value| AppConfig::parse(&env(&[("ENVIRONMENT", "local"), ("AUTO_MIGRATE", value)]));
+        assert!(!parse("false").expect("explicit opt-out").auto_migrate);
+        assert!(parse("true").expect("explicit opt-in").auto_migrate);
+        assert_eq!(
+            parse("yes").expect_err("invalid setting").fields,
+            ["AUTO_MIGRATE"]
+        );
     }
 
     #[test]

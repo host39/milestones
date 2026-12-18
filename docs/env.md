@@ -22,6 +22,7 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `CORS_ALLOWED_ORIGINS` | No | none | Comma-separated canonical HTTPS origins (`https://app.example.com:8443`), hostnames (`app.example.com`), or hostname suffixes (`.example.com`). Localhost and `127.0.0.1` are allowed in `local` |
 | `WEB_ORIGIN` | No | unset | Exact HTTPS origin for the browser API, for example `https://app.example.com` |
 | `WEB_ROOT` | No | `/usr/local/share/milestones/web` in the container, unset otherwise | Absolute path to the directory containing the built web app and its `index.html`. Read by the long-running `server` |
+| `AUTO_MIGRATE` | No | `true` | Apply pending PostgreSQL migrations before listening. Set `false` to require an up-to-date database and migrate manually |
 | `DB_HOST` | Yes | none | Postgres host |
 | `DB_PORT` | Yes | none | Postgres port |
 | `DB_NAME` | Yes | none | Postgres database name |
@@ -31,6 +32,7 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `DB_SSL_ROOT_CERT` | No | bundled Mozilla roots | PEM file with the CA that signed the server certificate (for example a cloud provider bundle) |
 | `DB_READONLY_USER` | No | none | Must be `readonly` when set; used by `make migrate` to create the role |
 | `DB_READONLY_PASSWORD` | No | none | Password for the readonly role; `make migrate` skips the role when both readonly variables are unset |
+| `ATTACHMENT_OWNER_MAX_BYTES` | No | unset | Total live attachment bytes per account. Leave blank for no account quota |
 | `ATTACHMENT_STORAGE_ROOT` | No | unset | Absolute path to dedicated private local storage for task and subtask files on Unix |
 | `ATTACHMENT_MAX_BYTES` | No | `26214400` | Maximum bytes per file, 25 MiB by default. Accepts integers from 1 through 9007199254740991 |
 | `AI_PROVIDER_KEY` | No | unset | A 32-byte random encryption key encoded as 64 hexadecimal characters. Required when storing AI provider credentials |
@@ -38,11 +40,13 @@ Invalid or missing variables stop the process with a dotted key and every offend
 
 With SSL on, connections use `verify-full`: the certificate must chain to a trusted root and match `DB_HOST`.
 
+The [homelab Compose deployment](./deployment-container.md) uses `MILESTONES_API_PORT` for the host loopback port (default `3000`). Its PostgreSQL service sets `POSTGRES_DB` and `POSTGRES_USER` to `milestones` and takes `POSTGRES_PASSWORD` from `DB_PASSWORD`. The app uses the same credentials on the private Compose network.
+
 ## Attachment Storage
 
-Set `ATTACHMENT_STORAGE_ROOT` on a long-running Unix API server to enable file routes. Use a dedicated persistent local filesystem that supports hard links and directory locking. The API publishes uploads with a hard link that cannot overwrite an existing file. It locks the directory for exclusive use and rejects group or other access. It can create the final directory with owner-only permissions when its parent exists and is writable. Leave the variable unset to disable file routes. Lambda rejects a configured root.
+Set `ATTACHMENT_STORAGE_ROOT` on a long-running Unix API server to enable file routes. Use a dedicated persistent local filesystem that supports hard links and directory locking. The API publishes uploads with a hard link that cannot overwrite an existing file. It locks the directory for exclusive use and rejects group or other access. It can create the final directory with owner-only permissions when its parent exists and is writable. Leave the variable unset to disable file routes.
 
-Apply the current PostgreSQL baseline before startup. The API binds an initially empty storage root to the database's persistent installation identity. It rejects a root bound to a different installation or a nonempty root without its marker. Keep the database, its installation identity and the storage directory together in backups. Use a fresh root with a fresh pre-1.0 database baseline.
+The API binds an initially empty storage root to the database's persistent installation identity. It rejects a root bound to a different installation or a nonempty root without its marker. Keep the database, its installation identity and the storage directory together in backups. Use a fresh root with a fresh pre-1.0 database baseline.
 
 The upload limit applies to a single file. The API allows up to 64 KiB of multipart overhead and rejects oversized uploads with HTTP `413`.
 
@@ -62,7 +66,7 @@ An exact CORS origin includes the scheme, hostname, and any non-default port. Us
 
 ## Authentication
 
-Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every environment. The `migrate` binary applies the provider's `auth` schema before the Milestones migrations. The API checks the provider schema on startup.
+Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every environment. Startup and the explicit `migrate` command use the same embedded migrations. RSAuth runs first. With `AUTO_MIGRATE=false`, startup verifies both schemas without modifying them.
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
@@ -86,7 +90,7 @@ Inject deployment secrets from your secret store. Keep the OPAQUE setup and name
 
 `GET /api/auth/setup` reports whether first-run setup is needed. Create the first administrator with the [rsauth OPAQUE registration flow](https://github.com/host39/rsauth/blob/9b3a8e187cadc9b148e68a0ab4687b00a2aead47/docs/integration.md#16-opaque-password-authentication), supplying `AUTH_SETUP_TOKEN` at registration finish. Use a bearer session with `GET /api/auth/me` to read the current account or `POST /api/auth/logout` to revoke the session. Health and documentation routes remain public at `/`, `/health`, `/health/ready`, `/doc`, and `/ui`.
 
-Set `WEB_ORIGIN` to the web app's public HTTPS origin. For the bundled container, forward that origin to the container's HTTP port. For separate web hosting, forward `/web/api` to the API from the web app's HTTPS origin. Preserve the route prefix and the `Origin` header. Browser sign-in sets a Secure, HttpOnly, SameSite=Lax session cookie. Browser writes require the configured origin and the `X-Milestones-CSRF: 1` header. Leave `WEB_ORIGIN` unset to disable the browser API.
+Set `WEB_ORIGIN` to the web app's public HTTPS origin. Forward that origin to the container's HTTP port. Preserve the route prefix and the `Origin` header. Browser sign-in sets a Secure, HttpOnly, SameSite=Lax session cookie. Browser writes require the configured origin and the `X-Milestones-CSRF: 1` header. Leave `WEB_ORIGIN` unset to disable the browser API.
 
 ## Web (`apps/web/.env.local`)
 

@@ -14,7 +14,7 @@ The template keeps the layout and tooling of our TypeScript starter (Hono API, R
 | --- | --- | --- |
 | HTTP framework | Hono | axum on Tokio |
 | Middleware | Hono middleware | axum `from_fn` middleware + `tower-http` CORS |
-| OpenAPI | `@hono/zod-openapi` + Swagger UI | `utoipa` + `utoipa-axum`; Swagger UI page loads assets from a CDN |
+| OpenAPI | `@hono/zod-openapi` + Swagger UI | `utoipa` + `utoipa-axum`; locally bundled Swagger UI |
 | Database | Drizzle + `pg` | sqlx (Postgres, runtime-checked queries, embedded migrations) |
 | Logging | `Logger` port + console / pino | `tracing` facade + `tracing-subscriber` (readable locally, JSON elsewhere) |
 | Errors | `DomainError` subclasses | `DomainError` enum (`thiserror`) mapped by `HttpError` |
@@ -23,12 +23,11 @@ The template keeps the layout and tooling of our TypeScript starter (Hono API, R
 | Tests | Vitest | `cargo test` (colocated `#[cfg(test)]` modules), Bruno for HTTP |
 | Lint / format | Biome, markdownlint | rustfmt + Clippy (`-D warnings`) for Rust; Biome and markdownlint for the rest |
 | Boundaries | dependency-cruiser | `boundaries.config.mjs` checked against `cargo metadata` |
-| Serverless | `hono/aws-lambda` | `lambda_http`, behind the `lambda` Cargo feature |
 
 Further choices:
 
 - **Runtime-checked queries** (`sqlx::query_as`) rather than compile-time macros, so builds and CI never need a live database or an offline query cache.
-- **Lazy connection pool**: the API starts while Postgres is down and reports it through `/health/ready`.
+- **Startup** requires PostgreSQL and checks both schemas before accepting requests. The server reports later database outages through `/health/ready`.
 - **Request context** (request id) uses a Tokio task-local, the counterpart of `AsyncLocalStorage`, so error bodies and log lines carry the id without threading it through handlers.
 - **Workspace lints** forbid `unsafe` and deny `println!`, `eprintln!`, and `dbg!` so all output goes through the logger.
 
@@ -54,7 +53,6 @@ Further choices:
 | --- | --- |
 | actix-web | Mature, but its own actor-based ecosystem; axum composes with `tower` middleware used across Tokio projects |
 | Diesel | See [ADR-002](./002-database-migrations-and-seed.md) |
-| `utoipa-swagger-ui` | Downloads Swagger UI during the build, which breaks offline and locked-down builds |
 | Compile-time checked sqlx macros | Need `DATABASE_URL` or a committed `.sqlx` cache for every build |
 
 ## References

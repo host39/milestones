@@ -72,7 +72,7 @@ async fn browser_with(settings: AuthConfig, fakes: &Fakes) -> Router {
         .expect("provider");
     let db = DbPool::connect_lazy("postgres://postgres:test@127.0.0.1:1/test").expect("test pool");
     create_app(AppDependencies {
-        stream_shutdown: Some(Default::default()),
+        stream_shutdown: Default::default(),
         config,
         db,
         auth,

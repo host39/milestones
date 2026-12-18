@@ -12,7 +12,7 @@ use milestones_core::{
     WorkService,
 };
 use milestones_database::repositories::{PgGoalRepository, PgProjectRepository, PgWorkRepository};
-use sqlx::{PgPool, query_as};
+use sqlx::{PgPool, query, query_as};
 use uuid::Uuid;
 
 use crate::common::{TestResult, owners};
@@ -367,6 +367,24 @@ async fn leaves_bump_only_the_task_and_delete_atomically(pool: PgPool) -> TestRe
             .total,
         3
     );
+    let revise = |revision| {
+        query("UPDATE records SET revision = $1 WHERE id = $2")
+            .bind(revision)
+            .bind(leaf.id())
+            .execute(&pool)
+    };
+    revise(i64::MAX).await?;
+    assert_eq!(
+        work.delete(tasks, edit(task.record(), 9))
+            .await
+            .unwrap_err()
+            .code(),
+        "STALE_REVISION"
+    );
+    assert_eq!(work.get(owner, tasks, task.id()).await?, task);
+    assert_eq!(state(&pool, leaf.id()).await?, (i64::MAX, None));
+    assert_eq!(projects.get(owner, project.id()).await?, before);
+    revise(renamed.record().revision()).await?;
     work.delete(tasks, edit(task.record(), 9)).await?;
     let history = work
         .activity(

@@ -32,7 +32,6 @@ export default {
         "milestones-tools",
         "axum",
         "hyper",
-        "lambda_http",
         "rsauth",
         "sqlx",
         "tower",

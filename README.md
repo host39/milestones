@@ -114,7 +114,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 
 | Path | Package | Responsibility |
 | --- | --- | --- |
-| `apps/api` | `milestones-api` | axum HTTP adapter; composition root, OpenAPI routes, server and Lambda entrypoints |
+| `apps/api` | `milestones-api` | axum HTTP adapter; composition root, OpenAPI routes, HTTP server and environment generator |
 | `apps/web` | `@milestones/web` | Rsbuild and React Router UI shared by the browser and Tauri shells |
 | `apps/dap` | `milestones-dap` + `@milestones/dap` | Tauri 2 shell for Linux, Windows, macOS ([README](./apps/dap/README.md)) |
 | `apps/apk` | `milestones-apk` + `@milestones/apk` | Tauri 2 shell for Android ([README](./apps/apk/README.md)) |
@@ -151,7 +151,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 - **Authentication**: [docs/adr/005-authentication-with-rsauth.md](./docs/adr/005-authentication-with-rsauth.md) (use rsauth, never hand-rolled auth)
 - **Environment variables**: [docs/env.md](./docs/env.md)
 - **OpenAPI / Swagger**: [docs/openapi.md](./docs/openapi.md)
-- **Deployment**: [container](./docs/deployment-container.md) or [AWS Lambda](./docs/deployment-lambda.md)
+- **Deployment**: [homelab Docker Compose with PostgreSQL](./docs/deployment-container.md)
 - **Shared conventions** (what flows from this template to other repos, and how): [docs/template/README.md](https://github.com/host39/template-rust-init/blob/main/docs/template/README.md)
 - **Claude Code**: [CLAUDE.md](./CLAUDE.md)
   - **Rules** (auto-applied by path): `.claude/rules/*.md`

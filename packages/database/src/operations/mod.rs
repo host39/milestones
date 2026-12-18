@@ -1,4 +1,4 @@
-//! Operational tasks run by the `migrate` and `seed` binaries. The API does not use these.
+//! PostgreSQL migrations, role grants and local seed commands.
 
 pub mod describe;
 pub mod migrate;

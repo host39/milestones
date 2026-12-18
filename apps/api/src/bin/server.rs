@@ -1,18 +1,35 @@
 //! Long-running HTTP server (the default entrypoint).
 
+#[path = "server/setup.rs"]
+mod setup;
 #[path = "server/web.rs"]
 mod web;
 
 use std::net::SocketAddr;
+use std::path::Path;
 use std::process::ExitCode;
 
-use milestones_api::helpers::bootstrap::{ApiContext, Runtime};
+use milestones_api::helpers::bootstrap::ApiContext;
 use milestones_core::BoxError;
+use milestones_database::operations::migrate;
 use tokio::net::TcpListener;
 
 #[tokio::main]
-async fn main() -> ExitCode {
-    let context = match ApiContext::create(Runtime::Server).await {
+async fn main() -> Result<ExitCode, BoxError> {
+    let mut args = std::env::args_os().skip(1);
+    match (args.next(), args.next()) {
+        (None, None) => Ok(run().await),
+        (Some(command), None) if command == "migrate" => Ok(migrate::execute().await),
+        (Some(command), None) if command == "setup" => {
+            setup::generate(Path::new(".env"))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err("usage: server [setup|migrate]".into()),
+    }
+}
+
+async fn run() -> ExitCode {
+    let context = match ApiContext::create().await {
         Ok(context) => context,
         Err(error) => {
             // The logger may not be installed yet, so this is the one place that writes to stderr.
@@ -60,9 +77,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     )
     .with_graceful_shutdown(async move {
         shutdown().await;
-        if let Some(stop) = stream_shutdown {
-            stop.send_replace(true);
-        }
+        stream_shutdown.send_replace(true);
     })
     .await;
 
@@ -70,9 +85,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
         collector.abort();
         let _ = collector.await;
     }
-    if let Some(jobs) = jobs {
-        jobs.stop().await;
-    }
+    jobs.stop().await;
     context.close().await;
     result?;
     tracing::info!("api.server.stopped");

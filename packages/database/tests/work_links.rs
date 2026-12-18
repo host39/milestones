@@ -8,13 +8,10 @@ use milestones_core::{
     PaginationOptions, ProjectFields, ProjectService, WorkFields, WorkParent, WorkPatch, WorkScope,
     WorkService,
 };
-use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
     PgChangeRepository, PgGoalRepository, PgProjectRepository, PgWorkRepository,
-    SqliteChangeRepository, SqliteGoalRepository, SqliteProjectRepository, SqliteWorkRepository,
 };
 use sqlx::PgPool;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use uuid::Uuid;
 
 use crate::common::{TestResult, owners};
@@ -150,7 +147,7 @@ impl Store {
                 .code(),
             "STALE_REVISION"
         );
-        // Both engines are configured to reject the final activity insert at this instant.
+        // The test constraint rejects the final activity insert at this instant.
         let failure = Edit {
             at: Timestamp::from_microsecond(99).unwrap(),
             ..current
@@ -292,39 +289,6 @@ impl Store {
         }
         Ok(())
     }
-}
-
-#[tokio::test]
-async fn sqlite_work_links() -> TestResult {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(
-            SqliteConnectOptions::new()
-                .in_memory(true)
-                .foreign_keys(true),
-        )
-        .await?;
-    SQLITE_MIGRATOR.run(&pool).await?;
-    sqlx::query(
-        "CREATE TRIGGER fail_link BEFORE INSERT ON record_activity
-        WHEN NEW.occurred_at=99 BEGIN SELECT RAISE(ABORT, 'test rollback'); END",
-    )
-    .execute(&pool)
-    .await?;
-    let store = Store {
-        owner: Uuid::from_u128(1),
-        other: Uuid::from_u128(2),
-        work: WorkService::new(Arc::new(SqliteWorkRepository::new(pool.clone()))),
-        projects: ProjectService::new(
-            Arc::new(SqliteProjectRepository::new(pool.clone())),
-            Arc::new(GoalService::new(Arc::new(SqliteGoalRepository::new(
-                pool.clone(),
-            )))),
-        ),
-        changes: Arc::new(SqliteChangeRepository::new(pool)),
-    };
-    store.exercise().await?;
-    Ok(())
 }
 
 #[sqlx::test(migrations = false)]

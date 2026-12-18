@@ -1,3 +1,6 @@
+#[path = "../../database/tests/common/mod.rs"]
+mod common;
+
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -5,19 +8,13 @@ use milestones_core::{
     Edit, GoalService, Presentation, ProjectFields, ProjectHeader, ProjectService, Record,
     TaskDetails, WorkFields, WorkHeader, WorkParent, WorkService,
 };
-use milestones_database::operations::migrate::SQLITE_MIGRATOR;
-use milestones_database::repositories::{
-    SqliteGoalRepository, SqliteProjectRepository, SqliteWorkRepository,
-};
+use milestones_database::repositories::{PgGoalRepository, PgProjectRepository, PgWorkRepository};
 use milestones_tools::{Invocation, ReadError, ReadTool, ReadTools};
 use serde_json::{Value, json};
-use sqlx::sqlite::SqlitePoolOptions;
+use sqlx::PgPool;
 use uuid::Uuid;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-const OWNER: Uuid = Uuid::from_u128(1);
-const OTHER: Uuid = Uuid::from_u128(2);
+use crate::common::{TestResult, owners};
 
 fn edit(record: &Record) -> Edit {
     Edit {
@@ -29,6 +26,8 @@ fn edit(record: &Record) -> Edit {
 }
 
 struct Fixture {
+    owner: Uuid,
+    other: Uuid,
     projects: ProjectService,
     work: WorkService,
     project: ProjectHeader,
@@ -41,18 +40,13 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn new() -> TestResult<Self> {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await?;
-        SQLITE_MIGRATOR.run(&pool).await?;
-        let goals = Arc::new(GoalService::new(Arc::new(SqliteGoalRepository::new(
+    async fn new(pool: PgPool) -> Result<Self, milestones_core::BoxError> {
+        let (owner, other) = owners(&pool).await?;
+        let goals = Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
             pool.clone(),
         ))));
-        let projects =
-            ProjectService::new(Arc::new(SqliteProjectRepository::new(pool.clone())), goals);
-        let work = WorkService::new(Arc::new(SqliteWorkRepository::new(pool)));
+        let projects = ProjectService::new(Arc::new(PgProjectRepository::new(pool.clone())), goals);
+        let work = WorkService::new(Arc::new(PgWorkRepository::new(pool)));
 
         let fields = ProjectFields {
             title: "Launch".into(),
@@ -65,13 +59,13 @@ impl Fixture {
             ..Default::default()
         };
         let project = projects
-            .create(OWNER, None, Timestamp::UNIX_EPOCH, None, fields.clone())
+            .create(owner, None, Timestamp::UNIX_EPOCH, None, fields.clone())
             .await?;
         let second = projects
-            .create(OWNER, None, Timestamp::UNIX_EPOCH, None, fields.clone())
+            .create(owner, None, Timestamp::UNIX_EPOCH, None, fields.clone())
             .await?;
         let foreign = projects
-            .create(OTHER, None, Timestamp::UNIX_EPOCH, None, fields)
+            .create(other, None, Timestamp::UNIX_EPOCH, None, fields)
             .await?;
 
         let fields = WorkFields {
@@ -86,7 +80,7 @@ impl Fixture {
         let task = work
             .create(parent, edit(project.record()), None, fields.clone())
             .await?;
-        let project = projects.get(OWNER, project.id()).await?;
+        let project = projects.get(owner, project.id()).await?;
         let sibling = work
             .create(
                 parent,
@@ -119,6 +113,8 @@ impl Fixture {
             )
             .await?;
         Ok(Self {
+            owner,
+            other,
             projects,
             work,
             project,
@@ -144,14 +140,15 @@ impl Fixture {
     }
 }
 
-#[tokio::test]
-async fn returns_only_planning_summaries_with_bounded_pages() -> TestResult {
-    let f = Fixture::new().await?;
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn returns_only_planning_summaries_with_bounded_pages(pool: PgPool) -> TestResult {
+    let f = Fixture::new(pool).await?;
     let project = f.project.id();
     let task = f.task.id();
     let subtask = f.subtask.id();
     let invocation = Invocation::ReadOnly {
-        owner: OWNER,
+        owner: f.owner,
         projects: &[project],
     };
 
@@ -223,14 +220,15 @@ async fn returns_only_planning_summaries_with_bounded_pages() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn rejects_disabled_ungranted_and_out_of_scope_reads() -> TestResult {
-    let f = Fixture::new().await?;
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn rejects_disabled_ungranted_and_out_of_scope_reads(pool: PgPool) -> TestResult {
+    let f = Fixture::new(pool).await?;
     let project = f.project.id();
     let task = f.task.id();
     let subtask = f.subtask.id();
     let invocation = Invocation::ReadOnly {
-        owner: OWNER,
+        owner: f.owner,
         projects: &[project],
     };
     let tools = ReadTools::new(&f.projects, &f.work);
@@ -255,7 +253,7 @@ async fn rejects_disabled_ungranted_and_out_of_scope_reads() -> TestResult {
             args["taskId"] = json!(task);
         }
         let foreign_grant = Invocation::ReadOnly {
-            owner: OWNER,
+            owner: f.owner,
             projects: &[f.foreign.id()],
         };
         assert_eq!(
@@ -287,12 +285,13 @@ async fn rejects_disabled_ungranted_and_out_of_scope_reads() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn rejects_unknown_tools_and_bad_arguments() -> TestResult {
-    let f = Fixture::new().await?;
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn rejects_unknown_tools_and_bad_arguments(pool: PgPool) -> TestResult {
+    let f = Fixture::new(pool).await?;
     let project = f.project.id();
     let invocation = Invocation::ReadOnly {
-        owner: OWNER,
+        owner: f.owner,
         projects: &[project],
     };
     let tools = ReadTools::new(&f.projects, &f.work);
@@ -301,7 +300,7 @@ async fn rejects_unknown_tools_and_bad_arguments() -> TestResult {
         Err(ReadError::UnknownTool)
     );
     for args in [
-        json!({"projectId": project, "owner": OTHER}),
+        json!({"projectId": project, "owner": f.other}),
         json!({"projectId": project, "allowedProjectIds": [project]}),
         json!({"projectId": project, "enabled": true}),
         json!({"projectId": "invalid"}),

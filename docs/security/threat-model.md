@@ -1,6 +1,6 @@
 # Milestones Threat Model
 
-The current web app and Tauri shells store sample workspace edits locally. Anyone with access to that browser or app profile can read those edits. Use sample data only. The PostgreSQL API uses RSAuth for sign-in and administration and checks the account owner on planning and attachment routes. Client sign-in and integrations are planned.
+The web app and Android client use the PostgreSQL API. RSAuth handles sign-in and administration. Planning and attachment routes check account ownership.
 
 Use the [security policy](../../SECURITY.md) to report concerns privately. Update this model when a change introduces an entry point, changes who can read or write data, or implements a control. The [security baseline][6] tracks verification against OWASP ASVS Level 2.
 
@@ -18,11 +18,11 @@ Use the [security policy](../../SECURITY.md) to report concerns privately. Updat
 | Web app and native clients | Browser and Tauri webviews handle local data. The native bridge crosses into OS permissions and storage. A future account cache must also isolate servers and users on the same device. |
 | HTTP API | Clients reach the server directly or through an operator's proxy or gateway. Public routes include `/`, `/health`, `/health/ready`, `/doc` and `/ui`. RSAuth handles setup and OPAQUE sign-in under `/api/auth`, verifies bearer sessions for protected account and planning requests and enforces administrator access under `/api/admin`. |
 | API documentation | The API serves the OpenAPI document and bundled Swagger UI assets from the same origin. Chromium loaded the explorer and rendered the RSAuth routes using only that origin. [OpenAPI documentation](../openapi.md) |
-| Database and files | The API connects to PostgreSQL with verified TLS by default outside local development. Operators run migrations separately. Startup requires a reachable database with the RSAuth schema in place. Optional [attachment storage](../env.md#attachment-storage) holds private files in a locked Unix directory bound to the PostgreSQL installation identity. |
+| Database and files | The API connects to PostgreSQL with verified TLS by default outside local development. Startup applies pending migrations by default. Operators can use `AUTO_MIGRATE=false` with a separate migration role. Startup requires a reachable database with the RSAuth schema in place. Optional [attachment storage](../env.md#attachment-storage) holds private files in a locked Unix directory bound to the PostgreSQL installation identity. |
 | Backups | An account export leaves server control. Every imported archive crosses back into trusted storage, even when produced by Milestones. Operators also manage separate database and file backups. |
 | Sign-in and integrations | OIDC responses, proxy identity headers, linked records and provider responses cross administrative boundaries. Taskies devices will run sync. Milestones clients will read Habits summaries. |
 | MCP server and assistant | External tools and model proposals will enter the same service layer as the REST API. A model's output cannot grant permission. |
-| Builds and deployment | Source and dependencies enter CI. Artifacts move to self-hosted servers and devices. The current [container](../deployment-container.md) serves the API separately from the static web bundle. [Lambda](../deployment-lambda.md) is optional. |
+| Builds and deployment | Source and dependencies enter CI. Artifacts move to self-hosted servers and devices. The [container](../deployment-container.md) serves the API and bundled web app over HTTP behind a TLS-terminating reverse proxy. |
 
 ## Threats and Mitigations
 
@@ -33,7 +33,6 @@ Use the [security policy](../../SECURITY.md) to report concerns privately. Updat
 | Threat | Mitigation | Status and tracking |
 | --- | --- | --- |
 | Development settings expose account data | [API configuration](../env.md) requires RSAuth in every environment. The PostgreSQL API guards account and planning routes with provider sessions. | Implemented [#5][5] |
-| SQLite deployments lack equivalent account protection | The current RSAuth database adapter targets PostgreSQL. Require SQLite support in RSAuth and verify sign-in, revocation and account isolation on both databases before offering SQLite. Keep all credential handling in RSAuth. | Planned [#5][5] |
 | Repeated sign-in, reset or token requests disrupt access | RSAuth limits failed sign-in attempts by account and IP address. Verify coverage for recovery and token requests and add security audit events. | Partial [#32][32], [#34][34] |
 | Stolen sessions or credentials retain access | RSAuth sessions expire and can be revoked. The provider stores only hashes of bearer tokens. The browser API uses Secure, HttpOnly, SameSite=Lax cookies and checks the exact configured origin and CSRF header on writes. Hash and scope personal access tokens and display them only at creation. | Partial [#5][5], [#6][6] |
 | External sign-in associates the wrong account | Use OIDC authorization code flow with PKCE. Verify issuer, audience, state, nonce and redirect URI. Bind identity to issuer and subject. Accept forward-auth headers only from configured web proxies, disabled by default. | Planned [#18][18] |
@@ -49,7 +48,7 @@ Use the [security policy](../../SECURITY.md) to report concerns privately. Updat
 | --- | --- | --- |
 | Database or file access exposes private data at rest | Local attachment files use owner-only permissions and a dedicated, locked directory anchored to an open handle. Reconciliation requires a confirmed tombstone before deleting published files. Operators must restrict database roles and encrypt volumes and recovery copies. Store encryption keys separately from protected data. | Partial [#6][6], [#36][36] |
 | Integration secrets leak through storage or output | Encrypt provider keys and OIDC secrets with a separately configured key. Exclude secrets from logs, exports, tool results and API responses. Keep linked-app sessions on devices. | Planned [#6][6], [#14][14], [#17][17] |
-| Malformed requests or uploads damage data or exhaust resources | Local uploads stream one multipart file with a per-file limit and a multipart overhead limit. The server authorizes each download and delivers it as a binary attachment with `X-Content-Type-Options: nosniff`. Per-user quotas and content inspection remain follow-up controls. | Partial [#5][5], [#6][6] |
+| Malformed requests or uploads damage data or exhaust resources | Local uploads stream one multipart file with a per-file limit and a multipart overhead limit. The server authorizes each download and delivers it as a binary attachment with `X-Content-Type-Options: nosniff`. Operators can set a per-user quota. Content inspection remains a follow-up. | Partial [#5][5], [#6][6] |
 | Exports disclose data or restores corrupt existing work | Restrict downloads to the owner. Offer authenticated encryption and warn about plaintext archives. Validate format, paths, expanded size and checksums before atomic restore. Confirm replacement and roll back on failure or cancellation. | Planned [#13][13] |
 | Changes go unattributed or logs expose personal data | The request logger records route templates or `unmatched` and omits query strings. Keep item history separate from an append-only security audit log. Record actor, time and outcome for sign-in, session, access and backup events. Restrict audit access to administrators, redact sensitive fields and enforce retention. | Partial [#31][31], [#34][34] |
 

@@ -14,16 +14,16 @@ use milestones_core::{
     RoadmapEdit, RoadmapTask, TaskFilter, TaskMove, ViewAggregates, ViewChange, ViewFilter,
     ViewRepository, ViewValues, WipLimit, WorkHeader,
 };
-use sqlx::{Pool, Postgres, QueryBuilder, Sqlite, Transaction};
+use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
+use crate::repositories::PgProjectRepository;
 use crate::repositories::activity::activity_error;
 use crate::repositories::fields::field_type;
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::projects::ProjectRow;
 use crate::repositories::record::{stale, validate_create, validate_save};
 use crate::repositories::views::row::{ViewRow, direction, field, layout, order, swimlane};
-use crate::repositories::{PgProjectRepository, SqliteProjectRepository};
 
 fn write_error(error: sqlx::Error) -> DomainError {
     if error
@@ -83,422 +83,495 @@ pub(crate) trait ViewWriter {
     async fn insert_view(&mut self, view: &ProjectView) -> DomainResult<()>;
 }
 
-macro_rules! view_repository {
-    ($name:ident, $db:ty, $projects:ident, $lock:literal) => {
-        #[async_trait]
-        impl ViewWriter for Transaction<'_, $db> {
-            async fn insert_view(&mut self, view: &ProjectView) -> DomainResult<()> {
-                let record = view.record();
-                validate_create(record.owner(), record, "view")?;
-                sqlx::query(sql::INSERT_RECORD)
-                    .bind(view.id())
-                    .bind(record.owner())
-                    .bind(record.created_at().as_microsecond())
-                    .execute(&mut **self)
-                    .await
-                    .map_err(write_error)?;
-                fields!(sqlx::query(sql::INSERT), view)
-                    .execute(&mut **self)
-                    .await
-                    .map_err(write_error)?;
-                Ok(())
-            }
-        }
-
-        #[derive(Clone, Debug)]
-        pub struct $name {
-            pool: Pool<$db>,
-        }
-
-        impl $name {
-            pub fn new(pool: Pool<$db>) -> Self {
-                Self { pool }
-            }
-
-            async fn begin(
-                &self,
-                owner: Uuid,
-                id: Uuid,
-            ) -> DomainResult<(Transaction<'static, $db>, ProjectHeader)> {
-                let mut tx = self.pool.begin_write(owner).await.map_err(write_error)?;
-                sqlx::query_scalar::<_, Uuid>(concat!(
-                    "SELECT r.id FROM records r WHERE r.owner_id = $1 AND r.id = $2
-                     AND r.kind = 'project' AND r.deleted_at IS NULL ",
-                    $lock
-                ))
-                .bind(owner)
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(write_error)?
-                .ok_or_else(|| missing(id))?;
-                let row = sqlx::query_as::<_, ProjectRow>($projects::GET)
-                    .bind(owner)
-                    .bind(id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(write_error)?
-                    .ok_or_else(|| missing(id))?;
-                Ok((tx, ProjectHeader::try_from(row)?))
-            }
-
-            async fn advance(
-                tx: &mut Transaction<'_, $db>,
-                project: &ProjectHeader,
-                edit: Edit,
-            ) -> DomainResult<()> {
-                let result = sqlx::query(sql::ADVANCE)
-                    .bind(edit.at.as_microsecond())
-                    .bind(edit.owner)
-                    .bind(project.id())
-                    .bind(project.record().revision())
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(write_error)?;
-                check(result.rows_affected())?;
-                sqlx::query(sql::VIEW_ACTIVITY)
-                    .bind(project.record().owner())
-                    .bind(project.id())
-                    .bind(edit.owner)
-                    .bind(project.record().revision() + 1)
-                    .bind(edit.at.as_microsecond())
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(activity_error)?;
-                Ok(())
-            }
-
-            async fn validate_sources(
-                tx: &mut Transaction<'_, $db>,
-                owner: Uuid,
-                view: &ProjectView,
-                previous: [Option<Uuid>; 3],
-            ) -> DomainResult<()> {
-                for ((field, property), original) in [
-                    (view.board_column_field_id(), "boardColumnFieldId"),
-                    (view.roadmap_start_field_id(), "roadmapStartFieldId"),
-                    (view.roadmap_end_field_id(), "roadmapEndFieldId"),
-                ].into_iter().zip(previous) {
-                    if let Some(field) = field
-                        && Some(field) != original
-                    {
-                        let kind = sqlx::query_scalar::<_, String>(sql::SOURCE_FIELD)
-                            .bind(owner)
-                            .bind(view.project_id())
-                            .bind(field)
-                            .fetch_optional(&mut **tx)
-                            .await
-                            .map_err(write_error)?
-                            .ok_or_else(|| DomainError::not_found("Field", field.to_string()))?;
-                        validate_source_kind(property, &kind)?;
-                    }
-                }
-                Ok(())
-            }
-
-            pub(crate) async fn validate_filter_fields(
-                tx: &mut Transaction<'_, $db>,
-                owner: Uuid,
-                project: Uuid,
-                filter: &TaskFilter,
-            ) -> DomainResult<()> {
-                let failed = |err| DomainError::internal("database.views.filter.fields.failed", err);
-                for (kind, message) in [
-                    (FieldType::Number, "Choose live Number fields from this project."),
-                    (FieldType::Date, "Choose live Date fields from this project."),
-                ] {
-                    let fields: BTreeSet<_> = filter.field_references()
-                        .filter_map(|(id, expected)| (expected == kind).then_some(id))
-                        .collect();
-                    if fields.is_empty() {
-                        continue;
-                    }
-                    let mut query = QueryBuilder::<$db>::new(
-                        "SELECT COUNT(*) FROM project_fields f JOIN records r USING(owner_id, id, kind)
-                         WHERE r.deleted_at IS NULL AND f.field_type = ",
-                    );
-                    query.push_bind(field_type(kind)).push(" AND f.owner_id = ").push_bind(owner)
-                        .push(" AND f.project_id = ").push_bind(project).push(" AND f.id IN (");
-                    let mut ids = query.separated(", ");
-                    for &field in &fields {
-                        ids.push_bind(field);
-                    }
-                    ids.push_unseparated(")");
-                    let found = query.build_query_scalar::<i64>().persistent(false)
-                        .fetch_one(&mut **tx).await.map_err(failed)?;
-                    if usize::try_from(found).ok() != Some(fields.len()) {
-                        return Err(DomainError::validation(message).with_field("filter"));
-                    }
-                }
-                Ok(())
-            }
-
-            async fn replace_visible_fields(
-                tx: &mut Transaction<'_, $db>,
-                view: &ProjectView,
-            ) -> DomainResult<()> {
-                let owner = view.record().owner();
-                sqlx::query("DELETE FROM view_visible_fields WHERE owner_id=$1 AND project_id=$2 AND view_id=$3")
-                    .bind(owner).bind(view.project_id()).bind(view.id())
-                    .execute(&mut **tx).await.map_err(write_error)?;
-                if view.record().is_deleted() || view.visible_field_ids().is_empty() {
-                    return Ok(());
-                }
-                // A missing, deleted or out-of-scope ID rolls back the entire replacement.
-                let mut insert = QueryBuilder::<$db>::new(
-                    "INSERT INTO view_visible_fields (owner_id, project_id, view_id, field_id)
-                     SELECT f.owner_id, f.project_id, ",
-                );
-                insert.push_bind(view.id()).push(", f.id FROM project_fields f JOIN records r USING(owner_id, id, kind)
-                    WHERE r.deleted_at IS NULL AND f.owner_id=").push_bind(owner)
-                    .push(" AND f.project_id=").push_bind(view.project_id()).push(" AND f.id IN (");
-                let mut ids = insert.separated(", ");
-                for &field in view.visible_field_ids() {
-                    ids.push_bind(field);
-                }
-                ids.push_unseparated(")");
-                let result = insert.build().persistent(false).execute(&mut **tx).await.map_err(write_error)?;
-                if result.rows_affected() != view.visible_field_ids().len() as u64 {
-                    return Err(DomainError::validation("Choose live fields from this project.").with_field("visibleFieldIds"));
-                }
-                Ok(())
-            }
-
-            async fn save_record(
-                tx: &mut Transaction<'_, $db>,
-                edit: Edit,
-                view: &ProjectView,
-            ) -> DomainResult<()> {
-                let record = view.record();
-                validate_save(edit, record, "view")?;
-                let result = sqlx::query(sql::UPDATE_RECORD)
-                    .bind(edit.at.as_microsecond())
-                    .bind(record.deleted_at().map(|at| at.as_microsecond()))
-                    .bind(edit.owner)
-                    .bind(edit.id)
-                    .bind(edit.expected_revision)
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(write_error)?;
-                check(result.rows_affected())
-            }
-
-            async fn save(tx: &mut Transaction<'_, $db>, edit: Edit, view: &ProjectView) -> DomainResult<()> {
-                Self::save_record(tx, edit, view).await?;
-                if view.record().is_deleted() {
-                    sqlx::query(ordering::wip::CLEAR)
-                        .bind(edit.owner).bind(view.project_id()).bind(edit.id)
-                        .execute(&mut **tx).await.map_err(write_error)?;
-                    sqlx::query("DELETE FROM view_task_order WHERE owner_id = $1 AND project_id = $2 AND view_id = $3")
-                        .bind(edit.owner).bind(view.project_id()).bind(edit.id).execute(&mut **tx).await.map_err(write_error)?;
-                } else {
-                    let updated = fields!(sqlx::query(sql::UPDATE), view)
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(write_error)?;
-                    check(updated.rows_affected())?;
-                }
-                Ok(())
-            }
-        }
-
-        #[async_trait]
-        impl ViewRepository for $name {
-            async fn field_values(
-                &self, owner: Uuid, project: Uuid, view: Uuid, filter: ViewFilter, tasks: &[Uuid],
-            ) -> DomainResult<(i64, ViewValues)> {
-                self.read_values(owner, project, view, filter, tasks).await
-            }
-
-            async fn tasks(&self, owner: Uuid, project: Uuid, view: Uuid, filter: ViewFilter, page: PaginationOptions) -> DomainResult<(i64, PaginatedResult<WorkHeader>)> {
-                self.ordered_tasks(owner, project, view, filter, page).await
-            }
-
-            async fn roadmap_tasks(&self, owner: Uuid, project: Uuid, view: Uuid, filter: ViewFilter, page: PaginationOptions) -> DomainResult<(i64, PaginatedResult<RoadmapTask>)> {
-                self.read_roadmap_tasks(owner, project, view, filter, page).await
-            }
-
-            async fn board_tasks(&self, owner: Uuid, project: Uuid, view: Uuid, filter: ViewFilter, page: PaginationOptions) -> DomainResult<(i64, BoardTasks)> {
-                self.read_board_tasks(owner, project, view, filter, page).await
-            }
-
-            async fn aggregates(
-                &self,
-                owner: Uuid,
-                project: Uuid,
-                view: Uuid,
-                filter: ViewFilter,
-                field: AggregateField,
-                group_by: Option<AggregateBy>,
-            ) -> DomainResult<(i64, ViewAggregates)> {
-                self.read_aggregates(owner, project, view, filter, field, group_by).await
-            }
-
-            async fn set_dates(&self, project: Uuid, edit: Edit, dates: RoadmapEdit) -> DomainResult<i64> {
-                self.save_dates(project, edit, dates).await
-            }
-
-            async fn move_task(&self, project: Uuid, edit: Edit, movement: TaskMove) -> DomainResult<ProjectView> {
-                self.place_task(project, edit, movement, None).await
-            }
-
-            async fn move_column(
-                &self,
-                project: Uuid,
-                edit: Edit,
-                movement: TaskMove,
-                lane: ColumnLane,
-            ) -> DomainResult<ProjectView> {
-                self.place_task(project, edit, movement, Some(lane)).await
-            }
-
-            async fn wip_status(
-                &self,
-                owner: Uuid,
-                project: Uuid,
-                view: Uuid,
-                filter: ViewFilter,
-            ) -> DomainResult<(i64, Vec<(WipLimit, u64)>)> {
-                self.read_wip(owner, project, view, filter).await
-            }
-
-            async fn replace_wip(
-                &self,
-                project: Uuid,
-                edit: Edit,
-                limits: Vec<WipLimit>,
-            ) -> DomainResult<i64> {
-                self.save_wip(project, edit, limits).await
-            }
-
-            async fn list(
-                &self,
-                owner: Uuid,
-                project: Uuid,
-                page: PaginationOptions,
-            ) -> DomainResult<PaginatedResult<ProjectView>> {
-                let rows = sqlx::query_as::<_, ViewRow>(Self::LIST)
-                    .bind(owner)
-                    .bind(project)
-                    .bind(i64::from(page.limit))
-                    .bind(i64::from(page.offset));
-                let count = sqlx::query_scalar::<_, i64>(sql::TOTAL)
-                    .bind(owner)
-                    .bind(project);
-                let (rows, total) =
-                    tokio::try_join!(rows.fetch_all(&self.pool), count.fetch_optional(&self.pool))
-                        .map_err(|err| DomainError::internal("database.views.list.failed", err))?;
-                let total = total.ok_or_else(|| missing(project))?;
-                Ok(PaginatedResult {
-                    items: rows
-                        .into_iter()
-                        .map(ProjectView::try_from)
-                        .collect::<DomainResult<_>>()?,
-                    total: u64::try_from(total).map_err(|err| {
-                        DomainError::internal("database.views.count.invalid", err)
-                    })?,
-                })
-            }
-
-            async fn get(
-                &self,
-                owner: Uuid,
-                project: Uuid,
-                id: Uuid,
-            ) -> DomainResult<Option<ProjectView>> {
-                let row = sqlx::query_as::<_, ViewRow>(Self::GET)
-                    .bind(owner)
-                    .bind(project)
-                    .bind(id)
-                    .fetch_optional(&self.pool)
-                    .await
-                    .map_err(|err| DomainError::internal("database.views.get.failed", err))?;
-                row.map(ProjectView::try_from).transpose()
-            }
-
-            async fn create(
-                &self,
-                edit: Edit,
-                id: Option<Uuid>,
-                input: NewView,
-            ) -> DomainResult<ProjectView> {
-                let (mut tx, project) = self.begin(edit.owner, edit.id).await?;
-                let last = sqlx::query_scalar::<_, Option<i64>>(sql::LAST)
-                    .bind(edit.owner)
-                    .bind(edit.id)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(write_error)?;
-                let view =
-                    ProjectView::create(&project, edit, id, input, last.map(order).transpose()?)?;
-                Self::validate_filter_fields(&mut tx, edit.owner, edit.id, &view.parsed_filter()?).await?;
-                tx.insert_view(&view).await?;
-                Self::advance(&mut tx, &project, edit).await?;
-                tx.commit().await.map_err(write_error)?;
-                Ok(view)
-            }
-
-            async fn change(
-                &self,
-                project: Uuid,
-                edit: Edit,
-                change: ViewChange,
-            ) -> DomainResult<ProjectView> {
-                let (mut tx, parent) = self.begin(edit.owner, project).await?;
-                let row = sqlx::query_as::<_, ViewRow>(Self::GET)
-                    .bind(edit.owner)
-                    .bind(project)
-                    .bind(edit.id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(write_error)?
-                    .ok_or_else(|| DomainError::not_found("View", edit.id.to_string()))?;
-                let mut view = ProjectView::try_from(row)?;
-                let live = sqlx::query_scalar::<_, i64>(sql::TOTAL)
-                    .bind(edit.owner)
-                    .bind(project)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(write_error)?;
-                let checks_filter = matches!(&change, ViewChange::Update(patch) if patch.filter.is_some());
-                let previous_layout = view.layout();
-                let visible = view.visible_field_ids().to_vec();
-                let previous = [
-                    view.board_column_field_id(), view.roadmap_start_field_id(), view.roadmap_end_field_id(),
-                ];
-                let advance = view.apply(&parent, edit, change, live)?;
-                Self::validate_sources(&mut tx, edit.owner, &view, previous).await?;
-                if checks_filter {
-                    Self::validate_filter_fields(&mut tx, edit.owner, project, &view.parsed_filter()?).await?;
-                }
-                if !view.record().is_deleted()
-                    && (view.layout() != previous_layout || view.board_column_field_id() != previous[0])
-                    && sqlx::query_scalar::<_, bool>(ordering::wip::HAS_LIMITS)
-                        .bind(edit.owner).bind(project).bind(edit.id)
-                        .fetch_one(&mut *tx).await.map_err(write_error)?
-                {
-                    return Err(DomainError::business_rule("Clear WIP limits before changing columns or layout.", "WIP_LIMITS_IN_USE"));
-                }
-                if view.record().revision() != edit.expected_revision {
-                    Self::save(&mut tx, edit, &view).await?;
-                }
-                if view.record().is_deleted() || view.visible_field_ids() != visible {
-                    Self::replace_visible_fields(&mut tx, &view).await?;
-                }
-                if advance {
-                    Self::advance(&mut tx, &parent, edit).await?;
-                }
-                tx.commit().await.map_err(write_error)?;
-                Ok(view)
-            }
-        }
-    };
+#[async_trait]
+impl ViewWriter for Transaction<'_, Postgres> {
+    async fn insert_view(&mut self, view: &ProjectView) -> DomainResult<()> {
+        let record = view.record();
+        validate_create(record.owner(), record, "view")?;
+        sqlx::query(sql::INSERT_RECORD)
+            .bind(view.id())
+            .bind(record.owner())
+            .bind(record.created_at().as_microsecond())
+            .execute(&mut **self)
+            .await
+            .map_err(write_error)?;
+        fields!(sqlx::query(sql::INSERT), view)
+            .execute(&mut **self)
+            .await
+            .map_err(write_error)?;
+        Ok(())
+    }
 }
 
-view_repository!(
-    PgViewRepository,
-    Postgres,
-    PgProjectRepository,
-    "FOR UPDATE OF r"
-);
-view_repository!(SqliteViewRepository, Sqlite, SqliteProjectRepository, "");
+#[derive(Clone, Debug)]
+pub struct PgViewRepository {
+    pool: PgPool,
+}
+
+impl PgViewRepository {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    async fn begin(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+    ) -> DomainResult<(Transaction<'static, Postgres>, ProjectHeader)> {
+        let mut tx = self.pool.begin_write(owner).await.map_err(write_error)?;
+        sqlx::query_scalar::<_, Uuid>(concat!(
+            "SELECT r.id FROM records r WHERE r.owner_id = $1 AND r.id = $2
+             AND r.kind = 'project' AND r.deleted_at IS NULL ",
+            "FOR UPDATE OF r"
+        ))
+        .bind(owner)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(write_error)?
+        .ok_or_else(|| missing(id))?;
+        let row = sqlx::query_as::<_, ProjectRow>(PgProjectRepository::GET)
+            .bind(owner)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(write_error)?
+            .ok_or_else(|| missing(id))?;
+        Ok((tx, ProjectHeader::try_from(row)?))
+    }
+
+    async fn advance(
+        tx: &mut Transaction<'_, Postgres>,
+        project: &ProjectHeader,
+        edit: Edit,
+    ) -> DomainResult<()> {
+        let result = sqlx::query(sql::ADVANCE)
+            .bind(edit.at.as_microsecond())
+            .bind(edit.owner)
+            .bind(project.id())
+            .bind(project.record().revision())
+            .execute(&mut **tx)
+            .await
+            .map_err(write_error)?;
+        check(result.rows_affected())?;
+        sqlx::query(sql::VIEW_ACTIVITY)
+            .bind(project.record().owner())
+            .bind(project.id())
+            .bind(edit.owner)
+            .bind(project.record().revision() + 1)
+            .bind(edit.at.as_microsecond())
+            .execute(&mut **tx)
+            .await
+            .map_err(activity_error)?;
+        Ok(())
+    }
+
+    async fn validate_sources(
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        view: &ProjectView,
+        previous: [Option<Uuid>; 3],
+    ) -> DomainResult<()> {
+        for ((field, property), original) in [
+            (view.board_column_field_id(), "boardColumnFieldId"),
+            (view.roadmap_start_field_id(), "roadmapStartFieldId"),
+            (view.roadmap_end_field_id(), "roadmapEndFieldId"),
+        ]
+        .into_iter()
+        .zip(previous)
+        {
+            if let Some(field) = field
+                && Some(field) != original
+            {
+                let kind = sqlx::query_scalar::<_, String>(sql::SOURCE_FIELD)
+                    .bind(owner)
+                    .bind(view.project_id())
+                    .bind(field)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(write_error)?
+                    .ok_or_else(|| DomainError::not_found("Field", field.to_string()))?;
+                validate_source_kind(property, &kind)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn validate_filter_fields(
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        project: Uuid,
+        filter: &TaskFilter,
+    ) -> DomainResult<()> {
+        let failed = |err| DomainError::internal("database.views.filter.fields.failed", err);
+        for (kind, message) in [
+            (
+                FieldType::Number,
+                "Choose live Number fields from this project.",
+            ),
+            (
+                FieldType::Date,
+                "Choose live Date fields from this project.",
+            ),
+        ] {
+            let fields: BTreeSet<_> = filter
+                .field_references()
+                .filter_map(|(id, expected)| (expected == kind).then_some(id))
+                .collect();
+            if fields.is_empty() {
+                continue;
+            }
+            let mut query = QueryBuilder::<Postgres>::new(
+                "SELECT COUNT(*) FROM project_fields f JOIN records r USING(owner_id, id, kind)
+                 WHERE r.deleted_at IS NULL AND f.field_type = ",
+            );
+            query
+                .push_bind(field_type(kind))
+                .push(" AND f.owner_id = ")
+                .push_bind(owner)
+                .push(" AND f.project_id = ")
+                .push_bind(project)
+                .push(" AND f.id IN (");
+            let mut ids = query.separated(", ");
+            for &field in &fields {
+                ids.push_bind(field);
+            }
+            ids.push_unseparated(")");
+            let found = query
+                .build_query_scalar::<i64>()
+                .persistent(false)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(failed)?;
+            if usize::try_from(found).ok() != Some(fields.len()) {
+                return Err(DomainError::validation(message).with_field("filter"));
+            }
+        }
+        Ok(())
+    }
+
+    async fn replace_visible_fields(
+        tx: &mut Transaction<'_, Postgres>,
+        view: &ProjectView,
+    ) -> DomainResult<()> {
+        let owner = view.record().owner();
+        sqlx::query(
+            "DELETE FROM view_visible_fields WHERE owner_id=$1 AND project_id=$2 AND view_id=$3",
+        )
+        .bind(owner)
+        .bind(view.project_id())
+        .bind(view.id())
+        .execute(&mut **tx)
+        .await
+        .map_err(write_error)?;
+        if view.record().is_deleted() || view.visible_field_ids().is_empty() {
+            return Ok(());
+        }
+        // A missing, deleted or out-of-scope ID rolls back the entire replacement.
+        let mut insert = QueryBuilder::<Postgres>::new(
+            "INSERT INTO view_visible_fields (owner_id, project_id, view_id, field_id)
+             SELECT f.owner_id, f.project_id, ",
+        );
+        insert
+            .push_bind(view.id())
+            .push(
+                ", f.id FROM project_fields f JOIN records r USING(owner_id, id, kind)
+            WHERE r.deleted_at IS NULL AND f.owner_id=",
+            )
+            .push_bind(owner)
+            .push(" AND f.project_id=")
+            .push_bind(view.project_id())
+            .push(" AND f.id IN (");
+        let mut ids = insert.separated(", ");
+        for &field in view.visible_field_ids() {
+            ids.push_bind(field);
+        }
+        ids.push_unseparated(")");
+        let result = insert
+            .build()
+            .persistent(false)
+            .execute(&mut **tx)
+            .await
+            .map_err(write_error)?;
+        if result.rows_affected() != view.visible_field_ids().len() as u64 {
+            return Err(
+                DomainError::validation("Choose live fields from this project.")
+                    .with_field("visibleFieldIds"),
+            );
+        }
+        Ok(())
+    }
+
+    async fn save_record(
+        tx: &mut Transaction<'_, Postgres>,
+        edit: Edit,
+        view: &ProjectView,
+    ) -> DomainResult<()> {
+        let record = view.record();
+        validate_save(edit, record, "view")?;
+        let result = sqlx::query(sql::UPDATE_RECORD)
+            .bind(edit.at.as_microsecond())
+            .bind(record.deleted_at().map(|at| at.as_microsecond()))
+            .bind(edit.owner)
+            .bind(edit.id)
+            .bind(edit.expected_revision)
+            .execute(&mut **tx)
+            .await
+            .map_err(write_error)?;
+        check(result.rows_affected())
+    }
+
+    async fn save(
+        tx: &mut Transaction<'_, Postgres>,
+        edit: Edit,
+        view: &ProjectView,
+    ) -> DomainResult<()> {
+        Self::save_record(tx, edit, view).await?;
+        if view.record().is_deleted() {
+            sqlx::query(ordering::wip::CLEAR)
+                .bind(edit.owner)
+                .bind(view.project_id())
+                .bind(edit.id)
+                .execute(&mut **tx)
+                .await
+                .map_err(write_error)?;
+            sqlx::query("DELETE FROM view_task_order WHERE owner_id = $1 AND project_id = $2 AND view_id = $3")
+                .bind(edit.owner).bind(view.project_id()).bind(edit.id).execute(&mut **tx).await.map_err(write_error)?;
+        } else {
+            let updated = fields!(sqlx::query(sql::UPDATE), view)
+                .execute(&mut **tx)
+                .await
+                .map_err(write_error)?;
+            check(updated.rows_affected())?;
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl ViewRepository for PgViewRepository {
+    async fn field_values(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        filter: ViewFilter,
+        tasks: &[Uuid],
+    ) -> DomainResult<(i64, ViewValues)> {
+        self.read_values(owner, project, view, filter, tasks).await
+    }
+
+    async fn tasks(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        filter: ViewFilter,
+        page: PaginationOptions,
+    ) -> DomainResult<(i64, PaginatedResult<WorkHeader>)> {
+        self.ordered_tasks(owner, project, view, filter, page).await
+    }
+
+    async fn roadmap_tasks(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        filter: ViewFilter,
+        page: PaginationOptions,
+    ) -> DomainResult<(i64, PaginatedResult<RoadmapTask>)> {
+        self.read_roadmap_tasks(owner, project, view, filter, page)
+            .await
+    }
+
+    async fn board_tasks(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        filter: ViewFilter,
+        page: PaginationOptions,
+    ) -> DomainResult<(i64, BoardTasks)> {
+        self.read_board_tasks(owner, project, view, filter, page)
+            .await
+    }
+
+    async fn aggregates(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        filter: ViewFilter,
+        field: AggregateField,
+        group_by: Option<AggregateBy>,
+    ) -> DomainResult<(i64, ViewAggregates)> {
+        self.read_aggregates(owner, project, view, filter, field, group_by)
+            .await
+    }
+
+    async fn set_dates(&self, project: Uuid, edit: Edit, dates: RoadmapEdit) -> DomainResult<i64> {
+        self.save_dates(project, edit, dates).await
+    }
+
+    async fn move_task(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        movement: TaskMove,
+    ) -> DomainResult<ProjectView> {
+        self.place_task(project, edit, movement, None).await
+    }
+
+    async fn move_column(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        movement: TaskMove,
+        lane: ColumnLane,
+    ) -> DomainResult<ProjectView> {
+        self.place_task(project, edit, movement, Some(lane)).await
+    }
+
+    async fn wip_status(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        filter: ViewFilter,
+    ) -> DomainResult<(i64, Vec<(WipLimit, u64)>)> {
+        self.read_wip(owner, project, view, filter).await
+    }
+
+    async fn replace_wip(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        limits: Vec<WipLimit>,
+    ) -> DomainResult<i64> {
+        self.save_wip(project, edit, limits).await
+    }
+
+    async fn list(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<ProjectView>> {
+        let rows = sqlx::query_as::<_, ViewRow>(Self::LIST)
+            .bind(owner)
+            .bind(project)
+            .bind(i64::from(page.limit))
+            .bind(i64::from(page.offset));
+        let count = sqlx::query_scalar::<_, i64>(sql::TOTAL)
+            .bind(owner)
+            .bind(project);
+        let (rows, total) =
+            tokio::try_join!(rows.fetch_all(&self.pool), count.fetch_optional(&self.pool))
+                .map_err(|err| DomainError::internal("database.views.list.failed", err))?;
+        let total = total.ok_or_else(|| missing(project))?;
+        Ok(PaginatedResult {
+            items: rows
+                .into_iter()
+                .map(ProjectView::try_from)
+                .collect::<DomainResult<_>>()?,
+            total: u64::try_from(total)
+                .map_err(|err| DomainError::internal("database.views.count.invalid", err))?,
+        })
+    }
+
+    async fn get(&self, owner: Uuid, project: Uuid, id: Uuid) -> DomainResult<Option<ProjectView>> {
+        let row = sqlx::query_as::<_, ViewRow>(Self::GET)
+            .bind(owner)
+            .bind(project)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|err| DomainError::internal("database.views.get.failed", err))?;
+        row.map(ProjectView::try_from).transpose()
+    }
+
+    async fn create(
+        &self,
+        edit: Edit,
+        id: Option<Uuid>,
+        input: NewView,
+    ) -> DomainResult<ProjectView> {
+        let (mut tx, project) = self.begin(edit.owner, edit.id).await?;
+        let last = sqlx::query_scalar::<_, Option<i64>>(sql::LAST)
+            .bind(edit.owner)
+            .bind(edit.id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(write_error)?;
+        let view = ProjectView::create(&project, edit, id, input, last.map(order).transpose()?)?;
+        Self::validate_filter_fields(&mut tx, edit.owner, edit.id, &view.parsed_filter()?).await?;
+        tx.insert_view(&view).await?;
+        Self::advance(&mut tx, &project, edit).await?;
+        tx.commit().await.map_err(write_error)?;
+        Ok(view)
+    }
+
+    async fn change(
+        &self,
+        project: Uuid,
+        edit: Edit,
+        change: ViewChange,
+    ) -> DomainResult<ProjectView> {
+        let (mut tx, parent) = self.begin(edit.owner, project).await?;
+        let row = sqlx::query_as::<_, ViewRow>(Self::GET)
+            .bind(edit.owner)
+            .bind(project)
+            .bind(edit.id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(write_error)?
+            .ok_or_else(|| DomainError::not_found("View", edit.id.to_string()))?;
+        let mut view = ProjectView::try_from(row)?;
+        let live = sqlx::query_scalar::<_, i64>(sql::TOTAL)
+            .bind(edit.owner)
+            .bind(project)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(write_error)?;
+        let checks_filter = matches!(&change, ViewChange::Update(patch) if patch.filter.is_some());
+        let previous_layout = view.layout();
+        let visible = view.visible_field_ids().to_vec();
+        let previous = [
+            view.board_column_field_id(),
+            view.roadmap_start_field_id(),
+            view.roadmap_end_field_id(),
+        ];
+        let advance = view.apply(&parent, edit, change, live)?;
+        Self::validate_sources(&mut tx, edit.owner, &view, previous).await?;
+        if checks_filter {
+            Self::validate_filter_fields(&mut tx, edit.owner, project, &view.parsed_filter()?)
+                .await?;
+        }
+        if !view.record().is_deleted()
+            && (view.layout() != previous_layout || view.board_column_field_id() != previous[0])
+            && sqlx::query_scalar::<_, bool>(ordering::wip::HAS_LIMITS)
+                .bind(edit.owner)
+                .bind(project)
+                .bind(edit.id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(write_error)?
+        {
+            return Err(DomainError::business_rule(
+                "Clear WIP limits before changing columns or layout.",
+                "WIP_LIMITS_IN_USE",
+            ));
+        }
+        if view.record().revision() != edit.expected_revision {
+            Self::save(&mut tx, edit, &view).await?;
+        }
+        if view.record().is_deleted() || view.visible_field_ids() != visible {
+            Self::replace_visible_fields(&mut tx, &view).await?;
+        }
+        if advance {
+            Self::advance(&mut tx, &parent, edit).await?;
+        }
+        tx.commit().await.map_err(write_error)?;
+        Ok(view)
+    }
+}

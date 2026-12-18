@@ -1,10 +1,11 @@
-//! Composition root shared by the long-running server and Lambda.
+//! Composition root for the HTTP server.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use milestones_core::BoxError;
+use milestones_database::operations::migrate;
 use milestones_database::{DbPool, Env, EnvParser};
 use milestones_logger::LoggerOptions;
 use rsauth::{AuthConfig, RsAuth};
@@ -15,22 +16,8 @@ use crate::config::AppConfig;
 use crate::helpers::jobs::Runner;
 use crate::{AppDependencies, LocalAttachments, create_app};
 
-pub enum Runtime {
-    Server,
-    Lambda,
-}
-
-impl Runtime {
-    pub(crate) fn stream_shutdown(&self) -> Option<watch::Sender<bool>> {
-        match self {
-            Self::Server => Some(watch::Sender::new(false)),
-            Self::Lambda => None,
-        }
-    }
-}
-
 pub struct ApiContext {
-    pub stream_shutdown: Option<watch::Sender<bool>>,
+    pub stream_shutdown: watch::Sender<bool>,
     pub config: AppConfig,
     pub app: Router,
     pub db: DbPool,
@@ -39,8 +26,8 @@ pub struct ApiContext {
 }
 
 impl ApiContext {
-    /// Builds the context once. The provider checks its schema here but never migrates it.
-    pub async fn create(runtime: Runtime) -> Result<Self, BoxError> {
+    /// Prepare the schemas before building services or accepting requests.
+    pub async fn create() -> Result<Self, BoxError> {
         let env = Env::load();
         let config = AppConfig::parse(&env)?;
         let auth_config = auth_config(&env)?;
@@ -50,16 +37,16 @@ impl ApiContext {
         })?;
 
         let db = milestones_database::create_pool(&config.db);
+        migrate::prepare(&db, config.auto_migrate).await?;
         let auth = RsAuth::builder()
             .pool(db.clone())
             .config(auth_config)
             .build()
             .await?;
-        let stream_shutdown = runtime.stream_shutdown();
-        let attachments = match (&config.attachment_storage_root, runtime) {
-            (None, _) => None,
-            (Some(_), Runtime::Lambda) => return Err("api.attachments.lambda.unsupported".into()),
-            (Some(path), Runtime::Server) => {
+        let stream_shutdown = watch::Sender::new(false);
+        let attachments = match &config.attachment_storage_root {
+            None => None,
+            Some(path) => {
                 let storage = LocalAttachments::open(path, db.clone()).await?;
                 storage.reconcile().await?;
                 Some(Arc::new(storage))
@@ -83,15 +70,14 @@ impl ApiContext {
         })
     }
 
-    pub fn start_jobs(&self) -> Option<Runner> {
-        let shutdown = self.stream_shutdown.as_ref()?.subscribe();
-        Some(Runner::start(
+    pub fn start_jobs(&self) -> Runner {
+        Runner::start(
             self.db.clone(),
             self.auth.service().clone(),
             self.attachments.clone(),
             self.config.audit_retention_days,
-            shutdown,
-        ))
+            self.stream_shutdown.subscribe(),
+        )
     }
 
     pub fn collect_attachments(&self) -> Option<JoinHandle<()>> {
