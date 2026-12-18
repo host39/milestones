@@ -8,11 +8,21 @@ The Tauri 2 app for Android: the `apps/web` build in a system web view, with the
 | Configuration | `tauri.conf.json` (identifier, Content Security Policy), permissions in `capabilities/`, icons in `icons/android` |
 | Android project | `gen/android`: written by `tauri android init` on the first `make apk`; commit it once you change it (permissions, Kotlin plugins, signing) |
 
-## Build
+## Build the Debug APK
 
-| Command | Does |
-| --- | --- |
-| `make apk` | Builds a debug APK for 64-bit ARM phones into `gen/android/app/build/outputs/apk/` (needs the Android SDK, the NDK in `NDK_HOME`, and Java 21) |
-| `pnpm --filter @milestones/apk tauri android dev` | Runs the app on a connected phone or emulator |
+From the repository root, install the [workspace prerequisites](../../README.md#prerequisites) and the [Android prerequisites for Tauri 2](https://v2.tauri.app/start/prerequisites/#android), including Java 21 and the Android SDK and NDK. Set `NDK_HOME` to the installed NDK and add the Rust Android target.
 
-CI builds the debug APK on pull requests that touch the apps. It is signed with a debug key: fine for trying the app, not for the Play Store. Keep the identifier and your release key the same between versions so installs update in place.
+```bash
+rustup target add aarch64-linux-android
+make install
+make apk
+```
+
+The debug APK for arm64 devices is under `apps/apk/gen/android/app/build/outputs/apk/`. [Native CI](https://github.com/host39/milestones/actions/workflows/native.yml) also uploads it as the `android` artifact when Android build inputs change.
+
+## Run on Android
+
+1. Use a test server the phone or emulator can reach over HTTPS through a certificate Android trusts. To set one up, follow the [PostgreSQL and HTTPS deployment steps](../../docs/deployment-container.md#run). Use that server’s browser UI to create the first administrator if needed.
+2. Install the debug APK on an arm64 phone or emulator. With a connected device, run `adb install <path-to-debug.apk>`.
+3. Open Milestones, enter the server’s HTTPS origin, and sign in. Open Goals and create a goal. Open that goal, create a project, then open the project and add a task.
+4. Sign in to the same server with the same account in the browser, open the project, and confirm that the goal, project, and task are present.

@@ -6,10 +6,10 @@
 
 # Milestones
 
-[![Status](https://img.shields.io/badge/status-planning-lightgrey)](https://github.com/host39/milestones/issues/2)
+[![CI](https://github.com/host39/milestones/actions/workflows/code-quality.yml/badge.svg?branch=main)](https://github.com/host39/milestones/actions/workflows/code-quality.yml)
 [![Rust](https://img.shields.io/badge/Rust-2024-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-SQLite-336791?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![PostgreSQL](https://img.shields.io/badge/database-PostgreSQL-336791?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-lightgrey)](./LICENSE.md)
 
 </div>
@@ -21,7 +21,7 @@ Milestones is a self-hosted tool for managing long-term projects, in the spirit 
 - **Tasks**: the work inside a project, with optional dates.
 - **Subtasks**: one level under a task, with no children of their own.
 
-The Tauri sample includes table, Kanban and Gantt views. Two-way task sync is planned so day-to-day work in Taskies can stay linked to the long-term plan in Milestones. [Taskies](https://github.com/host39/taskies)
+The web workspace includes Table, Board, and Roadmap views. Two-way task sync is planned so day-to-day work in Taskies can stay linked to the long-term plan in Milestones. [Taskies](https://github.com/host39/taskies)
 
 ---
 
@@ -59,12 +59,16 @@ make dev            # Postgres, API on :3000 + web at https://localhost:4000
 
 Open <https://localhost:4000> to sign in. `make dev` generates a localhost HTTPS certificate that your browser may ask you to approve. Use `AUTH_SETUP_TOKEN` from `apps/api/.env.local` when creating the first administrator. Run `make dev-desktop` to try the local Tauri sample. The OpenAPI document is at <http://localhost:3000/doc> and Swagger UI at <http://localhost:3000/ui>.
 
+Create a goal, open it, create a project inside it, and add a task to the project. Reload the page and open the same project to verify that the task was saved.
+
 For a single app:
 
 ```bash
 make dev-api        # starts Postgres, API only on :3000
 make dev-web-https  # HTTPS web only, using an API already running on :3000
 ```
+
+For Android, follow the [debug APK and device setup](./apps/apk/README.md) to run the same planning flow on a phone or emulator.
 
 ---
 
