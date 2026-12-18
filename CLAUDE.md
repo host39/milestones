@@ -1,5 +1,7 @@
 # CLAUDE.md
 
+Start with the [DotMCP development working agreement](https://github.com/atb00ker/dotmcp/blob/main/development/CLAUDE.md) and follow the linked guidance for the current task. If access is unavailable, use the owner's reviewed brief and the local instructions below.
+
 Milestones uses an axum API and one Rsbuild/React workspace across the browser and the Tauri 2 desktop, Android, and iOS shells. The initial workspace uses local sample data. The API exposes health checks.
 
 ## Commands
@@ -60,7 +62,7 @@ After bumping `@biomejs/biome` in the catalog, run `pnpm biome migrate --write` 
 - `apps/` holds only runnable apps, one folder per platform; shared code lives in `packages/`, and packages never depend on apps (`make boundaries`). Tauri shells keep their files at the folder root: no `src-tauri`.
 - Log with `tracing` macros and dotted keys; no `println!` / `eprintln!` / `dbg!` (Clippy denies them) and no `console.*` outside `apps/web/src/logging.ts` (Biome denies it).
 - TypeScript uses alias imports only (no `./` or `../`); Rust uses `crate::` paths (no `super::` outside test modules).
-- No backward compatibility before `1.0.0` (`no-backward-compat`): migrations may be edited or reset until then, and only the developer applies migrations (`migrations`).
+- Follow [DotMCP compatibility](https://github.com/atb00ker/dotmcp/blob/main/development/rules/COMPATIBILITY.md) and the [local migration rule](.claude/rules/migrations.md).
 - Dev uses `apps/api/.env.local` (API port **3000**); the web dev server runs on **4000**.
 
 ## Where to Look
@@ -79,11 +81,13 @@ After bumping `@biomejs/biome` in the catalog, run `pnpm biome migrate --write` 
 | Kind | Location |
 | --- | --- |
 | Rules | `.claude/rules/*.md`, loaded by path |
-| Skills | `.claude/skills/`: `/add-domain`, `/architecture`, `/api-response-patterns`, `/bruno-tests`, `/dotted-error-messages`, `/undraw-illustrations`, `/brand-kit`, `/code-quality`, `/security-check`, `/agent-workflows`, `/feature-conductor`, `/version-bump` |
+| Skills | [Local skills](.claude/skills/) for implementation, verification and versioning |
 | Hooks | `.claude/hooks/deny-migration-edits.py`: paused until `1.0.0` (not wired in `.claude/settings.json`); the `version-bump` skill turns it back on |
 | Permissions | `.claude/settings.json`: checks pre-allowed; infrastructure and database commands ask first |
 
-Use skills when adding domains, API routes, Bruno tests, or reviewing layer boundaries. Use `/agent-workflows` whenever you plan or run multiple agents, reviews, or CI jobs: it holds the owner's standing limits (2 agents at a time, risk-based reviews, model tiers, smallest CI runners). Use `/feature-conductor` whenever you plan or build a feature that spans several files or steps: the main session conducts, keeps the plan, interfaces, and high-risk code, and routes every other task to the cheapest model tier that holds the quality bar (Rust compile and lint fix loops go to Haiku). Dotted keys are for logs and infrastructure errors only; client-facing `DomainError` messages stay human-readable.
+Use local skills when adding domains, API routes, Bruno tests or reviewing layer boundaries. Dotted keys are for logs and infrastructure errors. Client-facing `DomainError` messages stay human-readable.
+
+Keep the [pre-push guard](.husky/pre-push) enabled. Follow [DotMCP shipping and branch cleanup](https://github.com/atb00ker/dotmcp/blob/main/development/skills/ship-change/SKILL.md).
 
 ## Project Rules
 
@@ -91,8 +95,6 @@ Use skills when adding domains, API routes, Bruno tests, or reviewing layer boun
 | --- | --- |
 | `import-paths` | TypeScript alias imports; no `./` or `../` |
 | `rust-imports` | `crate::` paths; no `super::` outside test modules |
-| `no-backward-compat` | Always loaded: no backward compatibility, shims, or fallbacks before `1.0.0` |
-| `code-quality` | Always loaded: the quality bar and core naming; detail in `.claude/skills/code-quality/` |
 | `migrations` | Edit or reset migrations until `1.0.0`, immutable after; developer applies migrations |
 | `postgres-column-alignment` | Column order in `CREATE TABLE` for row alignment |
 | `structured-logging` | Dotted keys for tracing logs and infrastructure errors |
@@ -101,5 +103,4 @@ Use skills when adding domains, API routes, Bruno tests, or reviewing layer boun
 | `document-titles` | `Milestones \| <Action>` via `PageTitle` |
 | `shared-css-styles` | Shared Tailwind classes in `main.css`, not TS exports |
 | `parallel-db-reads` | Parallel SELECTs outside transactions, bounded by the pool |
-| `model-routing` | Free fixes first, the Rust compile and lint loop on a small model, Cargo habits that avoid rebuilds |
 | `rsauth` | Sign-in, sessions, and roles come from rsauth; no auth code from scratch |

@@ -155,7 +155,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 - **Shared conventions** (what flows from this template to other repos, and how): [docs/template/README.md](https://github.com/atb00ker/template-rust-init/blob/main/docs/template/README.md)
 - **Claude Code**: [CLAUDE.md](./CLAUDE.md)
   - **Rules** (auto-applied by path): `.claude/rules/*.md`
-  - **Skills** (on demand): `/add-domain`, `/architecture`, `/api-response-patterns`, `/bruno-tests`, `/dotted-error-messages`, `/undraw-illustrations`, `/brand-kit`, `/code-quality`, `/security-check`, `/agent-workflows`, `/feature-conductor`, `/version-bump` in `.claude/skills/`
+  - **Skills**: [Project skills](.claude/skills/) and the [shared development guide](https://github.com/atb00ker/dotmcp/blob/main/development/CLAUDE.md)
   - **Hooks**: `.claude/hooks/`, wired in `.claude/settings.json`
 
 ---
