@@ -152,7 +152,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 - **Environment variables**: [docs/env.md](./docs/env.md)
 - **OpenAPI / Swagger**: [docs/openapi.md](./docs/openapi.md)
 - **Deployment**: [homelab Docker Compose with PostgreSQL](./docs/deployment-container.md)
-- **Shared conventions** (what flows from this template to other repos, and how): [docs/template/README.md](https://github.com/host39/template-rust-init/blob/main/docs/template/README.md)
+- **Shared conventions** (what flows from this template to other repos, and how): [docs/template/README.md](https://github.com/atb00ker/template-rust-init/blob/main/docs/template/README.md)
 - **Claude Code**: [CLAUDE.md](./CLAUDE.md)
   - **Rules** (auto-applied by path): `.claude/rules/*.md`
   - **Skills** (on demand): `/add-domain`, `/architecture`, `/api-response-patterns`, `/bruno-tests`, `/dotted-error-messages`, `/undraw-illustrations`, `/brand-kit`, `/code-quality`, `/security-check`, `/agent-workflows`, `/feature-conductor`, `/version-bump` in `.claude/skills/`

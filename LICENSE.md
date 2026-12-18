@@ -1,4 +1,4 @@
-Required Notice: Copyright Ajay Tripathi (https://github.com/host39/template-rust-init)
+Required Notice: Copyright Ajay Tripathi (https://github.com/atb00ker/template-rust-init)
 
 # PolyForm Noncommercial License 1.0.0
 

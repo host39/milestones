@@ -71,7 +71,7 @@ After bumping `@biomejs/biome` in the catalog, run `pnpm biome migrate --write` 
 - Migrations and seed: [docs/adr/002-database-migrations-and-seed.md](./docs/adr/002-database-migrations-and-seed.md)
 - Authentication with rsauth: [docs/adr/005-authentication-with-rsauth.md](./docs/adr/005-authentication-with-rsauth.md)
 - Environment variables: [docs/env.md](./docs/env.md)
-- Shared vs local conventions, moving a change upstream or to other repos: [docs/template/README.md](https://github.com/host39/template-rust-init/blob/main/docs/template/README.md) (log each one in `docs/template/changes.md`)
+- Shared vs local conventions, moving a change upstream or to other repos: [docs/template/README.md](https://github.com/atb00ker/template-rust-init/blob/main/docs/template/README.md) (log each one in `docs/template/changes.md`)
 - Dependency boundaries: [boundaries.config.mjs](./boundaries.config.mjs)
 
 ## Claude Code
