@@ -129,4 +129,4 @@ The web app only talks to the API over HTTP and only imports `@milestones/contra
 - Layer boundaries: `/architecture`, [boundaries.config.mjs](../../../boundaries.config.mjs)
 - Response envelopes: `/api-response-patterns`
 - Error messages and log keys: `/dotted-error-messages`
-- Rules: `import-paths`, `rust-imports`, `code-quality`, `no-backward-compat`, `migrations`, `postgres-column-alignment`, `document-titles`
+- Rules: `import-paths`, `rust-imports`, `migrations`, `postgres-column-alignment`, `document-titles`. Follow the shared quality and compatibility guidance linked from [CLAUDE.md](../../../CLAUDE.md).
