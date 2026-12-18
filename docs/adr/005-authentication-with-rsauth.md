@@ -10,7 +10,7 @@ Many projects built from this template need people to sign in, keep sessions, an
 
 Authentication is security sensitive and easy to get subtly wrong: password storage, session tokens, lockout, rate limits, provider token checks, and role checks all need care. When each project writes its own, the code drifts between projects, and a fix in one never reaches the others.
 
-[rsauth](https://github.com/host39/rsauth) is our shared authentication and authorization library, and it targets the same stack as this template: sqlx and Postgres, an optional axum adapter with routes, a guard layer, and extractors, utoipa OpenAPI routes, its own `auth` schema and migrations, and the `@rsauth/contracts` TypeScript package for the web app. Its workspace pins the same external crate versions as this template.
+[rsauth](https://github.com/atb00ker/rsauth) is our shared authentication and authorization library, and it targets the same stack as this template: sqlx and Postgres, an optional axum adapter with routes, a guard layer, and extractors, utoipa OpenAPI routes, its own `auth` schema and migrations, and the `@rsauth/contracts` TypeScript package for the web app. Its workspace pins the same external crate versions as this template.
 
 ## Decision
 
@@ -35,7 +35,7 @@ rsauth is pinned to a release tag, or to a commit (`rev`) until rsauth publishes
 - **Web app.** The web app uses `@rsauth/contracts` for types, Zod schemas, route paths, and error codes ([ADR-004](./004-contracts-and-type-sharing.md)). It does not copy rsauth's DTOs into the project's own contracts.
 - **Tests.** Tests use rsauth's `testing` feature (the real services, router, and guard on in-memory fakes), so they need no database. Tests against Postgres stay behind `#[ignore]` like the project's own.
 
-The step-by-step wiring lives in rsauth's [integration guide](https://github.com/host39/rsauth/blob/main/docs/integration.md); projects follow it rather than a copy in this repository.
+The step-by-step wiring lives in rsauth's [integration guide](https://github.com/atb00ker/rsauth/blob/main/docs/integration.md); projects follow it rather than a copy in this repository.
 
 ## Consequences
 
@@ -47,7 +47,7 @@ The step-by-step wiring lives in rsauth's [integration guide](https://github.com
 
 ### Negative
 
-- Projects depend on rsauth's release cadence and follow its upgrade steps ([CHANGELOG](https://github.com/host39/rsauth/blob/main/CHANGELOG.md)) when they move to a new tag.
+- Projects depend on rsauth's release cadence and follow its upgrade steps ([CHANGELOG](https://github.com/atb00ker/rsauth/blob/main/CHANGELOG.md)) when they move to a new tag.
 - The database holds an extra `auth` schema with its own migration history.
 - Some sign-in methods (Microsoft, OpenID Connect, SMTP) build aws-lc-rs, which needs a C compiler in every build image.
 
@@ -67,9 +67,9 @@ The step-by-step wiring lives in rsauth's [integration guide](https://github.com
 
 ## References
 
-- [rsauth README](https://github.com/host39/rsauth/blob/main/README.md)
-- [rsauth integration guide](https://github.com/host39/rsauth/blob/main/docs/integration.md)
-- [rsauth ADRs](https://github.com/host39/rsauth/blob/main/docs/adr/README.md)
+- [rsauth README](https://github.com/atb00ker/rsauth/blob/main/README.md)
+- [rsauth integration guide](https://github.com/atb00ker/rsauth/blob/main/docs/integration.md)
+- [rsauth ADRs](https://github.com/atb00ker/rsauth/blob/main/docs/adr/README.md)
 - [ADR-001: Domain-Driven Design and Clean Architecture](./001-domain-driven-design.md)
 - [ADR-002: Database Migrations and Local Seed](./002-database-migrations-and-seed.md)
 - [ADR-004: Contracts and Type Sharing](./004-contracts-and-type-sharing.md)
