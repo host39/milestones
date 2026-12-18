@@ -36,6 +36,8 @@ pub(crate) const PROJECT_PROGRESS: &str = concat!(
     siblings!()
 );
 
+pub(super) const PARENT: &str = concat!("SELECT ", live_parent!());
+
 // A missing live parent yields no row. A live parent with no children yields 0/0.
 pub(crate) const TOTALS: &str =
     concat!("SELECT ", counts!(), siblings!(), "HAVING ", live_parent!());
@@ -155,7 +157,6 @@ macro_rules! work_queries {
                 let ids = (4..4+count).map(|n| format!("${n}")).collect::<Vec<_>>().join(",");
                 format!(concat!(columns!($dates), "AND w.id IN ({}) ORDER BY r.id ", $lock), ids)
             }
-            pub(crate) const LIST:&'static str=concat!(columns!($dates),"ORDER BY w.sort_order, w.id LIMIT $4 OFFSET $5");
             pub(crate) const INSERT:&'static str=concat!(
                 "INSERT INTO work_items (owner_id, project_id, parent_id, id, kind, title, description,
                  status, priority, estimate_points, tracked_minutes, sort_order, start_date, due_date, title_key)

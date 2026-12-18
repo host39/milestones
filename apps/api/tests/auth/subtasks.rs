@@ -22,6 +22,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
         json!([{"bearerAuth":[]}])
     );
     guarded(router, openapi, COLLECTION, ITEM, TEMPLATE).await;
+    crate::tasks::list_filter(openapi, LIST);
     conditional_writes(
         openapi,
         LIST,
@@ -221,6 +222,28 @@ async fn scopes_subtasks_and_advances_only_the_immediate_parent(pool: DbPool) {
         "start":"2028-02-29", "end":"2028-03-01"
     });
     let (leaf, current) = create_item(&owner, &collection, FIRST, input.clone()).await;
+    let query = "filter=priority%3Ahigh%20due%3A%3C%3D2028-03-01";
+    let filtered = format!("{collection}?{query}");
+    assert_eq!(
+        owner.get(&filtered).await.body,
+        json!({"items":[current["data"]],"total":1})
+    );
+    assert_eq!(
+        owner.get(&format!("{sibling}/subtasks?{query}")).await.body,
+        json!({"items":[],"total":0})
+    );
+    assert_eq!(
+        owner
+            .get(&format!("{collection}?filter=is%3Adone"))
+            .await
+            .body,
+        json!({"items":[],"total":0})
+    );
+    failure(
+        &other.get(&filtered).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
     assert_eq!(current["data"]["projectId"], id(&garden));
     assert_eq!(current["data"]["parentTaskId"], id(&task));
     assert_eq!(current["data"]["status"], "todo");

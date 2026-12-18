@@ -181,14 +181,20 @@ pub(super) fn apply<DB: Database>(
     f64: Encode<'static, DB> + Type<DB>,
 {
     for clause in filter.clauses() {
+        // A 2048-character filter can exceed SQLite's expression depth of 1000.
+        // Group alternatives in blocks of 32 under the same optional negation.
         query.push(if clause.negated {
-            " AND NOT ("
+            " AND NOT (("
         } else {
-            " AND ("
+            " AND (("
         });
         for (index, predicate) in clause.any.iter().enumerate() {
             if index != 0 {
-                query.push(" OR ");
+                query.push(if index.is_multiple_of(32) {
+                    ") OR ("
+                } else {
+                    " OR "
+                });
             }
             match *predicate {
                 TaskFilterPredicate::Label(ref test) => {
@@ -243,6 +249,6 @@ pub(super) fn apply<DB: Database>(
                 }
             }
         }
-        query.push(")");
+        query.push("))");
     }
 }

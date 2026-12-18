@@ -16,7 +16,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
-use crate::routes::input::{IfMatch, Page, ProjectId, ResourceId, TaskIds};
+use crate::routes::input::{Filters, IfMatch, Page, ProjectId, ResourceId, TaskIds};
 pub(crate) use crate::routes::tasks::input::status;
 use crate::routes::tasks::input::{changes, fields};
 
@@ -77,10 +77,10 @@ fn details(parent: WorkParent, item: &WorkHeader) -> impl IntoResponse + use<> {
     get, path = "/api/v1/projects/{projectId}/tasks", tag = "tasks",
     operation_id = "listTasks",
     security(("bearerAuth" = [])),
-    params(("projectId" = String, Path, format = "uuid"), Page),
+    params(("projectId" = String, Path, format = "uuid"), Page, Filters),
     responses(
         (status = 200, description = "Live tasks ordered by order and ID", body = ListResponse<TaskDto>),
-        (status = 400, description = "Invalid project ID or pagination", body = ErrorResponse),
+        (status = 400, description = "Invalid project ID, pagination or filter", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
         (status = 403, description = "Account pending approval", body = ErrorResponse),
         (status = 404, description = "Project not found", body = ErrorResponse),
@@ -91,7 +91,7 @@ async fn list(
     State(state): State<AppState>,
     caller: Caller,
     ResourceId(project_id): ResourceId,
-    query: Result<Query<Page>, QueryRejection>,
+    query: Result<Query<Filters>, QueryRejection>,
 ) -> Result<Json<ListResponse<TaskDto>>, HttpError> {
     list_items(state, caller, WorkParent::Project(project_id), query).await
 }
@@ -100,13 +100,14 @@ async fn list_items(
     state: AppState,
     caller: Caller,
     parent: WorkParent,
-    query: Result<Query<Page>, QueryRejection>,
+    query: Result<Query<Filters>, QueryRejection>,
 ) -> Result<Json<ListResponse<TaskDto>>, HttpError> {
-    let Query(page) =
-        query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
+    let Query(filters) =
+        query.map_err(|_| DomainError::validation("Enter valid task filters and pagination."))?;
+    let (filter, page) = filters.siblings()?;
     let page = state
         .work
-        .list(caller.user_id, parent, page.options()?)
+        .filtered(caller.user_id, parent, filter, page)
         .await?;
     Ok(Json(ListResponse {
         items: page.items.iter().map(|item| dto(parent, item)).collect(),

@@ -1,7 +1,7 @@
 use jiff::civil::date;
 use milestones_core::{
-    BoxError, DomainResult, Edit, Estimate, PaginationOptions, Priority, ProjectPatch, TaskMove,
-    TaskStatus, ViewChange, ViewFilter, ViewPatch, WorkFields, WorkParent, WorkPatch,
+    BoxError, DomainResult, Edit, Estimate, PaginationOptions, Priority, ProjectPatch, TaskFilter,
+    TaskMove, TaskStatus, ViewChange, ViewFilter, ViewPatch, WorkFields, WorkParent, WorkPatch,
 };
 use uuid::Uuid;
 
@@ -97,6 +97,87 @@ impl Store {
         ))
     }
 
+    pub(super) async fn siblings(
+        &self,
+        parent: WorkParent,
+        source: &str,
+        offset: u32,
+    ) -> DomainResult<(u64, Vec<Uuid>)> {
+        let filter = TaskFilter::parse(source, date(2028, 2, 29))?;
+        let page = self
+            .work
+            .filtered(
+                self.owner,
+                parent,
+                filter,
+                PaginationOptions { limit: 1, offset },
+            )
+            .await?;
+        Ok((
+            page.total,
+            page.items.iter().map(|item| item.id()).collect(),
+        ))
+    }
+
+    async fn check_siblings(&self, plan: Plan) -> TestResult {
+        let parent = WorkParent::Project(plan.project);
+        let query = "status:inProgress,done";
+        // Manual view rank puts C before B. The collection keeps project order.
+        for (offset, ids) in [(0, vec![plan.b]), (1, vec![plan.c]), (2, vec![])] {
+            assert_eq!(self.siblings(parent, query, offset).await?, (2, ids));
+        }
+        assert_eq!(
+            self.siblings(parent, "no:due is:open", 0).await?,
+            (0, vec![])
+        );
+        let children = |task_id| WorkParent::Task {
+            project_id: plan.project,
+            task_id,
+        };
+        let leaf = self
+            .work
+            .create(
+                children(plan.a),
+                self.edit(plan.a, 2),
+                None,
+                WorkFields {
+                    title: "Another leaf".into(),
+                    ..WorkFields::default()
+                },
+            )
+            .await?;
+        assert_eq!(
+            self.siblings(children(plan.a), "is:open", 0).await?,
+            (1, vec![leaf.id()])
+        );
+        assert_eq!(
+            self.siblings(children(plan.c), "is:open", 0).await?,
+            (0, vec![])
+        );
+        for target in [parent, children(plan.a)] {
+            let hidden = self
+                .work
+                .filtered(
+                    self.other,
+                    target,
+                    TaskFilter::parse(&format!("number.{}:0", Uuid::now_v7()), date(2028, 2, 29))?,
+                    PaginationOptions::default(),
+                )
+                .await;
+            assert_eq!(hidden.unwrap_err().code(), "ENTITY_NOT_FOUND");
+        }
+        let outside = self.plan().await?;
+        let wrong = WorkParent::Task {
+            project_id: outside.project,
+            task_id: plan.a,
+        };
+        assert_eq!(
+            self.siblings(wrong, "is:open", 0).await.unwrap_err().code(),
+            "ENTITY_NOT_FOUND"
+        );
+        Ok(())
+    }
+
     async fn check_predicates(&self, plan: Plan) -> TestResult {
         let Plan { a, b, c, .. } = plan;
         for (filter, expected) in [
@@ -189,6 +270,16 @@ impl Store {
             assert_eq!(total, expected.len() as u64, "{filter}");
             assert_eq!(ids, expected, "{filter}");
         }
+        let long = format!("estimate:{}0", "1,".repeat(1018));
+        assert_eq!(
+            self.siblings(WorkParent::Project(project), &long, 0)
+                .await?,
+            (1, vec![a])
+        );
+        assert_eq!(
+            self.filtered(plan, &format!("-{long}"), 100, 0).await?,
+            (2, vec![b, c])
+        );
         assert_eq!(
             self.filtered(plan, "estimate:>=0", 1, 1).await?,
             (2, vec![b])
@@ -305,6 +396,7 @@ impl Store {
         self.prepare_filters(plan).await?;
         self.check_predicates(plan).await?;
         self.check_pages(plan).await?;
+        self.check_siblings(plan).await?;
         let current = self.projects.get(self.owner, plan.project).await?;
         self.projects
             .update(
@@ -315,6 +407,11 @@ impl Store {
                 },
             )
             .await?;
+        assert_eq!(
+            self.siblings(WorkParent::Project(plan.project), "-due:<@today", 1)
+                .await?,
+            (2, vec![plan.c])
+        );
         assert_eq!(
             self.filtered(plan, "-due:<@today", 1, 1).await?,
             (2, vec![plan.b])

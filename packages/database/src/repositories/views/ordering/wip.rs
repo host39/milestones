@@ -4,7 +4,6 @@ use milestones_core::{DomainError, DomainResult, Edit, ViewFilter, WipLane, WipL
 use sqlx::{Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
 
-use crate::repositories::views::ordering::filter;
 use crate::repositories::views::row::ViewRow;
 use crate::repositories::views::write_error;
 use crate::repositories::{PgViewRepository, SqliteViewRepository};
@@ -97,7 +96,7 @@ macro_rules! wip {
                     .push_bind(owner)
                     .push(" AND w.project_id=")
                     .push_bind(project);
-                filter::apply(&mut query, &filter, Self::DATE_CAST, Self::NAME_COLLATION);
+                Self::apply_filter(&mut query, &filter);
                 let rows = query
                     .push(" GROUP BY l.lane_kind,l.lane_id")
                     .build_query_as::<(String, Uuid, i64)>()

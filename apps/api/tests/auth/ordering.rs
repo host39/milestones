@@ -115,7 +115,9 @@ pub async fn invalid(router: &Router, token: &str) {
         StatusCode::BAD_REQUEST,
         "VALIDATION_ERROR",
     );
-    invalid_filters(&client).await;
+    for path in [PATH, crate::tasks::COLLECTION, crate::subtasks::COLLECTION] {
+        invalid_filters(&client, path).await;
+    }
     let missing = client.write("POST", &path, None, json!({})).await;
     failure(
         &missing,
@@ -137,9 +139,9 @@ pub async fn invalid(router: &Router, token: &str) {
     }
 }
 
-async fn invalid_filters(client: &Client<'_>) {
+async fn invalid_filters(client: &Client<'_>, path: &str) {
     let invalid = client
-        .get(&format!("{PATH}?filter=status%3A%22%C3%A9%F0%9F%98%80%22"))
+        .get(&format!("{path}?filter=status%3A%22%C3%A9%F0%9F%98%80%22"))
         .await;
     failure(&invalid, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
     assert_eq!(invalid.body["field"], "filter");
@@ -156,7 +158,7 @@ async fn invalid_filters(client: &Client<'_>) {
         "filter=is%3Aopen&filter=is%3Adone",
         "filter=status%3Adone&ownerId=other",
     ] {
-        let reply = client.get(&format!("{PATH}?{query}")).await;
+        let reply = client.get(&format!("{path}?{query}")).await;
         failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
     }
 }

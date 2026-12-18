@@ -196,7 +196,7 @@ macro_rules! view_repository {
                 Ok(())
             }
 
-            async fn validate_filter_fields(
+            pub(crate) async fn validate_filter_fields(
                 tx: &mut Transaction<'_, $db>,
                 owner: Uuid,
                 project: Uuid,

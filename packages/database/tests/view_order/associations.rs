@@ -53,6 +53,11 @@ impl Store {
             .await?;
         let query = r#"label:"Café, MVP""#;
         assert_eq!(self.filtered(plan, query, 100, 0).await?, (1, vec![a]));
+        assert_eq!(
+            self.siblings(WorkParent::Project(project), query, 0)
+                .await?,
+            (1, vec![a])
+        );
         self.labels.delete(self.edit(local, 1)).await?;
         assert_eq!(self.filtered(plan, query, 100, 0).await?, (1, vec![a]));
         self.labels.delete(self.edit(shared, 1)).await?;
@@ -85,6 +90,25 @@ impl Store {
         assert_eq!(self.filtered(plan, "has:label", 1, 1).await?, (2, vec![b]));
         let long = format!("label:{}Ops", "x,".repeat(1019));
         assert_eq!(self.filtered(plan, &long, 1, 0).await?, (1, vec![b]));
+        Ok(())
+    }
+
+    async fn check_goal_matches(&self, plan: Plan, query: &str) -> TestResult {
+        let Plan { project, b, c, .. } = plan;
+        assert_eq!(self.filtered(plan, query, 1, 1).await?, (3, vec![c]));
+        assert_eq!(
+            self.siblings(WorkParent::Project(project), query, 1)
+                .await?,
+            (3, vec![b])
+        );
+        assert_eq!(
+            self.filtered(plan, r#"goal:"launch V1""#, 100, 0).await?,
+            (0, vec![])
+        );
+        assert_eq!(
+            self.filtered(plan, "has:goal label:Ops", 100, 0).await?,
+            (1, vec![b])
+        );
         Ok(())
     }
 
@@ -123,15 +147,7 @@ impl Store {
                 },
             )
             .await?;
-        assert_eq!(self.filtered(plan, query, 1, 1).await?, (3, vec![c]));
-        assert_eq!(
-            self.filtered(plan, r#"goal:"launch V1""#, 100, 0).await?,
-            (0, vec![])
-        );
-        assert_eq!(
-            self.filtered(plan, "has:goal label:Ops", 100, 0).await?,
-            (1, vec![b])
-        );
+        self.check_goal_matches(plan, query).await?;
         self.views
             .change(
                 project,

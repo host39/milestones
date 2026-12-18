@@ -151,6 +151,10 @@ macro_rules! ordering {
                     .push_bind(owner)
                     .push(" AND w.project_id = ")
                     .push_bind(project);
+                Self::apply_filter(query, filter);
+            }
+
+            pub(crate) fn apply_filter(query: &mut QueryBuilder<$db>, filter: &TaskFilter) {
                 filter::apply(query, filter, Self::DATE_CAST, Self::NAME_COLLATION);
             }
 

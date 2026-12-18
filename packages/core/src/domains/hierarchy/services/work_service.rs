@@ -7,7 +7,7 @@ use crate::domains::hierarchy::services::instant;
 use crate::{
     Activity, AppLinks, DomainError, DomainResult, Edit, Estimate, LinkChange, PaginatedResult,
     PaginationOptions, PlanningScope, Priority, Progress, Record, Schedule, TaskDetails,
-    TaskStatus, WorkFields, WorkHeader, WorkParent, WorkRepository, WorkScope,
+    TaskFilter, TaskStatus, WorkFields, WorkHeader, WorkParent, WorkRepository, WorkScope,
 };
 
 /// Omitted fields are retained. Some(None) clears an optional value.
@@ -220,7 +220,18 @@ impl WorkService {
         parent: WorkParent,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<WorkHeader>> {
-        self.work.list(owner, parent, page).await
+        self.filtered(owner, parent, TaskFilter::default(), page)
+            .await
+    }
+
+    pub async fn filtered(
+        &self,
+        owner: Uuid,
+        parent: WorkParent,
+        filter: TaskFilter,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<WorkHeader>> {
+        self.work.list(owner, parent, filter, page).await
     }
 
     pub async fn progress(&self, owner: Uuid, parent: WorkParent) -> DomainResult<Progress> {
