@@ -175,7 +175,8 @@ test("saves, discards and clears visible Table fields by keyboard", async ({ pag
   await choices.getByRole("checkbox", { name: "Notes" }).press("Space");
   const count = state.requests.length;
   await edit.getByRole("button", { name: "Save Changes" }).press("Enter");
-  await expect(page.getByRole("button", { name: "Edit View" })).toBeEnabled();
+  await expect(edit).toBeHidden();
+  await expect(page.getByRole("button", { name: "Edit View", exact: true })).toBeEnabled();
   await expect(cell(team.id)).toHaveCount(0);
   await expect(page.getByText(state.value, { exact: true })).toHaveCount(0);
   expect(state.requests).toHaveLength(count);
