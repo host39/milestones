@@ -1,6 +1,7 @@
 import {
   type BoardSwimlaneDto,
   createViewRequestSchema,
+  type FieldDto,
   type ProjectDto,
   type ViewDto,
 } from "@milestones/contracts";
@@ -8,7 +9,7 @@ import { ApiError } from "@web/api/errors";
 import { createView, deleteView, PlanningProjectArchivedError, patchView } from "@web/api/planning";
 import { BoardColumnField } from "@web/planning/board-column-field";
 import { ConnectionStatus, type PlanningWriteAccess } from "@web/planning/connection";
-import { unauthorized, type usePlanning } from "@web/planning/data";
+import { readProjectFields, unauthorized, type usePlanning } from "@web/planning/data";
 import { ViewLayoutField } from "@web/planning/view-layout";
 import { ViewSortFields } from "@web/planning/view-sort";
 import { Modal } from "@web/workspace/controls";
@@ -50,7 +51,13 @@ function sameSort(left: ViewDto["sort"], right: ViewDto["sort"]) {
 
 type ViewDraft = Pick<
   ViewDto,
-  "title" | "layout" | "filter" | "sort" | "boardColumnFieldId" | "boardSwimlane"
+  | "title"
+  | "layout"
+  | "filter"
+  | "sort"
+  | "boardColumnFieldId"
+  | "boardSwimlane"
+  | "visibleFieldIds"
 >;
 const swimlanes = [
   ["none", "None"],
@@ -58,7 +65,7 @@ const swimlanes = [
 ] as const;
 
 function viewChanges(view: ViewDto | undefined, draft: ViewDraft, showBoardSettings: boolean) {
-  const { title, layout, filter, sort, boardColumnFieldId, boardSwimlane } = draft;
+  const { title, layout, filter, sort, boardColumnFieldId, boardSwimlane, visibleFieldIds } = draft;
   return {
     ...(title !== view?.title && { title }),
     ...(layout !== view?.layout && { layout }),
@@ -67,7 +74,20 @@ function viewChanges(view: ViewDto | undefined, draft: ViewDraft, showBoardSetti
     ...(showBoardSettings &&
       boardColumnFieldId !== view?.boardColumnFieldId && { boardColumnFieldId }),
     ...(showBoardSettings && boardSwimlane !== view?.boardSwimlane && { boardSwimlane }),
+    ...(view &&
+      layout !== "roadmap" &&
+      visibleFieldIds.join(",") !== view.visibleFieldIds.join(",") && { visibleFieldIds }),
   };
+}
+
+function reviewFields(view: ViewDto, latest: ViewDto, draft: string[], fields: FieldDto[]) {
+  const baseline = new Set(view.visibleFieldIds);
+  const local = new Set(draft);
+  const persisted = new Set(latest.visibleFieldIds);
+  return fields
+    .map(({ id }) => id)
+    .filter((id) => (baseline.has(id) === local.has(id) ? persisted.has(id) : local.has(id)))
+    .sort();
 }
 
 function useViewEditor({
@@ -87,6 +107,8 @@ function useViewEditor({
   const [columnField, setColumnField] = useState(initial?.boardColumnFieldId ?? null);
   const [boardSwimlane, setSwimlane] = useState<BoardSwimlaneDto>(initial?.boardSwimlane ?? "none");
   const [sort, setSort] = useState<ViewDto["sort"]>(initial?.sort ?? []);
+  const [visibleFieldIds, setVisibleFieldIds] = useState(initial?.visibleFieldIds ?? []);
+  const [choices, setChoices] = useState<{ view: ViewDto; data: FieldDto[] | "failed" }>();
   const [state, setState] = useState<State>("editing");
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState("");
@@ -97,6 +119,21 @@ function useViewEditor({
     onSaved.current = saved;
   }, [saved]);
   useEffect(() => () => pending.current?.abort(), []);
+  useEffect(() => {
+    if (!view || layout === "roadmap" || choices?.view === view) return;
+    const request = new AbortController();
+    void readProjectFields(view.projectId, request.signal).then(
+      (data) => {
+        if (!request.signal.aborted) setChoices({ view, data });
+      },
+      (error: unknown) => {
+        if (request.signal.aborted) return;
+        if (unauthorized(error)) expire();
+        else setChoices({ view, data: "failed" });
+      }
+    );
+    return () => request.abort();
+  }, [choices, expire, layout, view]);
 
   const busy = state === "saving" || state === "refreshing";
   const editable =
@@ -105,7 +142,15 @@ function useViewEditor({
   const showBoardSettings = view?.layout === "board" && layout === "board";
   const patch = viewChanges(
     view,
-    { title: trimmed, layout, filter, sort, boardColumnFieldId: columnField, boardSwimlane },
+    {
+      title: trimmed,
+      layout,
+      filter,
+      sort,
+      boardColumnFieldId: columnField,
+      boardSwimlane,
+      visibleFieldIds,
+    },
     showBoardSettings
   );
   const changed = Object.keys(patch).length > 0;
@@ -125,10 +170,22 @@ function useViewEditor({
     setState("stale");
   }
 
-  async function reload() {
-    setState("refreshing");
-    setError("");
-    const data = await refresh();
+  function review(latest: ViewDto, nextLayout: ViewDto["layout"], nextFields: string[]) {
+    setView(latest);
+    setVisibleFieldIds(nextFields);
+    setTitle(patch.title ?? latest.title);
+    setLayout(nextLayout);
+    setSort(patch.sort ?? latest.sort);
+    setSwimlane(patch.boardSwimlane ?? latest.boardSwimlane);
+    setFilter(patch.filter ?? latest.filter);
+    setColumnField(
+      patch.boardColumnFieldId === undefined ? latest.boardColumnFieldId : patch.boardColumnFieldId
+    );
+    setState("review");
+  }
+
+  async function restoreDraft(data: Awaited<ReturnType<Props["refresh"]>>, signal: AbortSignal) {
+    if (signal.aborted) return;
     if (!data) {
       setError("Couldn’t refresh the views. Try again.");
       setState("stale");
@@ -141,16 +198,32 @@ function useViewEditor({
       setState("unavailable");
       return;
     }
-    setView(latest);
-    setTitle(patch.title ?? latest.title);
-    setLayout(patch.layout ?? latest.layout);
-    setSort(patch.sort ?? latest.sort);
-    setSwimlane(patch.boardSwimlane ?? latest.boardSwimlane);
-    setFilter(patch.filter ?? latest.filter);
-    setColumnField(
-      patch.boardColumnFieldId === undefined ? latest.boardColumnFieldId : patch.boardColumnFieldId
-    );
-    setState("review");
+    const nextLayout = patch.layout ?? latest.layout;
+    if (!patch.visibleFieldIds || nextLayout === "roadmap")
+      return review(latest, nextLayout, latest.visibleFieldIds);
+    const current = await readProjectFields(latest.projectId, signal);
+    if (signal.aborted) return;
+    setChoices({ view: latest, data: current });
+    review(latest, nextLayout, reviewFields(view, latest, patch.visibleFieldIds, current));
+  }
+
+  async function reload() {
+    if (pending.current) return;
+    const request = new AbortController();
+    pending.current = request;
+    setState("refreshing");
+    setError("");
+    try {
+      const data = await refresh();
+      await restoreDraft(data, request.signal);
+    } catch (error) {
+      if (request.signal.aborted) return;
+      if (unauthorized(error)) return expire();
+      setError("Couldn’t refresh the views. Try again.");
+      setState("stale");
+    } finally {
+      pending.current = null;
+    }
   }
 
   async function mutate(
@@ -216,6 +289,12 @@ function useViewEditor({
     setColumnField,
     sort,
     setSort,
+    fields: choices?.view === view ? choices?.data : undefined,
+    visibleFieldIds,
+    toggleField: (id: string) =>
+      setVisibleFieldIds((ids) =>
+        ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id].sort()
+      ),
     filter,
     setFilter,
     state,
@@ -232,8 +311,59 @@ function useViewEditor({
   };
 }
 
+type Editor = ReturnType<typeof useViewEditor>;
+
 export function ViewEditor(props: Props) {
-  const { canDelete, close } = props;
+  const editor = useViewEditor(props);
+  const {
+    canDelete,
+    close,
+    writeAccess: { availability },
+  } = props;
+  return (
+    <Modal
+      title={editor.view ? "Edit View" : "New View"}
+      variant="small-dialog"
+      close={() => !editor.busy && close()}
+    >
+      <ConnectionStatus availability={availability} />
+      {editor.confirm ? (
+        <DeleteConfirmation editor={editor} disabled={!canDelete || Boolean(availability)} />
+      ) : (
+        <ViewForm editor={editor} canDelete={canDelete} close={close} availability={availability} />
+      )}
+    </Modal>
+  );
+}
+
+function DeleteConfirmation({ editor, disabled }: { editor: Editor; disabled: boolean }) {
+  const { view, setConfirm, busy, remove } = editor;
+  return (
+    <div className="dialog-form">
+      <p>Delete “{view?.title}” from this project?</p>
+      <div className="form-actions">
+        <button type="button" className="control" onClick={() => setConfirm(false)} disabled={busy}>
+          Cancel
+        </button>
+        <button type="button" className="primary" onClick={remove} disabled={busy || disabled}>
+          {busy ? "Deleting…" : "Delete View"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ViewForm({
+  editor,
+  canDelete,
+  close,
+  availability,
+}: {
+  editor: Editor;
+  canDelete: boolean;
+  close: () => void;
+  availability?: PlanningWriteAccess["availability"];
+}) {
   const {
     view,
     title,
@@ -241,16 +371,14 @@ export function ViewEditor(props: Props) {
     layout,
     setLayout,
     showBoardSettings,
-    boardSwimlane,
-    setSwimlane,
-    columnField,
-    setColumnField,
     sort,
     setSort,
+    fields,
+    visibleFieldIds,
+    toggleField,
     filter,
     setFilter,
     state,
-    confirm,
     setConfirm,
     error,
     notice,
@@ -259,18 +387,80 @@ export function ViewEditor(props: Props) {
     changed,
     reload,
     save,
-    remove,
-  } = useViewEditor(props);
+  } = editor;
+  const saveLabel = view ? "Save Changes" : "Create View";
+  return (
+    <form className="dialog-form" onSubmit={save}>
+      <label>
+        View Name
+        <input
+          required
+          value={title}
+          disabled={!editable}
+          onChange={(event) => setTitle(event.target.value)}
+        />
+      </label>
+      <ViewLayoutField value={layout} onChange={setLayout} disabled={!editable} />
+      {showBoardSettings && <BoardSettings editor={editor} />}
+      {view && layout !== "roadmap" && (
+        <VisibleFields
+          fields={fields}
+          selected={visibleFieldIds}
+          toggle={toggleField}
+          disabled={!editable}
+        />
+      )}
+      <ViewSortFields value={sort} onChange={setSort} disabled={!editable} />
+      <label>
+        Default Task Filter
+        <input
+          type="search"
+          value={filter}
+          disabled={!editable}
+          placeholder='status:"In Progress"'
+          onChange={(event) => setFilter(event.currentTarget.value)}
+        />
+      </label>
+      {notice && <p role="status">{notice}</p>}
+      {error && <p role="alert">{error}</p>}
+      <div className="form-actions">
+        {view && canDelete && editable && (
+          <button type="button" className="control" onClick={() => setConfirm(true)}>
+            Delete View
+          </button>
+        )}
+        <button type="button" className="control" disabled={busy} onClick={close}>
+          Discard
+        </button>
+        {state === "stale" && (
+          <button
+            type="button"
+            className="control"
+            onClick={reload}
+            disabled={Boolean(availability)}
+          >
+            Refresh
+          </button>
+        )}
+        {(editable || state === "saving" || availability) && (
+          <button type="submit" className="primary" disabled={!editable || !changed}>
+            {busy ? "Saving…" : saveLabel}
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
 
-  const [name, saveLabel] = view ? ["Edit View", "Save Changes"] : ["New View", "Create View"];
-  const boardSettings = showBoardSettings && (
+function BoardSettings({ editor }: { editor: Editor }) {
+  const { fields, columnField, setColumnField, boardSwimlane, setSwimlane, editable } = editor;
+  return (
     <>
       <BoardColumnField
-        projectId={props.project.id}
+        fields={Array.isArray(fields) ? fields : undefined}
         value={columnField}
         change={setColumnField}
         disabled={!editable}
-        expire={props.expire}
       />
       <label>
         Swimlanes
@@ -288,84 +478,40 @@ export function ViewEditor(props: Props) {
       </label>
     </>
   );
+}
+
+function VisibleFields({
+  fields,
+  selected,
+  toggle,
+  disabled,
+}: {
+  fields: Editor["fields"];
+  selected: string[];
+  toggle: (id: string) => void;
+  disabled: boolean;
+}) {
   return (
-    <Modal title={name} variant="small-dialog" close={() => !busy && close()}>
-      <ConnectionStatus availability={props.writeAccess.availability} />
-      {confirm ? (
-        <div className="dialog-form">
-          <p>Delete “{view?.title}” from this project?</p>
-          <div className="form-actions">
-            <button
-              type="button"
-              className="control"
-              onClick={() => setConfirm(false)}
-              disabled={busy}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="primary"
-              onClick={remove}
-              disabled={busy || !canDelete || Boolean(props.writeAccess.availability)}
-            >
-              {busy ? "Deleting…" : "Delete View"}
-            </button>
-          </div>
+    <fieldset className="view-field-settings" disabled={disabled}>
+      <legend>Visible Fields</legend>
+      {Array.isArray(fields) && fields.length > 0 ? (
+        <div className="view-field-choices">
+          {fields.map(({ id, title }) => (
+            <label key={id}>
+              <input type="checkbox" checked={selected.includes(id)} onChange={() => toggle(id)} />
+              {title}
+            </label>
+          ))}
         </div>
       ) : (
-        <form className="dialog-form" onSubmit={save}>
-          <label>
-            View Name
-            <input
-              required
-              value={title}
-              disabled={!editable}
-              onChange={(event) => setTitle(event.target.value)}
-            />
-          </label>
-          <ViewLayoutField value={layout} onChange={setLayout} disabled={!editable} />
-          {boardSettings}
-          <ViewSortFields value={sort} onChange={setSort} disabled={!editable} />
-          <label>
-            Default Task Filter
-            <input
-              type="search"
-              value={filter}
-              disabled={!editable}
-              placeholder='status:"In Progress"'
-              onChange={(event) => setFilter(event.currentTarget.value)}
-            />
-          </label>
-          {notice && <p role="status">{notice}</p>}
-          {error && <p role="alert">{error}</p>}
-          <div className="form-actions">
-            {view && canDelete && editable && (
-              <button type="button" className="control" onClick={() => setConfirm(true)}>
-                Delete View
-              </button>
-            )}
-            <button type="button" className="control" disabled={busy} onClick={close}>
-              Discard
-            </button>
-            {state === "stale" && (
-              <button
-                type="button"
-                className="control"
-                onClick={reload}
-                disabled={Boolean(props.writeAccess.availability)}
-              >
-                Refresh
-              </button>
-            )}
-            {(editable || state === "saving" || props.writeAccess.availability) && (
-              <button type="submit" className="primary" disabled={!editable || !changed}>
-                {busy ? "Saving…" : saveLabel}
-              </button>
-            )}
-          </div>
-        </form>
+        <p aria-live="polite">
+          {fields === "failed"
+            ? "Couldn’t load project fields."
+            : fields
+              ? "No Custom Fields"
+              : "Loading fields…"}
+        </p>
       )}
-    </Modal>
+    </fieldset>
   );
 }

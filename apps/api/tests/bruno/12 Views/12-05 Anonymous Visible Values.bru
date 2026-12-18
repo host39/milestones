@@ -1,0 +1,29 @@
+meta {
+  name: 12-05 Anonymous Visible Values
+  type: http
+  seq: 6
+}
+
+get {
+  url: {{baseUrl}}/api/v1/projects/018d0000-0000-7000-8000-000000000003/views/018d0000-0000-7000-8000-000000000004/field-values
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-visible-values
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-visible-values
+}
+
+docs {
+  **Endpoint:** GET /api/v1/projects/{projectId}/views/{viewId}/field-values
+
+  **This test verifies:** Reading saved view field values requires authentication.
+}

@@ -921,6 +921,44 @@ fn check_backup_filter(kind: &str, comparison: &str) {
 }
 
 #[test]
+fn visible_fields_restore_once_and_require_exported_local_ids() {
+    let mut rows = merge_rows();
+    let at = "2024-02-01T00:00:00Z";
+    rows["fields"] = json!([{
+        "id":key(21),"projectId":key(1),"createdAt":at,"updatedAt":at,"revision":"1",
+        "title":"Cost","fieldType":"number","sortOrder":0,"unit":null,"autoDurationDays":null,"autoBreakDays":null
+    }]);
+    let selection = json!({"projectId":key(1), "viewId":key(3), "fieldId":key(21)});
+    rows["viewVisibleFields"] = json!([selection]);
+    for scope in [Value::Null, json!([key(1)])] {
+        let archive =
+            |data: &Value| package(data, |manifest| manifest["projects"] = scope.clone(), None);
+        let bytes = archive(&rows);
+        let (_, plan) = merge::plan(Cursor::new(bytes), Uuid::now_v7(), |_, _| Ok(None)).unwrap();
+        assert_eq!(
+            plan.data().views[0].visible_field_ids()[0].to_string(),
+            key(21)
+        );
+        for (key_path, value) in [
+            ("/viewVisibleFields/0/fieldId", json!(key(99))),
+            ("/viewVisibleFields/0/viewId", json!(key(99))),
+            ("/viewVisibleFields/0/projectId", json!(key(99))),
+            ("/views/0/layout", json!("roadmap")),
+            ("/viewVisibleFields", json!([selection, selection])),
+        ] {
+            let mut invalid = rows.clone();
+            *invalid.pointer_mut(key_path).unwrap() = value;
+            let bytes = archive(&invalid);
+            assert_eq!(preview(Cursor::new(&bytes)), Err(PreviewError::Data));
+            assert!(matches!(
+                merge::plan(Cursor::new(bytes), Uuid::now_v7(), |_, _| Ok(None)),
+                Err(PreviewError::Data)
+            ));
+        }
+    }
+}
+
+#[test]
 fn full_and_selected_archives_restore_board_swimlanes() {
     let owner = Uuid::now_v7();
     for scope in [Value::Null, json!([key(1)])] {

@@ -20,7 +20,7 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 #[derive(sqlx::FromRow)]
-struct FieldRow {
+pub(crate) struct FieldRow {
     #[sqlx(flatten)]
     header: HeaderRow,
     project_id: Uuid,

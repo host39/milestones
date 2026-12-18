@@ -14,6 +14,7 @@ pub(crate) struct ViewRow {
     title: String,
     layout: String,
     board_column_field_id: Option<Uuid>,
+    visible_ids: Option<String>,
     board_swimlane: String,
     roadmap_start_field_id: Option<Uuid>,
     roadmap_end_field_id: Option<Uuid>,
@@ -123,6 +124,13 @@ impl TryFrom<ViewRow> for ProjectView {
             "priority" => BoardSwimlane::Priority,
             _ => return Err(invalid("board swimlane")),
         };
+        let visible = row
+            .visible_ids
+            .iter()
+            .flat_map(|ids| ids.split(','))
+            .map(Uuid::try_parse)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(invalid)?;
         Self::restore(
             row.header.record()?,
             row.project_id,
@@ -132,6 +140,7 @@ impl TryFrom<ViewRow> for ProjectView {
             ViewSort::try_from(row.sort)?,
             order(row.sort_order)?,
         )
+        .and_then(|view| view.restore_visible_fields(visible))
         .and_then(|view| view.restore_board_column(row.board_column_field_id))
         .and_then(|view| view.restore_board_swimlane(grouping))
         .and_then(|view| {

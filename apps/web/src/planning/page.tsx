@@ -316,6 +316,7 @@ function Page({
     if (project)
       return (
         <ProjectViews
+          owner={account.id}
           project={project}
           tasks={currentData?.tasks}
           board={currentData?.board}

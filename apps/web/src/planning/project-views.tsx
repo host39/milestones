@@ -4,7 +4,12 @@ import { BoardLimits } from "@web/planning/board-limits";
 import type { PlanningWriteAccess } from "@web/planning/connection";
 import { CustomFields } from "@web/planning/custom-fields";
 import type { BoardData, usePlanning, WipData } from "@web/planning/data";
-import { type InlineAccess, InlineFieldEditor, useInlineFields } from "@web/planning/inline-fields";
+import {
+  type InlineAccess,
+  InlineFieldEditor,
+  type InlineFields,
+  useInlineFields,
+} from "@web/planning/inline-fields";
 import { taskStatus } from "@web/planning/lists";
 import { CustomColumnBoard, ProjectBoard } from "@web/planning/project-board";
 import { ProjectTable } from "@web/planning/project-table";
@@ -14,11 +19,13 @@ import { ViewEditor } from "@web/planning/view-editor";
 import { viewLayouts } from "@web/planning/view-layout";
 import { planningProjectUrl, planningViewUrl } from "@web/planning/view-path";
 import { ViewSummary } from "@web/planning/view-summary";
+import { useViewValues, type ViewValues } from "@web/planning/view-values";
 import { Roadmap } from "@web/workspace/roadmap";
 import { Plus } from "lucide-react";
 import { Navigate, NavLink, useNavigate } from "react-router-dom";
 
 type Props = {
+  owner: string;
   project: ProjectDto;
   tasks?: TaskDto[];
   board?: BoardData;
@@ -66,6 +73,7 @@ function timelineRow(row: RoadmapTaskDto, view: ViewDto, dependencies?: string[]
 type Row = ReturnType<typeof timelineRow>;
 
 export function ProjectViews({
+  owner,
   project,
   tasks,
   board,
@@ -151,6 +159,7 @@ export function ProjectViews({
       {view && tasks && !filterError && (
         <ProjectLayout
           key={view.id}
+          owner={owner}
           changeTasks={changeTasks}
           changeFieldValue={changeFieldValue}
           view={view}
@@ -171,6 +180,7 @@ export function ProjectViews({
           refresh={refresh}
           expire={expire}
           filter={filter}
+          override={override}
         />
       )}
       {!view && (
@@ -202,29 +212,9 @@ export function ProjectViews({
   );
 }
 
-function ProjectLayout({
-  view,
-  archived,
-  disabled,
-  writeAccess,
-  tasks,
-  board,
-  wip,
-  saveLimits,
-  roadmapTasks,
-  roadmapDependencies,
-  edit,
-  changeTask,
-  changeTasks,
-  changeFieldValue,
-  changeRoadmapDates,
-  moveTask,
-  moveColumn,
-  refresh,
-  expire,
-  filter,
-}: Pick<
+type LayoutProps = Pick<
   Props,
+  | "owner"
   | "disabled"
   | "writeAccess"
   | "edit"
@@ -241,13 +231,46 @@ function ProjectLayout({
   | "expire"
   | "roadmapTasks"
   | "roadmapDependencies"
+  | "override"
 > & {
   tasks: TaskDto[];
   view: ViewDto;
   archived: boolean;
   filter: string;
-}) {
+};
+
+function ProjectLayout(props: LayoutProps) {
+  const {
+    owner,
+    view,
+    archived,
+    disabled,
+    writeAccess,
+    tasks,
+    board,
+    roadmapTasks,
+    roadmapDependencies,
+    edit,
+    changeTask,
+    changeTasks,
+    changeFieldValue,
+    changeRoadmapDates,
+    moveTask,
+    refresh,
+    expire,
+    filter,
+    override,
+  } = props;
   const filtered = Boolean(filter);
+  const projection = useViewValues({
+    view,
+    tasks,
+    owner,
+    filter: override,
+    board: board === "unsupported" ? undefined : board,
+    ready: !disabled && board !== "unsupported",
+    expire,
+  });
   const inline = useInlineFields({
     view,
     tasks,
@@ -320,66 +343,17 @@ function ProjectLayout({
     );
   }
   if (view.layout === "board") {
-    const custom = view.boardColumnFieldId ? board : undefined;
-    if (custom === "unsupported")
-      return (
-        <>
-          {detached}
-          <p className="empty">This Board’s column field is unavailable here.</p>
-        </>
-      );
-    if (view.boardColumnFieldId && custom?.fieldId !== view.boardColumnFieldId)
-      return detached || null;
     return (
       <>
         {detached}
-        <BoardLimits
-          key={filter}
-          view={view}
-          wip={wip}
-          saveLimits={saveLimits}
-          archived={archived}
-          disabled={disabled}
-          availability={writeAccess.availability}
-          refresh={refresh}
-        >
-          {(laneLimit) =>
-            custom ? (
-              <CustomColumnBoard
-                view={view}
-                board={custom}
-                archived={archived}
-                disabled={disabled}
-                edit={edit}
-                moveColumn={moveColumn}
-                refresh={refresh}
-                filtered={filtered}
-                laneLimit={laneLimit}
-                inline={inline}
-              />
-            ) : (
-              <ProjectBoard
-                view={view}
-                tasks={tasks}
-                edit={edit}
-                moveTask={moveTask}
-                changeTask={changeTask}
-                refresh={refresh}
-                archived={archived}
-                disabled={disabled}
-                filtered={filtered}
-                laneLimit={laneLimit}
-                inline={inline}
-              />
-            )
-          }
-        </BoardLimits>
+        <BoardLayout {...props} inline={inline} projection={projection} />
       </>
     );
   }
   return (
     <>
       {detached}
+      <ValuesNotice failed={projection.failed} refresh={refresh} />
       <ProjectTable
         key={JSON.stringify([archived, filter])}
         writeAccess={writeAccess}
@@ -391,10 +365,112 @@ function ProjectLayout({
         changeTask={changeTask}
         refresh={refresh}
         inline={inline}
+        projection={projection}
         archived={archived}
         disabled={disabled}
         filtered={filtered}
       />
     </>
+  );
+}
+
+function BoardLayout({
+  view,
+  tasks,
+  board,
+  wip,
+  saveLimits,
+  filter,
+  archived,
+  disabled,
+  writeAccess,
+  edit,
+  moveColumn,
+  moveTask,
+  changeTask,
+  refresh,
+  inline,
+  projection,
+}: Pick<
+  LayoutProps,
+  | "view"
+  | "tasks"
+  | "board"
+  | "wip"
+  | "saveLimits"
+  | "filter"
+  | "archived"
+  | "disabled"
+  | "writeAccess"
+  | "edit"
+  | "moveColumn"
+  | "moveTask"
+  | "changeTask"
+  | "refresh"
+> & { inline: InlineFields; projection: ViewValues }) {
+  const filtered = Boolean(filter);
+  const custom = view.boardColumnFieldId ? board : undefined;
+  if (custom === "unsupported")
+    return <p className="empty">This Board’s column field is unavailable here.</p>;
+  if (view.boardColumnFieldId && custom?.fieldId !== view.boardColumnFieldId) return null;
+  return (
+    <>
+      <ValuesNotice failed={projection.failed} refresh={refresh} />
+      <BoardLimits
+        key={filter}
+        view={view}
+        wip={wip}
+        saveLimits={saveLimits}
+        archived={archived}
+        disabled={disabled}
+        availability={writeAccess.availability}
+        refresh={refresh}
+      >
+        {(laneLimit) =>
+          custom ? (
+            <CustomColumnBoard
+              view={view}
+              board={custom}
+              archived={archived}
+              disabled={disabled}
+              edit={edit}
+              moveColumn={moveColumn}
+              refresh={refresh}
+              filtered={filtered}
+              laneLimit={laneLimit}
+              inline={inline}
+              projection={projection}
+            />
+          ) : (
+            <ProjectBoard
+              view={view}
+              tasks={tasks}
+              edit={edit}
+              moveTask={moveTask}
+              changeTask={changeTask}
+              refresh={refresh}
+              archived={archived}
+              disabled={disabled}
+              filtered={filtered}
+              laneLimit={laneLimit}
+              inline={inline}
+              projection={projection}
+            />
+          )
+        }
+      </BoardLimits>
+    </>
+  );
+}
+
+function ValuesNotice({ failed, refresh }: { failed?: boolean; refresh: Props["refresh"] }) {
+  if (!failed) return null;
+  return (
+    <div className="empty" role="alert">
+      Couldn’t load visible fields.
+      <button className="control" type="button" onClick={refresh}>
+        Refresh View
+      </button>
+    </div>
   );
 }

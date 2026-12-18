@@ -60,7 +60,7 @@ async fn fixture(pool: &DbPool, owner: &Client<'_>) -> String {
             "PATCH",
             &board,
             Some(FIRST),
-            json!({"boardColumnFieldId":team,"boardSwimlane":"priority"}),
+            json!({"boardColumnFieldId":team,"boardSwimlane":"priority","visibleFieldIds":[team]}),
         )
         .await;
     assert_eq!(selected.status, StatusCode::OK, "{}", selected.body);
@@ -826,6 +826,12 @@ fn assert_reexported_board(rows: &Value) {
         .expect("re-exported field");
     assert_eq!(board["boardColumnFieldId"], team["id"]);
     assert_eq!(board["boardSwimlane"], "priority");
+    assert_eq!(
+        rows["viewVisibleFields"],
+        json!([{
+            "projectId": board["projectId"], "viewId": board["id"], "fieldId": team["id"]
+        }])
+    );
     assert_eq!(
         rows["viewWipLimits"],
         json!([{

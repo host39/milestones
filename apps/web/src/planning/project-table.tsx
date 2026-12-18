@@ -1,3 +1,4 @@
+import type { FieldDto, TaskDto } from "@milestones/contracts";
 import {
   InlineFieldButton,
   InlineFieldEditor,
@@ -6,16 +7,18 @@ import {
 import { taskStatus } from "@web/planning/lists";
 import { type BulkAccess, TaskBulkEditor, useTaskSelection } from "@web/planning/task-bulk-editor";
 import { type MoveSource, type OrderProps, useTaskOrder } from "@web/planning/task-order";
+import { ViewFieldValue, type ViewValues } from "@web/planning/view-values";
 import { Progress, StatusPill } from "@web/workspace/controls";
 import { formatDate } from "@web/workspace/model";
 import { type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
 import { GripVertical } from "lucide-react";
-import { useRef, useState } from "react";
+import { type CSSProperties, useRef, useState } from "react";
 
 type Target = { before?: string };
 type Preview = { item: MoveSource; point: DragPosition; target?: Target };
 const largeTableRows = 100;
-type Props = Omit<OrderProps, "refresh"> & BulkAccess & { inline: InlineFields };
+type Props = Omit<OrderProps, "refresh"> &
+  BulkAccess & { inline: InlineFields; projection: ViewValues };
 
 function targetAt(
   table: HTMLElement | null,
@@ -33,9 +36,11 @@ function targetAt(
 }
 
 export function ProjectTable(props: Props) {
-  const { tasks, view, edit, disabled, archived, filtered, inline } = props;
+  const { tasks, view, edit, disabled, archived, filtered, inline, projection } = props;
+  const { fields, values, watch } = projection;
+  const fieldCount = view.visibleFieldIds.length;
   const { busy, move, notice } = useTaskOrder(props);
-  const table = useRef<HTMLDivElement>(null);
+  const table = useRef<HTMLElement>(null);
   const [preview, setPreview] = useState<Preview>();
   const [menu, setMenu] = useState<string>();
   const selection = useTaskSelection(props, Boolean(preview ?? inline.session ?? busy));
@@ -73,59 +78,23 @@ export function ProjectTable(props: Props) {
   return (
     <>
       {notice}
-      <div className="table-tools" data-selecting={selecting}>
-        <div className="section-heading">
-          <h2>Tasks</h2>
-          <Progress
-            done={tasks.filter((item) => item.status === "done").length}
-            total={tasks.length}
-          />
-          {selection.visible && (
-            <button
-              type="button"
-              className="control"
-              ref={selection.button}
-              aria-expanded={selecting}
-              aria-disabled={selection.toggleDisabled}
-              onClick={() =>
-                selection.toggle(() => {
-                  cancelDrag();
-                  setMenu(undefined);
-                })
-              }
-            >
-              {selecting ? "Cancel Selection" : "Select Tasks"}
-            </button>
-          )}
-        </div>
-        {selecting && (
-          <TaskBulkEditor
-            key={selection.count === 0 ? "empty" : "selected"}
-            count={selection.count}
-            disabled={selection.editorDisabled}
-            saving={selection.saving}
-            apply={selection.apply}
-          />
-        )}
-        {selection.issue && (
-          <div className="table-bulk" role="alert">
-            <span>{selection.issue}</span>
-            <button
-              type="button"
-              className="control"
-              disabled={selection.refreshDisabled}
-              onClick={selection.recover}
-            >
-              Refresh Table
-            </button>
-          </div>
-        )}
-      </div>
-      <div
+      <TableTools
+        tasks={tasks}
+        selection={selection}
+        cancelMove={() => {
+          cancelDrag();
+          setMenu(undefined);
+        }}
+      />
+      <section
         className="dashboard-tasks project-table"
         data-movable={movable}
         data-selecting={selecting}
         data-defer-offscreen={!movable && tasks.length >= largeTableRows ? "" : undefined}
+        data-view-fields={fieldCount ? "" : undefined}
+        style={fieldCount ? ({ "--view-fields": fieldCount } as CSSProperties) : undefined}
+        tabIndex={fieldCount ? 0 : undefined}
+        aria-label={fieldCount ? "Task Table" : undefined}
         ref={table}
       >
         <div className="dashboard-row dashboard-labels">
@@ -133,14 +102,20 @@ export function ProjectTable(props: Props) {
           <span>Priority</span>
           <span>Status</span>
           <span>Due</span>
+          {fields?.map(({ id, title }) => (
+            <span key={id}>{title}</span>
+          ))}
         </div>
         {tasks.map((task, index) => {
           const check = selection.check(task);
+          const row = values?.get(task.id);
           return (
             <div
               className="dashboard-row"
               key={task.id}
               data-task-row={task.id}
+              data-view-task={watch ? task.id : undefined}
+              ref={watch}
               data-selected={check?.checked ? "" : undefined}
               data-moving={moving && preview?.item.task.id === task.id}
               data-before={target?.before === task.id}
@@ -191,29 +166,19 @@ export function ProjectTable(props: Props) {
                   </button>
                 )}
                 {moving && menu === task.id && (
-                  <div className="row-moves">
-                    {index > 0 && (
-                      <button className="control" type="button" onClick={() => step(index, -1)}>
-                        Move Up
-                      </button>
-                    )}
-                    {index < tasks.length - 1 && (
-                      <button className="control" type="button" onClick={() => step(index, 1)}>
-                        Move Down
-                      </button>
-                    )}
-                  </div>
+                  <RowMoves index={index} total={tasks.length} step={step} />
                 )}
                 <InlineFieldButton task={task} editor={inline} disabled={busy} hidden={!editable} />
               </div>
               <small className="capitalize">{task.priority}</small>
               <StatusPill status={taskStatus[task.status]} />
               <small>{formatDate(task.end ?? "")}</small>
+              {fieldCells(fields, row)}
               {inline.session?.task.id === task.id && <InlineFieldEditor editor={inline} />}
             </div>
           );
         })}
-      </div>
+      </section>
       {moving && preview && (
         <div
           className="drag-preview row-preview"
@@ -224,5 +189,94 @@ export function ProjectTable(props: Props) {
         </div>
       )}
     </>
+  );
+}
+
+function fieldCells(fields?: FieldDto[], values?: (string | null)[]) {
+  if (!values) return null;
+  return fields?.map((field, index) => (
+    <ViewFieldValue key={field.id} field={field} value={values[index]} />
+  ));
+}
+
+function TableTools({
+  tasks,
+  selection,
+  cancelMove,
+}: {
+  tasks: TaskDto[];
+  selection: ReturnType<typeof useTaskSelection>;
+  cancelMove: () => void;
+}) {
+  const selecting = selection.active;
+  return (
+    <div className="table-tools" data-selecting={selecting}>
+      <div className="section-heading">
+        <h2>Tasks</h2>
+        <Progress
+          done={tasks.filter((item) => item.status === "done").length}
+          total={tasks.length}
+        />
+        {selection.visible && (
+          <button
+            type="button"
+            className="control"
+            ref={selection.button}
+            aria-expanded={selecting}
+            aria-disabled={selection.toggleDisabled}
+            onClick={() => selection.toggle(cancelMove)}
+          >
+            {selecting ? "Cancel Selection" : "Select Tasks"}
+          </button>
+        )}
+      </div>
+      {selecting && (
+        <TaskBulkEditor
+          key={selection.count === 0 ? "empty" : "selected"}
+          count={selection.count}
+          disabled={selection.editorDisabled}
+          saving={selection.saving}
+          apply={selection.apply}
+        />
+      )}
+      {selection.issue && (
+        <div className="table-bulk" role="alert">
+          <span>{selection.issue}</span>
+          <button
+            type="button"
+            className="control"
+            disabled={selection.refreshDisabled}
+            onClick={selection.recover}
+          >
+            Refresh Table
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RowMoves({
+  index,
+  total,
+  step,
+}: {
+  index: number;
+  total: number;
+  step: (index: number, direction: -1 | 1) => Promise<void>;
+}) {
+  return (
+    <div className="row-moves">
+      {index > 0 && (
+        <button className="control" type="button" onClick={() => step(index, -1)}>
+          Move Up
+        </button>
+      )}
+      {index < total - 1 && (
+        <button className="control" type="button" onClick={() => step(index, 1)}>
+          Move Down
+        </button>
+      )}
+    </div>
   );
 }

@@ -28,7 +28,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         )
 }
 
-fn dto(field: &ProjectField) -> FieldDto {
+pub(crate) fn dto(field: &ProjectField) -> FieldDto {
     let record = field.record();
     FieldDto {
         id: field.id().to_string(),

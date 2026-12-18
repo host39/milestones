@@ -296,6 +296,11 @@ impl MergeDraft {
 
     fn validate_view_sources(&self) -> Option<()> {
         for view in &self.views {
+            for field in view.visible_field_ids() {
+                if self.fields.get(field)?.definition.project_id() != view.project_id() {
+                    return None;
+                }
+            }
             for (id, kinds) in [
                 (
                     view.board_column_field_id(),

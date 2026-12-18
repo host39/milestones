@@ -450,6 +450,30 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .project-table .task-cell { flex-wrap: wrap; gap: 0.25rem; }
 .project-table .task-name { flex: 1; min-width: 0; }
 .project-table .task-cell > strong { min-width: 0; overflow-wrap: anywhere; }
+.view-field-value { min-width: 0; overflow-wrap: anywhere; }
+.view-field-text { white-space: pre-wrap; }
+.view-field-name, .view-field-unit { color: var(--ms-muted); }
+.view-field-settings { min-width: 0; margin: 0; padding: 0; border: 0; }
+.view-field-choices { max-height: 11rem; overflow-y: auto; padding: 0.2rem; }
+.view-field-choices label { display: flex; align-items: center; min-height: 2rem; gap: 0.5rem; overflow-wrap: anywhere; }
+.view-field-choices input { flex: none; }
+.board-fields { display: grid; gap: 0.22rem; padding: 0 0.72rem 0.65rem; background: var(--ms-surface); border: 1px solid var(--ms-line); border-top: 0; border-radius: 0 0 10px 10px; font-size: 0.75rem; }
+.board-card > .task-card:has(+ .board-fields) { border-radius: 10px 10px 0 0; border-bottom: 0; }
+.board-fields .view-field-value { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 0.4rem; }
+@media (min-width: 841px) {
+  .project-table[data-view-fields] { overflow-x: auto; }
+  .project-table[data-view-fields] > .dashboard-row {
+    min-width: calc(30rem + 9rem * var(--view-fields));
+    grid-template-columns: minmax(13rem, 2fr) 4.5rem 6rem 5rem repeat(var(--view-fields), minmax(8rem, 1fr));
+  }
+  .project-table[data-view-fields] > .dashboard-labels > span { overflow-wrap: anywhere; }
+  .project-table .view-field-name { @apply sr-only; }
+}
+@media (max-width: 840px) {
+  .view-field-choices label { min-height: 44px; }
+  .project-table .view-field-value { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 0.5rem; }
+  .project-table .view-field-value[data-unset] { display: none; }
+}
 @supports (content-visibility: auto) and (contain-intrinsic-block-size: auto 1.25rem) {
   .project-table[data-defer-offscreen] > [data-task-row] {
     content-visibility: auto;

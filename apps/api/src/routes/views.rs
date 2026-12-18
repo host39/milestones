@@ -86,6 +86,11 @@ fn dto(view: &ProjectView) -> ViewDto {
             ViewLayout::Board => ViewLayoutDto::Board,
             ViewLayout::Roadmap => ViewLayoutDto::Roadmap,
         },
+        visible_field_ids: view
+            .visible_field_ids()
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
         board_column_field_id: view.board_column_field_id().map(|id| id.to_string()),
         board_swimlane: match view.board_swimlane() {
             BoardSwimlane::None => BoardSwimlaneDto::None,
@@ -255,6 +260,14 @@ async fn patch(
     let patch = ViewPatch {
         title: input.title,
         layout: input.layout.map(layout),
+        visible_field_ids: input
+            .visible_field_ids
+            .map(|ids| {
+                ids.iter()
+                    .map(|id| record_id("visibleFieldIds", id))
+                    .collect::<DomainResult<Vec<_>>>()
+            })
+            .transpose()?,
         board_column_field_id: source_id("boardColumnFieldId", input.board_column_field_id)?,
         board_swimlane: input.board_swimlane.map(|value| match value {
             BoardSwimlaneDto::None => BoardSwimlane::None,

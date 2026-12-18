@@ -35,6 +35,7 @@ import {
   type ViewDto,
   viewAggregatesSchema,
   viewSchema,
+  viewValuesSchema,
   wipStatusSchema,
 } from "@milestones/contracts";
 import { type BrowserOptions, browserFetch } from "@web/api/browser";
@@ -83,6 +84,7 @@ const taskDetails = detailsResponseSchema(taskSchema);
 const roadmapDates = detailsResponseSchema(roadmapDatesSchema);
 const viewDetails = detailsResponseSchema(viewSchema);
 const aggregateDetails = detailsResponseSchema(viewAggregatesSchema);
+const valuesDetails = detailsResponseSchema(viewValuesSchema);
 
 function pageQuery({ limit, offset }: Page) {
   return new URLSearchParams({ limit: String(limit), offset: String(offset) });
@@ -245,6 +247,86 @@ export async function listBoardTasks(
   requireViewRevision(view, response);
   const { data } = await decode(response, boardDetails);
   if (view.boardColumnFieldId !== data.fieldId) throw new PlanningDataError();
+  return data;
+}
+
+export function viewValuesLimit(fieldCount: number) {
+  return Math.min(taskSelectionLimit, Math.floor(400 / fieldCount));
+}
+
+export type ViewBoardField = {
+  fieldRevision: string;
+  type: BoardTasksDto["source"]["type"];
+};
+
+export async function getViewValues(
+  view: ViewDto,
+  {
+    owner,
+    tasks,
+    filter,
+    board,
+  }: {
+    owner: string;
+    tasks: TaskDto[];
+    filter?: string;
+    board?: ViewBoardField;
+  },
+  signal: AbortSignal
+) {
+  const fields = new Set(view.visibleFieldIds);
+  const ids = new Map(tasks.map((task) => [task.id, task.revision]));
+  if (
+    view.layout === "roadmap" ||
+    !fields.size ||
+    Boolean(board) !== (view.layout === "board" && view.boardColumnFieldId !== null) ||
+    tasks.length > viewValuesLimit(fields.size) ||
+    tasks.some(
+      ({ projectId, parentTaskId }) => projectId !== view.projectId || parentTaskId !== null
+    )
+  )
+    throw new PlanningDataError();
+  const query = new URLSearchParams({
+    taskIds: selectedIds(
+      tasks.map(({ id }) => id),
+      taskSchema.shape.id
+    ),
+  });
+  if (filter !== undefined) query.set("filter", filter);
+  const response = await planningResponse(`${viewPath(view)}/field-values?${query}`, {
+    signal,
+    owner,
+  });
+  const account = response.headers.get("X-Milestones-Owner");
+  if (account === null) throw new PlanningDataError();
+  if (account !== owner) throw new OwnerMismatch();
+  requireViewRevision(view, response);
+  const { data } = await decode(response, valuesDetails);
+  if (
+    data.boardFieldRevision !== (board?.fieldRevision ?? null) ||
+    data.fields.length !== fields.size ||
+    data.fields.some((field, index) => {
+      const previous = data.fields[index - 1];
+      return (
+        !fields.delete(field.id) ||
+        field.projectId !== view.projectId ||
+        (previous &&
+          (field.order < previous.order ||
+            (field.order === previous.order && field.id <= previous.id))) ||
+        (board &&
+          field.id === view.boardColumnFieldId &&
+          (field.revision !== board.fieldRevision || field.type !== board.type))
+      );
+    }) ||
+    data.items.length !== tasks.length ||
+    data.items.some(
+      ({ taskId, taskRevision, values }) =>
+        values.length !== data.fields.length ||
+        ids.get(taskId) !== taskRevision ||
+        !ids.delete(taskId)
+    )
+  )
+    throw new PlanningDataError();
   return data;
 }
 

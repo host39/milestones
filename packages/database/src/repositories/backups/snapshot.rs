@@ -95,6 +95,17 @@ const COLLECTIONS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "viewVisibleFields",
+        r#"SELECT row_to_json(item)::text FROM (
+        SELECT s.project_id AS "projectId", s.view_id AS "viewId", s.field_id AS "fieldId"
+        FROM view_visible_fields s
+        JOIN records v ON v.owner_id=s.owner_id AND v.id=s.view_id AND v.kind='project_view' AND v.deleted_at IS NULL
+        JOIN records f ON f.owner_id=s.owner_id AND f.id=s.field_id AND f.kind='project_field' AND f.deleted_at IS NULL
+        JOIN records p ON p.owner_id=s.owner_id AND p.id=s.project_id AND p.kind='project' AND p.deleted_at IS NULL
+        WHERE s.owner_id=$1 AND ($2::uuid[] IS NULL OR s.project_id=ANY($2))
+        ORDER BY s.view_id, s.field_id) item"#,
+    ),
+    (
         "viewWipLimits",
         r#"SELECT row_to_json(item)::text FROM (
         SELECT l.project_id AS "projectId", l.view_id AS "viewId", l.lane_kind AS "laneKind",

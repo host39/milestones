@@ -12,7 +12,7 @@ use milestones_core::{
     AggregateBy, AggregateField, BoardTasks, ColumnLane, DomainError, DomainResult, Edit,
     FieldType, NewView, PaginatedResult, PaginationOptions, ProjectHeader, ProjectView,
     RoadmapEdit, RoadmapTask, TaskFilter, TaskMove, ViewAggregates, ViewChange, ViewFilter,
-    ViewRepository, WipLimit, WorkHeader,
+    ViewRepository, ViewValues, WipLimit, WorkHeader,
 };
 use sqlx::{Pool, Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
@@ -233,6 +233,37 @@ macro_rules! view_repository {
                 Ok(())
             }
 
+            async fn replace_visible_fields(
+                tx: &mut Transaction<'_, $db>,
+                view: &ProjectView,
+            ) -> DomainResult<()> {
+                let owner = view.record().owner();
+                sqlx::query("DELETE FROM view_visible_fields WHERE owner_id=$1 AND project_id=$2 AND view_id=$3")
+                    .bind(owner).bind(view.project_id()).bind(view.id())
+                    .execute(&mut **tx).await.map_err(write_error)?;
+                if view.record().is_deleted() || view.visible_field_ids().is_empty() {
+                    return Ok(());
+                }
+                // A missing, deleted or out-of-scope ID rolls back the entire replacement.
+                let mut insert = QueryBuilder::<$db>::new(
+                    "INSERT INTO view_visible_fields (owner_id, project_id, view_id, field_id)
+                     SELECT f.owner_id, f.project_id, ",
+                );
+                insert.push_bind(view.id()).push(", f.id FROM project_fields f JOIN records r USING(owner_id, id, kind)
+                    WHERE r.deleted_at IS NULL AND f.owner_id=").push_bind(owner)
+                    .push(" AND f.project_id=").push_bind(view.project_id()).push(" AND f.id IN (");
+                let mut ids = insert.separated(", ");
+                for &field in view.visible_field_ids() {
+                    ids.push_bind(field);
+                }
+                ids.push_unseparated(")");
+                let result = insert.build().persistent(false).execute(&mut **tx).await.map_err(write_error)?;
+                if result.rows_affected() != view.visible_field_ids().len() as u64 {
+                    return Err(DomainError::validation("Choose live fields from this project.").with_field("visibleFieldIds"));
+                }
+                Ok(())
+            }
+
             async fn save_record(
                 tx: &mut Transaction<'_, $db>,
                 edit: Edit,
@@ -273,6 +304,12 @@ macro_rules! view_repository {
 
         #[async_trait]
         impl ViewRepository for $name {
+            async fn field_values(
+                &self, owner: Uuid, project: Uuid, view: Uuid, filter: ViewFilter, tasks: &[Uuid],
+            ) -> DomainResult<(i64, ViewValues)> {
+                self.read_values(owner, project, view, filter, tasks).await
+            }
+
             async fn tasks(&self, owner: Uuid, project: Uuid, view: Uuid, filter: ViewFilter, page: PaginationOptions) -> DomainResult<(i64, PaginatedResult<WorkHeader>)> {
                 self.ordered_tasks(owner, project, view, filter, page).await
             }
@@ -340,7 +377,7 @@ macro_rules! view_repository {
                 project: Uuid,
                 page: PaginationOptions,
             ) -> DomainResult<PaginatedResult<ProjectView>> {
-                let rows = sqlx::query_as::<_, ViewRow>(sql::LIST)
+                let rows = sqlx::query_as::<_, ViewRow>(Self::LIST)
                     .bind(owner)
                     .bind(project)
                     .bind(i64::from(page.limit))
@@ -369,7 +406,7 @@ macro_rules! view_repository {
                 project: Uuid,
                 id: Uuid,
             ) -> DomainResult<Option<ProjectView>> {
-                let row = sqlx::query_as::<_, ViewRow>(sql::GET)
+                let row = sqlx::query_as::<_, ViewRow>(Self::GET)
                     .bind(owner)
                     .bind(project)
                     .bind(id)
@@ -408,7 +445,7 @@ macro_rules! view_repository {
                 change: ViewChange,
             ) -> DomainResult<ProjectView> {
                 let (mut tx, parent) = self.begin(edit.owner, project).await?;
-                let row = sqlx::query_as::<_, ViewRow>(sql::GET)
+                let row = sqlx::query_as::<_, ViewRow>(Self::GET)
                     .bind(edit.owner)
                     .bind(project)
                     .bind(edit.id)
@@ -425,6 +462,7 @@ macro_rules! view_repository {
                     .map_err(write_error)?;
                 let checks_filter = matches!(&change, ViewChange::Update(patch) if patch.filter.is_some());
                 let previous_layout = view.layout();
+                let visible = view.visible_field_ids().to_vec();
                 let previous = [
                     view.board_column_field_id(), view.roadmap_start_field_id(), view.roadmap_end_field_id(),
                 ];
@@ -443,6 +481,9 @@ macro_rules! view_repository {
                 }
                 if view.record().revision() != edit.expected_revision {
                     Self::save(&mut tx, edit, &view).await?;
+                }
+                if view.record().is_deleted() || view.visible_field_ids() != visible {
+                    Self::replace_visible_fields(&mut tx, &view).await?;
                 }
                 if advance {
                     Self::advance(&mut tx, &parent, edit).await?;

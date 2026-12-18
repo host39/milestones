@@ -2,7 +2,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 
 use crate::fields::{present, present_enum};
-use crate::{FieldOptionDto, TaskDto, TaskStatusDto};
+use crate::{FieldDto, FieldOptionDto, TaskDto, TaskStatusDto};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -64,6 +64,7 @@ impl<'de> Deserialize<'de> for TaskSortDto {
     }
 }
 
+/// visibleFieldIds lists unique UUIDv7 IDs in canonical ID order. Roadmaps show none.
 /// Board columns use Status when boardColumnFieldId is null.
 /// Roadmap uses the built-in start and end for null roadmapStartFieldId and roadmapEndFieldId.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -77,6 +78,8 @@ pub struct ViewDto {
     #[schema(min_length = 1, max_length = 160)]
     pub title: String,
     pub layout: ViewLayoutDto,
+    #[schema(max_items = 100)]
+    pub visible_field_ids: Vec<String>,
     #[schema(required, format = "uuid")]
     pub board_column_field_id: Option<String>,
     pub board_swimlane: BoardSwimlaneDto,
@@ -123,6 +126,7 @@ pub struct CreateViewRequest {
     pub order: Option<u32>,
 }
 
+/// Set visibleFieldIds for a Table or Board. Omit to preserve, [] to clear. Moving to a Roadmap clears it.
 /// On a Board, select a single-select or iteration field with boardColumnFieldId.
 /// Omit it to keep the selection or send null to use Status. Changing layout away from Board clears it.
 /// Use boardSwimlane to group a Board by priority or select none. Leaving Board clears grouping.
@@ -133,6 +137,10 @@ pub struct CreateViewRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[schema(min_properties = 1)]
 pub struct PatchViewRequest {
+    #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false, max_items = 100)]
+    pub visible_field_ids: Option<Vec<String>>,
     #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "_", optional = nullable))]
     #[schema(format = "uuid")]
@@ -178,6 +186,35 @@ pub struct PatchViewRequest {
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false, format = Int64, minimum = 0, maximum = 4_294_967_295u32)]
     pub order: Option<u32>,
+}
+
+/// Display values in the same order as the fields. Null means unassigned.
+/// Text previews truncate after 160 Unicode scalars, with an ellipsis.
+/// Numbers omit units, dates use YYYY-MM-DD, options and iterations use their labels.
+#[derive(Debug, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct TaskValuesDto {
+    #[schema(format = "uuid")]
+    pub task_id: String,
+    #[schema(pattern = "^[1-9][0-9]{0,18}$")]
+    pub task_revision: String,
+    #[schema(max_items = 100)]
+    pub values: Vec<Option<String>>,
+}
+
+/// boardFieldRevision tracks the custom Board source even if hidden on cards.
+/// Visible fields in project order and up to 400 display values in one snapshot.
+#[derive(Debug, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct ViewValuesDto {
+    #[schema(required, pattern = "^[1-9][0-9]{0,18}$")]
+    pub board_field_revision: Option<String>,
+    #[schema(min_items = 1, max_items = 100)]
+    pub fields: Vec<FieldDto>,
+    #[schema(max_items = 50)]
+    pub items: Vec<TaskValuesDto>,
 }
 
 /// Both dates are required. Explicit null clears the corresponding Roadmap source.

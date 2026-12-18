@@ -7,6 +7,7 @@ import {
   moveTaskRequestSchema,
   patchViewRequestSchema,
   viewSchema,
+  viewValuesSchema,
 } from "@milestones/contracts";
 
 test("custom Board moves require a lossless field revision even when clearing a choice", () => {
@@ -99,6 +100,49 @@ test("view sorting accepts two distinct ordered levels or explicit manual order"
   }
 });
 
+test("visible fields are unique and previews match the bounded matrix", () => {
+  const id = "018d0000-0000-7000-8000-0000000000ab";
+  const ids = Array.from({ length: 100 }, (_, i) => id.slice(0, -2) + String(i).padStart(2, "0"));
+  for (const visibleFieldIds of [[], ids]) {
+    assert.deepEqual(patchViewRequestSchema.parse({ visibleFieldIds }), { visibleFieldIds });
+  }
+  for (const visibleFieldIds of [null, [id, id.toUpperCase()], [...ids, id], ["bad"]]) {
+    assert.equal(patchViewRequestSchema.safeParse({ visibleFieldIds }).success, false);
+  }
+  assert.equal(
+    patchViewRequestSchema.safeParse({ layout: "roadmap", visibleFieldIds: [id] }).success,
+    false
+  );
+  const date = "2025-01-01T00:00:00Z";
+  const field = {
+    id,
+    projectId: ids[0],
+    title: "Memo",
+    type: "text",
+    unit: null,
+    order: 0,
+    revision: "1",
+    createdAt: date,
+    updatedAt: date,
+  };
+  const item = { taskId: ids[1], taskRevision: "2", values: [`${"😀".repeat(160)}…`] };
+  const page = { boardFieldRevision: null, fields: [field], items: [item] };
+  assert.deepEqual(viewValuesSchema.parse(page), page);
+  for (const patch of [
+    { boardFieldRevision: undefined },
+    { items: [item, item] },
+    { fields: [field, field] },
+    { items: [{ ...item, values: [] }] },
+    { items: [{ ...item, values: ["😀".repeat(162)] }] },
+    {
+      fields: ids.map((id) => ({ ...field, id })),
+      items: ids.slice(0, 5).map((taskId) => ({ ...item, taskId, values: ids.map(() => null) })),
+    },
+  ]) {
+    assert.equal(viewValuesSchema.safeParse({ ...page, ...patch }).success, false);
+  }
+});
+
 test("view identities and revisions retain their precision", () => {
   const view = {
     id: "018d0000-0000-7000-8000-000000000001",
@@ -107,6 +151,7 @@ test("view identities and revisions retain their precision", () => {
     layout: "board",
     boardColumnFieldId: null,
     boardSwimlane: "none",
+    visibleFieldIds: [],
     roadmapStartFieldId: null,
     roadmapEndFieldId: null,
     filter: "",

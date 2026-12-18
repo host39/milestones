@@ -59,7 +59,10 @@ pub(crate) const INSERT: &str =
 pub(crate) const VIEW_REFERENCE: &str =
     "SELECT EXISTS (SELECT 1 FROM project_views v JOIN records r USING (owner_id, id, kind)
       WHERE v.owner_id = $1 AND v.project_id = $2 AND $3 IN (v.board_column_field_id, v.roadmap_start_field_id, v.roadmap_end_field_id)
-        AND r.deleted_at IS NULL)";
+        AND r.deleted_at IS NULL)
+    OR EXISTS (SELECT 1 FROM view_visible_fields s JOIN records r
+        ON r.owner_id=s.owner_id AND r.id=s.view_id AND r.kind='project_view'
+        WHERE s.owner_id=$1 AND s.project_id=$2 AND s.field_id=$3 AND r.deleted_at IS NULL)";
 
 // Look up candidate references case-insensitively before parsing them.
 pub(crate) const FILTER_CANDIDATES: &str =
