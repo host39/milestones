@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use crate::{
     Activity, AppLinks, DomainResult, Edit, LinkChange, PaginatedResult, PaginationOptions,
-    Progress, TaskBatch, WorkHeader, WorkParent, WorkScope,
+    Progress, TaskBatch, TaskFilter, WorkHeader, WorkParent, WorkScope,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -48,6 +48,7 @@ pub trait WorkRepository: Send + Sync {
         &self,
         owner: Uuid,
         parent: WorkParent,
+        filter: TaskFilter,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<WorkHeader>>;
     async fn planning_tasks(

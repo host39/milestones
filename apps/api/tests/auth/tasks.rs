@@ -32,6 +32,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
         json!([{"bearerAuth":[]}])
     );
     guarded(router, openapi, COLLECTION, ITEM, TEMPLATE).await;
+    list_filter(openapi, LIST);
     let req = request("PATCH", COLLECTION)
         .body(Body::empty())
         .expect("request");
@@ -69,6 +70,17 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
                 .expect("nullable")
                 .contains(&json!("null"))
         );
+    }
+}
+
+pub fn list_filter(openapi: &Value, path: &str) {
+    let params = openapi["paths"][path]["get"]["parameters"]
+        .as_array()
+        .expect("list parameters");
+    for name in ["limit", "offset", "filter"] {
+        assert!(params.iter().any(|param| param["name"] == name
+            && param["in"] == "query"
+            && param["required"] == false));
     }
 }
 
@@ -346,6 +358,21 @@ async fn paging(client: &Client<'_>, collection: &str, path: &str) {
     assert_eq!(first.body["data"]["trackedMinutes"], 0);
     let second = client.get(path).await;
     assert_eq!(second.body["data"]["status"], "done");
+    let filtered = client
+        .get(&format!(
+            "{collection}?filter=is%3Adone%20-priority%3Alow&limit=1"
+        ))
+        .await;
+    assert_eq!(
+        filtered.body,
+        json!({"items":[second.body["data"]],"total":1})
+    );
+    let empty = client
+        .get(&format!("{collection}?filter=is%3Adone&offset=1"))
+        .await;
+    assert_eq!(empty.body, json!({"items":[],"total":1}));
+    let all = client.get(&format!("{collection}?filter=")).await;
+    assert_eq!(all.body, client.get(collection).await.body);
     for (offset, item) in [first.body, second.body].iter().enumerate() {
         let page = client
             .get(&format!("{collection}?limit=1&offset={offset}"))

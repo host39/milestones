@@ -1,7 +1,7 @@
 use jiff::civil::date;
 use milestones_core::{
     DomainResult, FieldChange, FieldPatch, FieldType, FieldValue, NewField, PaginationOptions,
-    ProjectField, ViewChange, ViewFilter, ViewPatch,
+    ProjectField, ViewChange, ViewFilter, ViewPatch, WorkParent,
 };
 use uuid::Uuid;
 
@@ -69,6 +69,11 @@ impl Store {
             c,
             ..
         } = plan;
+        assert_eq!(
+            self.siblings(WorkParent::Project(project), &format!("{clause}:>=0"), 0)
+                .await?,
+            (1, vec![b])
+        );
         let (_, saved_page) = self
             .views
             .tasks(
@@ -111,6 +116,13 @@ impl Store {
         let wrong = self.make_field(plan.project, FieldType::Text).await?;
         for field in [outside.id(), wrong.id(), Uuid::now_v7()] {
             let query = format!("number.{field}:0");
+            assert_eq!(
+                self.siblings(WorkParent::Project(plan.project), &query, 0)
+                    .await
+                    .unwrap_err()
+                    .code(),
+                "VALIDATION_ERROR"
+            );
             let error = self
                 .views
                 .change(plan.project, self.edit(plan.table, 2), saved(&query))
@@ -180,6 +192,13 @@ impl Store {
             )
             .await?;
         let query = format!("number.{id}:0");
+        assert_eq!(
+            self.siblings(WorkParent::Project(plan.project), &query, 0)
+                .await
+                .unwrap_err()
+                .code(),
+            "VALIDATION_ERROR"
+        );
         assert_eq!(
             self.views
                 .change(plan.project, self.edit(plan.table, 3), saved(query))

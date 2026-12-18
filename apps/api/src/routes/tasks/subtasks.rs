@@ -10,7 +10,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
-use crate::routes::input::{IfMatch, Page, SubtaskIds, TaskIds};
+use crate::routes::input::{Filters, IfMatch, Page, SubtaskIds, TaskIds};
 use crate::routes::tasks::input::changes;
 use crate::routes::tasks::{create_item, details, list_items};
 
@@ -24,10 +24,10 @@ pub fn router() -> OpenApiRouter<AppState> {
     get, path = "/api/v1/projects/{projectId}/tasks/{taskId}/subtasks", tag = "subtasks",
     operation_id = "listSubtasks",
     security(("bearerAuth" = [])),
-    params(("projectId" = String, Path, format = "uuid"), ("taskId" = String, Path, format = "uuid"), Page),
+    params(("projectId" = String, Path, format = "uuid"), ("taskId" = String, Path, format = "uuid"), Page, Filters),
     responses(
         (status = 200, description = "Live subtasks ordered by order and ID", body = ListResponse<TaskDto>),
-        (status = 400, description = "Invalid ID or pagination", body = ErrorResponse),
+        (status = 400, description = "Invalid ID, pagination or filter", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
         (status = 403, description = "Account pending approval", body = ErrorResponse),
         (status = 404, description = "Parent task not found", body = ErrorResponse),
@@ -38,7 +38,7 @@ async fn list(
     State(state): State<AppState>,
     caller: Caller,
     ids: TaskIds,
-    query: Result<Query<Page>, QueryRejection>,
+    query: Result<Query<Filters>, QueryRejection>,
 ) -> Result<Json<ListResponse<TaskDto>>, HttpError> {
     list_items(state, caller, ids.into_parent(), query).await
 }

@@ -11,19 +11,18 @@ use milestones_contracts::{
     RoadmapTaskDto, TaskDto, TaskValuesDto, ViewDto, ViewValuesDto,
 };
 use milestones_core::{
-    BoardSource, ColumnLane, ColumnValue, DomainError, DomainResult, PaginationOptions,
-    RoadmapEdit, TaskMove, ViewFilter, WorkParent,
+    BoardSource, ColumnLane, ColumnValue, DomainError, DomainResult, RoadmapEdit, TaskMove,
+    ViewFilter, WorkParent,
 };
 use milestones_middleware::{Caller, HttpError, JsonBody, VIEW_REVISION_HEADER};
 use serde::Deserialize;
-use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::config::AppState;
 use crate::routes::input::{
-    IfMatch, Page, TaskId, ViewIds, calendar_date, record_id, selectors, task_revision,
+    Filters, IfMatch, Page, TaskId, ViewIds, calendar_date, record_id, selectors, task_revision,
 };
 use crate::routes::{OWNER_HEADER, field_options, fields, tasks, views};
 
@@ -57,48 +56,6 @@ fn movement(task_id: Uuid, input: MoveTaskRequest) -> DomainResult<TaskMove> {
             .transpose()?,
         status: input.status.map(tasks::status),
     })
-}
-
-#[derive(Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-#[serde(deny_unknown_fields)]
-struct Filters {
-    #[param(ignore)]
-    limit: Option<u32>,
-    #[param(ignore)]
-    offset: Option<u32>,
-    /// Omit to use the saved filter or send an empty value to show all tasks.
-    /// Use spaces for AND, commas for OR within a field,
-    /// and a leading minus for NOT. Relative dates use the UTC calendar day.
-    /// Iteration predicates match any live iteration field assigned to the task.
-    /// Use iteration:@current for a cycle containing today (both dates inclusive),
-    /// iteration:@next for the first future cycle, or iteration:@previous for the latest ended cycle.
-    /// During a break there is no current cycle.
-    /// Estimate points use estimate:>3 or estimate:0. Use has:estimate or no:estimate
-    /// to distinguish assigned points (including zero) from an unset estimate.
-    /// Number fields use number.<field-uuid>:>=3, with =, <, <=, > or >=.
-    /// The field must be a live Number field in this project. An unset value only matches a negated clause.
-    /// Date fields use date.<field-uuid>:<=@today+7d with the same comparisons as start and due.
-    /// Use has:date.<field-uuid> and no:date.<field-uuid> to test whether a Date field is set.
-    /// Label names and project goal titles match exactly, including case.
-    /// Quote spaces and commas. Use has:label, no:label, has:goal or no:goal for presence.
-    #[param(
-        max_length = 2048,
-        example = "is:open number.018d0000-0000-7000-8000-000000000001:>=3"
-    )]
-    filter: Option<String>,
-}
-
-impl Filters {
-    fn resolve(self) -> DomainResult<(ViewFilter, PaginationOptions)> {
-        let page = Page {
-            limit: self.limit,
-            offset: self.offset,
-        }
-        .options()?;
-        let today = Offset::UTC.to_datetime(Timestamp::now()).date();
-        Ok((ViewFilter::parse(self.filter.as_deref(), today)?, page))
-    }
 }
 
 #[utoipa::path(
