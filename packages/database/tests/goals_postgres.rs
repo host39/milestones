@@ -297,3 +297,76 @@ async fn deletion_and_detachment_commit_or_roll_back_together(pool: PgPool) -> T
     }
     Ok(())
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn record_activity_survives_deletion_and_rejects_rewrites(pool: PgPool) -> TestResult {
+    let (owner, other) = owners(&pool).await?;
+    let service = GoalService::new(Arc::new(PgGoalRepository::new(pool.clone())));
+    let goal = service
+        .create(owner, None, at(1), "Plant", Presentation::default(), 0)
+        .await?;
+    let id = goal.id();
+    let page = PaginationOptions::default();
+    service
+        .update(
+            edit(&goal, 2),
+            GoalPatch {
+                title: Some(" Plant ".into()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let changed = service
+        .update(
+            edit(&goal, 2),
+            GoalPatch {
+                color: Some(Some([0, 0, 0])),
+                order: Some(4),
+                ..Default::default()
+            },
+        )
+        .await?;
+    service.delete(edit(&changed, 2)).await?;
+    let history = service.activity(owner, id, page).await?;
+    assert_eq!(history.total, 3);
+    let items = history.items;
+    assert_eq!(items[0].action, ActivityAction::Created);
+    assert_eq!(items[0].occurred_at, at(1));
+    assert_eq!(items[1].action, ActivityAction::Updated);
+    assert_eq!(items[1].changed_fields, ["color", "order"]);
+    assert_eq!(items[2].action, ActivityAction::Deleted);
+    assert_eq!(items[2].changed_fields, ["deletedAt"]);
+    assert!(items.iter().all(|entry| entry.user_id == owner));
+    assert_eq!(
+        service.activity(other, id, page).await.unwrap_err().code(),
+        "ENTITY_NOT_FOUND"
+    );
+    for offset in 0..4 {
+        let result = service
+            .activity(owner, id, PaginationOptions { limit: 1, offset })
+            .await?;
+        assert_eq!(result.total, 3);
+        assert_eq!(result.items.first(), items.get(offset as usize));
+    }
+    assert!(
+        query("UPDATE record_activity SET occurred_at = 5")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    assert!(
+        query("DELETE FROM record_activity")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    assert!(
+        query("TRUNCATE record_activity")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    assert_eq!(service.activity(owner, id, page).await?.items, items);
+    Ok(())
+}

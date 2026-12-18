@@ -14,11 +14,10 @@ With sqlx there is no schema DSL to generate migrations from: the migration SQL 
 
 ### Migrations
 
-- Migrations are reversible SQL pairs (`<timestamp>_<name>.up.sql` / `.down.sql`) in the database package, scaffolded with `make migrations name=<name>` and embedded into the `migrate` binary at compile time.
-- **Committed migrations are append-only.** sqlx checksums every applied migration and refuses to run when a committed file changes; mistakes are fixed with a new migration.
-- AI assistants may draft new, uncommitted migrations but never change committed ones or apply migrations. A Claude Code pre-tool hook enforces this.
+- Migrations are reversible SQL pairs (`<timestamp>_<name>.up.sql` / `.down.sql`) in the database package, scaffolded with `make migrations name=<name>` and embedded in both `server` and `migrate` at compile time.
+- SQLx verifies applied migration versions and checksums. Follow the [migration rules](../../.claude/rules/migrations.md) for the current release phase.
 - `make migrate` (the `migrate` binary) applies migrations, then creates or updates the `readonly` role: it may connect, has `default_transaction_read_only` and a statement timeout, and gets `SELECT` only on tables registered in the schema registry (optionally excluding sensitive columns).
-- The API runtime reads and writes data only; it never runs migrations. Deployments run `migrate` as a one-off step before rolling out new code.
+- The server checks and applies pending RSAuth and application migrations before listening. SQLx serializes migrations with PostgreSQL advisory locks. Set `AUTO_MIGRATE=false` to check only and use `server migrate` explicitly.
 
 ### Local Seed (SQL)
 
@@ -30,8 +29,8 @@ With sqlx there is no schema DSL to generate migrations from: the migration SQL 
 
 | Concern | Consumed by |
 | --- | --- |
-| Migrations | `migrate` binary (local, CI, deploy task) |
-| Readonly grants and schema registry | `migrate` binary |
+| Migrations | Server startup, `server migrate` and standalone `migrate` |
+| Readonly grants and schema registry | Explicit migration commands only |
 | Seed SQL | `seed` binary (`make seed`) |
 | API runtime | Reads and writes through repositories only |
 
@@ -40,7 +39,7 @@ With sqlx there is no schema DSL to generate migrations from: the migration SQL 
 ### Positive
 
 - Clear split between schema (migrations), fixtures (seed), and runtime (repositories).
-- Applied history never changes, and a person applies every migration.
+- A fresh homelab deployment needs no separate migration service.
 - No `psql` or sqlx CLI needed on developer machines; the binaries share the API's `DB_*` variables.
 
 ### Negative
@@ -58,7 +57,7 @@ With sqlx there is no schema DSL to generate migrations from: the migration SQL 
 | --- | --- |
 | Diesel with schema-diff generation | Closest to a generated workflow, but sync-first, heavier compile times, and the CLI needs `libpq` |
 | SeaORM migrations in Rust code | Migrations as code are still hand-written and add an ORM layer the template does not need |
-| Run migrations at API startup | Couples runtime to schema changes; unsafe with several instances starting at once |
+| Require a separate migration service | Unnecessary for a single homelab server. Operators can opt into manual migrations. |
 
 ## References
 

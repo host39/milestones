@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use milestones_core::{DomainError, DomainResult};
 use sqlx::postgres::PgDatabaseError;
-use sqlx::{Connection, Database, Postgres, Sqlite, Transaction, pool::PoolConnection};
+use sqlx::{Connection, Postgres, Transaction, pool::PoolConnection};
 use tokio::time::{Instant, timeout_at};
 
 use crate::repositories::views::ordering::read_error;
@@ -23,8 +23,7 @@ pub(super) async fn run<T>(
     read: impl Future<Output = DomainResult<T>>,
 ) -> DomainResult<T> {
     let result = timeout_at(until, read).await.map_err(|_| timeout())?;
-    // The SQLite progress handler uses this same deadline. An earlier
-    // SQLITE_INTERRUPT is unrelated. Also reject late single-poll results.
+    // Reject late single-poll results.
     if Instant::now() >= until {
         return Err(timeout());
     }
@@ -45,31 +44,20 @@ pub(super) async fn run<T>(
     result
 }
 
-/// Keep a canceled read's connection out of the pool, including cancellation
-/// while installing or removing SQLite's connection-wide callback.
-pub(super) struct Read<DB: Database> {
-    connection: PoolConnection<DB>,
+/// Keep a canceled read's connection out of the pool while the server may still be busy.
+pub(super) struct Read {
+    connection: PoolConnection<Postgres>,
     clean: bool,
 }
 
-impl<DB: Database> Read<DB> {
-    pub(super) fn new(connection: PoolConnection<DB>) -> Self {
+impl Read {
+    pub(super) fn new(connection: PoolConnection<Postgres>) -> Self {
         Self {
             connection,
             clean: false,
         }
     }
-}
 
-impl<DB: Database> Drop for Read<DB> {
-    fn drop(&mut self) {
-        if !self.clean {
-            self.connection.close_on_drop();
-        }
-    }
-}
-
-impl Read<Postgres> {
     pub(super) async fn begin(
         &mut self,
         until: Instant,
@@ -96,31 +84,17 @@ impl Read<Postgres> {
         Ok(tx)
     }
 
-    pub(super) async fn reset(&mut self) -> DomainResult<()> {
+    pub(super) fn reset(&mut self) {
         // Commit or rollback restores transaction-local settings.
         self.clean = true;
-        Ok(())
     }
 }
 
-impl Read<Sqlite> {
-    pub(super) async fn begin(&mut self, until: Instant) -> DomainResult<Transaction<'_, Sqlite>> {
-        self.connection
-            .lock_handle()
-            .await
-            .map_err(read_error)?
-            .set_progress_handler(1000, move || Instant::now() < until);
-        self.connection.begin().await.map_err(read_error)
-    }
-
-    pub(super) async fn reset(&mut self) -> DomainResult<()> {
-        self.connection
-            .lock_handle()
-            .await
-            .map_err(read_error)?
-            .remove_progress_handler();
-        self.clean = true;
-        Ok(())
+impl Drop for Read {
+    fn drop(&mut self) {
+        if !self.clean {
+            self.connection.close_on_drop();
+        }
     }
 }
 
@@ -128,7 +102,6 @@ impl Read<Sqlite> {
 mod tests {
     use milestones_core::BoxError;
     use sqlx::PgPool;
-    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
     use super::*;
 
@@ -162,7 +135,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(failure.code(), "AGGREGATE_TIMEOUT");
         drop(tx);
-        read.reset().await?;
+        read.reset();
         let after: String = sqlx::query_scalar("SHOW statement_timeout")
             .fetch_one(&mut *read.connection)
             .await?;
@@ -201,81 +174,5 @@ mod tests {
             .and_then(sqlx::Error::as_database_error)
             .expect("database error");
         assert_eq!(db.code().as_deref(), Some(code));
-    }
-
-    #[tokio::test]
-    async fn sqlite_interrupt_is_scoped_to_the_read() -> Result<(), BoxError> {
-        const COUNT: &str = "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL
-            SELECT i+1 FROM n WHERE i < 10000) SELECT COUNT(*) FROM n";
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(SqliteConnectOptions::new().in_memory(true))
-            .await?;
-        sqlx::query("CREATE TEMP TABLE marker (id INTEGER)")
-            .execute(&pool)
-            .await?;
-        let mut read = Read::new(pool.acquire().await?);
-        // An independent interrupt has the same code as our VM deadline.
-        read.connection
-            .lock_handle()
-            .await?
-            .set_progress_handler(1000, || false);
-        let early = run(Instant::now() + BUDGET, async {
-            sqlx::query_scalar::<_, i64>(COUNT)
-                .fetch_one(&mut *read.connection)
-                .await
-                .map_err(read_error)
-        })
-        .await
-        .unwrap_err();
-        assert_original_cancel(early, "9");
-        read.reset().await?;
-        drop(read);
-
-        let mut read = Read::new(pool.acquire().await?);
-        let until = Instant::now();
-        let mut tx = read.begin(until).await?;
-        // Exercise the actual handler before passing its result to the timer.
-        let interrupt = sqlx::query_scalar::<_, i64>(COUNT)
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap_err();
-        assert_eq!(
-            interrupt
-                .as_database_error()
-                .expect("interrupt")
-                .code()
-                .as_deref(),
-            Some("9")
-        );
-        let error = run(until, async { Err::<(), _>(read_error(interrupt)) })
-            .await
-            .unwrap_err();
-        assert_eq!(error.code(), "AGGREGATE_TIMEOUT");
-        drop(tx);
-        read.reset().await?;
-        drop(read);
-        // Same physical connection, no callback left over.
-        sqlx::query("SELECT * FROM marker").execute(&pool).await?;
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>(COUNT).fetch_one(&pool).await?,
-            10000
-        );
-
-        let mut canceled = Read::new(pool.acquire().await?);
-        drop(canceled.begin(Instant::now()).await?);
-        drop(canceled);
-        // Cancellation before reset must discard the physical connection.
-        let markers = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM sqlite_temp_master WHERE name='marker'",
-        )
-        .fetch_one(&pool)
-        .await?;
-        assert_eq!(markers, 0);
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>(COUNT).fetch_one(&pool).await?,
-            10000
-        );
-        Ok(())
     }
 }

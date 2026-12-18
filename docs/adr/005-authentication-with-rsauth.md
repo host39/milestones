@@ -28,7 +28,7 @@ rsauth is pinned to a release tag, or to a commit (`rev`) until rsauth publishes
 
 ### Integration Rules
 
-- **Migrations.** `rsauth::migrate` runs in the project's `migrate` step, before the project's own migrations. The API never migrates ([ADR-002](./002-database-migrations-and-seed.md)).
+- **Migrations.** `rsauth::migrate` runs before application migrations on startup by default and in the explicit migration command ([ADR-002](./002-database-migrations-and-seed.md)).
 - **Users.** Application tables reference `auth.users (id)`. Projects keep no user table of their own.
 - **One adapter.** All rsauth usage outside the composition root stays in one adapter module in `packages/middleware`. It maps rsauth's `AuthError` into the project's `HttpError` (and into `DomainError` where a service needs it) and turns rsauth's caller into the project's own caller type, so handlers never name rsauth types. Core and domain code do not import rsauth ([ADR-001](./001-domain-driven-design.md)).
 - **Routes and guard.** Projects mount rsauth's axum router (for example at `/api/auth`) and put rsauth's guard in front of their protected routes. They do not wrap rsauth in a `TokenVerifier` adapter: the guard already reloads the account on every request, so disabled accounts and revoked sessions lose access at once, and it carries roles, which a bearer-token check does not. The template's `auth` middleware and `TokenVerifier` port are replaced by rsauth in such a project.

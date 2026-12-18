@@ -1,6 +1,6 @@
 [package]
 name = "milestones-database"
-description = "PostgreSQL client, PostgreSQL and SQLite migrations and repositories, and seed support."
+description = "PostgreSQL client, migrations, repositories, and seed support."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,7 +20,6 @@ sqlx = { workspace = true, features = [
   "migrate",
   "postgres",
   "runtime-tokio",
-  "sqlite-bundled",
   "tls-rustls-ring-webpki",
   "uuid",
 ] }

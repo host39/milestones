@@ -28,14 +28,10 @@ use milestones_core::{
     PaginationOptions, ProjectFields, ProjectPatch, ProjectService, ProjectStatus, TaskMove,
     TaskStatus, ViewFilter, ViewService, WorkFields, WorkParent, WorkScope, WorkService,
 };
-use milestones_database::operations::migrate::SQLITE_MIGRATOR;
 use milestones_database::repositories::{
     PgChangeRepository, PgFieldRepository, PgGoalRepository, PgLabelRepository,
-    PgProjectRepository, PgViewRepository, PgWorkRepository, SqliteChangeRepository,
-    SqliteFieldRepository, SqliteGoalRepository, SqliteLabelRepository, SqliteProjectRepository,
-    SqliteViewRepository, SqliteWorkRepository,
+    PgProjectRepository, PgViewRepository, PgWorkRepository,
 };
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{PgPool, query, query_scalar};
 use uuid::Uuid;
 
@@ -497,86 +493,6 @@ impl Store {
     }
 }
 
-// The same injected rank exhaustion and late project failure exercise both drivers.
-macro_rules! verify {
-    ($store:ident, $pool:ident) => {{
-        let plan = $store.plan().await?;
-        $store.table(plan).await?;
-        query("UPDATE view_task_order SET rank = CASE task_id WHEN $1 THEN 10 WHEN $2 THEN 11 ELSE 12 END WHERE view_id = $3")
-            .bind(plan.a).bind(plan.c).bind(plan.table).execute(&$pool).await?;
-        $store.exhausted_gap(plan).await?;
-        $store.board().await?;
-        $store.column_moves().await?;
-        let (board, field, retired) = $store.board_read().await?;
-        // Preserve the old value relation but retire its option, as a legacy import might.
-        query("UPDATE project_field_options SET sort_order = NULL WHERE owner_id = $1 AND project_id = $2 AND field_id = $3 AND id = $4")
-            .bind($store.owner).bind(board.project).bind(field).bind(retired).execute(&$pool).await?;
-        $store.board_retired_option(board, retired).await?;
-        $store.display_values().await?;
-        $store.visibility_race().await?;
-        $store.wip_counts().await?;
-        $store.iteration_limits().await?;
-        $store.roadmap_dates().await?;
-        $store.scope().await?;
-        $store.leaves().await?;
-        $store.race().await?;
-        $store.filters().await?;
-        $store.estimate_filters().await?;
-        $store.aggregates().await?;
-        $store.number_filters().await?;
-        $store.date_filters().await?;
-        $store.iteration_filters().await?;
-        $store.associations().await?;
-        $store.saved_filter().await?;
-        $store.sorts().await?;
-        let failed = $store.plan().await?;
-        query("UPDATE records SET revision = $1 WHERE id = $2")
-            .bind(i64::MAX).bind(failed.project).execute(&$pool).await?;
-        $store.rollback(failed).await?;
-        let ranks = query_scalar::<_,i64>("SELECT COUNT(*) FROM view_task_order WHERE view_id = $1")
-            .bind(failed.board).fetch_one(&$pool).await?;
-        assert_eq!(ranks,0);
-    }};
-}
-
-#[tokio::test]
-async fn sqlite_task_order() -> TestResult {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(
-            SqliteConnectOptions::new()
-                .in_memory(true)
-                .foreign_keys(true),
-        )
-        .await?;
-    SQLITE_MIGRATOR.run(&pool).await?;
-    query(
-        "CREATE TRIGGER fail_dates BEFORE INSERT ON record_activity
-         WHEN NEW.occurred_at = 99 BEGIN SELECT RAISE(ABORT, 'test rollback'); END",
-    )
-    .execute(&pool)
-    .await?;
-    let goals = Arc::new(GoalService::new(Arc::new(SqliteGoalRepository::new(
-        pool.clone(),
-    ))));
-    let store = Store {
-        projects: ProjectService::new(
-            Arc::new(SqliteProjectRepository::new(pool.clone())),
-            Arc::clone(&goals),
-        ),
-        goals,
-        fields: FieldService::new(Arc::new(SqliteFieldRepository::new(pool.clone()))),
-        changes: Arc::new(SqliteChangeRepository::new(pool.clone())),
-        labels: LabelService::new(Arc::new(SqliteLabelRepository::new(pool.clone()))),
-        work: WorkService::new(Arc::new(SqliteWorkRepository::new(pool.clone()))),
-        views: ViewService::new(Arc::new(SqliteViewRepository::new(pool.clone()))),
-        owner: Uuid::from_u128(1),
-        other: Uuid::from_u128(2),
-    };
-    verify!(store, pool);
-    Ok(())
-}
-
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn postgres_task_order(pool: PgPool) -> TestResult {
@@ -601,6 +517,46 @@ async fn postgres_task_order(pool: PgPool) -> TestResult {
         owner,
         other,
     };
-    verify!(store, pool);
+    let plan = store.plan().await?;
+    store.table(plan).await?;
+    query("UPDATE view_task_order SET rank = CASE task_id WHEN $1 THEN 10 WHEN $2 THEN 11 ELSE 12 END WHERE view_id = $3")
+        .bind(plan.a).bind(plan.c).bind(plan.table).execute(&pool).await?;
+    store.exhausted_gap(plan).await?;
+    store.board().await?;
+    store.column_moves().await?;
+    let (board, field, retired) = store.board_read().await?;
+    // Retire the option while preserving its historical assignment.
+    query("UPDATE project_field_options SET sort_order = NULL WHERE owner_id = $1 AND project_id = $2 AND field_id = $3 AND id = $4")
+        .bind(store.owner).bind(board.project).bind(field).bind(retired).execute(&pool).await?;
+    store.board_retired_option(board, retired).await?;
+    store.display_values().await?;
+    store.visibility_race().await?;
+    store.wip_counts().await?;
+    store.iteration_limits().await?;
+    store.roadmap_dates().await?;
+    store.scope().await?;
+    store.leaves().await?;
+    store.race().await?;
+    store.filters().await?;
+    store.estimate_filters().await?;
+    store.aggregates().await?;
+    store.number_filters().await?;
+    store.date_filters().await?;
+    store.iteration_filters().await?;
+    store.associations().await?;
+    store.saved_filter().await?;
+    store.sorts().await?;
+    let failed = store.plan().await?;
+    query("UPDATE records SET revision = $1 WHERE id = $2")
+        .bind(i64::MAX)
+        .bind(failed.project)
+        .execute(&pool)
+        .await?;
+    store.rollback(failed).await?;
+    let ranks = query_scalar::<_, i64>("SELECT COUNT(*) FROM view_task_order WHERE view_id = $1")
+        .bind(failed.board)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(ranks, 0);
     Ok(())
 }

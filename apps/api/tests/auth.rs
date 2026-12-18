@@ -105,7 +105,7 @@ fn app_with_storage(
         .layer(middleware::from_fn(request_id));
 
     create_app(AppDependencies {
-        stream_shutdown: Some(Default::default()),
+        stream_shutdown: Default::default(),
         config,
         db,
         auth: auth.clone(),
@@ -359,27 +359,7 @@ async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
     .await;
     assert_eq!(closed["code"], "REGISTRATION_CLOSED");
 
-    let (login, login_request) = Login::start(PASSWORD).expect("start login");
-    let started = post(
-        &router,
-        "/api/auth/opaque/login/start",
-        json!({ "username": "root", "credentialRequest": base64url::encode(&login_request) }),
-        StatusCode::OK,
-    )
-    .await;
-    let response =
-        base64url::decode(data(&started, "credentialResponse")).expect("credential response");
-    let proof = login.finish(PASSWORD, &response).expect("finish login");
-    let signed_in = post(
-        &router,
-        "/api/auth/opaque/login/finish",
-        json!({
-            "login": data(&started, "login"),
-            "credentialFinalization": base64url::encode(&proof.finalization),
-        }),
-        StatusCode::OK,
-    )
-    .await;
+    let signed_in = login(&router, "root", PASSWORD).await;
     let token = data(&signed_in, "token");
     let principal = auth
         .service()
@@ -409,4 +389,77 @@ async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
     unauthorized(&read(&router, tasks::COLLECTION, Some(token)).await);
     unauthorized(&read(&router, views::COLLECTION, Some(token)).await);
     unauthorized(&read(&router, subtasks::COLLECTION, Some(token)).await);
+}
+
+async fn login(router: &Router, username: &str, password: &str) -> Value {
+    let (login, login_request) = Login::start(password).expect("start login");
+    let started = post(
+        router,
+        "/api/auth/opaque/login/start",
+        json!({ "username": username, "credentialRequest": base64url::encode(&login_request) }),
+        StatusCode::OK,
+    )
+    .await;
+    let response =
+        base64url::decode(data(&started, "credentialResponse")).expect("credential response");
+    let proof = login.finish(password, &response).expect("finish login");
+    post(
+        router,
+        "/api/auth/opaque/login/finish",
+        json!({
+            "login": data(&started, "login"),
+            "credentialFinalization": base64url::encode(&proof.finalization),
+        }),
+        StatusCode::OK,
+    )
+    .await
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn administrator_reset_revokes_sessions_and_allows_opaque_reenrollment(pool: DbPool) {
+    let (router, user, admin) = resources::sessions(pool).await;
+    let id = user["data"]["user"]["id"].as_str().expect("user id");
+    let path = format!("/api/admin/users/{id}/enroll");
+    let reset = |session| {
+        let client = resources::Client {
+            router: &router,
+            token: session,
+        };
+        let path = &path;
+        async move { client.write("POST", path, None, Value::Null).await }
+    };
+    let token = data(&user, "token");
+    assert_eq!(reset(token).await.status, StatusCode::FORBIDDEN);
+    let response = reset(data(&admin, "token")).await;
+    assert_eq!(response.status, StatusCode::OK);
+    unauthorized(&read(&router, ME, Some(token)).await);
+
+    let password = "another disposable password";
+    let (registration, request) = Registration::start(password).expect("start enrollment");
+    let started = post(
+        &router,
+        "/api/auth/opaque/enroll/start",
+        json!({
+            "enrollment": data(&response.body, "enrollment"),
+            "registrationRequest": base64url::encode(&request)
+        }),
+        StatusCode::OK,
+    )
+    .await;
+    let reply = base64url::decode(data(&started, "registrationResponse")).expect("response");
+    let upload = registration.finish(password, &reply).expect("enrollment");
+    post(
+        &router,
+        "/api/auth/opaque/enroll/finish",
+        json!({
+            "registration": data(&started, "registration"),
+            "registrationRecord": base64url::encode(&upload.upload)
+        }),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let signed_in = login(&router, "gardener", password).await;
+    let profile = read(&router, ME, Some(data(&signed_in, "token"))).await;
+    assert_eq!(profile.body["data"]["id"], id);
 }

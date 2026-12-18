@@ -96,6 +96,7 @@ async fn metadata_pages_and_counts_preserve_scope_and_calendar_days(pool: PgPool
                 first,
                 ProjectPatch {
                     goal_id: Some(Some(goal.id())),
+                    title: Some(" Garden ".into()),
                     ..Default::default()
                 }
             )

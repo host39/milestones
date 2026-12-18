@@ -6,8 +6,7 @@ use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use tokio::time::{sleep, timeout};
 
-use crate::helpers::bootstrap::Runtime;
-use crate::helpers::testing::{app_for, config, get};
+use crate::helpers::testing::{app, get};
 
 const TICK: Duration = Duration::from_millis(2);
 const WAIT: Duration = Duration::from_secs(2);
@@ -30,19 +29,19 @@ async fn released(active: &Arc<Mutex<Vec<Uuid>>>) {
 }
 
 #[tokio::test]
-async fn lambda_only_advertises_polling() {
-    let app = app_for(config(), Runtime::Lambda).await;
+async fn server_advertises_polling_and_protects_streams() {
+    let app = app().await;
     let docs = get(app.clone(), "/doc").await;
     assert!(docs.body["paths"]["/api/v1/changes"].is_object());
-    assert!(docs.body["paths"]["/api/v1/changes/stream"].is_null());
-    assert!(docs.body["paths"]["/api/v1/ai/providers/{provider}/chat"].is_null());
+    assert!(docs.body["paths"]["/api/v1/changes/stream"].is_object());
+    assert!(docs.body["paths"]["/api/v1/ai/providers/{provider}/chat"].is_object());
     assert_eq!(
         get(app.clone(), "/api/v1/changes").await.status,
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
         get(app, "/api/v1/changes/stream").await.status,
-        StatusCode::NOT_FOUND
+        StatusCode::UNAUTHORIZED
     );
 }
 

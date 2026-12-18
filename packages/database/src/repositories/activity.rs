@@ -4,7 +4,7 @@ use milestones_core::{
     Activity, ActivityAction, DomainError, DomainResult, PaginatedResult, PaginationOptions,
     WorkParent,
 };
-use sqlx::{PgPool, SqlitePool};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 const ACTIVITY_COUNT: &str = "SELECT
@@ -124,53 +124,45 @@ pub(crate) trait ActivityReader {
     ) -> DomainResult<PaginatedResult<Activity>>;
 }
 
-macro_rules! reader {
-    ($pool:ty) => {
-        #[async_trait]
-        impl ActivityReader for $pool {
-            async fn history(
-                &self,
-                owner: Uuid,
-                id: Uuid,
-                kind: &'static str,
-                parent: Option<WorkParent>,
-                page: PaginationOptions,
-            ) -> DomainResult<PaginatedResult<Activity>> {
-                let total = sqlx::query_scalar::<_, i64>(ACTIVITY_COUNT)
-                    .bind(owner)
-                    .bind(id)
-                    .bind(kind)
-                    .bind(parent.map(WorkParent::project_id))
-                    .bind(parent.and_then(WorkParent::task_id))
-                    .fetch_optional(self)
-                    .await
-                    .map_err(activity_error)?
-                    .ok_or_else(|| DomainError::not_found(kind, id.to_string()))?;
-                // Append-only revision order keeps this prefix stable across concurrent writes.
-                let offset = i64::from(page.offset);
-                let limit = i64::from(page.limit).min((total - offset).max(0));
-                let rows = sqlx::query_as::<_, ActivityRow>(ACTIVITY)
-                    .bind(owner)
-                    .bind(id)
-                    .bind(kind)
-                    .bind(limit)
-                    .bind(offset)
-                    .fetch_all(self)
-                    .await
-                    .map_err(activity_error)?;
-                Ok(PaginatedResult {
-                    items: rows
-                        .into_iter()
-                        .map(Activity::try_from)
-                        .collect::<DomainResult<_>>()?,
-                    total: u64::try_from(total).map_err(|err| {
-                        DomainError::internal("database.activity.count.invalid", err)
-                    })?,
-                })
-            }
-        }
-    };
+#[async_trait]
+impl ActivityReader for PgPool {
+    async fn history(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+        kind: &'static str,
+        parent: Option<WorkParent>,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<Activity>> {
+        let total = sqlx::query_scalar::<_, i64>(ACTIVITY_COUNT)
+            .bind(owner)
+            .bind(id)
+            .bind(kind)
+            .bind(parent.map(WorkParent::project_id))
+            .bind(parent.and_then(WorkParent::task_id))
+            .fetch_optional(self)
+            .await
+            .map_err(activity_error)?
+            .ok_or_else(|| DomainError::not_found(kind, id.to_string()))?;
+        // Append-only revision order keeps this prefix stable across concurrent writes.
+        let offset = i64::from(page.offset);
+        let limit = i64::from(page.limit).min((total - offset).max(0));
+        let rows = sqlx::query_as::<_, ActivityRow>(ACTIVITY)
+            .bind(owner)
+            .bind(id)
+            .bind(kind)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(self)
+            .await
+            .map_err(activity_error)?;
+        Ok(PaginatedResult {
+            items: rows
+                .into_iter()
+                .map(Activity::try_from)
+                .collect::<DomainResult<_>>()?,
+            total: u64::try_from(total)
+                .map_err(|err| DomainError::internal("database.activity.count.invalid", err))?,
+        })
+    }
 }
-
-reader!(PgPool);
-reader!(SqlitePool);

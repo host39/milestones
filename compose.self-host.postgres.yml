@@ -1,21 +1,5 @@
 name: milestones-self-host
 
-x-api-image: &api-image
-  image: milestones-api:self-host
-  build:
-    context: .
-    dockerfile: apps/api/Dockerfile
-
-x-database-env: &database-env
-  ENVIRONMENT: production
-  DB_HOST: postgres
-  DB_PORT: "5432"
-  DB_NAME: milestones
-  DB_USER: milestones
-  DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
-  # PostgreSQL is reached only on the Compose network.
-  DB_SSL: "false"
-
 services:
   postgres:
     image: postgres:18.1@sha256:1090bc3a8ccfb0b55f78a494d76f8d603434f7e4553543d6e807bc7bd6bbd17f
@@ -32,40 +16,31 @@ services:
       retries: 30
     restart: unless-stopped
 
-  migrate:
-    <<: *api-image
-    command: ["migrate"]
-    environment: *database-env
-    depends_on:
-      postgres:
-        condition: service_healthy
-
-  attachment-init:
-    <<: *api-image
-    # Prepare the named volume for the image's non-root app user.
-    user: "0:0"
-    network_mode: none
-    command: ["sh", "-ec", "chmod 0700 /attachments && chown app: /attachments"]
-    volumes:
-      - attachments:/attachments
-
   api:
-    <<: *api-image
+    image: milestones-api:self-host
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
     environment:
-      <<: *database-env
+      ENVIRONMENT: production
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: milestones
+      DB_USER: milestones
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      DB_SSL: "false"
+      AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
       AUTH_NAME_KEY: ${AUTH_NAME_KEY:?Set AUTH_NAME_KEY}
       AUTH_OPAQUE_SETUP: ${AUTH_OPAQUE_SETUP:?Set AUTH_OPAQUE_SETUP}
       AUTH_SETUP_TOKEN: ${AUTH_SETUP_TOKEN:?Set AUTH_SETUP_TOKEN}
       WEB_ORIGIN: ${WEB_ORIGIN:-}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
       ATTACHMENT_STORAGE_ROOT: /attachments
+      ATTACHMENT_MAX_BYTES: ${ATTACHMENT_MAX_BYTES:-26214400}
+      ATTACHMENT_OWNER_MAX_BYTES: ${ATTACHMENT_OWNER_MAX_BYTES:-}
     depends_on:
       postgres:
         condition: service_healthy
-      migrate:
-        condition: service_completed_successfully
-      attachment-init:
-        condition: service_completed_successfully
     ports:
       - "127.0.0.1:${MILESTONES_API_PORT:-3000}:3000"
     volumes:

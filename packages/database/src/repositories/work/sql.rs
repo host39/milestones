@@ -1,7 +1,7 @@
 //! The sibling key is always (owner, project, nullable parent task). The schema
 //! enforces that only a top-level task can have a null parent.
 
-use crate::repositories::{PgWorkRepository, SqliteWorkRepository};
+use crate::repositories::PgWorkRepository;
 
 macro_rules! siblings {
     () => {
@@ -129,71 +129,86 @@ pub(crate) const PLANNING_GOAL: &str =
 
 pub(crate) const PLANNING_ORDER: &str = " ORDER BY w.project_id, root.sort_order, root.id, (w.parent_id IS NOT NULL), w.sort_order, w.id LIMIT ";
 
-macro_rules! work_queries {
-    ($name:ident, $lock:literal, $dates:literal, $start:literal, $due:literal) => {
-        impl $name {
-            pub(crate) const PLANNING_COLUMNS: &'static str = concat!(
-                "SELECT w.project_id, w.parent_id, r.id, r.owner_id, r.created_at, r.updated_at,
-                 r.revision, w.status, w.title, w.description, w.priority, w.estimate_points,
-                 w.tracked_minutes, w.sort_order, ", $dates
-            );
-            pub(crate) const PROJECT:&'static str = concat!(
-                "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision
-                 FROM projects p JOIN records r USING (owner_id, id, kind)
-                 WHERE p.owner_id = $1 AND p.id = $2 AND r.deleted_at IS NULL ", $lock);
-            pub(crate) const TASK:&'static str = concat!(
-                "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision
-                 FROM work_items w JOIN records r USING (owner_id, id, kind)
-                 WHERE w.owner_id = $1 AND w.project_id = $2 AND w.id = $3
-                   AND w.kind = 'task' AND r.deleted_at IS NULL ", $lock);
-            pub(super) const LOCK_LINK_TARGET: &'static str = concat!(
-                "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision ",
-                siblings!(), "AND w.id = $4 ", $lock);
-            pub(crate) const PREVIOUS:&'static str = concat!(
-                "SELECT w.status",siblings!(),"AND w.id = $4 ",$lock);
-            pub(crate) const GET:&'static str =concat!(columns!($dates),"AND w.id = $4");
-            pub(crate) fn batch_query(count: usize) -> String {
-                // Only placeholder numbers are interpolated. Each task ID is bound below the project lock.
-                let ids = (4..4+count).map(|n| format!("${n}")).collect::<Vec<_>>().join(",");
-                format!(concat!(columns!($dates), "AND w.id IN ({}) ORDER BY r.id ", $lock), ids)
-            }
-            pub(crate) const INSERT:&'static str=concat!(
-                "INSERT INTO work_items (owner_id, project_id, parent_id, id, kind, title, description,
-                 status, priority, estimate_points, tracked_minutes, sort_order, start_date, due_date, title_key)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,", $start, ",", $due, ",$15)");
-            pub(crate) const CHANGED: &'static str = concat!(
-                "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at,
-                    title, description, status, priority, estimate, tracked_minutes, sort_order, start_date, end_date)
-                 SELECT owner_id, id, kind, $1, $15, $16,
-                        title IS DISTINCT FROM $6, description IS DISTINCT FROM $7,
-                        status IS DISTINCT FROM $8, priority IS DISTINCT FROM $9,
-                        estimate_points IS DISTINCT FROM $10, tracked_minutes IS DISTINCT FROM $11,
-                        sort_order IS DISTINCT FROM $12, start_date IS DISTINCT FROM ", $start,
-                        ", due_date IS DISTINCT FROM ", $due,
-                " FROM work_items WHERE owner_id = $1 AND project_id = $2 AND parent_id IS NOT DISTINCT FROM $3
-                    AND id = $4 AND kind = $5"
-            );
-            pub(crate) const UPDATE:&'static str=concat!(
-                "UPDATE work_items SET title = $6, description = $7, status = $8, priority = $9,
-                 estimate_points = $10, tracked_minutes = $11, sort_order = $12,
-                 start_date = ",$start,", due_date = ", $due, ", title_key = $15",
-                " WHERE owner_id = $1 AND project_id = $2 AND parent_id IS NOT DISTINCT FROM $3
-                    AND id = $4 AND kind = $5");
-        }
-    };
+impl PgWorkRepository {
+    pub(crate) const PLANNING_COLUMNS: &'static str = concat!(
+        "SELECT w.project_id, w.parent_id, r.id, r.owner_id, r.created_at, r.updated_at,
+         r.revision, w.status, w.title, w.description, w.priority, w.estimate_points,
+         w.tracked_minutes, w.sort_order, ",
+        "to_char(w.start_date,'YYYY-MM-DD') AS start_date, to_char(w.due_date,'YYYY-MM-DD') AS due_date"
+    );
+    pub(crate) const PROJECT: &'static str = concat!(
+        "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision
+         FROM projects p JOIN records r USING (owner_id, id, kind)
+         WHERE p.owner_id = $1 AND p.id = $2 AND r.deleted_at IS NULL ",
+        "FOR UPDATE OF r"
+    );
+    pub(crate) const TASK: &'static str = concat!(
+        "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision
+         FROM work_items w JOIN records r USING (owner_id, id, kind)
+         WHERE w.owner_id = $1 AND w.project_id = $2 AND w.id = $3
+           AND w.kind = 'task' AND r.deleted_at IS NULL ",
+        "FOR UPDATE OF r"
+    );
+    pub(super) const LOCK_LINK_TARGET: &'static str = concat!(
+        "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision ",
+        siblings!(),
+        "AND w.id = $4 ",
+        "FOR UPDATE OF r"
+    );
+    pub(crate) const PREVIOUS: &'static str = concat!(
+        "SELECT w.status",
+        siblings!(),
+        "AND w.id = $4 ",
+        "FOR UPDATE OF r"
+    );
+    pub(crate) const GET: &'static str = concat!(
+        columns!(
+            "to_char(w.start_date,'YYYY-MM-DD') AS start_date, to_char(w.due_date,'YYYY-MM-DD') AS due_date"
+        ),
+        "AND w.id = $4"
+    );
+    pub(crate) fn batch_query(count: usize) -> String {
+        // Only placeholder numbers are interpolated. Each task ID is bound below the project lock.
+        let ids = (4..4 + count)
+            .map(|n| format!("${n}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            concat!(
+                columns!(
+                    "to_char(w.start_date,'YYYY-MM-DD') AS start_date, to_char(w.due_date,'YYYY-MM-DD') AS due_date"
+                ),
+                "AND w.id IN ({}) ORDER BY r.id ",
+                "FOR UPDATE OF r"
+            ),
+            ids
+        )
+    }
+    pub(crate) const INSERT:&'static str=concat!(
+        "INSERT INTO work_items (owner_id, project_id, parent_id, id, kind, title, description,
+         status, priority, estimate_points, tracked_minutes, sort_order, start_date, due_date, title_key)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,", "$13::text::date", ",", "$14::text::date", ",$15)");
+    pub(crate) const CHANGED: &'static str = concat!(
+        "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at,
+            title, description, status, priority, estimate, tracked_minutes, sort_order, start_date, end_date)
+         SELECT owner_id, id, kind, $1, $15, $16,
+                title IS DISTINCT FROM $6, description IS DISTINCT FROM $7,
+                status IS DISTINCT FROM $8, priority IS DISTINCT FROM $9,
+                estimate_points IS DISTINCT FROM $10, tracked_minutes IS DISTINCT FROM $11,
+                sort_order IS DISTINCT FROM $12, start_date IS DISTINCT FROM ", "$13::text::date",
+                ", due_date IS DISTINCT FROM ", "$14::text::date",
+        " FROM work_items WHERE owner_id = $1 AND project_id = $2 AND parent_id IS NOT DISTINCT FROM $3
+            AND id = $4 AND kind = $5"
+    );
+    pub(crate) const UPDATE: &'static str = concat!(
+        "UPDATE work_items SET title = $6, description = $7, status = $8, priority = $9,
+         estimate_points = $10, tracked_minutes = $11, sort_order = $12,
+         start_date = ",
+        "$13::text::date",
+        ", due_date = ",
+        "$14::text::date",
+        ", title_key = $15",
+        " WHERE owner_id = $1 AND project_id = $2 AND parent_id IS NOT DISTINCT FROM $3
+            AND id = $4 AND kind = $5"
+    );
 }
-
-work_queries!(
-    PgWorkRepository,
-    "FOR UPDATE OF r",
-    "to_char(w.start_date,'YYYY-MM-DD') AS start_date, to_char(w.due_date,'YYYY-MM-DD') AS due_date",
-    "$13::text::date",
-    "$14::text::date"
-);
-work_queries!(
-    SqliteWorkRepository,
-    "",
-    "w.start_date, w.due_date",
-    "$13",
-    "$14"
-);

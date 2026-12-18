@@ -1,6 +1,6 @@
 [package]
 name = "milestones-api"
-description = "axum HTTP adapter: wires dependencies, OpenAPI routes, and entrypoints."
+description = "axum HTTP adapter: wires dependencies, OpenAPI routes, and server."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,17 +11,10 @@ default-run = "server"
 [features]
 # Optional official ID token exchange. Runtime activation requires AUTH_METHODS including oidc.
 oidc = ["rsauth/oidc"]
-# Builds the optional AWS Lambda entrypoint (`src/bin/lambda.rs`). See docs/deployment-lambda.md.
-lambda = ["dep:lambda_http"]
 
 [[bin]]
 name = "server"
 path = "src/bin/server.rs"
-
-[[bin]]
-name = "lambda"
-path = "src/bin/lambda.rs"
-required-features = ["lambda"]
 
 [[example]]
 name = "init_env"
@@ -29,6 +22,7 @@ test = true
 
 [dependencies]
 age = { version = "=0.13.0", default-features = false }
+dotenvy = "0.15.7"
 axum = { workspace = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
@@ -41,7 +35,6 @@ hyper-util = { version = "0.1.22", features = ["tokio"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 webpki-roots = "1.0.12"
 jiff = { workspace = true }
-lambda_http = { workspace = true, optional = true }
 milestones-contracts = { workspace = true }
 milestones-core = { workspace = true }
 milestones-database = { workspace = true }

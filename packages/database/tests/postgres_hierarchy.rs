@@ -35,6 +35,25 @@ async fn baseline_is_repeatable_and_reversible(pool: PgPool) -> TestResult {
     Ok(())
 }
 
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn startup_respects_manual_mode_and_rejects_changed_history(pool: PgPool) -> TestResult {
+    assert!(migrate::prepare(&pool, false).await.is_err());
+    assert!(!exists(&pool, "_sqlx_migrations").await?);
+    assert!(!exists(&pool, "auth.users").await?);
+    migrate::prepare(&pool, true).await?;
+    assert!(exists(&pool, "auth.users").await?);
+    assert!(exists(&pool, "work_items").await?);
+    migrate::prepare(&pool, false).await?;
+    migrate::prepare(&pool, true).await?;
+    sqlx::query("UPDATE _sqlx_migrations SET checksum = 'changed'::bytea")
+        .execute(&pool)
+        .await?;
+    assert!(migrate::prepare(&pool, false).await.is_err());
+    assert!(migrate::prepare(&pool, true).await.is_err());
+    Ok(())
+}
+
 async fn exists(pool: &PgPool, table: &str) -> sqlx::Result<bool> {
     sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
         .bind(table)

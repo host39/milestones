@@ -5,6 +5,7 @@ on:
     paths:
       - compose.self-host.postgres.yml
       - apps/api/Dockerfile
+      - apps/api/src/bin/server/setup.rs
       - .dockerignore
       - .github/workflows/self-host-image.yml
   push:
@@ -12,6 +13,7 @@ on:
     paths:
       - compose.self-host.postgres.yml
       - apps/api/Dockerfile
+      - apps/api/src/bin/server/setup.rs
       - .dockerignore
       - .github/workflows/self-host-image.yml
   workflow_dispatch:
@@ -38,51 +40,36 @@ jobs:
           docker compose --env-file /dev/null -f compose.self-host.postgres.yml config --quiet
           docker compose --env-file /dev/null -f compose.self-host.postgres.yml build api
 
-      - name: Check the image entry points and default user
+      - name: Check the server entry point and default user
         run: |
-          docker run --rm --network none --entrypoint sh milestones-api:self-host -ec '
-            test "$(id -u)" = 10001
-            test -x /usr/local/bin/server
-            test -x /usr/local/bin/migrate
-            test -s "$WEB_ROOT/index.html"
+          docker image inspect milestones-api:self-host | jq -e '
+            .[0].Config | .User == "10001:10001" and .Entrypoint == ["/server"]
           '
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
 
       - name: Start and verify a disposable PostgreSQL stack
         shell: bash
         run: |
-          make api-env
-          export DB_PASSWORD="$(openssl rand -hex 32)"
+          config="$(mktemp -d)"
+          trap 'rm -f "$config/.env" && rmdir "$config"' EXIT
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -v "$config:/config" -w /config milestones-api:self-host setup
+          test "$(stat -c %a "$config/.env")" = 600
           export MILESTONES_API_PORT=13000
           export WEB_ORIGIN=https://milestones.example.invalid
           project="milestones-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           base_url="http://127.0.0.1:${MILESTONES_API_PORT}"
 
           compose() {
-            docker compose --env-file apps/api/.env.local \
+            docker compose --env-file "$config/.env" \
               --project-name "$project" -f compose.self-host.postgres.yml "$@"
           }
-          trap 'compose down --volumes --timeout 10' EXIT
+          trap 'compose down --volumes --timeout 10; rm -f "$config/.env" && rmdir "$config"' EXIT
 
           compose up --detach --no-build
-          for service in migrate attachment-init; do
-            container="$(compose ps --all --quiet "$service")"
-            test -n "$container"
-            test "$(docker inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "$container")" = "exited:0"
-          done
-
           curl --fail --silent --show-error --max-time 5 \
-            --retry 30 --retry-delay 2 --retry-max-time 60 --retry-connrefused \
+            --retry 30 --retry-delay 2 --retry-max-time 60 --retry-all-errors \
             "$base_url/health/ready" | jq -e '.status == "healthy" and .database == "up"'
-          compose exec -T api sh -ec '
-            test "$(id -u)" = 10001
-            probe="$(mktemp "$ATTACHMENT_STORAGE_ROOT/.ci-write.XXXXXX")"
-            rm "$probe"
-          '
+          docker cp "$(compose ps -q api):/attachments/.milestones" - | tar -xO | wc -c | grep -x 16
 
           html=$(curl --fail --silent --show-error --max-time 5 -H 'Accept: text/html' "$base_url/")
           [[ "$html" == *'<div id="root"></div>'* ]]

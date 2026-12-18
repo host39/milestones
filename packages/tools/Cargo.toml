@@ -17,7 +17,8 @@ uuid = { workspace = true, features = ["serde"] }
 [dev-dependencies]
 jiff = { workspace = true }
 milestones-database = { workspace = true }
-sqlx = { workspace = true, features = ["runtime-tokio", "sqlite-bundled"] }
+rsauth = { workspace = true, features = ["password", "postgres"] }
+sqlx = { workspace = true, features = ["macros", "postgres", "runtime-tokio"] }
 tokio = { workspace = true }
 
 [lints]

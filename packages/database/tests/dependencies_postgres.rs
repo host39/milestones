@@ -339,6 +339,26 @@ async fn newer_edges_roll_back_hierarchy_removal_and_sibling_tombstones(
     assert_eq!(f.projects.get(owner, root.id()).await?, root);
     assert_eq!(f.work.get(owner, f.task.parent, parent.id()).await?, parent);
     assert_eq!(f.work.get(owner, f.leaf.parent, step.id()).await?, step);
+    let revise = |revision| {
+        query("UPDATE records SET revision = $1 WHERE id = $2")
+            .bind(revision)
+            .bind(late.id())
+            .execute(&pool)
+    };
+    revise(i64::MAX).await?;
+    assert_eq!(
+        f.work
+            .delete(f.task.parent, edit(parent.record(), 9))
+            .await
+            .unwrap_err()
+            .code(),
+        "STALE_REVISION"
+    );
+    assert_eq!(f.work.get(owner, f.task.parent, parent.id()).await?, parent);
+    assert_eq!(f.work.get(owner, f.leaf.parent, step.id()).await?, step);
+    assert_eq!(state(&pool, early.id()).await?, (1, None, true));
+    assert_eq!(state(&pool, late.id()).await?, (i64::MAX, None, true));
+    revise(1_i64).await?;
     f.work
         .delete(f.task.parent, edit(parent.record(), 9))
         .await?;

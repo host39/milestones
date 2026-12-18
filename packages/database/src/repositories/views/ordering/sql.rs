@@ -1,4 +1,4 @@
-use crate::repositories::{PgViewRepository, SqliteViewRepository};
+use crate::repositories::PgViewRepository;
 
 macro_rules! rows {
     () => {
@@ -97,60 +97,48 @@ pub(super) const PLACE: &str = concat!(
     upsert!()
 );
 
-macro_rules! queries {
-    ($name:ident, $lock:literal, $dates:literal, $value_date:literal, $cast:literal, $collation:literal) => {
-        impl $name {
-            pub(super) const LOCK_DATES: &'static str = concat!(
-                "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision, w.status,
-                        w.title, w.description, w.priority, w.estimate_points, w.tracked_minutes,
-                        w.sort_order, ", $dates, "
-                 FROM work_items w JOIN records r USING (owner_id, id, kind)
-                 WHERE w.owner_id = $1 AND w.project_id = $2 AND w.id = $3 AND w.kind = 'task'
-                   AND r.deleted_at IS NULL ", $lock
-            );
-            pub(super) const SET_DATES: &'static str = concat!(
-                "UPDATE work_items SET start_date = $4", $cast, ", due_date = $5", $cast, "
-                 WHERE owner_id = $1 AND project_id = $2 AND id = $3 AND kind = 'task'"
-            );
-            pub(super) const LOCK_TASKS: &'static str = concat!(
-                "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision, w.status
-                 FROM work_items w JOIN records r USING (owner_id, id, kind)
-                 WHERE w.owner_id = $1 AND w.project_id = $2 AND w.kind = 'task'
-                   AND w.id IN ($3, $4, $5) AND r.deleted_at IS NULL ORDER BY w.id ", $lock
-            );
-            pub(super) const NAME_COLLATION: &'static str = $collation;
-            pub(super) const VALUE_DATE: &'static str = $value_date;
-            pub(super) const DATE_CAST: &'static str = $cast;
-            pub(super) const ORDERED: &'static str = concat!(
-                "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision, w.status,
-                        w.title, w.description, w.priority, w.estimate_points, w.tracked_minutes,
-                        w.sort_order, ", $dates, joins!()
-            );
-            pub(super) const ROADMAP_DATE_VALUES: &'static str = concat!(
-                "SELECT v.task_id, v.field_id, ", $value_date,
-                " FROM task_field_values v
-                  JOIN project_fields f ON f.owner_id = v.owner_id AND f.project_id = v.project_id
-                      AND f.id = v.field_id AND f.field_type = v.field_type
-                  JOIN records r ON r.owner_id = f.owner_id AND r.id = f.id AND r.kind = f.kind
-                  WHERE v.field_type = 'date' AND r.deleted_at IS NULL AND v.owner_id = "
-            );
-        }
-    };
+impl PgViewRepository {
+    pub(super) const LOCK_DATES: &'static str = concat!(
+        "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision, w.status,
+                w.title, w.description, w.priority, w.estimate_points, w.tracked_minutes,
+                w.sort_order, ",
+        "to_char(w.start_date,'YYYY-MM-DD') AS start_date, to_char(w.due_date,'YYYY-MM-DD') AS due_date",
+        "
+         FROM work_items w JOIN records r USING (owner_id, id, kind)
+         WHERE w.owner_id = $1 AND w.project_id = $2 AND w.id = $3 AND w.kind = 'task'
+           AND r.deleted_at IS NULL ",
+        "FOR UPDATE OF r"
+    );
+    pub(super) const SET_DATES: &'static str = concat!(
+        "UPDATE work_items SET start_date = $4",
+        "::text::date",
+        ", due_date = $5",
+        "::text::date",
+        "
+         WHERE owner_id = $1 AND project_id = $2 AND id = $3 AND kind = 'task'"
+    );
+    pub(super) const LOCK_TASKS: &'static str = concat!(
+        "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision, w.status
+         FROM work_items w JOIN records r USING (owner_id, id, kind)
+         WHERE w.owner_id = $1 AND w.project_id = $2 AND w.kind = 'task'
+           AND w.id IN ($3, $4, $5) AND r.deleted_at IS NULL ORDER BY w.id ",
+        "FOR UPDATE OF r"
+    );
+    pub(super) const VALUE_DATE: &'static str = "to_char(v.date_value,'YYYY-MM-DD')";
+    pub(super) const ORDERED: &'static str = concat!(
+        "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision, w.status,
+                w.title, w.description, w.priority, w.estimate_points, w.tracked_minutes,
+                w.sort_order, ",
+        "to_char(w.start_date,'YYYY-MM-DD') AS start_date, to_char(w.due_date,'YYYY-MM-DD') AS due_date",
+        joins!()
+    );
+    pub(super) const ROADMAP_DATE_VALUES: &'static str = concat!(
+        "SELECT v.task_id, v.field_id, ",
+        "to_char(v.date_value,'YYYY-MM-DD')",
+        " FROM task_field_values v
+          JOIN project_fields f ON f.owner_id = v.owner_id AND f.project_id = v.project_id
+              AND f.id = v.field_id AND f.field_type = v.field_type
+          JOIN records r ON r.owner_id = f.owner_id AND r.id = f.id AND r.kind = f.kind
+          WHERE v.field_type = 'date' AND r.deleted_at IS NULL AND v.owner_id = "
+    );
 }
-
-queries!(
-    PgViewRepository,
-    "FOR UPDATE OF r",
-    "to_char(w.start_date,'YYYY-MM-DD') AS start_date, to_char(w.due_date,'YYYY-MM-DD') AS due_date",
-    "to_char(v.date_value,'YYYY-MM-DD')",
-    "::text::date",
-    r#" COLLATE "C""#
-);
-queries!(
-    SqliteViewRepository,
-    "",
-    "w.start_date, w.due_date",
-    "v.date_value",
-    "",
-    " COLLATE BINARY"
-);
