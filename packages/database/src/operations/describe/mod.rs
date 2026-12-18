@@ -204,7 +204,7 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
     },
     TableDoc {
         name: "attachments",
-        summary: "File metadata for individual tasks and subtasks",
+        summary: "File metadata for goals, tasks and subtasks",
         omitted_columns: &[OmittedColumn {
             name: "file_id",
             reason: "Private attachment storage key",

@@ -34,8 +34,9 @@ pub use crate::domains::hierarchy::dependencies::{
     Dependency, DependencyId, DependencyScheduleWarning, DependencyScope, DependencyTarget,
 };
 pub use crate::domains::hierarchy::filter::{
-    TaskComparison, TaskDateField, TaskDateTest, TaskFilter, TaskFilterClause, TaskFilterError,
-    TaskFilterPredicate, TaskIteration, TaskNameTest, ViewFilter,
+    FilterClause, GoalFilter, ProjectFilter, ProjectPredicate, TaskComparison, TaskDateField,
+    TaskDateTest, TaskFilter, TaskFilterClause, TaskFilterError, TaskFilterPredicate,
+    TaskIteration, TaskNameTest, ViewFilter,
 };
 pub use crate::domains::hierarchy::repositories::{
     AttachmentRepository, ChangeRepository, DependencyRepository, FieldRepository, GoalRepository,
@@ -43,8 +44,8 @@ pub use crate::domains::hierarchy::repositories::{
     ViewRepository, WorkRepository,
 };
 pub use crate::domains::hierarchy::resources::{
-    Attachment, AttachmentFields, AttachmentTarget, Label, LabelAssignment, LabelFields,
-    LabelScope, WorkScope,
+    Attachment, AttachmentFields, AttachmentScope, AttachmentTarget, Label, LabelAssignment,
+    LabelFields, LabelScope, WorkScope,
 };
 pub use crate::domains::hierarchy::services::{
     AttachmentService, DependencyService, FieldService, GoalPatch, GoalService, LabelPatch,

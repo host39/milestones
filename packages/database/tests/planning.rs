@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use jiff::{Timestamp, civil::date};
 use milestones_core::{
-    DomainResult, Edit, GoalService, PaginationOptions, Presentation, ProjectFields, ProjectPatch,
-    ProjectScope, ProjectService, Record, Schedule, TaskDetails, TaskStatus, WorkFields,
-    WorkHeader, WorkParent, WorkPatch, WorkService,
+    DomainResult, Edit, GoalService, PaginationOptions, Presentation, ProjectFields, ProjectFilter,
+    ProjectPatch, ProjectScope, ProjectService, Record, Schedule, TaskDetails, TaskStatus,
+    WorkFields, WorkHeader, WorkParent, WorkPatch, WorkService,
 };
 use milestones_database::repositories::{PgGoalRepository, PgProjectRepository, PgWorkRepository};
 use sqlx::PgPool;
@@ -328,6 +328,7 @@ async fn assert_project_selection(
                 owner,
                 scope.clone(),
                 false,
+                &ProjectFilter::default(),
                 PaginationOptions { limit: 1, offset },
             )
             .await?;
@@ -339,13 +340,25 @@ async fn assert_project_selection(
         );
     }
     let page = projects
-        .list(owner, scope.clone(), true, PaginationOptions::default())
+        .list(
+            owner,
+            scope.clone(),
+            true,
+            &ProjectFilter::default(),
+            PaginationOptions::default(),
+        )
         .await?;
     assert_eq!(page.total, 1);
     assert_eq!(page.items[0].id(), archived);
     goals.delete(edit(second_goal.record(), 6)).await?;
     let after = projects
-        .list(owner, scope, false, PaginationOptions::default())
+        .list(
+            owner,
+            scope,
+            false,
+            &ProjectFilter::default(),
+            PaginationOptions::default(),
+        )
         .await?;
     assert_eq!(after.total, 2);
     assert!(

@@ -11,6 +11,7 @@ mod backups;
 mod changes;
 mod dependencies;
 mod fields;
+mod filter;
 mod goals;
 mod jobs;
 mod labels;

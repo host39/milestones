@@ -6,13 +6,15 @@ mod row;
 
 use async_trait::async_trait;
 use milestones_core::{
-    Activity, DomainError, DomainResult, Edit, Goal, GoalRepository, PaginatedResult,
+    Activity, DomainError, DomainResult, Edit, Goal, GoalFilter, GoalRepository, PaginatedResult,
     PaginationOptions,
 };
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 
 use crate::repositories::activity::{ActivityReader, activity_error};
+use crate::repositories::attachments::AttachmentCascade;
+use crate::repositories::filter::{clauses, names};
 use crate::repositories::goals::row::GoalRow;
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::{color, stale, validate_create, validate_save};
@@ -60,22 +62,30 @@ const DETACH_PROJECTS: &str = "UPDATE projects SET goal_id = NULL
     WHERE owner_id = $1 AND goal_id = $2
       AND id IN (SELECT id FROM records WHERE owner_id = $1 AND kind = 'project' AND deleted_at IS NULL)";
 
-macro_rules! select_goals {
-    ($suffix:literal) => {
-        concat!(
-            "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision,
-                    g.title, g.description, g.icon, g.color, g.sort_order
-             FROM records r JOIN goals g USING (owner_id, id, kind)
-             WHERE r.owner_id = $1 AND r.deleted_at IS NULL ",
-            $suffix
-        )
+macro_rules! columns {
+    () => {
+        "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision,
+                g.title, g.description, g.icon, g.color, g.sort_order"
     };
 }
 
-const GET: &str = select_goals!("AND r.id = $2");
-const LIST: &str = select_goals!("ORDER BY g.sort_order, g.id LIMIT $2 OFFSET $3");
-const COUNT: &str = "SELECT COUNT(*) FROM records r JOIN goals g USING (owner_id, id, kind)
-    WHERE r.owner_id = $1 AND r.deleted_at IS NULL";
+macro_rules! live_goals {
+    () => {
+        " FROM records r JOIN goals g USING (owner_id, id, kind)
+          WHERE r.deleted_at IS NULL AND r.owner_id = "
+    };
+}
+
+const GET: &str = concat!(columns!(), live_goals!(), "$1 AND r.id = $2");
+
+fn list_query(select: &'static str, owner: Uuid, filter: &GoalFilter) -> QueryBuilder<Postgres> {
+    let mut query = QueryBuilder::new(select);
+    query.push(live_goals!()).push_bind(owner);
+    clauses(&mut query, filter.clauses(), |query, values| {
+        names(query, "g.title", values)
+    });
+    query
+}
 
 fn write_error(error: sqlx::Error) -> DomainError {
     if error
@@ -162,16 +172,30 @@ impl GoalRepository for PgGoalRepository {
     async fn list(
         &self,
         owner: Uuid,
+        filter: &GoalFilter,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Goal>> {
-        let rows = sqlx::query_as::<_, GoalRow>(LIST)
-            .bind(owner)
-            .bind(i64::from(page.limit))
-            .bind(i64::from(page.offset));
-        let count = sqlx::query_scalar::<_, i64>(COUNT).bind(owner);
-        let (rows, total) =
-            tokio::try_join!(rows.fetch_all(&self.pool), count.fetch_one(&self.pool))
-                .map_err(|err| DomainError::internal("database.goals.list.failed", err))?;
+        let failed = |err| DomainError::internal("database.goals.list.failed", err);
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await
+            .map_err(failed)?;
+        let total: i64 = list_query("SELECT COUNT(*)", owner, filter)
+            .build_query_scalar()
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(failed)?;
+        let rows = list_query(columns!(), owner, filter)
+            .push(" ORDER BY g.sort_order, g.id LIMIT ")
+            .push_bind(i64::from(page.limit))
+            .push(" OFFSET ")
+            .push_bind(i64::from(page.offset))
+            .build_query_as::<GoalRow>()
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
         Ok(PaginatedResult {
             items: rows
                 .into_iter()
@@ -221,6 +245,7 @@ impl GoalRepository for PgGoalRepository {
             return Err(stale());
         }
         if record.is_deleted() {
+            transaction.delete_attachments(edit, edit.id, None).await?;
             let advanced = sqlx::query(ADVANCE_PROJECTS)
                 .bind(edit.at.as_microsecond())
                 .bind(edit.owner)

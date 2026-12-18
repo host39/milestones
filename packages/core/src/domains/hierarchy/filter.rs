@@ -1,9 +1,9 @@
-//! Task filters parsed independently of storage and the system clock.
+//! Planning filters parsed independently of storage and the system clock.
 
 use jiff::{Span, Timestamp, civil::Date, tz::Offset};
 use uuid::{Uuid, Variant, Version};
 
-use crate::{DomainError, DomainResult, FieldType, Priority, TaskStatus};
+use crate::{DomainError, DomainResult, FieldType, Priority, ProjectStatus, TaskStatus};
 
 const MAX_QUERY_CHARS: usize = 2048;
 const MAX_RELATIVE_DAYS: u32 = 10_000;
@@ -11,11 +11,84 @@ const MAX_RELATIVE_DAYS: u32 = 10_000;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TaskFilter(Vec<TaskFilterClause>);
 
+pub type TaskFilterClause = FilterClause<TaskFilterPredicate>;
+
 #[derive(Clone, Debug, PartialEq)]
-pub struct TaskFilterClause {
+pub struct FilterClause<P> {
     /// Negates the entire OR group.
     pub negated: bool,
-    pub any: Vec<TaskFilterPredicate>,
+    pub any: Vec<P>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct GoalFilter(Vec<FilterClause<Vec<String>>>);
+
+impl GoalFilter {
+    pub fn parse_at(query: &str, at: Timestamp) -> Result<Self, TaskFilterError> {
+        parse(
+            query,
+            Offset::UTC.to_datetime(at).date(),
+            |predicate| match predicate {
+                TaskFilterPredicate::Goal(TaskNameTest::Any(names)) => Some(names),
+                _ => None,
+            },
+            "Use goal names to filter goals.",
+        )
+        .map(Self)
+    }
+
+    pub fn clauses(&self) -> &[FilterClause<Vec<String>>] {
+        &self.0
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct ProjectFilter(Vec<FilterClause<ProjectPredicate>>);
+
+#[derive(Debug, PartialEq)]
+pub enum ProjectPredicate {
+    Goal(TaskNameTest),
+    Status(ProjectStatus),
+    Start(TaskDateTest),
+    Due(TaskDateTest),
+}
+
+impl ProjectFilter {
+    pub fn parse_at(query: &str, at: Timestamp) -> Result<Self, TaskFilterError> {
+        parse(
+            query,
+            Offset::UTC.to_datetime(at).date(),
+            ProjectPredicate::parse,
+            "This filter field is unsupported for projects.",
+        )
+        .map(Self)
+    }
+
+    pub fn clauses(&self) -> &[FilterClause<ProjectPredicate>] {
+        &self.0
+    }
+}
+
+impl ProjectPredicate {
+    fn parse(predicate: TaskFilterPredicate) -> Option<Self> {
+        Some(match predicate {
+            TaskFilterPredicate::Goal(test) => Self::Goal(test),
+            TaskFilterPredicate::Status(status) => Self::Status(match status {
+                TaskStatus::Todo => ProjectStatus::Open,
+                TaskStatus::InProgress => ProjectStatus::InProgress,
+                TaskStatus::Done => ProjectStatus::Completed,
+            }),
+            TaskFilterPredicate::Date {
+                field: TaskDateField::Start,
+                test,
+            } => Self::Start(test),
+            TaskFilterPredicate::Date {
+                field: TaskDateField::Due,
+                test,
+            } => Self::Due(test),
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,26 +203,7 @@ impl TaskFilter {
     /// field with OR. A leading minus negates that clause. Double quotes preserve
     /// spaces and commas in a value. Blank input matches all tasks.
     pub fn parse(query: &str, today: Date) -> Result<Self, TaskFilterError> {
-        let chars: Vec<_> = query.chars().take(MAX_QUERY_CHARS + 1).collect();
-        if chars.len() > MAX_QUERY_CHARS {
-            return Err(TaskFilterError {
-                message: "Use at most 2048 characters in a task filter.",
-                start: MAX_QUERY_CHARS,
-                end: MAX_QUERY_CHARS + 1,
-            });
-        }
-
-        let mut parser = Parser {
-            chars,
-            at: 0,
-            today,
-        };
-        let mut clauses = Vec::new();
-        parser.skip_space();
-        while parser.peek().is_some() {
-            clauses.push(parser.clause()?);
-        }
-        Ok(Self(clauses))
+        parse(query, today, Some, "This task filter field is unsupported.").map(Self)
     }
 
     pub fn parse_at(query: &str, at: Timestamp) -> Result<Self, TaskFilterError> {
@@ -174,6 +228,45 @@ impl TaskFilter {
     pub fn clauses(&self) -> &[TaskFilterClause] {
         &self.0
     }
+}
+
+fn parse<P>(
+    query: &str,
+    today: Date,
+    convert: impl Fn(TaskFilterPredicate) -> Option<P>,
+    unsupported: &'static str,
+) -> Result<Vec<FilterClause<P>>, TaskFilterError> {
+    let chars: Vec<_> = query.chars().take(MAX_QUERY_CHARS + 1).collect();
+    if chars.len() > MAX_QUERY_CHARS {
+        return Err(TaskFilterError {
+            message: "Use at most 2048 characters in a task filter.",
+            start: MAX_QUERY_CHARS,
+            end: MAX_QUERY_CHARS + 1,
+        });
+    }
+
+    let mut parser = Parser {
+        chars,
+        at: 0,
+        today,
+    };
+    let mut clauses = Vec::new();
+    parser.skip_space();
+    while parser.peek().is_some() {
+        let start = parser.at;
+        let clause = parser.clause()?;
+        let any = clause
+            .any
+            .into_iter()
+            .map(&convert)
+            .collect::<Option<_>>()
+            .ok_or_else(|| parser.error(unsupported, start))?;
+        clauses.push(FilterClause {
+            negated: clause.negated,
+            any,
+        });
+    }
+    Ok(clauses)
 }
 
 #[derive(Clone, Copy)]

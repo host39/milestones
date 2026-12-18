@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::{
-    AppLinks, Attachment, AttachmentTarget, Dependency, DependencyId, FieldOption, FieldType,
+    AppLinks, Attachment, AttachmentScope, Dependency, DependencyId, FieldOption, FieldType,
     FieldValue, Goal, Iteration, IterationSchedule, Label, LabelAssignment, Progress, ProjectField,
     ProjectHeader, ProjectView, Record, TaskStatus, WipLane, WipLimit, WorkHeader, WorkParent,
 };
@@ -117,7 +117,7 @@ pub struct MergeDraft {
     pub labels: Vec<Label>,
     pub assignments: Vec<LabelAssignment>,
     pub dependencies: Vec<Dependency>,
-    pub attachments: Vec<(Uuid, Attachment)>,
+    pub attachments: Vec<(AttachmentScope, Attachment)>,
     pub ranks: Vec<BackupRank>,
     pub history: Vec<BackupEvent>,
     pub tombstones: Vec<BackupTombstone>,
@@ -236,7 +236,7 @@ impl MergeDraft {
         self.validate_view_sources()?;
         self.validate_view_filters()?;
         self.validate_wip_limits()?;
-        self.validate_resources(&projects)?;
+        self.validate_resources(&projects, &goals)?;
         let mut seen = HashSet::new();
         for rank in &self.ranks {
             if views.get(&rank.view) != Some(&rank.project)
@@ -371,7 +371,7 @@ impl MergeDraft {
         Some(())
     }
 
-    fn validate_resources(&self, projects: &HashSet<Uuid>) -> Option<()> {
+    fn validate_resources(&self, projects: &HashSet<Uuid>, goals: &HashSet<Uuid>) -> Option<()> {
         let parents: HashMap<_, _> = self
             .work
             .iter()
@@ -405,13 +405,15 @@ impl MergeDraft {
                 .require_project(work.parent.project_id())
                 .ok()?;
         }
-        for (project, file) in &self.attachments {
-            let (id, leaf) = match file.target() {
-                AttachmentTarget::Task(id) => (id, false),
-                AttachmentTarget::Subtask(id) => (id, true),
-            };
-            let parent = parents.get(&id)?;
-            (parent.project_id() == *project && parent.task_id().is_some() == leaf).then_some(())?;
+        for (scope, file) in &self.attachments {
+            if file.target() != scope.target() {
+                return None;
+            }
+            match scope {
+                AttachmentScope::Goal(id) => goals.contains(id),
+                AttachmentScope::Work(work) => parents.get(&work.item_id)? == &work.parent,
+            }
+            .then_some(())?;
         }
         Some(())
     }

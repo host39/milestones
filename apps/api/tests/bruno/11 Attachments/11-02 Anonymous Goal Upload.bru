@@ -1,0 +1,29 @@
+meta {
+  name: 11-02 Anonymous Goal Upload
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/api/v1/goals/018d0000-0000-7000-8000-000000000001/attachments
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-goal-upload
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-goal-upload
+}
+
+docs {
+  **Endpoint:** POST /api/v1/goals/{goalId}/attachments
+
+  **This test verifies:** Authentication runs before multipart parsing and storage access.
+}

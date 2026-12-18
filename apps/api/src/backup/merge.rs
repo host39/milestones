@@ -5,7 +5,7 @@ use std::io::{Read, Seek};
 
 use jiff::civil::Date;
 use milestones_core::{
-    Attachment, AttachmentFields, AttachmentTarget, BackupEvent, BackupField, BackupRank,
+    Attachment, AttachmentFields, AttachmentScope, BackupEvent, BackupField, BackupRank,
     BackupTombstone, BackupWipLimit, Dependency, DependencyId, Estimate, FieldOption, Goal, Label,
     LabelAssignment, LabelFields, LabelScope, MergeDraft, MergePlan, Presentation, Priority,
     ProjectField, ProjectFields, ProjectHeader, ProjectStatus, ProjectView, Record, Schedule,
@@ -173,7 +173,7 @@ fn append(
             task: id(row["taskId"].as_str()?)?,
             rank: number(&row["rank"])?,
         }),
-        "attachments" => draft.attachments.push(attachment(owner, row)?),
+        "attachments" => draft.attachments.push(attachment(owner, row, parents)?),
         "tombstones" => draft.tombstones.push(tombstone(owner, row)?),
         "activity" => draft.history.push(event(row)?),
         _ => return None,
@@ -285,12 +285,14 @@ fn endpoint(value: &Value, kind: &Value) -> Option<DependencyId> {
     }
 }
 
-fn attachment(owner: Uuid, row: &Row) -> Option<(Uuid, Attachment)> {
-    let work = id(row["workId"].as_str()?)?;
-    let target = match row["workKind"].as_str()? {
-        "task" => AttachmentTarget::Task(work),
-        "subtask" => AttachmentTarget::Subtask(work),
-        _ => return None,
+fn attachment(
+    owner: Uuid,
+    row: &Row,
+    parents: &BTreeMap<Uuid, WorkParent>,
+) -> Option<(AttachmentScope, Attachment)> {
+    let scope = match row["goalId"].as_str() {
+        Some(goal) => AttachmentScope::Goal(id(goal)?),
+        None => AttachmentScope::Work(work_scope(row, parents)?),
     };
     let media_type = row["mimeType"].as_str()?;
     if media_type.trim() != media_type {
@@ -304,8 +306,8 @@ fn attachment(owner: Uuid, row: &Row) -> Option<(Uuid, Attachment)> {
         byte_size: row["size"].as_u64()?,
     };
     Some((
-        id(row["projectId"].as_str()?)?,
-        Attachment::restore(header(owner, row)?, target, fields).ok()?,
+        scope,
+        Attachment::restore(header(owner, row)?, scope.target(), fields).ok()?,
     ))
 }
 

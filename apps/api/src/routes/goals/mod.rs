@@ -7,8 +7,10 @@ use jiff::Timestamp;
 use milestones_contracts::{
     CreateGoalRequest, DetailsResponse, ErrorResponse, GoalDto, ListResponse, PatchGoalRequest,
 };
-use milestones_core::{DomainError, Goal, GoalPatch, Presentation};
+use milestones_core::{DomainError, Goal, GoalFilter, GoalPatch, Presentation};
 use milestones_middleware::{Caller, HttpError, JsonBody};
+use serde::Deserialize;
+use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -44,15 +46,29 @@ fn details(goal: &Goal) -> impl IntoResponse + use<> {
     ([(ETAG, etag)], Json(DetailsResponse { data }))
 }
 
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+struct Filters {
+    #[param(ignore)]
+    limit: Option<u32>,
+    #[param(ignore)]
+    offset: Option<u32>,
+    /// Match exact, case-sensitive goal titles. Quote spaces and commas.
+    /// Use spaces for AND, commas for OR within a field, and a leading minus for NOT.
+    #[param(max_length = 2048, example = "goal:\"Launch Plan\"")]
+    filter: Option<String>,
+}
+
 #[utoipa::path(
     get, path = "/api/v1/goals", tag = "goals",
     operation_id = "listGoals",
     security(("bearerAuth" = [])),
-    params(Page),
+    params(Page, Filters),
     responses(
         (status = 200, description = "Live goals ordered by order and ID", body = ListResponse<GoalDto>,
             headers(("X-Milestones-Owner" = String, description = "Authenticated account UUID for this page"))),
-        (status = 400, description = "Invalid pagination", body = ErrorResponse),
+        (status = 400, description = "Invalid filter or pagination", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
         (status = 403, description = "Account pending approval", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse)
@@ -61,11 +77,23 @@ fn details(goal: &Goal) -> impl IntoResponse + use<> {
 async fn list(
     State(state): State<AppState>,
     caller: Caller,
-    query: Result<Query<Page>, QueryRejection>,
+    query: Result<Query<Filters>, QueryRejection>,
 ) -> Result<impl IntoResponse, HttpError> {
-    let Query(page) =
-        query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
-    let page = state.goals.list(caller.user_id, page.options()?).await?;
+    let Query(filters) =
+        query.map_err(|_| DomainError::validation("Enter a valid goal filter and pagination."))?;
+    let page = Page {
+        limit: filters.limit,
+        offset: filters.offset,
+    };
+    let filter = GoalFilter::parse_at(
+        filters.filter.as_deref().unwrap_or_default(),
+        Timestamp::now(),
+    )
+    .map_err(DomainError::from)?;
+    let page = state
+        .goals
+        .list(caller.user_id, &filter, page.options()?)
+        .await?;
     Ok((
         [(OWNER_HEADER, caller.user_id.to_string())],
         Json(ListResponse {

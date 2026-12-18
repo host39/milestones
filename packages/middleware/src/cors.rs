@@ -90,6 +90,8 @@ pub fn cors(options: CorsOptions) -> CorsLayer {
             ETAG,
             LOCATION,
             VIEW_REVISION_HEADER,
+            HeaderName::from_static("upload-id"),
+            HeaderName::from_static("upload-offset"),
         ])
 }
 

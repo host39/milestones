@@ -360,15 +360,29 @@ export const patchAttachmentRequestSchema = z.strictObject({
   ),
 }) satisfies z.ZodType<PatchAttachmentRequest>;
 
-export const attachmentSchema = z.strictObject({
+const attachment = {
   ...record,
-  projectId: z.uuidv7(),
-  taskId: z.uuidv7(),
-  subtaskId: z.uuidv7().nullable(),
   fileName: displayFileName,
   mediaType: z.string().min(1),
   byteSize: z.int().nonnegative(),
-}) satisfies z.ZodType<AttachmentDto>;
+};
+
+export const attachmentSchema = z.union([
+  z.strictObject({
+    ...attachment,
+    goalId: z.uuidv7(),
+    projectId: z.null(),
+    taskId: z.null(),
+    subtaskId: z.null(),
+  }),
+  z.strictObject({
+    ...attachment,
+    goalId: z.null(),
+    projectId: z.uuidv7(),
+    taskId: z.uuidv7(),
+    subtaskId: z.uuidv7().nullable(),
+  }),
+]) satisfies z.ZodType<AttachmentDto>;
 
 const dependencyPath = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("project"), projectId: z.guid() }),

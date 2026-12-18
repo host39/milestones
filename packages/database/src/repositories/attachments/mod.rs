@@ -1,6 +1,5 @@
-//! Attachment metadata never owns file bytes. Lock the live project before checking
-//! the work path. Project and work deletions already hold a conflicting record lock
-//! through their descendant cascades.
+//! Lock the live goal or project before publishing metadata. Hierarchy deletes
+//! hold a conflicting record lock until the descendant cascade commits.
 
 mod quota;
 mod sql;
@@ -8,8 +7,8 @@ mod sql;
 use async_trait::async_trait;
 use jiff::Timestamp;
 use milestones_core::{
-    Attachment, AttachmentFields, AttachmentRepository, AttachmentTarget, DomainError,
-    DomainResult, Edit, PaginatedResult, PaginationOptions, Record, WorkScope,
+    Attachment, AttachmentFields, AttachmentRepository, AttachmentScope, DomainError, DomainResult,
+    Edit, PaginatedResult, PaginationOptions, Record,
 };
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -38,7 +37,7 @@ fn invalid(error: impl Into<milestones_core::BoxError>) -> DomainError {
 }
 
 impl AttachmentRow {
-    fn restore(self, scope: WorkScope) -> DomainResult<Attachment> {
+    fn restore(self, scope: AttachmentScope) -> DomainResult<Attachment> {
         let record = Record::restore(
             self.owner_id,
             self.id,
@@ -68,30 +67,79 @@ fn write_error(error: sqlx::Error) -> DomainError {
     }
 }
 
-fn missing(scope: WorkScope) -> DomainError {
-    DomainError::not_found("Work item", scope.item_id.to_string())
+fn missing(scope: AttachmentScope) -> DomainError {
+    match scope {
+        AttachmentScope::Goal(id) => DomainError::not_found("Goal", id.to_string()),
+        AttachmentScope::Work(work) => {
+            DomainError::not_found("Work item", work.item_id.to_string())
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct AttachmentPath {
+    pub goal: Option<Uuid>,
+    pub project: Option<Uuid>,
+    pub work: Option<Uuid>,
+    pub kind: Option<&'static str>,
+    task: Option<Uuid>,
+}
+
+impl From<AttachmentScope> for AttachmentPath {
+    fn from(scope: AttachmentScope) -> Self {
+        match scope {
+            AttachmentScope::Goal(id) => Self {
+                goal: Some(id),
+                ..Self::default()
+            },
+            AttachmentScope::Work(work) => {
+                let task = work.parent.task_id();
+                Self {
+                    goal: None,
+                    project: Some(work.parent.project_id()),
+                    work: Some(work.item_id),
+                    kind: Some(if task.is_some() { "subtask" } else { "task" }),
+                    task,
+                }
+            }
+        }
+    }
+}
+
+macro_rules! path {
+    ($query:expr,$owner:ident,$path:ident) => {
+        $query
+            .bind($owner)
+            .bind($path.project)
+            .bind($path.task)
+            .bind($path.work)
+            .bind($path.goal)
+    };
 }
 
 macro_rules! metadata {
-    ($query:expr,$scope:ident,$item:ident) => {
+    ($query:expr,$scope:ident,$item:ident) => {{
+        let path = AttachmentPath::from($scope);
         $query
             .bind($item.id())
             .bind($item.record().owner())
-            .bind($scope.parent.project_id())
-            .bind($scope.item_id)
+            .bind(path.project)
+            .bind(path.work)
             .bind($item.file_name())
             .bind($item.media_type())
             .bind(i64::try_from($item.byte_size()).map_err(invalid)?)
             .bind($item.file_id())
-    };
+            .bind(path.goal)
+            .bind(path.kind)
+    }};
 }
 
-/// Only call from a transaction holding the project lock. Existing tombstones stay intact.
+/// Call under the root record lock. A root ID belongs to exactly one goal or project.
 pub(crate) trait AttachmentCascade {
     async fn delete_attachments(
         &mut self,
         edit: Edit,
-        project_id: Uuid,
+        root_id: Uuid,
         work_id: Option<Uuid>,
     ) -> DomainResult<()>;
 }
@@ -118,7 +166,7 @@ impl PgAttachmentRepository {
     async fn begin(
         &self,
         owner: Uuid,
-        scope: WorkScope,
+        scope: AttachmentScope,
         item: &Attachment,
         previous: Option<Uuid>,
     ) -> DomainResult<Transaction<'static, Postgres>> {
@@ -132,23 +180,29 @@ impl PgAttachmentRepository {
             tx.check_quota(owner, limit, item.byte_size(), previous)
                 .await?;
         }
-        sqlx::query(concat!(
+        let (root, kind) = match scope {
+            AttachmentScope::Goal(id) => (id, "goal"),
+            AttachmentScope::Work(work) => (work.parent.project_id(), "project"),
+        };
+        sqlx::query(
             "SELECT id FROM records WHERE owner_id = $1 AND id = $2
-             AND kind = 'project' AND deleted_at IS NULL ",
-            "FOR SHARE"
-        ))
+             AND kind = $3 AND deleted_at IS NULL FOR SHARE",
+        )
         .bind(owner)
-        .bind(scope.parent.project_id())
+        .bind(root)
+        .bind(kind)
         .fetch_optional(&mut *tx)
         .await
         .map_err(write_error)?
         .ok_or_else(|| missing(scope))?;
-        let live = scoped!(sqlx::query_scalar::<_, bool>(TARGET), owner, scope)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(write_error)?;
-        if !live {
-            return Err(missing(scope));
+        if let AttachmentScope::Work(work) = scope {
+            let live = scoped!(sqlx::query_scalar::<_, bool>(TARGET), owner, work)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(write_error)?;
+            if !live {
+                return Err(missing(scope));
+            }
         }
         Ok(tx)
     }
@@ -158,19 +212,19 @@ impl AttachmentCascade for Transaction<'_, Postgres> {
     async fn delete_attachments(
         &mut self,
         edit: Edit,
-        project_id: Uuid,
+        root_id: Uuid,
         work_id: Option<Uuid>,
     ) -> DomainResult<()> {
         let live = sqlx::query_scalar::<_, i64>(sql::LIVE)
             .bind(edit.owner)
-            .bind(project_id)
+            .bind(root_id)
             .bind(work_id)
             .fetch_one(&mut **self)
             .await
             .map_err(write_error)?;
         let deleted = sqlx::query(sql::CASCADE)
             .bind(edit.owner)
-            .bind(project_id)
+            .bind(root_id)
             .bind(work_id)
             .bind(edit.at.as_microsecond())
             .execute(&mut **self)
@@ -185,7 +239,12 @@ impl AttachmentCascade for Transaction<'_, Postgres> {
 
 #[async_trait]
 impl AttachmentRepository for PgAttachmentRepository {
-    async fn create(&self, owner: Uuid, scope: WorkScope, item: &Attachment) -> DomainResult<()> {
+    async fn create(
+        &self,
+        owner: Uuid,
+        scope: AttachmentScope,
+        item: &Attachment,
+    ) -> DomainResult<()> {
         validate_create(owner, item.record(), "attachment")?;
         let mut tx = self.begin(owner, scope, item, None).await?;
         Self::reserve(&mut tx, item.file_id()).await?;
@@ -196,12 +255,7 @@ impl AttachmentRepository for PgAttachmentRepository {
             .execute(&mut *tx)
             .await
             .map_err(write_error)?;
-        let kind = match item.target() {
-            AttachmentTarget::Task(_) => "task",
-            AttachmentTarget::Subtask(_) => "subtask",
-        };
         metadata!(sqlx::query(sql::INSERT), scope, item)
-            .bind(kind)
             .execute(&mut *tx)
             .await
             .map_err(write_error)?;
@@ -211,10 +265,11 @@ impl AttachmentRepository for PgAttachmentRepository {
     async fn get(
         &self,
         owner: Uuid,
-        scope: WorkScope,
+        scope: AttachmentScope,
         id: Uuid,
     ) -> DomainResult<Option<Attachment>> {
-        let row = scoped!(sqlx::query_as::<_, AttachmentRow>(sql::GET), owner, scope)
+        let path = AttachmentPath::from(scope);
+        let row = path!(sqlx::query_as::<_, AttachmentRow>(sql::GET), owner, path)
             .bind(id)
             .fetch_optional(&self.pool)
             .await
@@ -225,13 +280,14 @@ impl AttachmentRepository for PgAttachmentRepository {
     async fn list(
         &self,
         owner: Uuid,
-        scope: WorkScope,
+        scope: AttachmentScope,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Attachment>> {
-        let rows = scoped!(sqlx::query_as::<_, AttachmentRow>(sql::LIST), owner, scope)
+        let path = AttachmentPath::from(scope);
+        let rows = path!(sqlx::query_as::<_, AttachmentRow>(sql::LIST), owner, path)
             .bind(i64::from(page.limit))
             .bind(i64::from(page.offset));
-        let count = scoped!(sqlx::query_scalar::<_, i64>(sql::COUNT), owner, scope);
+        let count = path!(sqlx::query_scalar::<_, i64>(sql::COUNT), owner, path);
         let (rows, total) =
             tokio::try_join!(rows.fetch_all(&self.pool), count.fetch_optional(&self.pool))
                 .map_err(|err| DomainError::internal("database.attachments.list.failed", err))?;
@@ -245,7 +301,12 @@ impl AttachmentRepository for PgAttachmentRepository {
         })
     }
 
-    async fn save(&self, scope: WorkScope, edit: Edit, item: &Attachment) -> DomainResult<()> {
+    async fn save(
+        &self,
+        scope: AttachmentScope,
+        edit: Edit,
+        item: &Attachment,
+    ) -> DomainResult<()> {
         let record = item.record();
         validate_save(edit, record, "attachment")?;
         let mut tx = self.begin(edit.owner, scope, item, Some(edit.id)).await?;

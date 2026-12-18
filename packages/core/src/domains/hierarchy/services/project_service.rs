@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::domains::hierarchy::services::instant;
 use crate::{
     Activity, DomainError, DomainResult, Edit, Goal, GoalService, PaginatedResult,
-    PaginationOptions, Presentation, ProjectCounts, ProjectFields, ProjectHeader,
+    PaginationOptions, Presentation, ProjectCounts, ProjectFields, ProjectFilter, ProjectHeader,
     ProjectRepository, ProjectScope, ProjectStatus, Record, Schedule, ViewLayout, WeightedProgress,
 };
 
@@ -113,6 +113,7 @@ impl ProjectService {
         owner: Uuid,
         scope: ProjectScope,
         archived: bool,
+        filter: &ProjectFilter,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<ProjectHeader>> {
         if let ProjectScope::Goals(ids) = &scope
@@ -120,7 +121,9 @@ impl ProjectService {
         {
             return Err(DomainError::validation("Select 1 to 50 goals.").with_field("goalIds"));
         }
-        self.projects.list(owner, scope, archived, page).await
+        self.projects
+            .list(owner, scope, archived, filter, page)
+            .await
     }
 
     pub async fn counts(&self, owner: Uuid, goal_id: Uuid) -> DomainResult<ProjectCounts> {

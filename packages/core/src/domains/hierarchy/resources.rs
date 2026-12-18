@@ -170,6 +170,7 @@ impl LabelAssignment {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AttachmentTarget {
+    Goal(Uuid),
     Task(Uuid),
     Subtask(Uuid),
 }
@@ -181,11 +182,26 @@ pub struct WorkScope {
     pub item_id: Uuid,
 }
 
-impl WorkScope {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AttachmentScope {
+    Goal(Uuid),
+    Work(WorkScope),
+}
+
+impl From<WorkScope> for AttachmentScope {
+    fn from(work: WorkScope) -> Self {
+        Self::Work(work)
+    }
+}
+
+impl AttachmentScope {
     pub fn target(self) -> AttachmentTarget {
-        match self.parent {
-            WorkParent::Project(_) => AttachmentTarget::Task(self.item_id),
-            WorkParent::Task { .. } => AttachmentTarget::Subtask(self.item_id),
+        match self {
+            Self::Goal(id) => AttachmentTarget::Goal(id),
+            Self::Work(work) => match work.parent {
+                WorkParent::Project(_) => AttachmentTarget::Task(work.item_id),
+                WorkParent::Task { .. } => AttachmentTarget::Subtask(work.item_id),
+            },
         }
     }
 }

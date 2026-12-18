@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::domains::hierarchy::services::instant;
 use crate::{
-    Activity, DomainError, DomainResult, Edit, Goal, GoalRepository, PaginatedResult,
+    Activity, DomainError, DomainResult, Edit, Goal, GoalFilter, GoalRepository, PaginatedResult,
     PaginationOptions, Presentation, Record,
 };
 
@@ -62,9 +62,10 @@ impl GoalService {
     pub async fn list(
         &self,
         owner: Uuid,
+        filter: &GoalFilter,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Goal>> {
-        self.goals.list(owner, page).await
+        self.goals.list(owner, filter, page).await
     }
 
     pub async fn update(&self, edit: Edit, patch: GoalPatch) -> DomainResult<Goal> {

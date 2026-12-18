@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use crate::domains::hierarchy::services::instant;
 use crate::{
-    Attachment, AttachmentFields, AttachmentRepository, DomainError, DomainResult, Edit,
-    PaginatedResult, PaginationOptions, Record, WorkScope,
+    Attachment, AttachmentFields, AttachmentRepository, AttachmentScope, DomainError, DomainResult,
+    Edit, PaginatedResult, PaginationOptions, Record,
 };
 
 pub struct AttachmentService {
@@ -21,20 +21,26 @@ impl AttachmentService {
     pub async fn create(
         &self,
         owner: Uuid,
-        scope: WorkScope,
+        scope: impl Into<AttachmentScope>,
         client_id: Option<Uuid>,
         at: Timestamp,
         fields: AttachmentFields,
     ) -> DomainResult<Attachment> {
         let record = Record::new(owner, client_id, instant(at)?)?;
+        let scope = scope.into();
         let item = Attachment::restore(record, scope.target(), fields)?;
         self.attachments.create(owner, scope, &item).await?;
         Ok(item)
     }
 
-    pub async fn get(&self, owner: Uuid, scope: WorkScope, id: Uuid) -> DomainResult<Attachment> {
+    pub async fn get(
+        &self,
+        owner: Uuid,
+        scope: impl Into<AttachmentScope>,
+        id: Uuid,
+    ) -> DomainResult<Attachment> {
         self.attachments
-            .get(owner, scope, id)
+            .get(owner, scope.into(), id)
             .await?
             .ok_or_else(|| DomainError::not_found("Attachment", id.to_string()))
     }
@@ -42,28 +48,28 @@ impl AttachmentService {
     pub async fn list(
         &self,
         owner: Uuid,
-        scope: WorkScope,
+        scope: impl Into<AttachmentScope>,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Attachment>> {
-        self.attachments.list(owner, scope, page).await
+        self.attachments.list(owner, scope.into(), page).await
     }
 
     pub async fn update(
         &self,
-        scope: WorkScope,
+        scope: impl Into<AttachmentScope>,
         edit: Edit,
         fields: AttachmentFields,
     ) -> DomainResult<Attachment> {
-        self.modify(scope, edit, |_| fields).await
+        self.modify(scope.into(), edit, |_| fields).await
     }
 
     pub async fn rename(
         &self,
-        scope: WorkScope,
+        scope: impl Into<AttachmentScope>,
         edit: Edit,
         file_name: String,
     ) -> DomainResult<Attachment> {
-        self.modify(scope, edit, |item| AttachmentFields {
+        self.modify(scope.into(), edit, |item| AttachmentFields {
             file_name,
             media_type: item.media_type().to_owned(),
             byte_size: item.byte_size(),
@@ -73,7 +79,7 @@ impl AttachmentService {
 
     async fn modify(
         &self,
-        scope: WorkScope,
+        scope: AttachmentScope,
         edit: Edit,
         fields: impl FnOnce(&Attachment) -> AttachmentFields,
     ) -> DomainResult<Attachment> {
@@ -90,7 +96,12 @@ impl AttachmentService {
     }
 
     /// Return the exact file retired by the committed delete for post-commit cleanup.
-    pub async fn delete(&self, scope: WorkScope, edit: Edit) -> DomainResult<Uuid> {
+    pub async fn delete(
+        &self,
+        scope: impl Into<AttachmentScope>,
+        edit: Edit,
+    ) -> DomainResult<Uuid> {
+        let scope = scope.into();
         let edit = Edit {
             at: instant(edit.at)?,
             ..edit

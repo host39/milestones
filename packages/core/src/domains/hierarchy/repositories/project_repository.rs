@@ -2,8 +2,8 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::{
-    Activity, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts, ProjectHeader,
-    ViewLayout, WeightedProgress,
+    Activity, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts, ProjectFilter,
+    ProjectHeader, ViewLayout, WeightedProgress,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -35,6 +35,7 @@ pub trait ProjectRepository: Send + Sync {
         owner: Uuid,
         scope: ProjectScope,
         archived: bool,
+        filter: &ProjectFilter,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<ProjectHeader>>;
     async fn counts(&self, owner: Uuid, goal_id: Uuid) -> DomainResult<ProjectCounts>;
