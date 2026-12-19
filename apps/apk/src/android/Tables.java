@@ -97,4 +97,9 @@ final class Tables extends Views {
         }
         return new JSObject().put("view", current).put("items", rows).put("total", total);
     }
+
+    JSObject aggregates(String view, String revision, String groupBy) throws Exception {
+        Server.Reply reply = server.tableAggregates(session, project, view, revision, groupBy);
+        return new JSObject().put("revision", revision).put("data", new JSONObject(reply.body).getJSONObject("data"));
+    }
 }

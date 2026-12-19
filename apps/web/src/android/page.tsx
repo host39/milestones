@@ -843,7 +843,13 @@ function Reader({
         <PageStatus page={page} selection={selection} unavailable={unavailable} large={large} />
         {savedView?.kind === "table" && (
           <>
-            <ProjectTable table={savedView} busy={busy} edit={edit} />
+            <ProjectTable
+              account={account}
+              table={savedView}
+              busy={busy}
+              edit={edit}
+              sessionError={sessionError}
+            />
             <Pagination
               total={savedView.total}
               selection={selection}

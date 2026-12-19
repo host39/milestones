@@ -41,6 +41,7 @@ final class Server {
         VIEW("/v1/projects", false, true),
         CARDS("/v1/projects", false, true),
         TABLE("/v1/projects", false, true),
+        AGGREGATES("/v1/projects", false, true),
         LIMITS("/v1/projects", false, true),
         ROADMAP("/v1/projects", false, true),
         DATES("/v1/projects", true, true),
@@ -164,7 +165,7 @@ final class Server {
     private static boolean viewRoute(Route route) {
         return route == Route.VIEWS || route == Route.VIEW || route == Route.CARDS || route == Route.TABLE
                 || route == Route.LIMITS || route == Route.MOVE
-                || route == Route.ROADMAP || route == Route.DATES;
+                || route == Route.ROADMAP || route == Route.DATES || route == Route.AGGREGATES;
     }
 
     static String record(String value) throws Failure {
@@ -179,7 +180,7 @@ final class Server {
     }
 
     Reply view(Route route, Session session, String project, String view) throws IOException {
-        if (session == null || !viewRoute(route) || route.write || route == Route.TABLE
+        if (session == null || !viewRoute(route) || route.write || route == Route.TABLE || route == Route.AGGREGATES
                 || (view == null) != (route == Route.VIEWS)) throw new Failure("INVALID");
         String path = views(project);
         if (view != null) path += "/" + record(view);
@@ -203,6 +204,18 @@ final class Server {
         String path = views(project) + "/" + record(view) + "/tasks?limit=" + TABLE_PAGE_SIZE
                 + "&offset=" + offset;
         return send(URI.create(path).toURL(), Route.TABLE, session, null, null);
+    }
+
+    Reply tableAggregates(Session session, String project, String view, String revision, String groupBy)
+            throws IOException {
+        if (session == null || (!"status".equals(groupBy) && !"priority".equals(groupBy)))
+            throw new Failure("INVALID");
+        tag(revision);
+        String path = views(project) + "/" + record(view) + "/aggregates?field=estimate&groupBy=" + groupBy;
+        Reply reply = send(URI.create(path).toURL(), Route.AGGREGATES, session, null, null);
+        session.check(origin, session.owner);
+        reply.checkView(revision);
+        return reply;
     }
 
     static void checkTablePage(int offset, int count, int total) throws Failure {
@@ -440,9 +453,9 @@ final class Server {
             boolean ordered = route == Route.CARDS || route == Route.ROADMAP || route == Route.TABLE;
             boolean large = page(route) || route == Route.GOAL || route == Route.PROJECT
                     || route == Route.VIEWS || ordered;
-            String header = ordered || route == Route.DATES ? "X-View-Revision" : "ETag";
+            String header = ordered || route == Route.DATES || route == Route.AGGREGATES ? "X-View-Revision" : "ETag";
             try (InputStream input = http.getInputStream()) {
-                int limit = large ? 2 * 1024 * 1024 : details ? 128 * 1024 : 32768;
+                int limit = large ? 2 * 1024 * 1024 : details && route != Route.AGGREGATES ? 128 * 1024 : 32768;
                 return new Reply(read(input, limit), details ? http.getHeaderField(header) : null,
                         created ? http.getHeaderField("Location") : null);
             }

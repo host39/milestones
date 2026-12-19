@@ -16,6 +16,7 @@ fn main() {
         "create_project",
         "tables",
         "table",
+        "table_aggregates",
         "boards",
         "board",
         "move",

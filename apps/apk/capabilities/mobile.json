@@ -22,6 +22,7 @@
     "reader:allow-create-project",
     "reader:allow-tables",
     "reader:allow-table",
+    "reader:allow-table-aggregates",
     "reader:allow-boards",
     "reader:allow-board",
     "reader:allow-move",
