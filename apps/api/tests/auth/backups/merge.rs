@@ -420,6 +420,13 @@ async fn reject_invalid_graph(destination: &Client<'_>, original: &[u8]) -> Resu
     let (dangling, _) = independent(original, |rows| {
         rows["labelAssignments"][0]["labelId"] = json!(Uuid::now_v7().to_string());
     })?;
+    let invalid_preview = request("POST", "/api/v1/backups/preview")
+        .header(AUTHORIZATION, format!("Bearer {}", destination.token))
+        .header(CONTENT_TYPE, "application/zip")
+        .body(Body::from(dangling.clone()))?;
+    let rejected = send(destination.router, invalid_preview).await;
+    assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
+    assert_eq!(rejected.body["code"], "INVALID_BACKUP_DATA");
     let (wrong_field, _) = independent(original, |rows| {
         let missing = rows["fieldOptions"][0]["id"].clone();
         let value = rows["fieldValues"]
