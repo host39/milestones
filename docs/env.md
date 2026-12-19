@@ -25,7 +25,7 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `HABITS_API_ORIGIN` | No | unset | Exact HTTPS origin of the Habits API. Enables Habits links in the hosted Milestones web app |
 | `HABITS_WEB_ORIGIN` | No | same as `HABITS_API_ORIGIN` | Exact HTTPS origin of the Habits web app for habit links |
 | `AUTO_MIGRATE` | No | `true` | Apply pending PostgreSQL migrations before listening. Set `false` to require an up-to-date database and migrate manually |
-| `TASKIES_REFERENCE_WRITES_ENABLED` | No | `false` | With Taskies links enabled, accept exact-sequence edits to reciprocal references on existing tasks and subtasks |
+| `TASKIES_REFERENCE_WRITES_ENABLED` | No | `false` | With Taskies links enabled, accept exact-sequence reciprocal references and manual one-off completion updates on selected tasks and subtasks |
 | `TASKIES_LINKS_ENABLED` | No | `false` | Enable the read-only Taskies planning projection. Requests use a bearer session and `X-Taskies-Link: 1` |
 | `DB_HOST` | Yes | none | Postgres host |
 | `DB_PORT` | Yes | none | Postgres port |

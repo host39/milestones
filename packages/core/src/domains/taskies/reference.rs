@@ -2,7 +2,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::domains::taskies::{Fields, PullPage, PullRecord};
-use crate::{AppLink, AppLinks, LinkApp, LinkChange};
+use crate::{AppLink, AppLinks, LinkApp, LinkChange, TaskStatus};
 
 pub const MAX_PUSH: usize = 20;
 
@@ -12,6 +12,7 @@ pub struct ReferencePush {
     pub id: String,
     pub base: Option<i64>,
     pub data: Value,
+    pub completion_for: Option<AppLink>,
 }
 
 impl ReferencePush {
@@ -35,6 +36,38 @@ impl ReferencePush {
             return None;
         }
         delta(links, parse_links(desired_links)?)
+    }
+    /// Limit a completion exchange to an existing reciprocal triple and its done bit.
+    pub fn completion(&self, current: &PullRecord) -> Option<TaskStatus> {
+        let Some(Fields::Task {
+            links,
+            completed_at,
+            ..
+        }) = &current.fields
+        else {
+            return None;
+        };
+        let reference = self.completion_for.as_ref()?;
+        if reference.app() != LinkApp::Taskies || !links.as_slice().contains(reference) {
+            return None;
+        }
+        let Value::Object(mut desired) = self.data.clone() else {
+            return None;
+        };
+        let Value::Object(mut projected) = current.data()? else {
+            return None;
+        };
+        let result = match desired.remove("completedAt")? {
+            Value::Null if completed_at.is_some() => TaskStatus::Todo,
+            Value::Number(time) if completed_at.is_none() && time.as_i64().is_some() => {
+                TaskStatus::Done
+            }
+            _ => return None,
+        };
+        projected.remove("completedAt");
+        projected.remove("updatedAt");
+        desired.remove("updatedAt");
+        (desired == projected).then_some(result)
     }
 }
 

@@ -7,6 +7,7 @@ mod row;
 mod sql;
 
 use async_trait::async_trait;
+use jiff::Timestamp;
 use milestones_core::{
     Activity, AppLinks, DomainError, DomainResult, Edit, LinkChange, PaginatedResult,
     PaginationOptions, PlanningScope, Progress, Record, TaskBatch, TaskFilter, TaskStatus,
@@ -127,24 +128,104 @@ impl PgWorkRepository {
         parent: WorkParent,
     ) -> DomainResult<(Transaction<'static, Postgres>, HeaderRow)> {
         let mut tx = self.pool.begin_write(owner).await.map_err(write_error)?;
+        let row = Self::lock_parent(&mut tx, owner, parent).await?;
+        Ok((tx, row))
+    }
+
+    async fn lock_parent(
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        parent: WorkParent,
+    ) -> DomainResult<HeaderRow> {
         let project = sqlx::query_as::<_, HeaderRow>(Self::PROJECT)
             .bind(owner)
             .bind(parent.project_id())
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(write_error)?
             .ok_or_else(|| missing(parent))?;
-        let row = match parent {
-            WorkParent::Project(_) => project,
+        match parent {
+            WorkParent::Project(_) => Ok(project),
             WorkParent::Task { .. } => {
                 scope!(sqlx::query_as::<_, HeaderRow>(Self::TASK), owner, parent)
-                    .fetch_optional(&mut *tx)
+                    .fetch_optional(&mut **tx)
                     .await
                     .map_err(write_error)?
-                    .ok_or_else(|| missing(parent))?
+                    .ok_or_else(|| missing(parent))
             }
+        }
+    }
+
+    pub(in crate::repositories) async fn apply_peer_completion(
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        scope: WorkScope,
+        status: TaskStatus,
+    ) -> DomainResult<()> {
+        let parent = scope.parent;
+        let parent_row = Self::lock_parent(tx, owner, parent).await?;
+        let parent_record = parent_row.record()?;
+        let archived = sqlx::query_scalar::<_, bool>(
+            "SELECT archived FROM projects WHERE owner_id = $1 AND id = $2",
+        )
+        .bind(owner)
+        .bind(parent.project_id())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(write_error)?;
+        if archived {
+            return Err(DomainError::business_rule(
+                "Archived projects do not accept Taskies completion changes.",
+                "PROJECT_ARCHIVED",
+            ));
+        }
+        let row = scope!(sqlx::query_as::<_, WorkRow>(Self::GET), owner, parent)
+            .bind(scope.item_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(write_error)?
+            .ok_or_else(|| DomainError::not_found("Work item", scope.item_id.to_string()))?;
+        let mut item = WorkHeader::try_from(row)?;
+        let clock = Timestamp::from_microsecond(Timestamp::now().as_microsecond())
+            .map_err(|error| DomainError::internal("database.work.clock.invalid", error))?;
+        let edit = Edit {
+            owner,
+            id: scope.item_id,
+            expected_revision: item.record().revision(),
+            at: clock
+                .max(item.record().updated_at())
+                .max(parent_record.updated_at()),
         };
-        Ok((tx, row))
+        item.update(edit, item.fields().clone(), status)?;
+        validate_save(edit, item.record(), "work item")?;
+        Self::save_locked(tx, parent, &parent_row, edit, &item).await
+    }
+
+    async fn save_locked(
+        tx: &mut Transaction<'_, Postgres>,
+        parent: WorkParent,
+        parent_row: &HeaderRow,
+        edit: Edit,
+        item: &WorkHeader,
+    ) -> DomainResult<()> {
+        let record = item.record();
+        let previous = scope!(
+            sqlx::query_scalar::<_, String>(Self::PREVIOUS),
+            edit.owner,
+            parent
+        )
+        .bind(edit.id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(write_error)?
+        .ok_or_else(|| DomainError::not_found("Work item", edit.id.to_string()))?;
+        Self::write_item(tx, parent, edit, item).await?;
+        if record.is_deleted() || parse_status(&previous)?.changes_progress(item.status()) {
+            let next = parent.advance(parent_row.record()?, edit)?;
+            Self::advance(tx, parent, next, edit.owner).await?;
+        }
+        tx.index_work(parent, item).await?;
+        Ok(())
     }
 
     pub(crate) async fn move_status(
@@ -640,22 +721,7 @@ impl WorkRepository for PgWorkRepository {
         let record = item.record();
         validate_save(edit, record, "work item")?;
         let (mut tx, row) = self.begin(edit.owner, parent).await?;
-        let previous = scope!(
-            sqlx::query_scalar::<_, String>(Self::PREVIOUS),
-            edit.owner,
-            parent
-        )
-        .bind(edit.id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(write_error)?
-        .ok_or_else(|| DomainError::not_found("Work item", edit.id.to_string()))?;
-        Self::write_item(&mut tx, parent, edit, item).await?;
-        if record.is_deleted() || parse_status(&previous)?.changes_progress(item.status()) {
-            let next = parent.advance(row.record()?, edit)?;
-            Self::advance(&mut tx, parent, next, edit.owner).await?;
-        }
-        tx.index_work(parent, item).await?;
+        Self::save_locked(&mut tx, parent, &row, edit, item).await?;
         tx.commit().await.map_err(write_error)
     }
 }

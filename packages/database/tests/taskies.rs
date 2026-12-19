@@ -162,6 +162,7 @@ async fn taskies_reference_writes_keep_exact_sequences_and_native_data(pool: PgP
         id: task.to_string(),
         base: Some(base),
         data,
+        completion_for: None,
     };
 
     let foreign = repo
@@ -283,5 +284,145 @@ async fn taskies_reference_writes_keep_exact_sequences_and_native_data(pool: PgP
             .iter()
             .any(|row| row.id == task && row.fields.is_none())
     );
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn taskies_completion_uses_exact_base_and_native_status_activity(pool: PgPool) -> TestResult {
+    use milestones_core::domains::taskies::{ReferencePush, Rejected};
+    use milestones_core::{AppLink, LinkApp};
+    use sqlx::types::JsonValue;
+
+    let (owner, _) = owners(&pool).await?;
+    let project = record(&pool, owner, "project").await?;
+    query("INSERT INTO projects (owner_id, id, title) VALUES ($1, $2, 'Project')")
+        .bind(owner)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    let task = record(&pool, owner, "task").await?;
+    query("INSERT INTO work_items (owner_id, id, project_id, kind, title, title_key, estimate_points, status)
+           VALUES ($1, $2, $3, 'task', 'Reserved title', 'reserved title', 8, 'in_progress')")
+        .bind(owner).bind(task).bind(project).execute(&pool).await?;
+    query("INSERT INTO work_links (owner_id, project_id, work_id, kind, position, app, server, remote_id)
+           VALUES ($1, $2, $3, 'task', 0, 'taskies', 'https://taskies.example.com', 'task-42')")
+        .bind(owner).bind(project).bind(task).execute(&pool).await?;
+    let link = AppLink::new(
+        LinkApp::Taskies,
+        "https://taskies.example.com".into(),
+        "task-42".into(),
+    )?;
+    let unrelated = AppLink::new(
+        LinkApp::Taskies,
+        "https://taskies.example.com".into(),
+        "task-43".into(),
+    )?;
+    let repo = PgTaskiesPull::new(pool.clone());
+    let initial = repo.pull_task(owner, 0, task).await?;
+    let row = &initial.records[0];
+    let mut done = row.data().unwrap();
+    done["completedAt"] = JsonValue::from(42);
+    let change = |base, data, reference: &AppLink| ReferencePush {
+        kind: "tasks".into(),
+        id: task.to_string(),
+        base: Some(base),
+        data,
+        completion_for: Some(reference.clone()),
+    };
+
+    let unauthorized_reference = repo
+        .push_references(
+            owner,
+            initial.cursor,
+            vec![change(row.sequence, done.clone(), &unrelated)],
+            Some(task),
+        )
+        .await?;
+    assert!(matches!(
+        unauthorized_reference.rejected.as_slice(),
+        [Rejected::Invalid { .. }]
+    ));
+    let mut unrelated_patch = done.clone();
+    unrelated_patch["title"] = JsonValue::from("Attempted overwrite");
+    let invalid = repo
+        .push_references(
+            owner,
+            initial.cursor,
+            vec![change(row.sequence, unrelated_patch, &link)],
+            Some(task),
+        )
+        .await?;
+    assert!(matches!(
+        invalid.rejected.as_slice(),
+        [Rejected::Invalid { .. }]
+    ));
+
+    let reply = repo
+        .push_references(
+            owner,
+            initial.cursor,
+            vec![change(row.sequence, done.clone(), &link)],
+            Some(task),
+        )
+        .await?;
+    let [completed] = reply.accepted.as_slice() else {
+        panic!("expected one completion");
+    };
+    let row_after = repo.pull_task(owner, 0, task).await?;
+    let actual = &row_after.records[0];
+    assert_eq!(completed.sequence, actual.sequence);
+    let (title, estimate, status): (String, f64, String) = sqlx::query_as(
+        "SELECT title, estimate_points, status FROM work_items WHERE owner_id = $1 AND id = $2",
+    )
+    .bind(owner)
+    .bind(task)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        (title.as_str(), estimate, status.as_str()),
+        ("Reserved title", 8.0, "done")
+    );
+    assert!(actual.data().unwrap()["completedAt"].as_i64().is_some());
+
+    let duplicate = repo
+        .push_references(
+            owner,
+            actual.sequence,
+            vec![change(row.sequence, done, &link)],
+            Some(task),
+        )
+        .await?;
+    assert!(
+        matches!(duplicate.rejected.as_slice(), [Rejected::Conflict(current)] if current.sequence == actual.sequence)
+    );
+    assert!(duplicate.accepted.is_empty());
+
+    let mut open = actual.data().unwrap();
+    open["completedAt"] = JsonValue::Null;
+    let reopened = repo
+        .push_references(
+            owner,
+            actual.sequence,
+            vec![change(actual.sequence, open, &link)],
+            Some(task),
+        )
+        .await?;
+    assert_eq!(reopened.accepted.len(), 1);
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM work_items WHERE owner_id = $1 AND id = $2")
+            .bind(owner)
+            .bind(task)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(status, "todo");
+    let status_changes: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM record_activity WHERE owner_id = $1 AND record_id = $2 AND status",
+    )
+    .bind(owner)
+    .bind(task)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(status_changes, 2);
     Ok(())
 }
