@@ -17,6 +17,39 @@ use crate::{AppState, BrowserRequest};
 
 const LINK_HEADER: HeaderName = HeaderName::from_static("x-taskies-link");
 
+#[derive(Serialize, ToSchema)]
+struct Capability {
+    app: &'static str,
+    enabled: bool,
+    mode: &'static str,
+}
+
+pub fn capability_router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new().routes(routes!(capability))
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/links/taskies", tag = "integrations",
+    operation_id = "getTaskiesLinkCapability",
+    responses(
+        (status = 200, description = "Milestones supports Taskies pull previews", body = Capability),
+        (status = 403, description = "Taskies links are disabled on this route", body = ErrorResponse)
+    )
+)]
+async fn capability(
+    State(state): State<AppState>,
+    browser: Option<Extension<BrowserRequest>>,
+) -> Result<Json<Capability>, HttpError> {
+    if !state.config.taskies_links_enabled || browser.is_some() {
+        return Err(disabled());
+    }
+    Ok(Json(Capability {
+        app: "milestones",
+        enabled: true,
+        mode: "pull",
+    }))
+}
+
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct PullRequest {
@@ -167,13 +200,17 @@ async fn pull(
 
 fn gate(enabled: bool, browser: bool, headers: &HeaderMap) -> Result<(), HttpError> {
     if !enabled || browser || !headers.get_all(&LINK_HEADER).iter().eq(["1"]) {
-        return Err(HttpError::Status {
-            status: StatusCode::FORBIDDEN,
-            message: "Taskies links require a native marked request and server opt-in.",
-            code: "TASKIES_LINK_DISABLED",
-        });
+        return Err(disabled());
     }
     Ok(())
+}
+
+fn disabled() -> HttpError {
+    HttpError::Status {
+        status: StatusCode::FORBIDDEN,
+        message: "Taskies links require server opt-in and the native API.",
+        code: "TASKIES_LINK_DISABLED",
+    }
 }
 
 impl PullRequest {
