@@ -54,6 +54,7 @@ import type { PatchViewRequest } from "@contracts/generated/PatchViewRequest";
 import type { ProgressDto } from "@contracts/generated/ProgressDto";
 import type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 import type { ProjectDto } from "@contracts/generated/ProjectDto";
+import type { ProjectProgressSampleDto } from "@contracts/generated/ProjectProgressSampleDto";
 import type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
 import type { ProviderDto } from "@contracts/generated/ProviderDto";
 import type { ProviderProjectChatRequest } from "@contracts/generated/ProviderProjectChatRequest";
@@ -132,6 +133,7 @@ export type { PriorityDto } from "@contracts/generated/PriorityDto";
 export type { ProgressDto } from "@contracts/generated/ProgressDto";
 export type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 export type { ProjectDto } from "@contracts/generated/ProjectDto";
+export type { ProjectProgressSampleDto } from "@contracts/generated/ProjectProgressSampleDto";
 export type { ProjectStatusDto } from "@contracts/generated/ProjectStatusDto";
 export type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
 export type { ProviderDto } from "@contracts/generated/ProviderDto";
@@ -185,6 +187,9 @@ export const backupSchema = z
     id: z.uuidv7(),
     status: z.enum(["queued", "running", "ready", "failed"]),
     sizeBytes: z.int().positive().max(1_073_741_824).nullable(),
+    requestedAt: z.iso.datetime(),
+    selectedProjects: z.int().min(1).max(100).nullable(),
+    includeAttachments: z.boolean(),
   })
   .refine(
     (row) => (row.status === "ready") === (row.sizeBytes !== null)
@@ -866,6 +871,11 @@ export const progressSchema = z
     total: count,
   })
   .refine(({ done, total }) => done <= total) satisfies z.ZodType<ProgressDto>;
+
+export const projectProgressSampleSchema = z.strictObject({
+  day: z.iso.date(),
+  progress: progressSchema,
+}) satisfies z.ZodType<ProjectProgressSampleDto>;
 
 export const weightedProgressSchema = z
   .strictObject({

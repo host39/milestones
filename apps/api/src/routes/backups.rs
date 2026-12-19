@@ -90,6 +90,9 @@ fn backup(row: Backup) -> Result<BackupDto, HttpError> {
         id: row.id.to_string(),
         status,
         size_bytes: row.size_bytes.map(|size| size as u32),
+        requested_at: row.requested_at,
+        selected_projects: row.selected_projects,
+        include_attachments: row.include_attachments,
     })
 }
 

@@ -34,6 +34,7 @@ export function ReaderShell({
   signOut,
   online,
   project,
+  reviewTask,
   refresh,
   recheck,
   children,
@@ -44,6 +45,7 @@ export function ReaderShell({
   signOut: () => void;
   online: boolean;
   project?: AssistantProject;
+  reviewTask?: (projectId: string, title: string) => boolean;
   refresh: () => void;
   recheck: () => void;
   children: ReactNode;
@@ -85,7 +87,12 @@ export function ReaderShell({
               />
             </div>
             <p className="reader-server">{account.origin}</p>
-            <Assistant access={assistant} enabled={online} project={project} />
+            <Assistant
+              access={assistant}
+              enabled={online}
+              project={project}
+              reviewTask={reviewTask}
+            />
           </header>
           {children}
           {!mode && dialog?.kind === "settings" && (

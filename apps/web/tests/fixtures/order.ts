@@ -13,7 +13,7 @@ const record = {
   createdAt: "2026-03-25T00:00:00Z",
   updatedAt: "2026-03-25T00:00:00Z",
 };
-const project: ProjectDto = {
+export const project: ProjectDto = {
   ...record,
   id: "01994860-38b2-7123-8316-78234be12232",
   goalId: null,

@@ -4,7 +4,9 @@ use std::time::Duration;
 use milestones_core::BoxError;
 use milestones_core::domains::jobs::{Job, JobFailure};
 use milestones_database::DbPool;
-use milestones_database::repositories::{PgAuditRepository, PgFieldRepository, PgJobRepository};
+use milestones_database::repositories::{
+    PgAuditRepository, PgFieldRepository, PgJobRepository, PgProjectRepository,
+};
 use rsauth::AuthService;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -15,6 +17,13 @@ use crate::storage::backups::Exporter;
 
 pub struct Runner(JoinHandle<()>);
 
+struct Maintenance {
+    audit: PgAuditRepository,
+    fields: PgFieldRepository,
+    projects: PgProjectRepository,
+    audit_retention_days: u16,
+}
+
 impl Runner {
     pub fn start(
         db: DbPool,
@@ -24,14 +33,18 @@ impl Runner {
         mut shutdown: watch::Receiver<bool>,
     ) -> Self {
         let backups = storage.map(|storage| Exporter::new(storage, db.clone()));
-        let audit = PgAuditRepository::new(db.clone());
-        let fields = PgFieldRepository::new(db.clone());
+        let maintenance = Maintenance {
+            audit: PgAuditRepository::new(db.clone()),
+            fields: PgFieldRepository::new(db.clone()),
+            projects: PgProjectRepository::new(db.clone()),
+            audit_retention_days,
+        };
         let jobs = PgJobRepository::new(db);
         Self(tokio::spawn(async move {
             tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|stopping| *stopping) => {}
-                () = poll(jobs, auth, backups, fields, audit, audit_retention_days) => {}
+                () = poll(jobs, auth, backups, maintenance) => {}
             }
         }))
     }
@@ -51,18 +64,15 @@ async fn poll(
     jobs: PgJobRepository,
     auth: Arc<AuthService>,
     backups: Option<Exporter>,
-    fields: PgFieldRepository,
-    audit: PgAuditRepository,
-    days: u16,
+    maintenance: Maintenance,
 ) {
-    let fields = &fields;
-    let audit = &audit;
+    let maintenance = &maintenance;
     let (jobs, auth, backups) = (&jobs, auth.as_ref(), backups.as_ref());
     let worker = |job: Job| async move {
         loop {
             match timeout(
                 Duration::from_secs(330),
-                run(jobs, auth, backups, fields, audit, days, job),
+                run(jobs, auth, backups, maintenance, job),
             )
             .await
             {
@@ -76,6 +86,7 @@ async fn poll(
         worker(Job::PurgeAuth),
         worker(Job::PurgeAudit),
         worker(Job::GenerateIterations),
+        worker(Job::CaptureProjectProgress),
         async {
             if backups.is_some() {
                 worker(Job::ExportBackup).await;
@@ -88,9 +99,7 @@ async fn run(
     jobs: &PgJobRepository,
     auth: &AuthService,
     backups: Option<&Exporter>,
-    fields: &PgFieldRepository,
-    audit: &PgAuditRepository,
-    days: u16,
+    maintenance: &Maintenance,
     job: Job,
 ) -> Result<(), BoxError> {
     jobs.register(job).await?;
@@ -99,18 +108,25 @@ async fn run(
     };
     let handler = async {
         match job {
-            Job::GenerateIterations => fields
+            Job::GenerateIterations => maintenance
+                .fields
                 .generate_iterations()
                 .await
                 .map(|_| ())
+                .map_err(|_| JobFailure::Handler),
+            Job::CaptureProjectProgress => maintenance
+                .projects
+                .capture_progress()
+                .await
                 .map_err(|_| JobFailure::Handler),
             Job::ExportBackup => backups
                 .ok_or(JobFailure::Handler)?
                 .run()
                 .await
                 .map_err(|_| JobFailure::Handler),
-            Job::PurgeAudit => audit
-                .purge(days)
+            Job::PurgeAudit => maintenance
+                .audit
+                .purge(maintenance.audit_retention_days)
                 .await
                 .map(|_| ())
                 .map_err(|_| JobFailure::Handler),

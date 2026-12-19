@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import { projectUrl, setup } from "./fixtures/order";
+import { draftTitle } from "@web/assistant/draft";
+import { project, projectUrl, setup, task } from "./fixtures/order";
 import { viewIds } from "./fixtures/views";
 
 const provider = {
@@ -87,4 +88,58 @@ test("a project is shared only through Send With Project", async ({ page }) => {
       sendProjectData: true,
     },
   ]);
+});
+
+test("assistant task draft parser accepts one bounded title", () => {
+  expect(draftTitle('{"title":"Book the train"}')).toBe("Book the train");
+  for (const response of [
+    "",
+    "Book the train",
+    'Here is a task: {"title":"Book the train"}',
+    '{"title":"Book the train","projectId":"other"}',
+    '{"title":"First\\nSecond"}',
+    '{"title":" "}',
+    JSON.stringify({ title: "é".repeat(161) }),
+    JSON.stringify({ title: "a" }) + " ".repeat(1024),
+  ]) {
+    expect(draftTitle(response)).toBeUndefined();
+  }
+});
+
+test("web assistant task draft waits for an edited, confirmed save", async ({ page }) => {
+  await setup(page, "table");
+  await page.route(settingsPath, (route) => route.fulfill({ json: { data: provider } }));
+  await page.route("**/web/api/v1/ai/chat", (route) => {
+    expect(route.request().postDataJSON().prompt).toContain("Return only a JSON object");
+    const frame = JSON.stringify({ text: '{"title":"Draft itinerary"}' });
+    return route.fulfill({
+      contentType: "text/event-stream",
+      body: `event: text\ndata: ${frame}\n\nevent: done\ndata: {}\n\n`,
+    });
+  });
+  const tasks = `/web/api/v1/projects/${project.id}/tasks`;
+  const writes: unknown[] = [];
+  await page.route(`**/web/api/v1/projects/${project.id}`, (route) =>
+    route.fulfill({ headers: { ETag: `"${project.revision}"` }, json: { data: project } })
+  );
+  await page.route(`**${tasks}`, (route) => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().headers()["if-match"]).toBe(`"${project.revision}"`);
+    const input = route.request().postDataJSON();
+    writes.push(input);
+    return route.fulfill({ status: 201, json: { data: { ...task, title: input.title } } });
+  });
+  await page.goto(`${projectUrl}/${viewIds.table}`);
+  await page.getByRole("button", { name: "Ask AI" }).click();
+  const assistant = page.getByRole("dialog", { name: "Ask AI" });
+  await assistant.getByLabel("Prompt").fill("Plan the next travel task");
+  await assistant.getByRole("button", { name: "Draft Task Title" }).click();
+  await assistant.getByRole("button", { name: "Review Task" }).click();
+  const editor = page.getByRole("dialog", { name: "New Task" });
+  await expect(editor.getByLabel("Task Name")).toHaveValue("Draft itinerary");
+  expect(writes).toEqual([]);
+  await editor.getByLabel("Task Name").fill("Review the itinerary");
+  await editor.getByRole("button", { name: "Create Task" }).click();
+  await expect(editor).toHaveCount(0);
+  expect(writes).toEqual([{ title: "Review the itinerary" }]);
 });

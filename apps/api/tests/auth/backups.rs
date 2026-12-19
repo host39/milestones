@@ -371,6 +371,13 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
     let current = owner.get(CURRENT).await;
     assert_eq!(current.status, StatusCode::OK);
     assert_eq!(current.body, accepted.body);
+    assert_eq!(current.body["data"]["selectedProjects"], Value::Null);
+    assert_eq!(current.body["data"]["includeAttachments"], true);
+    assert!(
+        data(&current.body, "requestedAt")
+            .parse::<jiff::Timestamp>()
+            .is_ok()
+    );
     assert_eq!(current.headers[CACHE_CONTROL], "private, no-store");
     assert_eq!(other.get(CURRENT).await.body, json!({"data": null}));
     let path = accepted.headers[LOCATION].to_str()?;
@@ -756,6 +763,8 @@ async fn queue_selection(owner: &Client<'_>, selected: &[&str; 2], foreign: &str
         )
         .await;
     assert_eq!(queued.status, StatusCode::ACCEPTED);
+    assert_eq!(queued.body["data"]["selectedProjects"], 2);
+    assert_eq!(queued.body["data"]["includeAttachments"], false);
     // A matching retry from a new peer must retain the initial request's attribution.
     let body = json!({"projectIds":selected,"includeAttachments":false});
     let retry = request("POST", PATH)

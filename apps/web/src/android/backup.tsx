@@ -156,6 +156,7 @@ export function Backup({ account, mode, checking, online, recheck, refresh, clos
       case "save":
         return (
           <Download
+            backup={step.backup}
             encrypt={encrypt}
             setEncrypt={setEncrypt}
             save={(password) =>

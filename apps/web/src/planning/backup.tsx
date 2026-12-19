@@ -204,6 +204,7 @@ export function Backup({
       case "download":
         return (
           <Download
+            backup={step.backup}
             encrypt={encrypt}
             setEncrypt={setEncrypt}
             save={(password) =>

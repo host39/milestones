@@ -2497,7 +2497,14 @@ test("Android drops a visible Board when an interrupted read reports session den
 test.describe("Android backups", () => {
   test.use({ hasTouch: true, isMobile: true });
   const scope = { origin, owner };
-  const job = { id: task.id, status: "ready", sizeBytes: 8192 };
+  const job = {
+    id: task.id,
+    status: "ready",
+    sizeBytes: 8192,
+    requestedAt: "2026-03-25T00:00:00Z",
+    selectedProjects: 3,
+    includeAttachments: false,
+  };
   const handle = "7a45fb3e-31ae-47bc-959c-4cbcbf357233";
   const preview = {
     version: 1,
@@ -2610,6 +2617,9 @@ test.describe("Android backups", () => {
       return {};
     });
     await page.getByRole("button", { name: "Open Existing Backup" }).tap();
+    await expect(page.getByText("Selected Projects (3)", { exact: true })).toBeVisible();
+    await expect(page.getByText("Excluded", { exact: true })).toBeVisible();
+    await expect(page.locator("time")).toHaveAttribute("datetime", job.requestedAt);
     await page.getByRole("button", { name: "Download ZIP" }).tap();
     await expect(page.getByText("Backup saved.")).toBeVisible();
     expect(calls).toEqual([
@@ -2890,4 +2900,50 @@ test("Android shares only the selected project after explicit consent", async ({
       prompt: "Summarize the project.",
     },
   ]);
+});
+
+test("Android assistant task draft saves only after review in Quick Add", async ({ page }) => {
+  const writes: unknown[] = [];
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        return { items: [], total: 0 };
+      case "plugin:reader|ai_provider":
+        return {
+          data: {
+            provider: "openai",
+            model: "test",
+            destination: "https://assistant.example.com/v1",
+          },
+        };
+      case "plugin:reader|ai_chat": {
+        expect(args).not.toHaveProperty("projectId");
+        const frame = JSON.stringify({ text: '{"title":"Pack rain gear"}' });
+        return { frames: `event: text\ndata: ${frame}\n\nevent: done\ndata: {}\n\n` };
+      }
+      case "plugin:reader|create":
+        writes.push(args);
+        return { ...task, title: args.title, status: "todo", end: null };
+      default:
+        return {};
+    }
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: /Lisbon/ }).click();
+  await page.getByRole("button", { name: "Ask AI" }).click();
+  const assistant = page.getByRole("dialog", { name: "Ask AI" });
+  await assistant.getByLabel("Prompt").fill("Plan for the weather");
+  await assistant.getByRole("button", { name: "Draft Task Title" }).click();
+  await assistant.getByRole("button", { name: "Review Task" }).click();
+  const editor = page.getByRole("dialog", { name: "New Task" });
+  await expect(editor.getByLabel("Task Name")).toHaveValue("Pack rain gear");
+  expect(writes).toEqual([]);
+  await editor.getByLabel("Task Name").fill("Pack waterproof boots");
+  await editor.getByRole("button", { name: "Create Task" }).click();
+  await expect(editor).toHaveCount(0);
+  expect(writes).toEqual([{ origin, owner, project: project.id, title: "Pack waterproof boots" }]);
 });

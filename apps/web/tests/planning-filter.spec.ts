@@ -161,6 +161,40 @@ const button = (page: Page, name: string) => page.getByRole("button", { name, ex
 const aggregatePath = `${projectPath}/views/${viewIds.table}/aggregates?*`;
 const twoEstimates = { taskCount: 2, valueCount: 2, sum: 12, average: 6, min: 4, max: 8 };
 
+test("project history shows only recorded observations despite the active view filter", async ({
+  page,
+}) => {
+  const server = await serve(page);
+  let data: { day: string; progress: { done: number; total: number } }[] = [];
+  const requests: string[] = [];
+  await page.route(`${projectPath}/progress-history`, (route) => {
+    const request = route.request();
+    expect(request.headers()["x-milestones-owner"]).toBe(server.user.id);
+    requests.push(new URL(request.url()).search);
+    return route.fulfill({ json: { data } });
+  });
+  await page.goto(url("table", query));
+  await expect(button(page, task.title)).toBeVisible();
+  expect(requests).toEqual([]);
+  const disclosure = page.getByText("Project Progress History", { exact: true });
+  await disclosure.click();
+  await expect(page.getByText("No project observations have been recorded yet.")).toBeVisible();
+  await disclosure.click();
+  data = [
+    { day: "2026-03-23", progress: { done: 1, total: 9 } },
+    { day: "2026-03-25", progress: { done: 4, total: 10 } },
+  ];
+  await disclosure.click();
+  await expect(page.getByText("Whole-project task counts recorded in UTC.")).toBeVisible();
+  const table = page.getByRole("table", { name: "Recorded project progress" });
+  await expect(table.getByRole("rowheader")).toHaveText(["2026-03-23", "2026-03-25"]);
+  await expect(table.getByRole("row", { name: /^2026-03-25/ }).getByRole("cell")).toHaveText([
+    "10",
+    "4",
+  ]);
+  expect(requests).toEqual(["", ""]);
+});
+
 test("Table summary uses the full saved and explicitly cleared filter results", async ({
   page,
 }) => {

@@ -35,6 +35,9 @@ const ready = {
   id: "01994860-38b2-7123-8316-78234be12232",
   status: "ready",
   sizeBytes: zip.length,
+  requestedAt: date,
+  selectedProjects: null,
+  includeAttachments: true,
 };
 const counts = {
   version: 1,
@@ -91,6 +94,7 @@ async function prepare(page: Page, sizeBytes = zip.length) {
 }
 
 test("prepares selected projects, waits for readiness and downloads the ZIP", async ({ page }) => {
+  const selected = { ...ready, selectedProjects: 1, includeAttachments: false };
   await page.evaluate(() =>
     Object.defineProperty(window, "showSaveFilePicker", { value: undefined })
   );
@@ -102,12 +106,12 @@ test("prepares selected projects, waits for readiness and downloads the ZIP", as
     });
     return route.fulfill({
       status: 202,
-      json: { data: { id: ready.id, status: "queued", sizeBytes: null } },
+      json: { data: { ...selected, status: "queued", sizeBytes: null } },
     });
   });
   await page.route(`${root}/${ready.id}`, (route) => {
     check(route, "GET");
-    return route.fulfill({ json: { data: ready } });
+    return route.fulfill({ json: { data: selected } });
   });
   await page.route(`${root}/${ready.id}/download`, (route) => {
     check(route, "GET");
@@ -155,6 +159,9 @@ test("reopens a running export after stopping without starting another job", asy
   await button(page, "Download Backup").click();
   await button(page, "Open Existing Backup").click();
   await expect(button(page, "Download ZIP")).toBeVisible();
+  await expect(page.getByText("Full Account", { exact: true })).toBeVisible();
+  await expect(page.getByText("Included", { exact: true })).toBeVisible();
+  await expect(page.locator("time")).toHaveAttribute("datetime", date);
   expect(starts).toBe(1);
 });
 

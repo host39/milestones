@@ -46,6 +46,11 @@ pub struct BackupDto {
     pub status: BackupStatusDto,
     #[schema(required, maximum = 1_073_741_824u32)]
     pub size_bytes: Option<u32>,
+    #[schema(format = DateTime)]
+    pub requested_at: String,
+    #[schema(required, minimum = 1, maximum = 100)]
+    pub selected_projects: Option<i32>,
+    pub include_attachments: bool,
 }
 
 /// Counts verified from the archive. Tasks exclude subtasks.

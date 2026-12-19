@@ -64,10 +64,21 @@ final class BackupRequest {
     private static JSObject status(JSONObject data, String id) throws Exception {
         String actual = Server.record(text(data, "id", 36));
         String status = text(data, "status", 7);
+        String requested = text(data, "requestedAt", 20);
+        Object attachments = data.get("includeAttachments");
+        Object projects = data.get("selectedProjects");
         if ((id != null && !id.equals(actual)) || !status.matches("queued|running|ready|failed")
-                || "ready".equals(status) == data.isNull("sizeBytes")) throw new Server.Failure("RESPONSE");
+                || "ready".equals(status) == data.isNull("sizeBytes")
+                || !requested.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+                || !(attachments instanceof Boolean)) throw new Server.Failure("RESPONSE");
+        if (projects != JSONObject.NULL) {
+            long count = number(data, "selectedProjects");
+            if (count < 1 || count > 100) throw new Server.Failure("RESPONSE");
+        }
         return new JSObject().put("id", actual).put("status", status)
-                .put("sizeBytes", "ready".equals(status) ? size(data) : JSONObject.NULL);
+                .put("sizeBytes", "ready".equals(status) ? size(data) : JSONObject.NULL)
+                .put("requestedAt", requested).put("selectedProjects", projects)
+                .put("includeAttachments", attachments);
     }
 
     static JSObject summary(String body) throws Exception {

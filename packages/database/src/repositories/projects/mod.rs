@@ -2,6 +2,7 @@
 //! FOR SHARE conflicts with the goal tombstone UPDATE. Work writers lock the live
 //! project through commit so a cascade cannot miss a child.
 
+mod history;
 mod row;
 mod sharing;
 mod sql;
@@ -9,8 +10,8 @@ mod sql;
 use async_trait::async_trait;
 use milestones_core::{
     Activity, DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts,
-    ProjectFilter, ProjectHeader, ProjectPredicate, ProjectRepository, ProjectScope, ProjectStatus,
-    ProjectView, SharedProject, ViewLayout, WeightedProgress,
+    ProjectFilter, ProjectHeader, ProjectPredicate, ProjectProgressSample, ProjectRepository,
+    ProjectScope, ProjectStatus, ProjectView, SharedProject, ViewLayout, WeightedProgress,
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
@@ -294,6 +295,14 @@ impl ProjectRepository for PgProjectRepository {
             .map_err(|err| DomainError::internal("database.projects.counts.failed", err))?
             .ok_or_else(|| DomainError::not_found("Goal", goal_id.to_string()))?;
         ProjectCounts::try_from(row)
+    }
+
+    async fn progress_history(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+    ) -> DomainResult<Option<Vec<ProjectProgressSample>>> {
+        self.read_progress_history(owner, project).await
     }
 
     async fn weighted_progress(
