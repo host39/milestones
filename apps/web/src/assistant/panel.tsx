@@ -176,7 +176,7 @@ function Chat({
   }
 
   return (
-    <Modal title="Ask AI" close={close}>
+    <Modal title="Ask AI" close={close} variant="assistant-dialog">
       <form className="dialog-form" onSubmit={(event) => void submit(event)}>
         <p>
           Send your prompt to {provider.model} at {provider.destination}.
