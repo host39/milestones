@@ -136,6 +136,20 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
+        name: "project_readers",
+        summary: "Read-only shares for individual project summaries",
+        omitted_columns: &[
+            OmittedColumn {
+                name: "owner_id",
+                reason: "Private share owner",
+            },
+            OmittedColumn {
+                name: "reader_id",
+                reason: "Private share recipient",
+            },
+        ],
+    },
+    TableDoc {
         name: "project_fields",
         summary: "Typed custom field definitions in project order",
         omitted_columns: &[],

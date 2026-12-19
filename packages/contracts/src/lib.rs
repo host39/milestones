@@ -53,7 +53,9 @@ pub use crate::label::{
 };
 pub use crate::link::{AppLinkDto, LinkAppDto};
 pub use crate::progress::{ProgressDto, ProjectCountsDto, WeightedProgressDto};
-pub use crate::project::{CreateProjectRequest, PatchProjectRequest, ProjectDto, ProjectStatusDto};
+pub use crate::project::{
+    CreateProjectRequest, PatchProjectRequest, ProjectDto, ProjectStatusDto, SharedProjectDto,
+};
 pub use crate::project_field::{
     AppendIterationsRequest, ConvertFieldRequest, CreateFieldRequest, DeleteFieldRequest, FieldDto,
     FieldImpactDto, FieldOptionDto, FieldOptionInput, FieldOptionsDto, FieldTypeDto, FieldValueDto,

@@ -34,6 +34,8 @@ mod providers;
 mod resources;
 #[path = "auth/search.rs"]
 mod search;
+#[path = "auth/sharing.rs"]
+mod sharing;
 #[path = "auth/stream.rs"]
 mod stream;
 #[path = "auth/subtasks.rs"]

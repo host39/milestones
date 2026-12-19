@@ -62,6 +62,7 @@ import type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLim
 import type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
 import type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 import type { RootResponse } from "@contracts/generated/RootResponse";
+import type { SharedProjectDto } from "@contracts/generated/SharedProjectDto";
 import type { TaskDto } from "@contracts/generated/TaskDto";
 import type { TaskValuesDto } from "@contracts/generated/TaskValuesDto";
 import type { UpdateIterationRequest } from "@contracts/generated/UpdateIterationRequest";
@@ -139,6 +140,7 @@ export type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLim
 export type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
 export type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 export type { RootResponse } from "@contracts/generated/RootResponse";
+export type { SharedProjectDto } from "@contracts/generated/SharedProjectDto";
 export type { SortDirectionDto } from "@contracts/generated/SortDirectionDto";
 export type { TableGroupingDto } from "@contracts/generated/TableGroupingDto";
 export type { TaskDto } from "@contracts/generated/TaskDto";
@@ -501,6 +503,11 @@ const projectState = {
 export const projectSchema = projectFields
   .extend({ ...record, ...projectState, goalId: z.uuidv7().nullable() })
   .refine(orderedDates) satisfies z.ZodType<ProjectDto>;
+
+export const sharedProjectSchema = projectFields
+  .pick({ title: true, description: true, start: true, end: true })
+  .extend({ id: record.id, status: projectState.status })
+  .refine(orderedDates) satisfies z.ZodType<SharedProjectDto>;
 
 const printable = (limit: number) =>
   text.refine(

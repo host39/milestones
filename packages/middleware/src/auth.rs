@@ -7,8 +7,9 @@ use std::sync::Arc;
 use axum::extract::FromRequestParts;
 use axum::http::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use axum::http::request::Parts;
+use milestones_core::{DomainError, DomainResult};
 pub use rsauth::HttpError as AuthRejection;
-use rsauth::{AuthError, AuthService, AuthUser, RsAuth, bearer};
+use rsauth::{AuthError, AuthService, AuthUser, RsAuth, UserId, bearer};
 use uuid::Uuid;
 
 use crate::error_handler::HttpError;
@@ -29,6 +30,28 @@ impl<S: Send + Sync> FromRequestParts<S> for Caller {
         Ok(Self {
             user_id: user.user_id.as_uuid(),
         })
+    }
+}
+
+/// Resolve an already selected account ID, without exposing account details.
+#[derive(Clone)]
+pub struct ShareRecipients(Arc<AuthService>);
+
+impl ShareRecipients {
+    pub fn new(auth: &RsAuth) -> Self {
+        Self(Arc::clone(auth.service()))
+    }
+
+    pub async fn require_active(&self, id: Uuid) -> DomainResult<()> {
+        let account = self
+            .0
+            .user(UserId::from(id))
+            .await
+            .map_err(|error| DomainError::internal("auth.share.recipient.failed", error))?;
+        if !account.is_some_and(|user| !user.is_disabled() && !user.is_pending()) {
+            return Err(DomainError::not_found("Account", id.to_string()));
+        }
+        Ok(())
     }
 }
 

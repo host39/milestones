@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use crate::{
     Activity, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts, ProjectFilter,
-    ProjectHeader, ViewLayout, WeightedProgress,
+    ProjectHeader, ProjectStatus, Schedule, ViewLayout, WeightedProgress,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -12,6 +12,14 @@ pub enum ProjectScope {
     Unassigned,
     Goal(Uuid),
     Goals(Vec<Uuid>),
+}
+
+pub struct SharedProject {
+    pub id: Uuid,
+    pub title: String,
+    pub description: String,
+    pub status: ProjectStatus,
+    pub schedule: Schedule,
 }
 
 #[async_trait]
@@ -23,6 +31,9 @@ pub trait ProjectRepository: Send + Sync {
         first: ViewLayout,
     ) -> DomainResult<()>;
     async fn get(&self, owner: Uuid, id: Uuid) -> DomainResult<Option<ProjectHeader>>;
+    async fn shared(&self, reader: Uuid, id: Uuid) -> DomainResult<Option<SharedProject>>;
+    async fn grant_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()>;
+    async fn revoke_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()>;
     async fn activity(
         &self,
         owner: Uuid,

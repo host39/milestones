@@ -43,14 +43,18 @@ fn dto(project: &ProjectHeader) -> ProjectDto {
         start: fields.schedule.start().map(|date| date.to_string()),
         end: fields.schedule.end().map(|date| date.to_string()),
         archived: fields.archived,
-        status: match project.status() {
-            ProjectStatus::Open => ProjectStatusDto::Open,
-            ProjectStatus::InProgress => ProjectStatusDto::InProgress,
-            ProjectStatus::Completed => ProjectStatusDto::Completed,
-        },
+        status: status_dto(project.status()),
         revision: record.revision().to_string(),
         created_at: record.created_at().to_string(),
         updated_at: record.updated_at().to_string(),
+    }
+}
+
+pub(super) fn status_dto(status: ProjectStatus) -> ProjectStatusDto {
+    match status {
+        ProjectStatus::Open => ProjectStatusDto::Open,
+        ProjectStatus::InProgress => ProjectStatusDto::InProgress,
+        ProjectStatus::Completed => ProjectStatusDto::Completed,
     }
 }
 
