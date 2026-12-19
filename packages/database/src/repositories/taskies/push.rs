@@ -10,7 +10,7 @@ use milestones_core::{DomainError, DomainResult, WorkParent, WorkScope};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{PgTaskiesPull, Row, page, read_rows};
+use crate::repositories::taskies::{PgTaskiesPull, Row, page, read_rows};
 use crate::repositories::{PgWorkRepository, owner::OwnerWrite};
 
 fn failed(_: sqlx::Error) -> DomainError {
@@ -96,9 +96,17 @@ impl PgTaskiesPull {
         owner: Uuid,
         after: i64,
         push: Vec<ReferencePush>,
+        task: Option<Uuid>,
     ) -> DomainResult<SyncPage> {
         let after = cursor(after)?;
         let ids = targets(&push)?;
+        if let Some(task) = task
+            && (push.len() != 1 || ids != [task])
+        {
+            return Err(DomainError::validation(
+                "The sync change must match the selected task.",
+            ));
+        }
         let mut tx = self
             .pool
             .begin_exclusive_write(owner)
@@ -167,7 +175,7 @@ impl PgTaskiesPull {
             after,
             i64::from(MAX_PULL) + 1,
             &written,
-            &[],
+            task.as_slice(),
         )
         .await?;
         let mut page = page(after, rows)?;

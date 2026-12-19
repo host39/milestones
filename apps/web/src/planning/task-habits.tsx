@@ -1,32 +1,23 @@
-import type { AppLinkDto, TaskDto } from "@milestones/contracts";
+import type { TaskDto } from "@milestones/contracts";
 import {
-  changeTaskLink,
   getHabitsConnection,
-  getTaskLinks,
   type HabitsConnection,
   type HabitsSession,
   HabitsSignInError,
   habitPage,
   signInHabits,
 } from "@web/api/habits";
-import { getTask, taskETag } from "@web/api/planning";
-import { unauthorized } from "@web/planning/data";
+import { taskETag } from "@web/api/planning";
 import { useHabitsSession } from "@web/planning/habits-session";
+import type { TaskLinkControls } from "@web/planning/task-app-links";
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 
-type Snapshot = Awaited<ReturnType<typeof getTaskLinks>>;
-
-type Props = {
+type Props = TaskLinkControls & {
   task: TaskDto;
-  owner: string;
   online: boolean;
   locked: boolean;
-  expire: () => void;
   reloadTask: () => void;
-  begin: (request: AbortController) => boolean;
-  finish: (request: AbortController, result: { task: TaskDto } | { error: unknown }) => void;
 };
-
 export function TaskHabits(props: Props) {
   const [connection, setConnection] = useState<HabitsConnection | null>();
   useEffect(() => {
@@ -57,40 +48,8 @@ function HabitsDisclosure(props: Props & { connection: HabitsConnection }) {
   );
 }
 
-function useTaskLinks({ online, task, owner, expire }: Props) {
-  const [snapshot, setSnapshot] = useState<Snapshot>();
-  const [error, setError] = useState("");
-  const reading = useRef<AbortController | null>(null);
-
-  const reload = useCallback(() => {
-    if (!online) return;
-    reading.current?.abort();
-    const request = new AbortController();
-    reading.current = request;
-    setSnapshot(undefined);
-    setError("");
-    void getTaskLinks(task, request.signal, owner).then(
-      (value) => {
-        if (!request.signal.aborted) setSnapshot(value);
-      },
-      (failure: unknown) => {
-        if (request.signal.aborted) return;
-        if (unauthorized(failure)) expire();
-        else setError("Couldn’t load habit links.");
-      }
-    );
-  }, [expire, online, owner, task]);
-
-  useEffect(() => {
-    reload();
-    return () => reading.current?.abort();
-  }, [reload]);
-  return { snapshot, error, reload };
-}
-
 function HabitsFields(props: Props & { connection: HabitsConnection }) {
-  const { task, owner, locked, online, connection, reloadTask, begin, finish } = props;
-  const { snapshot, error, reload } = useTaskLinks(props);
+  const { task, locked, online, connection, reloadTask, snapshot, error, reload, save } = props;
   const { session, connect, disconnect } = useHabitsSession(connection);
   const [expired, setExpired] = useState(false);
   const onExpired = useCallback(
@@ -100,19 +59,6 @@ function HabitsFields(props: Props & { connection: HabitsConnection }) {
     },
     [disconnect]
   );
-
-  async function save(link: AppLinkDto, action: "link" | "unlink") {
-    if (locked || !online || !snapshot || snapshot.etag !== taskETag(task)) return;
-    const request = new AbortController();
-    if (!begin(request)) return;
-    try {
-      await changeTaskLink(task, link, snapshot.etag, action, request.signal, owner);
-      const latest = await getTask(task, request.signal, owner);
-      finish(request, { task: latest });
-    } catch (error) {
-      finish(request, { error });
-    }
-  }
 
   if (!online) return <p>Habits is unavailable offline.</p>;
   if (!snapshot)

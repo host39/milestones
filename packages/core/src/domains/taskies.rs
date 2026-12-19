@@ -81,11 +81,14 @@ pub fn cursor(value: i64) -> DomainResult<i64> {
 pub trait TaskiesRepository: Send + Sync {
     async fn pull(&self, owner: Uuid, after: i64) -> DomainResult<PullPage>;
 
+    async fn pull_task(&self, owner: Uuid, after: i64, task: Uuid) -> DomainResult<PullPage>;
+
     async fn push_references(
         &self,
         owner: Uuid,
         after: i64,
         push: Vec<ReferencePush>,
+        task: Option<Uuid>,
     ) -> DomainResult<SyncPage>;
 }
 

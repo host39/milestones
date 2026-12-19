@@ -165,7 +165,7 @@ async fn taskies_reference_writes_keep_exact_sequences_and_native_data(pool: PgP
     };
 
     let foreign = repo
-        .push_references(other, 0, vec![change(revision, data.clone())])
+        .push_references(other, 0, vec![change(revision, data.clone())], None)
         .await?;
     assert!(matches!(
         foreign.rejected.as_slice(),
@@ -176,7 +176,12 @@ async fn taskies_reference_writes_keep_exact_sequences_and_native_data(pool: PgP
     let mut unsupported = data.clone();
     unsupported["title"] = JsonValue::from("Overwrite native title");
     let invalid = repo
-        .push_references(owner, initial.cursor, vec![change(revision, unsupported)])
+        .push_references(
+            owner,
+            initial.cursor,
+            vec![change(revision, unsupported)],
+            None,
+        )
         .await?;
     assert!(matches!(
         invalid.rejected.as_slice(),
@@ -194,7 +199,7 @@ async fn taskies_reference_writes_keep_exact_sequences_and_native_data(pool: PgP
     .execute(&pool)
     .await?;
     let update = repo
-        .push_references(owner, 0, vec![change(revision, data.clone())])
+        .push_references(owner, 0, vec![change(revision, data.clone())], None)
         .await?;
     assert!(update.rejected.is_empty());
     let [accepted] = update.accepted.as_slice() else {
@@ -203,6 +208,22 @@ async fn taskies_reference_writes_keep_exact_sequences_and_native_data(pool: PgP
     assert_eq!(accepted.id, task);
     assert!(update.page.more && accepted.sequence > update.page.cursor);
     assert!(update.page.records.iter().all(|row| row.id != task));
+
+    let scoped = repo.pull_task(owner, 0, task).await?;
+    assert_eq!(scoped.records.len(), 1);
+    assert_eq!(scoped.records[0].id, task);
+    assert!(repo.pull_task(other, 0, task).await?.records.is_empty());
+    assert!(repo.pull_task(owner, 0, project).await?.records.is_empty());
+    assert!(
+        repo.push_references(
+            owner,
+            0,
+            vec![change(accepted.sequence, original.clone())],
+            Some(project)
+        )
+        .await
+        .is_err()
+    );
 
     let (title, estimate, total): (String, f64, i64) = sqlx::query_as(
         "SELECT w.title, w.estimate_points, count(l.*) FROM work_items w
@@ -216,7 +237,7 @@ async fn taskies_reference_writes_keep_exact_sequences_and_native_data(pool: PgP
     assert_eq!((title.as_str(), estimate, total), ("Follow up", 5.0, 2));
 
     let stale = repo
-        .push_references(owner, accepted.sequence, vec![change(revision, data)])
+        .push_references(owner, accepted.sequence, vec![change(revision, data)], None)
         .await?;
     let [Rejected::Conflict(winner)] = stale.rejected.as_slice() else {
         panic!("stale write should return the winner");
@@ -231,6 +252,7 @@ async fn taskies_reference_writes_keep_exact_sequences_and_native_data(pool: PgP
             owner,
             accepted.sequence,
             vec![change(accepted.sequence, original)],
+            Some(task),
         )
         .await?;
     assert_eq!(unlinked.accepted.len(), 1);
@@ -246,6 +268,7 @@ async fn taskies_reference_writes_keep_exact_sequences_and_native_data(pool: PgP
             owner,
             unlinked.page.cursor,
             vec![change(unlinked.page.cursor, JsonValue::Null)],
+            Some(task),
         )
         .await?;
     let [Rejected::Conflict(tombstone)] = removed.rejected.as_slice() else {

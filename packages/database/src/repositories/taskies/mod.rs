@@ -116,13 +116,21 @@ impl TaskiesRepository for PgTaskiesPull {
         let rows = read_rows(&self.pool, owner, after, i64::from(MAX_PULL) + 1, &[], &[]).await?;
         page(after, rows)
     }
+    async fn pull_task(&self, owner: Uuid, after: i64, task: Uuid) -> DomainResult<PullPage> {
+        let after = cursor(after)?;
+        let mut rows = read_rows(&self.pool, owner, after, 1, &[], &[task]).await?;
+        rows.retain(|row| matches!(row.kind.as_str(), "task" | "subtask"));
+        page(after, rows)
+    }
+
     async fn push_references(
         &self,
         owner: Uuid,
         after: i64,
         push: Vec<ReferencePush>,
+        task: Option<Uuid>,
     ) -> DomainResult<SyncPage> {
-        self.write_references(owner, after, push).await
+        self.write_references(owner, after, push, task).await
     }
 }
 

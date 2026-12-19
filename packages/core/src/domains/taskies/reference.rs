@@ -1,7 +1,7 @@
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{Fields, PullPage, PullRecord};
+use crate::domains::taskies::{Fields, PullPage, PullRecord};
 use crate::{AppLink, AppLinks, LinkApp, LinkChange};
 
 pub const MAX_PUSH: usize = 20;
