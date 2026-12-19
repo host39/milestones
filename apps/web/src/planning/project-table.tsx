@@ -154,7 +154,6 @@ export function ProjectTable(props: Props) {
             </label>
           )}
           {rowGrip(task, index)}
-          {disclosure}
           {!editable ? (
             <strong>{task.title}</strong>
           ) : (
@@ -172,6 +171,7 @@ export function ProjectTable(props: Props) {
             <RowMoves index={index} total={tasks.length} step={step} />
           )}
           <InlineFieldButton task={task} editor={inline} disabled={busy} hidden={!editable} />
+          {disclosure}
         </div>
         <small className="capitalize">{task.priority}</small>
         <StatusPill status={taskStatus[task.status]} />
@@ -183,7 +183,7 @@ export function ProjectTable(props: Props) {
   }
 
   function renderRow(task: TaskDto, index: number) {
-    const showSubtasks = !selecting && expanded === task.id;
+    const showSubtasks = editable && expanded === task.id;
     const subtaskId = `table-subtasks-${task.id}`;
     const disclosure = (
       <button
@@ -199,7 +199,7 @@ export function ProjectTable(props: Props) {
     );
     return (
       <Fragment key={task.id}>
-        {renderTask(task, index, !selecting && disclosure)}
+        {renderTask(task, index, editable && disclosure)}
         {showSubtasks && <TableSubtasks id={subtaskId} parent={task} props={props} />}
       </Fragment>
     );

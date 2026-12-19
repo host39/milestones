@@ -163,12 +163,20 @@ for (const width of [1280, 390]) {
       name: "Edit Fields for Planning task 479",
       exact: true,
     });
+    const subtasks = page.getByRole("button", {
+      name: "Expand subtasks for Planning task 479",
+      exact: true,
+    });
     const next = page.getByRole("button", { name: "Planning task 480", exact: true });
     await far.focus();
     await page.keyboard.press("Tab");
     await expect(fields).toBeFocused();
     await page.keyboard.press("Tab");
+    await expect(subtasks).toBeFocused();
+    await page.keyboard.press("Tab");
     await expect(next).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(subtasks).toBeFocused();
     await page.keyboard.press("Shift+Tab");
     await expect(fields).toBeFocused();
     await page.keyboard.press("Shift+Tab");
