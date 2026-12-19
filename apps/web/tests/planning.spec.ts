@@ -1396,6 +1396,24 @@ test("prints the active Roadmap timeline without editing controls", async ({ pag
   await expect(page.getByRole("heading", { name: "Roadmap" })).toBeHidden();
 });
 
+test("shows Roadmap project dates and falls back to the scheduled task span", async ({ page }) => {
+  await schedule(page);
+  await page.goto(roadmap);
+  await expect(page.getByRole("img", { name: "Project schedule, 14 Dec to 19 Dec" })).toBeVisible();
+  await expect(page.getByRole("img", { name: /^Project end,/ })).toHaveCount(0);
+
+  const datedProject = { ...project, start: "2026-12-09", end: "2026-12-23" };
+  await page.route("**/web/api/v1/projects?*", (route) =>
+    route.fulfill(list(route.request().url().includes("archived=true") ? [] : [datedProject]))
+  );
+  await page.reload();
+  await expect(page.getByRole("img", { name: "Project schedule, 9 Dec to 23 Dec" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Project end, 23 Dec" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /^Open Book train, 14 Dec to 19 Dec/ })
+  ).toBeVisible();
+});
+
 test("the authenticated Roadmap saves moves and both edges and reloads the table", async ({
   page,
 }) => {

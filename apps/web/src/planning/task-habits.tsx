@@ -409,6 +409,10 @@ function Summary({
       {result ? (
         <dl className="detail-fields">
           <div>
+            <dt>Next Occurrence</dt>
+            <dd>{result.nextOccurrence ?? "None Scheduled"}</dd>
+          </div>
+          <div>
             <dt>Total Completions</dt>
             <dd>{result.totalCompletions}</dd>
           </div>
