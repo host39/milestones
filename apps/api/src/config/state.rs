@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use milestones_core::domains::taskies::PullRepository;
+use milestones_core::domains::taskies::TaskiesRepository;
 use milestones_core::{
     ChangeRepository, DependencyService, FieldService, GoalService, LabelService, ProjectService,
     SearchService, ViewService, WorkService,
@@ -27,7 +27,7 @@ pub struct AppState {
     pub labels: Arc<LabelService>,
     pub projects: Arc<ProjectService>,
     pub search: Arc<SearchService>,
-    pub(crate) taskies: Arc<dyn PullRepository>,
+    pub(crate) taskies: Arc<dyn TaskiesRepository>,
     pub views: Arc<ViewService>,
     pub work: Arc<WorkService>,
 }

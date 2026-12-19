@@ -1,12 +1,14 @@
 //! The work revision covers its ordered references. Reads use one snapshot,
 //! and writers hold the owner, project, parent and item locks until commit.
-use milestones_core::{AppLink, AppLinks, DomainError, DomainResult, Record, WorkScope};
+use milestones_core::{
+    AppLink, AppLinks, DomainError, DomainResult, Edit, LinkChange, Record, WorkScope,
+};
 use sqlx::{Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::PgWorkRepository;
 use crate::repositories::activity::activity_error;
-use crate::repositories::record::{HeaderRow, stale};
+use crate::repositories::record::{HeaderRow, stale, validate_save};
 use crate::repositories::work::{kind, sql};
 use crate::repositories::work_scope::scoped;
 
@@ -63,7 +65,44 @@ impl PgWorkRepository {
         Ok(links)
     }
 
-    pub(super) async fn save_links(
+    /// The caller has already taken the exclusive owner write lock.
+    pub(in crate::repositories) async fn apply_peer_reference(
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        scope: WorkScope,
+        links: AppLinks,
+        change: LinkChange,
+    ) -> DomainResult<()> {
+        let record = Self::link_target(tx, owner, scope, sql::LINK_TARGET).await?;
+        let now = jiff::Timestamp::from_microsecond(jiff::Timestamp::now().as_microsecond())
+            .map_err(|error| DomainError::internal("database.work.links.clock.invalid", error))?;
+        let edit = Edit {
+            owner,
+            id: scope.item_id,
+            expected_revision: record.revision(),
+            at: now.max(record.updated_at()),
+        };
+        Self::apply_reference(tx, scope, record, links, edit, change).await?;
+        Ok(())
+    }
+
+    pub(super) async fn apply_reference(
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkScope,
+        record: Record,
+        links: AppLinks,
+        edit: Edit,
+        change: LinkChange,
+    ) -> DomainResult<i64> {
+        let (next, links) = links.apply(record, edit, change)?;
+        if next.revision() != record.revision() {
+            validate_save(edit, &next, "work item")?;
+            Self::save_links(tx, scope, &next, &links).await?;
+        }
+        Ok(next.revision())
+    }
+
+    async fn save_links(
         tx: &mut Transaction<'_, Postgres>,
         scope: WorkScope,
         next: &Record,

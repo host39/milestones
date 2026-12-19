@@ -433,13 +433,9 @@ impl WorkRepository for PgWorkRepository {
         };
         let record = Self::link_target(&mut tx, edit.owner, scope, Self::LOCK_LINK_TARGET).await?;
         let links = Self::load_links(&mut tx, edit.owner, edit.id).await?;
-        let (next, links) = links.apply(record, edit, change)?;
-        if next.revision() != record.revision() {
-            validate_save(edit, &next, "work item")?;
-            Self::save_links(&mut tx, scope, &next, &links).await?;
-        }
+        let revision = Self::apply_reference(&mut tx, scope, record, links, edit, change).await?;
         tx.commit().await.map_err(links::failed)?;
-        Ok(next.revision())
+        Ok(revision)
     }
 
     async fn activity(

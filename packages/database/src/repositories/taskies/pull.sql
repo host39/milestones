@@ -5,12 +5,16 @@ WITH changed AS (
   FROM record_changes c JOIN records r USING (owner_id, id, kind)
   WHERE c.owner_id = $1 AND c.seq > $2
     AND c.kind IN ('project', 'task', 'subtask', 'label')
+    AND (cardinality($5::uuid[]) = 0 OR c.id = ANY($5))
+    AND NOT c.id = ANY($4::uuid[])
   UNION ALL
   SELECT a.work_id, a.work_kind, c.seq, r.updated_at
   FROM record_changes c
   JOIN label_assignments a USING (owner_id, id, kind)
   JOIN records r USING (owner_id, id, kind)
   WHERE c.owner_id = $1 AND c.seq > $2 AND c.kind = 'label_assignment'
+    AND (cardinality($5::uuid[]) = 0 OR a.work_id = ANY($5))
+    AND NOT a.work_id = ANY($4::uuid[])
 ), page AS (
   SELECT id, kind, max(seq) AS seq, max(updated_at) AS changed_at
   FROM changed
@@ -25,7 +29,7 @@ SELECT r.id, r.kind, page.seq, r.created_at, greatest(r.updated_at, page.changed
        CASE WHEN w.status = 'done' THEN coalesce(
          (SELECT max(a.occurred_at) FROM record_activity a
           WHERE a.owner_id = r.owner_id AND a.record_id = r.id AND a.status),
-         r.updated_at
+         r.created_at
        ) END AS completed_at,
        ARRAY(SELECT a.label_id
              FROM label_assignments a

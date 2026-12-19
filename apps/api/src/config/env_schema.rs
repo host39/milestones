@@ -23,6 +23,7 @@ pub struct AppConfig {
     pub web_origin: Option<WebOrigin>,
     pub auto_migrate: bool,
     pub taskies_links_enabled: bool,
+    pub taskies_reference_writes_enabled: bool,
     pub db: DbConfig,
 }
 
@@ -36,6 +37,8 @@ impl AppConfig {
         let port = parser.parse_or::<u16>("PORT", 3000);
         let auto_migrate = parser.parse_or("AUTO_MIGRATE", true);
         let taskies_links_enabled = parser.parse_or("TASKIES_LINKS_ENABLED", false);
+        let taskies_reference_writes_enabled =
+            parser.parse_or("TASKIES_REFERENCE_WRITES_ENABLED", false);
         let log_level = parser.parse_or("LOG_LEVEL", LogLevel::Info);
         let cors_allowed_origins =
             parser
@@ -104,6 +107,7 @@ impl AppConfig {
             web_origin,
             auto_migrate,
             taskies_links_enabled,
+            taskies_reference_writes_enabled,
             db: DbConfig::parse(env)?,
         })
     }
@@ -135,6 +139,7 @@ mod tests {
         assert_eq!(config.port, 3000);
         assert!(config.auto_migrate);
         assert!(!config.taskies_links_enabled);
+        assert!(!config.taskies_reference_writes_enabled);
         assert_eq!(config.log_level, LogLevel::Info);
         assert!(config.cors_allowed_origins.is_empty());
         assert_eq!(config.audit_retention_days, 90);
