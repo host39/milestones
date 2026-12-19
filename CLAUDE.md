@@ -1,5 +1,7 @@
 # CLAUDE.md
 
+Before starting a substantial task, check the current [DotMCP development working agreement](https://github.com/atb00ker/dotmcp/blob/main/development/CLAUDE.md) and its linked rules and skills on the default branch. Follow the guidance relevant to the task alongside the user’s latest instructions and this repository’s instructions. If DotMCP is unavailable, use the owner’s reviewed brief and local guidance, and report the access limitation.
+
 Start with the [DotMCP development working agreement](https://github.com/atb00ker/dotmcp/blob/main/development/CLAUDE.md) and follow the linked guidance for the current task. If access is unavailable, use the owner's reviewed brief and the local instructions below.
 
 Milestones uses an axum API and one Rsbuild/React workspace across the browser and the Tauri 2 desktop, Android, and iOS shells. The initial workspace uses local sample data. The API exposes health checks.
