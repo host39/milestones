@@ -1,14 +1,16 @@
-//! Read-only projection of the owner's planning data in the Taskies sync format.
+//! Owner-scoped planning projection and optional reciprocal reference writes.
 
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, StatusCode};
 use axum::{Extension, Json};
 use milestones_contracts::ErrorResponse;
-use milestones_core::Priority;
-use milestones_core::domains::taskies::{Fields, Kind, PullPage, PullRecord, cursor};
+use milestones_core::DomainError;
+use milestones_core::domains::taskies::{
+    Accepted, Kind, MAX_SEQUENCE, PullPage, PullRecord, ReferencePush, Rejected, SyncPage, cursor,
+};
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
@@ -52,20 +54,111 @@ async fn capability(
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct PullRequest {
+struct SyncRequest {
     #[serde(default)]
     cursor: i64,
     #[serde(default)]
-    push: Vec<Value>,
+    push: Vec<WirePush>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct WirePush {
+    kind: String,
+    id: String,
+    base: Option<i64>,
+    data: Value,
+    updated_at: i64,
+}
+
+impl TryFrom<WirePush> for ReferencePush {
+    type Error = DomainError;
+
+    fn try_from(push: WirePush) -> Result<Self, DomainError> {
+        if push.id.is_empty()
+            || push.id.len() > 200
+            || push.kind.is_empty()
+            || push.kind.len() > 40
+            || !(-MAX_SEQUENCE..=MAX_SEQUENCE).contains(&push.updated_at)
+            || push.base.is_some_and(|base| cursor(base).is_err())
+        {
+            return Err(DomainError::validation(
+                "Use a valid sync change identity and revision.",
+            ));
+        }
+        Ok(Self {
+            kind: push.kind,
+            id: push.id,
+            base: push.base,
+            data: push.data,
+        })
+    }
 }
 
 #[derive(Serialize, ToSchema)]
-struct PullResponse {
+struct SyncResponse {
     cursor: i64,
-    accepted: Vec<Value>,
-    rejected: Vec<Value>,
+    accepted: Vec<WireAccepted>,
+    rejected: Vec<WireRejected>,
     pull: Vec<WireRecord>,
     more: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+struct WireAccepted {
+    kind: &'static str,
+    id: Uuid,
+    seq: i64,
+}
+
+impl From<Accepted> for WireAccepted {
+    fn from(value: Accepted) -> Self {
+        Self {
+            kind: "tasks",
+            id: value.id,
+            seq: value.sequence,
+        }
+    }
+}
+
+#[derive(Serialize, ToSchema)]
+struct WireRejected {
+    kind: String,
+    id: String,
+    reason: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current: Option<WireVersion>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct WireVersion {
+    data: Option<Value>,
+    seq: i64,
+    updated_at: i64,
+}
+
+impl From<Rejected> for WireRejected {
+    fn from(value: Rejected) -> Self {
+        match value {
+            Rejected::Invalid { kind, id } => Self {
+                kind,
+                id,
+                reason: "invalid",
+                current: None,
+            },
+            Rejected::Conflict(record) => Self {
+                kind: "tasks".into(),
+                id: record.id.to_string(),
+                reason: "conflict",
+                current: Some(WireVersion {
+                    data: record.data(),
+                    seq: record.sequence,
+                    updated_at: record.updated_at,
+                }),
+            },
+        }
+    }
 }
 
 #[derive(Serialize, ToSchema)]
@@ -78,7 +171,7 @@ struct WireRecord {
     updated_at: i64,
 }
 
-impl From<PullPage> for PullResponse {
+impl From<PullPage> for SyncResponse {
     fn from(page: PullPage) -> Self {
         Self {
             cursor: page.cursor,
@@ -90,6 +183,24 @@ impl From<PullPage> for PullResponse {
     }
 }
 
+impl From<SyncPage> for SyncResponse {
+    fn from(result: SyncPage) -> Self {
+        Self {
+            accepted: result
+                .accepted
+                .into_iter()
+                .map(WireAccepted::from)
+                .collect(),
+            rejected: result
+                .rejected
+                .into_iter()
+                .map(WireRejected::from)
+                .collect(),
+            ..result.page.into()
+        }
+    }
+}
+
 impl From<PullRecord> for WireRecord {
     fn from(record: PullRecord) -> Self {
         let kind = match record.kind {
@@ -97,9 +208,7 @@ impl From<PullRecord> for WireRecord {
             Kind::Task => "tasks",
             Kind::Label => "labels",
         };
-        let data = record
-            .fields
-            .map(|fields| record_data(&record.id, record.created_at, record.updated_at, fields));
+        let data = record.data();
         Self {
             kind,
             id: record.id,
@@ -110,74 +219,22 @@ impl From<PullRecord> for WireRecord {
     }
 }
 
-fn record_data(id: &Uuid, created_at: i64, updated_at: i64, fields: Fields) -> Value {
-    match fields {
-        Fields::Project { title } => json!({
-            "id": id, "name": title, "parentId": null, "color": "", "inbox": false,
-            "order": 0, "createdAt": created_at, "updatedAt": updated_at
-        }),
-        Fields::Label { name } => json!({
-            "id": id, "name": name, "color": "", "order": 0,
-            "createdAt": created_at, "updatedAt": updated_at
-        }),
-        Fields::Task {
-            project,
-            parent,
-            title,
-            notes,
-            start,
-            due,
-            priority,
-            completed_at,
-            order,
-            labels,
-            links,
-        } => {
-            let priority = match priority {
-                Priority::Urgent => 1,
-                Priority::High => 2,
-                Priority::Medium => 3,
-                Priority::Low => 4,
-            };
-            let links: Vec<_> = links
-                .as_slice()
-                .iter()
-                .map(|link| {
-                    json!({
-                        "app": link.app().as_str(), "server": link.server(), "id": link.id()
-                    })
-                })
-                .collect();
-            json!({
-                "id": id, "projectId": project, "parentId": parent, "sectionId": null,
-                "title": title, "notes": notes, "start": day(start), "due": day(due),
-                "priority": priority, "completedAt": completed_at, "order": order, "labels": labels,
-                "createdAt": created_at, "updatedAt": updated_at, "links": links
-            })
-        }
-    }
-}
-
-fn day(date: Option<String>) -> Option<Value> {
-    date.map(|date| json!({ "date": date, "time": null }))
-}
-
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(pull))
 }
 
 #[utoipa::path(
     post, path = "/api/v1/sync", tag = "integrations",
-    operation_id = "pullTaskiesPlanning",
+    operation_id = "syncTaskiesPlanning",
     security(("bearerAuth" = [])),
     params(("X-Taskies-Link" = String, Header, description = "Set to 1 on every peer request")),
-    request_body = PullRequest,
+    request_body = SyncRequest,
     responses(
-        (status = 200, description = "Taskies-format owner-scoped planning records", body = PullResponse),
+        (status = 200, description = "Taskies-format owner-scoped planning records", body = SyncResponse),
         (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
         (status = 403, description = "Taskies links are disabled or the marker is missing", body = ErrorResponse),
-        (status = 422, description = "This projection is read-only", body = ErrorResponse),
+        (status = 422, description = "Taskies reference writes are not enabled", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse)
     )
 )]
@@ -186,16 +243,25 @@ async fn pull(
     caller: Caller,
     browser: Option<Extension<BrowserRequest>>,
     headers: HeaderMap,
-    JsonBody(request): JsonBody<PullRequest>,
-) -> Result<Json<PullResponse>, HttpError> {
+    JsonBody(request): JsonBody<SyncRequest>,
+) -> Result<Json<SyncResponse>, HttpError> {
     gate(
         state.config.taskies_links_enabled,
         browser.is_some(),
         &headers,
     )?;
-    let after = request.after()?;
-    let page = state.taskies.pull(caller.user_id, after).await?;
-    Ok(Json(page.into()))
+    let after = cursor(request.cursor)?;
+    if request.push.is_empty() {
+        return Ok(Json(
+            state.taskies.pull(caller.user_id, after).await?.into(),
+        ));
+    }
+    let writes = request.writes(state.config.taskies_reference_writes_enabled)?;
+    let result = state
+        .taskies
+        .push_references(caller.user_id, after, writes)
+        .await?;
+    Ok(Json(result.into()))
 }
 
 fn gate(enabled: bool, browser: bool, headers: &HeaderMap) -> Result<(), HttpError> {
@@ -213,16 +279,20 @@ fn disabled() -> HttpError {
     }
 }
 
-impl PullRequest {
-    fn after(self) -> Result<i64, HttpError> {
-        if !self.push.is_empty() {
+impl SyncRequest {
+    fn writes(self, enabled: bool) -> Result<Vec<ReferencePush>, HttpError> {
+        if !enabled {
             return Err(HttpError::Status {
                 status: StatusCode::UNPROCESSABLE_ENTITY,
-                message: "This server currently supports pulling Milestones records only.",
+                message: "Taskies reference writes are disabled on this server.",
                 code: "TASKIES_LINK_READ_ONLY",
             });
         }
-        Ok(cursor(self.cursor)?)
+        Ok(self
+            .push
+            .into_iter()
+            .map(ReferencePush::try_from)
+            .collect::<Result<_, _>>()?)
     }
 }
 

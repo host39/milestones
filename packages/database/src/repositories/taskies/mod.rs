@@ -1,11 +1,14 @@
 use async_trait::async_trait;
 use milestones_core::domains::taskies::{
-    Fields, Kind, MAX_PULL, PullPage, PullRecord, PullRepository, cursor,
+    Fields, Kind, MAX_PULL, PullPage, PullRecord, ReferencePush, SyncPage, TaskiesRepository,
+    cursor,
 };
 use milestones_core::{AppLink, AppLinks, DomainError, DomainResult, Priority};
-use sqlx::PgPool;
 use sqlx::types::Json;
+use sqlx::{Executor, PgPool, Postgres};
 use uuid::Uuid;
+
+mod push;
 
 const PULL: &str = include_str!("pull.sql");
 
@@ -107,27 +110,52 @@ impl PgTaskiesPull {
 }
 
 #[async_trait]
-impl PullRepository for PgTaskiesPull {
+impl TaskiesRepository for PgTaskiesPull {
     async fn pull(&self, owner: Uuid, after: i64) -> DomainResult<PullPage> {
         let after = cursor(after)?;
-        let mut rows = sqlx::query_as::<_, Row>(PULL)
-            .bind(owner)
-            .bind(after)
-            .bind(i64::from(MAX_PULL) + 1)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|error| DomainError::internal("database.taskies.pull.failed", error))?;
-        let more = rows.len() > MAX_PULL as usize;
-        rows.truncate(MAX_PULL as usize);
-        let cursor = rows.last().map_or(after, |row| row.seq);
-        let records = rows
-            .into_iter()
-            .map(Row::record)
-            .collect::<DomainResult<_>>()?;
-        Ok(PullPage {
-            cursor,
-            records,
-            more,
-        })
+        let rows = read_rows(&self.pool, owner, after, i64::from(MAX_PULL) + 1, &[], &[]).await?;
+        page(after, rows)
     }
+    async fn push_references(
+        &self,
+        owner: Uuid,
+        after: i64,
+        push: Vec<ReferencePush>,
+    ) -> DomainResult<SyncPage> {
+        self.write_references(owner, after, push).await
+    }
+}
+
+async fn read_rows<'a>(
+    db: impl Executor<'a, Database = Postgres>,
+    owner: Uuid,
+    after: i64,
+    limit: i64,
+    excluded: &[Uuid],
+    only: &[Uuid],
+) -> DomainResult<Vec<Row>> {
+    sqlx::query_as::<_, Row>(PULL)
+        .bind(owner)
+        .bind(after)
+        .bind(limit)
+        .bind(excluded)
+        .bind(only)
+        .fetch_all(db)
+        .await
+        .map_err(|error| DomainError::internal("database.taskies.pull.failed", error))
+}
+
+fn page(after: i64, mut rows: Vec<Row>) -> DomainResult<PullPage> {
+    let more = rows.len() > MAX_PULL as usize;
+    rows.truncate(MAX_PULL as usize);
+    let cursor = rows.last().map_or(after, |row| row.seq);
+    let records = rows
+        .into_iter()
+        .map(Row::record)
+        .collect::<DomainResult<_>>()?;
+    Ok(PullPage {
+        cursor,
+        records,
+        more,
+    })
 }

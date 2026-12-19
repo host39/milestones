@@ -1,6 +1,6 @@
 mod common;
 
-use milestones_core::domains::taskies::{Fields, Kind, MAX_PULL, PullRepository};
+use milestones_core::domains::taskies::{Fields, Kind, MAX_PULL, TaskiesRepository};
 use milestones_database::repositories::PgTaskiesPull;
 use sqlx::{PgPool, query};
 use uuid::Uuid;
@@ -108,5 +108,157 @@ async fn taskies_pull_pages_only_owner_records_and_tracks_assignment_changes(
     assert_eq!(last.records.len(), 1);
     assert!(last.records[0].sequence > next.cursor);
     assert!(pull.pull(owner, last.cursor).await?.records.is_empty());
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn taskies_reference_writes_keep_exact_sequences_and_native_data(pool: PgPool) -> TestResult {
+    use milestones_core::domains::taskies::{ReferencePush, Rejected};
+    use sqlx::types::JsonValue;
+
+    let (owner, other) = owners(&pool).await?;
+    let project = record(&pool, owner, "project").await?;
+    query("INSERT INTO projects (owner_id, id, title) VALUES ($1, $2, 'Project')")
+        .bind(owner)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    let task = record(&pool, owner, "task").await?;
+    query(
+        "INSERT INTO work_items (owner_id, id, project_id, kind, title, title_key, estimate_points)
+           VALUES ($1, $2, $3, 'task', 'Follow up', 'follow up', 5)",
+    )
+    .bind(owner)
+    .bind(task)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    query("INSERT INTO work_links (owner_id, project_id, work_id, kind, position, app, server, remote_id)
+           VALUES ($1, $2, $3, 'task', 0, 'habits', 'https://habits.example.com', 'walk')")
+        .bind(owner).bind(project).bind(task).execute(&pool).await?;
+    let repo = PgTaskiesPull::new(pool.clone());
+    let initial = repo.pull(owner, 0).await?;
+    let wire = initial.records.iter().find(|row| row.id == task).unwrap();
+    let mut data = wire.data().unwrap();
+    let original = data.clone();
+    let reference = JsonValue::Object(
+        [
+            ("app", "taskies"),
+            ("server", "https://taskies.example.com"),
+            ("id", "task-1"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), JsonValue::from(value)))
+        .collect(),
+    );
+    data["links"]
+        .as_array_mut()
+        .unwrap()
+        .push(reference.clone());
+    let revision = wire.sequence;
+    let change = |base, data| ReferencePush {
+        kind: "tasks".into(),
+        id: task.to_string(),
+        base: Some(base),
+        data,
+    };
+
+    let foreign = repo
+        .push_references(other, 0, vec![change(revision, data.clone())])
+        .await?;
+    assert!(matches!(
+        foreign.rejected.as_slice(),
+        [Rejected::Invalid { .. }]
+    ));
+    assert!(foreign.accepted.is_empty() && foreign.page.records.is_empty());
+
+    let mut unsupported = data.clone();
+    unsupported["title"] = JsonValue::from("Overwrite native title");
+    let invalid = repo
+        .push_references(owner, initial.cursor, vec![change(revision, unsupported)])
+        .await?;
+    assert!(matches!(
+        invalid.rejected.as_slice(),
+        [Rejected::Invalid { .. }]
+    ));
+    assert!(invalid.accepted.is_empty());
+
+    let tombstones = (0..=MAX_PULL).map(|_| Uuid::now_v7()).collect::<Vec<_>>();
+    query(
+        "INSERT INTO records (owner_id, id, kind, created_at, updated_at, deleted_at)
+           SELECT $1, id, 'label', 0, 1000, 1000 FROM unnest($2::uuid[]) id",
+    )
+    .bind(owner)
+    .bind(&tombstones)
+    .execute(&pool)
+    .await?;
+    let update = repo
+        .push_references(owner, 0, vec![change(revision, data.clone())])
+        .await?;
+    assert!(update.rejected.is_empty());
+    let [accepted] = update.accepted.as_slice() else {
+        panic!("expected one reciprocal reference edit");
+    };
+    assert_eq!(accepted.id, task);
+    assert!(update.page.more && accepted.sequence > update.page.cursor);
+    assert!(update.page.records.iter().all(|row| row.id != task));
+
+    let (title, estimate, total): (String, f64, i64) = sqlx::query_as(
+        "SELECT w.title, w.estimate_points, count(l.*) FROM work_items w
+          JOIN work_links l ON l.owner_id = w.owner_id AND l.work_id = w.id
+          WHERE w.owner_id = $1 AND w.id = $2 GROUP BY w.title, w.estimate_points",
+    )
+    .bind(owner)
+    .bind(task)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((title.as_str(), estimate, total), ("Follow up", 5.0, 2));
+
+    let stale = repo
+        .push_references(owner, accepted.sequence, vec![change(revision, data)])
+        .await?;
+    let [Rejected::Conflict(winner)] = stale.rejected.as_slice() else {
+        panic!("stale write should return the winner");
+    };
+    assert_eq!(winner.sequence, accepted.sequence);
+    assert_eq!(winner.data().unwrap()["links"][1], reference);
+    assert!(stale.accepted.is_empty());
+
+    // Removal preserves the unrelated Habits reference and assignment data.
+    let unlinked = repo
+        .push_references(
+            owner,
+            accepted.sequence,
+            vec![change(accepted.sequence, original)],
+        )
+        .await?;
+    assert_eq!(unlinked.accepted.len(), 1);
+    assert!(unlinked.page.records.is_empty());
+    assert_eq!(unlinked.page.cursor, unlinked.accepted[0].sequence);
+
+    query("UPDATE records SET revision=revision+1, deleted_at=updated_at WHERE id=$1")
+        .bind(task)
+        .execute(&pool)
+        .await?;
+    let removed = repo
+        .push_references(
+            owner,
+            unlinked.page.cursor,
+            vec![change(unlinked.page.cursor, JsonValue::Null)],
+        )
+        .await?;
+    let [Rejected::Conflict(tombstone)] = removed.rejected.as_slice() else {
+        panic!("deleted work should return its tombstone");
+    };
+    assert!(tombstone.fields.is_none());
+    assert!(removed.accepted.is_empty());
+    assert!(
+        removed
+            .page
+            .records
+            .iter()
+            .any(|row| row.id == task && row.fields.is_none())
+    );
     Ok(())
 }

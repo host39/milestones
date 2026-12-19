@@ -1,9 +1,13 @@
 //! The owner-scoped projection of Milestones records for a Taskies peer.
 
 use async_trait::async_trait;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{AppLinks, DomainError, DomainResult, Priority};
+
+mod reference;
+pub use reference::{Accepted, MAX_PUSH, ReferencePush, Rejected, SyncPage};
 
 pub const MAX_PULL: u32 = 100;
 pub const MAX_SEQUENCE: i64 = (1_i64 << 53) - 1;
@@ -23,6 +27,14 @@ pub struct PullRecord {
     pub created_at: i64,
     pub updated_at: i64,
     pub fields: Option<Fields>,
+}
+
+impl PullRecord {
+    pub fn data(&self) -> Option<Value> {
+        self.fields
+            .as_ref()
+            .map(|fields| record_data(&self.id, self.created_at, self.updated_at, fields))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,6 +78,66 @@ pub fn cursor(value: i64) -> DomainResult<i64> {
 }
 
 #[async_trait]
-pub trait PullRepository: Send + Sync {
+pub trait TaskiesRepository: Send + Sync {
     async fn pull(&self, owner: Uuid, after: i64) -> DomainResult<PullPage>;
+
+    async fn push_references(
+        &self,
+        owner: Uuid,
+        after: i64,
+        push: Vec<ReferencePush>,
+    ) -> DomainResult<SyncPage>;
+}
+
+fn record_data(id: &Uuid, created_at: i64, updated_at: i64, fields: &Fields) -> Value {
+    let id = id.to_string();
+    match fields {
+        Fields::Project { title } => json!({
+            "id": id, "name": title, "parentId": null, "color": "", "inbox": false,
+            "order": 0, "createdAt": created_at, "updatedAt": updated_at
+        }),
+        Fields::Label { name } => json!({
+            "id": id, "name": name, "color": "", "order": 0,
+            "createdAt": created_at, "updatedAt": updated_at
+        }),
+        Fields::Task {
+            project,
+            parent,
+            title,
+            notes,
+            start,
+            due,
+            priority,
+            completed_at,
+            order,
+            labels,
+            links,
+        } => {
+            let priority = match priority {
+                Priority::Urgent => 1,
+                Priority::High => 2,
+                Priority::Medium => 3,
+                Priority::Low => 4,
+            };
+            let links: Vec<_> = links
+                .as_slice()
+                .iter()
+                .map(|link| {
+                    json!({
+                        "app": link.app().as_str(), "server": link.server(), "id": link.id()
+                    })
+                })
+                .collect();
+            json!({
+                "id": id, "projectId": project.to_string(), "parentId": parent.as_ref().map(Uuid::to_string), "sectionId": null,
+                "title": title, "notes": notes, "start": day(start.as_deref()), "due": day(due.as_deref()),
+                "priority": priority, "completedAt": completed_at, "order": order, "labels": labels.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+                "createdAt": created_at, "updatedAt": updated_at, "links": links
+            })
+        }
+    }
+}
+
+fn day(date: Option<&str>) -> Option<Value> {
+    date.map(|date| json!({ "date": date, "time": null }))
 }

@@ -3,7 +3,9 @@ use super::*;
 use axum::body::Body;
 use axum::http::{HeaderValue, Request};
 use axum::response::IntoResponse;
-use milestones_core::AppLinks;
+use milestones_core::domains::taskies::Fields;
+use milestones_core::{AppLinks, Priority};
+use serde_json::json;
 
 use crate::helpers::testing::{app_with, config, get, send};
 
@@ -61,23 +63,27 @@ async fn marked_requests_still_require_a_session() {
 }
 
 #[test]
-fn requires_safe_cursors_and_refuses_any_push() {
-    for invalid in [-1, 1 << 53] {
-        let request = PullRequest {
-            cursor: invalid,
-            push: Vec::new(),
-        };
-        assert_eq!(
-            request.after().unwrap_err().into_response().status(),
-            StatusCode::BAD_REQUEST
-        );
-    }
-    let request = PullRequest {
+fn preview_refuses_writes_and_requires_safe_change_revisions() {
+    let request = SyncRequest {
         cursor: 0,
-        push: vec![json!(null)],
+        push: vec![WirePush {
+            kind: "tasks".into(),
+            id: "one".into(),
+            base: Some(1 << 53),
+            data: Value::Null,
+            updated_at: 1,
+        }],
     };
     assert_eq!(
-        request.after().unwrap_err().into_response().status(),
+        request.writes(true).unwrap_err().into_response().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let request = SyncRequest {
+        cursor: 0,
+        push: vec![],
+    };
+    assert_eq!(
+        request.writes(false).unwrap_err().into_response().status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
 }
@@ -88,7 +94,7 @@ fn serializes_taskies_calendar_dates_parent_and_tombstone() {
     let parent = Uuid::from_u128(2);
     let task = Uuid::from_u128(3);
     let label = Uuid::from_u128(4);
-    let reply: PullResponse = PullPage {
+    let reply: SyncResponse = PullPage {
         cursor: 31,
         records: vec![
             PullRecord {
