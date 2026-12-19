@@ -1,4 +1,5 @@
 import { createTaskRequestSchema, type TaskDto } from "@milestones/contracts";
+import { ApiError } from "@web/api/errors";
 import { readSubtasks, unauthorized } from "@web/planning/data";
 import { taskStatus } from "@web/planning/lists";
 import { StatusPill } from "@web/workspace/controls";
@@ -15,33 +16,10 @@ type Props = {
 };
 
 export function Subtasks({ parent, online, open, locked, expire, edit, create }: Props) {
-  const [snapshot, setSnapshot] = useState<{
-    parent: TaskDto;
-    attempt: number;
-    rows: TaskDto[] | "failed";
-  }>();
-  const [attempt, setAttempt] = useState(0);
+  const { rows, retry } = useSubtaskRows({ parent, online, open, expire });
   const [title, setTitle] = useState("");
   const [invalid, setInvalid] = useState(false);
-  const rows =
-    snapshot?.parent === parent && snapshot.attempt === attempt ? snapshot.rows : undefined;
   const disabled = locked || !rows || rows === "failed";
-
-  useEffect(() => {
-    if (!online || !open) return;
-    const request = new AbortController();
-    void readSubtasks(parent, request.signal).then(
-      (rows) => {
-        if (!request.signal.aborted) setSnapshot({ parent, attempt, rows });
-      },
-      (error: unknown) => {
-        if (request.signal.aborted) return;
-        if (unauthorized(error)) expire();
-        else setSnapshot({ parent, attempt, rows: "failed" });
-      }
-    );
-    return () => request.abort();
-  }, [attempt, expire, online, open, parent]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -60,7 +38,7 @@ export function Subtasks({ parent, online, open, locked, expire, edit, create }:
         online={online}
         disabled={disabled || Boolean(title)}
         edit={edit}
-        retry={() => setAttempt((attempt) => attempt + 1)}
+        retry={retry}
       />
       <form onSubmit={submit}>
         <label>
@@ -84,7 +62,49 @@ export function Subtasks({ parent, online, open, locked, expire, edit, create }:
   );
 }
 
-function SubtaskRows({
+export function useSubtaskRows({
+  parent,
+  online,
+  open,
+  expire,
+  owner,
+}: Pick<Props, "parent" | "online" | "open" | "expire"> & { owner?: string }) {
+  const [snapshot, setSnapshot] = useState<{
+    parent: TaskDto;
+    owner?: string;
+    attempt: number;
+    rows: TaskDto[] | "failed";
+  }>();
+  const [attempt, setAttempt] = useState(0);
+  const rows =
+    online &&
+    snapshot?.parent === parent &&
+    snapshot.owner === owner &&
+    snapshot.attempt === attempt
+      ? snapshot.rows
+      : undefined;
+
+  useEffect(() => {
+    if (!online || !open) return;
+    const request = new AbortController();
+    void readSubtasks(parent, request.signal, owner).then(
+      (rows) => {
+        if (!request.signal.aborted) setSnapshot({ parent, owner, attempt, rows });
+      },
+      (error: unknown) => {
+        if (request.signal.aborted) return;
+        if (unauthorized(error) || (error instanceof ApiError && error.code === "ACCOUNT_CHANGED"))
+          expire();
+        else setSnapshot({ parent, owner, attempt, rows: "failed" });
+      }
+    );
+    return () => request.abort();
+  }, [attempt, expire, online, open, owner, parent]);
+
+  return { rows, retry: () => setAttempt((attempt) => attempt + 1) };
+}
+
+export function SubtaskRows({
   rows,
   online,
   disabled,

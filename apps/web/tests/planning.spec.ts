@@ -110,6 +110,42 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+test("Table opens subtasks on demand, retries a failed read, and opens the existing editor", async ({
+  page,
+}) => {
+  const child: TaskDto = {
+    ...task,
+    id: "01994860-38b2-7123-8316-78234be12234",
+    parentTaskId: task.id,
+    title: "Compare train times",
+  };
+  let requests = 0;
+  await page.route(viewTasksPath, (route) => route.fulfill(taskList([task])));
+  await page.route(`${projectPath}/tasks/${task.id}/subtasks?*`, (route) => {
+    expect(route.request().headers()["x-milestones-owner"]).toBe(user.id);
+    requests++;
+    return route.fulfill(requests === 1 ? { status: 500 } : list([child]));
+  });
+  await page.goto(view);
+  const expand = button(page, `Expand subtasks for ${task.title}`);
+  await expect(expand).toBeVisible();
+  expect(requests).toBe(0);
+  await expand.press("Enter");
+  await expect(page.getByText("Couldn’t load subtasks.")).toBeVisible();
+  await button(page, "Retry Subtasks").click();
+  const subtasks = page.getByRole("list", { name: "Subtask List" });
+  const taskButton = subtasks.getByRole("button", { name: child.title });
+  await expect(taskButton).toBeEnabled();
+  expect(requests).toBe(2);
+  await taskButton.click();
+  const editor = page.getByRole("dialog", { name: "Subtask Details" });
+  await expect(editor.getByLabel("Task title")).toHaveValue(child.title);
+  await editor.getByRole("button", { name: "Cancel" }).click();
+  await button(page, `Collapse subtasks for ${task.title}`).click();
+  await expect(subtasks).toHaveCount(0);
+  await expect(expand).toHaveAttribute("aria-expanded", "false");
+});
+
 test("searches the whole signed-in workspace and opens an exact task", async ({ page }) => {
   const scope = { ...owner, ETag: '"12"' };
   const { id, projectId, title, revision } = task;

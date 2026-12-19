@@ -470,6 +470,10 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .project-table .task-cell { flex-wrap: wrap; gap: 0.25rem; }
 .project-table .task-name { flex: 1; min-width: 0; }
 .project-table .task-cell > strong { min-width: 0; overflow-wrap: anywhere; }
+.table-subtask-toggle svg { transform: rotate(-90deg); }
+.table-subtask-toggle[aria-expanded="true"] svg { transform: none; }
+.table-subtasks { padding: 0.3rem 0.7rem 0.4rem 2.2rem; border-bottom: 1px solid var(--pill); }
+.table-subtasks ul { display: grid; gap: 0.25rem; }
 .view-field-value { min-width: 0; overflow-wrap: anywhere; }
 .view-field-text { white-space: pre-wrap; }
 .view-field-name, .view-field-unit { color: var(--ms-muted); }
