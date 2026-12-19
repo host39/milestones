@@ -13,6 +13,7 @@ import {
 } from "@web/planning/connection";
 import { Create, type Kind } from "@web/planning/create";
 import { type ComparisonScope, type PlanningConnection, usePlanning } from "@web/planning/data";
+import { HabitsProvider } from "@web/planning/habits-session";
 import { type HomeDirectory, type HomeLease, readHome, saveHome } from "@web/planning/home-cache";
 import { Goals, Projects, Tree } from "@web/planning/lists";
 import { OpenTasks } from "@web/planning/open-tasks";
@@ -48,19 +49,21 @@ export default function Planning(props: Props) {
   const [appearance, setAppearance] = useState(readAppearance);
   useAppearance(appearance);
   return (
-    <Page
-      key={pathname}
-      {...props}
-      lease={pathname === "/" ? props.lease : undefined}
-      changes={changes}
-      projectId={projectId}
-      viewId={viewRoute?.viewId}
-      goalId={goalId}
-      home={pathname === "/"}
-      comparing={pathname === "/selection"}
-      appearance={appearance}
-      setAppearance={setAppearance}
-    />
+    <HabitsProvider>
+      <Page
+        key={pathname}
+        {...props}
+        lease={pathname === "/" ? props.lease : undefined}
+        changes={changes}
+        projectId={projectId}
+        viewId={viewRoute?.viewId}
+        goalId={goalId}
+        home={pathname === "/"}
+        comparing={pathname === "/selection"}
+        appearance={appearance}
+        setAppearance={setAppearance}
+      />
+    </HabitsProvider>
   );
 }
 
@@ -471,6 +474,7 @@ function Page({
         <TaskEditor
           {...editing}
           home={home}
+          owner={account.id}
           project={projects.find((item) => item.id === (projectId ?? editing.initial.projectId))}
           writeAccess={writeAccess}
           close={() => setEditing(undefined)}

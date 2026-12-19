@@ -22,6 +22,8 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `CORS_ALLOWED_ORIGINS` | No | none | Comma-separated canonical HTTPS origins (`https://app.example.com:8443`), hostnames (`app.example.com`), or hostname suffixes (`.example.com`). Localhost and `127.0.0.1` are allowed in `local` |
 | `WEB_ORIGIN` | No | unset | Exact HTTPS origin for the browser API, for example `https://app.example.com` |
 | `WEB_ROOT` | No | `/usr/local/share/milestones/web` in the container, unset otherwise | Absolute path to the directory containing the built web app and its `index.html`. Read by the long-running `server` |
+| `HABITS_API_ORIGIN` | No | unset | Exact HTTPS origin of the Habits API. Enables Habits links in the hosted Milestones web app |
+| `HABITS_WEB_ORIGIN` | No | same as `HABITS_API_ORIGIN` | Exact HTTPS origin of the Habits web app for habit links |
 | `AUTO_MIGRATE` | No | `true` | Apply pending PostgreSQL migrations before listening. Set `false` to require an up-to-date database and migrate manually |
 | `DB_HOST` | Yes | none | Postgres host |
 | `DB_PORT` | Yes | none | Postgres port |
@@ -91,6 +93,13 @@ Inject deployment secrets from your secret store. Keep the OPAQUE setup and name
 `GET /api/auth/setup` reports whether first-run setup is needed. Create the first administrator with the [rsauth OPAQUE registration flow](https://github.com/atb00ker/rsauth/blob/9b3a8e187cadc9b148e68a0ab4687b00a2aead47/docs/integration.md#16-opaque-password-authentication), supplying `AUTH_SETUP_TOKEN` at registration finish. Use a bearer session with `GET /api/auth/me` to read the current account or `POST /api/auth/logout` to revoke the session. Health and documentation routes remain public at `/`, `/health`, `/health/ready`, `/doc`, and `/ui`.
 
 Set `WEB_ORIGIN` to the web app's public HTTPS origin. Forward that origin to the container's HTTP port. Preserve the route prefix and the `Origin` header. Browser sign-in sets a Secure, HttpOnly, SameSite=Lax session cookie. Browser writes require the configured origin and the `X-Milestones-CSRF: 1` header. Leave `WEB_ORIGIN` unset to disable the browser API.
+
+To enable Habits links, set `HABITS_API_ORIGIN` to the Habits API origin and add the Milestones
+`WEB_ORIGIN` to the Habits server's `CORS_ALLOWED_ORIGINS`. Set `HABITS_WEB_ORIGIN` if Habits
+serves its web app from another origin. Milestones signs in directly to Habits with RSAuth
+password sign-in and keeps the separate session in memory. The integration currently supports
+Habits accounts that can sign in without a second factor. Only the habit reference is saved
+with the task. The completion summary is read from Habits.
 
 ## Web (`apps/web/.env.local`)
 

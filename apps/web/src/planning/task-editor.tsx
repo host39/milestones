@@ -14,6 +14,7 @@ import { taskPriority, taskStatus } from "@web/planning/lists";
 import { Subtasks } from "@web/planning/subtasks";
 import { TaskChoices } from "@web/planning/task-choices";
 import { TaskDependencies } from "@web/planning/task-dependencies";
+import { TaskHabits } from "@web/planning/task-habits";
 import { Modal } from "@web/workspace/controls";
 import { type FormEvent, type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
 
@@ -26,6 +27,7 @@ export type TaskEdit = {
 
 type Props = TaskEdit & {
   home: boolean;
+  owner: string;
   close: () => void;
   refresh: ReturnType<typeof usePlanning>["refresh"];
   expire: () => void;
@@ -284,6 +286,29 @@ function useTaskEditor({
     setError(failure.message);
   }
 
+  function beginHabitsChange(request: AbortController) {
+    if (!canChangeSubtasks()) return false;
+    pending.current = request;
+    setState("saving");
+    setError("");
+    return true;
+  }
+
+  function finishHabitsChange(
+    request: AbortController,
+    result: { task: TaskDto } | { error: unknown }
+  ) {
+    if (pending.current !== request) return;
+    pending.current = null;
+    if (request.signal.aborted) return;
+    if ("error" in result) {
+      failed(result.error);
+      return;
+    }
+    showTask(result.task);
+    void refresh();
+  }
+
   async function saveTask(signal: AbortSignal) {
     if (source) {
       const { start, end } = values;
@@ -344,6 +369,8 @@ function useTaskEditor({
     updateDate,
     addSubtask,
     openSubtask,
+    beginHabitsChange,
+    finishHabitsChange,
     reload,
     submit,
   };
@@ -380,6 +407,8 @@ export function TaskEditor(props: Props) {
     updateDate,
     addSubtask,
     openSubtask,
+    beginHabitsChange,
+    finishHabitsChange,
     reload,
     submit,
   } = useTaskEditor(props);
@@ -439,6 +468,19 @@ export function TaskEditor(props: Props) {
             )}
           </div>
         </form>
+        {!source && (
+          <TaskHabits
+            key={task.id}
+            task={task}
+            owner={props.owner}
+            online={!availability}
+            locked={subtasksLocked}
+            expire={expire}
+            reloadTask={reload}
+            begin={beginHabitsChange}
+            finish={finishHabitsChange}
+          />
+        )}
         {!source && task.parentTaskId === null && (
           <>
             <div className="field-entry">

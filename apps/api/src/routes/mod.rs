@@ -28,11 +28,12 @@ mod stream;
 mod tasks;
 mod views;
 
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, Request};
+use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, HeaderName, HeaderValue};
-use axum::middleware::map_response;
+use axum::middleware::{Next, map_response};
 use axum::response::Response;
-use milestones_middleware::StreamVerifier;
+use milestones_middleware::{Caller, HttpError, StreamVerifier};
 use rsauth::{Role, RsAuth};
 use tokio::sync::watch;
 use utoipa::OpenApi;
@@ -87,6 +88,28 @@ pub fn router(auth: &RsAuth, shutdown: watch::Sender<bool>) -> OpenApiRouter<App
                 .route_layer(map_response(private)),
         )
         .nest("/api", auth.router())
+}
+
+// A browser tab can only narrow the identity established by the RSAuth guard.
+async fn check_expected_owner(
+    caller: Caller,
+    request: Request,
+    next: Next,
+) -> Result<Response, HttpError> {
+    let headers = request.headers();
+    if headers.contains_key(&OWNER_HEADER)
+        && !headers
+            .get_all(&OWNER_HEADER)
+            .iter()
+            .eq([caller.user_id.to_string().as_str()])
+    {
+        return Err(HttpError::Status {
+            status: StatusCode::PRECONDITION_FAILED,
+            message: "The signed-in account has changed. Check your account and try again.",
+            code: "ACCOUNT_CHANGED",
+        });
+    }
+    Ok(next.run(request).await)
 }
 
 async fn private(mut response: Response) -> Response {

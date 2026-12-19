@@ -18,6 +18,9 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(list_subtask, add_subtask))
         .routes(routes!(unlink_subtask))
         .route_layer(DefaultBodyLimit::max(16 * 1024))
+        .route_layer(axum::middleware::from_fn(
+            crate::routes::check_expected_owner,
+        ))
 }
 
 fn dto(link: &AppLink) -> AppLinkDto {

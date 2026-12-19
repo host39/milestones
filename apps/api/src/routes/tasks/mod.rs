@@ -25,6 +25,9 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(list, create, patch_tasks))
         .routes(routes!(get, patch, delete))
         .merge(subtasks::router())
+        .route_layer(axum::middleware::from_fn(
+            crate::routes::check_expected_owner,
+        ))
 }
 
 pub(super) fn priority_dto(value: Priority) -> PriorityDto {
