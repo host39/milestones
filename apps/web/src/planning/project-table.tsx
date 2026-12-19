@@ -13,7 +13,7 @@ import { ViewFieldValue, type ViewValues } from "@web/planning/view-values";
 import { Progress, StatusPill } from "@web/workspace/controls";
 import { formatDate } from "@web/workspace/model";
 import { type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
-import { ChevronDown, GripVertical } from "lucide-react";
+import { ChevronDown, GripVertical, Plus } from "lucide-react";
 import { type CSSProperties, Fragment, type ReactNode, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
@@ -43,6 +43,7 @@ type Props = Omit<OrderProps, "refresh"> &
     projection: ViewValues;
     owner: string;
     expire: () => void;
+    addTask: () => void;
   };
 
 function targetAt(
@@ -210,7 +211,14 @@ export function ProjectTable(props: Props) {
     setMenu(undefined);
   }
 
-  if (!tasks.length && !selecting) return <p className="empty">No tasks yet</p>;
+  const footer = <TableTaskFooter editable={editable} locked={locked} table={props} />;
+  if (!tasks.length && !selecting)
+    return (
+      <>
+        <EmptyTable filtered={filtered} />
+        {footer}
+      </>
+    );
   return (
     <>
       {notice}
@@ -264,6 +272,7 @@ export function ProjectTable(props: Props) {
           tasks.map(renderRow)
         )}
       </section>
+      {footer}
       {moving && preview && (
         <div
           className="drag-preview row-preview"
@@ -274,6 +283,35 @@ export function ProjectTable(props: Props) {
         </div>
       )}
     </>
+  );
+}
+
+function EmptyTable({ filtered }: { filtered: boolean }) {
+  return <p className="empty">{filtered ? "No tasks match this filter." : "No tasks yet"}</p>;
+}
+
+function TableTaskFooter({
+  editable,
+  locked,
+  table,
+}: {
+  editable: boolean;
+  locked: boolean;
+  table: Pick<Props, "disabled" | "writeAccess" | "addTask">;
+}) {
+  if (!editable) return null;
+  return (
+    <div className="table-add-task">
+      <button
+        type="button"
+        className="control"
+        disabled={table.disabled || locked || Boolean(table.writeAccess.availability)}
+        onClick={table.addTask}
+      >
+        <Plus size={16} aria-hidden />
+        Add Task
+      </button>
+    </div>
   );
 }
 
