@@ -1,5 +1,5 @@
 import type { ProjectDto } from "@milestones/contracts";
-import { formatDate, today } from "@web/workspace/model";
+import { formatDate, statuses, today } from "@web/workspace/model";
 import { type DragHandlers, type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
 import { useRoadmapTouch } from "@web/workspace/roadmap-touch";
 import { TimelineLinks, type TimelineTask } from "@web/workspace/timeline-links";
@@ -293,6 +293,7 @@ export function Roadmap<T extends TimelineTask>({
           {...controls}
           className="timeline-move"
           aria-label={`Open ${task.title}, ${formatDate(task.start || task.due)} to ${formatDate(task.due || task.start)}${deps.length ? `, depends on ${deps.join(", ")}` : ""}`}
+          aria-description={task.status}
           title="Drag or press Left and Right to move"
           onClick={() => select(task)}
           onKeyDown={(event) => keyboard(event, task, "move")}
@@ -375,6 +376,16 @@ export function Roadmap<T extends TimelineTask>({
         )}
         {scheduleAction}
       </div>
+      {dated.length > 0 && (
+        <section className="timeline-status-key" aria-label="Roadmap task statuses">
+          {statuses.map((status) => (
+            <span key={status}>
+              <span className="timeline-status-swatch" data-status={status} aria-hidden />
+              {status}
+            </span>
+          ))}
+        </section>
+      )}
       <div className="timeline-scroll" ref={scroll}>
         <div className="timeline">
           <div className="timeline-row timeline-caption">
@@ -421,11 +432,16 @@ export function Roadmap<T extends TimelineTask>({
                         className="timeline-bar"
                         data-timeline-task={task.id}
                         data-dependency-target={predecessorTarget === task.id || undefined}
-                        data-done={task.status === "Done"}
+                        data-status={task.status}
+                        title={task.status}
                         data-moving={dragging}
                         style={barStyle(start, end)}
                       >
-                        {edit && barActions(task, start >= 0 || dragging, end <= 1 || dragging)}
+                        {edit ? (
+                          barActions(task, start >= 0 || dragging, end <= 1 || dragging)
+                        ) : (
+                          <span className="sr-only">{task.status}</span>
+                        )}
                       </div>
                     )}
                   </div>

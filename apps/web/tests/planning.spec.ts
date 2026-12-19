@@ -1451,6 +1451,22 @@ async function dragBar(page: Page, control: Locator, days: number) {
   await page.mouse.move(x + days * day, y, { steps: 8 });
 }
 
+test("Roadmap bars show the task’s current status", async ({ page }) => {
+  const server = await schedule(page, { ...scheduled, status: "inProgress" });
+  await page.goto(roadmap);
+  const bar = page.locator(".timeline-bar");
+  const open = bar.getByRole("button", { name: /^Open / });
+  const key = page.getByRole("region", { name: "Roadmap task statuses" });
+  await expect(key.getByText("In Progress", { exact: true })).toBeVisible();
+  await expect(bar).toHaveAttribute("data-status", "In Progress");
+  await expect(open).toHaveAccessibleDescription("In Progress");
+
+  server.task.status = "done";
+  await page.reload();
+  await expect(bar).toHaveAttribute("data-status", "Done");
+  await expect(open).toHaveAccessibleDescription("Done");
+});
+
 test("prints the active Roadmap timeline without editing controls", async ({ page }) => {
   await schedule(page);
   await page.addInitScript(() => {
