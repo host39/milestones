@@ -628,8 +628,8 @@ async function readTask(response: Response, scope: Omit<TaskScope, "id">, id?: s
   return data;
 }
 
-export async function getTask(task: TaskScope, signal?: AbortSignal) {
-  const response = await planningResponse(taskPath(task), { signal });
+export async function getTask(task: TaskScope, signal?: AbortSignal, owner?: string) {
+  const response = await planningResponse(taskPath(task), { signal, owner });
   return readTask(response, task, task.id);
 }
 

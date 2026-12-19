@@ -57,7 +57,10 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     let host = context.config.host.clone();
     let port = context.config.port;
     let app = match std::env::var_os("WEB_ROOT") {
-        Some(root) => crate::web::mount(context.app.clone(), root.into()).await?,
+        Some(root) => {
+            let habits = crate::web::Habits::from_env()?;
+            crate::web::mount(context.app.clone(), root.into(), habits).await?
+        }
         None => context.app.clone(),
     };
     let listener = TcpListener::bind((host.as_str(), port)).await?;
