@@ -26,6 +26,7 @@ import {
   patchTaskRequestSchema,
   patchTasksRequestSchema,
   patchViewRequestSchema,
+  projectProgressSampleSchema,
   projectSchema,
   type ReplaceWipLimitsRequest,
   type RoadmapDatesDto,
@@ -86,6 +87,7 @@ const taskDetails = detailsResponseSchema(taskSchema);
 const roadmapDates = detailsResponseSchema(roadmapDatesSchema);
 const viewDetails = detailsResponseSchema(viewSchema);
 const aggregateDetails = detailsResponseSchema(viewAggregatesSchema);
+const historyDetails = detailsResponseSchema(projectProgressSampleSchema.array().max(366));
 const valuesDetails = detailsResponseSchema(viewValuesSchema);
 
 function pageQuery({ limit, offset }: Page) {
@@ -446,6 +448,21 @@ export async function getViewAggregates(
   requireViewRevision(view, response);
   const { data } = await decode(response, aggregateDetails);
   if (data.groups.some((group) => group.kind !== groupBy)) throw new PlanningDataError();
+  return data;
+}
+
+export async function getProjectProgressHistory(
+  project: string,
+  owner: string,
+  signal: AbortSignal
+) {
+  const response = await planningResponse(`${projectPath(project)}/progress-history`, {
+    owner,
+    signal,
+  });
+  const { data } = await decode(response, historyDetails);
+  if (data.some(({ day }, index) => index > 0 && data[index - 1].day >= day))
+    throw new PlanningDataError();
   return data;
 }
 

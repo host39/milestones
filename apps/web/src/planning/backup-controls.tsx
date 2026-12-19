@@ -1,4 +1,4 @@
-import type { BackupPreviewDto, ExportRequest } from "@milestones/contracts";
+import type { BackupDto, BackupPreviewDto, ExportRequest } from "@milestones/contracts";
 import { type ReactNode, useState } from "react";
 
 export function Selection({
@@ -113,18 +113,42 @@ export function Password({
 }
 
 export type Encryption = { encrypt: boolean; setEncrypt: (value: boolean) => void };
+const exportTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 export function Download({
+  backup,
   save,
   encrypt,
   setEncrypt,
-}: Encryption & { save: (password?: string) => void }) {
+}: Encryption & { backup: BackupDto; save: (password?: string) => void }) {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const tooLong = Array.from(password).length > 1024;
   return (
     <>
       <p role="status">Backup ready.</p>
+      <dl className="detail-fields">
+        <div>
+          <dt>Export Requested</dt>
+          <dd>
+            <time dateTime={backup.requestedAt}>
+              {exportTime.format(new Date(backup.requestedAt))}
+            </time>
+          </dd>
+        </div>
+        <div>
+          <dt>Scope</dt>
+          <dd>
+            {backup.selectedProjects === null
+              ? "Full Account"
+              : `Selected Projects (${backup.selectedProjects})`}
+          </dd>
+        </div>
+        <div>
+          <dt>Attachments</dt>
+          <dd>{backup.includeAttachments ? "Included" : "Excluded"}</dd>
+        </div>
+      </dl>
       <label>
         <input
           type="checkbox"

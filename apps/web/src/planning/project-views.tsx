@@ -12,6 +12,7 @@ import {
 } from "@web/planning/inline-fields";
 import { taskStatus } from "@web/planning/lists";
 import { CustomColumnBoard, ProjectBoard } from "@web/planning/project-board";
+import { ProjectHistory } from "@web/planning/project-history";
 import { ProjectTable } from "@web/planning/project-table";
 import type { TaskEdit } from "@web/planning/task-editor";
 import { TaskFilter } from "@web/planning/task-filter";
@@ -149,13 +150,22 @@ export function ProjectViews({
         <TaskFilter query={filter} error={filterError} apply={applyFilter} disabled={saving} />
       )}
       {view?.layout === "table" && (
-        <ViewSummary
-          key={view.id}
-          view={view}
-          filter={override}
-          ready={!disabled && tasks !== undefined && !filterError}
-          expire={expire}
-        />
+        <>
+          <ViewSummary
+            key={view.id}
+            view={view}
+            filter={override}
+            ready={!disabled && tasks !== undefined && !filterError}
+            expire={expire}
+          />
+          <ProjectHistory
+            key={project.id}
+            project={project.id}
+            owner={owner}
+            ready={!disabled}
+            expire={expire}
+          />
+        </>
       )}
       {view && tasks && !filterError && (
         <ProjectLayout

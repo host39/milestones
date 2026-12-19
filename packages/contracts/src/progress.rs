@@ -34,3 +34,12 @@ pub struct WeightedProgressDto {
     #[schema(minimum = 0, maximum = 1)]
     pub fraction: f64,
 }
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectProgressSampleDto {
+    #[schema(format = Date)]
+    pub day: String,
+    pub progress: ProgressDto,
+}

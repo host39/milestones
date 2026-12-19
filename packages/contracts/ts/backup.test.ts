@@ -27,13 +27,22 @@ test("backup options distinguish everything from explicit project selections", (
 });
 
 test("backup status and preview reject inconsistent metadata", () => {
-  const ready = { id, status: "ready", sizeBytes: 120 };
+  const ready = {
+    id,
+    status: "ready",
+    sizeBytes: 120,
+    requestedAt: "2026-03-25T00:00:00Z",
+    selectedProjects: null,
+    includeAttachments: true,
+  };
   assert.deepEqual(backupSchema.parse(ready), ready);
   for (const change of [
     { id: "../" },
     { sizeBytes: null },
     { status: "queued" },
     { sizeBytes: 2 ** 31 },
+    { selectedProjects: 0 },
+    { requestedAt: "2026-03-25" },
   ]) {
     assert.equal(backupSchema.safeParse({ ...ready, ...change }).success, false);
   }

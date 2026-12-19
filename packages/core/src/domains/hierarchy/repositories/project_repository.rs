@@ -22,6 +22,13 @@ pub struct SharedProject {
     pub schedule: Schedule,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectProgressSample {
+    pub day: String,
+    pub done: u64,
+    pub total: u64,
+}
+
 #[async_trait]
 pub trait ProjectRepository: Send + Sync {
     async fn create(
@@ -50,6 +57,13 @@ pub trait ProjectRepository: Send + Sync {
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<ProjectHeader>>;
     async fn counts(&self, owner: Uuid, goal_id: Uuid) -> DomainResult<ProjectCounts>;
+
+    /// Returns None for a missing project and an empty list when it has no observations.
+    async fn progress_history(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+    ) -> DomainResult<Option<Vec<ProjectProgressSample>>>;
 
     /// Returns None for a live project with no positive task estimates.
     async fn weighted_progress(

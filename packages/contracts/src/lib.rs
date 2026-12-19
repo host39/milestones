@@ -52,7 +52,9 @@ pub use crate::label::{
     AssignLabelRequest, CreateLabelRequest, LabelAssignmentDto, LabelDto, PatchLabelRequest,
 };
 pub use crate::link::{AppLinkDto, LinkAppDto};
-pub use crate::progress::{ProgressDto, ProjectCountsDto, WeightedProgressDto};
+pub use crate::progress::{
+    ProgressDto, ProjectCountsDto, ProjectProgressSampleDto, WeightedProgressDto,
+};
 pub use crate::project::{
     CreateProjectRequest, PatchProjectRequest, ProjectDto, ProjectStatusDto, SharedProjectDto,
 };

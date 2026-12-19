@@ -41,7 +41,15 @@ export function useQuickAdd(scope: Scope, refresh: () => void) {
     });
   }
 
+  function reviewTask(projectId: string, title: string) {
+    if (open || draft || target.kind !== "Task" || target.project !== projectId) return false;
+    update(title);
+    setOpen(true);
+    return true;
+  }
+
   return {
+    reviewTask,
     target,
     open,
     show: () => setOpen(true),

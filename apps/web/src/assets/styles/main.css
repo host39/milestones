@@ -421,6 +421,15 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .view-summary :is(th, td):first-child { text-align: start; }
 .view-summary p { margin-top: 0.45rem; }
 .reader-summary { overflow-x: auto; }
+.progress-history { max-width: 42rem; font-size: 0.8rem; }
+.progress-history summary { cursor: pointer; }
+.progress-history-chart { width: 100%; border-bottom: 1px solid var(--ms-line); }
+.progress-history-total { fill: var(--ms-fg-2); }
+.progress-history-done { fill: var(--ms-accent); }
+.progress-history-key, .progress-history-dates { display: flex; gap: 0.75rem; margin-block: 0.35rem; }
+.progress-history-dates { justify-content: space-between; color: var(--ms-muted); }
+.progress-history-key span::before { content: ""; display: inline-block; width: 0.6rem; height: 0.6rem; margin-inline-end: 0.25rem; background: var(--ms-fg-2); }
+.progress-history-key span:last-child::before { background: var(--ms-accent); }
 .planning [role="alert"] { color: var(--ms-at-risk); margin-bottom: 0.75rem; }
 .planning .mobile-header .sidebar-footer { min-width: 0; padding: 0; margin: 0; }
 .planning .mobile-header .account-menu { inset: calc(3rem + var(--safe-top)) 0.8rem auto auto; }

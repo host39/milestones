@@ -19,6 +19,9 @@ pub struct Backup {
     pub artifact: Option<Uuid>,
     pub size_bytes: Option<i64>,
     pub date: String,
+    pub requested_at: String,
+    pub selected_projects: Option<i32>,
+    pub include_attachments: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -76,7 +79,9 @@ impl PgBackupRepository {
              WHERE backup_exports.state = 'failed' OR (
                backup_exports.project_ids IS NOT DISTINCT FROM excluded.project_ids
                AND backup_exports.include_attachments = excluded.include_attachments)
-             RETURNING id, state, artifact, size_bytes, to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date",
+             RETURNING id, state, artifact, size_bytes, to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
+                      to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS requested_at,
+                      cardinality(project_ids) AS selected_projects, include_attachments",
         )
         .bind(owner)
         .bind(id)
@@ -107,7 +112,9 @@ impl PgBackupRepository {
 
     pub async fn get(&self, owner: Uuid, id: Uuid) -> DomainResult<Backup> {
         sqlx::query_as(
-            "SELECT id, state, artifact, size_bytes, to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date
+            "SELECT id, state, artifact, size_bytes, to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
+                      to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS requested_at,
+                      cardinality(project_ids) AS selected_projects, include_attachments
              FROM backup_exports WHERE owner_id = $1 AND id = $2",
         ).bind(owner).bind(id).fetch_optional(&self.0).await
          .map_err(|err| DomainError::internal("database.backups.get.failed", err))?
@@ -116,7 +123,9 @@ impl PgBackupRepository {
 
     pub async fn current(&self, owner: Uuid) -> DomainResult<Option<Backup>> {
         sqlx::query_as(
-            "SELECT id, state, artifact, size_bytes, to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date
+            "SELECT id, state, artifact, size_bytes, to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
+                      to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS requested_at,
+                      cardinality(project_ids) AS selected_projects, include_attachments
              FROM backup_exports WHERE owner_id = $1 AND state IN ('queued', 'running', 'ready')
              ORDER BY requested_at DESC, id DESC LIMIT 1",
         )

@@ -8,7 +8,7 @@ use axum::response::IntoResponse;
 use jiff::Timestamp;
 use milestones_contracts::{
     CreateProjectRequest, DetailsResponse, ErrorResponse, ListResponse, PatchProjectRequest,
-    ProjectDto, ProjectStatusDto,
+    ProgressDto, ProjectDto, ProjectProgressSampleDto, ProjectStatusDto,
 };
 use milestones_core::{DomainError, ProjectFilter, ProjectHeader, ProjectStatus};
 use milestones_middleware::{Caller, HttpError, JsonBody};
@@ -19,7 +19,7 @@ use utoipa_axum::routes;
 
 use crate::config::AppState;
 use crate::routes::OWNER_HEADER;
-use crate::routes::input::{IfMatch, Page, ResourceId};
+use crate::routes::input::{IfMatch, Page, ProjectId, ResourceId};
 use crate::routes::projects::input::{changes, fields, scope};
 use crate::routes::views::layout;
 
@@ -27,6 +27,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list, create))
         .routes(routes!(get, patch, delete))
+        .routes(routes!(progress_history))
 }
 
 fn dto(project: &ProjectHeader) -> ProjectDto {
@@ -285,4 +286,40 @@ async fn delete(
     let edit = condition.edit(caller.user_id, id);
     state.projects.delete(edit).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Daily UTC observations captured by the server. Days without an observation are omitted.
+#[utoipa::path(
+    get, path = "/api/v1/projects/{projectId}/progress-history", tag = "projects",
+    operation_id = "getProjectProgressHistory",
+    security(("bearerAuth" = [])),
+    params(("projectId" = String, Path, format = "uuid")),
+    responses(
+        (status = 200, description = "Up to 366 recorded days, oldest first", body = DetailsResponse<Vec<ProjectProgressSampleDto>>),
+        (status = 400, description = "Invalid project ID", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Project not found", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn progress_history(
+    State(state): State<AppState>,
+    caller: Caller,
+    ProjectId(project): ProjectId,
+) -> Result<impl IntoResponse, HttpError> {
+    let data = state
+        .projects
+        .progress_history(caller.user_id, project)
+        .await?
+        .into_iter()
+        .map(|sample| ProjectProgressSampleDto {
+            day: sample.day,
+            progress: ProgressDto {
+                done: sample.done,
+                total: sample.total,
+            },
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(DetailsResponse { data }))
 }

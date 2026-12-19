@@ -7,8 +7,8 @@ use crate::domains::hierarchy::services::instant;
 use crate::{
     Activity, DomainError, DomainResult, Edit, Goal, GoalService, PaginatedResult,
     PaginationOptions, Presentation, ProjectCounts, ProjectFields, ProjectFilter, ProjectHeader,
-    ProjectRepository, ProjectScope, ProjectStatus, Record, Schedule, SharedProject, ViewLayout,
-    WeightedProgress,
+    ProjectProgressSample, ProjectRepository, ProjectScope, ProjectStatus, Record, Schedule,
+    SharedProject, ViewLayout, WeightedProgress,
 };
 
 /// An omitted field is retained. Explicitly clear a link, color or date with Some(None).
@@ -159,6 +159,17 @@ impl ProjectService {
     }
 
     /// Returns None when the project has no live top-level tasks with positive estimates.
+    pub async fn progress_history(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+    ) -> DomainResult<Vec<ProjectProgressSample>> {
+        self.projects
+            .progress_history(owner, project)
+            .await?
+            .ok_or_else(|| DomainError::not_found("Project", project.to_string()))
+    }
+
     pub async fn weighted_progress(
         &self,
         owner: Uuid,

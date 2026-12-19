@@ -222,7 +222,7 @@ function Page({
   const override = viewId ? search.get("filter")?.trim() : undefined;
   const [editing, setEditing] = useState<TaskEdit>();
   const [dialog, setDialog] = useState<"settings" | "help" | "picker">();
-  const [create, setCreate] = useState<Kind>();
+  const [create, setCreate] = useState<{ kind: Kind; initialTitle?: string }>();
   const [editingView, setEditingView] = useState<"new" | "fields" | ViewDto>();
   const recheckAccount = useCallback(() => {
     setEditing(undefined);
@@ -296,11 +296,27 @@ function Page({
 
   function add(kind: Kind) {
     return (
-      <button type="button" className="primary" disabled={disabled} onClick={() => setCreate(kind)}>
+      <button
+        type="button"
+        className="primary"
+        disabled={disabled}
+        onClick={() => setCreate({ kind })}
+      >
         <Plus size={16} />
         New {kind}
       </button>
     );
+  }
+
+  function taskReview() {
+    if (disabled || create || project?.archived) return;
+    return reviewTask;
+  }
+
+  function reviewTask(id: string, title: string) {
+    if (create || project?.id !== id || project.archived || !canWrite()) return false;
+    setCreate({ kind: "Task", initialTitle: title });
+    return true;
   }
 
   function content() {
@@ -435,7 +451,9 @@ function Page({
           <div className="header-actions">
             <PlanningRefresh status={status} refresh={refresh} availability={availability} />
             <Assistant
+              key={account.id}
               access={assistant}
+              reviewTask={taskReview()}
               enabled={connection.phase === "verified"}
               project={project}
             />
@@ -507,7 +525,7 @@ function Page({
       )}
       {create && (
         <Create
-          kind={create}
+          {...create}
           writeAccess={writeAccess}
           goals={goals}
           goal={goal}

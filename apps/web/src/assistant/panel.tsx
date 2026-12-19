@@ -1,5 +1,10 @@
-import { type ProviderDto, providerChatRequestSchema } from "@milestones/contracts";
+import {
+  type ProviderChatRequest,
+  type ProviderDto,
+  providerChatRequestSchema,
+} from "@milestones/contracts";
 import { type AssistantAccess, changed } from "@web/assistant/api";
+import { draftTitle, titleInstruction } from "@web/assistant/draft";
 import { Modal } from "@web/workspace/controls";
 import { Sparkles } from "lucide-react";
 import { type SubmitEvent, useEffect, useState } from "react";
@@ -10,10 +15,12 @@ export function Assistant({
   access,
   enabled,
   project,
+  reviewTask,
 }: {
   access: AssistantAccess;
   enabled: boolean;
   project?: AssistantProject;
+  reviewTask?: (projectId: string, title: string) => boolean;
 }) {
   const [provider, setProvider] = useState<ProviderDto | null>(null);
   const [open, setOpen] = useState(false);
@@ -43,6 +50,15 @@ export function Assistant({
           provider={provider}
           send={access.send}
           project={project}
+          review={
+            project && reviewTask
+              ? (title) => {
+                  if (!reviewTask(project.id, title)) return false;
+                  setOpen(false);
+                  return true;
+                }
+              : undefined
+          }
           close={() => setOpen(false)}
         />
       )}
@@ -55,24 +71,30 @@ function Chat({
   send,
   project,
   close,
+  review,
 }: {
   provider: ProviderDto;
   send: AssistantAccess["send"];
   project?: AssistantProject;
   close: () => void;
+  review?: (title: string) => boolean;
 }) {
   const [prompt, setPrompt] = useState("");
   const [response, setResponse] = useState("");
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
+  const [title, setTitle] = useState<string>();
   const [abort, setAbort] = useState<AbortController>();
   useEffect(() => () => abort?.abort(), [abort]);
 
   async function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     if (sending) return;
+    const action = event.nativeEvent.submitter?.getAttribute("name");
+    const drafting = action === "draftTask" && Boolean(review);
+    const text = prompt.trim();
     const parsed = providerChatRequestSchema.safeParse({
-      prompt: prompt.trim(),
+      prompt: drafting ? `${text}\n\n${titleInstruction}` : text,
       model: provider.model,
       destination: provider.destination,
       sendPrompt: true,
@@ -81,21 +103,33 @@ function Chat({
       setError("Enter a prompt of up to 4,096 bytes without control characters.");
       return;
     }
-    const shareProject = event.nativeEvent.submitter?.getAttribute("name") === "shareProject";
+    await perform(parsed.data, drafting, action === "shareProject");
+  }
+
+  async function perform(input: ProviderChatRequest, drafting: boolean, shareProject: boolean) {
     const turn = new AbortController();
     setAbort(turn);
     setSending(true);
     setError("");
     setResponse("");
+    setTitle(undefined);
+    let draft = "";
     try {
       await send(
-        parsed.data,
+        input,
         (text) => {
-          if (!turn.signal.aborted) setResponse((answer) => answer + text);
+          if (turn.signal.aborted) return;
+          if (drafting) draft = (draft + text).slice(0, 1025);
+          else setResponse((answer) => answer + text);
         },
         turn.signal,
         shareProject ? project?.id : undefined
       );
+      if (drafting && !turn.signal.aborted) {
+        const result = draftTitle(draft);
+        if (result) setTitle(result);
+        else setError("The assistant did not return a valid task title.");
+      }
     } catch (failure) {
       if (!turn.signal.aborted) {
         setError(explain(failure));
@@ -127,6 +161,22 @@ function Chat({
             to 10 task titles and statuses with this provider.
           </p>
         )}
+        {review && <p>Draft Task Title sends your prompt and asks for one task title in JSON.</p>}
+        {title && (
+          <section aria-label="Task Draft">
+            <p>{title}</p>
+            <button
+              type="button"
+              className="control"
+              onClick={() => {
+                if (!review?.(title))
+                  setError("The task editor is unavailable. Check your project and try again.");
+              }}
+            >
+              Review Task
+            </button>
+          </section>
+        )}
         {sending && <p role="status">Waiting for the assistant…</p>}
         {error && <p role="alert">{error}</p>}
         {response && (
@@ -138,6 +188,16 @@ function Chat({
           <button type="submit" className="primary" disabled={sending || !prompt.trim()}>
             Send Prompt
           </button>
+          {review && (
+            <button
+              type="submit"
+              name="draftTask"
+              className="control"
+              disabled={sending || !prompt.trim()}
+            >
+              Draft Task Title
+            </button>
+          )}
           {project && (
             <button
               type="submit"

@@ -23,6 +23,7 @@ export type Kind = "Goal" | "Project" | "Task";
 
 type Props = {
   kind: Kind;
+  initialTitle?: string;
   goals: GoalDto[];
   goal?: GoalDto;
   project?: ProjectDto;
@@ -45,6 +46,7 @@ function failure(error: unknown) {
 
 export function Create({
   kind,
+  initialTitle,
   goals,
   goal,
   project,
@@ -119,7 +121,7 @@ export function Create({
         <ConnectionStatus availability={availability} />
         <label>
           {kind} Name
-          <input name="title" required disabled={disabled} />
+          <input name="title" defaultValue={initialTitle} required disabled={disabled} />
         </label>
         {kind === "Project" && goals.length > 0 && (
           <label>

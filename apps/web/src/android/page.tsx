@@ -805,11 +805,18 @@ function Reader({
     select({ goal, offset: 0 });
   }
 
+  function taskReview() {
+    if (!ready || add.open || add.draft) return;
+    return (projectId: string, title: string) =>
+      navigator.onLine && !document.hidden && add.reviewTask(projectId, title);
+  }
+
   const addButton = <AddButton draft={add} ready={ready} />;
   const content = (
     <ReaderShell
       online={online}
       project={project}
+      reviewTask={taskReview()}
       refresh={refreshPage}
       recheck={recheck}
       account={account}
