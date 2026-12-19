@@ -22,7 +22,8 @@ async fn official_turn_uses_sensitive_key_and_does_not_add_context() {
         destination: input.destination.clone(),
         authorization: Some(key),
     };
-    let turn = prepare(&settings, &input).unwrap();
+    validate_selection(&settings, &input).unwrap();
+    let turn = prepare(&settings, &input, None).unwrap();
     assert_eq!(
         turn.url.as_str(),
         "https://api.openai.com/v1/chat/completions"

@@ -60,7 +60,7 @@ pub use crate::project_field::{
     IterationBatchDto, IterationCadenceDto, IterationDto, IterationScheduleDto, PatchFieldRequest,
     ReplaceFieldOptionsRequest, UpdateIterationRequest,
 };
-pub use crate::provider::{ProviderChatRequest, ProviderDto};
+pub use crate::provider::{ProviderChatRequest, ProviderDto, ProviderProjectChatRequest};
 pub use crate::search::SearchHitDto;
 pub use crate::task::{
     CreateTaskRequest, PatchTaskRequest, PatchTasksRequest, PriorityDto, TaskDto, TaskStatusDto,

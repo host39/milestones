@@ -582,7 +582,7 @@ public final class ReaderTest {
         String prompt = "{\"prompt\":\"Plan one task.\"}";
         type = "text/event-stream; charset=utf-8";
         body = "event: done\ndata: {}\n\n";
-        assert server.chat(server.chatConnection(), session, prompt).equals(body);
+        assert server.chat(server.chatConnection(null), session, prompt).equals(body);
         assert connection.getURL().toString().equals(ORIGIN + "/api/v1/ai/chat");
         assert !connection.getInstanceFollowRedirects() && !connection.getUseCaches();
         assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
@@ -590,11 +590,16 @@ public final class ReaderTest {
         assert connection.output.toString("UTF-8").equals(prompt);
         assert connection.complete();
 
+        String project = "01994860-38b2-7123-8316-78234be12231";
+        assert server.chat(server.chatConnection(project), session, prompt).equals(body);
+        assert connection.getURL().toString().equals(ORIGIN + "/api/v1/ai/projects/" + project + "/chat");
+        rejects(() -> server.chatConnection("../provider"));
+
         status = 307;
-        rejects(() -> server.chat(server.chatConnection(), session, prompt));
+        rejects(() -> server.chat(server.chatConnection(null), session, prompt));
         status = 200;
         body = "x".repeat(512 * 1024 + 1);
-        rejects(() -> server.chat(server.chatConnection(), session, prompt));
+        rejects(() -> server.chat(server.chatConnection(null), session, prompt));
         body = "{}";
         type = "application/json";
     }

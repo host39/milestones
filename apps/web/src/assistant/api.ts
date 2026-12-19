@@ -2,6 +2,7 @@ import {
   detailsResponseSchema,
   type ProviderChatRequest,
   type ProviderDto,
+  providerProjectChatRequestSchema,
   providerSchema,
 } from "@milestones/contracts";
 import { browserFetch } from "@web/api/browser";
@@ -16,7 +17,8 @@ export type AssistantAccess = {
   send: (
     request: ProviderChatRequest,
     onText: (text: string) => void,
-    signal: AbortSignal
+    signal: AbortSignal,
+    projectId?: string
   ) => Promise<void>;
 };
 
@@ -61,8 +63,12 @@ export function browserAssistant(owner: string): AssistantAccess {
       if (!response.ok) throw new Error();
       return providerResponse.parse(await response.json()).data;
     },
-    async send(body, onText, signal) {
-      const response = await browserFetch(chatPath, { body, owner, signal, timeoutMs: 65000 });
+    async send(turn, onText, signal, projectId) {
+      const path = projectId ? `/v1/ai/projects/${encodeURIComponent(projectId)}/chat` : chatPath;
+      const body = projectId
+        ? providerProjectChatRequestSchema.parse({ turn, sendProjectData: true })
+        : turn;
+      const response = await browserFetch(path, { body, owner, signal, timeoutMs: 65000 });
       if (response.status === 409) throw new Error(changed);
       if (
         !response.ok ||

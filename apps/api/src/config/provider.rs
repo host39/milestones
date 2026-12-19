@@ -69,10 +69,10 @@ impl ProviderSettings {
             return Err("AI_PROVIDER_CONFIG_FILE (model)");
         }
         let url = Url::parse(&destination).map_err(|_| "AI_PROVIDER_CONFIG_FILE (endpoint)")?;
-        if url.scheme() == "http"
-            && (api_key.is_some() || private_address(&url).is_none_or(|ip| !ip.is_loopback()))
-        {
-            return Err("AI_PROVIDER_CONFIG_FILE (use HTTPS or keyless HTTP on literal loopback)");
+        if url.scheme() == "http" && (api_key.is_some() || private_address(&url).is_none()) {
+            return Err(
+                "AI_PROVIDER_CONFIG_FILE (use HTTPS with credentials or keyless HTTP on a literal private or loopback address)",
+            );
         }
         let authorization = match api_key {
             Some(secret)

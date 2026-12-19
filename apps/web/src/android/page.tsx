@@ -809,6 +809,7 @@ function Reader({
   const content = (
     <ReaderShell
       online={online}
+      project={project}
       refresh={refreshPage}
       recheck={recheck}
       account={account}

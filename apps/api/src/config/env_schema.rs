@@ -225,6 +225,18 @@ mod tests {
         );
         assert!(!format!("{config:?}").contains("sample-test-credential"));
 
+        let private_ip = std::net::Ipv4Addr::new(10, 20, 30, 40);
+        let private_base = format!("http://{private_ip}/v1");
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "provider":"openai-compatible","model":"local-model","endpoint":private_base
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(read().unwrap().provider.unwrap().destination, private_base);
+
         for (json, expected) in [
             (
                 r#"{"provider":"openai","model":"gpt-test"}"#,
@@ -232,7 +244,11 @@ mod tests {
             ),
             (
                 r#"{"provider":"openai-compatible","model":"gpt-test","endpoint":"http://127.0.0.1/v1","apiKey":"sample-test-credential"}"#,
-                "AI_PROVIDER_CONFIG_FILE (use HTTPS or keyless HTTP on literal loopback)",
+                "AI_PROVIDER_CONFIG_FILE (use HTTPS with credentials or keyless HTTP on a literal private or loopback address)",
+            ),
+            (
+                r#"{"provider":"openai-compatible","model":"local-model","endpoint":"http://inference.example.com/v1"}"#,
+                "AI_PROVIDER_CONFIG_FILE (use HTTPS with credentials or keyless HTTP on a literal private or loopback address)",
             ),
             (
                 r#"{"provider":"openai","model":"gpt-test","apiKey":100,"sample-test-credential":true}"#,
