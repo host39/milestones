@@ -339,7 +339,8 @@ impl State<'_> {
                 | "activity"
         );
         let common = if record { RECORD } else { &[] };
-        if row.len() != common.len() + keys.len()
+        let optional_grouping = usize::from(name == "views" && row.contains_key("tableGrouping"));
+        if row.len() != common.len() + keys.len() + optional_grouping
             || !common.iter().chain(keys).all(|key| row.contains_key(*key))
         {
             return None;

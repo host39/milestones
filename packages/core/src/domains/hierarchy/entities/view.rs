@@ -19,6 +19,33 @@ pub enum BoardSwimlane {
     Priority,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TableGrouping {
+    #[default]
+    None,
+    Status,
+    Priority,
+}
+
+impl TableGrouping {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Status => "status",
+            Self::Priority => "priority",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "none" => Some(Self::None),
+            "status" => Some(Self::Status),
+            "priority" => Some(Self::Priority),
+            _ => None,
+        }
+    }
+}
+
 pub struct NewView {
     pub title: String,
     pub layout: ViewLayout,
@@ -36,6 +63,7 @@ pub struct ViewPatch {
     pub visible_field_ids: Option<Vec<Uuid>>,
     pub board_column_field_id: Option<Option<Uuid>>,
     pub board_swimlane: Option<BoardSwimlane>,
+    pub table_grouping: Option<TableGrouping>,
     pub roadmap_start_field_id: Option<Option<Uuid>>,
     pub roadmap_end_field_id: Option<Option<Uuid>>,
     pub order: Option<u32>,
@@ -57,6 +85,7 @@ pub struct ProjectView {
     visible_field_ids: Vec<Uuid>,
     board_column_field_id: Option<Uuid>,
     board_swimlane: BoardSwimlane,
+    table_grouping: TableGrouping,
     roadmap_start_field_id: Option<Uuid>,
     roadmap_end_field_id: Option<Uuid>,
     order: u32,
@@ -117,6 +146,22 @@ fn board_swimlane(
         );
     }
     Ok(BoardSwimlane::None)
+}
+
+fn table_grouping(
+    layout: ViewLayout,
+    previous: TableGrouping,
+    patch: Option<TableGrouping>,
+) -> DomainResult<TableGrouping> {
+    if layout == ViewLayout::Table {
+        return Ok(patch.unwrap_or(previous));
+    }
+    if patch.is_some_and(|grouping| grouping != TableGrouping::None) {
+        return Err(
+            DomainError::validation("Group rows on a Table view.").with_field("tableGrouping")
+        );
+    }
+    Ok(TableGrouping::None)
 }
 
 fn roadmap_date(
@@ -231,6 +276,7 @@ impl ProjectView {
             visible_field_ids: Vec::new(),
             board_column_field_id: None,
             board_swimlane: BoardSwimlane::None,
+            table_grouping: TableGrouping::None,
             roadmap_start_field_id: None,
             roadmap_end_field_id: None,
             layout,
@@ -297,6 +343,15 @@ impl ProjectView {
 
     pub fn restore_board_swimlane(mut self, value: BoardSwimlane) -> DomainResult<Self> {
         self.board_swimlane = board_swimlane(self.layout, BoardSwimlane::None, Some(value))?;
+        Ok(self)
+    }
+
+    pub fn table_grouping(&self) -> TableGrouping {
+        self.table_grouping
+    }
+
+    pub fn restore_table_grouping(mut self, value: TableGrouping) -> DomainResult<Self> {
+        self.table_grouping = table_grouping(self.layout, TableGrouping::None, Some(value))?;
         Ok(self)
     }
 
@@ -418,6 +473,7 @@ impl ProjectView {
                     patch.board_column_field_id,
                 )?;
                 let swimlane = board_swimlane(layout, self.board_swimlane, patch.board_swimlane)?;
+                let grouping = table_grouping(layout, self.table_grouping, patch.table_grouping)?;
                 let start = roadmap_date(
                     layout,
                     self.roadmap_start_field_id,
@@ -451,6 +507,7 @@ impl ProjectView {
                 let changed = project_changed
                     || layout != self.layout
                     || swimlane != self.board_swimlane
+                    || grouping != self.table_grouping
                     || patch.sort.as_ref().is_some_and(|s| *s != self.sort)
                     || filter.as_ref().is_some_and(|s| *s != self.filter)
                     || name.as_ref().is_some_and(|s| *s != self.title);
@@ -471,6 +528,7 @@ impl ProjectView {
                 self.order = order;
                 self.board_column_field_id = column;
                 self.board_swimlane = swimlane;
+                self.table_grouping = grouping;
                 self.roadmap_start_field_id = start;
                 self.roadmap_end_field_id = end;
                 Ok(project_changed)

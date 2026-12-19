@@ -2,7 +2,7 @@ mod links;
 
 use std::io::{Cursor, Write};
 
-use milestones_core::BoardSwimlane;
+use milestones_core::{BoardSwimlane, TableGrouping};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
@@ -413,7 +413,7 @@ fn merge_rows() -> Value {
     let at = "2024-02-01T00:00:00Z";
     rows["views"] = json!([{
         "id":key(3),"createdAt":at,"updatedAt":at,"revision":"1","projectId":key(1),
-        "title":"Table","layout":"table","taskFilter":"","sortOrder":0,"boardColumnFieldId":null,"boardSwimlane":"none",
+        "title":"Table","layout":"table","taskFilter":"","sortOrder":0,"boardColumnFieldId":null,"boardSwimlane":"none","tableGrouping":"none",
         "roadmapStartFieldId":null,"roadmapEndFieldId":null,
         "sortField":null,"sortDirection":null,"thenField":null,"thenDirection":null
     }]);
@@ -785,7 +785,7 @@ fn board_columns_refer_to_an_eligible_field_in_the_exported_project() {
         "id":key(16), "revision":"1", "createdAt":date, "updatedAt":date,
         "projectId":key(1), "title":"Board", "layout":"board", "taskFilter":"",
         "sortOrder":0, "sortField":null, "sortDirection":null, "thenField":null,
-        "thenDirection":null, "boardColumnFieldId":key(3), "boardSwimlane":"none",
+        "thenDirection":null, "boardColumnFieldId":key(3), "boardSwimlane":"none","tableGrouping":"none",
         "roadmapStartFieldId":null,"roadmapEndFieldId":null
     }]);
     let check = |data: &Value| preview(Cursor::new(package(data, |_| {}, None)));
@@ -988,6 +988,29 @@ fn full_and_selected_archives_restore_board_swimlanes() {
             assert_eq!(plan.data().views[0].board_swimlane(), expected);
         }
     }
+}
+
+#[test]
+fn archives_restore_table_grouping_and_default_missing_settings() {
+    let owner = Uuid::now_v7();
+    let mut rows = merge_rows();
+    rows["views"][0]["tableGrouping"] = json!("status");
+    let archive = |rows: &Value| package(rows, |_| {}, None);
+    let (_, plan) = merge::plan(Cursor::new(archive(&rows)), owner, |_, _| Ok(None)).unwrap();
+    assert_eq!(plan.data().views[0].table_grouping(), TableGrouping::Status);
+
+    rows["views"][0]["layout"] = json!("roadmap");
+    assert_eq!(
+        preview(Cursor::new(archive(&rows))),
+        Err(PreviewError::Data)
+    );
+
+    rows["views"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("tableGrouping");
+    let (_, plan) = merge::plan(Cursor::new(archive(&rows)), owner, |_, _| Ok(None)).unwrap();
+    assert_eq!(plan.data().views[0].table_grouping(), TableGrouping::None);
 }
 
 #[test]

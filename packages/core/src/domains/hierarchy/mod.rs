@@ -9,9 +9,9 @@ pub use crate::domains::hierarchy::entities::{
     IterationSchedule, LinkApp, LinkChange, MAX_CONVERSION_VALUES, MAX_WIP_COLUMNS, MAX_WIP_ITEMS,
     NewField, NewView, OptionInput, Placement, Presentation, Priority, Progress, Project,
     ProjectCounts, ProjectField, ProjectFields, ProjectHeader, ProjectStatus, ProjectView, Record,
-    RoadmapEdit, RoadmapTask, Schedule, Subtask, Task, TaskDetails, TaskMove, TaskPositions,
-    TaskStatus, TaskValues, ViewChange, ViewLayout, ViewPatch, ViewValues, WeightedProgress,
-    WipLane, WipLimit, WorkFields, WorkHeader, WorkParent,
+    RoadmapEdit, RoadmapTask, Schedule, Subtask, TableGrouping, Task, TaskDetails, TaskMove,
+    TaskPositions, TaskStatus, TaskValues, ViewChange, ViewLayout, ViewPatch, ViewValues,
+    WeightedProgress, WipLane, WipLimit, WorkFields, WorkHeader, WorkParent,
 };
 
 mod aggregates;

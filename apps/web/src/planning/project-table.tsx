@@ -1,4 +1,4 @@
-import type { FieldDto, TaskDto } from "@milestones/contracts";
+import type { FieldDto, TaskDto, ViewDto } from "@milestones/contracts";
 import type { AggregateGrouping } from "@web/api/planning";
 import {
   InlineFieldButton,
@@ -62,7 +62,7 @@ export function ProjectTable(props: Props) {
   const table = useRef<HTMLElement>(null);
   const [preview, setPreview] = useState<Preview>();
   const [menu, setMenu] = useState<string>();
-  const { groupBy, updateGroup } = useGrouping();
+  const { groupBy, updateGroup } = useGrouping(view.tableGrouping);
   const locked = Boolean(preview ?? inline.session ?? busy);
   const selection = useTaskSelection(props, locked);
   const selecting = selection.active;
@@ -240,7 +240,7 @@ export function ProjectTable(props: Props) {
   );
 }
 
-function useGrouping() {
+function useGrouping(saved: ViewDto["tableGrouping"]) {
   const [search, setSearch] = useSearchParams();
   const group = (value: string | null): AggregateGrouping | undefined =>
     value === "status" || value === "priority" ? value : undefined;
@@ -248,12 +248,14 @@ function useGrouping() {
   function updateGroup(value: string) {
     const next = new URLSearchParams(search);
     const choice = group(value);
-    if (choice) next.set("group", choice);
-    else next.delete("group");
+    const selected = choice ?? "none";
+    if (selected === saved) next.delete("group");
+    else next.set("group", selected);
     setSearch(next, { preventScrollReset: true });
   }
 
-  return { groupBy: group(search.get("group")), updateGroup };
+  const choice = search.get("group");
+  return { groupBy: choice === "none" ? undefined : (group(choice) ?? group(saved)), updateGroup };
 }
 
 function TaskGroups({

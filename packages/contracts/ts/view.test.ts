@@ -151,6 +151,7 @@ test("view identities and revisions retain their precision", () => {
     layout: "board",
     boardColumnFieldId: null,
     boardSwimlane: "none",
+    tableGrouping: "none",
     visibleFieldIds: [],
     roadmapStartFieldId: null,
     roadmapEndFieldId: null,

@@ -1366,6 +1366,36 @@ async function dragBar(page: Page, control: Locator, days: number) {
   await page.mouse.move(x + days * day, y, { steps: 8 });
 }
 
+test("prints the active Roadmap timeline without editing controls", async ({ page }) => {
+  await schedule(page);
+  await page.addInitScript(() => {
+    window.print = () => {
+      document.documentElement.dataset.printRequested = "true";
+    };
+  });
+  await page.goto(roadmap);
+  await button(page, "Month").click();
+  const print = button(page, "Print / Save as PDF");
+  await print.click();
+  await expect(page.locator("html")).toHaveAttribute("data-print-requested", "true");
+
+  const dateLabels = page.locator(".timeline-dates span");
+  const monthLabels = await dateLabels.allTextContents();
+  await page.emulateMedia({ media: "print" });
+  await expect(page.getByRole("heading", { name: project.title })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Roadmap" })).toBeVisible();
+  await expect(button(page, task.title)).toBeVisible();
+  await expect(page.locator(".timeline-bar")).toBeVisible();
+  await expect(dateLabels).toHaveText(monthLabels);
+  await expect(page.getByRole("navigation", { name: "Views" })).toBeHidden();
+  await expect(print).toBeHidden();
+  await expect(button(page, `Change due date for ${task.title}`)).toBeHidden();
+
+  await page.emulateMedia({ media: "screen" });
+  await expect(print).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Roadmap" })).toBeHidden();
+});
+
 test("the authenticated Roadmap saves moves and both edges and reloads the table", async ({
   page,
 }) => {

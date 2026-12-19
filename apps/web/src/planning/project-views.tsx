@@ -331,6 +331,7 @@ function ProjectLayout(props: LayoutProps) {
       <>
         {detached}
         <Roadmap
+          printTitle={view.title}
           tasks={rows}
           allTasks={rows}
           disabled={archived}

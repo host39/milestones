@@ -138,6 +138,7 @@ export type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
 export type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 export type { RootResponse } from "@contracts/generated/RootResponse";
 export type { SortDirectionDto } from "@contracts/generated/SortDirectionDto";
+export type { TableGroupingDto } from "@contracts/generated/TableGroupingDto";
 export type { TaskDto } from "@contracts/generated/TaskDto";
 export type { TaskSortDto } from "@contracts/generated/TaskSortDto";
 export type { TaskSortFieldDto } from "@contracts/generated/TaskSortFieldDto";
@@ -421,6 +422,7 @@ function orderedDates({ start, end }: { start?: string | null; end?: string | nu
 }
 
 const boardSwimlane = z.enum(["none", "priority"]);
+const tableGrouping = z.enum(["none", "status", "priority"]);
 const layout = z.enum(["table", "board", "roadmap"]);
 const taskSort = z
   .array(
@@ -451,6 +453,7 @@ export const viewSchema = viewFields.extend({
   projectId: z.uuidv7(),
   boardColumnFieldId: z.uuidv7().nullable(),
   boardSwimlane,
+  tableGrouping,
   roadmapStartFieldId: z.uuidv7().nullable(),
   roadmapEndFieldId: z.uuidv7().nullable(),
 }) satisfies z.ZodType<ViewDto>;
@@ -466,6 +469,7 @@ export const patchViewRequestSchema = viewFields
     visibleFieldIds,
     boardColumnFieldId: z.uuidv7().nullable(),
     boardSwimlane,
+    tableGrouping,
     roadmapStartFieldId: z.uuidv7().nullable(),
     roadmapEndFieldId: z.uuidv7().nullable(),
   })

@@ -5,11 +5,12 @@ use axum::http::header::{ETAG, LOCATION};
 use axum::response::IntoResponse;
 use milestones_contracts::{
     BoardSwimlaneDto, CreateViewRequest, DetailsResponse, ErrorResponse, ListResponse,
-    PatchViewRequest, SortDirectionDto, TaskSortDto, TaskSortFieldDto, ViewDto, ViewLayoutDto,
+    PatchViewRequest, SortDirectionDto, TableGroupingDto, TaskSortDto, TaskSortFieldDto, ViewDto,
+    ViewLayoutDto,
 };
 use milestones_core::{
-    BoardSwimlane, DomainError, DomainResult, NewView, ProjectView, SortDirection, TaskSort,
-    TaskSortField, ViewChange, ViewLayout, ViewPatch, ViewSort,
+    BoardSwimlane, DomainError, DomainResult, NewView, ProjectView, SortDirection, TableGrouping,
+    TaskSort, TaskSortField, ViewChange, ViewLayout, ViewPatch, ViewSort,
 };
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use utoipa_axum::router::OpenApiRouter;
@@ -92,6 +93,11 @@ fn dto(view: &ProjectView) -> ViewDto {
             .map(ToString::to_string)
             .collect(),
         board_column_field_id: view.board_column_field_id().map(|id| id.to_string()),
+        table_grouping: match view.table_grouping() {
+            TableGrouping::None => TableGroupingDto::None,
+            TableGrouping::Status => TableGroupingDto::Status,
+            TableGrouping::Priority => TableGroupingDto::Priority,
+        },
         board_swimlane: match view.board_swimlane() {
             BoardSwimlane::None => BoardSwimlaneDto::None,
             BoardSwimlane::Priority => BoardSwimlaneDto::Priority,
@@ -269,6 +275,11 @@ async fn patch(
             })
             .transpose()?,
         board_column_field_id: source_id("boardColumnFieldId", input.board_column_field_id)?,
+        table_grouping: input.table_grouping.map(|value| match value {
+            TableGroupingDto::None => TableGrouping::None,
+            TableGroupingDto::Status => TableGrouping::Status,
+            TableGroupingDto::Priority => TableGrouping::Priority,
+        }),
         board_swimlane: input.board_swimlane.map(|value| match value {
             BoardSwimlaneDto::None => BoardSwimlane::None,
             BoardSwimlaneDto::Priority => BoardSwimlane::Priority,

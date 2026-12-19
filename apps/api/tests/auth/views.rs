@@ -298,6 +298,59 @@ async fn board_swimlane_is_conditional_view_only_and_resets_on_layout_change(poo
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn table_grouping_is_saved_independently_and_cleared_on_layout_change(pool: DbPool) {
+    let (router, user, _) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let parent = project(&owner).await;
+    let views = format!("{parent}/views");
+    let page = owner.get(&views).await;
+    let table = format!(
+        "{views}/{}",
+        page.body["items"][0]["id"].as_str().expect("Table ID")
+    );
+    assert_eq!(page.body["items"][0]["tableGrouping"], "none");
+
+    let patch = json!({"tableGrouping": "status"});
+    let saved = owner
+        .write("PATCH", &table, Some(FIRST), patch.clone())
+        .await;
+    assert_eq!(saved.status, StatusCode::OK);
+    assert_eq!(saved.headers[ETAG], SECOND);
+    assert_eq!(
+        data(&owner.get(&table).await.body, "tableGrouping"),
+        "status"
+    );
+    assert_eq!(owner.get(&parent).await.headers[ETAG], FIRST);
+    failure(
+        &owner.write("PATCH", &table, Some(FIRST), patch).await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    let board = owner
+        .write("PATCH", &table, Some(SECOND), json!({"layout": "board"}))
+        .await;
+    assert_eq!(board.status, StatusCode::OK);
+    assert_eq!(data(&board.body, "tableGrouping"), "none");
+    assert_eq!(board.headers[ETAG], THIRD);
+    failure(
+        &owner
+            .write(
+                "PATCH",
+                &table,
+                Some(THIRD),
+                json!({"tableGrouping": "priority"}),
+            )
+            .await,
+        StatusCode::BAD_REQUEST,
+        "VALIDATION_ERROR",
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn saved_field_selection_is_conditional_scoped_and_protects_references(pool: DbPool) {
     let (router, user, root) = sessions(pool).await;
     let owner = Client {

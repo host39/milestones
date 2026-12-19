@@ -17,7 +17,8 @@ use uuid::Uuid;
 
 use crate::backup::data::{COLLECTIONS, Fields, id};
 use crate::backup::fields::{
-    append_link, kind, parse_iteration, parse_schedule, parse_swimlane, parse_value, parse_wip,
+    append_link, kind, parse_iteration, parse_schedule, parse_swimlane, parse_table_grouping,
+    parse_value, parse_wip,
 };
 use crate::backup::{Preview, PreviewError as Error, checked};
 
@@ -450,6 +451,7 @@ fn view(owner: Uuid, row: &Row) -> Option<ProjectView> {
     };
     let column = source("boardColumnFieldId")?;
     let swimlane = parse_swimlane(row)?;
+    let group = parse_table_grouping(row)?;
     let start = source("roadmapStartFieldId")?;
     let end = source("roadmapEndFieldId")?;
     ProjectView::restore(
@@ -463,6 +465,7 @@ fn view(owner: Uuid, row: &Row) -> Option<ProjectView> {
     )
     .and_then(|view| view.restore_board_column(column))
     .and_then(|view| view.restore_board_swimlane(swimlane))
+    .and_then(|view| view.restore_table_grouping(group))
     .and_then(|view| view.restore_roadmap_dates(start, end))
     .ok()
 }

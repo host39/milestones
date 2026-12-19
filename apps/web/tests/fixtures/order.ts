@@ -72,6 +72,7 @@ export async function setup(page: Page, layout: "board" | "table" = "board") {
     beforeTaskPage: Promise.resolve(),
     sort: [] as ViewDto["sort"],
     boardSwimlane: "none" as ViewDto["boardSwimlane"],
+    tableGrouping: "none" as ViewDto["tableGrouping"],
     statusWrites: [] as { ifMatch: string; input: PatchTaskRequest }[],
     writes: [] as { ifMatch: string; input: MoveTaskRequest }[],
   };
@@ -119,6 +120,7 @@ export async function setup(page: Page, layout: "board" | "table" = "board") {
             revision: server.revision,
             sort: server.sort,
             boardSwimlane: server.boardSwimlane,
+            tableGrouping: server.tableGrouping,
           }
         : view
     );

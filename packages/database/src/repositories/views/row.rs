@@ -1,6 +1,6 @@
 use milestones_core::{
-    BoardSwimlane, DomainError, DomainResult, ProjectView, SortDirection, TaskSort, TaskSortField,
-    ViewLayout, ViewSort,
+    BoardSwimlane, DomainError, DomainResult, ProjectView, SortDirection, TableGrouping, TaskSort,
+    TaskSortField, ViewLayout, ViewSort,
 };
 use uuid::Uuid;
 
@@ -16,6 +16,7 @@ pub(crate) struct ViewRow {
     board_column_field_id: Option<Uuid>,
     visible_ids: Option<String>,
     board_swimlane: String,
+    table_grouping: String,
     roadmap_start_field_id: Option<Uuid>,
     roadmap_end_field_id: Option<Uuid>,
     task_filter: String,
@@ -124,6 +125,8 @@ impl TryFrom<ViewRow> for ProjectView {
             "priority" => BoardSwimlane::Priority,
             _ => return Err(invalid("board swimlane")),
         };
+        let table =
+            TableGrouping::parse(&row.table_grouping).ok_or_else(|| invalid("table grouping"))?;
         let visible = row
             .visible_ids
             .iter()
@@ -143,6 +146,7 @@ impl TryFrom<ViewRow> for ProjectView {
         .and_then(|view| view.restore_visible_fields(visible))
         .and_then(|view| view.restore_board_column(row.board_column_field_id))
         .and_then(|view| view.restore_board_swimlane(grouping))
+        .and_then(|view| view.restore_table_grouping(table))
         .and_then(|view| {
             view.restore_roadmap_dates(row.roadmap_start_field_id, row.roadmap_end_field_id)
         })

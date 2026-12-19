@@ -567,3 +567,24 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .field-editor input[type="color"] { width: 100%; min-height: 2.75rem; }
 .field-tabs, .field-editor .form-actions { display: flex; gap: 0.4rem; flex-wrap: wrap; }
 .field-tabs [aria-pressed="true"] { background: var(--tint); color: var(--ms-accent); }
+
+.roadmap-print-title { display: none; }
+@media print {
+  :root:has(.planning .roadmap-print) { color-scheme: light; background: #fff; }
+  .planning:has(.roadmap-print) { display: block; min-height: 0; }
+  .planning:has(.roadmap-print) > :not(.content),
+  .planning:has(.roadmap-print) .content > :not(.page-header, .roadmap-print),
+  .planning:has(.roadmap-print) .header-actions,
+  .roadmap-print :is(.timeline-tools > :not(.risk), .undated, .drag-preview, .timeline-move, .timeline-resize) {
+    display: none;
+  }
+  .planning:has(.roadmap-print) .content { padding: 0; }
+  .roadmap-print-title { display: block; margin-bottom: 0.35rem; }
+  .roadmap-print .timeline-tools:not(:has(.risk)) { display: none; }
+  .roadmap-print .timeline-scroll { overflow: visible; }
+  .roadmap-print .timeline { min-width: 0; print-color-adjust: exact; }
+  .roadmap-print .timeline-row { break-inside: avoid; }
+  .roadmap-print .timeline-caption { break-after: avoid; }
+  .roadmap-print .task-name:disabled { opacity: 1; }
+  .roadmap-print .timeline-bar { border: 1px solid var(--ms-fg-2); }
+}

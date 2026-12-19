@@ -41,7 +41,8 @@ pub use crate::domains::hierarchy::entities::task::{
     Progress, Subtask, Task, TaskStatus, WorkFields, WorkHeader, WorkParent,
 };
 pub use crate::domains::hierarchy::entities::view::{
-    BoardSwimlane, NewView, ProjectView, TaskValues, ViewChange, ViewLayout, ViewPatch, ViewValues,
+    BoardSwimlane, NewView, ProjectView, TableGrouping, TaskValues, ViewChange, ViewLayout,
+    ViewPatch, ViewValues,
 };
 pub use crate::domains::hierarchy::entities::wip::{
     MAX_WIP_COLUMNS, MAX_WIP_ITEMS, WipLane, WipLimit,

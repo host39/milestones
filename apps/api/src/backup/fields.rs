@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use milestones_core::{
     AppLink, AppLinks, BoardSwimlane, FieldType, FieldValue, Iteration, IterationSchedule,
-    MAX_WIP_COLUMNS, MAX_WIP_ITEMS, TaskFilter, WipLane, WipLimit,
+    MAX_WIP_COLUMNS, MAX_WIP_ITEMS, TableGrouping, TaskFilter, WipLane, WipLimit,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -51,6 +51,14 @@ pub(super) fn kind(row: &Row) -> Option<FieldType> {
         "iteration" => Some(FieldType::Iteration),
         _ => None,
     }
+}
+
+pub(super) fn parse_table_grouping(row: &Row) -> Option<TableGrouping> {
+    let value = match row.get("tableGrouping") {
+        None => TableGrouping::None,
+        Some(value) => TableGrouping::parse(value.as_str()?)?,
+    };
+    (value == TableGrouping::None || row["layout"] == "table").then_some(value)
 }
 
 pub(super) fn parse_swimlane(row: &Row) -> Option<BoardSwimlane> {
@@ -150,6 +158,7 @@ impl FieldIndex {
         let project = id(row["projectId"].as_str()?)?;
         let layout = row["layout"].as_str()?;
         parse_swimlane(row)?;
+        parse_table_grouping(row)?;
         for (key, required_layout, kinds) in [
             (
                 "boardColumnFieldId",
