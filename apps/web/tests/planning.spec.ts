@@ -1508,6 +1508,83 @@ test("draws visible project dependencies and warns using effective Roadmap dates
   expect(offsets).toEqual([0, 1, 0, 1, 0, 1, 0, 1]);
 });
 
+test("edits a Roadmap predecessor and refreshes arrows without leaving the task", async ({
+  page,
+}) => {
+  await schedule(page);
+  const predecessor = {
+    ...scheduled,
+    id: "01994860-38b2-7123-8316-78234be12273",
+    title: "Prepare Travel",
+    start: "2026-12-10",
+    end: "2026-12-15",
+  };
+  const edge = {
+    id: "01994860-38b2-7123-8316-78234be12275",
+    revision: "1",
+    createdAt: date,
+    updatedAt: date,
+    blocker: { kind: "task", id: predecessor.id },
+    blocked: { kind: "task", id: scheduled.id },
+  };
+  let added = false;
+  let reject = true;
+  await page.route(`${projectPath}/views/${viewIds.roadmap}/roadmap-tasks?*`, (route) =>
+    route.fulfill({
+      ...list([predecessor, scheduled].map((task) => ({ task, start: task.start, end: task.end }))),
+      headers: viewRevision,
+    })
+  );
+  await page.route(`${projectPath}/tasks?*`, (route) =>
+    route.fulfill(list([predecessor, scheduled]))
+  );
+  await page.route(`${projectPath}/task-dependencies?*`, (route) =>
+    route.fulfill(list(added ? [edge] : []))
+  );
+  await page.route("**/web/api/v1/dependencies", (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("POST");
+    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.postDataJSON()).toEqual({
+      blocker: { kind: "task", projectId: project.id, taskId: predecessor.id },
+      blocked: { kind: "task", projectId: project.id, taskId: scheduled.id },
+    });
+    if (reject) return route.fulfill({ status: 400 });
+    added = true;
+    return route.fulfill({ status: 201, headers: { ETag: '"1"' }, json: { data: edge } });
+  });
+  await page.route(`**/web/api/v1/dependencies/${edge.id}`, (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("DELETE");
+    expect(request.headers()["if-match"]).toBe('"1"');
+    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    added = false;
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto(roadmap);
+  const bar = page.getByRole("button", { name: /^Open Book train/ });
+  const arrows = page.locator(".timeline-links path[marker-end]");
+  await bar.click();
+  const details = page.getByRole("dialog", { name: "Task Details" });
+  await details.getByText("Dependencies", { exact: true }).click();
+  await details
+    .getByRole("combobox", { name: "Predecessor", exact: true })
+    .selectOption(predecessor.id);
+  const add = details.getByRole("button", { name: "Add Dependency" });
+  await add.click();
+  await expect(details.getByRole("alert")).toContainText("duplicate or a cycle");
+  await expect(arrows).toHaveCount(0);
+  reject = false;
+  await add.click();
+  await expect(details.getByRole("list", { name: "Predecessors" })).toContainText(
+    predecessor.title
+  );
+  await expect(arrows).toHaveCount(1);
+  await details.getByRole("button", { name: `Remove dependency on ${predecessor.title}` }).click();
+  await expect(details.getByText("No predecessors.")).toBeVisible();
+  await expect(arrows).toHaveCount(0);
+});
+
 test("dropping undated work schedules only the due date and preserves single-date tasks", async ({
   page,
 }) => {

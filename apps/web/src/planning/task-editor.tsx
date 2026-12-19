@@ -13,12 +13,14 @@ import { unauthorized, type usePlanning } from "@web/planning/data";
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { Subtasks } from "@web/planning/subtasks";
 import { TaskChoices } from "@web/planning/task-choices";
+import { TaskDependencies } from "@web/planning/task-dependencies";
 import { Modal } from "@web/workspace/controls";
 import { type FormEvent, type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export type TaskEdit = {
   initial: TaskDto;
   roadmap?: { view: ViewDto; dates: Pick<RoadmapTaskDto, "start" | "end"> };
+  dependencies?: boolean;
   failure?: { changes: Partial<Draft>; error: unknown };
 };
 
@@ -347,6 +349,11 @@ function useTaskEditor({
   };
 }
 
+function editorTitle(task: TaskDto, dates: boolean) {
+  if (dates) return "Roadmap Dates";
+  return task.parentTaskId === null ? "Task Details" : "Subtask Details";
+}
+
 export function TaskEditor(props: Props) {
   const { close, expire } = props;
   const {
@@ -388,9 +395,7 @@ export function TaskEditor(props: Props) {
   return (
     <>
       <Modal
-        title={
-          source ? "Roadmap Dates" : task.parentTaskId !== null ? "Subtask Details" : "Task Details"
-        }
+        title={editorTitle(task, Boolean(source))}
         variant="task-editor"
         close={() => {
           if (!busy) close();
@@ -446,6 +451,16 @@ export function TaskEditor(props: Props) {
                 Custom Fields
               </button>
             </div>
+            {props.dependencies && (
+              <TaskDependencies
+                key={task.id}
+                task={task}
+                locked={subtasksLocked || changed.length > 0}
+                access={props.writeAccess}
+                expire={expire}
+                refresh={props.refresh}
+              />
+            )}
             <details
               className="dialog-form"
               open={showSubtasks}
