@@ -12,9 +12,9 @@ import { CustomFields } from "@web/planning/custom-fields";
 import { unauthorized, type usePlanning } from "@web/planning/data";
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { Subtasks } from "@web/planning/subtasks";
+import { TaskAppLinks } from "@web/planning/task-app-links";
 import { TaskChoices } from "@web/planning/task-choices";
 import { TaskDependencies } from "@web/planning/task-dependencies";
-import { TaskHabits } from "@web/planning/task-habits";
 import { Modal } from "@web/workspace/controls";
 import { type FormEvent, type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
 
@@ -286,7 +286,7 @@ function useTaskEditor({
     setError(failure.message);
   }
 
-  function beginHabitsChange(request: AbortController) {
+  function beginLinkChange(request: AbortController) {
     if (!canChangeSubtasks()) return false;
     pending.current = request;
     setState("saving");
@@ -294,7 +294,7 @@ function useTaskEditor({
     return true;
   }
 
-  function finishHabitsChange(
+  function finishLinkChange(
     request: AbortController,
     result: { task: TaskDto } | { error: unknown }
   ) {
@@ -369,8 +369,8 @@ function useTaskEditor({
     updateDate,
     addSubtask,
     openSubtask,
-    beginHabitsChange,
-    finishHabitsChange,
+    beginLinkChange,
+    finishLinkChange,
     reload,
     submit,
   };
@@ -407,8 +407,8 @@ export function TaskEditor(props: Props) {
     updateDate,
     addSubtask,
     openSubtask,
-    beginHabitsChange,
-    finishHabitsChange,
+    beginLinkChange,
+    finishLinkChange,
     reload,
     submit,
   } = useTaskEditor(props);
@@ -469,16 +469,16 @@ export function TaskEditor(props: Props) {
           </div>
         </form>
         {!source && (
-          <TaskHabits
-            key={task.id}
+          <TaskAppLinks
+            key={JSON.stringify([props.owner, task.id])}
             task={task}
             owner={props.owner}
             online={!availability}
             locked={subtasksLocked}
             expire={expire}
             reloadTask={reload}
-            begin={beginHabitsChange}
-            finish={finishHabitsChange}
+            begin={beginLinkChange}
+            finish={finishLinkChange}
           />
         )}
         {!source && task.parentTaskId === null && (

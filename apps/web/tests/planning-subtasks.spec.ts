@@ -1,4 +1,9 @@
-import type { CreateTaskRequest, PatchTaskRequest, TaskDto } from "@milestones/contracts";
+import type {
+  AppLinkDto,
+  CreateTaskRequest,
+  PatchTaskRequest,
+  TaskDto,
+} from "@milestones/contracts";
 import { expect, type Page, test } from "@playwright/test";
 import { projectUrl, setup, task, viewsPath } from "./fixtures/order";
 import { viewIds } from "./fixtures/views";
@@ -319,4 +324,73 @@ test("refreshes a stale parent token without treating the unsubmitted subtask as
     input: { title: "Preserve this unsubmitted subtask" },
     ifMatch: '"13"',
   });
+});
+
+test("opens Taskies by canonical link and unlinks only the selected subtask reference", async ({
+  page,
+}) => {
+  const { state, server } = await mockSubtasks(page);
+  const owner = "01994860-38b2-7123-8316-78234be12230";
+  const peer = "https://taskies.example.com/account";
+  const rootLink: AppLinkDto = { app: "taskies", server: peer, id: "root?x/y#z" };
+  const childLink: AppLinkDto = { app: "taskies", server: peer, id: "child id" };
+  const unchanged: AppLinkDto = { app: "habits", server: "https://habits.example.com", id: "walk" };
+  const childLinks = [childLink, unchanged];
+  const mutations: AppLinkDto[] = [];
+  const peerRequests: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().startsWith(peer)) peerRequests.push(request.url());
+  });
+  await page.route(`${root}/links`, (route) => {
+    expect(route.request().headers()["x-milestones-owner"]).toBe(owner);
+    return route.fulfill({
+      json: { items: [rootLink], total: 1 },
+      headers: { ETag: etag(server.task.revision) },
+    });
+  });
+  const scoped = `${path}/${childIds[0]}/links`;
+  await page.route(scoped, (route) =>
+    route.fulfill({
+      json: { items: childLinks, total: childLinks.length },
+      headers: { ETag: etag(state.rows[0].revision) },
+    })
+  );
+  await page.route(`${scoped}/unlink`, (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("POST");
+    expect(request.headers()["x-milestones-owner"]).toBe(owner);
+    expect(request.headers()["if-match"]).toBe(etag(state.rows[0].revision));
+    const input: AppLinkDto = request.postDataJSON();
+    mutations.push(input);
+    expect(childLinks.shift()).toEqual(input);
+    state.rows[0] = { ...state.rows[0], revision: next(state.rows[0].revision) };
+    return route.fulfill({ status: 204 });
+  });
+  await page.route("/habits-connection.json", (route) => route.fulfill({ status: 404 }));
+
+  await page.goto(board);
+  const details = await openSubtasks(page);
+  const open = details.getByRole("link", { name: "Open in Taskies" });
+  await expect(open).toHaveAttribute("href", `${peer}/?task=root%3Fx%2Fy%23z`);
+  await expect(open).toHaveAttribute("rel", "noopener noreferrer");
+  await details.getByRole("button", { name: "Find timetables" }).click();
+  const leaf = page.getByRole("dialog", { name: "Subtask Details" });
+  const unlink = leaf.getByRole("button", { name: "Unlink Taskies" });
+  await expect(leaf.getByRole("link", { name: "Open in Taskies" })).toHaveAttribute(
+    "href",
+    `${peer}/?task=child+id`
+  );
+
+  await page.context().setOffline(true);
+  await expect(leaf.getByText(/^Offline/)).toBeVisible();
+  await expect(unlink).toBeDisabled();
+  await expect(leaf.getByRole("link", { name: "Open in Taskies" })).toHaveCount(0);
+  expect(mutations).toEqual([]);
+  await page.context().setOffline(false);
+  await expect(unlink).toBeEnabled();
+  await unlink.click();
+  await expect(leaf.getByRole("region", { name: "Taskies Links" })).toHaveCount(0);
+  expect(mutations).toEqual([childLink]);
+  expect(childLinks).toEqual([unchanged]);
+  expect(peerRequests).toEqual([]);
 });

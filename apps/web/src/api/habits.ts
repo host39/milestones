@@ -1,6 +1,5 @@
-import { type AppLinkDto, appLinkSchema, type TaskDto } from "@milestones/contracts";
 import { authRoutes, opaqueLoginStartBodySchema, signInBodySchema } from "@rsauth/contracts";
-import { decode, planningResponse, taskPath } from "@web/api/planning";
+import { decode } from "@web/api/planning";
 import { openWorker } from "@web/auth/password";
 import { z } from "zod";
 
@@ -25,7 +24,6 @@ const summary = z.strictObject({
   totalCompletions: z.number().int().nonnegative(),
   lastCompletion: z.iso.date().nullable(),
 });
-const links = z.strictObject({ items: z.array(appLinkSchema).max(32), total: z.number().int() });
 
 export type HabitsConnection = z.infer<typeof connection>;
 export type Habit = z.infer<typeof habit>;
@@ -209,28 +207,4 @@ export class HabitsSession {
 
 export function habitPage(config: HabitsConnection, habitId: string): string {
   return `${origin.parse(config.webOrigin)}/habits/${encodeURIComponent(id.parse(habitId))}`;
-}
-
-export async function getTaskLinks(task: TaskDto, signal: AbortSignal, owner?: string) {
-  const response = await planningResponse(`${taskPath(task)}/links`, { signal, owner });
-  const etag = response.headers.get("ETag");
-  const { items, total } = await decode(response, links);
-  if (!etag || !/^"[1-9][0-9]*"$/.test(etag) || total !== items.length)
-    throw new Error("Couldn’t verify the task’s links.");
-  return { items, etag };
-}
-
-export async function changeTaskLink(
-  task: TaskDto,
-  link: AppLinkDto,
-  etag: string,
-  action: "link" | "unlink",
-  signal: AbortSignal,
-  owner?: string
-) {
-  await planningResponse(
-    `${taskPath(task)}/links${action === "unlink" ? "/unlink" : ""}`,
-    { method: "POST", body: appLinkSchema.parse(link), ifMatch: etag, signal, owner },
-    204
-  );
 }

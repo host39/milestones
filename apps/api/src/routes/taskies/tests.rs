@@ -43,7 +43,7 @@ async fn capability_advertises_only_enabled_pull() {
     assert_eq!(enabled.headers["cache-control"], "private, no-store");
     assert_eq!(
         enabled.body,
-        json!({"app": "milestones", "enabled": true, "mode": "pull"})
+        json!({"app": "milestones", "enabled": true, "mode": "pull", "referenceWrites": false})
     );
 }
 
@@ -65,6 +65,7 @@ async fn marked_requests_still_require_a_session() {
 #[test]
 fn preview_refuses_writes_and_requires_safe_change_revisions() {
     let request = SyncRequest {
+        task_id: None,
         cursor: 0,
         push: vec![WirePush {
             kind: "tasks".into(),
@@ -79,6 +80,7 @@ fn preview_refuses_writes_and_requires_safe_change_revisions() {
         StatusCode::BAD_REQUEST
     );
     let request = SyncRequest {
+        task_id: None,
         cursor: 0,
         push: vec![],
     };

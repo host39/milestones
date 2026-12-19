@@ -20,10 +20,12 @@ use crate::{AppState, BrowserRequest};
 const LINK_HEADER: HeaderName = HeaderName::from_static("x-taskies-link");
 
 #[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 struct Capability {
     app: &'static str,
     enabled: bool,
     mode: &'static str,
+    reference_writes: bool,
 }
 
 pub fn capability_router() -> OpenApiRouter<AppState> {
@@ -49,12 +51,14 @@ async fn capability(
         app: "milestones",
         enabled: true,
         mode: "pull",
+        reference_writes: state.config.taskies_reference_writes_enabled,
     }))
 }
 
 #[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct SyncRequest {
+    task_id: Option<Uuid>,
     #[serde(default)]
     cursor: i64,
     #[serde(default)]
@@ -252,14 +256,19 @@ async fn pull(
     )?;
     let after = cursor(request.cursor)?;
     if request.push.is_empty() {
-        return Ok(Json(
-            state.taskies.pull(caller.user_id, after).await?.into(),
-        ));
+        let page = match request.task_id {
+            Some(task) => state.taskies.pull_task(caller.user_id, after, task).await?,
+            None => state.taskies.pull(caller.user_id, after).await?,
+        };
+        return Ok(Json(page.into()));
     }
+    let task = request.task_id;
     let writes = request.writes(state.config.taskies_reference_writes_enabled)?;
+    let task =
+        task.ok_or_else(|| DomainError::validation("Select the Milestones task to link."))?;
     let result = state
         .taskies
-        .push_references(caller.user_id, after, writes)
+        .push_references(caller.user_id, after, writes, Some(task))
         .await?;
     Ok(Json(result.into()))
 }
