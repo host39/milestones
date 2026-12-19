@@ -110,6 +110,35 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+test("adds a task from the Table footer and refreshes the saved view", async ({ page }) => {
+  const created = {
+    ...task,
+    id: "01994860-38b2-7123-8316-78234be12239",
+    title: "Print train tickets",
+    order: 1,
+  };
+  let tasks = [task];
+  await page.route(viewTasksPath, (route) => route.fulfill(taskList(tasks)));
+  await page.route(`${projectPath}/tasks`, (route) => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().headers()["if-match"]).toBe('"12"');
+    expect(route.request().postDataJSON()).toEqual({ title: created.title });
+    tasks = [...tasks, created];
+    return route.fulfill({ status: 201, json: { data: created } });
+  });
+
+  await page.goto(view);
+  const footer = button(page, "Add Task");
+  await expect(button(page, task.title)).toBeVisible();
+  await footer.press("Enter");
+  const editor = page.getByRole("dialog", { name: "New Task" });
+  await editor.getByLabel("Task Name").fill(created.title);
+  await editor.getByRole("button", { name: "Create Task" }).click();
+  await expect(editor).toHaveCount(0);
+  await expect(button(page, created.title)).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`${viewIds.table}$`));
+});
+
 test("Table opens subtasks on demand, retries a failed read, and opens the existing editor", async ({
   page,
 }) => {

@@ -377,6 +377,9 @@ function Page({
           applyFilter={applyFilter}
           restoreFilter={restoreFilter}
           saving={status === "saving"}
+          addTask={() => {
+            if (!create && !project.archived && canWrite()) setCreate({ kind: "Task" });
+          }}
           edit={setEditing}
           editingView={editingView}
           editView={setEditingView}

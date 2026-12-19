@@ -44,6 +44,7 @@ type Props = {
   applyFilter: (query: string) => void;
   restoreFilter: () => void;
   saving: boolean;
+  addTask: () => void;
   edit: (draft: TaskEdit) => void;
   editingView?: "new" | "fields" | ViewDto;
   editView: (view?: "new" | "fields" | ViewDto) => void;
@@ -101,6 +102,7 @@ export function ProjectViews({
   applyFilter,
   restoreFilter,
   saving,
+  addTask,
   edit,
   editingView,
   editView,
@@ -195,6 +197,7 @@ export function ProjectViews({
           saveLimits={saveLimits}
           roadmapTasks={roadmapTasks}
           roadmapDependencies={roadmapDependencies}
+          addTask={addTask}
           edit={edit}
           changeTask={changeTask}
           changeRoadmapDates={changeRoadmapDates}
@@ -243,6 +246,7 @@ type LayoutProps = Pick<
   | "project"
   | "disabled"
   | "writeAccess"
+  | "addTask"
   | "edit"
   | "changeTask"
   | "changeTasks"
@@ -432,12 +436,12 @@ function ProjectLayout(props: LayoutProps) {
     if (scheduleNotice) return <span role="status">{scheduleNotice}</span>;
   }
 
-  if (filtered && !tasks.length && view.layout !== "board") {
+  if (filtered && !tasks.length && view.layout === "roadmap") {
     return (
       <>
         {detached}
         <p className="empty">No tasks match this filter.</p>
-        {view.layout === "roadmap" && scheduleAction()}
+        {scheduleAction()}
       </>
     );
   }
@@ -485,6 +489,7 @@ function ProjectLayout(props: LayoutProps) {
         changeTasks={changeTasks}
         view={view}
         tasks={tasks}
+        addTask={props.addTask}
         edit={edit}
         moveTask={moveTask}
         changeTask={changeTask}
