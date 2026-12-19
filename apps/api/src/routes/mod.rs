@@ -25,6 +25,7 @@ mod projects;
 mod providers;
 mod search;
 mod stream;
+mod taskies;
 mod tasks;
 mod views;
 
@@ -80,6 +81,7 @@ pub fn router(auth: &RsAuth, shutdown: watch::Sender<bool>) -> OpenApiRouter<App
                 .merge(projects::router())
                 .merge(providers)
                 .merge(search::router())
+                .merge(taskies::router())
                 .merge(tasks::router())
                 .merge(views::router())
                 .merge(ordering::router())

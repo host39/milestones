@@ -32,6 +32,7 @@ pub fn config() -> AppConfig {
         attachment_owner_max_bytes: None,
         web_origin: None,
         auto_migrate: false,
+        taskies_links_enabled: false,
         db: DbConfig {
             host: "127.0.0.1".to_owned(),
             port: 1,

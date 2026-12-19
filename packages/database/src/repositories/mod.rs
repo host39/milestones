@@ -20,6 +20,7 @@ mod projects;
 mod providers;
 mod record;
 mod search;
+mod taskies;
 mod views;
 mod work;
 mod work_scope;
@@ -42,5 +43,6 @@ pub use crate::repositories::providers::{
     PgProviderRepository, ProviderConnection, ProviderMetadata,
 };
 pub use crate::repositories::search::PgSearchRepository;
+pub use crate::repositories::taskies::PgTaskiesPull;
 pub use crate::repositories::views::PgViewRepository;
 pub use crate::repositories::work::PgWorkRepository;

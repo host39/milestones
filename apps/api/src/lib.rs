@@ -23,7 +23,7 @@ use milestones_database::DbPool;
 use milestones_database::repositories::{
     PgAuditRepository, PgChangeRepository, PgDependencyRepository, PgFieldRepository,
     PgGoalRepository, PgJobRepository, PgLabelRepository, PgProjectRepository,
-    PgProviderRepository, PgSearchRepository, PgViewRepository, PgWorkRepository,
+    PgProviderRepository, PgSearchRepository, PgTaskiesPull, PgViewRepository, PgWorkRepository,
 };
 use milestones_middleware::{
     CorsOptions, browser_session, cors, not_found, request_id, request_logger,
@@ -97,6 +97,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         labels,
         projects,
         search,
+        taskies: Arc::new(PgTaskiesPull::new(db.clone())),
         views,
         work,
         db,
