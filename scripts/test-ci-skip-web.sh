@@ -65,6 +65,12 @@ save 'API code and Markdown'
 check 'API Markdown enables Markdown alongside Rust' rust pull_request "$base" true
 
 base=$(git rev-parse HEAD)
+printf 'services: {}\n' > compose.self-host.postgres.yml
+save 'Self-host settings only'
+check 'homelab Compose pull request' rust pull_request "$base"
+check 'homelab Compose push' rust push "$base"
+
+base=$(git rev-parse HEAD)
 mkdir -p apps/web/public
 printf 'self.addEventListener("install", () => {});\n' > apps/web/public/service-worker.js
 printf 'frontend change\n' >> 'apps/web/src/old source.ts'

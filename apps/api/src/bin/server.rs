@@ -59,7 +59,13 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     let app = match std::env::var_os("WEB_ROOT") {
         Some(root) => {
             let habits = crate::web::Habits::from_env()?;
-            crate::web::mount(context.app.clone(), root.into(), habits).await?
+            crate::web::mount(
+                context.app.clone(),
+                root.into(),
+                habits,
+                context.oidc_issuer.as_deref(),
+            )
+            .await?
         }
         None => context.app.clone(),
     };

@@ -41,6 +41,43 @@ Open the public origin and enter `AUTH_SETUP_TOKEN` from the private file when p
 
 `GET /health` checks the process. `GET /health/ready` also checks PostgreSQL and returns HTTP 503 during a database outage. See [Environment Variables](./env.md) for the host port, upload limit and account quota.
 
+## Browser Sign-In With Authelia
+
+Create the first Milestones administrator before enabling provider sign-in. Add these settings to the same Compose environment file and recreate the API container.
+
+```dotenv
+AUTH_METHODS=password,oidc
+AUTH_OIDC_ISSUER=https://auth.example.com
+AUTH_OIDC_CLIENT_ID=milestones
+AUTH_OIDC_NAME=Authelia
+AUTH_OIDC_NEW_ACCOUNTS=pending
+```
+
+Use the issuer URL exactly as Authelia publishes it. The browser must be able to reach the issuer, authorization endpoint and token endpoint on the same HTTPS origin. Register a public client using PKCE and the callback at your Milestones `WEB_ORIGIN`. If Taskies uses the same Authelia instance, keep its own client alongside the Milestones client.
+
+```yaml
+identity_providers:
+  oidc:
+    cors:
+      endpoints: ['token']
+      allowed_origins_from_client_redirect_uris: true
+    clients:
+      - client_id: 'milestones'
+        client_name: 'Milestones'
+        public: true
+        token_endpoint_auth_method: 'none'
+        authorization_policy: 'two_factor'
+        require_pkce: true
+        pkce_challenge_method: 'S256'
+        redirect_uris: ['https://milestones.example.com/auth/callback']
+        scopes: ['openid', 'profile', 'email']
+        response_types: ['code']
+        grant_types: ['authorization_code']
+        id_token_signed_response_alg: 'RS256'
+```
+
+A person's first provider sign-in creates a separate Milestones account pending approval unless you set `AUTH_OIDC_NEW_ACCOUNTS=active`. An administrator with an authenticated API session can approve a pending account using `POST /api/admin/users/{id}/approve`. Signing out in Milestones ends its own session. Disable the account in Milestones as well if you revoke access at the provider.
+
 ## Startup and Migrations
 
 Run `setup` only on first installation. Subsequent starts reuse the private file and volumes. With the default `AUTO_MIGRATE=true`, the server checks the embedded RSAuth and Milestones migrations against PostgreSQL and applies pending versions before listening. Incompatible migration history stops startup.

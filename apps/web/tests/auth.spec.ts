@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 import { client, ready, server } from "@serenity-kit/opaque";
+import { calculatePKCECodeChallenge } from "oauth4webapi";
 
 const username = "planner";
 const password = "test planner password";
@@ -31,6 +32,122 @@ async function signIn(page: Page, value = password) {
   await fill(page, value);
   await page.getByRole("button", { name: "Sign In", exact: true }).click();
 }
+
+test("signs in with a confined OIDC provider and rejects a mismatched callback", async ({
+  page,
+  baseURL,
+}) => {
+  const origin = new URL(baseURL ?? "").origin;
+  const issuer = "https://auth.example.com";
+  const provider = { name: "Authelia", issuer, clientId: "milestones" };
+  const signin = { ...user, pending: true };
+  let authorization: URLSearchParams | undefined;
+  let issuedToken = "";
+  let sessionExchanges = 0;
+  let tokenExchanges = 0;
+  let validState = false;
+  const allow = { "access-control-allow-origin": origin };
+
+  // The preview serves the static shell. The hosted server adds this origin only on OIDC pages.
+  await page.route(/\/auth\/(oidc|callback)(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const html = await response.text();
+    return route.fulfill({
+      response,
+      body: html.replace(
+        "connect-src 'self' ipc: http://ipc.localhost;",
+        `connect-src 'self' ${issuer};`
+      ),
+    });
+  });
+  await page.route("**/web/api/auth/**", async (route) => {
+    const request = route.request();
+    expect(request.headers().authorization).toBeUndefined();
+    const endpoint = new URL(request.url()).pathname;
+    if (endpoint.endsWith("/me")) {
+      return sessionExchanges
+        ? route.fulfill({ json: { data: signin } })
+        : route.fulfill({ status: 401 });
+    }
+    if (endpoint.endsWith("/setup")) {
+      return route.fulfill({
+        json: { data: { ...setup, methods: ["password", "oidc"], oidc: provider } },
+      });
+    }
+    expect(endpoint).toBe("/web/api/auth/oidc/session");
+    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.postDataJSON()).toEqual({
+      idToken: issuedToken,
+      nonce: authorization?.get("nonce"),
+    });
+    sessionExchanges++;
+    return route.fulfill({ json: { data: { user: signin, expiresAt: "2027-01-01T00:00:00Z" } } });
+  });
+  await page.route(`${issuer}/.well-known/openid-configuration`, (route) =>
+    route.fulfill({
+      headers: allow,
+      json: {
+        issuer,
+        authorization_endpoint: `${issuer}/authorize`,
+        token_endpoint: `${issuer}/token`,
+      },
+    })
+  );
+  await page.route(`${issuer}/authorize?**`, (route) => {
+    authorization = new URL(route.request().url()).searchParams;
+    expect(authorization.get("client_id")).toBe(provider.clientId);
+    expect(authorization.get("code_challenge_method")).toBe("S256");
+    expect(authorization.get("redirect_uri")).toBe(`${origin}/auth/callback`);
+    const callback = new URL("/auth/callback", origin);
+    callback.searchParams.set("code", "one-use-code");
+    callback.searchParams.set("state", validState ? (authorization.get("state") ?? "") : "wrong");
+    // Start a fresh browser navigation so Playwright applies the callback page's CSP route.
+    return route.fulfill({
+      contentType: "text/html",
+      body: `<meta http-equiv="refresh" content="0;url=${callback.href.replaceAll("&", "&amp;")}">`,
+    });
+  });
+  await page.route(`${issuer}/token`, async (route) => {
+    tokenExchanges++;
+    const params = new URLSearchParams(route.request().postData() ?? "");
+    expect(params.get("code")).toBe("one-use-code");
+    expect(await calculatePKCECodeChallenge(params.get("code_verifier") ?? "")).toBe(
+      authorization?.get("code_challenge")
+    );
+    const now = Math.floor(Date.now() / 1000);
+    const claims = {
+      iss: issuer,
+      aud: provider.clientId,
+      sub: "fixture",
+      iat: now,
+      exp: now + 300,
+      nonce: authorization?.get("nonce"),
+    };
+    const header = Buffer.from(JSON.stringify({ alg: "RS256" })).toString("base64url");
+    const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+    issuedToken = `${header}.${payload}.Zml4dHVyZQ`;
+    return route.fulfill({
+      headers: allow,
+      json: { id_token: issuedToken, access_token: "fixture-access-token", token_type: "Bearer" },
+    });
+  });
+
+  await page.goto("/");
+  await expect(page.getByLabel("Password")).toBeVisible();
+  await page.getByRole("link", { name: "Sign In with Authelia" }).click();
+  await expect(page.getByRole("alert")).toContainText("Could not complete provider sign-in");
+  await expect(page).toHaveURL(`${origin}/auth/callback`);
+  expect(tokenExchanges).toBe(0);
+  expect(sessionExchanges).toBe(0);
+
+  validState = true;
+  await page.getByRole("link", { name: "Back to Milestones" }).click();
+  await page.getByRole("link", { name: "Sign In with Authelia" }).click();
+  await expect(page.getByRole("heading", { name: signin.displayName })).toBeVisible();
+  await expect(page).toHaveURL(`${origin}/`);
+  expect(tokenExchanges).toBe(1);
+  expect(sessionExchanges).toBe(1);
+});
 
 test("first administrator setup, session restoration and logout stay on the cookie transport", async ({
   page,

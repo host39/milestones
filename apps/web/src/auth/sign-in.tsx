@@ -6,11 +6,12 @@ import {
 } from "@rsauth/contracts";
 import { explain } from "@web/auth/api";
 import { messages } from "@web/auth/messages";
+import { oidcStart } from "@web/auth/oidc-paths";
 import { authenticate, type Challenge } from "@web/auth/password";
 import { Verification } from "@web/auth/verification";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { useInstall } from "@web/pwa/controls";
-import { type SubmitEvent, useEffect, useRef, useState } from "react";
+import { type ReactNode, type SubmitEvent, useEffect, useRef, useState } from "react";
 
 type Props = {
   setup: SetupStatusResponse;
@@ -35,7 +36,34 @@ function InstallAction() {
   ) : null;
 }
 
-export function SignIn({ setup, onSignedIn }: Props) {
+export function SignIn(props: Props) {
+  const { setup } = props;
+  const oidc =
+    (globalThis as { isTauri?: boolean }).isTauri !== true &&
+    !setup.needsSetup &&
+    setup.methods.includes("oidc")
+      ? setup.oidc
+      : undefined;
+  const alternative = oidc ? (
+    <a className="control" href={oidcStart}>
+      Sign In with {oidc.name}
+    </a>
+  ) : null;
+  if (setup.methods.includes("password")) {
+    return <PasswordSignIn {...props} alternative={alternative} />;
+  }
+  if (!alternative) return <p role="alert">{messages.unsupported}</p>;
+  return (
+    <>
+      <PageTitle page={messages.signIn} />
+      <h1>{messages.signIn}</h1>
+      {alternative}
+      <InstallAction />
+    </>
+  );
+}
+
+function PasswordSignIn({ setup, onSignedIn, alternative }: Props & { alternative: ReactNode }) {
   const [register, setRegister] = useState(setup.needsSetup);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -83,7 +111,6 @@ export function SignIn({ setup, onSignedIn }: Props) {
     }
   }
 
-  if (!setup.methods.includes("password")) return <p role="alert">{messages.unsupported}</p>;
   if (challenge)
     return (
       <Verification
@@ -155,6 +182,7 @@ export function SignIn({ setup, onSignedIn }: Props) {
           )}
         </fieldset>
       </form>
+      {!register && alternative}
       <InstallAction />
     </>
   );

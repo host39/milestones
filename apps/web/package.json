@@ -21,6 +21,7 @@
     "@serenity-kit/opaque": "1.1.0",
     "@tailwindcss/postcss": "^4.3.5",
     "lucide-react": "^1.93.0",
+    "oauth4webapi": "3.8.9",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",

@@ -1,4 +1,5 @@
 import "@web/assets/styles/main.css";
+import { oidcCallback, oidcStart } from "@web/auth/oidc-paths";
 import { Session } from "@web/auth/session";
 import { UpdateNotice } from "@web/pwa/update-notice";
 import NotFoundPage from "@web/routes/not-found/page";
@@ -6,6 +7,7 @@ import { lazy } from "react";
 import { Route, Routes } from "react-router-dom";
 
 const Android = lazy(() => import("@web/android/page"));
+const OidcPage = lazy(() => import("@web/auth/oidc-page"));
 const WorkspacePage = lazy(async () => ({
   default: (await import("@web/workspace/page")).WorkspacePage,
 }));
@@ -13,7 +15,12 @@ const WorkspacePage = lazy(async () => ({
 export function AppRouter() {
   // A connected Linux app loads the trusted HTTPS deployment and uses its same-origin session.
   const hosted = globalThis.location?.protocol === "https:";
-  if (hosted || (globalThis as { isTauri?: boolean }).isTauri !== true) {
+  const native = (globalThis as { isTauri?: boolean }).isTauri === true;
+  const path = globalThis.location?.pathname;
+  if (!native && (path === oidcStart || path === oidcCallback)) {
+    return <OidcPage callback={path === oidcCallback} />;
+  }
+  if (hosted || !native) {
     return (
       <>
         <Session />

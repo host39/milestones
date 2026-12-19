@@ -102,7 +102,7 @@ Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every envi
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `AUTH_METHODS` | No | `password` | The API build supports `password` |
+| `AUTH_METHODS` | No | `password` | Add `oidc` for [browser sign-in through an identity provider](./deployment-container.md#browser-sign-in-with-authelia). The container includes OIDC support. Local Cargo builds require `--features oidc` |
 | `AUTH_REGISTRATION` | No | `off` | Self-registration after first-run setup. `pending` requires administrator approval and `open` permits immediate sign-in |
 | `AUTH_OPAQUE_SETUP` | Yes | none | rsauth's OPAQUE server setup, beginning with `opaque-v1:`. Keep it stable across deployments |
 | `AUTH_NAME_KEY` | Yes | none | 32 random bytes encoded as unpadded base64url. rsauth uses this key to encrypt account display names at rest |

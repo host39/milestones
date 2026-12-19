@@ -21,6 +21,7 @@ pub struct ApiContext {
     pub config: AppConfig,
     pub app: Router,
     pub db: DbPool,
+    pub oidc_issuer: Option<String>,
     auth: RsAuth,
     attachments: Option<Arc<LocalAttachments>>,
 }
@@ -31,6 +32,7 @@ impl ApiContext {
         let env = Env::load();
         let config = AppConfig::parse(&env)?;
         let auth_config = auth_config(&env)?;
+        let oidc_issuer = auth_config.oidc().map(|config| config.issuer().to_owned());
         milestones_logger::init(LoggerOptions {
             environment: config.environment,
             level: config.log_level,
@@ -67,6 +69,7 @@ impl ApiContext {
             app,
             db,
             auth,
+            oidc_issuer,
         })
     }
 
