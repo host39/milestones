@@ -4,23 +4,45 @@ import {
   providerChatRequestSchema,
 } from "@milestones/contracts";
 import { type AssistantAccess, changed } from "@web/assistant/api";
-import { draftTitle, titleInstruction } from "@web/assistant/draft";
+import {
+  draftFilter,
+  draftTitle,
+  filterInstruction,
+  titleInstruction,
+  validFilter,
+} from "@web/assistant/draft";
 import { Modal } from "@web/workspace/controls";
 import { Sparkles } from "lucide-react";
 import { type SubmitEvent, useEffect, useState } from "react";
 
 export type AssistantProject = { id: string; title: string };
+type FilterReview = { viewId: string; apply: (id: string, query: string) => boolean };
+const draftActions = {
+  draftTask: {
+    instruction: titleInstruction,
+    parse: draftTitle,
+    invalid: "The assistant did not return a valid task title.",
+  },
+  draftFilter: {
+    instruction: filterInstruction,
+    parse: draftFilter,
+    invalid: "The assistant did not return a valid query draft.",
+  },
+};
+type DraftAction = keyof typeof draftActions;
 
 export function Assistant({
   access,
   enabled,
   project,
   reviewTask,
+  reviewFilter,
 }: {
   access: AssistantAccess;
   enabled: boolean;
   project?: AssistantProject;
   reviewTask?: (projectId: string, title: string) => boolean;
+  reviewFilter?: FilterReview;
 }) {
   const [provider, setProvider] = useState<ProviderDto | null>(null);
   const [open, setOpen] = useState(false);
@@ -39,6 +61,12 @@ export function Assistant({
   }, [access, enabled, open]);
 
   if (!provider || !enabled) return null;
+
+  function applyQuery(query: string) {
+    if (!reviewFilter?.apply(reviewFilter.viewId, query)) return false;
+    setOpen(false);
+    return true;
+  }
   return (
     <>
       <button type="button" className="control" onClick={() => setOpen(true)}>
@@ -46,7 +74,8 @@ export function Assistant({
       </button>
       {open && (
         <Chat
-          key={project?.id}
+          key={JSON.stringify([project?.id, reviewFilter?.viewId])}
+          applyFilter={reviewFilter ? applyQuery : undefined}
           provider={provider}
           send={access.send}
           project={project}
@@ -72,18 +101,20 @@ function Chat({
   project,
   close,
   review,
+  applyFilter,
 }: {
   provider: ProviderDto;
   send: AssistantAccess["send"];
   project?: AssistantProject;
   close: () => void;
   review?: (title: string) => boolean;
+  applyFilter?: (query: string) => boolean;
 }) {
   const [prompt, setPrompt] = useState("");
   const [response, setResponse] = useState("");
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
-  const [title, setTitle] = useState<string>();
+  const [proposal, setProposal] = useState<{ action: DraftAction; text: string }>();
   const [abort, setAbort] = useState<AbortController>();
   useEffect(() => () => abort?.abort(), [abort]);
 
@@ -91,10 +122,10 @@ function Chat({
     event.preventDefault();
     if (sending) return;
     const action = event.nativeEvent.submitter?.getAttribute("name");
-    const drafting = action === "draftTask" && Boolean(review);
+    const draft = allowedDraft(action, Boolean(review), Boolean(applyFilter));
     const text = prompt.trim();
     const parsed = providerChatRequestSchema.safeParse({
-      prompt: drafting ? `${text}\n\n${titleInstruction}` : text,
+      prompt: draft ? `${text}\n\n${draftActions[draft].instruction}` : text,
       model: provider.model,
       destination: provider.destination,
       sendPrompt: true,
@@ -103,32 +134,37 @@ function Chat({
       setError("Enter a prompt of up to 4,096 bytes without control characters.");
       return;
     }
-    await perform(parsed.data, drafting, action === "shareProject");
+    await perform(parsed.data, draft, action === "shareProject");
   }
 
-  async function perform(input: ProviderChatRequest, drafting: boolean, shareProject: boolean) {
+  async function perform(
+    input: ProviderChatRequest,
+    action: DraftAction | undefined,
+    shareProject: boolean
+  ) {
     const turn = new AbortController();
     setAbort(turn);
     setSending(true);
     setError("");
     setResponse("");
-    setTitle(undefined);
+    setProposal(undefined);
     let draft = "";
     try {
       await send(
         input,
         (text) => {
           if (turn.signal.aborted) return;
-          if (drafting) draft = (draft + text).slice(0, 1025);
+          if (action) draft = (draft + text).slice(0, 1025);
           else setResponse((answer) => answer + text);
         },
         turn.signal,
         shareProject ? project?.id : undefined
       );
-      if (drafting && !turn.signal.aborted) {
-        const result = draftTitle(draft);
-        if (result) setTitle(result);
-        else setError("The assistant did not return a valid task title.");
+      if (action && !turn.signal.aborted) {
+        const selected = draftActions[action];
+        const text = selected.parse(draft);
+        if (text) setProposal({ action, text });
+        else setError(selected.invalid);
       }
     } catch (failure) {
       if (!turn.signal.aborted) {
@@ -162,18 +198,42 @@ function Chat({
           </p>
         )}
         {review && <p>Draft Task Title sends your prompt and asks for one task title in JSON.</p>}
-        {title && (
+        {applyFilter && <p>Draft Filter sends your prompt and examples from the filter syntax.</p>}
+        {proposal?.action === "draftTask" && (
           <section aria-label="Task Draft">
-            <p>{title}</p>
+            <p>{proposal.text}</p>
             <button
               type="button"
               className="control"
               onClick={() => {
-                if (!review?.(title))
+                if (!review?.(proposal.text))
                   setError("The task editor is unavailable. Check your project and try again.");
               }}
             >
               Review Task
+            </button>
+          </section>
+        )}
+        {proposal?.action === "draftFilter" && (
+          <section aria-label="Filter Draft">
+            <label>
+              Draft Filter Query
+              <input
+                value={proposal.text}
+                maxLength={1024}
+                onChange={(event) => setProposal({ ...proposal, text: event.currentTarget.value })}
+              />
+            </label>
+            <button
+              type="button"
+              className="control"
+              disabled={!validFilter(proposal.text.trim())}
+              onClick={() => {
+                if (!applyFilter?.(proposal.text.trim()))
+                  setError("The saved view changed. Try again from the current view.");
+              }}
+            >
+              Apply Draft Filter
             </button>
           </section>
         )}
@@ -198,6 +258,16 @@ function Chat({
               Draft Task Title
             </button>
           )}
+          {applyFilter && (
+            <button
+              type="submit"
+              name="draftFilter"
+              className="control"
+              disabled={sending || !prompt.trim()}
+            >
+              Draft Filter
+            </button>
+          )}
           {project && (
             <button
               type="submit"
@@ -212,6 +282,11 @@ function Chat({
       </form>
     </Modal>
   );
+}
+
+function allowedDraft(action: string | null | undefined, task: boolean, filter: boolean) {
+  if (action === "draftTask" && task) return action;
+  if (action === "draftFilter" && filter) return action;
 }
 
 function explain(failure: unknown) {

@@ -33,6 +33,7 @@ import {
   replaceWipLimitsSchema,
   roadmapDatesSchema,
   roadmapTaskSchema,
+  searchHitSchema,
   type TaskDto,
   taskSchema,
   type ViewDto,
@@ -81,6 +82,7 @@ const fieldList = listResponseSchema(fieldSchema);
 const wipList = listResponseSchema(wipStatusSchema);
 const boardDetails = detailsResponseSchema(boardTasksSchema);
 const viewList = listResponseSchema(viewSchema);
+const searchList = listResponseSchema(searchHitSchema);
 const goalDetails = detailsResponseSchema(goalSchema);
 const projectDetails = detailsResponseSchema(projectSchema);
 const taskDetails = detailsResponseSchema(taskSchema);
@@ -92,6 +94,19 @@ const valuesDetails = detailsResponseSchema(viewValuesSchema);
 
 function pageQuery({ limit, offset }: Page) {
   return new URLSearchParams({ limit: String(limit), offset: String(offset) });
+}
+
+export async function searchPlanning(term: string, page: Page, owner: string, signal: AbortSignal) {
+  const query = pageQuery(page);
+  query.set("q", term);
+  const response = await planningResponse(`/v1/search?${query}`, { owner, signal });
+  const result = await decode(response, searchList);
+  if (
+    result.items.length !== Math.max(0, Math.min(page.limit, result.total - page.offset)) ||
+    new Set(result.items.map(({ id }) => id)).size !== result.items.length
+  )
+    throw new PlanningDataError();
+  return result;
 }
 
 export function projectPath(id: string) {

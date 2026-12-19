@@ -143,3 +143,45 @@ test("web assistant task draft waits for an edited, confirmed save", async ({ pa
   await expect(editor).toHaveCount(0);
   expect(writes).toEqual([{ title: "Review the itinerary" }]);
 });
+
+test("assistant filter draft is edited and explicitly applied to the current saved view", async ({
+  page,
+}) => {
+  await setup(page, "table");
+  await page.route(settingsPath, (route) => route.fulfill({ json: { data: provider } }));
+  await page.route("**/web/api/v1/ai/chat", (route) => {
+    const input = route.request().postDataJSON();
+    expect(input).toEqual({
+      model: provider.model,
+      destination: provider.destination,
+      sendPrompt: true,
+      prompt: expect.stringContaining('{"query":"status:todo priority:high"}'),
+    });
+    const frame = JSON.stringify({ text: '{"query":"priority:high"}' });
+    return route.fulfill({
+      contentType: "text/event-stream",
+      body: `event: text\ndata: ${frame}\n\nevent: done\ndata: {}\n\n`,
+    });
+  });
+  const applied: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    const query = url.searchParams.get("filter");
+    if (url.pathname.endsWith(`/views/${viewIds.table}/tasks`) && query) applied.push(query);
+  });
+  await page.goto(`${projectUrl}/${viewIds.table}`);
+  await page.getByRole("button", { name: "Ask AI" }).click();
+  const assistant = page.getByRole("dialog", { name: "Ask AI" });
+  await assistant.getByLabel("Prompt").fill("Show urgent or high priority tasks");
+  await assistant.getByRole("button", { name: "Draft Filter", exact: true }).click();
+  const draft = assistant.getByLabel("Draft Filter Query");
+  await expect(draft).toHaveValue("priority:high");
+  expect(applied).toEqual([]);
+  await draft.fill("priority:urgent,high");
+  await assistant.getByRole("button", { name: "Apply Draft Filter" }).click();
+  await expect(assistant).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Filter tasks" })).toHaveValue(
+    "priority:urgent,high"
+  );
+  await expect.poll(() => applied).toContain("priority:urgent,high");
+});
