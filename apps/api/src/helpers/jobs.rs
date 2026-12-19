@@ -178,13 +178,22 @@ mod tests {
         let jobs = PgJobRepository::new(pool.clone());
         let (stop, shutdown) = watch::channel(false);
         let mut runner = Runner::start(pool, auth.service().clone(), None, 90, shutdown);
+        let expected = [
+            Job::PurgeAudit.name(),
+            Job::PurgeAuth.name(),
+            Job::GenerateIterations.name(),
+            Job::CaptureProjectProgress.name(),
+        ];
         timeout(Duration::from_secs(5), async {
             loop {
                 let rows = jobs.list().await.expect("schedules");
-                if rows.len() == 3 && rows.iter().all(|row| row.last_finished_at.is_some()) {
-                    assert_eq!(rows[0].name, "audit.purge");
-                    assert_eq!(rows[1].name, "auth.purge");
-                    assert_eq!(rows[2].name, "iterations.generate");
+                if rows.len() >= expected.len()
+                    && rows.iter().all(|row| row.last_finished_at.is_some())
+                {
+                    assert_eq!(
+                        rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
+                        expected
+                    );
                     assert!(rows.iter().all(|row| row.last_error.is_none()));
                     break;
                 }
@@ -196,6 +205,7 @@ mod tests {
         timeout(Duration::from_secs(1), &mut runner.0).await??;
         assert!(jobs.claim(Job::PurgeAuth).await?.is_none());
         assert!(jobs.claim(Job::PurgeAudit).await?.is_none());
+        assert!(jobs.claim(Job::CaptureProjectProgress).await?.is_none());
         Ok(())
     }
 
