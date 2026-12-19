@@ -75,6 +75,7 @@ macro_rules! fields {
             .bind($view.roadmap_start_field_id())
             .bind($view.roadmap_end_field_id())
             .bind(swimlane($view.board_swimlane()))
+            .bind($view.table_grouping().as_str())
     };
 }
 

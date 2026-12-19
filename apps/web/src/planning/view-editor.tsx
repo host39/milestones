@@ -57,6 +57,7 @@ type ViewDraft = Pick<
   | "sort"
   | "boardColumnFieldId"
   | "boardSwimlane"
+  | "tableGrouping"
   | "visibleFieldIds"
 >;
 const swimlanes = [
@@ -65,7 +66,16 @@ const swimlanes = [
 ] as const;
 
 function viewChanges(view: ViewDto | undefined, draft: ViewDraft, showBoardSettings: boolean) {
-  const { title, layout, filter, sort, boardColumnFieldId, boardSwimlane, visibleFieldIds } = draft;
+  const {
+    title,
+    layout,
+    filter,
+    sort,
+    boardColumnFieldId,
+    boardSwimlane,
+    tableGrouping,
+    visibleFieldIds,
+  } = draft;
   return {
     ...(title !== view?.title && { title }),
     ...(layout !== view?.layout && { layout }),
@@ -74,6 +84,7 @@ function viewChanges(view: ViewDto | undefined, draft: ViewDraft, showBoardSetti
     ...(showBoardSettings &&
       boardColumnFieldId !== view?.boardColumnFieldId && { boardColumnFieldId }),
     ...(showBoardSettings && boardSwimlane !== view?.boardSwimlane && { boardSwimlane }),
+    ...(view && layout === "table" && tableGrouping !== view.tableGrouping && { tableGrouping }),
     ...(view &&
       layout !== "roadmap" &&
       visibleFieldIds.join(",") !== view.visibleFieldIds.join(",") && { visibleFieldIds }),
@@ -106,6 +117,9 @@ function useViewEditor({
   const [layout, setLayout] = useState(initial?.layout ?? "table");
   const [columnField, setColumnField] = useState(initial?.boardColumnFieldId ?? null);
   const [boardSwimlane, setSwimlane] = useState<BoardSwimlaneDto>(initial?.boardSwimlane ?? "none");
+  const [tableGrouping, setTableGrouping] = useState<ViewDto["tableGrouping"]>(
+    initial?.tableGrouping ?? "none"
+  );
   const [sort, setSort] = useState<ViewDto["sort"]>(initial?.sort ?? []);
   const [visibleFieldIds, setVisibleFieldIds] = useState(initial?.visibleFieldIds ?? []);
   const [choices, setChoices] = useState<{ view: ViewDto; data: FieldDto[] | "failed" }>();
@@ -149,6 +163,7 @@ function useViewEditor({
       sort,
       boardColumnFieldId: columnField,
       boardSwimlane,
+      tableGrouping,
       visibleFieldIds,
     },
     showBoardSettings
@@ -177,6 +192,7 @@ function useViewEditor({
     setLayout(nextLayout);
     setSort(patch.sort ?? latest.sort);
     setSwimlane(patch.boardSwimlane ?? latest.boardSwimlane);
+    setTableGrouping(patch.tableGrouping ?? latest.tableGrouping);
     setFilter(patch.filter ?? latest.filter);
     setColumnField(
       patch.boardColumnFieldId === undefined ? latest.boardColumnFieldId : patch.boardColumnFieldId
@@ -287,6 +303,8 @@ function useViewEditor({
     setSwimlane,
     columnField,
     setColumnField,
+    tableGrouping,
+    setTableGrouping,
     sort,
     setSort,
     fields: choices?.view === view ? choices?.data : undefined,
@@ -402,6 +420,25 @@ function ViewForm({
       </label>
       <ViewLayoutField value={layout} onChange={setLayout} disabled={!editable} />
       {showBoardSettings && <BoardSettings editor={editor} />}
+      {view && layout === "table" && (
+        <label>
+          Default Row Grouping
+          <select
+            value={editor.tableGrouping}
+            disabled={!editable}
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              if (value === "none" || value === "status" || value === "priority") {
+                editor.setTableGrouping(value);
+              }
+            }}
+          >
+            <option value="none">None</option>
+            <option value="status">Status</option>
+            <option value="priority">Priority</option>
+          </select>
+        </label>
+      )}
       {view && layout !== "roadmap" && (
         <VisibleFields
           fields={fields}

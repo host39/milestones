@@ -2,7 +2,7 @@ import { formatDate, today } from "@web/workspace/model";
 import { type DragHandlers, type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
 import { useRoadmapTouch } from "@web/workspace/roadmap-touch";
 import { TimelineLinks, type TimelineTask } from "@web/workspace/timeline-links";
-import { ArrowDownRight, ChevronLeft, ChevronRight } from "lucide-react";
+import { ArrowDownRight, ChevronLeft, ChevronRight, Printer } from "lucide-react";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -55,6 +55,7 @@ function dateConflict(task: TimelineTask, tasks: ReadonlyMap<string, TimelineTas
 type Props<T> = {
   disabled?: boolean;
   busy?: boolean;
+  printTitle?: string;
   tasks: T[];
   allTasks: T[];
   edit?: (task: T) => void;
@@ -72,6 +73,7 @@ export function Roadmap<T extends TimelineTask>({
   label,
   disabled,
   busy,
+  printTitle,
 }: Props<T>) {
   const [scale, setScale] = useState<keyof typeof scales>("Week");
   const [offset, setOffset] = useState(0);
@@ -235,7 +237,8 @@ export function Roadmap<T extends TimelineTask>({
   }
 
   return (
-    <div className="roadmap" ref={roadmap}>
+    <div className={printTitle ? "roadmap roadmap-print" : "roadmap"} ref={roadmap}>
+      {printTitle && <h2 className="roadmap-print-title">{printTitle}</h2>}
       <div className="timeline-tools">
         <fieldset className="segmented" aria-label="Roadmap scale">
           {scaleNames.map((entry) => (
@@ -268,6 +271,11 @@ export function Roadmap<T extends TimelineTask>({
         >
           <ChevronRight size={16} />
         </button>
+        {printTitle && (
+          <button type="button" className="control" onClick={() => window.print()}>
+            <Printer size={14} aria-hidden /> Print / Save as PDF
+          </button>
+        )}
         {conflicts > 0 && (
           <span className="risk" role="status">
             {conflicts} dependency {conflicts === 1 ? "conflict" : "conflicts"}

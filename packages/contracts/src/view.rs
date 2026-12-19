@@ -24,6 +24,15 @@ pub enum BoardSwimlaneDto {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
+pub enum TableGroupingDto {
+    None,
+    Status,
+    Priority,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
 pub enum TaskSortFieldDto {
     Title,
     Status,
@@ -83,6 +92,7 @@ pub struct ViewDto {
     #[schema(required, format = "uuid")]
     pub board_column_field_id: Option<String>,
     pub board_swimlane: BoardSwimlaneDto,
+    pub table_grouping: TableGroupingDto,
     #[schema(required, format = "uuid")]
     pub roadmap_start_field_id: Option<String>,
     #[schema(required, format = "uuid")]
@@ -153,6 +163,14 @@ pub struct PatchViewRequest {
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false)]
     pub board_swimlane: Option<BoardSwimlaneDto>,
+    #[serde(
+        default,
+        with = "present_enum",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false)]
+    pub table_grouping: Option<TableGroupingDto>,
     #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "_", optional = nullable))]
     #[schema(format = "uuid")]

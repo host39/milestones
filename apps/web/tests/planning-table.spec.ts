@@ -101,6 +101,25 @@ test("groups Table rows by status or priority and keeps the choice in the view U
   expect(server.writes).toEqual([]);
 });
 
+test("uses the saved Table grouping on a fresh visit and allows a URL override", async ({
+  page,
+}) => {
+  const server = await setup(page, "table");
+  server.tableGrouping = "status";
+  await page.goto(url);
+  const group = page.getByLabel("Group Rows By");
+  await expect(group).toHaveValue("status");
+  await expect(page.getByRole("button", { name: "Done 1 task", exact: true })).toBeVisible();
+  await group.selectOption("");
+  await expect(page).toHaveURL(/\?group=none$/);
+  await expect(grip(page)).toBeVisible();
+  await page.reload();
+  await expect(group).toHaveValue("");
+  await group.selectOption("status");
+  await expect(page).not.toHaveURL(/group=/);
+  await expect(grip(page)).toHaveCount(0);
+});
+
 for (const width of [1280, 390]) {
   test(`large sorted Table defers offscreen layout and keeps keyboard focus at ${width}px`, async ({
     page,
