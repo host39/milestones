@@ -1,22 +1,41 @@
 import type { FieldDto, TaskDto } from "@milestones/contracts";
+import type { AggregateGrouping } from "@web/api/planning";
 import {
   InlineFieldButton,
   InlineFieldEditor,
   type InlineFields,
 } from "@web/planning/inline-fields";
-import { taskStatus } from "@web/planning/lists";
+import { taskPriority, taskStatus } from "@web/planning/lists";
 import { type BulkAccess, TaskBulkEditor, useTaskSelection } from "@web/planning/task-bulk-editor";
 import { type MoveSource, type OrderProps, useTaskOrder } from "@web/planning/task-order";
 import { ViewFieldValue, type ViewValues } from "@web/planning/view-values";
 import { Progress, StatusPill } from "@web/workspace/controls";
 import { formatDate } from "@web/workspace/model";
 import { type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
-import { GripVertical } from "lucide-react";
-import { type CSSProperties, useRef, useState } from "react";
+import { ChevronDown, GripVertical } from "lucide-react";
+import { type CSSProperties, Fragment, type ReactNode, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 
 type Target = { before?: string };
 type Preview = { item: MoveSource; point: DragPosition; target?: Target };
 const largeTableRows = 100;
+
+function groupTasks(tasks: TaskDto[], field: AggregateGrouping) {
+  const labels =
+    field === "status" ? Object.values(taskStatus) : Object.values(taskPriority).reverse();
+  const groups = new Map<string, TaskDto[]>();
+  for (const task of tasks) {
+    const title = field === "status" ? taskStatus[task.status] : taskPriority[task.priority];
+    const group = groups.get(title);
+    if (group) group.push(task);
+    else groups.set(title, [task]);
+  }
+  return labels.flatMap((title) => {
+    const items = groups.get(title);
+    return items ? [{ title, items }] : [];
+  });
+}
+
 type Props = Omit<OrderProps, "refresh"> &
   BulkAccess & { inline: InlineFields; projection: ViewValues };
 
@@ -43,10 +62,12 @@ export function ProjectTable(props: Props) {
   const table = useRef<HTMLElement>(null);
   const [preview, setPreview] = useState<Preview>();
   const [menu, setMenu] = useState<string>();
-  const selection = useTaskSelection(props, Boolean(preview ?? inline.session ?? busy));
+  const { groupBy, updateGroup } = useGrouping();
+  const locked = Boolean(preview ?? inline.session ?? busy);
+  const selection = useTaskSelection(props, locked);
   const selecting = selection.active;
   const editable = !archived && !selecting;
-  const movable = editable && !filtered && view.sort.length === 0 && tasks.length > 1;
+  const movable = editable && !filtered && !groupBy && view.sort.length === 0 && tasks.length > 1;
   const moving = movable && !busy;
   const target = moving ? preview?.target : undefined;
   const { handlers: drag, cancel: cancelDrag } = usePointerDrag<MoveSource>({
@@ -74,27 +95,114 @@ export function ProjectTable(props: Props) {
     });
   }
 
+  function renderRow(task: TaskDto, index: number) {
+    const check = selection.check(task);
+    const row = values?.get(task.id);
+    return (
+      <div
+        className="dashboard-row"
+        key={task.id}
+        data-task-row={task.id}
+        data-view-task={watch ? task.id : undefined}
+        ref={watch}
+        data-selected={check?.checked ? "" : undefined}
+        data-moving={moving && preview?.item.task.id === task.id}
+        data-before={target?.before === task.id}
+        data-after={Boolean(target && !target.before && index === tasks.length - 1)}
+      >
+        <div className="task-cell">
+          {check && (
+            <label className="task-check">
+              <input type="checkbox" aria-label={`Select ${task.title}`} {...check} />
+            </label>
+          )}
+          {movable && (
+            <button
+              type="button"
+              className="icon-button row-grip"
+              data-row-grip={task.id}
+              aria-label={`Move ${task.title}`}
+              aria-keyshortcuts="ArrowUp ArrowDown"
+              aria-description={`Row ${index + 1} of ${tasks.length}. Use up or down arrows to move.`}
+              aria-expanded={!busy && menu === task.id}
+              aria-disabled={busy || undefined}
+              title="Drag or use the up and down arrow keys"
+              {...drag({ task, tasks, view })}
+              onClick={() => {
+                if (!busy) setMenu(menu === task.id ? undefined : task.id);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setMenu(undefined);
+                if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                event.preventDefault();
+                if (!event.repeat) void step(index, event.key === "ArrowUp" ? -1 : 1);
+              }}
+            >
+              <GripVertical size={16} aria-hidden />
+            </button>
+          )}
+          {!editable ? (
+            <strong>{task.title}</strong>
+          ) : (
+            <button
+              type="button"
+              className="task-name"
+              aria-haspopup="dialog"
+              disabled={disabled}
+              onClick={() => edit({ initial: task })}
+            >
+              {task.title}
+            </button>
+          )}
+          {moving && menu === task.id && (
+            <RowMoves index={index} total={tasks.length} step={step} />
+          )}
+          <InlineFieldButton task={task} editor={inline} disabled={busy} hidden={!editable} />
+        </div>
+        <small className="capitalize">{task.priority}</small>
+        <StatusPill status={taskStatus[task.status]} />
+        <small>{formatDate(task.end ?? "")}</small>
+        {fieldCells(fields, row)}
+        {inline.session?.task.id === task.id && <InlineFieldEditor editor={inline} />}
+      </div>
+    );
+  }
+
+  function cancelMove() {
+    cancelDrag();
+    setMenu(undefined);
+  }
+
   if (!tasks.length && !selecting) return <p className="empty">No tasks yet</p>;
   return (
     <>
       {notice}
-      <TableTools
-        tasks={tasks}
-        selection={selection}
-        cancelMove={() => {
-          cancelDrag();
-          setMenu(undefined);
-        }}
-      />
+      <TableTools tasks={tasks} selection={selection} cancelMove={cancelMove}>
+        <label className="table-group-choice">
+          Group Rows By
+          <select
+            value={groupBy ?? ""}
+            disabled={selecting || locked}
+            onChange={(event) => {
+              cancelMove();
+              updateGroup(event.target.value);
+            }}
+          >
+            <option value="">None</option>
+            <option value="status">Status</option>
+            <option value="priority">Priority</option>
+          </select>
+        </label>
+      </TableTools>
       <section
         className="dashboard-tasks project-table"
         data-movable={movable}
         data-selecting={selecting}
         data-defer-offscreen={!movable && tasks.length >= largeTableRows ? "" : undefined}
         data-view-fields={fieldCount ? "" : undefined}
-        style={fieldCount ? ({ "--view-fields": fieldCount } as CSSProperties) : undefined}
+        style={{ "--view-fields": fieldCount } as CSSProperties}
         tabIndex={fieldCount ? 0 : undefined}
-        aria-label={fieldCount ? "Task Table" : undefined}
+        aria-label="Task Table"
         ref={table}
       >
         <div className="dashboard-row dashboard-labels">
@@ -106,78 +214,18 @@ export function ProjectTable(props: Props) {
             <span key={id}>{title}</span>
           ))}
         </div>
-        {tasks.map((task, index) => {
-          const check = selection.check(task);
-          const row = values?.get(task.id);
-          return (
-            <div
-              className="dashboard-row"
-              key={task.id}
-              data-task-row={task.id}
-              data-view-task={watch ? task.id : undefined}
-              ref={watch}
-              data-selected={check?.checked ? "" : undefined}
-              data-moving={moving && preview?.item.task.id === task.id}
-              data-before={target?.before === task.id}
-              data-after={Boolean(target && !target.before && index === tasks.length - 1)}
-            >
-              <div className="task-cell">
-                {check && (
-                  <label className="task-check">
-                    <input type="checkbox" aria-label={`Select ${task.title}`} {...check} />
-                  </label>
-                )}
-                {movable && (
-                  <button
-                    type="button"
-                    className="icon-button row-grip"
-                    data-row-grip={task.id}
-                    aria-label={`Move ${task.title}`}
-                    aria-keyshortcuts="ArrowUp ArrowDown"
-                    aria-description={`Row ${index + 1} of ${tasks.length}. Use up or down arrows to move.`}
-                    aria-expanded={!busy && menu === task.id}
-                    aria-disabled={busy || undefined}
-                    title="Drag or use the up and down arrow keys"
-                    {...drag({ task, tasks, view })}
-                    onClick={() => {
-                      if (!busy) setMenu(menu === task.id ? undefined : task.id);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") setMenu(undefined);
-                      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-                      event.preventDefault();
-                      if (!event.repeat) void step(index, event.key === "ArrowUp" ? -1 : 1);
-                    }}
-                  >
-                    <GripVertical size={16} aria-hidden />
-                  </button>
-                )}
-                {!editable ? (
-                  <strong>{task.title}</strong>
-                ) : (
-                  <button
-                    type="button"
-                    className="task-name"
-                    aria-haspopup="dialog"
-                    disabled={disabled}
-                    onClick={() => edit({ initial: task })}
-                  >
-                    {task.title}
-                  </button>
-                )}
-                {moving && menu === task.id && (
-                  <RowMoves index={index} total={tasks.length} step={step} />
-                )}
-                <InlineFieldButton task={task} editor={inline} disabled={busy} hidden={!editable} />
-              </div>
-              <small className="capitalize">{task.priority}</small>
-              <StatusPill status={taskStatus[task.status]} />
-              <small>{formatDate(task.end ?? "")}</small>
-              {fieldCells(fields, row)}
-              {inline.session?.task.id === task.id && <InlineFieldEditor editor={inline} />}
-            </div>
-          );
-        })}
+        {groupBy ? (
+          <TaskGroups
+            key={groupBy}
+            tasks={tasks}
+            field={groupBy}
+            selecting={selecting}
+            editing={inline.session?.task.id}
+            renderRow={renderRow}
+          />
+        ) : (
+          tasks.map(renderRow)
+        )}
       </section>
       {moving && preview && (
         <div
@@ -192,6 +240,64 @@ export function ProjectTable(props: Props) {
   );
 }
 
+function useGrouping() {
+  const [search, setSearch] = useSearchParams();
+  const group = (value: string | null): AggregateGrouping | undefined =>
+    value === "status" || value === "priority" ? value : undefined;
+
+  function updateGroup(value: string) {
+    const next = new URLSearchParams(search);
+    const choice = group(value);
+    if (choice) next.set("group", choice);
+    else next.delete("group");
+    setSearch(next, { preventScrollReset: true });
+  }
+
+  return { groupBy: group(search.get("group")), updateGroup };
+}
+
+function TaskGroups({
+  tasks,
+  field,
+  selecting,
+  editing,
+  renderRow,
+}: {
+  tasks: TaskDto[];
+  field: AggregateGrouping;
+  selecting: boolean;
+  editing?: string;
+  renderRow: (task: TaskDto, index: number) => ReactNode;
+}) {
+  const [collapsed, setCollapsed] = useState<string[]>([]);
+  return groupTasks(tasks, field).map(({ title, items }) => {
+    const expanded =
+      selecting || !collapsed.includes(title) || items.some((task) => task.id === editing);
+    return (
+      <Fragment key={title}>
+        <button
+          type="button"
+          className="saved-table-group"
+          aria-expanded={expanded}
+          disabled={selecting || editing !== undefined}
+          onClick={() =>
+            setCollapsed((before) =>
+              expanded ? [...before, title] : before.filter((item) => item !== title)
+            )
+          }
+        >
+          <ChevronDown size={16} aria-hidden />
+          <span>{title}</span>
+          <span>
+            {items.length} {items.length === 1 ? "task" : "tasks"}
+          </span>
+        </button>
+        {expanded && items.map(renderRow)}
+      </Fragment>
+    );
+  });
+}
+
 function fieldCells(fields?: FieldDto[], values?: (string | null)[]) {
   if (!values) return null;
   return fields?.map((field, index) => (
@@ -203,10 +309,12 @@ function TableTools({
   tasks,
   selection,
   cancelMove,
+  children,
 }: {
   tasks: TaskDto[];
   selection: ReturnType<typeof useTaskSelection>;
   cancelMove: () => void;
+  children: ReactNode;
 }) {
   const selecting = selection.active;
   return (
@@ -217,6 +325,7 @@ function TableTools({
           done={tasks.filter((item) => item.status === "done").length}
           total={tasks.length}
         />
+        {children}
         {selection.visible && (
           <button
             type="button"

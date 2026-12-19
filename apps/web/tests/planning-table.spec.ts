@@ -69,6 +69,38 @@ test("Table uses the entire mixed-status sequence, keeps editor clicks and reloa
   expect(server.writes).toHaveLength(4);
 });
 
+test("groups Table rows by status or priority and keeps the choice in the view URL", async ({
+  page,
+}) => {
+  const server = await setup(page, "table");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(url);
+  const group = page.getByLabel("Group Rows By");
+  await group.selectOption("status");
+  await expect(page).toHaveURL(/\?group=status$/);
+  await expect(titles(page)).toHaveText([task.title, companion.title, finished.title]);
+  await expect(grip(page)).toHaveCount(0);
+
+  const done = page.getByRole("button", { name: "Done 1 task", exact: true });
+  await done.press("Enter");
+  await expect(done).toHaveAttribute("aria-expanded", "false");
+  await expect(titles(page)).toHaveText([task.title, companion.title]);
+  await page.getByRole("button", { name: "Select Tasks", exact: true }).click();
+  await expect(page.getByRole("checkbox", { name: `Select ${finished.title}` })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel Selection", exact: true }).click();
+  await expect(done).toHaveAttribute("aria-expanded", "false");
+
+  await group.selectOption("priority");
+  await expect(page.getByRole("button", { name: "Medium 3 tasks", exact: true })).toBeVisible();
+  await page.reload();
+  await expect(group).toHaveValue("priority");
+  await expect(titles(page)).toHaveText([task.title, companion.title, finished.title]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+  await group.selectOption("");
+  await expect(grip(page)).toBeVisible();
+  expect(server.writes).toEqual([]);
+});
+
 for (const width of [1280, 390]) {
   test(`large sorted Table defers offscreen layout and keeps keyboard focus at ${width}px`, async ({
     page,

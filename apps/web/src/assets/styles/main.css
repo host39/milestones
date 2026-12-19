@@ -148,7 +148,7 @@ kbd { font: inherit; font-size: 0.68rem; padding: 0.12rem 0.32rem; white-space: 
 .unsaved { display: flex; align-items: center; gap: 0.32rem; font-size: 0.7rem; }
 .slice { display: flex; align-items: center; gap: 0.45rem; margin-bottom: 0.7rem; font-size: 0.76rem; }
 .table-groups { display: grid; gap: 0.7rem; }
-.table-group { border: 1px solid var(--ms-line); background: var(--ms-surface); border-radius: 8px; overflow: hidden; }
+.saved-table-group { border: 1px solid var(--ms-line); background: var(--ms-surface); border-radius: 8px; overflow: hidden; }
 .table-group summary { display: flex; align-items: center; gap: 0.38rem; font-size: 0.79rem; padding: 0.53rem 0.65rem; background: var(--ms-canvas); list-style: none; }
 .table-group:not([open]) summary svg { transform: rotate(-90deg); }
 .count { font-size: 0.68rem; color: var(--muted-on-tint); padding: 0.1rem 0.35rem; background: var(--pill); border-radius: 999px; }
@@ -491,6 +491,10 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .row-moves { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .row-preview { max-width: min(20rem, 74vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .table-tools .section-heading { flex-wrap: wrap; gap: 0.45rem; }
+.table-group-choice { display: inline-flex; align-items: center; gap: 0.45rem; font-size: 0.8rem; }
+.saved-table-group { display: flex; align-items: center; gap: 0.55rem; width: 100%; min-height: 2.75rem; padding: 0.35rem 0.7rem; border-bottom: 1px solid var(--pill); background: var(--tint); text-align: start; font-size: 0.8rem; font-weight: 600; }
+.saved-table-group > span:last-child { margin-inline-start: auto; font-size: 0.75rem; font-weight: 400; }
+.saved-table-group[aria-expanded="false"] svg { rotate: -90deg; }
 .table-tools .section-heading .progress { margin-inline-start: auto; }
 .table-tools [aria-disabled="true"] { cursor: default; opacity: 0.55; }
 .table-tools[data-selecting="true"] { position: sticky; top: 0; z-index: 2; padding-block: 0.3rem; background: var(--ms-canvas); }
