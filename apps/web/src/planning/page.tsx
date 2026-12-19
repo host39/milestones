@@ -27,7 +27,7 @@ import { Modal } from "@web/workspace/controls";
 import { Appearance, type AppearanceSettings, Shortcuts } from "@web/workspace/dialogs";
 import { AccountMenu, goalUrl } from "@web/workspace/navigation";
 import { Layers, Plus, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { Link, useLocation, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 
 const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
@@ -589,7 +589,7 @@ function planningShortcut(event: KeyboardEvent) {
 
 function useShortcuts(setDialog: (dialog: "help" | "search") => void, searchAvailable: boolean) {
   const navigate = useNavigate();
-  useEffect(() => {
+  useLayoutEffect(() => {
     function shortcut(event: KeyboardEvent) {
       switch (planningShortcut(event)) {
         case "search":

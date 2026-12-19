@@ -150,6 +150,9 @@ test("searches the whole signed-in workspace and opens an exact task", async ({ 
   const scope = { ...owner, ETag: '"12"' };
   const { id, projectId, title, revision } = task;
   const requests: string[] = [];
+  await page.route("**/web/api/v1/changes/stream", (route) =>
+    route.fulfill({ contentType: "text/event-stream", body: "retry: 60000\n\n" })
+  );
   await page.route("**/web/api/v1/search?*", (route) => {
     expect(route.request().headers()["x-milestones-owner"]).toBe(user.id);
     const query = new URL(route.request().url()).searchParams;
