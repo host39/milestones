@@ -38,12 +38,40 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `ATTACHMENT_OWNER_MAX_BYTES` | No | unset | Total live attachment bytes per account. Leave blank for no account quota |
 | `ATTACHMENT_STORAGE_ROOT` | No | unset | Absolute path to dedicated private local storage for task and subtask files on Unix |
 | `ATTACHMENT_MAX_BYTES` | No | `26214400` | Maximum bytes per file, 25 MiB by default. Accepts integers from 1 through 9007199254740991 |
-| `AI_PROVIDER_KEY` | No | unset | A 32-byte random encryption key encoded as 64 hexadecimal characters. Required when storing AI provider credentials |
-| `AI_PROVIDER_ALLOWED_BASE_URLS` | No | none | Comma-separated exact base URLs for OpenAI-compatible connection tests. Use HTTPS with credentials. Keyless HTTP is allowed only on literal loopback or private addresses |
+| `AI_PROVIDER_CONFIG_FILE` | No | unset | Path to the operator-managed [AI provider file](#ai-provider) |
 
 With SSL on, connections use `verify-full`: the certificate must chain to a trusted root and match `DB_HOST`.
 
 The [homelab Compose deployment](./deployment-container.md) uses `MILESTONES_API_PORT` for the host loopback port (default `3000`). Its PostgreSQL service sets `POSTGRES_DB` and `POSTGRES_USER` to `milestones` and takes `POSTGRES_PASSWORD` from `DB_PASSWORD`. The app uses the same credentials on the private Compose network.
+
+## AI Provider
+
+Leave `AI_PROVIDER_CONFIG_FILE` unset to hide Ask AI on both web and Android. To enable it, create a private JSON file and set this variable to its path. Restart the API after changing the file.
+
+```json
+{
+  "provider": "openai",
+  "model": "gpt-4.1-mini",
+  "apiKey": "replace-with-your-provider-key"
+}
+```
+
+For `openai`, supply the model and API key. The endpoint defaults to the official OpenAI API. For `openai-compatible`, supply the model and an `endpoint` such as `https://assistant.example.com/v1`. The compatible endpoint may omit `apiKey` if it does not require credentials. HTTP is allowed only without credentials and with a literal loopback address. An invalid file stops startup and names the setting to check without logging its contents.
+
+Keep the file outside Git and the web root. Make it readable only by the API operator or service account. Milestones backups exclude this file. Store it separately if you need to restore the configuration.
+
+For Docker Compose, add a read-only bind mount and the file path in your deployment override:
+
+```yaml
+services:
+  api:
+    environment:
+      AI_PROVIDER_CONFIG_FILE: /run/secrets/milestones-ai.json
+    volumes:
+      - ./private/milestones-ai.json:/run/secrets/milestones-ai.json:ro
+```
+
+Each signed-in user can send one prompt at a time through the assistant UI using the configured provider. The client displays the destination and sends only the text the user confirms. The configured key and provider usage are shared by the instance. Use a dedicated provider credential with a provider-side budget.
 
 ## Attachment Storage
 

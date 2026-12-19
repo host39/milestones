@@ -1,5 +1,5 @@
 import { type Project, type Task, today, type Workspace } from "@web/workspace/model";
-import { ListFilter, Sparkles } from "lucide-react";
+import { ListFilter } from "lucide-react";
 
 export function filterTasks(tasks: Task[], data: Workspace, filter: string) {
   const tokens = [...filter.matchAll(/(?:[^\s"]|"[^"]*")+/g)].map(([token]) =>
@@ -51,12 +51,10 @@ export function filterProjects(projects: Project[], data: Workspace, filter: str
 export function FilterBar({
   value,
   onChange,
-  ask,
   children,
 }: {
   value: string;
   onChange: (filter: string) => void;
-  ask: () => void;
   children?: React.ReactNode;
 }) {
   return (
@@ -99,14 +97,6 @@ export function FilterBar({
             <option key={option} value={option} />
           ))}
         </datalist>
-        <button
-          type="button"
-          className="icon-button accent"
-          aria-label="Write filter with AI"
-          onClick={ask}
-        >
-          <Sparkles size={15} />
-        </button>
       </div>
       {children}
     </div>

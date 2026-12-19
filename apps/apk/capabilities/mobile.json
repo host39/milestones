@@ -37,6 +37,9 @@
     "reader:allow-bind",
     "reader:allow-watch",
     "reader:allow-stop",
+    "reader:allow-ai-provider",
+    "reader:allow-ai-chat",
+    "reader:allow-ai-cancel",
     "reader:allow-logout"
   ],
   "platforms": ["android"]

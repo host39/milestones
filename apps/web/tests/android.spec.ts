@@ -2715,3 +2715,47 @@ test.describe("Android backups", () => {
     await expect(page.getByText("Download ZIP", { exact: true })).toHaveCount(0);
   });
 });
+
+test("Android sends a confirmed assistant turn through fixed Reader commands", async ({ page }) => {
+  const provider = {
+    provider: "openai-compatible",
+    model: "milestone-model",
+    destination: "https://assistant.example.com/v1",
+  };
+  const sent: Record<string, string>[] = [];
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|ai_provider":
+        return { data: provider };
+      case "plugin:reader|ai_chat":
+        sent.push(args);
+        return {
+          frames: 'event: text\ndata: {"text":"Plan one task."}\n\nevent: done\ndata: {}\n\n',
+        };
+      default:
+        return {};
+    }
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Ask AI" }).click();
+  const dialog = page.getByRole("dialog", { name: "Ask AI" });
+  await dialog.getByLabel("Prompt").fill("What comes first?");
+  expect(sent).toEqual([]);
+  await dialog.getByRole("button", { name: "Send Prompt" }).click();
+  await expect(dialog.getByRole("region", { name: "Response" })).toHaveText("Plan one task.");
+  expect(sent).toEqual([
+    {
+      origin,
+      owner,
+      id: expect.any(String),
+      destination: provider.destination,
+      model: provider.model,
+      sendPrompt: true,
+      prompt: "What comes first?",
+    },
+  ]);
+});

@@ -574,6 +574,31 @@ public final class ReaderTest {
         assert interrupted.cancelled();
     }
 
+    private static void assistant(Server server, Session session) throws Exception {
+        assert server.request(Server.Route.AI_PROVIDER, session, null, null, 0).equals("{}");
+        assert connection.getURL().toString().equals(ORIGIN + "/api/v1/ai/provider");
+        rejects(() -> server.request(Server.Route.AI_CHAT, session, "{}", null, 0));
+
+        String prompt = "{\"prompt\":\"Plan one task.\"}";
+        type = "text/event-stream; charset=utf-8";
+        body = "event: done\ndata: {}\n\n";
+        assert server.chat(server.chatConnection(), session, prompt).equals(body);
+        assert connection.getURL().toString().equals(ORIGIN + "/api/v1/ai/chat");
+        assert !connection.getInstanceFollowRedirects() && !connection.getUseCaches();
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        assert connection.getRequestMethod().equals("POST");
+        assert connection.output.toString("UTF-8").equals(prompt);
+        assert connection.complete();
+
+        status = 307;
+        rejects(() -> server.chat(server.chatConnection(), session, prompt));
+        status = 200;
+        body = "x".repeat(512 * 1024 + 1);
+        rejects(() -> server.chat(server.chatConnection(), session, prompt));
+        body = "{}";
+        type = "application/json";
+    }
+
     public static void main(String[] args) throws Exception {
         if (!ReaderTest.class.desiredAssertionStatus()) throw new AssertionError("Run with -ea");
         URL.setURLStreamHandlerFactory(protocol -> !"https".equals(protocol) ? null : new URLStreamHandler() {
@@ -622,6 +647,7 @@ public final class ReaderTest {
         boards(server, session);
         roadmap(server, session);
         changes(server, session);
+        assistant(server, session);
         backups(server, session);
         owner = id;
         rejects(() -> server.request(Server.Route.PROJECTS, session, null, null, 0));

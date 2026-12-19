@@ -77,7 +77,6 @@ type Props = {
   open: (task: Task) => void;
   add: () => void;
   customize: () => void;
-  searchAi: () => void;
 };
 function within(date: string, range: Workspace["ranges"]["Tasks Due"]) {
   if (range === "All Dates") return true;
@@ -87,7 +86,7 @@ function within(date: string, range: Workspace["ranges"]["Tasks Due"]) {
   return date <= end;
 }
 
-export function Home({ data, edit, open, add, customize, searchAi }: Props) {
+export function Home({ data, edit, open, add, customize }: Props) {
   const [expanded, setExpanded] = useState(false);
   const [filter, setFilter] = useState("status:open");
   const tasks = filterTasks(data.tasks, data, filter)
@@ -202,7 +201,7 @@ export function Home({ data, edit, open, add, customize, searchAi }: Props) {
                 <h2>Tasks Due</h2>
                 {range(section)}
               </header>
-              <FilterBar value={filter} onChange={setFilter} ask={searchAi} />
+              <FilterBar value={filter} onChange={setFilter} />
               <div className="dashboard-tasks" data-expanded={expanded}>
                 <div className="dashboard-row dashboard-labels">
                   <span>Task</span>

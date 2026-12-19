@@ -31,6 +31,9 @@ fn main() {
         "bind",
         "watch",
         "stop",
+        "ai_provider",
+        "ai_chat",
+        "ai_cancel",
         "logout",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().plugin("reader", reader))

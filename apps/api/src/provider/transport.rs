@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::{Body, Bytes, to_bytes};
+use axum::body::Body;
 use axum::http::{Request, Response, StatusCode};
 use hyper::body::Incoming;
 use hyper::client::conn::http1;
@@ -17,18 +17,6 @@ use url::{Host, Url};
 
 use crate::config::private_address;
 use crate::provider::Failure;
-
-const MAX_BODY: usize = 512 * 1024;
-
-pub(super) async fn get(url: &Url, request: Request<Body>) -> Result<Bytes, Failure> {
-    send(url, request, buffer).await
-}
-
-pub(super) async fn buffer(response: Response<Incoming>) -> Result<Bytes, Failure> {
-    to_bytes(Body::new(response.into_body()), MAX_BODY)
-        .await
-        .map_err(|_| Failure::Endpoint)
-}
 
 pub(super) async fn send<T, F>(
     url: &Url,

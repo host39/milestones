@@ -1,5 +1,7 @@
 import type { ViewDto } from "@milestones/contracts";
 import type { UserResponse } from "@rsauth/contracts";
+import { browserAssistant } from "@web/assistant/api";
+import { Assistant } from "@web/assistant/panel";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { readAppearance, saveAppearance, useAppearance } from "@web/planning/appearance";
@@ -42,6 +44,7 @@ type Props = {
 export default function Planning(props: Props) {
   const changes = usePlanningChanges(props.recheckStream, props.connection.phase === "verified");
   const { pathname } = useLocation();
+  const assistant = useMemo(() => browserAssistant(props.account.id), [props.account.id]);
   const viewRoute = useMatch("/projects/:projectId/views/:viewId")?.params;
   const landing = useMatch("/projects/:projectId")?.params;
   const projectId = viewRoute?.projectId ?? landing?.projectId;
@@ -53,6 +56,7 @@ export default function Planning(props: Props) {
       <Page
         key={pathname}
         {...props}
+        assistant={assistant}
         lease={pathname === "/" ? props.lease : undefined}
         changes={changes}
         projectId={projectId}
@@ -167,6 +171,7 @@ function Settings({
 }
 
 function Page({
+  assistant,
   account,
   lease,
   signOut,
@@ -184,6 +189,7 @@ function Page({
   appearance,
   setAppearance,
 }: Props & {
+  assistant: ReturnType<typeof browserAssistant>;
   projectId?: string;
   viewId?: string;
   goalId?: string;
@@ -423,6 +429,7 @@ function Page({
           </div>
           <div className="header-actions">
             <PlanningRefresh status={status} refresh={refresh} availability={availability} />
+            <Assistant access={assistant} enabled={connection.phase === "verified"} />
             {project && !project.archived && add("Task")}
           </div>
         </header>

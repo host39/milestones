@@ -8,7 +8,7 @@ import {
   type Workspace,
 } from "@web/workspace/model";
 import { goalUrl, projectUrl } from "@web/workspace/navigation";
-import { ArrowDown, ArrowUp, Command, FileText, Goal, Plus, Search, Sparkles } from "lucide-react";
+import { ArrowDown, ArrowUp, Command, FileText, Goal, Plus, Search } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -107,20 +107,14 @@ export function Create({
 
 export function Palette({
   data,
-  ai,
-  setAi,
   open,
   close,
   create,
-  continueAi,
 }: {
   data: Workspace;
-  ai: boolean;
-  setAi: (value: boolean) => void;
   open: (task: Task) => void;
   close: () => void;
   create: (kind: Kind) => void;
-  continueAi: (question: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const term = query.trim().toLowerCase();
@@ -131,105 +125,88 @@ export function Palette({
   const goals = data.goals.filter((item) => item.title.toLowerCase().includes(term)).slice(0, 4);
   return (
     <Modal title="Search" close={close} variant="palette">
-      <div className="palette-tabs">
-        <button type="button" aria-pressed={!ai} onClick={() => setAi(false)}>
-          <Search size={15} /> Search <kbd>Ctrl K</kbd>
-        </button>
-        <button type="button" aria-pressed={ai} onClick={() => setAi(true)}>
-          <Sparkles size={15} /> Ask AI <kbd>Ctrl J</kbd>
-        </button>
-      </div>
       <form
         className="palette-input"
         onSubmit={(event) => {
           event.preventDefault();
-          if (ai && query.trim()) continueAi(query.trim());
-          if (!ai && tasks[0] && term) {
+          if (tasks[0] && term) {
             open(tasks[0]);
             close();
           }
         }}
       >
-        {ai ? <Sparkles size={18} /> : <Search size={18} />}
+        <Search size={18} />
         <input
           type="search"
-          aria-label={ai ? "Ask AI" : "Search tasks, projects and goals"}
-          placeholder={ai ? "Ask about your workspace" : "Search tasks, projects and goals"}
+          aria-label="Search tasks, projects and goals"
+          placeholder="Search tasks, projects and goals"
           value={query}
           maxLength={300}
           ref={(input) => input?.focus()}
           onChange={(event) => setQuery(event.currentTarget.value)}
         />
-        {ai && (
-          <button className="primary" type="submit" disabled={!term}>
-            Continue in Panel
-          </button>
-        )}
       </form>
-      {!ai && (
-        <div className="palette-results">
-          {tasks.length > 0 && (
-            <section>
-              <h3>Tasks</h3>
-              {tasks.map((task) => (
-                <button
-                  type="button"
-                  key={task.id}
-                  onClick={() => {
-                    open(task);
-                    close();
-                  }}
-                >
-                  <FileText size={15} /> {task.title}
-                  <small>{data.projects.find((item) => item.id === task.project)?.title}</small>
-                </button>
-              ))}
-            </section>
-          )}
-          {projects.length > 0 && (
-            <section>
-              <h3>Projects</h3>
-              {projects.map((project) => (
-                <Link
-                  key={project.id}
-                  to={projectUrl(project.id, project.views[0].id)}
-                  onClick={close}
-                >
-                  <span className="dot" /> {project.title}
-                </Link>
-              ))}
-            </section>
-          )}
-          {goals.length > 0 && (
-            <section>
-              <h3>Goals</h3>
-              {goals.map((goal) => (
-                <Link key={goal.id} to={goalUrl(goal.id)} onClick={close}>
-                  <Goal size={15} /> {goal.title}
-                </Link>
-              ))}
-            </section>
-          )}
-          {tasks.length + projects.length + goals.length === 0 && (
-            <p className="empty">No results for “{query}”</p>
-          )}
+      <div className="palette-results">
+        {tasks.length > 0 && (
           <section>
-            <h3>Actions</h3>
-            {(["Task", "Goal", "Project"] as const).map((kind) => (
-              <button key={kind} type="button" onClick={() => create(kind)}>
-                <Plus size={15} /> New {kind}
+            <h3>Tasks</h3>
+            {tasks.map((task) => (
+              <button
+                type="button"
+                key={task.id}
+                onClick={() => {
+                  open(task);
+                  close();
+                }}
+              >
+                <FileText size={15} /> {task.title}
+                <small>{data.projects.find((item) => item.id === task.project)?.title}</small>
               </button>
             ))}
           </section>
-        </div>
-      )}
+        )}
+        {projects.length > 0 && (
+          <section>
+            <h3>Projects</h3>
+            {projects.map((project) => (
+              <Link
+                key={project.id}
+                to={projectUrl(project.id, project.views[0].id)}
+                onClick={close}
+              >
+                <span className="dot" /> {project.title}
+              </Link>
+            ))}
+          </section>
+        )}
+        {goals.length > 0 && (
+          <section>
+            <h3>Goals</h3>
+            {goals.map((goal) => (
+              <Link key={goal.id} to={goalUrl(goal.id)} onClick={close}>
+                <Goal size={15} /> {goal.title}
+              </Link>
+            ))}
+          </section>
+        )}
+        {tasks.length + projects.length + goals.length === 0 && (
+          <p className="empty">No results for “{query}”</p>
+        )}
+        <section>
+          <h3>Actions</h3>
+          {(["Task", "Goal", "Project"] as const).map((kind) => (
+            <button key={kind} type="button" onClick={() => create(kind)}>
+              <Plus size={15} /> New {kind}
+            </button>
+          ))}
+        </section>
+      </div>
     </Modal>
   );
 }
 
 const shortcuts = [
   ["Search", "Ctrl / ⌘ K"],
-  ["Ask AI in Search", "Ctrl / ⌘ J"],
   ["Keyboard Shortcuts", "Shift ?"],
   ["New Task", "N"],
   ["Home", "H"],

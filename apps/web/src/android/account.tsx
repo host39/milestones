@@ -1,5 +1,6 @@
-import type { Account } from "@web/android/api";
+import { type Account, androidAssistant } from "@web/android/api";
 import { Backup } from "@web/android/backup";
+import { Assistant } from "@web/assistant/panel";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { readAppearance, saveAppearance, useAppearance } from "@web/planning/appearance";
 import { Modal } from "@web/workspace/controls";
@@ -10,6 +11,7 @@ import {
   type ReactNode,
   useCallback,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -45,6 +47,7 @@ export function ReaderShell({
   children: ReactNode;
 }) {
   const [appearance, setAppearance] = useState(readAppearance);
+  const assistant = useMemo(() => androidAssistant(account), [account]);
   const [dialog, setDialog] = useState<
     { kind: "settings"; draft: AppearanceSettings } | { kind: "help" }
   >();
@@ -80,6 +83,7 @@ export function ReaderShell({
               />
             </div>
             <p className="reader-server">{account.origin}</p>
+            <Assistant access={assistant} enabled={online} />
           </header>
           {children}
           {!mode && dialog?.kind === "settings" && (

@@ -6,7 +6,6 @@ use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, ORIGIN};
 use futures_util::stream;
 use http_body_util::BodyExt;
-use milestones_api::AppConfig;
 use milestones_database::DbPool;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -14,7 +13,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use tower::ServiceExt;
 
-use crate::providers::{CHAT, LOCAL, MODEL, SECRET, configured};
+use crate::providers::{CHAT, MODEL, SECRET, SETTINGS, configured};
 use crate::resources::{Client, sessions_with_config};
 use crate::{data, request, send, unauthorized};
 
@@ -49,11 +48,6 @@ pub(super) async fn invalid(client: &Client<'_>) {
     assert_eq!(
         client.write("POST", CHAT, None, large).await.status,
         StatusCode::PAYLOAD_TOO_LARGE
-    );
-    let url = "/api/v1/ai/providers/anthropic/chat";
-    assert_eq!(
-        client.write("POST", url, None, input).await.status,
-        StatusCode::BAD_REQUEST
     );
 }
 
@@ -145,10 +139,7 @@ async fn failures(owner: &Client<'_>, base: &str, listener: &TcpListener) {
 async fn isolated_prompt_streams_and_cancels_without_replay(pool: DbPool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
-    let config = AppConfig {
-        provider_endpoints: base.parse().unwrap(),
-        ..configured()
-    };
+    let config = configured(Some(&base));
     let (router, user, admin) = sessions_with_config(pool, None, config).await;
     let owner = Client {
         router: &router,
@@ -158,26 +149,17 @@ async fn isolated_prompt_streams_and_cancels_without_replay(pool: DbPool) {
         router: &router,
         token: data(&admin, "token"),
     };
-    let save = |key: Option<&str>| json!({"model":MODEL,"apiKey":key,"baseUrl":base});
-    assert_eq!(
-        owner
-            .write("PUT", LOCAL, None, save(Some(SECRET)))
-            .await
-            .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        owner.write("POST", CHAT, None, consent(&base)).await.status,
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        owner.write("PUT", LOCAL, None, save(None)).await.status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        other.write("POST", CHAT, None, consent(&base)).await.status,
-        StatusCode::NOT_FOUND
-    );
+    let settings =
+        json!({"data":{"provider":"openai-compatible","model":MODEL,"destination":base}});
+    for client in [&owner, &other] {
+        let metadata = client.get(SETTINGS).await;
+        assert_eq!(metadata.status, StatusCode::OK);
+        assert_eq!(metadata.body, settings);
+        assert_eq!(
+            client.write("PUT", SETTINGS, None, json!({})).await.status,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+    }
     for (field, value) in [
         ("destination", format!("{base}/other")),
         ("model", "old".into()),
@@ -202,21 +184,12 @@ async fn isolated_prompt_streams_and_cancels_without_replay(pool: DbPool) {
 async fn logout_during_prompt_upload_prevents_provider_connection(pool: DbPool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
-    let config = AppConfig {
-        provider_endpoints: base.parse().unwrap(),
-        ..configured()
-    };
+    let config = configured(Some(&base));
     let (router, user, _) = sessions_with_config(pool, None, config).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
     };
-    let save = json!({"model":MODEL,"apiKey":null,"baseUrl":base});
-    assert_eq!(
-        owner.write("PUT", LOCAL, None, save).await.status,
-        StatusCode::OK
-    );
-
     // The authenticated handler must poll the body before it can see consent.
     // Hold the only chunk until the real logout request has committed.
     let auth = format!("Bearer {}", owner.token);
@@ -240,5 +213,5 @@ async fn logout_during_prompt_upload_prevents_provider_connection(pool: DbPool) 
         _ = listener.accept() => panic!("revoked prompt reached provider"),
         reply = timeout(Duration::from_secs(5), send(&router, chat)) => unauthorized(&reply.unwrap()),
     }
-    unauthorized(&owner.get("/api/v1/ai/providers").await);
+    unauthorized(&owner.get(SETTINGS).await);
 }

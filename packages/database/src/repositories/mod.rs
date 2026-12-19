@@ -17,7 +17,6 @@ mod jobs;
 mod labels;
 mod owner;
 mod projects;
-mod providers;
 mod record;
 mod search;
 mod taskies;
@@ -39,9 +38,6 @@ pub use crate::repositories::goals::PgGoalRepository;
 pub use crate::repositories::jobs::{JobClaim, JobStatus, PgJobRepository};
 pub use crate::repositories::labels::PgLabelRepository;
 pub use crate::repositories::projects::PgProjectRepository;
-pub use crate::repositories::providers::{
-    PgProviderRepository, ProviderConnection, ProviderMetadata,
-};
 pub use crate::repositories::search::PgSearchRepository;
 pub use crate::repositories::taskies::PgTaskiesPull;
 pub use crate::repositories::views::PgViewRepository;
