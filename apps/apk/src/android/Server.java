@@ -380,8 +380,11 @@ final class Server {
         }
     }
 
-    HttpsURLConnection chatConnection() throws IOException {
-        return (HttpsURLConnection) url(Route.AI_CHAT, null, 0).openConnection();
+    HttpsURLConnection chatConnection(String project) throws IOException {
+        URL target = project == null
+                ? url(Route.AI_CHAT, null, 0)
+                : URI.create(origin + "/api/v1/ai/projects/" + record(project) + "/chat").toURL();
+        return (HttpsURLConnection) target.openConnection();
     }
 
     String chat(HttpsURLConnection http, Session session, String body) throws IOException {

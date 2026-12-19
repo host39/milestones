@@ -4,7 +4,17 @@ import { Modal } from "@web/workspace/controls";
 import { Sparkles } from "lucide-react";
 import { type SubmitEvent, useEffect, useState } from "react";
 
-export function Assistant({ access, enabled }: { access: AssistantAccess; enabled: boolean }) {
+export type AssistantProject = { id: string; title: string };
+
+export function Assistant({
+  access,
+  enabled,
+  project,
+}: {
+  access: AssistantAccess;
+  enabled: boolean;
+  project?: AssistantProject;
+}) {
   const [provider, setProvider] = useState<ProviderDto | null>(null);
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -27,7 +37,15 @@ export function Assistant({ access, enabled }: { access: AssistantAccess; enable
       <button type="button" className="control" onClick={() => setOpen(true)}>
         <Sparkles size={15} aria-hidden="true" /> Ask AI
       </button>
-      {open && <Chat provider={provider} send={access.send} close={() => setOpen(false)} />}
+      {open && (
+        <Chat
+          key={project?.id}
+          provider={provider}
+          send={access.send}
+          project={project}
+          close={() => setOpen(false)}
+        />
+      )}
     </>
   );
 }
@@ -35,10 +53,12 @@ export function Assistant({ access, enabled }: { access: AssistantAccess; enable
 function Chat({
   provider,
   send,
+  project,
   close,
 }: {
   provider: ProviderDto;
   send: AssistantAccess["send"];
+  project?: AssistantProject;
   close: () => void;
 }) {
   const [prompt, setPrompt] = useState("");
@@ -61,6 +81,7 @@ function Chat({
       setError("Enter a prompt of up to 4,096 bytes without control characters.");
       return;
     }
+    const shareProject = event.nativeEvent.submitter?.getAttribute("name") === "shareProject";
     const turn = new AbortController();
     setAbort(turn);
     setSending(true);
@@ -72,7 +93,8 @@ function Chat({
         (text) => {
           if (!turn.signal.aborted) setResponse((answer) => answer + text);
         },
-        turn.signal
+        turn.signal,
+        shareProject ? project?.id : undefined
       );
     } catch (failure) {
       if (!turn.signal.aborted) {
@@ -87,7 +109,7 @@ function Chat({
     <Modal title="Ask AI" close={close}>
       <form className="dialog-form" onSubmit={(event) => void submit(event)}>
         <p>
-          Send only this prompt to {provider.model} at {provider.destination}.
+          Send your prompt to {provider.model} at {provider.destination}.
         </p>
         <label>
           Prompt
@@ -99,6 +121,12 @@ function Chat({
             onChange={(event) => setPrompt(event.currentTarget.value)}
           />
         </label>
+        {project && (
+          <p>
+            Send With Project also shares {project.title}’s title, status, progress counts, and up
+            to 10 task titles and statuses with this provider.
+          </p>
+        )}
         {sending && <p role="status">Waiting for the assistant…</p>}
         {error && <p role="alert">{error}</p>}
         {response && (
@@ -110,6 +138,16 @@ function Chat({
           <button type="submit" className="primary" disabled={sending || !prompt.trim()}>
             Send Prompt
           </button>
+          {project && (
+            <button
+              type="submit"
+              name="shareProject"
+              className="control"
+              disabled={sending || !prompt.trim()}
+            >
+              Send With Project
+            </button>
+          )}
         </div>
       </form>
     </Modal>

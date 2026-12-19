@@ -57,7 +57,7 @@ Leave `AI_PROVIDER_CONFIG_FILE` unset to hide Ask AI on both web and Android. To
 }
 ```
 
-For `openai`, supply the model and API key. The endpoint defaults to the official OpenAI API. For `openai-compatible`, supply the model and an `endpoint` such as `https://assistant.example.com/v1`. The compatible endpoint may omit `apiKey` if it does not require credentials. HTTP is allowed only without credentials and with a literal loopback address. An invalid file stops startup and names the setting to check without logging its contents.
+For `openai`, supply the model and API key. The endpoint defaults to the official OpenAI API. For `openai-compatible`, supply the model and an `endpoint` such as `https://assistant.example.com/v1`. The compatible endpoint may omit `apiKey` if it does not require credentials. HTTP requires a literal private or loopback address and a keyless provider. An invalid file stops startup and names the setting to check without logging its contents.
 
 Keep the file outside Git and the web root. Make it readable only by the API operator or service account. Milestones backups exclude this file. Store it separately if you need to restore the configuration.
 
@@ -72,7 +72,7 @@ services:
       - ./private/milestones-ai.json:/run/secrets/milestones-ai.json:ro
 ```
 
-Each signed-in user can send one prompt at a time through the assistant UI using the configured provider. The client displays the destination and sends only the text the user confirms. The configured key and provider usage are shared by the instance. Use a dedicated provider credential with a provider-side budget.
+Each signed-in user can send one prompt at a time through the assistant UI using the configured provider. The client displays the destination and sends the confirmed prompt. On a project page, **Send With Project** also sends the project title, status, progress counts, and up to ten top-level task titles and statuses. **Send Prompt** sends only the text. The configured key and provider usage are shared by the instance. Use a dedicated provider credential with a provider-side budget.
 
 ## Attachment Storage
 

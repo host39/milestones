@@ -2778,3 +2778,56 @@ test("Android sends a confirmed assistant turn through fixed Reader commands", a
     },
   ]);
 });
+
+test("Android shares only the selected project after explicit consent", async ({ page }) => {
+  const provider = {
+    provider: "openai-compatible",
+    model: "milestone-model",
+    destination: "https://assistant.example.com/v1",
+  };
+  const sent: Record<string, string>[] = [];
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        return { items: [task], total: 1 };
+      case "plugin:reader|ai_provider":
+        return { data: provider };
+      case "plugin:reader|ai_chat":
+        sent.push(args);
+        return {
+          frames:
+            'event: text\ndata: {"text":"Lisbon has open tasks."}\n\nevent: done\ndata: {}\n\n',
+        };
+      default:
+        return {};
+    }
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: /Lisbon/ }).click();
+  await page.getByRole("button", { name: "Ask AI" }).click();
+  const dialog = page.getByRole("dialog", { name: "Ask AI" });
+  await expect(dialog.getByText(/also shares Lisbon/)).toBeVisible();
+  await dialog.getByLabel("Prompt").fill("Summarize the project.");
+  expect(sent).toEqual([]);
+  await dialog.getByRole("button", { name: "Send With Project" }).click();
+  await expect(dialog.getByRole("region", { name: "Response" })).toHaveText(
+    "Lisbon has open tasks."
+  );
+  expect(sent).toEqual([
+    {
+      origin,
+      owner,
+      id: expect.any(String),
+      projectId: project.id,
+      destination: provider.destination,
+      model: provider.model,
+      sendProjectData: true,
+      sendPrompt: true,
+      prompt: "Summarize the project.",
+    },
+  ]);
+});

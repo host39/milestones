@@ -98,14 +98,20 @@ export function androidAssistant({ origin, owner }: Account): AssistantAccess {
       const result = await invoke("plugin:reader|ai_provider", session);
       return providerResponse.parse(result).data;
     },
-    async send(request, onText, signal) {
+    async send(request, onText, signal, projectId) {
       const id = crypto.randomUUID();
       const cancel = () =>
         void invoke("plugin:reader|ai_cancel", { ...session, id }).catch(() => {});
       if (signal.aborted) return;
       signal.addEventListener("abort", cancel, { once: true });
       try {
-        const result = await invoke("plugin:reader|ai_chat", { ...session, ...request, id });
+        const project = projectId ? { projectId, sendProjectData: true } : {};
+        const result = await invoke("plugin:reader|ai_chat", {
+          ...session,
+          ...request,
+          ...project,
+          id,
+        });
         const { frames } = z.strictObject({ frames: z.string().max(512 * 1024) }).parse(result);
         const stream = new Response(frames).body;
         if (!signal.aborted && stream) await readTurn(stream, onText);

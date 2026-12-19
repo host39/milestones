@@ -429,7 +429,11 @@ function Page({
           </div>
           <div className="header-actions">
             <PlanningRefresh status={status} refresh={refresh} availability={availability} />
-            <Assistant access={assistant} enabled={connection.phase === "verified"} />
+            <Assistant
+              access={assistant}
+              enabled={connection.phase === "verified"}
+              project={project}
+            />
             {project && !project.archived && add("Task")}
           </div>
         </header>

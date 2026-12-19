@@ -26,3 +26,12 @@ pub struct ProviderChatRequest {
     #[schema(min_length = 1, max_length = 4096, write_only)]
     pub prompt: String,
 }
+
+/// A single turn with explicit permission to send bounded context for the path project.
+#[derive(Deserialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderProjectChatRequest {
+    pub turn: ProviderChatRequest,
+    pub send_project_data: bool,
+}

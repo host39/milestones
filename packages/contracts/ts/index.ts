@@ -56,6 +56,7 @@ import type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 import type { ProjectDto } from "@contracts/generated/ProjectDto";
 import type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
 import type { ProviderDto } from "@contracts/generated/ProviderDto";
+import type { ProviderProjectChatRequest } from "@contracts/generated/ProviderProjectChatRequest";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 import type { ReplaceFieldOptionsRequest } from "@contracts/generated/ReplaceFieldOptionsRequest";
 import type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLimitsRequest";
@@ -133,6 +134,7 @@ export type { ProjectDto } from "@contracts/generated/ProjectDto";
 export type { ProjectStatusDto } from "@contracts/generated/ProjectStatusDto";
 export type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
 export type { ProviderDto } from "@contracts/generated/ProviderDto";
+export type { ProviderProjectChatRequest } from "@contracts/generated/ProviderProjectChatRequest";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 export type { ReplaceFieldOptionsRequest } from "@contracts/generated/ReplaceFieldOptionsRequest";
 export type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLimitsRequest";
@@ -215,6 +217,11 @@ export const providerChatRequestSchema = z.strictObject({
         !/\p{Cc}/u.test(prompt.replace(/[\t\r\n]/g, ""))
     ),
 }) satisfies z.ZodType<ProviderChatRequest>;
+
+export const providerProjectChatRequestSchema = z.strictObject({
+  turn: providerChatRequestSchema,
+  sendProjectData: z.literal(true),
+}) satisfies z.ZodType<ProviderProjectChatRequest>;
 
 export const rootResponseSchema = z.object({
   status: z.string(),

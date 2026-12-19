@@ -145,14 +145,19 @@ public final class ReaderPlugin extends Plugin {
             String id = text(args, "id", 36);
             if (!java.util.UUID.fromString(id).toString().equals(id)
                     || !Boolean.TRUE.equals(args.get("sendPrompt"))) throw new Server.Failure("INVALID");
-            String body = new JSONObject()
+            JSONObject turn = new JSONObject()
                     .put("prompt", text(args, "prompt", 4096))
                     .put("model", text(args, "model", 128))
                     .put("destination", text(args, "destination", 512))
-                    .put("sendPrompt", true).toString();
+                    .put("sendPrompt", true);
+            String project = args.has("projectId") ? text(args, "projectId", 36) : null;
+            if ((project != null) != Boolean.TRUE.equals(args.opt("sendProjectData")))
+                throw new Server.Failure("INVALID");
+            String body = project == null ? turn.toString() : new JSONObject()
+                    .put("turn", turn).put("sendProjectData", true).toString();
             synchronized (this) {
                 if (paused || started != lifecycle || activeAssistant != null) throw new Server.Failure("BUSY");
-                activeAssistant = new AssistantCall(id, server.chatConnection());
+                activeAssistant = new AssistantCall(id, server.chatConnection(project));
             }
             try {
                 assistant.execute(() -> completeAssistant(invoke, server, current, id, body));

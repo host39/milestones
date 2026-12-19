@@ -39,6 +39,7 @@ milestones-core = { workspace = true }
 milestones-database = { workspace = true }
 milestones-logger = { workspace = true }
 milestones-middleware = { workspace = true }
+milestones-tools = { workspace = true }
 multer = "3.1.0"
 percent-encoding = "2.3.2"
 rsauth = { workspace = true, features = ["axum", "password", "postgres"] }
