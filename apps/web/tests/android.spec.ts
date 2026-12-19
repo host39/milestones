@@ -2463,6 +2463,7 @@ test.describe("Android backups", () => {
     }));
     await bridge(page, (name, args) => {
       if (name === "plugin:reader|restore") return restore();
+      if (name === "plugin:reader|ai_provider") return { data: null };
       if (name === "plugin:reader|projects") {
         if (args.archived) {
           expect(args).toEqual({ ...scope, offset: 0, archived: true });
