@@ -509,6 +509,12 @@ public final class ReaderPlugin extends Plugin {
         });
     }
 
+    @Command
+    public void table_aggregates(Invoke invoke) {
+        run(invoke, args -> tables(args).aggregates(
+                text(args, "view", 36), text(args, "revision", 19), text(args, "groupBy", 8)));
+    }
+
     private Tables tables(JSONObject args) throws Exception {
         Server server = selected(args);
         return new Tables(server, session(server, args), text(args, "project", 36));

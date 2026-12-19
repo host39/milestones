@@ -114,6 +114,8 @@ async function openTable(
         return { items: [project], total: 1 };
       case "plugin:reader|tasks":
         return { items: [task], total: 1 };
+      case "plugin:reader|ai_provider":
+        return { data: null };
       case "plugin:reader|tables":
         expect(args).toEqual(scope);
         return { items: [{ id: savedTable.id, projectId: project.id, title: savedTable.title }] };
@@ -133,6 +135,64 @@ async function openTable(
 
 test.describe("Android saved Tables on a phone", () => {
   test.use({ hasTouch: true, isMobile: true });
+  test("charts the full saved Table filter and rejects stale aggregate data", async ({ page }) => {
+    const items = Array.from({ length: 20 }, (_, index) => ({
+      ...tableTask,
+      id: task.id.slice(0, -3) + index.toString(16).padStart(3, "0"),
+    }));
+    const stats = { taskCount: 21, valueCount: 20, sum: 40, average: 2, min: 2, max: 2 };
+    const calls: string[] = [];
+    await openTable(
+      page,
+      () => ({ view: savedTable, items, total: 21 }),
+      (name, args) => {
+        expect(name).toBe("plugin:reader|table_aggregates");
+        const { groupBy } = args;
+        expect(args).toEqual({
+          origin,
+          owner,
+          project: project.id,
+          view: savedTable.id,
+          revision: savedTable.revision,
+          groupBy,
+        });
+        calls.push(groupBy);
+        const status = groupBy === "status";
+        return {
+          revision: status ? savedTable.revision : task.revision,
+          data: {
+            overall: stats,
+            groups: [
+              status
+                ? { kind: "status", status: "inProgress", stats }
+                : { kind: "priority", priority: "high", stats },
+            ],
+          },
+        };
+      }
+    );
+
+    const group = page.getByLabel("Chart By");
+    await expect(group).toHaveValue("");
+    expect(calls).toEqual([]);
+    await group.selectOption("status");
+    const counts = page.getByRole("list", { name: "Task count by status" });
+    await expect(counts.getByRole("listitem")).toHaveText("In Progress21");
+    await expect(page.getByRole("table", { name: "Estimate summary" })).toBeVisible();
+    await page.getByLabel("Chart Value").selectOption("sum");
+    await expect(
+      page.getByRole("list", { name: "Estimate sum by status" }).getByRole("listitem")
+    ).toHaveText("In Progress40");
+    expect(calls).toEqual(["status"]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true
+    );
+
+    await group.selectOption("priority");
+    await expect(page.getByRole("alert")).toContainText("Couldn’t load the chart.");
+    await expect(page.getByRole("table", { name: "Estimate summary" })).toHaveCount(0);
+    expect(calls).toEqual(["status", "priority"]);
+  });
   test("browses server-ordered pages past 100 and refreshes the filtered rows after editing", async ({
     page,
   }) => {

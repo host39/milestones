@@ -284,6 +284,17 @@ public final class ReaderTest {
             rejects(() -> server.table(session, invalid, view, 0));
             rejects(() -> server.table(session, project, invalid, 0));
         }
+        server.tableAggregates(session, project, view, revision, "status");
+        assert connection.getURL().toString().equals(path + "/aggregates?field=estimate&groupBy=status");
+        assert connection.getRequestMethod().equals("GET");
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        assert !connection.getInstanceFollowRedirects();
+        rejects(() -> server.tableAggregates(session, project, view, "9007199254740993", "status"));
+        rejects(() -> server.tableAggregates(session, project, view, revision, "status&filter="));
+        rejects(() -> server.tableAggregates(session, project, "../other", revision, "priority"));
+        rejects(() -> server.tableAggregates(new Session("https://other.example.com", OWNER, Long.MAX_VALUE, TOKEN),
+                project, view, revision, "priority"));
+        rejects(() -> server.view(Server.Route.AGGREGATES, session, project, view));
         Server.checkTablePage(80, 20, 107);
         Server.checkTablePage(100, 7, 107);
         Server.checkTablePage(120, 0, 107);

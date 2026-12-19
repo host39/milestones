@@ -17,6 +17,7 @@ import {
   projectSchema,
   roadmapDatesSchema,
   taskSchema,
+  viewAggregatesSchema,
   viewSchema,
   wipStatusSchema,
 } from "@milestones/contracts";
@@ -27,6 +28,7 @@ import {
   userResponseSchema,
 } from "@rsauth/contracts";
 import { awaitBackup } from "@web/api/backups";
+import type { AggregateGrouping } from "@web/api/planning";
 import { type AssistantAccess, changed, providerResponse, readTurn } from "@web/assistant/api";
 import { AuthError } from "@web/auth/api";
 import { messages } from "@web/auth/messages";
@@ -50,6 +52,7 @@ type Command =
   | "create_project"
   | "tables"
   | "table"
+  | "table_aggregates"
   | "boards"
   | "board"
   | "move"
@@ -213,6 +216,31 @@ const table = z.strictObject({
   total: z.int32().nonnegative(),
 });
 export type SavedTable = z.infer<typeof table>;
+const tableAggregateReply = z.strictObject({
+  revision: viewSchema.shape.revision,
+  data: viewAggregatesSchema,
+});
+
+export async function readTableAggregates(
+  { origin, owner }: Account,
+  { projectId, id, revision }: SavedTable["view"],
+  groupBy: AggregateGrouping
+) {
+  const response = tableAggregateReply.parse(
+    await invoke("plugin:reader|table_aggregates", {
+      origin,
+      owner,
+      project: projectId,
+      view: id,
+      revision,
+      groupBy,
+    })
+  );
+  if (response.revision !== revision || response.data.groups.some(({ kind }) => kind !== groupBy))
+    throw new Error();
+  return response.data;
+}
+
 type ViewScope = { origin: string; owner: string; project: string };
 export const viewLists = { table: "tables", board: "boards", roadmap: "roadmaps" } as const;
 const board = z.strictObject({
