@@ -27,6 +27,7 @@ import {
   listProjectTaskDependencies,
   listRoadmapTasks,
   listSubtasks,
+  listTasks,
   listViews,
   listViewTasks,
   listWipLimits,
@@ -101,6 +102,24 @@ export async function readSubtasks(parent: TaskDto, signal: AbortSignal) {
   )
     throw new PlanningDataError();
   return tasks;
+}
+
+export async function readTaskDependencies(task: TaskDto, signal: AbortSignal) {
+  const [tasks, edges] = await Promise.all([
+    collect((page, signal) => listTasks(task.projectId, page, signal), signal),
+    collect((page, signal) => listProjectTaskDependencies(task.projectId, page, signal), signal),
+  ]);
+  if (
+    tasks.some(
+      ({ projectId, parentTaskId }) => projectId !== task.projectId || parentTaskId !== null
+    ) ||
+    edges.some(({ blocker, blocked }) => blocker.kind !== "task" || blocked.kind !== "task")
+  )
+    throw new PlanningDataError();
+  return {
+    tasks: tasks.filter(({ id }) => id !== task.id),
+    edges: edges.filter(({ blocked }) => blocked.id === task.id),
+  };
 }
 
 export async function readProjectFields(projectId: string, signal: AbortSignal) {

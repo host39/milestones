@@ -286,7 +286,7 @@ function ProjectLayout(props: LayoutProps) {
   );
 
   function open({ row }: Row) {
-    if (!disabled && !archived) edit({ initial: row.task });
+    if (!disabled && !archived) edit({ initial: row.task, dependencies: true });
   }
 
   function openDates({ row, view }: Row) {

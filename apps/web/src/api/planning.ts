@@ -9,6 +9,8 @@ import {
   createProjectRequestSchema,
   createTaskRequestSchema,
   createViewRequestSchema,
+  type DependencyDto,
+  dependencyRequestSchema,
   dependencySchema,
   detailsResponseSchema,
   fieldSchema,
@@ -370,6 +372,41 @@ export async function listProjectTaskDependencies(
     { signal }
   );
   return decode(response, projectDependencyList);
+}
+
+export async function addTaskDependency(
+  projectId: string,
+  blockerId: string,
+  blockedId: string,
+  signal: AbortSignal
+) {
+  const response = await planningResponse("/v1/dependencies", {
+    method: "POST",
+    body: dependencyRequestSchema.parse({
+      blocker: { kind: "task", projectId, taskId: blockerId },
+      blocked: { kind: "task", projectId, taskId: blockedId },
+    }),
+    signal,
+  });
+  const { data } = await decode(response, detailsResponseSchema(dependencySchema));
+  if (
+    data.blocker.kind !== "task" ||
+    data.blocker.id !== blockerId ||
+    data.blocked.kind !== "task" ||
+    data.blocked.id !== blockedId ||
+    response.headers.get("ETag") !== `"${data.revision}"`
+  )
+    throw new PlanningDataError();
+  return data;
+}
+
+export async function removeTaskDependency(edge: DependencyDto, signal: AbortSignal) {
+  const { id, revision } = dependencySchema.parse(edge);
+  await planningResponse(`/v1/dependencies/${id}`, {
+    method: "DELETE",
+    ifMatch: `"${revision}"`,
+    signal,
+  });
 }
 
 export async function setRoadmapTaskDates(
