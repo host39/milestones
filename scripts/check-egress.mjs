@@ -21,7 +21,7 @@ const localHost = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|ipc\.localhost)$/;
 const formatIdentifier = /^(?:schemas\.android\.com|schema\.tauri\.app|www\.w3\.org)$/;
 const exampleHost = /(?:^|\.)example\.com$/;
 const providerModule = path.join("apps", "api", "src", "config", "provider.rs");
-const providerOrigin = "https://api.openai.com";
+const providerOrigins = new Set(["https://api.openai.com", "https://api.anthropic.com"]);
 const tracking =
   /sentry|posthog|mixpanel|amplitude|segment|datadog|bugsnag|logrocket|hotjar|google-analytics|gtag|firebase|crashlytics|newrelic|opentelemetry-otlp|appcenter|countly|plausible|matomo|umami/i;
 
@@ -45,7 +45,7 @@ for (const file of sources.flatMap(files)) {
       // Only the operator-enabled provider's fixed HTTPS origin literal is exempt.
       if (
         file === providerModule &&
-        url === providerOrigin &&
+        providerOrigins.has(url) &&
         line.slice(match.index - 1, match.index + url.length + 1) === `"${url}"`
       )
         continue;

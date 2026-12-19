@@ -230,6 +230,22 @@ mod tests {
         );
         assert!(!format!("{config:?}").contains("sample-test-credential"));
 
+        std::fs::write(
+            &path,
+            r#"{"provider":"anthropic","model":"claude-sonnet-test","apiKey":"sample-test-credential"}"#,
+        )
+        .unwrap();
+        let config = read().unwrap();
+        assert!(!format!("{config:?}").contains("sample-test-credential"));
+        let provider = config.provider.unwrap();
+        assert_eq!(
+            provider.destination,
+            format!("{}/v1", crate::config::provider::ANTHROPIC_ORIGIN)
+        );
+        let key = provider.authorization.unwrap();
+        assert!(key.is_sensitive());
+        assert_eq!(key, "sample-test-credential");
+
         let private_ip = std::net::Ipv4Addr::new(10, 20, 30, 40);
         let private_base = format!("http://{private_ip}/v1");
         std::fs::write(
@@ -243,6 +259,14 @@ mod tests {
         assert_eq!(read().unwrap().provider.unwrap().destination, private_base);
 
         for (json, expected) in [
+            (
+                r#"{"provider":"anthropic","model":"claude-sonnet-test","apiKey":"sample-test-credential","endpoint":"https://example.com/v1"}"#,
+                "AI_PROVIDER_CONFIG_FILE (omit endpoint for openai or anthropic)",
+            ),
+            (
+                r#"{"provider":"anthropic","model":"claude-sonnet-test"}"#,
+                "AI_PROVIDER_CONFIG_FILE (apiKey)",
+            ),
             (
                 r#"{"provider":"openai","model":"gpt-test"}"#,
                 "AI_PROVIDER_CONFIG_FILE (apiKey)",
