@@ -136,7 +136,6 @@ type Props = {
   editTask: (task: Task, place?: Placement) => void;
   editProject: (project: Project, place?: Placement) => void;
   setDates: (task: Task) => void;
-  ask: () => void;
 };
 
 export function ProjectScreen({
@@ -151,7 +150,6 @@ export function ProjectScreen({
   editTask,
   editProject,
   setDates,
-  ask,
 }: Props) {
   const [draft, setDraft] = useState<{ key: string; view: View }>();
   const [slice, setSlice] = useState("All");
@@ -319,7 +317,6 @@ export function ProjectScreen({
       <FilterBar
         value={view.filter}
         onChange={(filter) => setDraft({ key: viewKey, view: { ...view, filter } })}
-        ask={ask}
       >
         {changed && project && (
           <div className="unsaved">

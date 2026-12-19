@@ -1,99 +1,108 @@
-use std::fmt;
-use std::str::FromStr;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::Path;
 
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use milestones_core::{DomainError, DomainResult};
+use axum::http::HeaderValue;
+use serde::Deserialize;
 use url::Url;
-use uuid::Uuid;
 use zeroize::Zeroizing;
 
-#[derive(Clone, Eq, PartialEq)]
-pub struct ProviderKey(Zeroizing<[u8; 32]>);
-
-impl fmt::Debug for ProviderKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ProviderKey([redacted])")
-    }
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProviderSettings {
+    pub(crate) provider: &'static str,
+    pub(crate) model: String,
+    pub(crate) destination: String,
+    pub(crate) authorization: Option<HeaderValue>,
 }
 
-impl FromStr for ProviderKey {
-    type Err = ();
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProviderFile {
+    provider: String,
+    model: String,
+    endpoint: Option<String>,
+    api_key: Option<String>,
+}
 
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let mut key = Zeroizing::new([0; 32]);
-        hex::decode_to_slice(value, &mut key[..]).map_err(|_| ())?;
-        if key.iter().all(|&byte| byte == key[0]) {
-            return Err(());
+pub(super) const OPENAI_ORIGIN: &str = "https://api.openai.com";
+
+const MAX_FILE: u64 = 16 * 1024;
+
+impl ProviderSettings {
+    pub(crate) fn load(path: &Path) -> Result<Self, &'static str> {
+        if !fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() <= MAX_FILE) {
+            return Err("AI_PROVIDER_CONFIG_FILE (readable JSON file up to 16 KiB)");
         }
-        Ok(Self(key))
-    }
-}
-
-impl ProviderKey {
-    /// Version byte, 24-byte random nonce, authenticated ciphertext with tag.
-    /// NUL-separated context fields are validated ASCII without controls.
-    pub(crate) fn seal(
-        &self,
-        owner: Uuid,
-        provider: &str,
-        model: &str,
-        base_url: Option<&str>,
-        key: &str,
-    ) -> DomainResult<Vec<u8>> {
-        let failed = || DomainError::internal("providers.seal.failed", "Encryption unavailable");
-        let cipher = XChaCha20Poly1305::new_from_slice(&self.0[..]).map_err(|_| failed())?;
-        let mut nonce = XNonce::default();
-        getrandom::fill(&mut nonce[..]).map_err(|_| failed())?;
-        let aad = context(owner, provider, model, base_url);
-        let sealed = cipher
-            .encrypt(
-                &nonce,
-                Payload {
-                    msg: key.as_bytes(),
-                    aad: aad.as_bytes(),
-                },
-            )
-            .map_err(|_| failed())?;
-        let mut envelope = vec![1];
-        envelope.extend_from_slice(&nonce);
-        envelope.extend_from_slice(&sealed);
-        Ok(envelope)
-    }
-
-    pub(crate) fn open(
-        &self,
-        owner: Uuid,
-        provider: &str,
-        model: &str,
-        base_url: Option<&str>,
-        envelope: &[u8],
-    ) -> Option<Zeroizing<Vec<u8>>> {
-        // Version, nonce and authentication tag add 41 bytes to a 1..=2048 byte key.
-        if envelope.first() != Some(&1) || !(42..=2089).contains(&envelope.len()) {
-            return None;
+        let mut bytes = Zeroizing::new(Vec::new());
+        File::open(path)
+            .and_then(|file| file.take(MAX_FILE + 1).read_to_end(&mut bytes))
+            .map_err(|_| "AI_PROVIDER_CONFIG_FILE (readable JSON file)")?;
+        if bytes.len() as u64 > MAX_FILE {
+            return Err("AI_PROVIDER_CONFIG_FILE (JSON file up to 16 KiB)");
         }
-        let nonce = XNonce::try_from(&envelope[1..25]).ok()?;
-        let cipher = XChaCha20Poly1305::new_from_slice(&self.0[..]).ok()?;
-        let aad = context(owner, provider, model, base_url);
-        cipher
-            .decrypt(
-                &nonce,
-                Payload {
-                    msg: &envelope[25..],
-                    aad: aad.as_bytes(),
-                },
-            )
-            .ok()
-            .map(Zeroizing::new)
+        Self::parse(&bytes)
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
+        let ProviderFile {
+            provider,
+            model,
+            endpoint,
+            api_key,
+        } = serde_json::from_slice(bytes).map_err(
+            |_| "AI_PROVIDER_CONFIG_FILE (JSON fields: provider, model, endpoint, apiKey)",
+        )?;
+        let api_key = api_key.map(Zeroizing::new);
+        let (provider, destination) = match provider.as_str() {
+            "openai" if endpoint.is_none() => ("openai", format!("{OPENAI_ORIGIN}/v1")),
+            "openai" => return Err("AI_PROVIDER_CONFIG_FILE (omit endpoint for openai)"),
+            "openai-compatible" => (
+                "openai-compatible",
+                endpoint
+                    .as_deref()
+                    .and_then(normalize)
+                    .ok_or("AI_PROVIDER_CONFIG_FILE (endpoint for openai-compatible)")?,
+            ),
+            _ => return Err("AI_PROVIDER_CONFIG_FILE (provider: openai or openai-compatible)"),
+        };
+        if !valid_model(&model) {
+            return Err("AI_PROVIDER_CONFIG_FILE (model)");
+        }
+        let url = Url::parse(&destination).map_err(|_| "AI_PROVIDER_CONFIG_FILE (endpoint)")?;
+        if url.scheme() == "http"
+            && (api_key.is_some() || private_address(&url).is_none_or(|ip| !ip.is_loopback()))
+        {
+            return Err("AI_PROVIDER_CONFIG_FILE (use HTTPS or keyless HTTP on literal loopback)");
+        }
+        let authorization = match api_key {
+            Some(secret)
+                if (1..=2048).contains(&secret.len())
+                    && secret.bytes().all(|byte| byte.is_ascii_graphic()) =>
+            {
+                let bearer = Zeroizing::new(format!("Bearer {}", secret.as_str()));
+                let mut header = HeaderValue::from_str(&bearer)
+                    .map_err(|_| "AI_PROVIDER_CONFIG_FILE (apiKey)")?;
+                header.set_sensitive(true);
+                Some(header)
+            }
+            None if provider == "openai-compatible" => None,
+            _ => return Err("AI_PROVIDER_CONFIG_FILE (apiKey)"),
+        };
+        Ok(Self {
+            provider,
+            model,
+            destination,
+            authorization,
+        })
     }
 }
 
-fn context(owner: Uuid, provider: &str, model: &str, base_url: Option<&str>) -> String {
-    format!(
-        "milestones.ai.v1\0{owner}\0{provider}\0{model}\0{}",
-        base_url.unwrap_or_default()
-    )
+pub(crate) fn valid_model(model: &str) -> bool {
+    (1..=128).contains(&model.len())
+        && !matches!(model, "." | "..")
+        && model
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._:/-".contains(&byte))
 }
 
 pub(crate) fn normalize(value: &str) -> Option<String> {
@@ -101,6 +110,7 @@ pub(crate) fn normalize(value: &str) -> Option<String> {
     if raw.len() > 512
         || !raw.bytes().all(|b| b.is_ascii_graphic())
         || raw.contains(['@', '\\', '%', '?', '#'])
+        || raw.split('/').any(|part| matches!(part, "." | ".."))
         || raw
             .split_once("://")
             .is_none_or(|(_, host)| host.starts_with('/'))
@@ -122,47 +132,6 @@ pub(crate) fn normalize(value: &str) -> Option<String> {
         return None;
     }
     Some(url.as_str().trim_end_matches('/').to_owned())
-}
-
-/// Only administrator-defined bases may receive compatible-provider requests.
-#[derive(Clone, Default, Eq, PartialEq)]
-pub struct ProviderEndpoints(Vec<String>);
-
-impl fmt::Debug for ProviderEndpoints {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("ProviderEndpoints")
-            .field(&self.0.len())
-            .finish()
-    }
-}
-
-impl FromStr for ProviderEndpoints {
-    type Err = ();
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        if value.trim().is_empty() {
-            return Ok(Self::default());
-        }
-        let mut entries = Vec::new();
-        for raw in value.split(',') {
-            if raw.contains('*') || raw.split('/').any(|part| matches!(part, "." | "..")) {
-                return Err(());
-            }
-            let base = normalize(raw).ok_or(())?;
-            let url = Url::parse(&base).map_err(|_| ())?;
-            if url.scheme() == "http" && private_address(&url).is_none() {
-                return Err(());
-            }
-            entries.push(base);
-        }
-        Ok(Self(entries))
-    }
-}
-
-impl ProviderEndpoints {
-    pub(crate) fn permits(&self, base: &str) -> bool {
-        self.0.iter().any(|allowed| allowed == base)
-    }
 }
 
 /// No DNS for plaintext. Dial this exact literal address.

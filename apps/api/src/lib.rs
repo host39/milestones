@@ -22,8 +22,8 @@ use milestones_core::{
 use milestones_database::DbPool;
 use milestones_database::repositories::{
     PgAuditRepository, PgChangeRepository, PgDependencyRepository, PgFieldRepository,
-    PgGoalRepository, PgJobRepository, PgLabelRepository, PgProjectRepository,
-    PgProviderRepository, PgSearchRepository, PgTaskiesPull, PgViewRepository, PgWorkRepository,
+    PgGoalRepository, PgJobRepository, PgLabelRepository, PgProjectRepository, PgSearchRepository,
+    PgTaskiesPull, PgViewRepository, PgWorkRepository,
 };
 use milestones_middleware::{
     CorsOptions, browser_session, cors, not_found, request_id, request_logger,
@@ -31,7 +31,7 @@ use milestones_middleware::{
 use rsauth::RsAuth;
 use tokio::sync::watch;
 
-pub use crate::config::{AppConfig, AppState, ProviderKey};
+pub use crate::config::{AppConfig, AppState};
 
 #[derive(Clone, Copy)]
 struct BrowserRequest;
@@ -87,7 +87,6 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         changes: Arc::new(PgChangeRepository::new(db.clone())),
         jobs: PgJobRepository::new(db.clone()),
         provider_slots: Arc::new(tokio::sync::Semaphore::new(8)),
-        providers: PgProviderRepository::new(db.clone()),
         config: Arc::new(config),
         dependencies,
         fields: Arc::new(FieldService::new(Arc::new(PgFieldRepository::new(

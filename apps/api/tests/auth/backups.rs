@@ -271,7 +271,6 @@ fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
         "sealedKey",
         crate::providers::MODEL,
         crate::providers::SECRET,
-        crate::providers::SERVER_KEY,
     ] {
         assert!(!text.contains(secret));
         assert!(!manifest.to_string().contains(secret));
@@ -311,7 +310,7 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
     let (router, user, admin) = crate::resources::sessions_with_config(
         pool.clone(),
         Some((storage.clone(), 1024)),
-        crate::providers::configured(),
+        crate::providers::configured(None),
     )
     .await;
     let owner = Client {
@@ -341,7 +340,6 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
         )
         .await;
     assert_eq!(deleted.status, StatusCode::NO_CONTENT);
-    crate::providers::store(&owner).await;
     let private = other
         .write(
             "POST",

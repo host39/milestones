@@ -437,7 +437,7 @@ async fn provider_issues_and_revokes_browser_sessions() {
 
     unauthorized(&empty(&router, request("GET", ME).header(COOKIE, cookie)).await);
     assert_eq!(read(&router, ME, Some(token)).await.status, StatusCode::OK);
-    crate::providers::denied_key(&router, token).await;
+    crate::providers::disabled(&router, token).await;
     let logout = empty(&router, post(LOGOUT).header(COOKIE, cookie)).await;
     assert_eq!(logout.status, StatusCode::NO_CONTENT);
     assert_eq!(
@@ -467,7 +467,7 @@ async fn provider_issues_and_revokes_browser_sessions() {
             .any(|line| line.contains(LOGIN_FINISH) && line.contains(LOGIN_REQUEST_ID)),
         "missing request log for the successful browser login"
     );
-    assert!(output.contains("/api/v1/ai/providers/{provider}"));
+    assert!(output.contains("/api/v1/ai/provider"));
     for secret in [
         token,
         first_token,

@@ -26,6 +26,8 @@ final class Server {
         ME("/auth/me", false, true),
         LOGOUT("/auth/logout", true, true),
         CHANGES("/v1/changes/stream", false, true),
+        AI_PROVIDER("/v1/ai/provider", false, true),
+        AI_CHAT("/v1/ai/chat", true, true),
         GOALS("/v1/goals", false, true),
         GOAL("/v1/goals", false, true),
         PROJECTS("/v1/projects", false, true),
@@ -114,7 +116,7 @@ final class Server {
 
     String request(Route route, Session session, String body, String project, int offset)
             throws IOException {
-        if (route == Route.CHANGES || route.authenticated != (session != null) || route.write != (body != null))
+        if (route == Route.CHANGES || route == Route.AI_CHAT || route.authenticated != (session != null) || route.write != (body != null))
             throw new Failure("INVALID");
         return send(url(route, project, offset), route, session, body, null).body;
     }
@@ -378,6 +380,34 @@ final class Server {
         }
     }
 
+    HttpsURLConnection chatConnection() throws IOException {
+        return (HttpsURLConnection) url(Route.AI_CHAT, null, 0).openConnection();
+    }
+
+    String chat(HttpsURLConnection http, Session session, String body) throws IOException {
+        configure(http, session, true);
+        http.setRequestMethod("POST");
+        http.setDoOutput(true);
+        http.setRequestProperty("Content-Type", "application/json");
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > 8192) throw new Failure("INVALID");
+        http.setFixedLengthStreamingMode(bytes.length);
+        try (OutputStream output = http.getOutputStream()) {
+            output.write(bytes);
+        }
+        int status = http.getResponseCode();
+        if (status == 409) throw new Failure("PROVIDER_SETTINGS_CHANGED");
+        if (status == 401 || status == 403) throw new Failure("DENIED");
+        String type = http.getContentType();
+        if (status != 200 || type == null || !"text/event-stream".equalsIgnoreCase(type.split(";", 2)[0].trim()))
+            throw new Failure("RESPONSE");
+        try (InputStream input = http.getInputStream()) {
+            String frames = read(input, 512 * 1024, 65);
+            session.check(origin, session.owner);
+            return frames;
+        }
+    }
+
     private Reply send(URL target, Route route, Session session, String body, String condition)
             throws IOException {
         HttpsURLConnection http = (HttpsURLConnection) target.openConnection();
@@ -422,12 +452,16 @@ final class Server {
     }
 
     static String read(InputStream input, int limit) throws IOException {
+        return read(input, limit, 10);
+    }
+
+    private static String read(InputStream input, int limit, int seconds) throws IOException {
         long start = System.nanoTime();
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         byte[] buffer = new byte[8192];
         int count;
         while ((count = input.read(buffer)) != -1) {
-            if (count > limit - output.size() || System.nanoTime() - start > TimeUnit.SECONDS.toNanos(10))
+            if (count > limit - output.size() || System.nanoTime() - start > TimeUnit.SECONDS.toNanos(seconds))
                 throw new Failure("RESPONSE");
             output.write(buffer, 0, count);
         }

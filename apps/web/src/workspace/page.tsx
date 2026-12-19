@@ -25,7 +25,7 @@ import { ProjectScreen } from "@web/workspace/project-screen";
 import { readWorkspace, saveWorkspace } from "@web/workspace/storage";
 import { TaskPanel } from "@web/workspace/task-panel";
 import { Empty } from "@web/workspace/views";
-import { ArrowLeft, House, Layers, Plus, Search, Settings2, Sparkles, X } from "lucide-react";
+import { ArrowLeft, House, Layers, Plus, Search, Settings2, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
@@ -98,8 +98,6 @@ export function WorkspacePage() {
   const [dialog, setDialog] = useState<Dialog>();
   const [create, setCreate] = useState<Creation>();
   const [menu, setMenu] = useState(false);
-  const [ai, setAi] = useState(false);
-  const [question, setQuestion] = useState("");
   const [dates, setDates] = useState<Task>();
   const location = useLocation();
   const navigate = useNavigate();
@@ -108,8 +106,7 @@ export function WorkspacePage() {
   const { selected, selection, task, project, goal, home, allGoals, isTask, views, title } =
     resolvePage(data, location.pathname, { goalId, projectId, taskId }, params);
   const close = () => setDialog(undefined);
-  const search = useCallback((assistant = false) => {
-    setAi(assistant);
+  const search = useCallback(() => {
     setDialog("search");
   }, []);
   const add = (kind: Kind, project?: string, status?: Task["status"]) => {
@@ -128,9 +125,6 @@ export function WorkspacePage() {
       if (key === "k") {
         event.preventDefault();
         search();
-      } else if (key === "j" && dialog === "search") {
-        event.preventDefault();
-        setAi(true);
       }
     }
 
@@ -140,7 +134,6 @@ export function WorkspacePage() {
         next.delete("task");
         setParams(next);
       }
-      setQuestion("");
     }
 
     function openView(key: string) {
@@ -234,7 +227,6 @@ export function WorkspacePage() {
     const next = new URLSearchParams(params);
     next.set("task", item.id);
     setParams(next);
-    setQuestion("");
   }
 
   function closeTask() {
@@ -328,7 +320,6 @@ export function WorkspacePage() {
           open={openTask}
           add={() => setMenu(!menu)}
           customize={() => setDialog("customize")}
-          searchAi={() => search(true)}
         />
       );
     if (allGoals)
@@ -374,7 +365,6 @@ export function WorkspacePage() {
           editTask={editTask}
           editProject={editProject}
           setDates={setDates}
-          ask={() => search(true)}
         />
       );
     return (
@@ -439,7 +429,7 @@ export function WorkspacePage() {
           </section>
         )}
       </main>
-      {task && !isTask && !question && (
+      {task && !isTask && (
         <TaskPanel
           key={task.id}
           task={task}
@@ -448,24 +438,6 @@ export function WorkspacePage() {
           edit={editTask}
           remove={() => removeTask(task)}
         />
-      )}
-      {question && (
-        <aside className="detail-panel detail-sheet ai-panel" aria-label="Ask AI">
-          <header className="detail-tools">
-            <Sparkles size={16} />
-            <strong>Ask AI</strong>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="Close Ask AI"
-              onClick={() => setQuestion("")}
-            >
-              <X size={16} />
-            </button>
-          </header>
-          <p className="question">{question}</p>
-          <p role="status">An AI provider has not been connected.</p>
-        </aside>
       )}
       <nav className="mobile-nav" aria-label="Mobile navigation">
         <Link to="/" aria-current={home ? "page" : undefined}>
@@ -479,20 +451,7 @@ export function WorkspacePage() {
         </button>
       </nav>
       {dialog === "picker" && <Sidebar {...sidebar} close={close} />}
-      {dialog === "search" && (
-        <Palette
-          data={data}
-          ai={ai}
-          setAi={setAi}
-          open={openTask}
-          close={close}
-          create={add}
-          continueAi={(value) => {
-            setQuestion(value);
-            close();
-          }}
-        />
-      )}
+      {dialog === "search" && <Palette data={data} open={openTask} close={close} create={add} />}
       {dialog === "shortcuts" && <Shortcuts close={close} />}
       {(dialog === "settings" || dialog === "customize") && (
         <Preferences data={data} save={commit} customize={dialog === "customize"} close={close} />

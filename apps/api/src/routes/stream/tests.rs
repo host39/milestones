@@ -34,7 +34,7 @@ async fn server_advertises_polling_and_protects_streams() {
     let docs = get(app.clone(), "/doc").await;
     assert!(docs.body["paths"]["/api/v1/changes"].is_object());
     assert!(docs.body["paths"]["/api/v1/changes/stream"].is_object());
-    assert!(docs.body["paths"]["/api/v1/ai/providers/{provider}/chat"].is_object());
+    assert!(docs.body["paths"]["/api/v1/ai/chat"].is_object());
     assert_eq!(
         get(app.clone(), "/api/v1/changes").await.status,
         StatusCode::UNAUTHORIZED

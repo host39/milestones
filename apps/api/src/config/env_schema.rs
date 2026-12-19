@@ -6,7 +6,7 @@ use milestones_core::{Environment, LogLevel};
 use milestones_database::{DbConfig, Env, EnvError, EnvParser};
 use milestones_middleware::{CorsOrigin, WebOrigin};
 
-use crate::config::{ProviderEndpoints, ProviderKey};
+use crate::config::ProviderSettings;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AppConfig {
@@ -15,8 +15,7 @@ pub struct AppConfig {
     pub port: u16,
     pub log_level: LogLevel,
     pub cors_allowed_origins: Vec<CorsOrigin>,
-    pub provider_endpoints: ProviderEndpoints,
-    pub provider_key: Option<ProviderKey>,
+    pub provider: Option<ProviderSettings>,
     pub audit_retention_days: u16,
     pub attachment_storage_root: Option<PathBuf>,
     pub attachment_max_bytes: u64,
@@ -54,10 +53,13 @@ impl AppConfig {
                         })
                 });
 
-        let provider_endpoints = parser
-            .optional_parse("AI_PROVIDER_ALLOWED_BASE_URLS")
-            .unwrap_or_default();
-        let provider_key = parser.optional_parse("AI_PROVIDER_KEY");
+        let provider = parser
+            .optional("AI_PROVIDER_CONFIG_FILE")
+            .and_then(|value| {
+                ProviderSettings::load(std::path::Path::new(&value))
+                    .map_err(|field| parser.reject(field))
+                    .ok()
+            });
         let audit_retention_days = parser.parse_or("AUDIT_RETENTION_DAYS", 90u16);
         if !(1..=3650).contains(&audit_retention_days) {
             parser.reject("AUDIT_RETENTION_DAYS");
@@ -94,8 +96,7 @@ impl AppConfig {
             port,
             log_level,
             cors_allowed_origins,
-            provider_key,
-            provider_endpoints,
+            provider,
             audit_retention_days,
             attachment_storage_root,
             attachment_max_bytes,
@@ -192,22 +193,58 @@ mod tests {
     }
 
     #[test]
-    fn provider_key_validation_does_not_disclose_values() {
-        let parse = |value: &str| {
+    fn loads_only_valid_operator_provider_files() {
+        let path =
+            std::env::temp_dir().join(format!("milestones-ai-{}.json", uuid::Uuid::now_v7()));
+        let read = || {
             AppConfig::parse(&env(&[
                 ("ENVIRONMENT", "local"),
-                ("AI_PROVIDER_KEY", value),
+                ("AI_PROVIDER_CONFIG_FILE", path.to_str().unwrap()),
             ]))
         };
-        for value in ["short", &"0".repeat(64), &"z".repeat(64)] {
-            let error = parse(value).expect_err("invalid");
-            assert_eq!(error.fields, ["AI_PROVIDER_KEY"]);
-            assert!(!format!("{error:?}").contains(value));
+        assert!(
+            AppConfig::parse(&env(&[("ENVIRONMENT", "local")]))
+                .unwrap()
+                .provider
+                .is_none()
+        );
+        assert_eq!(
+            read().unwrap_err().fields,
+            ["AI_PROVIDER_CONFIG_FILE (readable JSON file up to 16 KiB)"]
+        );
+
+        std::fs::write(
+            &path,
+            r#"{"provider":"openai","model":"gpt-test","apiKey":"sample-test-credential"}"#,
+        )
+        .unwrap();
+        let config = read().unwrap();
+        assert_eq!(
+            config.provider.as_ref().unwrap().destination,
+            format!("{}/v1", crate::config::provider::OPENAI_ORIGIN)
+        );
+        assert!(!format!("{config:?}").contains("sample-test-credential"));
+
+        for (json, expected) in [
+            (
+                r#"{"provider":"openai","model":"gpt-test"}"#,
+                "AI_PROVIDER_CONFIG_FILE (apiKey)",
+            ),
+            (
+                r#"{"provider":"openai-compatible","model":"gpt-test","endpoint":"http://127.0.0.1/v1","apiKey":"sample-test-credential"}"#,
+                "AI_PROVIDER_CONFIG_FILE (use HTTPS or keyless HTTP on literal loopback)",
+            ),
+            (
+                r#"{"provider":"openai","model":"gpt-test","apiKey":100,"sample-test-credential":true}"#,
+                "AI_PROVIDER_CONFIG_FILE (JSON fields: provider, model, endpoint, apiKey)",
+            ),
+        ] {
+            std::fs::write(&path, json).unwrap();
+            let error = read().unwrap_err();
+            assert_eq!(error.fields, [expected]);
+            assert!(!format!("{error}").contains("sample-test-credential"));
         }
-        let key = "0123456789abcdef".repeat(4);
-        let config = parse(&key).expect("configured");
-        assert!(config.provider_key.is_some());
-        assert!(!format!("{config:?}").contains(&key));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

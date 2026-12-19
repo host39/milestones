@@ -27,6 +27,7 @@ import {
   userResponseSchema,
 } from "@rsauth/contracts";
 import { awaitBackup } from "@web/api/backups";
+import { type AssistantAccess, changed, providerResponse, readTurn } from "@web/assistant/api";
 import { AuthError } from "@web/auth/api";
 import { messages } from "@web/auth/messages";
 import { openWorker } from "@web/auth/password";
@@ -64,6 +65,9 @@ type Command =
   | "backup_preview"
   | "backup_merge"
   | "backup_discard"
+  | "ai_provider"
+  | "ai_chat"
+  | "ai_cancel"
   | "logout";
 type Native = {
   __TAURI__: {
@@ -85,6 +89,40 @@ const account = z.strictObject({
 });
 export type Account = z.infer<typeof account>;
 export type Connection = Account | z.infer<typeof guest>;
+
+export function androidAssistant({ origin, owner }: Account): AssistantAccess {
+  const session = { origin, owner };
+  return {
+    async load() {
+      const result = await invoke("plugin:reader|ai_provider", session);
+      return providerResponse.parse(result).data;
+    },
+    async send(request, onText, signal) {
+      const id = crypto.randomUUID();
+      const cancel = () =>
+        void invoke("plugin:reader|ai_cancel", { ...session, id }).catch(() => {});
+      if (signal.aborted) return;
+      signal.addEventListener("abort", cancel, { once: true });
+      try {
+        const result = await invoke("plugin:reader|ai_chat", { ...session, ...request, id });
+        const { frames } = z.strictObject({ frames: z.string().max(512 * 1024) }).parse(result);
+        const stream = new Response(frames).body;
+        if (!signal.aborted && stream) await readTurn(stream, onText);
+      } catch (failure) {
+        if (
+          typeof failure === "object" &&
+          failure !== null &&
+          "code" in failure &&
+          failure.code === changed
+        )
+          throw new Error(changed);
+        throw failure;
+      } finally {
+        signal.removeEventListener("abort", cancel);
+      }
+    },
+  };
+}
 
 export async function restore() {
   if (!navigator.onLine) throw new Error();

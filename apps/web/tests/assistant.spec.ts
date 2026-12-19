@@ -1,0 +1,51 @@
+import { expect, test } from "@playwright/test";
+import { setup } from "./fixtures/order";
+
+const provider = {
+  provider: "openai-compatible",
+  model: "milestone-model",
+  destination: "https://assistant.example.com/v1",
+};
+const settingsPath = "**/web/api/v1/ai/provider";
+
+test("the assistant is hidden when the operator leaves AI disabled", async ({ page }) => {
+  await setup(page);
+  await page.route(settingsPath, (route) => route.fulfill({ json: { data: null } }));
+  const response = page.waitForResponse((reply) => reply.url().endsWith("/v1/ai/provider"));
+  await page.goto("/");
+  await response;
+  await expect(page.getByRole("button", { name: "Ask AI" })).toHaveCount(0);
+});
+
+test("the web assistant shows the destination and sends only the confirmed prompt", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.route(settingsPath, (route) => route.fulfill({ json: { data: provider } }));
+  const prompts: unknown[] = [];
+  await page.route("**/web/api/v1/ai/chat", (route) => {
+    prompts.push(route.request().postDataJSON());
+    return route.fulfill({
+      contentType: "text/event-stream",
+      body: 'event: text\ndata: {"text":"Here is one idea."}\n\nevent: done\ndata: {}\n\n',
+    });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Ask AI" }).click();
+  const dialog = page.getByRole("dialog", { name: "Ask AI" });
+  await expect(
+    dialog.getByText(/milestone-model at https:\/\/assistant\.example\.com\/v1/)
+  ).toBeVisible();
+  await dialog.getByLabel("Prompt").fill("What should I plan first?");
+  expect(prompts).toEqual([]);
+  await dialog.getByRole("button", { name: "Send Prompt" }).click();
+  await expect(dialog.getByRole("region", { name: "Response" })).toHaveText("Here is one idea.");
+  expect(prompts).toEqual([
+    {
+      destination: provider.destination,
+      model: provider.model,
+      sendPrompt: true,
+      prompt: "What should I plan first?",
+    },
+  ]);
+});

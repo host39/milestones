@@ -23,6 +23,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -33,7 +34,12 @@ public final class ReaderPlugin extends Plugin {
             1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(8));
     private static final ThreadPoolExecutor files = new ThreadPoolExecutor(
             1, 1, 0L, TimeUnit.MILLISECONDS, new SynchronousQueue<>());
+    private static final ThreadPoolExecutor assistant = new ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS, new SynchronousQueue<>());
     private static String pending;
+    private AssistantCall activeAssistant;
+
+    private record AssistantCall(String id, HttpsURLConnection connection) {}
     private Backup picker;
     private long request;
     private final SessionStore store;
@@ -62,6 +68,7 @@ public final class ReaderPlugin extends Plugin {
     public void onStop(AppCompatActivity activity) {
         paused = true;
         lifecycle++;
+        finishAssistant(null);
         Changes.stop(null);
     }
 
@@ -70,6 +77,7 @@ public final class ReaderPlugin extends Plugin {
         picker = null;
         Backup.reset();
         channel = null;
+        finishAssistant(null);
         Changes.stop(null);
     }
 
@@ -108,6 +116,87 @@ public final class ReaderPlugin extends Plugin {
     public ReaderPlugin(Activity activity) {
         super(activity);
         store = new SessionStore(activity.getNoBackupFilesDir());
+    }
+
+    @Command
+    public void ai_provider(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session current = session(server, args);
+            JSONObject response = new JSONObject(server.request(Server.Route.AI_PROVIDER, current, null, null, 0));
+            return new JSObject().put("data", response.get("data"));
+        });
+    }
+
+    @Command
+    public void ai_chat(Invoke invoke) {
+        long started = lifecycle;
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session current = session(server, args);
+            String id = text(args, "id", 36);
+            if (!java.util.UUID.fromString(id).toString().equals(id)
+                    || !Boolean.TRUE.equals(args.get("sendPrompt"))) throw new Server.Failure("INVALID");
+            String body = new JSONObject()
+                    .put("prompt", text(args, "prompt", 4096))
+                    .put("model", text(args, "model", 128))
+                    .put("destination", text(args, "destination", 512))
+                    .put("sendPrompt", true).toString();
+            synchronized (this) {
+                if (paused || started != lifecycle || activeAssistant != null) throw new Server.Failure("BUSY");
+                activeAssistant = new AssistantCall(id, server.chatConnection());
+            }
+            try {
+                assistant.execute(() -> completeAssistant(invoke, server, current, id, body));
+            } catch (RejectedExecutionException busy) {
+                finishAssistant(id);
+                throw new Server.Failure("BUSY");
+            }
+            return null;
+        });
+    }
+
+    @Command
+    public void ai_cancel(Invoke invoke) {
+        run(invoke, args -> {
+            session(selected(args), args);
+            finishAssistant(text(args, "id", 36));
+            return new JSObject();
+        });
+    }
+
+    private void completeAssistant(Invoke invoke, Server server, Session current, String id, String body) {
+        AssistantCall call;
+        synchronized (this) {
+            call = activeAssistant;
+        }
+        if (call == null || !id.equals(call.id())) {
+            invoke.reject("Request cancelled", "CANCELLED");
+            return;
+        }
+        try {
+            String frames = server.chat(call.connection(), current, body);
+            synchronized (this) {
+                if (activeAssistant != call) throw new Server.Failure("CANCELLED");
+                invoke.resolve(new JSObject().put("frames", frames));
+            }
+        } catch (Server.Failure failure) {
+            invoke.reject("Request failed", failure.code);
+        } catch (Exception unavailable) {
+            invoke.reject("Request failed", "UNAVAILABLE");
+        } finally {
+            finishAssistant(id);
+        }
+    }
+
+    private void finishAssistant(String id) {
+        AssistantCall call;
+        synchronized (this) {
+            call = activeAssistant;
+            if (call == null || (id != null && !id.equals(call.id()))) return;
+            activeAssistant = null;
+        }
+        call.connection().disconnect();
     }
 
     private interface Action {
@@ -743,6 +832,7 @@ public final class ReaderPlugin extends Plugin {
     @Command
     public void logout(Invoke invoke) {
         run(invoke, args -> {
+            finishAssistant(null);
             Changes.stop(null);
             pending = null;
             Server server = store.server();

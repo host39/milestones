@@ -5,22 +5,20 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::{Request, Response, StatusCode, header};
+use axum::http::{HeaderValue, Request, Response, StatusCode, header};
 use axum::response::sse::Event;
 use futures_util::{Stream, StreamExt, stream};
 use hyper::body::Incoming;
 use milestones_contracts::ProviderChatRequest;
-use milestones_database::repositories::ProviderConnection;
 use milestones_middleware::{HttpError, StreamSession};
 use serde_json::json;
 use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc, watch};
 use tokio::time::{sleep, timeout};
-use url::Url;
-use uuid::Uuid;
+use url::{Position, Url};
 
-use crate::config::{AppConfig, private_address};
+use crate::config::ProviderSettings;
 use crate::provider::chat::decoder::{Decoder, Frame};
-use crate::provider::{Failure, authorize, endpoint, transport};
+use crate::provider::{Failure, transport};
 
 const TOTAL: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(12);
@@ -32,32 +30,28 @@ pub(crate) struct Turn {
 }
 
 pub(crate) fn prepare(
-    config: &AppConfig,
-    owner: Uuid,
-    provider: &str,
-    saved: &ProviderConnection,
+    settings: &ProviderSettings,
     input: &ProviderChatRequest,
 ) -> Result<Turn, HttpError> {
-    let base = endpoint(config, provider, saved)?;
-    if !matches!(provider, "openai" | "openai-compatible") || !input.send_prompt {
+    if !input.send_prompt {
         return Err(Failure::Denied.into());
     }
-    if input.destination != base || input.model != saved.model {
+    if input.destination != settings.destination || input.model != settings.model {
         return Err(HttpError::Status {
             status: StatusCode::CONFLICT,
             code: "PROVIDER_SETTINGS_CHANGED",
             message: "Check the current model and destination before sending the prompt.",
         });
     }
-    let url = Url::parse(&format!("{base}/chat/completions")).map_err(|_| Failure::Denied)?;
-    if url.scheme() != "https" && private_address(&url).is_none_or(|ip| !ip.is_loopback()) {
-        return Err(Failure::Denied.into());
-    }
+    let url = Url::parse(&format!("{}/chat/completions", settings.destination))
+        .map_err(|_| Failure::Denied)?;
+    let host = HeaderValue::from_str(&url[Position::BeforeHost..Position::AfterPort])
+        .map_err(|_| Failure::Denied)?;
     let mut body = json!({
         "messages": [{"role":"user","content":input.prompt}],
-        "model": saved.model, "stream":true,
+        "model": settings.model, "stream":true,
     });
-    let limit = if provider == "openai" {
+    let limit = if settings.provider == "openai" {
         "max_completion_tokens"
     } else {
         "max_tokens"
@@ -66,9 +60,15 @@ pub(crate) fn prepare(
     let mut request = Request::post(url.path())
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, "text/event-stream")
+        .header(header::HOST, host)
+        .header(header::CONNECTION, "close")
         .body(Body::from(body.to_string()))
         .map_err(|_| Failure::Endpoint)?;
-    authorize(config, owner, provider, saved, &url, &mut request)?;
+    if let Some(authorization) = &settings.authorization {
+        request
+            .headers_mut()
+            .insert(header::AUTHORIZATION, authorization.clone());
+    }
     Ok(Turn { url, request })
 }
 

@@ -55,6 +55,7 @@ import type { ProgressDto } from "@contracts/generated/ProgressDto";
 import type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 import type { ProjectDto } from "@contracts/generated/ProjectDto";
 import type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
+import type { ProviderDto } from "@contracts/generated/ProviderDto";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 import type { ReplaceFieldOptionsRequest } from "@contracts/generated/ReplaceFieldOptionsRequest";
 import type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLimitsRequest";
@@ -131,6 +132,7 @@ export type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 export type { ProjectDto } from "@contracts/generated/ProjectDto";
 export type { ProjectStatusDto } from "@contracts/generated/ProjectStatusDto";
 export type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
+export type { ProviderDto } from "@contracts/generated/ProviderDto";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 export type { ReplaceFieldOptionsRequest } from "@contracts/generated/ReplaceFieldOptionsRequest";
 export type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLimitsRequest";
@@ -193,6 +195,12 @@ export const backupPreviewSchema = z.strictObject({
   subtasks: z.uint32(),
   attachments: z.uint32(),
 }) satisfies z.ZodType<BackupPreviewDto>;
+
+export const providerSchema = z.strictObject({
+  provider: z.enum(["openai", "openai-compatible"]),
+  model: z.string().min(1).max(128),
+  destination: z.url().max(512),
+}) satisfies z.ZodType<ProviderDto>;
 
 export const providerChatRequestSchema = z.strictObject({
   model: z.string().regex(/^[a-zA-Z0-9._:/-]{1,128}$/),
