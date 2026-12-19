@@ -172,8 +172,8 @@ test("Table summary uses the full saved and explicitly cleared filter results", 
   await page.route(aggregatePath, (route) => {
     const search = new URL(route.request().url()).searchParams;
     requests.push(search.toString());
-    const group = { kind: "status", status: "inProgress", stats: twoEstimates };
     const overall = search.has("filter") ? { ...twoEstimates, taskCount: 3 } : twoEstimates;
+    const group = { kind: "status", status: "inProgress", stats: overall };
     return route.fulfill({
       headers: { "X-View-Revision": "1" },
       json: { data: { overall, groups: search.has("groupBy") ? [group] : [] } },
@@ -194,9 +194,17 @@ test("Table summary uses the full saved and explicitly cleared filter results", 
   await expect(overall.getByRole("cell")).toHaveText(["2", "2", "12", "6", "4", "8"]);
   await page.getByLabel("Group by").selectOption("status");
   await expect(summary.getByRole("row", { name: /^In Progress/ })).toBeVisible();
+  await page.getByLabel("Chart").selectOption("tasks");
+  const counts = page.getByRole("list", { name: "Task count by status" });
+  await expect(counts.getByRole("listitem")).toHaveText("In Progress2");
   await button(page, "Clear").click();
   await expect.poll(() => appliedFilter(page)).toBe("");
   await expect(overall.getByRole("cell")).toHaveText(["3", "2", "12", "6", "4", "8"]);
+  await expect(counts.getByRole("listitem")).toHaveText("In Progress3");
+  await page.getByLabel("Chart").selectOption("sum");
+  await expect(
+    page.getByRole("list", { name: "Estimate sum by status" }).getByRole("listitem")
+  ).toHaveText("In Progress12");
   expect(requests).toEqual([
     "field=estimate",
     "field=estimate&groupBy=status",
@@ -204,6 +212,7 @@ test("Table summary uses the full saved and explicitly cleared filter results", 
   ]);
   await page.getByLabel("Summarize").selectOption("");
   await expect(summary).toHaveCount(0);
+  await expect(page.getByRole("list", { name: "Estimate sum by status" })).toHaveCount(0);
 });
 
 test("Table summary discards a superseded request and clears private data on denial", async ({

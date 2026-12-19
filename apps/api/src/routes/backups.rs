@@ -34,6 +34,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(enqueue))
         .merge(preview::router())
+        .routes(routes!(current))
         .routes(routes!(status))
         .routes(routes!(download, encrypted))
         .route_layer(from_fn(check_owner))
@@ -71,7 +72,7 @@ fn exporter(state: &AppState, query: Option<String>) -> Result<&Exporter, HttpEr
     })
 }
 
-fn details(row: Backup) -> Result<Json<DetailsResponse<BackupDto>>, HttpError> {
+fn backup(row: Backup) -> Result<BackupDto, HttpError> {
     let status = match row.state.as_str() {
         "queued" => BackupStatusDto::Queued,
         "running" => BackupStatusDto::Running,
@@ -85,13 +86,11 @@ fn details(row: Backup) -> Result<Json<DetailsResponse<BackupDto>>, HttpError> {
             .into());
         }
     };
-    Ok(Json(DetailsResponse {
-        data: BackupDto {
-            id: row.id.to_string(),
-            status,
-            size_bytes: row.size_bytes.map(|size| size as u32),
-        },
-    }))
+    Ok(BackupDto {
+        id: row.id.to_string(),
+        status,
+        size_bytes: row.size_bytes.map(|size| size as u32),
+    })
 }
 
 /// Queue an unencrypted ZIP of the account or a selection of projects.
@@ -144,8 +143,35 @@ async fn enqueue(
     Ok((
         StatusCode::ACCEPTED,
         [(LOCATION, format!("/api/v1/backups/{}", row.id))],
-        details(row)?,
+        Json(DetailsResponse { data: backup(row)? }),
     ))
+}
+
+/// Return the caller's latest in-progress or ready export without starting one.
+#[utoipa::path(
+    get, path = "/api/v1/backups/current", tag = "backups", operation_id = "getCurrentBackup",
+    security(("bearerAuth" = [])),
+    responses(
+        (status = 200, description = "Current export or null when none is available", body = DetailsResponse<Option<BackupDto>>),
+        (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse),
+        (status = 503, description = "Storage disabled", body = ErrorResponse)
+    )
+)]
+async fn current(
+    State(state): State<AppState>,
+    caller: Caller,
+    RawQuery(query): RawQuery,
+) -> Result<Json<DetailsResponse<Option<BackupDto>>>, HttpError> {
+    let row = exporter(&state, query)?
+        .repository
+        .current(caller.user_id)
+        .await?;
+    Ok(Json(DetailsResponse {
+        data: row.map(backup).transpose()?,
+    }))
 }
 
 #[utoipa::path(
@@ -171,7 +197,7 @@ async fn status(
         .repository
         .get(caller.user_id, id)
         .await?;
-    details(row)
+    Ok(Json(DetailsResponse { data: backup(row)? }))
 }
 
 #[utoipa::path(

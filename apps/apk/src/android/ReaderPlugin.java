@@ -699,6 +699,11 @@ public final class ReaderPlugin extends Plugin {
     }
 
     @Command
+    public void backupCurrent(Invoke invoke) {
+        run(invoke, args -> BackupRequest.current(backup(args)));
+    }
+
+    @Command
     public void backupSave(Invoke invoke) {
         pick(invoke, true);
     }

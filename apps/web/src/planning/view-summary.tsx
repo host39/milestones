@@ -11,9 +11,13 @@ type Props = {
   expire: () => void;
 };
 
+type ChartMetric = "tasks" | "sum";
+type SummaryGroup = { label: string; stats: NumberStatsDto };
+
 export function ViewSummary({ view, filter, ready, expire }: Props) {
   const [choice, setChoice] = useState("");
   const [groupBy, setGroupBy] = useState<AggregateGrouping>();
+  const [metric, setMetric] = useState<ChartMetric>();
   const [fields, setFields] = useState<FieldDto[] | "failed">();
   const open = choice !== "";
   const projectId = view.projectId;
@@ -52,6 +56,7 @@ export function ViewSummary({ view, filter, ready, expire }: Props) {
               if (!value) {
                 setFields(undefined);
                 setGroupBy(undefined);
+                setMetric(undefined);
               }
             }}
           >
@@ -83,6 +88,22 @@ export function ViewSummary({ view, filter, ready, expire }: Props) {
             </select>
           </label>
         )}
+        {field && groupBy && (
+          <label>
+            Chart
+            <select
+              value={metric ?? ""}
+              onChange={(event) => {
+                const value = event.target.value;
+                setMetric(value === "tasks" || value === "sum" ? value : undefined);
+              }}
+            >
+              <option value="">Off</option>
+              <option value="tasks">Task Count</option>
+              <option value="sum">Sum</option>
+            </select>
+          </label>
+        )}
       </div>
       {choice === "number" && <NumberFieldStatus fields={fields} />}
       {field && ready && (
@@ -93,6 +114,7 @@ export function ViewSummary({ view, filter, ready, expire }: Props) {
           title={number?.title ?? "Estimate"}
           filter={filter}
           groupBy={groupBy}
+          metric={metric}
           expire={expire}
         />
       )}
@@ -113,11 +135,13 @@ function SummaryResults({
   title,
   filter,
   groupBy,
+  metric,
   expire,
 }: Omit<Props, "ready"> & {
   field: AggregateField;
   title: string;
   groupBy?: AggregateGrouping;
+  metric?: ChartMetric;
 }) {
   const [result, setResult] = useState<ViewAggregatesDto | "failed">();
   useEffect(() => {
@@ -137,6 +161,31 @@ function SummaryResults({
 
   if (result === "failed") return <p role="alert">Couldn’t load the summary.</p>;
   if (!result) return <p role="status">Loading summary…</p>;
+  const groups = result.groups.map((group) => ({
+    label: group.kind === "status" ? taskStatus[group.status] : group.priority,
+    stats: group.stats,
+  }));
+  return (
+    <>
+      {groupBy && metric && (
+        <CurrentStateChart groups={groups} groupBy={groupBy} metric={metric} title={title} />
+      )}
+      <SummaryTable result={result.overall} groups={groups} title={title} field={field} />
+    </>
+  );
+}
+
+function SummaryTable({
+  result,
+  groups,
+  title,
+  field,
+}: {
+  result: NumberStatsDto;
+  groups: SummaryGroup[];
+  title: string;
+  field: AggregateField;
+}) {
   return (
     <table aria-label={`${title} summary`}>
       <thead>
@@ -151,17 +200,66 @@ function SummaryResults({
         </tr>
       </thead>
       <tbody>
-        <SummaryRow label="Overall" stats={result.overall} />
-        {result.groups.map((group) => {
-          const label = group.kind === "status" ? taskStatus[group.status] : group.priority;
-          return <SummaryRow key={label} label={label} stats={group.stats} />;
-        })}
+        <SummaryRow label="Overall" stats={result} />
+        {groups.map(({ label, stats }) => (
+          <SummaryRow key={label} label={label} stats={stats} />
+        ))}
       </tbody>
     </table>
   );
 }
 
 const numeric = new Intl.NumberFormat(undefined, { maximumFractionDigits: 20 });
+
+function CurrentStateChart({
+  groups,
+  groupBy,
+  metric,
+  title,
+}: {
+  groups: SummaryGroup[];
+  groupBy: AggregateGrouping;
+  metric: ChartMetric;
+  title: string;
+}) {
+  const rows = groups.map(({ label, stats }) => ({
+    label,
+    value: metric === "tasks" ? stats.taskCount : stats.valueCount > 0 ? stats.sum : null,
+  }));
+  if (!rows.length) return <p>No tasks match the current filter.</p>;
+  const values = rows.map(({ value }) => value ?? 0);
+  const scale = Math.max(1, ...values.map(Math.abs));
+  const minimum = Math.min(0, ...values) / scale;
+  const maximum = Math.max(0, ...values) / scale;
+  const range = maximum - minimum || 1;
+  const position = (value: number) => ((value / scale - minimum) / range) * 100;
+  const zero = position(0);
+  return (
+    <ul
+      className="view-summary-chart"
+      aria-label={`${metric === "tasks" ? "Task count" : `${title} sum`} by ${groupBy}`}
+    >
+      {rows.map(({ label, value }) => {
+        const end = position(value ?? 0);
+        return (
+          <li key={label}>
+            <span className="capitalize">{label}</span>
+            <span className="view-summary-track" aria-hidden="true">
+              <span style={{ insetInlineStart: `${zero}%` }} />
+              <span
+                style={{
+                  insetInlineStart: `${Math.min(zero, end)}%`,
+                  inlineSize: `${Math.abs(end - zero)}%`,
+                }}
+              />
+            </span>
+            <span>{value === null ? "—" : numeric.format(value)}</span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 function SummaryRow({ label, stats }: { label: string; stats: NumberStatsDto }) {
   const values = [

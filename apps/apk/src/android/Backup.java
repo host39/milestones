@@ -158,6 +158,15 @@ final class Backup {
         }
     }
 
+    String current() throws IOException {
+        HttpsURLConnection http = connect("/current", JSON);
+        try {
+            return metadata(http, 200);
+        } finally {
+            http.disconnect();
+        }
+    }
+
     static int size(int value) throws Server.Failure {
         if (value <= 0 || value > LIMIT) throw new Server.Failure("INVALID");
         return value;

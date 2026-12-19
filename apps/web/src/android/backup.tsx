@@ -10,6 +10,7 @@ import {
   previewBackup,
   type Receipt,
   read,
+  resumeBackup,
   saveBackup,
 } from "@web/android/api";
 import { BackupError } from "@web/api/backups";
@@ -138,6 +139,12 @@ export function Backup({ account, mode, checking, online, recheck, refresh, clos
           <Projects
             account={account}
             recheck={recheck}
+            resume={() =>
+              run("export", async (signal) => ({
+                kind: "save",
+                backup: await resumeBackup(account, signal),
+              }))
+            }
             prepare={(selection) =>
               run("export", async (signal) => ({
                 kind: "save",
@@ -260,8 +267,10 @@ function Projects({
   account,
   recheck,
   prepare,
+  resume,
 }: Pick<Props, "account" | "recheck"> & {
   prepare: (selection: ExportRequest) => void;
+  resume: () => void;
 }) {
   const [archived, setArchived] = useState(false);
   const [offset, setOffset] = useState(0);
@@ -294,6 +303,7 @@ function Projects({
         <Selection
           projects={page?.items ?? []}
           prepare={prepare}
+          resume={resume}
           pages={
             <>
               <label>

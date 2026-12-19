@@ -349,6 +349,8 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .timeline-body { position: relative; }
 .timeline-body .timeline-row { height: 2.5rem; }
 .timeline-body .task-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.timeline-row > .timeline-task-label { display: flex; align-items: center; justify-content: space-between; gap: 0.25rem; min-width: 0; padding: 0 0.35rem 0 0.6rem; }
+.timeline-task-action { flex: none; }
 .timeline-links { position: absolute; top: 0; left: var(--timeline-names); width: calc(100% - var(--timeline-names)); height: 100%; z-index: 1; color: var(--muted-on-tint); pointer-events: none; }
 .timeline-bar { z-index: 2; }
 
@@ -408,6 +410,12 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .view-summary { margin-block: 0.65rem 0.9rem; }
 .view-summary-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; }
 .view-summary-controls label { display: flex; align-items: center; gap: 0.45rem; font-size: 0.8rem; }
+.view-summary-chart { display: grid; gap: 0.4rem; margin: 0.65rem 0; padding: 0; list-style: none; font-size: 0.8rem; }
+.view-summary-chart li { display: grid; grid-template-columns: minmax(5.5rem, 1fr) minmax(3rem, 4fr) auto; align-items: center; gap: 0.5rem; }
+.view-summary-chart li > :last-child { max-width: 10ch; overflow-wrap: anywhere; text-align: end; font-variant-numeric: tabular-nums; }
+.view-summary-track { position: relative; display: block; height: 0.65rem; overflow: hidden; border-radius: 2px; background: var(--pill); }
+.view-summary-track > span { position: absolute; inset-block: 0; background: var(--ms-accent); }
+.view-summary-track > :first-child { z-index: 1; inline-size: 1px; background: var(--ms-fg); }
 .view-summary table { width: 100%; margin-top: 0.45rem; border-collapse: collapse; text-align: end; font-size: 0.79rem; font-variant-numeric: tabular-nums; }
 .view-summary :is(th, td) { padding: 0.35rem 0.25rem; border-bottom: 1px solid var(--ms-line); }
 .view-summary :is(th, td):first-child { text-align: start; }
@@ -577,7 +585,7 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
   .planning:has(.roadmap-print) > :not(.content),
   .planning:has(.roadmap-print) .content > :not(.page-header, .roadmap-print),
   .planning:has(.roadmap-print) .header-actions,
-  .roadmap-print :is(.timeline-tools > :not(.risk), .undated, .drag-preview, .timeline-move, .timeline-resize) {
+  .roadmap-print :is(.timeline-tools > :not(.risk), .undated, .drag-preview, .timeline-task-action, .timeline-move, .timeline-resize) {
     display: none;
   }
   .planning:has(.roadmap-print) .content { padding: 0; }

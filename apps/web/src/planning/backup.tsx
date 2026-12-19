@@ -4,6 +4,7 @@ import {
   BackupError,
   downloadBackup,
   prepareBackup,
+  resumeBackup,
   uploadBackup,
 } from "@web/api/backups";
 import { ApiError } from "@web/api/errors";
@@ -186,6 +187,12 @@ export function Backup({
         return (
           <Selection
             projects={projects}
+            resume={() =>
+              run("export", async (signal) => ({
+                kind: "download",
+                backup: await resumeBackup({ owner, signal }),
+              }))
+            }
             prepare={(selection) =>
               run("export", async (signal) => ({
                 kind: "download",

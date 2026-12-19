@@ -49,9 +49,11 @@ pub use crate::domains::hierarchy::entities::wip::{
 };
 use crate::{DomainError, DomainResult};
 
+const MAX_TITLE_LENGTH: usize = 160;
+
 fn title(value: &str) -> DomainResult<String> {
     let value = value.trim();
-    if value.is_empty() || value.chars().count() > 160 {
+    if value.is_empty() || value.chars().count() > MAX_TITLE_LENGTH {
         return Err(
             DomainError::validation("Enter a title of 1 to 160 characters.").with_field("title"),
         );

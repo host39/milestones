@@ -463,6 +463,10 @@ public final class ReaderTest {
         status = 200;
         backup.job(id, null);
         backupRequest("/" + id, "GET");
+        assert backup.current().equals("{}");
+        backupRequest("/current", "GET");
+        assert connection.output.size() == 0;
+        rejects(() -> new Backup(new Server("https://other.example.com"), session).current());
         rejects(() -> backup.job("../auth/logout", null));
         rejects(() -> backup.job(id, selection));
         rejects(() -> backup.job(null, null));
@@ -472,6 +476,7 @@ public final class ReaderTest {
         assert Backup.size(1073741824) == 1073741824;
         body = "x".repeat(65537);
         rejects(() -> backup.job(id, null));
+        rejects(backup::current);
         body = "archive";
         type = "application/zip";
         ByteArrayOutputStream output = new ByteArrayOutputStream();

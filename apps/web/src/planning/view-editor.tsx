@@ -6,7 +6,13 @@ import {
   type ViewDto,
 } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
-import { createView, deleteView, PlanningProjectArchivedError, patchView } from "@web/api/planning";
+import {
+  createView,
+  deleteView,
+  duplicateView,
+  PlanningProjectArchivedError,
+  patchView,
+} from "@web/api/planning";
 import { BoardColumnField } from "@web/planning/board-column-field";
 import { ConnectionStatus, type PlanningWriteAccess } from "@web/planning/connection";
 import { readProjectFields, unauthorized, type usePlanning } from "@web/planning/data";
@@ -292,6 +298,11 @@ function useViewEditor({
     });
   }
 
+  function duplicate() {
+    if (!view || changed) return;
+    return mutate(async (signal) => (await duplicateView(view, signal)).id);
+  }
+
   return {
     view,
     title,
@@ -326,6 +337,7 @@ function useViewEditor({
     reload,
     save,
     remove,
+    duplicate,
   };
 }
 
@@ -461,6 +473,11 @@ function ViewForm({
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert">{error}</p>}
       <div className="form-actions">
+        {view && editable && (
+          <button type="button" className="control" onClick={editor.duplicate} disabled={changed}>
+            Duplicate View
+          </button>
+        )}
         {view && canDelete && editable && (
           <button type="button" className="control" onClick={() => setConfirm(true)}>
             Delete View

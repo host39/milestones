@@ -1389,6 +1389,7 @@ test("prints the active Roadmap timeline without editing controls", async ({ pag
   await expect(dateLabels).toHaveText(monthLabels);
   await expect(page.getByRole("navigation", { name: "Views" })).toBeHidden();
   await expect(print).toBeHidden();
+  await expect(button(page, `Edit predecessors for ${task.title}`)).toBeHidden();
   await expect(button(page, `Change due date for ${task.title}`)).toBeHidden();
 
   await page.emulateMedia({ media: "screen" });
@@ -1556,9 +1557,7 @@ test("draws visible project dependencies and warns using effective Roadmap dates
   expect(offsets).toEqual([0, 1, 0, 1, 0, 1, 0, 1]);
 });
 
-test("edits a Roadmap predecessor and refreshes arrows without leaving the task", async ({
-  page,
-}) => {
+test("edits predecessors from the Roadmap and refreshes the arrows", async ({ page }) => {
   await schedule(page);
   const predecessor = {
     ...scheduled,
@@ -1612,22 +1611,24 @@ test("edits a Roadmap predecessor and refreshes arrows without leaving the task"
   await page.goto(roadmap);
   const bar = page.getByRole("button", { name: /^Open Book train/ });
   const arrows = page.locator(".timeline-links path[marker-end]");
-  await bar.click();
-  const details = page.getByRole("dialog", { name: "Task Details" });
-  await details.getByText("Dependencies", { exact: true }).click();
-  await details
+  await button(page, `Edit predecessors for ${scheduled.title}`).press("Enter");
+  const picker = page.getByRole("dialog", { name: `Predecessors for ${scheduled.title}` });
+  await picker
     .getByRole("combobox", { name: "Predecessor", exact: true })
     .selectOption(predecessor.id);
-  const add = details.getByRole("button", { name: "Add Dependency" });
+  const add = picker.getByRole("button", { name: "Add Dependency" });
   await add.click();
-  await expect(details.getByRole("alert")).toContainText("duplicate or a cycle");
+  await expect(picker.getByRole("alert")).toContainText("duplicate or a cycle");
   await expect(arrows).toHaveCount(0);
   reject = false;
   await add.click();
-  await expect(details.getByRole("list", { name: "Predecessors" })).toContainText(
-    predecessor.title
-  );
+  await expect(picker.getByRole("list", { name: "Predecessors" })).toContainText(predecessor.title);
   await expect(arrows).toHaveCount(1);
+
+  await picker.getByRole("button", { name: `Close Predecessors for ${scheduled.title}` }).click();
+  await bar.click();
+  const details = page.getByRole("dialog", { name: "Task Details" });
+  await details.getByText("Dependencies", { exact: true }).click();
   await details.getByRole("button", { name: `Remove dependency on ${predecessor.title}` }).click();
   await expect(details.getByText("No predecessors.")).toBeVisible();
   await expect(arrows).toHaveCount(0);

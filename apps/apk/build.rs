@@ -24,6 +24,7 @@ fn main() {
         "dates",
         "backup_start",
         "backup_status",
+        "backup_current",
         "backup_save",
         "backup_preview",
         "backup_merge",

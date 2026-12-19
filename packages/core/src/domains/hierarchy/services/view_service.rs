@@ -190,4 +190,12 @@ impl ViewService {
         };
         self.views.change(project, edit, change).await
     }
+
+    pub async fn duplicate(&self, project: Uuid, edit: Edit) -> DomainResult<ProjectView> {
+        let edit = Edit {
+            at: instant(edit.at)?,
+            ..edit
+        };
+        self.views.duplicate(project, edit).await
+    }
 }

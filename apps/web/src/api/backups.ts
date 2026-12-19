@@ -13,6 +13,7 @@ import { readError } from "@web/api/errors";
 
 const root = "/v1/backups";
 const job = detailsResponseSchema(backupSchema);
+const current = detailsResponseSchema(backupSchema.nullable());
 const summary = detailsResponseSchema(backupPreviewSchema);
 const mib = 1024 * 1024;
 const memoryLimit = 64 * mib;
@@ -53,7 +54,17 @@ function wait(signal: AbortSignal) {
 export async function prepareBackup(options: Request, selection: ExportRequest) {
   const body = exportRequestSchema.parse(selection);
   const started = await request("", { ...options, body }, 202);
-  return awaitBackup(options.signal, job.parse(await started.json()).data, async (id) => {
+  return waitForBackup(options, job.parse(await started.json()).data);
+}
+
+export async function resumeBackup(options: Request) {
+  const response = await request("/current", options);
+  const { data } = current.parse(await response.json());
+  return waitForBackup(options, data);
+}
+
+function waitForBackup(options: Request, started: BackupDto | null) {
+  return awaitBackup(options.signal, started, async (id) => {
     const response = await request(`/${id}`, options);
     return job.parse(await response.json()).data;
   });
@@ -61,9 +72,10 @@ export async function prepareBackup(options: Request, selection: ExportRequest) 
 
 export async function awaitBackup(
   signal: AbortSignal,
-  started: BackupDto,
+  started: BackupDto | null,
   status: (id: string) => Promise<BackupDto>
 ) {
+  if (!started) throw new BackupError("No existing backup is available.");
   let current = started;
   for (let count = 0; current.status !== "ready"; count++) {
     if (current.status === "failed")

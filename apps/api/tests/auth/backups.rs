@@ -40,6 +40,7 @@ use crate::tasks::{FOURTH, SECOND, THIRD, create_item, project};
 use crate::{PASSWORD, data, request, send, unauthorized};
 
 const PATH: &str = "/api/v1/backups";
+const CURRENT: &str = "/api/v1/backups/current";
 const AUDIT: &str = "/api/v1/admin/audit";
 const IMAGE: &[u8] = b"raw\0image\xff";
 
@@ -55,6 +56,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
     unauthorized(&crate::read(router, AUDIT, None).await);
     for (method, suffix) in [
         ("post", ""),
+        ("get", "/current"),
         ("post", "/preview"),
         ("post", "/merge"),
         ("post", "/preview/encrypted"),
@@ -355,6 +357,9 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
         .write("POST", PATH, None, json!({"ownerId":"other"}))
         .await;
     assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    let absent = owner.get(CURRENT).await;
+    assert_eq!(absent.status, StatusCode::OK);
+    assert_eq!(absent.body, json!({"data": null}));
     let req = request("POST", PATH)
         .header(AUTHORIZATION, format!("Bearer {}", owner.token))
         .header("x-forwarded-for", "203.0.113.17")
@@ -363,6 +368,11 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
         .body(Body::from("{}"))?;
     let accepted = send(&router, req).await;
     assert_eq!(accepted.status, StatusCode::ACCEPTED);
+    let current = owner.get(CURRENT).await;
+    assert_eq!(current.status, StatusCode::OK);
+    assert_eq!(current.body, accepted.body);
+    assert_eq!(current.headers[CACHE_CONTROL], "private, no-store");
+    assert_eq!(other.get(CURRENT).await.body, json!({"data": null}));
     let path = accepted.headers[LOCATION].to_str()?;
     let download = format!("{path}/download");
     assert_eq!(
@@ -379,12 +389,14 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
     let repo = PgBackupRepository::new(pool.clone());
     let interrupted = repo.claim(Uuid::now_v7()).await?.expect("due");
     run_export(pool.clone(), storage, &owner, path).await?;
+    assert_eq!(owner.get(CURRENT).await.body, owner.get(path).await.body);
     assert!(!repo.publish(&interrupted, 1).await?);
     audit_events(&owner, &other, &user["data"]["user"]["id"]).await;
     assert_eq!(other.get(&download).await.status, StatusCode::NOT_FOUND);
     denied_download(&other, &download, StatusCode::NOT_FOUND).await;
     let next = owner.write("POST", PATH, None, json!({})).await;
     assert_eq!(next.status, StatusCode::ACCEPTED);
+    assert_eq!(owner.get(CURRENT).await.body, next.body);
     let failed = repo.claim(Uuid::now_v7()).await?.expect("replacement");
     repo.fail(&failed).await?;
     let req = request("GET", &download)
