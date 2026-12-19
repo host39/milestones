@@ -20,6 +20,7 @@ import { type HomeDirectory, type HomeLease, readHome, saveHome } from "@web/pla
 import { Goals, Projects, Tree } from "@web/planning/lists";
 import { OpenTasks } from "@web/planning/open-tasks";
 import { ProjectViews } from "@web/planning/project-views";
+import { ProjectShareAction } from "@web/planning/share-project";
 import { type TaskEdit, TaskEditor } from "@web/planning/task-editor";
 import { Modal } from "@web/workspace/controls";
 import { Appearance, type AppearanceSettings, Shortcuts } from "@web/workspace/dialogs";
@@ -104,6 +105,10 @@ function AccountDetails({ account }: Pick<Props, "account">) {
         <div>
           <dt>Username</dt>
           <dd>{account.username}</dd>
+        </div>
+        <div>
+          <dt>Account ID</dt>
+          <dd>{account.id}</dd>
         </div>
         {account.email && (
           <div>
@@ -433,6 +438,13 @@ function Page({
               access={assistant}
               enabled={connection.phase === "verified"}
               project={project}
+            />
+            <ProjectShareAction
+              project={project}
+              owner={account.id}
+              access={writeAccess}
+              disabled={disabled}
+              expire={expire}
             />
             {project && !project.archived && add("Task")}
           </div>

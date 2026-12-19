@@ -62,6 +62,23 @@ impl PgViewRepository {
 
 pub(crate) const TOTAL: &str = concat!("SELECT COUNT(*)", live!(), "HAVING", parent!());
 pub(crate) const LAST: &str = concat!("SELECT MAX(v.sort_order)", live!());
+pub(super) const ORDERED_VIEWS: &str = concat!(
+    "SELECT v.id, v.sort_order",
+    live!(),
+    "ORDER BY v.sort_order, v.id"
+);
+
+pub(super) const SAVE_ORDER: &str = "WITH changed AS (
+        UPDATE records r SET revision = revision + 1, updated_at = $3
+        FROM project_views v
+        WHERE v.project_id=$2 AND v.id=r.id AND r.owner_id=$1 AND v.owner_id=$1
+          AND r.kind='project_view' AND r.id=ANY($4) AND r.deleted_at IS NULL
+          AND r.updated_at <= $3 AND r.revision < 9223372036854775807
+        RETURNING r.id
+    )
+    UPDATE project_views v SET sort_order = moved.rank
+    FROM UNNEST($4::uuid[], $5::bigint[]) AS moved(id, rank) JOIN changed USING (id)
+    WHERE v.owner_id=$1 AND v.project_id=$2 AND v.id=moved.id";
 
 pub(super) const COPY_TASK_ORDER: &str =
     "INSERT INTO view_task_order (owner_id, project_id, view_id, task_id, rank)

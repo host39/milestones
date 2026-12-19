@@ -609,4 +609,39 @@ impl ViewRepository for PgViewRepository {
         tx.commit().await.map_err(write_error)?;
         Ok(view)
     }
+
+    async fn move_view(&self, edit: Edit, view: Uuid, earlier: bool) -> DomainResult<()> {
+        let (mut tx, project) = self.begin(edit.owner, edit.id).await?;
+        let views = sqlx::query_as::<_, (Uuid, i64)>(sql::ORDERED_VIEWS)
+            .bind(edit.owner)
+            .bind(edit.id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(write_error)?
+            .into_iter()
+            .map(|(id, rank)| Ok((id, order(rank)?)))
+            .collect::<DomainResult<Vec<_>>>()?;
+        let changes = project.move_view(edit, view, earlier, views)?;
+        if !changes.is_empty() {
+            let (ids, ranks): (Vec<_>, Vec<_>) = changes
+                .into_iter()
+                .map(|(id, rank)| (id, i64::from(rank)))
+                .unzip();
+            let result = sqlx::query(sql::SAVE_ORDER)
+                .bind(edit.owner)
+                .bind(edit.id)
+                .bind(edit.at.as_microsecond())
+                .bind(&ids)
+                .bind(ranks)
+                .execute(&mut *tx)
+                .await
+                .map_err(write_error)?;
+            if result.rows_affected() != ids.len() as u64 {
+                return Err(stale());
+            }
+            Self::advance(&mut tx, &project, edit).await?;
+        }
+        tx.commit().await.map_err(write_error)?;
+        Ok(())
+    }
 }

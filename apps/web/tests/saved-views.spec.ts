@@ -187,6 +187,34 @@ test("copies a saved view into a new tab and protects an unsaved draft", async (
   await expect(editor.getByLabel("Default Row Grouping")).toHaveValue("priority");
 });
 
+test("moves a saved view within its tabs and keeps it selected", async ({ page }) => {
+  const server = await setup(page);
+  const table = server.views[0];
+  await page.route(`${path}/views/${table.id}/move/later`, (route) => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().headers()["if-match"]).toBe('"12"');
+    const [first, second, third] = server.views;
+    server.views = [
+      { ...second, order: 0, revision: "2" },
+      { ...first, order: 1, revision: "2" },
+      third,
+    ];
+    server.project.revision = "13";
+    return route.fulfill({ status: 204 });
+  });
+  const tabs = page.getByRole("navigation", { name: "Views" }).getByRole("link");
+  await page.goto(viewUrl(table.id));
+  await page.getByRole("button", { name: "Edit View" }).click();
+  const editor = page.getByRole("dialog", { name: "Edit View" });
+  await expect(editor.getByRole("button", { name: "Move Earlier" })).toBeDisabled();
+  await editor.getByRole("button", { name: "Move Later" }).click();
+  await expect(tabs).toHaveText(["Board", "Table", "Roadmap"]);
+  await expect(page).toHaveURL(new RegExp(`${viewUrl(table.id)}$`));
+  await expect(tabs.nth(1)).toHaveAttribute("aria-current", "page");
+  await page.reload();
+  await expect(tabs).toHaveText(["Board", "Table", "Roadmap"]);
+});
+
 test("creates, changes, discards and deletes saved views by ID", async ({ page }) => {
   const server = await setup(page);
   await page.goto(bare);

@@ -23,6 +23,8 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
     let duplicate = &openapi["paths"][format!("{TEMPLATE}/duplicate")]["post"];
     assert_eq!(duplicate["security"], json!([{"bearerAuth":[]}]));
     assert!(duplicate["responses"]["201"]["headers"]["Location"].is_object());
+    let move_tab = &openapi["paths"][format!("{TEMPLATE}/move/{{direction}}")]["post"];
+    assert_eq!(move_tab["security"], json!([{"bearerAuth":[]}]));
     unauthorized(&read(router, &format!("{ITEM}/roadmap-tasks"), None).await);
     unauthorized(&read(router, &format!("{ITEM}/field-values"), None).await);
     let values = &openapi["paths"][format!("{TEMPLATE}/field-values")]["get"];
@@ -371,6 +373,79 @@ async fn seed_view_order_and_limit(pool: &DbPool, view: &str, task: &str) {
     .execute(pool)
     .await
     .expect("board WIP limit");
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn move_view_tab_sorts_tied_ranks_and_rejects_replays(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let parent = project(&owner).await;
+    let list = format!("{parent}/views");
+    let initial = owner.get(&list).await.body;
+    let board = initial["items"][1]["id"].as_str().expect("Board ID");
+    let tied = owner
+        .write(
+            "PATCH",
+            &format!("{list}/{board}"),
+            Some(FIRST),
+            json!({"order":0, "boardSwimlane":"priority"}),
+        )
+        .await;
+    assert_eq!(tied.status, StatusCode::OK);
+    assert_eq!(owner.get(&parent).await.headers[ETAG], SECOND);
+    let views = owner.get(&list).await.body;
+    let first = views["items"][0]["id"].as_str().expect("first ID");
+    let second = views["items"][1]["id"].as_str().expect("second ID");
+    let third = views["items"][2]["id"].as_str().expect("third ID");
+    assert_eq!(views["items"][1]["order"], 0);
+
+    let move_earlier = format!("{list}/{second}/move/earlier");
+    failure(
+        &other
+            .write("POST", &move_earlier, Some(SECOND), Value::Null)
+            .await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    assert_eq!(
+        owner
+            .write("POST", &move_earlier, Some(SECOND), Value::Null)
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    failure(
+        &owner
+            .write("POST", &move_earlier, Some(SECOND), Value::Null)
+            .await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    assert_eq!(
+        owner
+            .write("POST", &move_earlier, Some(THIRD), Value::Null)
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(owner.get(&parent).await.headers[ETAG], THIRD);
+    let moved = owner.get(&list).await.body;
+    for (index, id) in [second, first, third].into_iter().enumerate() {
+        assert_eq!(moved["items"][index]["id"], id);
+        assert_eq!(moved["items"][index]["order"], index);
+    }
+    assert_eq!(
+        owner.get(&format!("{list}/{board}")).await.body["data"]["boardSwimlane"],
+        "priority"
+    );
 }
 
 #[sqlx::test(migrations = false)]

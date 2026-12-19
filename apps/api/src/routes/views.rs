@@ -18,13 +18,14 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::config::AppState;
-use crate::routes::input::{IfMatch, Page, ResourceId, ViewIds, record_id};
+use crate::routes::input::{IfMatch, Page, ResourceId, ViewIds, ViewMovePath, record_id};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list, create))
         .routes(routes!(get, patch, delete))
         .routes(routes!(duplicate))
+        .routes(routes!(move_tab))
 }
 
 pub(crate) fn layout(value: ViewLayoutDto) -> ViewLayout {
@@ -234,6 +235,39 @@ async fn duplicate(
     let view = state.views.duplicate(ids.project_id, edit).await?;
     let location = format!("/api/v1/projects/{}/views/{}", ids.project_id, view.id());
     Ok((StatusCode::CREATED, [(LOCATION, location)], details(&view)))
+}
+
+#[utoipa::path(
+    post, path = "/api/v1/projects/{projectId}/views/{viewId}/move/{direction}", tag = "views",
+    operation_id = "moveViewTab",
+    security(("bearerAuth" = [])),
+    params(
+        ("projectId" = String, Path, format = "uuid"),
+        ("viewId" = String, Path, format = "uuid"),
+        ("direction" = String, Path, description = "earlier or later"),
+        ("If-Match" = String, Header, description = "Current project ETag")
+    ),
+    responses(
+        (status = 204, description = "Tab moved, or already at the requested edge"),
+        (status = 400, description = "Invalid ID, direction or If-Match", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Project or view not found", body = ErrorResponse),
+        (status = 412, description = "Stale project revision", body = ErrorResponse),
+        (status = 422, description = "Business rule violation", body = ErrorResponse),
+        (status = 428, description = "If-Match required", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn move_tab(
+    State(state): State<AppState>,
+    caller: Caller,
+    ViewMovePath { ids, earlier }: ViewMovePath,
+    condition: IfMatch,
+) -> Result<StatusCode, HttpError> {
+    let edit = condition.edit(caller.user_id, ids.project_id);
+    state.views.move_view(edit, ids.view_id, earlier).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(

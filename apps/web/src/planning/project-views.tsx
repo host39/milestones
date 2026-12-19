@@ -104,7 +104,8 @@ export function ProjectViews({
   expire,
 }: Props) {
   const navigate = useNavigate();
-  const view = views.find((item) => item.id === viewId);
+  const activeIndex = views.findIndex((item) => item.id === viewId);
+  const view = views[activeIndex];
 
   if (!viewId && views[0])
     return <Navigate to={planningViewUrl(project.id, views[0].id)} replace />;
@@ -202,6 +203,8 @@ export function ProjectViews({
           project={project}
           initial={editingView === "new" ? undefined : editingView}
           canDelete={views.length > 1}
+          canMoveEarlier={activeIndex > 0}
+          canMoveLater={activeIndex >= 0 && activeIndex < views.length - 1}
           writeAccess={writeAccess}
           close={() => editView()}
           saved={saved}
