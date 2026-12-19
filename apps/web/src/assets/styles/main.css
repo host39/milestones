@@ -247,6 +247,17 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .attachment img { max-height: 10rem; max-width: 100%; object-fit: contain; border-radius: 8px; }
 .assistant-response { padding: 0.66rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dialog { position: fixed; inset: 0; margin: auto; width: min(43rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); background: var(--ms-surface); color: var(--ms-fg); border: 1px solid var(--ms-line); border-radius: 14px; box-shadow: var(--shadow); padding: 0; overflow: auto; }
+@media (min-width: 60rem) {
+  .planning .assistant-dialog {
+    inset-inline-start: auto;
+    inset-inline-end: 0;
+    margin: 0;
+    width: min(30rem, 45vw);
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+  }
+}
 .dialog::backdrop { background: #0f172a66; }
 .small-dialog { width: min(29rem, calc(100vw - 2rem)); }
 .dialog-title { display: flex; justify-content: space-between; align-items: center; background: var(--ms-surface); border-bottom: 1px solid var(--ms-line); padding: 0.62rem 0.88rem; }

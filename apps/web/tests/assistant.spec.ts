@@ -185,3 +185,28 @@ test("assistant filter draft is edited and explicitly applied to the current sav
   );
   await expect.poll(() => applied).toContain("priority:urgent,high");
 });
+
+test("the web assistant docks on wide screens and restores focus when dismissed", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.route(settingsPath, (route) => route.fulfill({ json: { data: provider } }));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  const open = page.getByRole("button", { name: "Ask AI" });
+  await open.click();
+  const assistant = page.getByRole("dialog", { name: "Ask AI" });
+  const bounds = await assistant.boundingBox();
+  expect(bounds).not.toBeNull();
+  expect((bounds?.x ?? 0) + (bounds?.width ?? 0)).toBe(1280);
+  expect(bounds?.height).toBe(800);
+  await expect(assistant.getByRole("button", { name: "Close Ask AI" })).toBeFocused();
+
+  await page.setViewportSize({ width: 390, height: 780 });
+  const narrow = await assistant.boundingBox();
+  expect(narrow?.x).toBeGreaterThan(0);
+  expect(narrow?.height).toBeLessThan(780);
+  await page.keyboard.press("Escape");
+  await expect(assistant).toHaveCount(0);
+  await expect(open).toBeFocused();
+});
