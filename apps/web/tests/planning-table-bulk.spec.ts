@@ -252,8 +252,8 @@ test("selection is bounded and clears when the filter scope changes", async ({ p
   await expect(boxes.last()).toBeChecked();
   await expect(boxes.first()).toBeDisabled();
 
-  await page.getByRole("searchbox", { name: "Filter tasks" }).fill(filter);
-  await page.getByRole("searchbox", { name: "Filter tasks" }).press("Enter");
+  await page.getByRole("combobox", { name: "Filter tasks" }).fill(filter);
+  await page.getByRole("combobox", { name: "Filter tasks" }).press("Enter");
   await expect(button(page, "Select Tasks")).toBeEnabled();
   await expect(changes(page)).toHaveCount(0);
   await button(page, "Select Tasks").click();

@@ -156,7 +156,7 @@ async function serve(page: Page) {
   return server;
 }
 
-const input = (page: Page) => page.getByRole("searchbox", { name: "Filter tasks" });
+const input = (page: Page) => page.getByRole("combobox", { name: "Filter tasks" });
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const aggregatePath = `${projectPath}/views/${viewIds.table}/aggregates?*`;
 const twoEstimates = { taskCount: 2, valueCount: 2, sum: 12, average: 6, min: 4, max: 8 };
@@ -410,6 +410,21 @@ test("applies on Enter, requests each filtered page, and keeps the query in the 
   await page.goBack();
   await expect(input(page)).toHaveValue(query);
   await expect(button(page, "Check baggage")).toHaveCount(0);
+});
+
+test("suggests filter completions without changing earlier quoted or negated terms", async ({
+  page,
+}) => {
+  const server = await serve(page);
+  await page.goto(url("table"));
+  const field = input(page);
+  await field.fill('goal:"Trip planning" -sta');
+  const choices = page.locator("datalist option");
+  await expect(choices).toHaveCount(4);
+  await expect(choices.first()).toHaveAttribute("value", 'goal:"Trip planning" -status:todo');
+  await field.fill('goal:"Trip planning -sta');
+  await expect(choices).toHaveCount(0);
+  expect(server.pages).toEqual([{ filter: null, offset: 0 }]);
 });
 
 test("shows the server message and selects its Unicode span in a shared invalid link", async ({

@@ -20,6 +20,7 @@ import { type HomeDirectory, type HomeLease, readHome, saveHome } from "@web/pla
 import { Goals, Projects, Tree } from "@web/planning/lists";
 import { OpenTasks } from "@web/planning/open-tasks";
 import { ProjectViews } from "@web/planning/project-views";
+import { PlanningSearch } from "@web/planning/search";
 import { ProjectShareAction } from "@web/planning/share-project";
 import { type TaskEdit, TaskEditor } from "@web/planning/task-editor";
 import { Modal } from "@web/workspace/controls";
@@ -221,7 +222,7 @@ function Page({
   );
   const override = viewId ? search.get("filter")?.trim() : undefined;
   const [editing, setEditing] = useState<TaskEdit>();
-  const [dialog, setDialog] = useState<"settings" | "help" | "picker">();
+  const [dialog, setDialog] = useState<"settings" | "help" | "picker" | "search">();
   const [create, setCreate] = useState<{ kind: Kind; initialTitle?: string }>();
   const [editingView, setEditingView] = useState<"new" | "fields" | ViewDto>();
   const recheckAccount = useCallback(() => {
@@ -266,7 +267,8 @@ function Page({
   const currentData = data?.override === override ? data : undefined;
   const goal = goals.find((item) => item.id === (goalId ?? project?.goalId));
   const title = comparing ? "Compare work" : (project?.title ?? goal?.title ?? "Home");
-  useShortcuts(setDialog);
+  const searchAvailable = connection.phase === "verified";
+  useShortcuts(setDialog, searchAvailable);
   const menu = {
     name: account.displayName,
     settings: () => setDialog("settings"),
@@ -282,6 +284,19 @@ function Page({
     if (query || savedFilter) next.set("filter", query);
     else next.delete("filter");
     setSearch(next);
+  }
+
+  function filterReview() {
+    if (!viewId || connection.phase !== "verified" || !views.some((view) => view.id === viewId))
+      return;
+    return {
+      viewId,
+      apply(id: string, query: string) {
+        if (id !== viewId || getConnection().phase !== "verified") return false;
+        applyFilter(query);
+        return true;
+      },
+    };
   }
 
   function restoreFilter() {
@@ -449,11 +464,22 @@ function Page({
             {project?.archived && <span className="status">Archived</span>}
           </div>
           <div className="header-actions">
+            <PlanningSearch
+              owner={account.id}
+              getConnection={getConnection}
+              available={searchAvailable}
+              open={dialog === "search"}
+              activate={() => setDialog("search")}
+              openTask={(initial) => setEditing({ initial })}
+              expire={expire}
+              close={close}
+            />
             <PlanningRefresh status={status} refresh={refresh} availability={availability} />
             <Assistant
               key={account.id}
               access={assistant}
               reviewTask={taskReview()}
+              reviewFilter={filterReview()}
               enabled={connection.phase === "verified"}
               project={project}
             />
@@ -485,6 +511,7 @@ function Page({
       {dialog === "help" && (
         <Shortcuts
           entries={[
+            ["Search", "Ctrl / ⌘ K"],
             ["Home", "H"],
             ["Keyboard Shortcuts", "Shift ?"],
             ["Move a Table Row", "↑ / ↓ on the grip"],
@@ -547,23 +574,39 @@ function Page({
   );
 }
 
-function useShortcuts(setDialog: (dialog: "help") => void) {
+function planningShortcut(event: KeyboardEvent) {
+  if (event.altKey || document.querySelector("dialog[open]")) return;
+  const key = event.key.toLowerCase();
+  if (event.ctrlKey || event.metaKey) return key === "k" && !event.shiftKey ? "search" : undefined;
+  if (
+    event.target instanceof HTMLElement &&
+    event.target.closest("input, textarea, select, [contenteditable]")
+  )
+    return;
+  if (key === "?") return "help";
+  if (key === "h") return "home";
+}
+
+function useShortcuts(setDialog: (dialog: "help" | "search") => void, searchAvailable: boolean) {
   const navigate = useNavigate();
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
-      if (event.altKey || event.metaKey || event.ctrlKey || document.querySelector("dialog[open]"))
-        return;
-      if (
-        event.target instanceof HTMLElement &&
-        event.target.closest("input, textarea, select, [contenteditable]")
-      )
-        return;
-      if (event.key === "?") setDialog("help");
-      if (event.key.toLowerCase() === "h") navigate("/");
+      switch (planningShortcut(event)) {
+        case "search":
+          if (!searchAvailable) return;
+          event.preventDefault();
+          setDialog("search");
+          break;
+        case "help":
+          setDialog("help");
+          break;
+        case "home":
+          navigate("/");
+      }
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [setDialog, navigate]);
+  }, [setDialog, navigate, searchAvailable]);
 }
 
 function PlanningRefresh({

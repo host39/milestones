@@ -9,10 +9,13 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
+use crate::routes::check_expected_owner;
 use crate::routes::input::Page;
 
 pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(search))
+    OpenApiRouter::new()
+        .routes(routes!(search))
+        .route_layer(axum::middleware::from_fn(check_expected_owner))
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -67,6 +70,7 @@ fn dto(hit: SearchHit) -> SearchHitDto {
         (status = 400, description = "Invalid search terms or pagination", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
         (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse)
     )
 )]

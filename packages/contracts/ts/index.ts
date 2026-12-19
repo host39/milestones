@@ -64,6 +64,7 @@ import type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLim
 import type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
 import type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 import type { RootResponse } from "@contracts/generated/RootResponse";
+import type { SearchHitDto } from "@contracts/generated/SearchHitDto";
 import type { SharedProjectDto } from "@contracts/generated/SharedProjectDto";
 import type { TaskDto } from "@contracts/generated/TaskDto";
 import type { TaskValuesDto } from "@contracts/generated/TaskValuesDto";
@@ -144,6 +145,7 @@ export type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLim
 export type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
 export type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 export type { RootResponse } from "@contracts/generated/RootResponse";
+export type { SearchHitDto } from "@contracts/generated/SearchHitDto";
 export type { SharedProjectDto } from "@contracts/generated/SharedProjectDto";
 export type { SortDirectionDto } from "@contracts/generated/SortDirectionDto";
 export type { TableGroupingDto } from "@contracts/generated/TableGroupingDto";
@@ -290,6 +292,16 @@ const record = {
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
 };
+
+const searchHit = presentation.pick({ title: true }).extend({
+  id: record.id,
+  revision: record.revision,
+});
+export const searchHitSchema = z.discriminatedUnion("kind", [
+  searchHit.extend({ kind: z.literal("goal") }),
+  searchHit.extend({ kind: z.literal("project") }),
+  searchHit.extend({ kind: z.literal("task"), projectId: record.id }),
+]) satisfies z.ZodType<SearchHitDto>;
 
 function hasChanges(patch: object) {
   return Object.values(patch).some((value) => value !== undefined);

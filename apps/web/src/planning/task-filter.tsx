@@ -9,6 +9,47 @@ type Props = {
   apply: (query: string) => void;
 };
 
+const filterExamples = [
+  "status:todo",
+  "status:inprogress",
+  "status:done",
+  "is:open",
+  "is:done",
+  "priority:low",
+  "priority:medium",
+  "priority:high",
+  "priority:urgent",
+  "iteration:@current",
+  "iteration:@next",
+  "iteration:@previous",
+  "start:>=@today",
+  "due:<@today",
+  "due:<=@today+7d",
+  "estimate:>0",
+  "has:label",
+  "has:goal",
+  "has:estimate",
+  "has:start",
+  "has:due",
+  "no:label",
+  "no:goal",
+  "no:estimate",
+  "no:start",
+  "no:due",
+];
+
+function filterSuggestions(draft: string) {
+  const token = /(?:^|\s)-?([a-z][\w:@<>=+.-]*)$/i.exec(draft);
+  if (!token || (draft.match(/\\.|"/g)?.filter((entry) => entry === '"').length ?? 0) % 2)
+    return [];
+  const [, suffix] = token;
+  const prefix = draft.slice(0, draft.length - suffix.length);
+  return filterExamples
+    .filter((example) => example.startsWith(suffix.toLowerCase()) && example !== suffix)
+    .map((example) => prefix + example)
+    .slice(0, 6);
+}
+
 function selection(query: string, details: ApiError["details"]) {
   const { start, end } = details ?? {};
   if (
@@ -31,6 +72,7 @@ export function TaskFilter({ query, error, disabled, apply }: Props) {
   const [lastQuery, setLastQuery] = useState(query);
   const input = useRef<HTMLInputElement>(null);
   const hint = useId();
+  const suggestions = useId();
   if (lastQuery !== query) {
     setLastQuery(query);
     if (draft === lastQuery) setDraft(query);
@@ -62,6 +104,7 @@ export function TaskFilter({ query, error, disabled, apply }: Props) {
           <input
             ref={input}
             type="search"
+            list={suggestions}
             value={draft}
             placeholder='status:"In Progress"'
             aria-invalid={invalid || undefined}
@@ -69,6 +112,11 @@ export function TaskFilter({ query, error, disabled, apply }: Props) {
             onChange={(event) => setDraft(event.currentTarget.value)}
           />
         </label>
+        <datalist id={suggestions}>
+          {filterSuggestions(draft).map((value) => (
+            <option key={value} value={value} />
+          ))}
+        </datalist>
         <button type="submit" className="control" disabled={disabled || draft.trim() === query}>
           Apply
         </button>

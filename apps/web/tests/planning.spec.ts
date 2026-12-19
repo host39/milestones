@@ -110,6 +110,55 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+test("searches the whole signed-in workspace and opens an exact task", async ({ page }) => {
+  const scope = { ...owner, ETag: '"12"' };
+  const { id, projectId, title, revision } = task;
+  const requests: string[] = [];
+  await page.route("**/web/api/v1/search?*", (route) => {
+    expect(route.request().headers()["x-milestones-owner"]).toBe(user.id);
+    const query = new URL(route.request().url()).searchParams;
+    requests.push(query.toString());
+    if (query.get("q") === "!")
+      return route.fulfill({ status: 400, json: { error: "Enter search terms." } });
+    return route.fulfill(
+      list([
+        { kind: "goal", id: goal.id, title: goal.title, revision: goal.revision },
+        { kind: "project", id: project.id, title: project.title, revision: project.revision },
+        { kind: "task", id, projectId, title, revision },
+      ])
+    );
+  });
+  await page.route(`${projectPath}/tasks/${id}`, (route) => {
+    expect(route.request().headers()["x-milestones-owner"]).toBe(user.id);
+    return route.fulfill({ headers: scope, json: { data: task } });
+  });
+  await page.goto("/");
+  await expect(button(page, "Search")).toBeEnabled();
+  await page.keyboard.press("Control+k");
+  const search = page.getByRole("dialog", { name: "Search" });
+  const input = search.getByRole("searchbox", { name: "Search tasks, projects and goals" });
+  await expect(input).toBeFocused();
+  await input.fill("!");
+  await input.press("Enter");
+  await expect(search.getByRole("alert")).toContainText("one to eight words");
+  await input.fill("travel");
+  await input.press("Enter");
+  await expect(search.getByRole("link", { name: `${goal.title} Goal` })).toHaveAttribute(
+    "href",
+    `#/goals/${goal.id}`
+  );
+  await expect(search.getByRole("link", { name: `${project.title} Project` })).toHaveAttribute(
+    "href",
+    `#/projects/${project.id}`
+  );
+  await search.getByRole("button", { name: `${title} Task` }).click();
+  await expect(search).toHaveCount(0);
+  await expect(
+    page.getByRole("dialog", { name: "Task Details" }).getByLabel("Task title")
+  ).toHaveValue(title);
+  expect(requests).toEqual(["limit=15&offset=0&q=%21", "limit=15&offset=0&q=travel"]);
+});
+
 test("shows verified account details in phone Settings without requesting them again", async ({
   page,
 }) => {
@@ -281,7 +330,7 @@ test("refreshes signed-in planning from streamed changes without replacing draft
       "event: cursor\ndata: 9007199254740992\n\nevent: cursor\ndata: invalid\n\n"
     );
     await expect(root).toHaveAttribute("data-stream-deliveries", "3");
-    const filter = page.getByRole("searchbox", { name: "Filter tasks" });
+    const filter = page.getByRole("combobox", { name: "Filter tasks" });
     await filter.fill("status:done");
     await button(page, stored.title).click();
     expect(reads).toBe(2);
@@ -1542,7 +1591,7 @@ test("draws visible project dependencies and warns using effective Roadmap dates
   await expect(warning).toHaveCount(0);
   await expect(arrows).toHaveCount(1);
 
-  const filter = page.getByRole("searchbox", { name: "Filter tasks" });
+  const filter = page.getByRole("combobox", { name: "Filter tasks" });
   await filter.fill("status:todo");
   try {
     await button(page, "Apply").click();
