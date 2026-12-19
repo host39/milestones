@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { providerChatRequestSchema } from "@milestones/contracts";
+import { providerChatRequestSchema, providerSchema } from "@milestones/contracts";
 
 test("a single provider turn needs explicit confirmation and no hidden context", () => {
   const turn = {
@@ -20,4 +20,17 @@ test("a single provider turn needs explicit confirmation and no hidden context",
   ]) {
     assert.equal(providerChatRequestSchema.safeParse({ ...turn, ...change }).success, false);
   }
+});
+
+test("file-configured Anthropic metadata contains no credentials", () => {
+  const metadata = {
+    provider: "anthropic",
+    model: "claude-sonnet-test",
+    destination: "https://example.com/v1",
+  };
+  assert.deepEqual(providerSchema.parse(metadata), metadata);
+  assert.equal(
+    providerSchema.safeParse({ ...metadata, apiKey: "sample-test-credential" }).success,
+    false
+  );
 });

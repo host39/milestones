@@ -57,7 +57,7 @@ Leave `AI_PROVIDER_CONFIG_FILE` unset to hide Ask AI on both web and Android. To
 }
 ```
 
-For `openai`, supply the model and API key. The endpoint defaults to the official OpenAI API. For `openai-compatible`, supply the model and an `endpoint` such as `https://assistant.example.com/v1`. The compatible endpoint may omit `apiKey` if it does not require credentials. HTTP requires a literal private or loopback address and a keyless provider. An invalid file stops startup and names the setting to check without logging its contents.
+For `openai` or `anthropic`, supply the model and API key. Milestones uses the provider’s official endpoint. For `openai-compatible`, supply the model and an `endpoint` such as `https://assistant.example.com/v1`. The compatible endpoint may omit `apiKey` if it does not require credentials. HTTP requires a literal private or loopback address and a keyless provider. An invalid file stops startup and names the setting to check without logging its contents.
 
 Keep the file outside Git and the web root. Make it readable only by the API operator or service account. Milestones backups exclude this file. Store it separately if you need to restore the configuration.
 

@@ -1,4 +1,4 @@
-//! Decode only single-choice Chat Completions text. Provider events, errors,
+//! Decode only provider text from one turn. Upstream events, errors,
 //! metadata and commands are never copied to the downstream SSE stream.
 use axum::http::HeaderValue;
 use serde::Deserialize;
@@ -6,6 +6,7 @@ use serde::de::IgnoredAny;
 use zeroize::Zeroizing;
 
 use crate::provider::Failure;
+use crate::provider::chat::anthropic::{Messages, Part};
 
 const MAX_FRAME: usize = 16 * 1024;
 const MAX_OUTPUT: usize = 64 * 1024;
@@ -42,6 +43,8 @@ pub(super) enum Frame {
 pub(super) struct Decoder {
     line: Vec<u8>,
     data: Vec<u8>,
+    event: Vec<u8>,
+    anthropic: Option<Messages>,
     pending: String,
     key: Zeroizing<Vec<u8>>,
     emitted: usize,
@@ -53,9 +56,19 @@ impl Decoder {
         let key = auth
             .and_then(|v| v.as_bytes().strip_prefix(b"Bearer "))
             .unwrap_or_default();
+        Self::with_format(key, None)
+    }
+
+    pub(super) fn anthropic(key: &HeaderValue) -> Self {
+        Self::with_format(key.as_bytes(), Some(Messages::default()))
+    }
+
+    fn with_format(key: &[u8], anthropic: Option<Messages>) -> Self {
         Self {
             line: Vec::new(),
             data: Vec::new(),
+            event: Vec::new(),
+            anthropic,
             pending: String::new(),
             key: Zeroizing::new(key.to_vec()),
             emitted: 0,
@@ -65,7 +78,7 @@ impl Decoder {
 
     pub(super) fn push(&mut self, byte: u8) -> Result<Option<Frame>, Failure> {
         if byte != b'\n' {
-            if self.line.len() + self.data.len() >= MAX_FRAME {
+            if self.line.len() + self.data.len() + self.event.len() >= MAX_FRAME {
                 return Err(Failure::Endpoint);
             }
             self.line.push(byte);
@@ -74,20 +87,18 @@ impl Decoder {
         let line = self.line.strip_suffix(b"\r").unwrap_or(&self.line);
         if line.is_empty() {
             self.line.clear();
-            if self.data.is_empty() {
-                return Ok(None);
-            }
-            if self.data.as_slice() == b"[DONE]" {
-                if self.emitted == 0 || !self.pending.is_empty() {
-                    return Err(Failure::Endpoint);
-                }
-                return Ok(Some(Frame::Done));
-            }
-            let chunk: Chunk = serde_json::from_slice(&self.data).map_err(|_| Failure::Endpoint)?;
-            self.data.clear();
-            return self.accept(chunk);
+            return self.event();
         }
-        if !line.starts_with(b":") {
+        if let Some(value) = line
+            .strip_prefix(b"event:")
+            .filter(|_| self.anthropic.is_some())
+        {
+            if !self.event.is_empty() || value.len() > 64 {
+                return Err(Failure::Endpoint);
+            }
+            self.event
+                .extend_from_slice(value.strip_prefix(b" ").unwrap_or(value));
+        } else if !line.starts_with(b":") {
             let value = line.strip_prefix(b"data:").ok_or(Failure::Endpoint)?;
             if !self.data.is_empty() {
                 self.data.push(b'\n');
@@ -97,6 +108,36 @@ impl Decoder {
         }
         self.line.clear();
         Ok(None)
+    }
+
+    fn event(&mut self) -> Result<Option<Frame>, Failure> {
+        if self.data.is_empty() && self.event.is_empty() {
+            return Ok(None);
+        }
+        if let Some(messages) = &mut self.anthropic {
+            let part = messages.accept(&self.event, &self.data)?;
+            self.event.clear();
+            self.data.clear();
+            return match part {
+                Part::Text(text) => self.output(Some(text), false),
+                Part::Finish => self.output(None, true),
+                Part::Done => self.done(),
+                Part::Ignore => Ok(None),
+            };
+        }
+        if self.data.as_slice() == b"[DONE]" {
+            return self.done();
+        }
+        let chunk: Chunk = serde_json::from_slice(&self.data).map_err(|_| Failure::Endpoint)?;
+        self.data.clear();
+        self.accept(chunk)
+    }
+
+    fn done(&self) -> Result<Option<Frame>, Failure> {
+        if self.emitted == 0 || !self.pending.is_empty() {
+            return Err(Failure::Endpoint);
+        }
+        Ok(Some(Frame::Done))
     }
 
     fn accept(&mut self, chunk: Chunk) -> Result<Option<Frame>, Failure> {
@@ -118,7 +159,11 @@ impl Decoder {
             Some("stop") => true,
             _ => return Err(Failure::Endpoint),
         };
-        if let Some(text) = delta.content {
+        self.output(delta.content, self.stopped)
+    }
+
+    fn output(&mut self, text: Option<String>, finished: bool) -> Result<Option<Frame>, Failure> {
+        if let Some(text) = text {
             self.pending.push_str(&text);
         }
         if self.pending.len() + self.emitted > MAX_OUTPUT {
@@ -134,7 +179,7 @@ impl Decoder {
             {
                 return Err(Failure::Endpoint);
             }
-            if !self.stopped {
+            if !finished {
                 let max = bytes.len().min(self.key.len() - 1);
                 let held = (1..=max)
                     .rev()
@@ -164,6 +209,115 @@ mod tests {
     fn text(s: &str) -> String {
         let value = serde_json::json!({"choices":[{"index":0,"delta":{"content":s}}]});
         format!("data: {value}\r\n\r\n")
+    }
+
+    fn anthropic_event(
+        decoder: &mut Decoder,
+        name: &str,
+        payload: serde_json::Value,
+    ) -> Result<Vec<Frame>, Failure> {
+        feed(
+            decoder,
+            &format!("event: {name}\r\ndata: {payload}\r\n\r\n"),
+        )
+    }
+
+    fn anthropic_text(decoder: &mut Decoder) {
+        use serde_json::json;
+
+        assert!(anthropic_event(decoder, "message_start",
+            json!({"type":"message_start","message":{"role":"assistant","content":[],"id":"private-metadata"}}))
+            .unwrap().is_empty());
+        assert!(anthropic_event(decoder, "content_block_start",
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}))
+            .unwrap().is_empty());
+    }
+
+    #[test]
+    fn anthropic_forwards_only_text_and_a_terminal_stop() {
+        use serde_json::json;
+
+        let mut decoder = Decoder::anthropic(&HeaderValue::from_static("test-key"));
+        anthropic_text(&mut decoder);
+        assert!(
+            anthropic_event(&mut decoder, "ping", json!({"type":"ping"}))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(anthropic_event(&mut decoder, "content_block_delta",
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Grüße"}}))
+            .unwrap(), [Frame::Text("Grüße".into())]);
+        for (name, data) in [
+            (
+                "content_block_stop",
+                json!({"type":"content_block_stop","index":0}),
+            ),
+            (
+                "message_delta",
+                json!({"type":"message_delta","delta":{"stop_reason":null}}),
+            ),
+            (
+                "message_delta",
+                json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
+            ),
+        ] {
+            assert!(
+                anthropic_event(&mut decoder, name, data)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert_eq!(
+            anthropic_event(&mut decoder, "message_stop", json!({"type":"message_stop"})).unwrap(),
+            [Frame::Done]
+        );
+    }
+
+    #[test]
+    fn anthropic_denies_credentials_nontext_events_and_early_stop() {
+        use serde_json::json;
+
+        let key = HeaderValue::from_static("test-key");
+        let mut decoder = Decoder::anthropic(&key);
+        anthropic_text(&mut decoder);
+        assert_eq!(anthropic_event(&mut decoder, "content_block_delta",
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"visible test-"}}))
+            .unwrap(), [Frame::Text("visible ".into())]);
+        assert_eq!(
+            anthropic_event(
+                &mut decoder,
+                "content_block_delta",
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"key"}})
+            ),
+            Err(Failure::Endpoint)
+        );
+
+        for (name, event) in [
+            ("message_stop", json!({"type":"message_stop"})),
+            (
+                "error",
+                json!({"type":"error","error":{"message":"private-provider-error"}}),
+            ),
+            (
+                "content_block_delta",
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hidden"}}),
+            ),
+            (
+                "content_block_delta",
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}),
+            ),
+            (
+                "content_block_stop",
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"wrong event name"}}),
+            ),
+        ] {
+            let mut decoder = Decoder::anthropic(&key);
+            anthropic_text(&mut decoder);
+            assert_eq!(
+                anthropic_event(&mut decoder, name, event),
+                Err(Failure::Endpoint)
+            );
+        }
     }
 
     #[test]

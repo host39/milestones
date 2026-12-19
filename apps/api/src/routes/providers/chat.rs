@@ -30,7 +30,7 @@ pub(in crate::routes) fn router(
 }
 
 /// Send only the confirmed prompt to the configured model. No history or project data is attached.
-/// The destination is the normalized compatible base or the official OpenAI v1 base.
+/// The destination is the configured provider's exact normalized API base.
 /// Read text events with a JSON text field until done or error. Never replay automatically.
 #[utoipa::path(
     post, path = "/api/v1/ai/chat", tag = "providers", operation_id = "chatAiProvider",

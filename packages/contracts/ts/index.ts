@@ -201,7 +201,7 @@ export const backupPreviewSchema = z.strictObject({
 }) satisfies z.ZodType<BackupPreviewDto>;
 
 export const providerSchema = z.strictObject({
-  provider: z.enum(["openai", "openai-compatible"]),
+  provider: z.enum(["openai", "anthropic", "openai-compatible"]),
   model: z.string().min(1).max(128),
   destination: z.url().max(512),
 }) satisfies z.ZodType<ProviderDto>;

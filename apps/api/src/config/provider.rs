@@ -25,6 +25,7 @@ struct ProviderFile {
 }
 
 pub(super) const OPENAI_ORIGIN: &str = "https://api.openai.com";
+pub(super) const ANTHROPIC_ORIGIN: &str = "https://api.anthropic.com";
 
 const MAX_FILE: u64 = 16 * 1024;
 
@@ -55,7 +56,10 @@ impl ProviderSettings {
         let api_key = api_key.map(Zeroizing::new);
         let (provider, destination) = match provider.as_str() {
             "openai" if endpoint.is_none() => ("openai", format!("{OPENAI_ORIGIN}/v1")),
-            "openai" => return Err("AI_PROVIDER_CONFIG_FILE (omit endpoint for openai)"),
+            "anthropic" if endpoint.is_none() => ("anthropic", format!("{ANTHROPIC_ORIGIN}/v1")),
+            "openai" | "anthropic" => {
+                return Err("AI_PROVIDER_CONFIG_FILE (omit endpoint for openai or anthropic)");
+            }
             "openai-compatible" => (
                 "openai-compatible",
                 endpoint
@@ -63,7 +67,11 @@ impl ProviderSettings {
                     .and_then(normalize)
                     .ok_or("AI_PROVIDER_CONFIG_FILE (endpoint for openai-compatible)")?,
             ),
-            _ => return Err("AI_PROVIDER_CONFIG_FILE (provider: openai or openai-compatible)"),
+            _ => {
+                return Err(
+                    "AI_PROVIDER_CONFIG_FILE (provider: openai, anthropic or openai-compatible)",
+                );
+            }
         };
         if !valid_model(&model) {
             return Err("AI_PROVIDER_CONFIG_FILE (model)");
@@ -79,8 +87,12 @@ impl ProviderSettings {
                 if (1..=2048).contains(&secret.len())
                     && secret.bytes().all(|byte| byte.is_ascii_graphic()) =>
             {
-                let bearer = Zeroizing::new(format!("Bearer {}", secret.as_str()));
-                let mut header = HeaderValue::from_str(&bearer)
+                let api_key = if provider == "anthropic" {
+                    secret
+                } else {
+                    Zeroizing::new(format!("Bearer {}", secret.as_str()))
+                };
+                let mut header = HeaderValue::from_str(&api_key)
                     .map_err(|_| "AI_PROVIDER_CONFIG_FILE (apiKey)")?;
                 header.set_sensitive(true);
                 Some(header)
