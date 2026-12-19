@@ -334,8 +334,9 @@ mod tests {
         .await
         .expect("mount web");
         let page = send(&app, Method::GET, "/", "text/html").await;
-        assert!(web_policy(&page).contains("connect-src 'self' https://api.habits.example.com;"));
-        assert!(!web_policy(&page).contains("https://auth.example.com"));
+        let policy = web_policy(&page, "same-origin");
+        assert!(policy.contains("connect-src 'self' https://api.habits.example.com;"));
+        assert!(!policy.contains("https://auth.example.com"));
         let html = axum::body::to_bytes(page.into_body(), 4096)
             .await
             .expect("HTML");
@@ -356,9 +357,9 @@ mod tests {
             let page = send(&app, Method::GET, path, "text/html").await;
             assert_eq!(page.status(), StatusCode::OK);
             assert_eq!(page.headers()[CACHE_CONTROL], "no-store");
-            assert_eq!(page.headers()[REFERRER_POLICY], "no-referrer");
-            assert!(web_policy(&page).contains("connect-src 'self' https://auth.example.com;"));
-            assert!(!web_policy(&page).contains("https://api.habits.example.com"));
+            let policy = web_policy(&page, "no-referrer");
+            assert!(policy.contains("connect-src 'self' https://auth.example.com;"));
+            assert!(!policy.contains("https://api.habits.example.com"));
             let html = axum::body::to_bytes(page.into_body(), 4096)
                 .await
                 .expect("OIDC HTML");
@@ -411,7 +412,7 @@ mod tests {
                     .starts_with("text/html")
             );
             assert_eq!(response.headers()[CACHE_CONTROL], "no-cache");
-            let policy = web_policy(&response);
+            let policy = web_policy(&response, "same-origin");
             assert!(policy.contains("script-src 'self';"));
             assert!(policy.contains("worker-src 'self';"));
             assert!(policy.contains("style-src 'self' 'unsafe-inline';"));
@@ -426,12 +427,15 @@ mod tests {
             asset.headers()[CACHE_CONTROL],
             "public, max-age=31536000, immutable"
         );
-        assert!(web_policy(&asset).contains("script-src 'self' 'wasm-unsafe-eval';"));
+        assert!(
+            web_policy(&asset, "same-origin").contains("script-src 'self' 'wasm-unsafe-eval';")
+        );
 
         let icon = send(&app, Method::GET, "/favicon.svg", "*/*").await;
         assert_eq!(icon.status(), StatusCode::OK);
-        assert!(web_policy(&icon).starts_with("default-src 'none';"));
-        assert!(!web_policy(&icon).contains("wasm-unsafe-eval"));
+        let policy = web_policy(&icon, "same-origin");
+        assert!(policy.starts_with("default-src 'none';"));
+        assert!(!policy.contains("wasm-unsafe-eval"));
 
         for method in [Method::GET, Method::HEAD] {
             let worker = send(&app, method, super::PWA_WORKER_PATH, "*/*").await;
@@ -444,7 +448,7 @@ mod tests {
             );
             assert_eq!(worker.headers()[CACHE_CONTROL], "no-cache");
             assert_eq!(worker.headers()[X_CONTENT_TYPE_OPTIONS], "nosniff");
-            assert_eq!(web_policy(&worker), super::PWA_WORKER_POLICY);
+            assert_eq!(web_policy(&worker, "same-origin"), super::PWA_WORKER_POLICY);
         }
 
         let docs = send(&app, Method::GET, "/ui", "text/html").await;
@@ -518,10 +522,10 @@ mod tests {
         std::fs::remove_dir_all(root).expect("remove web directory");
     }
 
-    fn web_policy(response: &axum::response::Response) -> &str {
+    fn web_policy<'a>(response: &'a axum::response::Response, referrer_policy: &str) -> &'a str {
         let headers = response.headers();
         assert_eq!(headers[X_CONTENT_TYPE_OPTIONS], "nosniff");
-        assert_eq!(headers[REFERRER_POLICY], "same-origin");
+        assert_eq!(headers[REFERRER_POLICY], referrer_policy);
         let policy = headers[CONTENT_SECURITY_POLICY]
             .to_str()
             .expect("CSP value");
