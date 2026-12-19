@@ -205,7 +205,15 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .timeline-dates span { padding: 0 0.25rem; }
 .timeline-track, .timeline-project-track { position: relative; background: repeating-linear-gradient(to right, var(--ms-line) 0 1px, transparent 1px calc(100% / 6)); }
 .timeline-bar { position: absolute; top: 25%; height: 50%; border-radius: 6px; background: var(--ms-fg); color: var(--ms-surface); min-width: 0.6rem; display: flex; align-items: center; padding-left: 0.2rem; }
-.timeline-bar[data-done="true"] { background: var(--ms-done); color: #1e293b; }
+.timeline-bar[data-status="Done"] { background: var(--ms-done); color: #1e293b; }
+.timeline-status-key, .timeline-status-key > span { display: flex; align-items: center; gap: 0.35rem; }
+.timeline-status-key { flex-wrap: wrap; column-gap: 0.8rem; margin-block: 0.35rem; color: var(--ms-fg-2); font-size: 0.75rem; print-color-adjust: exact; }
+.timeline-status-swatch { width: 0.7rem; height: 0.55rem; border-radius: 2px; background: var(--ms-fg); }
+.timeline-status-swatch[data-status="Done"] { background: var(--ms-done); }
+:is(.timeline-bar, .timeline-status-swatch)[data-status="In Progress"] {
+  background: repeating-linear-gradient(135deg, var(--ms-progress) 0 4px, var(--tint) 4px 7px);
+  color: #1e293b;
+}
 .today-line { position: absolute; z-index: 1; width: 1px; height: 100%; background: var(--ms-accent); pointer-events: none; }
 .undated { margin-top: 0.65rem; }
 .detail-panel { background: var(--ms-surface); color: var(--ms-fg); padding: 0.8rem 1rem 1.25rem; min-width: 0; }
