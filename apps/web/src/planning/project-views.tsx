@@ -21,8 +21,10 @@ import { viewLayouts } from "@web/planning/view-layout";
 import { planningProjectUrl, planningViewUrl } from "@web/planning/view-path";
 import { ViewSummary } from "@web/planning/view-summary";
 import { useViewValues, type ViewValues } from "@web/planning/view-values";
+import { type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
 import { Roadmap } from "@web/workspace/roadmap";
 import { Link2, Plus } from "lucide-react";
+import { useState } from "react";
 import { Navigate, NavLink, useNavigate } from "react-router-dom";
 
 type Props = {
@@ -300,12 +302,32 @@ function ProjectLayout(props: LayoutProps) {
   const detached = inline.session && (!inline.current || view.layout === "roadmap") && (
     <InlineFieldEditor editor={inline} />
   );
+  const [predecessorTarget, setPredecessorTarget] = useState<string>();
+  const { handlers: dependencyDrag } = usePointerDrag<Row>({
+    preview(task, point) {
+      setPredecessorTarget(predecessorAt(task, point));
+    },
+    drop(task, point) {
+      if (disabled || archived || !writeAccess.canWrite()) return;
+      const predecessorId = predecessorAt(task, point);
+      if (predecessorId) edit({ initial: task.row.task, dependencies: "dialog", predecessorId });
+    },
+    clear: () => setPredecessorTarget(undefined),
+  });
+
+  function predecessorAt(task: Row, { x, y }: DragPosition) {
+    const bar = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-timeline-task]");
+    const id = bar?.dataset.timelineTask;
+    if (!id || id === task.id || task.dependencies?.includes(id)) return;
+    if (roadmapTasks?.some(({ task }) => task.id === id && task.parentTaskId === null)) return id;
+  }
 
   function open({ row }: Row) {
     if (!disabled && !archived) edit({ initial: row.task, dependencies: "section" });
   }
 
-  function predecessorAction({ row }: Row) {
+  function predecessorAction(task: Row) {
+    const { row } = task;
     if (archived || row.task.parentTaskId !== null) return null;
     return (
       <button
@@ -313,7 +335,8 @@ function ProjectLayout(props: LayoutProps) {
         className="icon-button timeline-task-action"
         disabled={disabled}
         aria-label={`Edit predecessors for ${row.task.title}`}
-        title="Edit Predecessors"
+        title="Click to edit predecessors or drag onto a predecessor bar"
+        {...dependencyDrag(task, false)}
         onClick={() => {
           if (writeAccess.canWrite()) edit({ initial: row.task, dependencies: "dialog" });
         }}
@@ -373,6 +396,7 @@ function ProjectLayout(props: LayoutProps) {
           busy={disabled}
           open={open}
           rowAction={predecessorAction}
+          predecessorTarget={predecessorTarget}
           dates={openDates}
           edit={reschedule}
         />

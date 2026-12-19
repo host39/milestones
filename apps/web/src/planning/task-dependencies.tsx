@@ -11,16 +11,30 @@ type Props = {
   task: TaskDto;
   locked?: boolean;
   expanded?: boolean;
+  predecessorId?: string;
   access: PlanningWriteAccess;
   expire: () => void;
   refresh: () => Promise<unknown>;
 };
 
-export function TaskDependencies({ task, locked, expanded, access, expire, refresh }: Props) {
+export function TaskDependencies({
+  task,
+  locked,
+  expanded,
+  predecessorId,
+  access,
+  expire,
+  refresh,
+}: Props) {
   const [open, setOpen] = useState(false);
   const visible = open || expanded;
   const [snapshot, setSnapshot] = useState<Snapshot>();
-  const [choice, setChoice] = useState("");
+  const [choice, setChoice] = useState(predecessorId ?? "");
+  const availableChoice =
+    snapshot?.tasks.some(({ id }) => id === choice) &&
+    !snapshot.edges.some(({ blocker }) => blocker.id === choice)
+      ? choice
+      : "";
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const mutation = useRef<AbortController | null>(null);
@@ -93,9 +107,9 @@ export function TaskDependencies({ task, locked, expanded, access, expire, refre
         await removeTaskDependency(edge, signal);
         return current.edges.filter(({ id }) => id !== edge.id);
       });
-    if (snapshot?.tasks.some(({ id }) => id === choice))
+    if (availableChoice)
       return update(async (current, signal) => {
-        const added = await addTaskDependency(task.projectId, choice, task.id, signal);
+        const added = await addTaskDependency(task.projectId, availableChoice, task.id, signal);
         return [...current.edges, added];
       });
     return Promise.resolve();
@@ -104,7 +118,7 @@ export function TaskDependencies({ task, locked, expanded, access, expire, refre
   const fields = visible && (
     <DependencyFields
       snapshot={online ? snapshot : undefined}
-      choice={choice}
+      choice={availableChoice}
       error={error}
       disabled={Boolean(locked) || !online || busy}
       online={online}

@@ -139,6 +139,7 @@ type Props<T> = {
   dates?: (task: T) => void;
   label?: (task: T) => ReactNode;
   rowAction?: (task: T) => ReactNode;
+  predecessorTarget?: string;
 };
 
 export function Roadmap<T extends TimelineTask>({
@@ -150,6 +151,7 @@ export function Roadmap<T extends TimelineTask>({
   dates,
   label,
   rowAction,
+  predecessorTarget,
   disabled,
   busy,
   printTitle,
@@ -414,6 +416,8 @@ export function Roadmap<T extends TimelineTask>({
                     {inRange && (
                       <div
                         className="timeline-bar"
+                        data-timeline-task={task.id}
+                        data-dependency-target={predecessorTarget === task.id || undefined}
                         data-done={task.status === "Done"}
                         data-moving={dragging}
                         style={barStyle(start, end)}
