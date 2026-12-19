@@ -89,6 +89,18 @@ docker compose --env-file "$HOME/.config/milestones/.env" \
   -f compose.self-host.postgres.yml run --rm api migrate
 ```
 
+## Account Exports
+
+Use **Download Backup** from Settings to export the signed-in account or selected projects. You can include attachments and protect the download with a password. A password-protected export uses the `.zip.age` extension. Keep its password so it can be opened during import.
+
+| ZIP Entry | Contents |
+| --- | --- |
+| `manifest.json` | The `milestones-backup` format identifier, version, app version, creation time, project selection, record counts, and file sizes and SHA-256 checksums. The current format version is 1. |
+| `data.json` | Readable JSON with arrays of planning records. References between records use their IDs. |
+| `attachments/` | Original file contents when included in the export. The manifest maps archive paths to attachment IDs, display names, media types, sizes, and checksums. |
+
+For portability, use **Import Backup** in the destination account. Preview the archive and confirm **Merge Backup**. The merge adds the archived records in one transaction and leaves existing data intact if validation or import fails, including when a record ID already exists. Account exports carry planning data. Installation recovery that includes RSAuth accounts and server configuration uses the procedure below.
+
 ## Backups and Upgrades
 
 Stop writes before taking a backup. From the repository root, run the following in a shell with enough disk space for both volumes.
