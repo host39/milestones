@@ -39,19 +39,19 @@ mod tests {
 
     #[test]
     fn accepts_an_https_origin_with_an_optional_port() {
-        let url = parse("  https://example.test:8443\n").expect("HTTPS origin");
-        assert_eq!(url.as_str(), "https://example.test:8443/");
+        let url = parse("  https://example.com:8443\n").expect("HTTPS origin");
+        assert_eq!(url.as_str(), "https://example.com:8443/");
     }
 
     #[test]
     fn rejects_cleartext_and_addresses_with_extra_components() {
         for value in [
-            "http://example.test",
+            "http://example.com",
             "file:///tmp/example",
-            "https://test:secret@example.test",
-            "https://example.test/api",
-            "https://example.test/?private",
-            "https://example.test/#private",
+            "https://example.com:fixture@example.com",
+            "https://example.com/api",
+            "https://example.com/?private",
+            "https://example.com/#private",
         ] {
             assert!(parse(value).is_err(), "accepted {value}");
         }
