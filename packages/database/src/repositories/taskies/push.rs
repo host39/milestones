@@ -1,4 +1,4 @@
-//! Reciprocal references use the exact projected sequence and the native link writer.
+//! Taskies applies exact-sequence changes through the native work repository.
 
 use std::collections::{HashMap, HashSet};
 
@@ -65,9 +65,12 @@ async fn apply(
     if change.base != Some(current.sequence) || current.fields.is_none() {
         return Ok(Err(Rejected::Conflict(Box::new(current))));
     }
-    let Some(delta) = change.change(&current) else {
-        return Ok(Err(invalid()));
-    };
+    let completion = change.completion(&current);
+    let reference = change
+        .completion_for
+        .is_none()
+        .then(|| change.change(&current))
+        .flatten();
     let Some(Fields::Task {
         project,
         parent,
@@ -86,7 +89,13 @@ async fn apply(
         parent,
         item_id: id,
     };
-    PgWorkRepository::apply_peer_reference(tx, owner, scope, links, delta).await?;
+    if let Some(status) = completion {
+        PgWorkRepository::apply_peer_completion(tx, owner, scope, status).await?;
+    } else if let Some(delta) = reference {
+        PgWorkRepository::apply_peer_reference(tx, owner, scope, links, delta).await?;
+    } else {
+        return Ok(Err(invalid()));
+    }
     Ok(Ok(id))
 }
 
@@ -100,6 +109,11 @@ impl PgTaskiesPull {
     ) -> DomainResult<SyncPage> {
         let after = cursor(after)?;
         let ids = targets(&push)?;
+        if task.is_none() && push.iter().any(|change| change.completion_for.is_some()) {
+            return Err(DomainError::validation(
+                "Select one task for completion sync.",
+            ));
+        }
         if let Some(task) = task
             && (push.len() != 1 || ids != [task])
         {

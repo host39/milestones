@@ -4,10 +4,10 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, StatusCode};
 use axum::{Extension, Json};
 use milestones_contracts::ErrorResponse;
-use milestones_core::DomainError;
 use milestones_core::domains::taskies::{
     Accepted, Kind, MAX_SEQUENCE, PullPage, PullRecord, ReferencePush, Rejected, SyncPage, cursor,
 };
+use milestones_core::{AppLink, DomainError, LinkApp};
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,6 +26,7 @@ struct Capability {
     enabled: bool,
     mode: &'static str,
     reference_writes: bool,
+    completion_writes: bool,
 }
 
 pub fn capability_router() -> OpenApiRouter<AppState> {
@@ -52,6 +53,7 @@ async fn capability(
         enabled: true,
         mode: "pull",
         reference_writes: state.config.taskies_reference_writes_enabled,
+        completion_writes: state.config.taskies_reference_writes_enabled,
     }))
 }
 
@@ -73,6 +75,14 @@ struct WirePush {
     base: Option<i64>,
     data: Value,
     updated_at: i64,
+    completion_for: Option<CompletionReference>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct CompletionReference {
+    server: String,
+    id: String,
 }
 
 impl TryFrom<WirePush> for ReferencePush {
@@ -95,6 +105,10 @@ impl TryFrom<WirePush> for ReferencePush {
             id: push.id,
             base: push.base,
             data: push.data,
+            completion_for: push
+                .completion_for
+                .map(|reference| AppLink::new(LinkApp::Taskies, reference.server, reference.id))
+                .transpose()?,
         })
     }
 }
