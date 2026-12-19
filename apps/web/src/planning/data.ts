@@ -727,13 +727,17 @@ export function usePlanning(
     if (failure) return { ...failure, revision };
   }
 
-  function changeRoadmapDates(
+  async function changeRoadmapDates(
     view: ViewDto,
     task: TaskDto,
     dates: Pick<RoadmapTaskDto, "start" | "end">
   ) {
     if (view.layout !== "roadmap" || view.id !== viewId || view.projectId !== projectId) return;
-    return saveTaskChange(task, (signal) => setRoadmapTaskDates(view, task, dates, signal));
+    let saved: Awaited<ReturnType<typeof setRoadmapTaskDates>> | undefined;
+    const failure = await saveTaskChange(task, async (signal) => {
+      saved = await setRoadmapTaskDates(view, task, dates, signal);
+    });
+    return failure ?? (saved && { saved });
   }
 
   const savedFilter = data?.view?.filter ?? "";

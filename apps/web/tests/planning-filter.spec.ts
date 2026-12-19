@@ -77,6 +77,7 @@ async function serve(page: Page) {
     views: projectViews(project.id),
     writes: [] as { revision: string; body: object }[],
     denyFilter: false,
+    filterRows: (items: TaskDto[]) => items,
     pages: [] as { filter: string | null; offset: number }[],
   };
   await page.route("**/web/api/auth/me", (route) => route.fulfill({ json: { data: server.user } }));
@@ -144,7 +145,8 @@ async function serve(page: Page) {
       const ordered = view.sort.length
         ? [server.current, matching[0]]
         : [matching[0], server.current];
-      return route.fulfill(rows(ordered.slice(offset, offset + 1), ordered.length));
+      const visible = server.filterRows(ordered);
+      return route.fulfill(rows(visible.slice(offset, offset + 1), visible.length));
     }
     expect(filter).toBe("");
     if (view.sort.length) {
@@ -465,32 +467,66 @@ test("keeps filtered Board cards editable and archives readable", async ({ page 
   await expect(input(page)).toHaveValue(query);
 });
 
-test("saves Roadmap date changes while a filter is active", async ({ page }) => {
+test("saves and undoes Roadmap date changes while a filter is active", async ({ page }) => {
   const server = await serve(page);
+  server.filterRows = (items) => (server.current.revision === "13" ? [] : items);
   await page.clock.setFixedTime(new Date("2026-03-25T12:00:00Z"));
   await page.route(`${projectPath}/views/${viewIds.roadmap}/tasks/${task.id}/dates`, (route) => {
     const request = route.request();
     expect(request.method()).toBe("PUT");
     expect(request.headers()["if-match"]).toBe('"1"');
+    const before = server.current.revision;
+    const moving = before === task.revision;
+    const end = moving ? "2026-03-26" : task.end;
     expect(request.postDataJSON()).toEqual({
-      taskRevision: "12",
+      taskRevision: moving ? "12" : "13",
       start: task.start,
-      end: "2026-03-26",
+      end,
     });
-    server.current = { ...task, end: "2026-03-26", revision: "13" };
+    const revision = moving ? "13" : "14";
+    server.current = { ...task, end, revision };
     return route.fulfill({
       headers: { "X-View-Revision": "1" },
-      json: { data: { taskRevision: "13", start: task.start, end: "2026-03-26" } },
+      json: { data: { taskRevision: revision, start: task.start, end } },
     });
   });
   await page.goto(url("roadmap", query));
   const due = button(page, `Change due date for ${task.title}`);
   await due.press("ArrowRight");
-  await expect(page.getByRole("button", { name: /^Open Book train/ })).toHaveAccessibleName(
-    /26 Mar/
-  );
+  await expect(page.getByText("No tasks match this filter.")).toBeVisible();
   await expect(input(page)).toHaveValue(query);
-  expect(server.pages.map((page) => page.filter)).toEqual([query, query, query, query]);
+  expect(server.pages.map((page) => page.filter)).toEqual([query, query, query]);
+  await button(page, "Undo Schedule Change").click();
+  await expect(page.getByRole("button", { name: /^Open Book train/ })).toHaveAccessibleName(
+    /25 Mar/
+  );
+  await expect(page.getByText("Previous dates restored.")).toBeVisible();
+  await expect(input(page)).toHaveValue(query);
+});
+
+test("keeps a newer Roadmap date when an undo is stale", async ({ page }) => {
+  const server = await serve(page);
+  await page.clock.setFixedTime(new Date("2026-03-25T12:00:00Z"));
+  await page.route(`${projectPath}/views/${viewIds.roadmap}/tasks/${task.id}/dates`, (route) => {
+    const { taskRevision } = route.request().postDataJSON();
+    if (taskRevision === "12") {
+      server.current = { ...task, end: "2026-03-26", revision: "13" };
+      return route.fulfill({
+        headers: { "X-View-Revision": "1" },
+        json: { data: { taskRevision: "13", start: task.start, end: server.current.end } },
+      });
+    }
+    expect(taskRevision).toBe("13");
+    server.current = { ...task, end: "2026-03-30", revision: "14" };
+    return route.fulfill({ status: 412, json: { error: "The task changed." } });
+  });
+  await page.goto(url("roadmap", query));
+  await button(page, `Change due date for ${task.title}`).press("ArrowRight");
+  await button(page, "Undo Schedule Change").click();
+  await expect(page.getByText("The task or view changed. Review the current dates.")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Open Book train/ })).toHaveAccessibleName(
+    /30 Mar/
+  );
 });
 
 test("wipes private tasks if a filtered request is forbidden", async ({ page }) => {
