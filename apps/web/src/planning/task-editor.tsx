@@ -21,7 +21,7 @@ import { type FormEvent, type Ref, useEffect, useLayoutEffect, useRef, useState 
 export type TaskEdit = {
   initial: TaskDto;
   roadmap?: { view: ViewDto; dates: Pick<RoadmapTaskDto, "start" | "end"> };
-  dependencies?: boolean;
+  dependencies?: "section" | "dialog";
   failure?: { changes: Partial<Draft>; error: unknown };
 };
 
@@ -382,6 +382,25 @@ function editorTitle(task: TaskDto, dates: boolean) {
 }
 
 export function TaskEditor(props: Props) {
+  const { dependencies, initial, project, close, writeAccess, expire, refresh } = props;
+  if (dependencies === "dialog") {
+    return (
+      <Modal title={`Predecessors for ${initial.title}`} variant="small-dialog" close={close}>
+        <TaskDependencies
+          task={initial}
+          locked={project?.id !== initial.projectId || project.archived}
+          expanded
+          access={writeAccess}
+          refresh={refresh}
+          expire={expire}
+        />
+      </Modal>
+    );
+  }
+  return <EditTask {...props} />;
+}
+
+function EditTask(props: Props) {
   const { close, expire } = props;
   const {
     custom,
@@ -493,7 +512,7 @@ export function TaskEditor(props: Props) {
                 Custom Fields
               </button>
             </div>
-            {props.dependencies && (
+            {props.dependencies === "section" && (
               <TaskDependencies
                 key={task.id}
                 task={task}

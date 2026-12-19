@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use crate::domains::hierarchy::entities::{title, validate_text};
+use crate::domains::hierarchy::entities::{MAX_TITLE_LENGTH, title, validate_text};
 use crate::{DomainError, DomainResult, Edit, ProjectHeader, Record, TaskFilter, ViewSort};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -107,6 +107,12 @@ impl ProjectHeader {
 fn view_title(value: &str) -> DomainResult<String> {
     validate_text("title", value)?;
     title(value)
+}
+
+fn append_order(last: u32) -> DomainResult<u32> {
+    last.checked_add(1).ok_or_else(|| {
+        DomainError::business_rule("Choose an explicit view order.", "VIEW_ORDER_LIMIT")
+    })
 }
 
 fn view_filter(source: &str, at: Timestamp) -> DomainResult<String> {
@@ -392,9 +398,7 @@ impl ProjectView {
         let order = match (input.order, last) {
             (Some(order), _) => order,
             (None, None) => 0,
-            (None, Some(last)) => last.checked_add(1).ok_or_else(|| {
-                DomainError::business_rule("Choose an explicit view order.", "VIEW_ORDER_LIMIT")
-            })?,
+            (None, Some(last)) => append_order(last)?,
         };
         Self::restore(
             Record::new(edit.owner, id, edit.at)?,
@@ -405,6 +409,27 @@ impl ProjectView {
             input.sort,
             order,
         )
+    }
+
+    pub fn duplicate(&self, project: &ProjectHeader, edit: Edit, last: u32) -> DomainResult<Self> {
+        if self.project_id != project.id() {
+            return Err(DomainError::not_found("View", edit.id.to_string()));
+        }
+        project.require_view_edit(edit.owner)?;
+        self.check_revision(edit)?;
+        project.record().related(edit)?;
+
+        let suffix = " Copy";
+        let prefix: String = self
+            .title
+            .chars()
+            .take(MAX_TITLE_LENGTH - suffix.len())
+            .collect();
+        let mut copy = self.clone();
+        copy.title = format!("{}{suffix}", prefix.trim_end());
+        copy.order = append_order(last)?;
+        copy.record = Record::new(edit.owner, None, edit.at)?;
+        Ok(copy)
     }
 
     pub fn require_board(&self) -> DomainResult<()> {

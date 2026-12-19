@@ -30,6 +30,7 @@
     "reader:allow-dates",
     "reader:allow-backup-start",
     "reader:allow-backup-status",
+    "reader:allow-backup-current",
     "reader:allow-backup-save",
     "reader:allow-backup-preview",
     "reader:allow-backup-merge",

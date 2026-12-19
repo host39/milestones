@@ -138,6 +138,7 @@ type Props<T> = {
   open?: (task: T) => void;
   dates?: (task: T) => void;
   label?: (task: T) => ReactNode;
+  rowAction?: (task: T) => ReactNode;
 };
 
 export function Roadmap<T extends TimelineTask>({
@@ -148,6 +149,7 @@ export function Roadmap<T extends TimelineTask>({
   open,
   dates,
   label,
+  rowAction,
   disabled,
   busy,
   printTitle,
@@ -260,12 +262,21 @@ export function Roadmap<T extends TimelineTask>({
   }
 
   function rowLabel(task: T) {
-    return label ? (
+    const action = rowAction?.(task);
+    const heading = label ? (
       label(task)
     ) : (
       <button type="button" {...controls} className="task-name" onClick={() => select(task)}>
         {task.title}
       </button>
+    );
+    return action ? (
+      <div className="timeline-task-label">
+        {heading}
+        {action}
+      </div>
+    ) : (
+      heading
     );
   }
 

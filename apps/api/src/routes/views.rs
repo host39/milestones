@@ -24,6 +24,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list, create))
         .routes(routes!(get, patch, delete))
+        .routes(routes!(duplicate))
 }
 
 pub(crate) fn layout(value: ViewLayoutDto) -> ViewLayout {
@@ -198,6 +199,40 @@ async fn create(
         )
         .await?;
     let location = format!("/api/v1/projects/{project_id}/views/{}", view.id());
+    Ok((StatusCode::CREATED, [(LOCATION, location)], details(&view)))
+}
+
+#[utoipa::path(
+    post, path = "/api/v1/projects/{projectId}/views/{viewId}/duplicate", tag = "views",
+    operation_id = "duplicateView",
+    security(("bearerAuth" = [])),
+    params(
+        ("projectId" = String, Path, format = "uuid"),
+        ("viewId" = String, Path, format = "uuid"),
+        ("If-Match" = String, Header, description = "Current source view ETag")
+    ),
+    responses(
+        (status = 201, description = "View duplicated", body = DetailsResponse<ViewDto>,
+            headers(("Location" = String), ("ETag" = String))),
+        (status = 400, description = "Invalid ID or If-Match", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Project or view not found", body = ErrorResponse),
+        (status = 412, description = "Stale source view revision", body = ErrorResponse),
+        (status = 422, description = "Business rule violation", body = ErrorResponse),
+        (status = 428, description = "If-Match required", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn duplicate(
+    State(state): State<AppState>,
+    caller: Caller,
+    ids: ViewIds,
+    condition: IfMatch,
+) -> Result<impl IntoResponse, HttpError> {
+    let edit = condition.edit(caller.user_id, ids.view_id);
+    let view = state.views.duplicate(ids.project_id, edit).await?;
+    let location = format!("/api/v1/projects/{}/views/{}", ids.project_id, view.id());
     Ok((StatusCode::CREATED, [(LOCATION, location)], details(&view)))
 }
 

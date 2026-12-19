@@ -51,6 +51,17 @@ final class BackupRequest {
 
     static JSObject job(Backup backup, String id, String selection) throws Exception {
         JSONObject data = new JSONObject(backup.job(id, selection)).getJSONObject("data");
+        return status(data, id);
+    }
+
+    static JSObject current(Backup backup) throws Exception {
+        JSONObject response = new JSONObject(backup.current());
+        Object data = response.get("data");
+        if (data == JSONObject.NULL) return new JSObject().put("data", JSONObject.NULL);
+        return new JSObject().put("data", status(response.getJSONObject("data"), null));
+    }
+
+    private static JSObject status(JSONObject data, String id) throws Exception {
         String actual = Server.record(text(data, "id", 36));
         String status = text(data, "status", 7);
         if ((id != null && !id.equals(actual)) || !status.matches("queued|running|ready|failed")

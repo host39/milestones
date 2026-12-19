@@ -114,6 +114,18 @@ impl PgBackupRepository {
          .ok_or_else(|| DomainError::not_found("Backup", id.to_string()))
     }
 
+    pub async fn current(&self, owner: Uuid) -> DomainResult<Option<Backup>> {
+        sqlx::query_as(
+            "SELECT id, state, artifact, size_bytes, to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date
+             FROM backup_exports WHERE owner_id = $1 AND state IN ('queued', 'running', 'ready')
+             ORDER BY requested_at DESC, id DESC LIMIT 1",
+        )
+        .bind(owner)
+        .fetch_optional(&self.0)
+        .await
+        .map_err(|err| DomainError::internal("database.backups.current.failed", err))
+    }
+
     /// Called under the scheduler's exclusive export lock. A running row here
     /// belongs to an interrupted worker. A new artifact fences late completions.
     pub async fn claim(&self, artifact: Uuid) -> sqlx::Result<Option<BackupAttempt>> {

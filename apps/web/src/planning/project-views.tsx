@@ -21,7 +21,7 @@ import { planningProjectUrl, planningViewUrl } from "@web/planning/view-path";
 import { ViewSummary } from "@web/planning/view-summary";
 import { useViewValues, type ViewValues } from "@web/planning/view-values";
 import { Roadmap } from "@web/workspace/roadmap";
-import { Plus } from "lucide-react";
+import { Link2, Plus } from "lucide-react";
 import { Navigate, NavLink, useNavigate } from "react-router-dom";
 
 type Props = {
@@ -289,7 +289,25 @@ function ProjectLayout(props: LayoutProps) {
   );
 
   function open({ row }: Row) {
-    if (!disabled && !archived) edit({ initial: row.task, dependencies: true });
+    if (!disabled && !archived) edit({ initial: row.task, dependencies: "section" });
+  }
+
+  function predecessorAction({ row }: Row) {
+    if (archived || row.task.parentTaskId !== null) return null;
+    return (
+      <button
+        type="button"
+        className="icon-button timeline-task-action"
+        disabled={disabled}
+        aria-label={`Edit predecessors for ${row.task.title}`}
+        title="Edit Predecessors"
+        onClick={() => {
+          if (writeAccess.canWrite()) edit({ initial: row.task, dependencies: "dialog" });
+        }}
+      >
+        <Link2 size={15} aria-hidden />
+      </button>
+    );
   }
 
   function openDates({ row, view }: Row) {
@@ -341,6 +359,7 @@ function ProjectLayout(props: LayoutProps) {
           disabled={archived}
           busy={disabled}
           open={open}
+          rowAction={predecessorAction}
           dates={openDates}
           edit={reschedule}
         />

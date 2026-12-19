@@ -5,10 +5,12 @@ export function Selection({
   projects,
   pages,
   prepare,
+  resume,
 }: {
   projects: { id: string; title: string; archived?: boolean }[];
   pages?: ReactNode;
   prepare: (selection: ExportRequest) => void;
+  resume: () => void;
 }) {
   const [selected, setSelected] = useState(false);
   const [ids, setIds] = useState<string[]>([]);
@@ -77,6 +79,9 @@ export function Selection({
         }
       >
         Prepare Backup
+      </button>
+      <button type="button" className="control" onClick={resume}>
+        Open Existing Backup
       </button>
     </>
   );

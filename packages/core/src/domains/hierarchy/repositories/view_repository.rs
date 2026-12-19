@@ -105,4 +105,5 @@ pub trait ViewRepository: Send + Sync {
         edit: Edit,
         change: ViewChange,
     ) -> DomainResult<ProjectView>;
+    async fn duplicate(&self, project: Uuid, edit: Edit) -> DomainResult<ProjectView>;
 }

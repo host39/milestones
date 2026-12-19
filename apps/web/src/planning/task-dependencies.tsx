@@ -9,14 +9,16 @@ type Snapshot = Awaited<ReturnType<typeof readTaskDependencies>>;
 
 type Props = {
   task: TaskDto;
-  locked: boolean;
+  locked?: boolean;
+  expanded?: boolean;
   access: PlanningWriteAccess;
   expire: () => void;
   refresh: () => Promise<unknown>;
 };
 
-export function TaskDependencies({ task, locked, access, expire, refresh }: Props) {
+export function TaskDependencies({ task, locked, expanded, access, expire, refresh }: Props) {
   const [open, setOpen] = useState(false);
+  const visible = open || expanded;
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [choice, setChoice] = useState("");
   const [error, setError] = useState("");
@@ -46,11 +48,11 @@ export function TaskDependencies({ task, locked, access, expire, refresh }: Prop
   }, [expire, task]);
 
   useEffect(() => {
-    if (open && online) {
+    if (visible && online) {
       load();
       return () => reading.current?.abort();
     }
-  }, [load, online, open]);
+  }, [load, online, visible]);
 
   function failed(failure: unknown) {
     if (unauthorized(failure)) return expire();
@@ -99,21 +101,23 @@ export function TaskDependencies({ task, locked, access, expire, refresh }: Prop
     return Promise.resolve();
   }
 
+  const fields = visible && (
+    <DependencyFields
+      snapshot={online ? snapshot : undefined}
+      choice={choice}
+      error={error}
+      disabled={Boolean(locked) || !online || busy}
+      online={online}
+      onChoice={setChoice}
+      reload={load}
+      change={change}
+    />
+  );
+  if (expanded) return <div className="dialog-form">{fields}</div>;
   return (
     <details className="dialog-form" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Dependencies</summary>
-      {open && (
-        <DependencyFields
-          snapshot={online ? snapshot : undefined}
-          choice={choice}
-          error={error}
-          disabled={locked || !online || busy}
-          online={online}
-          onChoice={setChoice}
-          reload={load}
-          change={change}
-        />
-      )}
+      {fields}
     </details>
   );
 }

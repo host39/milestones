@@ -60,6 +60,7 @@ type Command =
   | "stop"
   | "backup_start"
   | "backup_status"
+  | "backup_current"
   | "backup_save"
   | "backup_preview"
   | "backup_merge"
@@ -485,6 +486,21 @@ export async function prepareBackup(
       selection: exportRequestSchema.parse(selection),
     })
   );
+  return waitForBackup({ origin, owner }, started, signal);
+}
+
+export async function resumeBackup({ origin, owner }: Account, signal: AbortSignal) {
+  const result = z
+    .strictObject({ data: backupSchema.nullable() })
+    .parse(await invoke("plugin:reader|backup_current", { origin, owner }));
+  return waitForBackup({ origin, owner }, result.data, signal);
+}
+
+function waitForBackup(
+  { origin, owner }: Pick<Account, "origin" | "owner">,
+  started: BackupDto | null,
+  signal: AbortSignal
+) {
   return awaitBackup(signal, started, async (id) =>
     backupSchema.parse(await invoke("plugin:reader|backup_status", { origin, owner, id }))
   );

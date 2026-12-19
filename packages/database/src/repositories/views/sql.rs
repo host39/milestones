@@ -63,6 +63,16 @@ impl PgViewRepository {
 pub(crate) const TOTAL: &str = concat!("SELECT COUNT(*)", live!(), "HAVING", parent!());
 pub(crate) const LAST: &str = concat!("SELECT MAX(v.sort_order)", live!());
 
+pub(super) const COPY_TASK_ORDER: &str =
+    "INSERT INTO view_task_order (owner_id, project_id, view_id, task_id, rank)
+     SELECT owner_id, project_id, $4, task_id, rank FROM view_task_order
+     WHERE owner_id = $1 AND project_id = $2 AND view_id = $3";
+
+pub(super) const COPY_WIP_LIMITS: &str =
+    "INSERT INTO board_wip_limits (owner_id, project_id, view_id, lane_id, lane_kind, max_items)
+     SELECT owner_id, project_id, $4, lane_id, lane_kind, max_items FROM board_wip_limits
+     WHERE owner_id = $1 AND project_id = $2 AND view_id = $3";
+
 pub(crate) const INSERT_RECORD: &str =
     "INSERT INTO records (id, owner_id, kind, created_at, updated_at)
      VALUES ($1, $2, 'project_view', $3, $3)";

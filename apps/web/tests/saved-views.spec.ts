@@ -150,6 +150,43 @@ test("opens the initial project layout at its saved view URL", async ({ page }) 
   await expect(page.getByRole("link", { name: "Board" })).toHaveAttribute("aria-current", "page");
 });
 
+test("copies a saved view into a new tab and protects an unsaved draft", async ({ page }) => {
+  const server = await setup(page);
+  const source = server.views[0];
+  source.filter = "is:open";
+  source.tableGrouping = "priority";
+  source.sort = [{ field: "priority", direction: "desc" }];
+  await page.route(`${path}/views/${source.id}/duplicate`, (route) => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().headers()["if-match"]).toBe(`"${source.revision}"`);
+    expect(route.request().postData()).toBeNull();
+    const copy: ViewDto = {
+      ...source,
+      id: newViewId,
+      title: "Table Copy",
+      order: 3,
+    };
+    server.views.push(copy);
+    return route.fulfill({ status: 201, json: { data: copy }, headers: { ETag: '"1"' } });
+  });
+  await page.goto(viewUrl(source.id));
+  await page.getByRole("button", { name: "Edit View" }).click();
+  const editor = page.getByRole("dialog", { name: "Edit View" });
+  const duplicate = editor.getByRole("button", { name: "Duplicate View" });
+  await editor.getByLabel("View Name").fill("Draft");
+  await expect(duplicate).toBeDisabled();
+  await editor.getByLabel("View Name").fill("Table");
+  await duplicate.click();
+  await expect(page).toHaveURL(new RegExp(`${viewUrl(newViewId)}$`));
+  await expect(page.getByRole("link", { name: "Table Copy" })).toHaveAttribute(
+    "aria-current",
+    "page"
+  );
+  await page.getByRole("button", { name: "Edit View" }).click();
+  await expect(editor.getByLabel("Default Task Filter")).toHaveValue("is:open");
+  await expect(editor.getByLabel("Default Row Grouping")).toHaveValue("priority");
+});
+
 test("creates, changes, discards and deletes saved views by ID", async ({ page }) => {
   const server = await setup(page);
   await page.goto(bare);

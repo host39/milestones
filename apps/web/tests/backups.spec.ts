@@ -132,6 +132,32 @@ test("prepares selected projects, waits for readiness and downloads the ZIP", as
   expect(await readFile(await saved.path())).toEqual(zip);
 });
 
+test("reopens a running export after stopping without starting another job", async ({ page }) => {
+  let starts = 0;
+  const started = { ...ready, status: "queued", sizeBytes: null };
+  await page.route(root, (route) => {
+    check(route);
+    starts++;
+    return route.fulfill({ status: 202, json: { data: started } });
+  });
+  await page.route(`${root}/current`, (route) => {
+    check(route, "GET");
+    return route.fulfill({ json: { data: started } });
+  });
+  await page.route(`${root}/${ready.id}`, (route) => {
+    check(route, "GET");
+    return route.fulfill({ json: { data: ready } });
+  });
+  await button(page, "Download Backup").click();
+  await button(page, "Prepare Backup").click();
+  await expect.poll(() => starts).toBe(1);
+  await button(page, "Stop Waiting").click();
+  await button(page, "Download Backup").click();
+  await button(page, "Open Existing Backup").click();
+  await expect(button(page, "Download ZIP")).toBeVisible();
+  expect(starts).toBe(1);
+});
+
 test("streams an encrypted download only after matching passwords", async ({ page }) => {
   await page.evaluate(() => {
     Object.defineProperty(window, "showSaveFilePicker", {

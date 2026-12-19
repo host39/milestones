@@ -575,4 +575,38 @@ impl ViewRepository for PgViewRepository {
         tx.commit().await.map_err(write_error)?;
         Ok(view)
     }
+
+    async fn duplicate(&self, project: Uuid, edit: Edit) -> DomainResult<ProjectView> {
+        let (mut tx, parent) = self.begin(edit.owner, project).await?;
+        let source = sqlx::query_as::<_, ViewRow>(Self::GET)
+            .bind(edit.owner)
+            .bind(project)
+            .bind(edit.id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(write_error)?
+            .ok_or_else(|| DomainError::not_found("View", edit.id.to_string()))?;
+        let last = sqlx::query_scalar::<_, i64>(sql::LAST)
+            .bind(edit.owner)
+            .bind(project)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(write_error)?;
+        let view = ProjectView::try_from(source)?.duplicate(&parent, edit, order(last)?)?;
+        tx.insert_view(&view).await?;
+        Self::replace_visible_fields(&mut tx, &view).await?;
+        for copy in [sql::COPY_TASK_ORDER, sql::COPY_WIP_LIMITS] {
+            sqlx::query(copy)
+                .bind(edit.owner)
+                .bind(project)
+                .bind(edit.id)
+                .bind(view.id())
+                .execute(&mut *tx)
+                .await
+                .map_err(write_error)?;
+        }
+        Self::advance(&mut tx, &parent, edit).await?;
+        tx.commit().await.map_err(write_error)?;
+        Ok(view)
+    }
 }

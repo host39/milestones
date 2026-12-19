@@ -550,6 +550,17 @@ export async function deleteView(view: ViewVersion, signal?: AbortSignal) {
   await planningResponse(viewPath(view), { method: "DELETE", ifMatch: viewETag(view), signal });
 }
 
+export async function duplicateView(view: ViewVersion, signal?: AbortSignal) {
+  const response = await planningResponse(`${viewPath(view)}/duplicate`, {
+    method: "POST",
+    ifMatch: viewETag(view),
+    signal,
+  });
+  const copy = await readView(response, view.projectId);
+  if (copy.id === view.id) throw new PlanningDataError();
+  return copy;
+}
+
 export async function moveViewTask(
   view: ViewVersion,
   taskId: string,

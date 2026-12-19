@@ -2540,6 +2540,24 @@ test.describe("Android backups", () => {
     await expect(page.getByText("Download ZIP")).toHaveCount(0);
   });
 
+  test("resumes an existing export through the verified native account", async ({ page }) => {
+    const calls: unknown[] = [];
+    await open(page, "Download", (name, args) => {
+      calls.push([name, args]);
+      if (name === "current") return { data: { ...job, status: "running", sizeBytes: null } };
+      if (name === "status") return job;
+      return {};
+    });
+    await page.getByRole("button", { name: "Open Existing Backup" }).tap();
+    await page.getByRole("button", { name: "Download ZIP" }).tap();
+    await expect(page.getByText("Backup saved.")).toBeVisible();
+    expect(calls).toEqual([
+      ["current", scope],
+      ["status", { ...scope, id: job.id }],
+      ["save", { ...scope, id: job.id, sizeBytes: job.sizeBytes }],
+    ]);
+  });
+
   test("waits for foreground verification and confirmation before merging the exact preview", async ({
     page,
   }) => {
