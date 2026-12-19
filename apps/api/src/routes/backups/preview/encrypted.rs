@@ -24,7 +24,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use crate::backup::{self, MAX_BYTES, PreviewError};
+use crate::backup::{MAX_BYTES, PreviewError};
 use crate::config::AppState;
 use crate::routes::backups::{exporter, preview, protected};
 use crate::storage::backups::Exporter;
@@ -217,7 +217,7 @@ fn decrypt(
     }
 }
 
-/// Verify a binary age passphrase backup and preview its ZIP. Nothing is imported.
+/// Validate a binary age passphrase backup for additive restore. Nothing is imported.
 /// Send one password and one file. Accepts scrypt work factors up to 18.
 #[utoipa::path(
     post, path = "/api/v1/backups/preview/encrypted", tag = "backups", operation_id = "previewEncryptedBackup",
@@ -231,6 +231,7 @@ fn decrypt(
         (status = 408, description = "Upload timeout", body = ErrorResponse),
         (status = 413, description = "Backup exceeds preview limits", body = ErrorResponse),
         (status = 415, description = "Expected multipart/form-data", body = ErrorResponse),
+        (status = 422, description = "Unsupported backup content", body = ErrorResponse),
         (status = 429, description = "Backup processing busy", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse),
         (status = 503, description = "Storage disabled", body = ErrorResponse)
@@ -238,14 +239,13 @@ fn decrypt(
 )]
 async fn encrypted(
     State(state): State<AppState>,
-    _caller: Caller,
+    caller: Caller,
     RawQuery(query): RawQuery,
     request: Request,
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let exporter = exporter(&state, query)?;
     let input = authenticated(exporter, request).await?;
-    let (counts, _permit) = preview::verify(input, backup::preview).await?;
-    Ok(preview::summary(counts))
+    preview::preflight(input, caller.user_id, state.config.attachment_max_bytes).await
 }
 
 /// Add a binary age passphrase backup without replacing existing records.

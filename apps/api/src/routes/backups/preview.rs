@@ -16,6 +16,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::OwnedSemaphorePermit;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
+use uuid::Uuid;
 
 use crate::backup::{self, MAX_BYTES, PreviewError};
 use crate::config::{AppConfig, AppState};
@@ -119,7 +120,7 @@ async fn receive(exporter: &Exporter, request: Request) -> Result<File, HttpErro
     Ok(reader)
 }
 
-/// Verify an unencrypted ZIP and return its counts. Nothing is imported.
+/// Validate an unencrypted ZIP for additive restore and return its counts. Nothing is imported.
 #[utoipa::path(
     post, path = "/api/v1/backups/preview", tag = "backups", operation_id = "previewBackup",
     security(("bearerAuth" = [])),
@@ -132,6 +133,7 @@ async fn receive(exporter: &Exporter, request: Request) -> Result<File, HttpErro
         (status = 408, description = "Upload timeout", body = ErrorResponse),
         (status = 413, description = "Backup exceeds size limits", body = ErrorResponse),
         (status = 415, description = "Expected application/zip", body = ErrorResponse),
+        (status = 422, description = "Unsupported backup content", body = ErrorResponse),
         (status = 429, description = "Preview already in progress", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse),
         (status = 503, description = "Storage disabled", body = ErrorResponse)
@@ -139,14 +141,13 @@ async fn receive(exporter: &Exporter, request: Request) -> Result<File, HttpErro
 )]
 async fn preview(
     State(state): State<AppState>,
-    _caller: Caller,
+    caller: Caller,
     RawQuery(query): RawQuery,
     request: Request,
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let exporter = exporter(&state, query)?;
     let input = plain(exporter, request).await?;
-    let (result, _permit) = verify(input, backup::preview).await?;
-    Ok(summary(result))
+    preflight(input, caller.user_id, state.config.attachment_max_bytes).await
 }
 
 /// Add an unencrypted backup without replacing any existing record.
@@ -192,6 +193,24 @@ async fn merge(
 struct Upload {
     file: File,
     permit: OwnedSemaphorePermit,
+}
+
+async fn preflight(
+    input: Upload,
+    owner: Uuid,
+    file_limit: u64,
+) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
+    let (result, _permit) = verify(input, move |file| {
+        let (counts, _) = backup::merge::plan(file, owner, |_, size| {
+            if size > file_limit {
+                return Err(PreviewError::Limit);
+            }
+            Ok(None)
+        })?;
+        Ok(counts)
+    })
+    .await?;
+    Ok(summary(result))
 }
 
 async fn plain(exporter: &Exporter, request: Request) -> Result<Upload, HttpError> {
