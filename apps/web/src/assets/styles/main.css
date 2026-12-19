@@ -365,7 +365,7 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .board-move label { display: grid; gap: 0.3rem; }
 .drag-preview { position: fixed; z-index: 15; pointer-events: none; transform: translate(12px, 12px); border: 1px solid var(--ms-accent); border-radius: 8px; padding: 0.38rem 0.65rem; background: var(--ms-surface); color: var(--ms-fg); box-shadow: var(--shadow); }
 .timeline-bar { padding: 0; }
-.timeline-bar[data-moving="true"] { outline: 2px solid var(--ms-accent); outline-offset: 1px; }
+.timeline-bar:is([data-moving="true"], [data-dependency-target="true"]) { outline: 2px solid var(--ms-accent); outline-offset: 1px; }
 .timeline-move { width: 100%; height: 100%; border-radius: inherit; cursor: grab; touch-action: none; display: flex; justify-content: center; align-items: center; }
 .timeline-resize { position: absolute; top: 0; bottom: 0; width: min(22%, 0.52rem); min-width: 2px; cursor: ew-resize; touch-action: none; background: transparent; border-radius: 2px; }
 .timeline-resize.start { left: 0; }

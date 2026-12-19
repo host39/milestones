@@ -22,6 +22,7 @@ export type TaskEdit = {
   initial: TaskDto;
   roadmap?: { view: ViewDto; dates: Pick<RoadmapTaskDto, "start" | "end"> };
   dependencies?: "section" | "dialog";
+  predecessorId?: string;
   failure?: { changes: Partial<Draft>; error: unknown };
 };
 
@@ -388,6 +389,7 @@ export function TaskEditor(props: Props) {
       <Modal title={`Predecessors for ${initial.title}`} variant="small-dialog" close={close}>
         <TaskDependencies
           task={initial}
+          predecessorId={props.predecessorId}
           locked={project?.id !== initial.projectId || project.archived}
           expanded
           access={writeAccess}

@@ -1576,6 +1576,7 @@ test("edits predecessors from the Roadmap and refreshes the arrows", async ({ pa
   };
   let added = false;
   let reject = true;
+  let attempts = 0;
   await page.route(`${projectPath}/views/${viewIds.roadmap}/roadmap-tasks?*`, (route) =>
     route.fulfill({
       ...list([predecessor, scheduled].map((task) => ({ task, start: task.start, end: task.end }))),
@@ -1589,6 +1590,7 @@ test("edits predecessors from the Roadmap and refreshes the arrows", async ({ pa
     route.fulfill(list(added ? [edge] : []))
   );
   await page.route("**/web/api/v1/dependencies", (route) => {
+    attempts++;
     const request = route.request();
     expect(request.method()).toBe("POST");
     expect(request.headers()["x-milestones-csrf"]).toBe("1");
@@ -1611,7 +1613,8 @@ test("edits predecessors from the Roadmap and refreshes the arrows", async ({ pa
   await page.goto(roadmap);
   const bar = page.getByRole("button", { name: /^Open Book train/ });
   const arrows = page.locator(".timeline-links path[marker-end]");
-  await button(page, `Edit predecessors for ${scheduled.title}`).press("Enter");
+  const handle = button(page, `Edit predecessors for ${scheduled.title}`);
+  await handle.press("Enter");
   const picker = page.getByRole("dialog", { name: `Predecessors for ${scheduled.title}` });
   await picker
     .getByRole("combobox", { name: "Predecessor", exact: true })
@@ -1620,6 +1623,19 @@ test("edits predecessors from the Roadmap and refreshes the arrows", async ({ pa
   await add.click();
   await expect(picker.getByRole("alert")).toContainText("duplicate or a cycle");
   await expect(arrows).toHaveCount(0);
+  await picker.getByRole("button", { name: `Close Predecessors for ${scheduled.title}` }).click();
+
+  const source = await bounds(handle);
+  const target = await bounds(page.getByRole("button", { name: /^Open Prepare Travel/ }));
+  await page.mouse.move(source.x, source.y);
+  await page.mouse.down();
+  await page.mouse.move(target.x, target.y, { steps: 8 });
+  await expect(page.locator("[data-dependency-target=true]")).toHaveCount(1);
+  await page.mouse.up();
+  await expect(picker.getByRole("combobox", { name: "Predecessor", exact: true })).toHaveValue(
+    predecessor.id
+  );
+  expect(attempts).toBe(1);
   reject = false;
   await add.click();
   await expect(picker.getByRole("list", { name: "Predecessors" })).toContainText(predecessor.title);
