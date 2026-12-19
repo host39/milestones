@@ -3,13 +3,14 @@
 //! project through commit so a cascade cannot miss a child.
 
 mod row;
+mod sharing;
 mod sql;
 
 use async_trait::async_trait;
 use milestones_core::{
     Activity, DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts,
     ProjectFilter, ProjectHeader, ProjectPredicate, ProjectRepository, ProjectScope, ProjectStatus,
-    ProjectView, ViewLayout, WeightedProgress,
+    ProjectView, SharedProject, ViewLayout, WeightedProgress,
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
@@ -220,6 +221,18 @@ impl ProjectRepository for PgProjectRepository {
             .await
             .map_err(|err| DomainError::internal("database.projects.get.failed", err))?;
         row.map(ProjectHeader::try_from).transpose()
+    }
+
+    async fn shared(&self, reader: Uuid, id: Uuid) -> DomainResult<Option<SharedProject>> {
+        self.share_summary(reader, id).await
+    }
+
+    async fn grant_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()> {
+        self.grant_reader(owner, project, reader).await
+    }
+
+    async fn revoke_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()> {
+        self.revoke_reader(owner, project, reader).await
     }
 
     async fn activity(

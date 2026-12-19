@@ -7,7 +7,8 @@ use crate::domains::hierarchy::services::instant;
 use crate::{
     Activity, DomainError, DomainResult, Edit, Goal, GoalService, PaginatedResult,
     PaginationOptions, Presentation, ProjectCounts, ProjectFields, ProjectFilter, ProjectHeader,
-    ProjectRepository, ProjectScope, ProjectStatus, Record, Schedule, ViewLayout, WeightedProgress,
+    ProjectRepository, ProjectScope, ProjectStatus, Record, Schedule, SharedProject, ViewLayout,
+    WeightedProgress,
 };
 
 /// An omitted field is retained. Explicitly clear a link, color or date with Some(None).
@@ -97,6 +98,33 @@ impl ProjectService {
             .get(owner, id)
             .await?
             .ok_or_else(|| DomainError::not_found("Project", id.to_string()))
+    }
+
+    pub async fn shared(&self, reader: Uuid, id: Uuid) -> DomainResult<SharedProject> {
+        self.projects
+            .shared(reader, id)
+            .await?
+            .ok_or_else(|| DomainError::not_found("Project", id.to_string()))
+    }
+
+    /// Check ownership before looking up a recipient in the account provider.
+    pub async fn check_reader(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()> {
+        let owned = self.get(owner, project).await?;
+        if owned.fields().archived {
+            return Err(DomainError::not_found("Project", project.to_string()));
+        }
+        if owner == reader {
+            return Err(DomainError::validation("Choose another account.").with_field("readerId"));
+        }
+        Ok(())
+    }
+
+    pub async fn grant_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()> {
+        self.projects.grant_read(owner, project, reader).await
+    }
+
+    pub async fn revoke_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()> {
+        self.projects.revoke_read(owner, project, reader).await
     }
 
     pub async fn activity(

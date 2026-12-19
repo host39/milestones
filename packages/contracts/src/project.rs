@@ -42,6 +42,22 @@ pub struct ProjectDto {
     pub updated_at: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SharedProjectDto {
+    #[schema(format = "uuid")]
+    pub id: String,
+    #[schema(min_length = 1, max_length = 160)]
+    pub title: String,
+    pub description: String,
+    pub status: ProjectStatusDto,
+    #[schema(required, format = Date)]
+    pub start: Option<String>,
+    #[schema(required, format = Date)]
+    pub end: Option<String>,
+}
+
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, optional_fields))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
