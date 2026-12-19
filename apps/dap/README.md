@@ -22,9 +22,32 @@ sudo apt-get install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2
 | `make native-check` | rustfmt, Clippy, and the tests of every Tauri app and `packages/native` |
 | `make desktop` | Builds the `.deb` and the AppImage into `packages/native/target/release/bundle/` |
 
-## Talking to the API
+## Install on Linux
 
-The web build calls `PUBLIC_API_URL` (`apps/web/.env.example`). Add that origin to `connect-src` in `tauri.conf.json`, and allow the app's origin in the API's `CORS_ALLOWED_ORIGINS` (`tauri.localhost`; [docs/env.md](../../docs/env.md)).
+Run **Desktop and mobile apps** from GitHub Actions with **linux** selected. The `linux`
+artifact contains an Ubuntu 22.04-compatible `.deb` and AppImage. The job installs the Debian
+package, checks its launcher entry and icons, and launches both formats on Ubuntu 22.04.
+
+Install the Debian package with `sudo apt install ./Milestones_*.deb`. For the AppImage, make
+the file executable and launch it. If FUSE is unavailable, launch it with
+`APPIMAGE_EXTRACT_AND_RUN=1`.
+
+## Connect to Your Server
+
+Use the HTTPS origin where the Milestones Web UI is deployed. Save it in the desktop app's
+per-user configuration and relaunch Milestones.
+
+```sh
+config="${XDG_CONFIG_HOME:-$HOME/.config}/app.milestones"
+mkdir -p "$config"
+printf '%s\n' 'https://milestones.example.com' > "$config/server"
+```
+
+The address is an origin with an optional port. Without a saved address, Milestones opens
+the bundled sample workspace. For a connected server, the app uses the hosted Web UI and its
+same-origin RSAuth session. Changing the server requires restarting the app. Use **Reload**
+(Ctrl+R) after a connection interruption. Upgrading the package leaves the per-user configuration
+and webview profile in place.
 
 ## Signing
 

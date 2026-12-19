@@ -11,7 +11,9 @@ const WorkspacePage = lazy(async () => ({
 }));
 
 export function AppRouter() {
-  if ((globalThis as { isTauri?: boolean }).isTauri !== true) {
+  // A connected Linux app loads the trusted HTTPS deployment and uses its same-origin session.
+  const hosted = globalThis.location?.protocol === "https:";
+  if (hosted || (globalThis as { isTauri?: boolean }).isTauri !== true) {
     return (
       <>
         <Session />
