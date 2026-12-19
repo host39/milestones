@@ -693,8 +693,16 @@ export async function getTask(task: TaskScope, signal?: AbortSignal, owner?: str
   return readTask(response, task, task.id);
 }
 
-export async function listSubtasks(parent: TaskScope, page: Page, signal?: AbortSignal) {
-  const response = await planningResponse(`${subtaskPath(parent)}?${pageQuery(page)}`, { signal });
+export async function listSubtasks(
+  parent: TaskScope,
+  page: Page,
+  signal?: AbortSignal,
+  owner?: string
+) {
+  const response = await planningResponse(`${subtaskPath(parent)}?${pageQuery(page)}`, {
+    signal,
+    owner,
+  });
   return decode(response, taskList);
 }
 

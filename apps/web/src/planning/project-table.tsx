@@ -6,6 +6,7 @@ import {
   type InlineFields,
 } from "@web/planning/inline-fields";
 import { taskPriority, taskStatus } from "@web/planning/lists";
+import { SubtaskRows, useSubtaskRows } from "@web/planning/subtasks";
 import { type BulkAccess, TaskBulkEditor, useTaskSelection } from "@web/planning/task-bulk-editor";
 import { type MoveSource, type OrderProps, useTaskOrder } from "@web/planning/task-order";
 import { ViewFieldValue, type ViewValues } from "@web/planning/view-values";
@@ -37,7 +38,12 @@ function groupTasks(tasks: TaskDto[], field: AggregateGrouping) {
 }
 
 type Props = Omit<OrderProps, "refresh"> &
-  BulkAccess & { inline: InlineFields; projection: ViewValues };
+  BulkAccess & {
+    inline: InlineFields;
+    projection: ViewValues;
+    owner: string;
+    expire: () => void;
+  };
 
 function targetAt(
   table: HTMLElement | null,
@@ -47,10 +53,12 @@ function targetAt(
   const row = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-task-row]");
   if (!row || !table?.contains(row) || row.dataset.taskRow === item.task.id) return;
   const box = row.getBoundingClientRect();
+  const adjacent = row.nextElementSibling;
+  const next = adjacent?.matches(".table-subtasks") ? adjacent.nextElementSibling : adjacent;
   const before =
     y < box.top + box.height / 2
       ? row.dataset.taskRow
-      : (row.nextElementSibling?.getAttribute("data-task-row") ?? undefined);
+      : (next?.getAttribute("data-task-row") ?? undefined);
   if (before !== item.task.id) return { before };
 }
 
@@ -62,6 +70,7 @@ export function ProjectTable(props: Props) {
   const table = useRef<HTMLElement>(null);
   const [preview, setPreview] = useState<Preview>();
   const [menu, setMenu] = useState<string>();
+  const [expanded, setExpanded] = useState<string>();
   const { groupBy, updateGroup } = useGrouping(view.tableGrouping);
   const locked = Boolean(preview ?? inline.session ?? busy);
   const selection = useTaskSelection(props, locked);
@@ -95,13 +104,41 @@ export function ProjectTable(props: Props) {
     });
   }
 
-  function renderRow(task: TaskDto, index: number) {
+  function rowGrip(task: TaskDto, index: number) {
+    if (!movable) return null;
+    return (
+      <button
+        type="button"
+        className="icon-button row-grip"
+        data-row-grip={task.id}
+        aria-label={`Move ${task.title}`}
+        aria-keyshortcuts="ArrowUp ArrowDown"
+        aria-description={`Row ${index + 1} of ${tasks.length}. Use up or down arrows to move.`}
+        aria-expanded={!busy && menu === task.id}
+        aria-disabled={busy || undefined}
+        title="Drag or use the up and down arrow keys"
+        {...drag({ task, tasks, view })}
+        onClick={() => {
+          if (!busy) setMenu(menu === task.id ? undefined : task.id);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") setMenu(undefined);
+          if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+          event.preventDefault();
+          if (!event.repeat) void step(index, event.key === "ArrowUp" ? -1 : 1);
+        }}
+      >
+        <GripVertical size={16} aria-hidden />
+      </button>
+    );
+  }
+
+  function renderTask(task: TaskDto, index: number, disclosure: ReactNode) {
     const check = selection.check(task);
     const row = values?.get(task.id);
     return (
       <div
         className="dashboard-row"
-        key={task.id}
         data-task-row={task.id}
         data-view-task={watch ? task.id : undefined}
         ref={watch}
@@ -116,31 +153,8 @@ export function ProjectTable(props: Props) {
               <input type="checkbox" aria-label={`Select ${task.title}`} {...check} />
             </label>
           )}
-          {movable && (
-            <button
-              type="button"
-              className="icon-button row-grip"
-              data-row-grip={task.id}
-              aria-label={`Move ${task.title}`}
-              aria-keyshortcuts="ArrowUp ArrowDown"
-              aria-description={`Row ${index + 1} of ${tasks.length}. Use up or down arrows to move.`}
-              aria-expanded={!busy && menu === task.id}
-              aria-disabled={busy || undefined}
-              title="Drag or use the up and down arrow keys"
-              {...drag({ task, tasks, view })}
-              onClick={() => {
-                if (!busy) setMenu(menu === task.id ? undefined : task.id);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") setMenu(undefined);
-                if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-                event.preventDefault();
-                if (!event.repeat) void step(index, event.key === "ArrowUp" ? -1 : 1);
-              }}
-            >
-              <GripVertical size={16} aria-hidden />
-            </button>
-          )}
+          {rowGrip(task, index)}
+          {disclosure}
           {!editable ? (
             <strong>{task.title}</strong>
           ) : (
@@ -165,6 +179,29 @@ export function ProjectTable(props: Props) {
         {fieldCells(fields, row)}
         {inline.session?.task.id === task.id && <InlineFieldEditor editor={inline} />}
       </div>
+    );
+  }
+
+  function renderRow(task: TaskDto, index: number) {
+    const showSubtasks = !selecting && expanded === task.id;
+    const subtaskId = `table-subtasks-${task.id}`;
+    const disclosure = (
+      <button
+        className="icon-button table-subtask-toggle"
+        type="button"
+        aria-label={`${showSubtasks ? "Collapse" : "Expand"} subtasks for ${task.title}`}
+        aria-expanded={showSubtasks}
+        aria-controls={showSubtasks ? subtaskId : undefined}
+        onClick={() => setExpanded(showSubtasks ? undefined : task.id)}
+      >
+        <ChevronDown size={15} aria-hidden />
+      </button>
+    );
+    return (
+      <Fragment key={task.id}>
+        {renderTask(task, index, !selecting && disclosure)}
+        {showSubtasks && <TableSubtasks id={subtaskId} parent={task} props={props} />}
+      </Fragment>
     );
   }
 
@@ -237,6 +274,25 @@ export function ProjectTable(props: Props) {
         </div>
       )}
     </>
+  );
+}
+
+function TableSubtasks({ id, parent, props }: { id: string; parent: TaskDto; props: Props }) {
+  const { owner, expire, writeAccess, archived, disabled, edit } = props;
+  const online = !writeAccess.availability;
+  const { rows, retry } = useSubtaskRows({ parent, online, open: true, expire, owner });
+  return (
+    <div className="table-subtasks" id={id}>
+      <SubtaskRows
+        rows={rows}
+        retry={retry}
+        online={online}
+        disabled={archived || disabled}
+        edit={(task) => {
+          if (writeAccess.canWrite()) edit({ initial: task });
+        }}
+      />
+    </div>
   );
 }
 

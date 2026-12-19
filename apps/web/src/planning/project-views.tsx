@@ -479,6 +479,8 @@ function ProjectLayout(props: LayoutProps) {
       <ValuesNotice failed={projection.failed} refresh={refresh} />
       <ProjectTable
         key={JSON.stringify([archived, filter])}
+        owner={owner}
+        expire={expire}
         writeAccess={writeAccess}
         changeTasks={changeTasks}
         view={view}

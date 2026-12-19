@@ -90,8 +90,8 @@ async function collect<T extends { id: string }>(read: ReadPage<T>, signal: Abor
   return [...rows.values()];
 }
 
-export async function readSubtasks(parent: TaskDto, signal: AbortSignal) {
-  const tasks = await collect((page, signal) => listSubtasks(parent, page, signal), signal);
+export async function readSubtasks(parent: TaskDto, signal: AbortSignal, owner?: string) {
+  const tasks = await collect((page, signal) => listSubtasks(parent, page, signal, owner), signal);
   if (
     tasks.some(
       (task) =>
