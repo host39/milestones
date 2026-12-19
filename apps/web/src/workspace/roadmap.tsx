@@ -140,6 +140,7 @@ type Props<T> = {
   label?: (task: T) => ReactNode;
   rowAction?: (task: T) => ReactNode;
   predecessorTarget?: string;
+  scheduleAction?: ReactNode;
 };
 
 export function Roadmap<T extends TimelineTask>({
@@ -152,6 +153,7 @@ export function Roadmap<T extends TimelineTask>({
   label,
   rowAction,
   predecessorTarget,
+  scheduleAction,
   disabled,
   busy,
   printTitle,
@@ -371,6 +373,7 @@ export function Roadmap<T extends TimelineTask>({
             {conflicts} dependency {conflicts === 1 ? "conflict" : "conflicts"}
           </span>
         )}
+        {scheduleAction}
       </div>
       <div className="timeline-scroll" ref={scroll}>
         <div className="timeline">

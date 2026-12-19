@@ -1,5 +1,5 @@
 import type { ProjectDto, RoadmapTaskDto, TaskDto, ViewDto } from "@milestones/contracts";
-import type { ApiError } from "@web/api/errors";
+import { ApiError } from "@web/api/errors";
 import { BoardLimits } from "@web/planning/board-limits";
 import type { PlanningWriteAccess } from "@web/planning/connection";
 import { CustomFields } from "@web/planning/custom-fields";
@@ -74,6 +74,15 @@ function timelineRow(row: RoadmapTaskDto, view: ViewDto, dependencies?: string[]
 }
 
 type Row = ReturnType<typeof timelineRow>;
+
+function rescheduledDates({ row, view, start, due }: Row) {
+  const dates = { start: start || null, end: due || null };
+  if (view.roadmapStartFieldId && view.roadmapStartFieldId === view.roadmapEndFieldId) {
+    const moved = dates.start !== row.start ? dates.start : dates.end;
+    return { start: moved, end: moved };
+  }
+  return dates;
+}
 
 export function ProjectViews({
   owner,
@@ -303,6 +312,12 @@ function ProjectLayout(props: LayoutProps) {
     <InlineFieldEditor editor={inline} />
   );
   const [predecessorTarget, setPredecessorTarget] = useState<string>();
+  const [undoDates, setUndoDates] = useState<{
+    task: TaskDto;
+    view: ViewDto;
+    previous: Pick<RoadmapTaskDto, "start" | "end">;
+  }>();
+  const [scheduleNotice, setScheduleNotice] = useState("");
   const { handlers: dependencyDrag } = usePointerDrag<Row>({
     preview(task, point) {
       setPredecessorTarget(predecessorAt(task, point));
@@ -351,25 +366,70 @@ function ProjectLayout(props: LayoutProps) {
       edit({ initial: row.task, roadmap: { view, dates: { start: row.start, end: row.end } } });
   }
 
-  async function reschedule({ row, view, start, due }: Row) {
-    const dates = { start: start || null, end: due || null };
-    if (view.roadmapStartFieldId && view.roadmapStartFieldId === view.roadmapEndFieldId) {
-      const moved = dates.start !== row.start ? dates.start : dates.end;
-      dates.start = moved;
-      dates.end = moved;
-    }
+  async function reschedule(item: Row) {
+    const { row, view } = item;
+    const dates = rescheduledDates(item);
     const changes = {
       ...(dates.start !== row.start && { start: dates.start }),
       ...(dates.end !== row.end && { end: dates.end }),
     };
     if (!Object.keys(changes).length) return;
-    const failed = await changeRoadmapDates(view, row.task, dates);
-    if (failed)
+    setScheduleNotice("");
+    const result = await changeRoadmapDates(view, row.task, dates);
+    if (!result) return;
+    if ("error" in result) {
       edit({
         initial: row.task,
         roadmap: { view, dates: { start: row.start, end: row.end } },
-        failure: { changes, error: failed.error },
+        failure: { changes, error: result.error },
       });
+      return;
+    }
+    const { saved } = result;
+    if (saved.taskRevision !== row.task.revision) {
+      setUndoDates({
+        view,
+        task: { ...row.task, revision: saved.taskRevision },
+        previous: { start: row.start, end: row.end },
+      });
+    }
+  }
+
+  async function undoSchedule() {
+    if (!undoDates || disabled || archived || !writeAccess.canWrite()) return;
+    const { task, previous, view: baseline } = undoDates;
+    setUndoDates(undefined);
+    if (view.revision !== baseline.revision || view.id !== baseline.id) {
+      setScheduleNotice("The saved view changed. Review its current dates.");
+      return;
+    }
+    const result = await changeRoadmapDates(baseline, task, previous);
+    if (result && "saved" in result) {
+      setScheduleNotice("Previous dates restored.");
+      return;
+    }
+    const error = result && "error" in result ? result.error : undefined;
+    setScheduleNotice(
+      error instanceof ApiError && [409, 412].includes(error.status)
+        ? "The task or view changed. Review the current dates."
+        : "Couldn’t confirm undo. Check the current dates."
+    );
+    void refresh();
+  }
+
+  function scheduleAction() {
+    if (undoDates?.view.id === view.id && !archived)
+      return (
+        <button
+          type="button"
+          className="control"
+          disabled={disabled}
+          onClick={() => void undoSchedule()}
+        >
+          Undo Schedule Change
+        </button>
+      );
+    if (scheduleNotice) return <span role="status">{scheduleNotice}</span>;
   }
 
   if (filtered && !tasks.length && view.layout !== "board") {
@@ -377,6 +437,7 @@ function ProjectLayout(props: LayoutProps) {
       <>
         {detached}
         <p className="empty">No tasks match this filter.</p>
+        {view.layout === "roadmap" && scheduleAction()}
       </>
     );
   }
@@ -397,6 +458,7 @@ function ProjectLayout(props: LayoutProps) {
           open={open}
           rowAction={predecessorAction}
           predecessorTarget={predecessorTarget}
+          scheduleAction={scheduleAction()}
           dates={openDates}
           edit={reschedule}
         />
