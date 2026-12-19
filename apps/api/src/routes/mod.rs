@@ -56,6 +56,7 @@ pub fn router(auth: &RsAuth, shutdown: watch::Sender<bool>) -> OpenApiRouter<App
     // utoipa fills `info.license` from the workspace `license` in Cargo.toml.
     OpenApiRouter::with_openapi(ApiDoc::openapi())
         .merge(health::router())
+        .merge(taskies::capability_router().route_layer(map_response(private)))
         .merge(
             jobs::router()
                 .merge(audit::router())

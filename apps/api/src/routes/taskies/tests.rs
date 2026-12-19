@@ -5,7 +5,7 @@ use axum::http::{HeaderValue, Request};
 use axum::response::IntoResponse;
 use milestones_core::AppLinks;
 
-use crate::helpers::testing::{app_with, config, send};
+use crate::helpers::testing::{app_with, config, get, send};
 
 #[test]
 fn gate_requires_opt_in_and_one_exact_header_on_native_route() {
@@ -21,6 +21,28 @@ fn gate_requires_opt_in_and_one_exact_header_on_native_route() {
     assert!(gate(true, true, &headers).is_err());
     headers.append(&LINK_HEADER, HeaderValue::from_static("1"));
     assert!(gate(true, false, &headers).is_err());
+}
+
+#[tokio::test]
+async fn capability_advertises_only_enabled_pull() {
+    let path = "/api/v1/links/taskies";
+    let disabled = get(app_with(config()).await, path).await;
+    assert_eq!(disabled.status, StatusCode::FORBIDDEN);
+    let enabled = get(
+        app_with(crate::AppConfig {
+            taskies_links_enabled: true,
+            ..config()
+        })
+        .await,
+        path,
+    )
+    .await;
+    assert_eq!(enabled.status, StatusCode::OK);
+    assert_eq!(enabled.headers["cache-control"], "private, no-store");
+    assert_eq!(
+        enabled.body,
+        json!({"app": "milestones", "enabled": true, "mode": "pull"})
+    );
 }
 
 #[tokio::test]
