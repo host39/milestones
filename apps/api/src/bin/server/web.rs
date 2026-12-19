@@ -1,5 +1,5 @@
 use std::convert::Infallible;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
@@ -79,45 +79,63 @@ fn https_origin(value: &str, error: &'static str) -> Result<String, BoxError> {
 struct Web {
     assets: ServeDir,
     index: ServeFile,
-    page_policy: HeaderValue,
-    hosted_index: Option<Arc<str>>,
+    habits_page: Option<PeerPage>,
+    oidc_page: Option<PeerPage>,
     habits: Option<Habits>,
+}
+
+#[derive(Clone)]
+struct PeerPage {
+    policy: HeaderValue,
+    html: Arc<str>,
+}
+
+impl PeerPage {
+    async fn load(index: &Path, origin: &str) -> Result<Self, BoxError> {
+        let html = tokio::fs::read_to_string(index).await?;
+        if html.matches(BUNDLE_CONNECT).count() != 1 {
+            return Err("api.web.bundle-policy.invalid".into());
+        }
+        let policy = PAGE_POLICY.replace(
+            "connect-src 'self';",
+            &format!("connect-src 'self' {origin};"),
+        );
+        let bundle = format!("connect-src 'self' ipc: http://ipc.localhost {origin};");
+        Ok(Self {
+            policy: HeaderValue::from_str(&policy)?,
+            html: Arc::from(html.replace(BUNDLE_CONNECT, &bundle)),
+        })
+    }
 }
 
 pub(crate) async fn mount(
     app: Router,
     root: PathBuf,
     habits: Option<Habits>,
+    oidc_issuer: Option<&str>,
 ) -> Result<Router, BoxError> {
     let index = root.join("index.html");
     if !root.is_absolute() || !tokio::fs::metadata(&index).await?.is_file() {
         return Err("api.web.root.invalid".into());
     }
-    let page_policy = match &habits {
-        Some(config) => {
-            let peers = format!("connect-src 'self' {};", config.api_origin);
-            HeaderValue::from_str(&PAGE_POLICY.replace("connect-src 'self';", &peers))?
-        }
-        None => HeaderValue::from_static(PAGE_POLICY),
+    let habits_page = match &habits {
+        Some(config) => Some(PeerPage::load(&index, &config.api_origin).await?),
+        None => None,
     };
-    let hosted_index = if let Some(config) = &habits {
-        let html = tokio::fs::read_to_string(&index).await?;
-        if html.matches(BUNDLE_CONNECT).count() != 1 {
-            return Err("api.web.habits.bundle-policy.invalid".into());
+    let oidc_page = match oidc_issuer {
+        Some(issuer) => {
+            let message = "api.web.oidc.issuer.invalid";
+            let issuer = Url::parse(issuer).map_err(|_| message)?;
+            let origin = https_origin(&issuer.origin().ascii_serialization(), message)?;
+            Some(PeerPage::load(&index, &origin).await?)
         }
-        let connect = format!(
-            "connect-src 'self' ipc: http://ipc.localhost {};",
-            config.api_origin
-        );
-        Some(Arc::from(html.replace(BUNDLE_CONNECT, &connect)))
-    } else {
-        None
+        None => None,
     };
     let web = Web {
         assets: ServeDir::new(root).append_index_html_on_directories(false),
         index: ServeFile::new(index),
-        page_policy,
-        hosted_index,
+        habits_page,
+        oidc_page,
         habits,
     };
     Ok(app.layer(from_fn_with_state(web, serve)))
@@ -166,14 +184,14 @@ async fn serve(State(web): State<Web>, request: Request, next: Next) -> Response
         return response;
     }
 
-    let mut response = if browser_page(path) && (!root || accepts_html(&request)) {
-        let mut response = match &web.hosted_index {
-            Some(_) if request.method() == Method::HEAD => Html("").into_response(),
-            Some(html) => Html(html.to_string()).into_response(),
-            None => respond(web.index.oneshot(request).await),
-        };
-        web_headers(&mut response, "no-cache", web.page_policy);
-        response
+    let mut response = if matches!(path, "/auth/oidc" | "/auth/callback") && web.oidc_page.is_some()
+    {
+        let mut page = serve_page(&web, web.oidc_page.as_ref(), request, "no-store").await;
+        page.headers_mut()
+            .insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+        page
+    } else if browser_page(path) && (!root || accepts_html(&request)) {
+        serve_page(&web, web.habits_page.as_ref(), request, "no-cache").await
     } else {
         next.run(request).await
     };
@@ -182,6 +200,30 @@ async fn serve(State(web): State<Web>, request: Request, next: Next) -> Response
             .headers_mut()
             .append(VARY, HeaderValue::from_static("Accept"));
     }
+    response
+}
+
+async fn serve_page(
+    web: &Web,
+    peer: Option<&PeerPage>,
+    request: Request,
+    cache: &'static str,
+) -> Response {
+    let (mut response, policy) = match peer {
+        Some(page) => {
+            let response = if request.method() == Method::HEAD {
+                Html("").into_response()
+            } else {
+                Html(page.html.to_string()).into_response()
+            };
+            (response, page.policy.clone())
+        }
+        None => {
+            let response = respond(web.index.clone().oneshot(request).await);
+            (response, HeaderValue::from_static(PAGE_POLICY))
+        }
+    };
+    web_headers(&mut response, cache, policy);
     response
 }
 
@@ -283,11 +325,17 @@ mod tests {
             Some("https://habits.example.com"),
         )
         .expect("valid Habits origins");
-        let app = super::mount(Router::new(), root.clone(), habits)
-            .await
-            .expect("mount web");
+        let app = super::mount(
+            Router::new(),
+            root.clone(),
+            habits,
+            Some("https://auth.example.com/oidc"),
+        )
+        .await
+        .expect("mount web");
         let page = send(&app, Method::GET, "/", "text/html").await;
         assert!(web_policy(&page).contains("connect-src 'self' https://api.habits.example.com;"));
+        assert!(!web_policy(&page).contains("https://auth.example.com"));
         let html = axum::body::to_bytes(page.into_body(), 4096)
             .await
             .expect("HTML");
@@ -303,6 +351,21 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&body).expect("config");
         assert_eq!(json["apiOrigin"], "https://api.habits.example.com");
         assert_eq!(json["webOrigin"], "https://habits.example.com");
+
+        for path in ["/auth/oidc", "/auth/callback?code=temporary-code"] {
+            let page = send(&app, Method::GET, path, "text/html").await;
+            assert_eq!(page.status(), StatusCode::OK);
+            assert_eq!(page.headers()[CACHE_CONTROL], "no-store");
+            assert_eq!(page.headers()[REFERRER_POLICY], "no-referrer");
+            assert!(web_policy(&page).contains("connect-src 'self' https://auth.example.com;"));
+            assert!(!web_policy(&page).contains("https://api.habits.example.com"));
+            let html = axum::body::to_bytes(page.into_body(), 4096)
+                .await
+                .expect("OIDC HTML");
+            assert!(std::str::from_utf8(&html).expect("UTF-8").contains(
+                "connect-src 'self' ipc: http://ipc.localhost https://auth.example.com;"
+            ));
+        }
         std::fs::remove_dir_all(root).expect("remove fixture");
     }
 
@@ -328,7 +391,7 @@ mod tests {
                 "/web/api/v1/projects",
                 get(|| async { StatusCode::UNAUTHORIZED }),
             );
-        let app = super::mount(api, root.clone(), None)
+        let app = super::mount(api, root.clone(), None, None)
             .await
             .expect("mount web");
 
@@ -355,6 +418,8 @@ mod tests {
         }
         let disabled = send(&app, Method::GET, super::HABITS_CONNECTION_PATH, "*/*").await;
         assert_eq!(disabled.status(), StatusCode::NOT_FOUND);
+        let callback = send(&app, Method::GET, "/auth/callback", "text/html").await;
+        assert_eq!(callback.status(), StatusCode::NOT_FOUND);
         let asset = send(&app, Method::HEAD, "/static/js/index.abcd012345.js", "*/*").await;
         assert_eq!(asset.status(), StatusCode::OK);
         assert_eq!(

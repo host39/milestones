@@ -31,7 +31,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
     target="$(rustc -vV | sed -n 's/^host: //p')" \
     && RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked \
-        --target "$target" -p milestones-api --bin server \
+        --target "$target" -p milestones-api --features oidc --bin server \
     && cp "target/$target/release/server" /server \
     && ! readelf -l /server | grep -q INTERP
 
