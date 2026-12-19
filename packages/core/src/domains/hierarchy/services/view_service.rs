@@ -198,4 +198,12 @@ impl ViewService {
         };
         self.views.duplicate(project, edit).await
     }
+
+    pub async fn move_view(&self, edit: Edit, view: Uuid, earlier: bool) -> DomainResult<()> {
+        let edit = Edit {
+            at: instant(edit.at)?,
+            ..edit
+        };
+        self.views.move_view(edit, view, earlier).await
+    }
 }

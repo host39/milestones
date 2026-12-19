@@ -295,15 +295,45 @@ impl<S: Send + Sync> FromRequestParts<S> for ReaderIds {
     }
 }
 
+impl ViewIds {
+    fn parse(params: &RawPathParams) -> DomainResult<Self> {
+        Ok(Self {
+            project_id: named_id(params, "projectId")?,
+            view_id: named_id(params, "viewId")?,
+        })
+    }
+}
+
 impl<S: Send + Sync> FromRequestParts<S> for ViewIds {
     type Rejection = HttpError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
         let params = path_params(parts, state).await?;
-        Ok(Self {
-            project_id: named_id(&params, "projectId")?,
-            view_id: named_id(&params, "viewId")?,
-        })
+        Ok(Self::parse(&params)?)
+    }
+}
+
+pub struct ViewMovePath {
+    pub ids: ViewIds,
+    pub earlier: bool,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for ViewMovePath {
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
+        let params = path_params(parts, state).await?;
+        let ids = ViewIds::parse(&params)?;
+        let earlier = match params.iter().find(|(key, _)| *key == "direction") {
+            Some((_, "earlier")) => true,
+            Some((_, "later")) => false,
+            _ => {
+                return Err(DomainError::validation("Choose earlier or later.")
+                    .with_field("direction")
+                    .into());
+            }
+        };
+        Ok(Self { ids, earlier })
     }
 }
 

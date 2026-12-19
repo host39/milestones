@@ -10,6 +10,7 @@ import {
   createView,
   deleteView,
   duplicateView,
+  moveViewTab,
   PlanningProjectArchivedError,
   patchView,
 } from "@web/api/planning";
@@ -25,6 +26,8 @@ type Props = {
   project: ProjectDto;
   initial?: ViewDto;
   canDelete: boolean;
+  canMoveEarlier: boolean;
+  canMoveLater: boolean;
   close: () => void;
   saved: (id?: string, filterChanged?: boolean) => void;
   refresh: ReturnType<typeof usePlanning>["refresh"];
@@ -303,6 +306,14 @@ function useViewEditor({
     return mutate(async (signal) => (await duplicateView(view, signal)).id);
   }
 
+  function move(direction: "earlier" | "later") {
+    if (!view || changed) return;
+    return mutate(async (signal) => {
+      await moveViewTab(project.revision, view, direction, signal);
+      return view.id;
+    });
+  }
+
   return {
     view,
     title,
@@ -338,6 +349,7 @@ function useViewEditor({
     save,
     remove,
     duplicate,
+    move,
   };
 }
 
@@ -347,6 +359,8 @@ export function ViewEditor(props: Props) {
   const editor = useViewEditor(props);
   const {
     canDelete,
+    canMoveEarlier,
+    canMoveLater,
     close,
     writeAccess: { availability },
   } = props;
@@ -360,7 +374,14 @@ export function ViewEditor(props: Props) {
       {editor.confirm ? (
         <DeleteConfirmation editor={editor} disabled={!canDelete || Boolean(availability)} />
       ) : (
-        <ViewForm editor={editor} canDelete={canDelete} close={close} availability={availability} />
+        <ViewForm
+          editor={editor}
+          canDelete={canDelete}
+          canMoveEarlier={canMoveEarlier}
+          canMoveLater={canMoveLater}
+          close={close}
+          availability={availability}
+        />
       )}
     </Modal>
   );
@@ -386,11 +407,15 @@ function DeleteConfirmation({ editor, disabled }: { editor: Editor; disabled: bo
 function ViewForm({
   editor,
   canDelete,
+  canMoveEarlier,
+  canMoveLater,
   close,
   availability,
 }: {
   editor: Editor;
   canDelete: boolean;
+  canMoveEarlier: boolean;
+  canMoveLater: boolean;
   close: () => void;
   availability?: PlanningWriteAccess["availability"];
 }) {
@@ -474,9 +499,27 @@ function ViewForm({
       {error && <p role="alert">{error}</p>}
       <div className="form-actions">
         {view && editable && (
-          <button type="button" className="control" onClick={editor.duplicate} disabled={changed}>
-            Duplicate View
-          </button>
+          <>
+            <button type="button" className="control" onClick={editor.duplicate} disabled={changed}>
+              Duplicate View
+            </button>
+            <button
+              type="button"
+              className="control"
+              onClick={() => editor.move("earlier")}
+              disabled={changed || !canMoveEarlier}
+            >
+              Move Earlier
+            </button>
+            <button
+              type="button"
+              className="control"
+              onClick={() => editor.move("later")}
+              disabled={changed || !canMoveLater}
+            >
+              Move Later
+            </button>
+          </>
         )}
         {view && canDelete && editable && (
           <button type="button" className="control" onClick={() => setConfirm(true)}>

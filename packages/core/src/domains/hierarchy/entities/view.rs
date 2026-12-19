@@ -102,6 +102,49 @@ impl ProjectHeader {
         }
         Ok(())
     }
+
+    /// Move one step within the live views ordered by rank and ID.
+    pub fn move_view(
+        &self,
+        edit: Edit,
+        view: Uuid,
+        earlier: bool,
+        mut views: Vec<(Uuid, u32)>,
+    ) -> DomainResult<Vec<(Uuid, u32)>> {
+        self.require_view_edit(edit.owner)?;
+        self.record().checked(edit, true)?;
+        let current = views
+            .iter()
+            .position(|(id, _)| *id == view)
+            .ok_or_else(|| DomainError::not_found("View", view.to_string()))?;
+        let step = if earlier { -1 } else { 1 };
+        let Some(next) = current
+            .checked_add_signed(step)
+            .filter(|&next| next < views.len())
+        else {
+            return Ok(Vec::new());
+        };
+        let ranks: Vec<u32> = views.iter().map(|&(_, rank)| rank).collect();
+        views.swap(current, next);
+        // Reuse existing rank slots unless a tie would sort the moved views back.
+        let reusable = views
+            .iter()
+            .zip(&ranks)
+            .map(|(&(id, _), &rank)| (rank, id))
+            .is_sorted();
+        let mut changes = Vec::new();
+        for (position, (id, previous)) in views.into_iter().enumerate() {
+            let rank = if reusable {
+                ranks[position]
+            } else {
+                u32::try_from(position).map_err(|_| view_order_limit())?
+            };
+            if rank != previous {
+                changes.push((id, rank));
+            }
+        }
+        Ok(changes)
+    }
 }
 
 fn view_title(value: &str) -> DomainResult<String> {
@@ -109,10 +152,12 @@ fn view_title(value: &str) -> DomainResult<String> {
     title(value)
 }
 
+fn view_order_limit() -> DomainError {
+    DomainError::business_rule("Choose an explicit view order.", "VIEW_ORDER_LIMIT")
+}
+
 fn append_order(last: u32) -> DomainResult<u32> {
-    last.checked_add(1).ok_or_else(|| {
-        DomainError::business_rule("Choose an explicit view order.", "VIEW_ORDER_LIMIT")
-    })
+    last.checked_add(1).ok_or_else(view_order_limit)
 }
 
 fn view_filter(source: &str, at: Timestamp) -> DomainResult<String> {

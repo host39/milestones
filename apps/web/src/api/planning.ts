@@ -561,6 +561,23 @@ export async function duplicateView(view: ViewVersion, signal?: AbortSignal) {
   return copy;
 }
 
+export async function moveViewTab(
+  projectRevision: string,
+  view: ViewVersion,
+  direction: "earlier" | "later",
+  signal?: AbortSignal
+) {
+  await planningResponse(
+    `${viewPath(view)}/move/${direction}`,
+    {
+      method: "POST",
+      ifMatch: `"${projectSchema.shape.revision.parse(projectRevision)}"`,
+      signal,
+    },
+    204
+  );
+}
+
 export async function moveViewTask(
   view: ViewVersion,
   taskId: string,
