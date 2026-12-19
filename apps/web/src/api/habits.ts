@@ -24,6 +24,12 @@ const habits = z.object({ items: z.array(habit).max(100), total: z.number().int(
 const summary = z.strictObject({
   totalCompletions: z.number().int().nonnegative(),
   lastCompletion: z.iso.date().nullable(),
+  nextOccurrence: z.iso.date().nullable(),
+});
+const civilDay = new Intl.DateTimeFormat("sv-SE", {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
 });
 const links = z.strictObject({ items: z.array(appLinkSchema).max(32), total: z.number().int() });
 
@@ -198,7 +204,7 @@ export class HabitsSession {
   }
 
   async summary(habitId: string, signal: AbortSignal): Promise<HabitSummary> {
-    const path = `/v1/habits/${encodeURIComponent(id.parse(habitId))}/summary`;
+    const path = `/v1/habits/${encodeURIComponent(id.parse(habitId))}/summary?on=${civilDay.format(new Date())}`;
     const { data } = await decode(
       await this.#read(path, signal),
       z.strictObject({ data: summary })

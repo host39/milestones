@@ -1,3 +1,4 @@
+import type { ProjectDto } from "@milestones/contracts";
 import { formatDate, today } from "@web/workspace/model";
 import { type DragHandlers, type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
 import { useRoadmapTouch } from "@web/workspace/roadmap-touch";
@@ -52,7 +53,82 @@ function dateConflict(task: TimelineTask, tasks: ReadonlyMap<string, TimelineTas
   );
 }
 
+type ProjectDates = Pick<ProjectDto, "title" | "start" | "end">;
+
+function summaryDates(project: ProjectDates, tasks: TimelineTask[]) {
+  let first: string | undefined;
+  let last: string | undefined;
+  for (const task of tasks) {
+    const start = task.start || task.due;
+    const end = task.due || task.start;
+    if (!first || start < first) first = start;
+    if (!last || end > last) last = end;
+  }
+  const start = project.start ?? first ?? project.end;
+  const end = project.end ?? last ?? project.start;
+  if (!start || !end) return;
+  if (end >= start) return { start, end };
+  const point = project.start ?? end;
+  return { start: point, end: point };
+}
+
+function barStyle(start: number, end: number) {
+  return {
+    left: `${Math.min(0.99, Math.max(0, start)) * 100}%`,
+    width: `${Math.max(1, (Math.min(1, end) - Math.max(0, start)) * 100)}%`,
+  };
+}
+
+function ProjectSummary({
+  project,
+  tasks,
+  position,
+  range,
+  todayPosition,
+}: {
+  project: ProjectDates;
+  tasks: TimelineTask[];
+  position: (date: string) => number;
+  range: number;
+  todayPosition: number;
+}) {
+  const summary = summaryDates(project, tasks);
+  if (!summary) return null;
+  const summaryStart = position(summary.start);
+  const summaryEnd = position(summary.end) + 1 / range;
+  const projectEnd = project.end ? position(project.end) + 0.5 / range : -1;
+  const showToday = todayPosition >= 0 && todayPosition < 1;
+  const schedule = `${formatDate(summary.start)} to ${formatDate(summary.end)}`;
+  return (
+    <div className="timeline-row timeline-project">
+      <strong>{project.title}</strong>
+      <div className="timeline-project-track">
+        {showToday && <span className="today-line" style={{ left: `${todayPosition * 100}%` }} />}
+        {summaryEnd > 0 && summaryStart < 1 && (
+          <span
+            className="timeline-project-bar"
+            role="img"
+            aria-label={`Project schedule, ${schedule}`}
+            title={schedule}
+            style={barStyle(summaryStart, summaryEnd)}
+          />
+        )}
+        {project.end && projectEnd >= 0 && projectEnd < 1 && (
+          <span
+            className="timeline-project-end"
+            role="img"
+            aria-label={`Project end, ${formatDate(project.end)}`}
+            title={`Project end: ${formatDate(project.end)}`}
+            style={{ left: `${projectEnd * 100}%` }}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
 type Props<T> = {
+  project?: ProjectDates;
   disabled?: boolean;
   busy?: boolean;
   printTitle?: string;
@@ -65,6 +141,7 @@ type Props<T> = {
 };
 
 export function Roadmap<T extends TimelineTask>({
+  project,
   tasks,
   allTasks,
   edit,
@@ -294,6 +371,15 @@ export function Roadmap<T extends TimelineTask>({
               ))}
             </div>
           </div>
+          {project && (
+            <ProjectSummary
+              project={project}
+              tasks={dated}
+              position={position}
+              range={range}
+              todayPosition={todayPosition}
+            />
+          )}
           <div className="timeline-body">
             <TimelineLinks tasks={dated} position={position} range={range} />
             {!dated.length && (
@@ -319,10 +405,7 @@ export function Roadmap<T extends TimelineTask>({
                         className="timeline-bar"
                         data-done={task.status === "Done"}
                         data-moving={dragging}
-                        style={{
-                          left: `${Math.min(0.99, Math.max(0, start)) * 100}%`,
-                          width: `${Math.max(1, (Math.min(1, end) - Math.max(0, start)) * 100)}%`,
-                        }}
+                        style={barStyle(start, end)}
                       >
                         {edit && barActions(task, start >= 0 || dragging, end <= 1 || dragging)}
                       </div>

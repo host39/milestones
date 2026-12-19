@@ -160,6 +160,7 @@ export function ProjectViews({
         <ProjectLayout
           key={view.id}
           owner={owner}
+          project={project}
           changeTasks={changeTasks}
           changeFieldValue={changeFieldValue}
           view={view}
@@ -215,6 +216,7 @@ export function ProjectViews({
 type LayoutProps = Pick<
   Props,
   | "owner"
+  | "project"
   | "disabled"
   | "writeAccess"
   | "edit"
@@ -242,6 +244,7 @@ type LayoutProps = Pick<
 function ProjectLayout(props: LayoutProps) {
   const {
     owner,
+    project,
     view,
     archived,
     disabled,
@@ -331,6 +334,7 @@ function ProjectLayout(props: LayoutProps) {
       <>
         {detached}
         <Roadmap
+          project={project}
           printTitle={view.title}
           tasks={rows}
           allTasks={rows}

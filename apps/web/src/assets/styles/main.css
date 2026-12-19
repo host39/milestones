@@ -203,7 +203,7 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .timeline-row > :first-child { padding: 0.35rem 0.6rem; }
 .timeline-dates { display: grid; grid-template-columns: repeat(6, 1fr); background: var(--pill); color: var(--ms-fg-2); align-items: center; }
 .timeline-dates span { padding: 0 0.25rem; }
-.timeline-track { position: relative; background: repeating-linear-gradient(to right, var(--ms-line) 0 1px, transparent 1px calc(100% / 6)); }
+.timeline-track, .timeline-project-track { position: relative; background: repeating-linear-gradient(to right, var(--ms-line) 0 1px, transparent 1px calc(100% / 6)); }
 .timeline-bar { position: absolute; top: 25%; height: 50%; border-radius: 6px; background: var(--ms-fg); color: var(--ms-surface); min-width: 0.6rem; display: flex; align-items: center; padding-left: 0.2rem; }
 .timeline-bar[data-done="true"] { background: var(--ms-done); color: #1e293b; }
 .today-line { position: absolute; z-index: 1; width: 1px; height: 100%; background: var(--ms-accent); pointer-events: none; }
@@ -344,6 +344,9 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 
 .timeline { --timeline-names: clamp(10rem, 26.8%, 27rem); }
 .timeline-row { grid-template-columns: var(--timeline-names) minmax(0, 1fr); }
+.timeline-project { background: var(--pill); }
+.timeline-project-bar { position: absolute; inset-block: 35%; border: 1px solid var(--ms-accent); border-radius: 4px; background: var(--tint-strong); }
+.timeline-project-end { position: absolute; top: 50%; width: 0.54rem; height: 0.54rem; transform: translate(-50%, -50%) rotate(45deg); border: 1px solid var(--ms-accent); background: var(--ms-accent); }
 .timeline-body { position: relative; }
 .timeline-body .timeline-row { height: 2.5rem; }
 .timeline-body .task-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

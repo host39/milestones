@@ -14,14 +14,18 @@ const token = "test-habits-session";
 const owner = "01994860-38b2-7123-8316-78234be12230";
 const taskPath = `${viewsPath.replace(/\/views$/, "")}/tasks/${task.id}`;
 
+test.use({ timezoneId: "Pacific/Honolulu" });
+
 test("links, reads and unlinks a habit using only the configured Habits server", async ({
   page,
 }) => {
+  await page.clock.setFixedTime(new Date("2026-03-27T01:00:00Z"));
   const planning = await setup(page);
   const links: AppLinkDto[] = [{ app: "habits", server: foreign, id: "another-habit" }];
   const mutations: string[] = [];
   let denied = false;
   let remoteFinished = false;
+  let nextOccurrence: string | null = "2026-03-28";
   let signedOut = false;
   let peerRevoked = 0;
 
@@ -175,10 +179,11 @@ test("links, reads and unlinks a habit using only the configured Habits server",
         json: { items: [{ id: "walk", name: "Walk", archived: false }], total: 1 },
       });
     expect(path).toBe("/api/v1/habits/walk/summary");
+    expect(new URL(request.url()).search).toBe("?on=2026-03-26");
     if (denied) return route.fulfill({ status: 401, headers });
     return route.fulfill({
       headers,
-      json: { data: { totalCompletions: 7, lastCompletion: "2026-03-26" } },
+      json: { data: { totalCompletions: 7, lastCompletion: "2026-03-26", nextOccurrence } },
     });
   });
 
@@ -206,6 +211,11 @@ test("links, reads and unlinks a habit using only the configured Habits server",
   );
   await expect(editor.getByText("7", { exact: true })).toBeVisible();
   await expect(editor.getByText("2026-03-26", { exact: true })).toBeVisible();
+  await expect(editor.getByText("2026-03-28", { exact: true })).toBeVisible();
+
+  nextOccurrence = null;
+  await editor.getByRole("button", { name: "Refresh Summary" }).click();
+  await expect(editor.getByText("None Scheduled", { exact: true })).toBeVisible();
 
   await editor.getByRole("button", { name: "Cancel", exact: true }).click();
   await page.getByRole("button", { name: task.title, exact: true }).click();
