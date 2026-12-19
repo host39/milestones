@@ -39,7 +39,15 @@ public final class ReaderPlugin extends Plugin {
     private static String pending;
     private AssistantCall activeAssistant;
 
-    private record AssistantCall(String id, HttpsURLConnection connection) {}
+    private static final class AssistantCall {
+        final String id;
+        final HttpsURLConnection connection;
+
+        AssistantCall(String id, HttpsURLConnection connection) {
+            this.id = id;
+            this.connection = connection;
+        }
+    }
     private Backup picker;
     private long request;
     private final SessionStore store;
@@ -170,12 +178,12 @@ public final class ReaderPlugin extends Plugin {
         synchronized (this) {
             call = activeAssistant;
         }
-        if (call == null || !id.equals(call.id())) {
+        if (call == null || !id.equals(call.id)) {
             invoke.reject("Request cancelled", "CANCELLED");
             return;
         }
         try {
-            String frames = server.chat(call.connection(), current, body);
+            String frames = server.chat(call.connection, current, body);
             synchronized (this) {
                 if (activeAssistant != call) throw new Server.Failure("CANCELLED");
                 invoke.resolve(new JSObject().put("frames", frames));
@@ -193,10 +201,10 @@ public final class ReaderPlugin extends Plugin {
         AssistantCall call;
         synchronized (this) {
             call = activeAssistant;
-            if (call == null || (id != null && !id.equals(call.id()))) return;
+            if (call == null || (id != null && !id.equals(call.id))) return;
             activeAssistant = null;
         }
-        call.connection().disconnect();
+        call.connection.disconnect();
     }
 
     private interface Action {
