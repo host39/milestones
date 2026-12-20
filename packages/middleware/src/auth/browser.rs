@@ -192,16 +192,18 @@ async fn dispatch(auth: &BrowserAuth, mut request: Request, next: Next) -> Respo
     if request.headers().contains_key(AUTHORIZATION) {
         return HttpError::from(AuthError::Unauthorized).into_response();
     }
-    if let Err(error) = forward_cookie(request.headers_mut()) {
-        return HttpError::from(error).into_response();
-    }
-    if let Some(forward) = auth.forward.as_ref().filter(|_| setup)
-        && let Err(error) = require_setup_owner(forward, request.headers()).await
-    {
-        return error.into_response();
-    }
     let post = request.method() == Method::POST;
-    let mut response = next.run(request).await;
+    let mut response = match forward_cookie(request.headers_mut()) {
+        Ok(()) => {
+            if let Some(forward) = auth.forward.as_ref().filter(|_| setup)
+                && let Err(error) = require_setup_owner(forward, request.headers()).await
+            {
+                return error.into_response();
+            }
+            next.run(request).await
+        }
+        Err(error) => HttpError::from(error).into_response(),
+    };
     if !post {
         return response;
     }
