@@ -14,13 +14,13 @@ import {
 import { taskStatus } from "@web/planning/lists";
 import { CustomColumnBoard, ProjectBoard } from "@web/planning/project-board";
 import { ProjectHistory } from "@web/planning/project-history";
-import { ProjectTable } from "@web/planning/project-table";
+import { ProjectTable, useTableGrouping } from "@web/planning/project-table";
 import type { TaskEdit } from "@web/planning/task-editor";
 import { TaskFilter } from "@web/planning/task-filter";
 import { ViewEditor } from "@web/planning/view-editor";
 import { viewLayouts } from "@web/planning/view-layout";
 import { planningProjectUrl, planningViewUrl } from "@web/planning/view-path";
-import { ViewSummary } from "@web/planning/view-summary";
+import { type TableSummary, ViewSummary } from "@web/planning/view-summary";
 import { useViewValues, type ViewValues } from "@web/planning/view-values";
 import { type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
 import { Roadmap } from "@web/workspace/roadmap";
@@ -123,6 +123,7 @@ export function ProjectViews({
   const navigate = useNavigate();
   const activeIndex = views.findIndex((item) => item.id === viewId);
   const view = views[activeIndex];
+  const grouping = useTableGrouping(view?.tableGrouping);
 
   if (!viewId && views[0])
     return <Navigate to={planningViewUrl(project.id, views[0].id)} replace />;
@@ -133,6 +134,42 @@ export function ProjectViews({
     else if (id === viewId) void refresh();
     else if (id) navigate(planningViewUrl(project.id, id));
     else navigate(planningProjectUrl(project.id), { replace: true });
+  }
+
+  function renderLayout(summary?: TableSummary) {
+    if (!view || !tasks || filterError) return null;
+    return (
+      <ProjectLayout
+        key={view.id}
+        owner={owner}
+        project={project}
+        changeTasks={changeTasks}
+        changeFieldValue={changeFieldValue}
+        view={view}
+        archived={project.archived}
+        disabled={disabled}
+        writeAccess={writeAccess}
+        tasks={tasks}
+        board={board}
+        wip={wip}
+        saveLimits={saveLimits}
+        saveWidths={saveWidths}
+        roadmapTasks={roadmapTasks}
+        roadmapDependencies={roadmapDependencies}
+        addTask={addTask}
+        edit={edit}
+        changeTask={changeTask}
+        changeRoadmapDates={changeRoadmapDates}
+        moveTask={moveTask}
+        moveColumn={moveColumn}
+        refresh={refresh}
+        expire={expire}
+        filter={filter}
+        override={override}
+        grouping={grouping}
+        summary={summary}
+      />
+    );
   }
 
   return (
@@ -165,53 +202,30 @@ export function ProjectViews({
       {view && (
         <TaskFilter query={filter} error={filterError} apply={applyFilter} disabled={saving} />
       )}
-      {view?.layout === "table" && (
-        <>
-          <ViewSummary
-            key={view.id}
-            view={view}
-            filter={override}
-            ready={!disabled && tasks !== undefined && !filterError}
-            expire={expire}
-          />
-          <ProjectHistory
-            key={project.id}
-            project={project.id}
-            owner={owner}
-            ready={!disabled}
-            expire={expire}
-          />
-        </>
-      )}
-      {view && tasks && !filterError && (
-        <ProjectLayout
+      {view?.layout === "table" ? (
+        <ViewSummary
           key={view.id}
-          owner={owner}
-          project={project}
-          changeTasks={changeTasks}
-          changeFieldValue={changeFieldValue}
           view={view}
-          archived={project.archived}
-          disabled={disabled}
-          writeAccess={writeAccess}
-          tasks={tasks}
-          board={board}
-          wip={wip}
-          saveLimits={saveLimits}
-          saveWidths={saveWidths}
-          roadmapTasks={roadmapTasks}
-          roadmapDependencies={roadmapDependencies}
-          addTask={addTask}
-          edit={edit}
-          changeTask={changeTask}
-          changeRoadmapDates={changeRoadmapDates}
-          moveTask={moveTask}
-          moveColumn={moveColumn}
-          refresh={refresh}
+          filter={override}
+          rowGrouping={grouping.groupBy}
+          ready={!disabled && tasks !== undefined && !filterError}
           expire={expire}
-          filter={filter}
-          override={override}
-        />
+        >
+          {(summary) => (
+            <>
+              <ProjectHistory
+                key={project.id}
+                project={project.id}
+                owner={owner}
+                ready={!disabled}
+                expire={expire}
+              />
+              {renderLayout(summary)}
+            </>
+          )}
+        </ViewSummary>
+      ) : (
+        renderLayout()
       )}
       {!view && (
         <p className="empty">{viewId ? "This view could not be found." : "No saved views."}</p>
@@ -272,6 +286,8 @@ type LayoutProps = Pick<
   view: ViewDto;
   archived: boolean;
   filter: string;
+  grouping: ReturnType<typeof useTableGrouping>;
+  summary?: TableSummary;
 };
 
 function ProjectLayout(props: LayoutProps) {
@@ -505,6 +521,8 @@ function ProjectLayout(props: LayoutProps) {
         archived={archived}
         disabled={disabled}
         filtered={filtered}
+        grouping={props.grouping}
+        summary={props.summary}
       />
     </>
   );

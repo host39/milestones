@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use uuid::{Uuid, Variant, Version};
@@ -14,22 +14,47 @@ pub enum ViewLayout {
     Roadmap,
 }
 
+fn table_column_key(key: &str) -> bool {
+    matches!(key, "title" | "priority" | "status" | "due")
+        || Uuid::parse_str(key).is_ok_and(|id| {
+            id.get_variant() == Variant::RFC4122
+                && id.get_version() == Some(Version::SortRand)
+                && id.hyphenated().to_string() == key
+        })
+}
+
 impl ViewLayout {
+    pub fn validate_table_columns(self, columns: &[String]) -> DomainResult<()> {
+        if columns.is_empty() {
+            return Ok(());
+        }
+        if self != Self::Table {
+            return Err(DomainError::validation("Choose columns on a Table view.")
+                .with_field("tableColumns"));
+        }
+        let keys: BTreeSet<&str> = columns.iter().map(String::as_str).collect();
+        if columns.len() > 104
+            || keys.len() != columns.len()
+            || !keys.contains("title")
+            || keys.iter().any(|key| !table_column_key(key))
+        {
+            return Err(
+                DomainError::validation("Choose distinct Table columns including Task.")
+                    .with_field("tableColumns"),
+            );
+        }
+        Ok(())
+    }
+
     pub fn validate_table_column_widths(self, widths: &BTreeMap<String, u16>) -> DomainResult<()> {
         if self != Self::Table && !widths.is_empty() {
             return Err(DomainError::validation("Resize columns on a Table view.")
                 .with_field("tableColumnWidths"));
         }
         if widths.len() > 104
-            || widths.iter().any(|(key, width)| {
-                let column = matches!(key.as_str(), "title" | "priority" | "status" | "due")
-                    || Uuid::parse_str(key).is_ok_and(|id| {
-                        id.get_variant() == Variant::RFC4122
-                            && id.get_version() == Some(Version::SortRand)
-                            && id.hyphenated().to_string() == *key
-                    });
-                !column || !(88..=960).contains(width)
-            })
+            || widths
+                .iter()
+                .any(|(key, width)| !table_column_key(key) || !(88..=960).contains(width))
         {
             return Err(DomainError::validation(
                 "Use valid Table columns and widths between 88 and 960 pixels.",
@@ -93,14 +118,21 @@ pub struct ViewPatch {
     pub board_swimlane: Option<BoardSwimlane>,
     pub table_grouping: Option<TableGrouping>,
     pub table_column_widths: Option<BTreeMap<String, u16>>,
+    pub table_columns: Option<Vec<String>>,
     pub roadmap_start_field_id: Option<Option<Uuid>>,
     pub roadmap_end_field_id: Option<Option<Uuid>>,
     pub order: Option<u32>,
 }
 
 pub enum ViewChange {
-    Update(ViewPatch),
+    Update(Box<ViewPatch>),
     Delete,
+}
+
+impl ViewChange {
+    pub fn update(patch: ViewPatch) -> Self {
+        Self::Update(Box::new(patch))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -116,6 +148,7 @@ pub struct ProjectView {
     board_swimlane: BoardSwimlane,
     table_grouping: TableGrouping,
     table_column_widths: BTreeMap<String, u16>,
+    table_columns: Vec<String>,
     roadmap_start_field_id: Option<Uuid>,
     roadmap_end_field_id: Option<Uuid>,
     order: u32,
@@ -359,6 +392,7 @@ impl ProjectView {
             board_swimlane: BoardSwimlane::None,
             table_grouping: TableGrouping::None,
             table_column_widths: BTreeMap::new(),
+            table_columns: Vec::new(),
             roadmap_start_field_id: None,
             roadmap_end_field_id: None,
             layout,
@@ -430,6 +464,16 @@ impl ProjectView {
 
     pub fn table_grouping(&self) -> TableGrouping {
         self.table_grouping
+    }
+
+    pub fn table_columns(&self) -> &[String] {
+        &self.table_columns
+    }
+
+    pub fn restore_table_columns(mut self, columns: Vec<String>) -> DomainResult<Self> {
+        self.layout.validate_table_columns(&columns)?;
+        self.table_columns = columns;
+        Ok(self)
     }
 
     pub fn table_column_widths(&self) -> &BTreeMap<String, u16> {
@@ -568,6 +612,7 @@ impl ProjectView {
                 Ok(true)
             }
             ViewChange::Update(patch) => {
+                let patch = *patch;
                 if patch == ViewPatch::default() {
                     return Err(DomainError::validation(
                         "Choose at least one view field to change.",
@@ -594,6 +639,12 @@ impl ProjectView {
                 });
                 if let Some(widths) = &widths {
                     layout.validate_table_column_widths(widths)?;
+                }
+                let columns = patch.table_columns.or_else(|| {
+                    (layout != ViewLayout::Table && !self.table_columns.is_empty()).then(Vec::new)
+                });
+                if let Some(columns) = &columns {
+                    layout.validate_table_columns(columns)?;
                 }
                 let start = roadmap_date(
                     layout,
@@ -632,6 +683,9 @@ impl ProjectView {
                     || widths
                         .as_ref()
                         .is_some_and(|widths| *widths != self.table_column_widths)
+                    || columns
+                        .as_ref()
+                        .is_some_and(|columns| *columns != self.table_columns)
                     || patch.sort.as_ref().is_some_and(|s| *s != self.sort)
                     || filter.as_ref().is_some_and(|s| *s != self.filter)
                     || name.as_ref().is_some_and(|s| *s != self.title);
@@ -655,6 +709,9 @@ impl ProjectView {
                 self.table_grouping = grouping;
                 if let Some(widths) = widths {
                     self.table_column_widths = widths;
+                }
+                if let Some(columns) = columns {
+                    self.table_columns = columns;
                 }
                 self.roadmap_start_field_id = start;
                 self.roadmap_end_field_id = end;
@@ -688,7 +745,7 @@ mod tests {
         let mut ids = [Uuid::now_v7(), Uuid::now_v7()];
         ids.sort();
         let patch = |visible_field_ids, layout| {
-            ViewChange::Update(ViewPatch {
+            ViewChange::update(ViewPatch {
                 visible_field_ids,
                 layout,
                 ..ViewPatch::default()
@@ -769,7 +826,7 @@ mod tests {
         let project = project()?;
         let [mut view, ..] = ProjectView::defaults(&project, ViewLayout::Board)?;
         let patch = || {
-            ViewChange::Update(ViewPatch {
+            ViewChange::update(ViewPatch {
                 board_swimlane: Some(BoardSwimlane::Priority),
                 ..ViewPatch::default()
             })
@@ -797,7 +854,7 @@ mod tests {
         let [mut view, ..] = ProjectView::defaults(&project, ViewLayout::Table)?;
         let original = view.clone();
         let patch = |layout, board_swimlane| {
-            ViewChange::Update(ViewPatch {
+            ViewChange::update(ViewPatch {
                 layout,
                 board_swimlane,
                 ..ViewPatch::default()
@@ -849,13 +906,13 @@ mod tests {
                 ..ViewPatch::default()
             };
             assert!(
-                view.apply(&project, edit, ViewChange::Update(patch), 3)
+                view.apply(&project, edit, ViewChange::update(patch), 3)
                     .is_err()
             );
             assert_eq!(view, original);
         }
         let patch = || {
-            ViewChange::Update(ViewPatch {
+            ViewChange::update(ViewPatch {
                 title: Some("  By deadline  ".into()),
                 ..ViewPatch::default()
             })
@@ -896,7 +953,7 @@ mod tests {
                 filter: Some(source),
                 ..ViewPatch::default()
             };
-            let result = view.apply(&project, edit, ViewChange::Update(patch), 3);
+            let result = view.apply(&project, edit, ViewChange::update(patch), 3);
             assert_eq!(result.unwrap_err().code(), "VALIDATION_ERROR");
             assert_eq!(view, original);
         }

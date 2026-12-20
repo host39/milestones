@@ -9,7 +9,7 @@ use crate::common::TestResult;
 use crate::{Plan, Store};
 
 fn saved(source: impl Into<String>) -> ViewChange {
-    ViewChange::Update(ViewPatch {
+    ViewChange::update(ViewPatch {
         filter: Some(source.into()),
         ..ViewPatch::default()
     })

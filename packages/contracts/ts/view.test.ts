@@ -153,6 +153,7 @@ test("view identities and revisions retain their precision", () => {
     boardSwimlane: "none",
     tableGrouping: "none",
     tableColumnWidths: {},
+    tableColumns: [],
     visibleFieldIds: [],
     roadmapStartFieldId: null,
     roadmapEndFieldId: null,
@@ -219,4 +220,25 @@ test("saved Table column widths accept bounded pixels and canonical column keys"
     patchViewRequestSchema.safeParse({ layout: "board", tableColumnWidths }).success,
     false
   );
+});
+
+test("Table column settings require a unique ordered list with the Task column", () => {
+  const custom = "01994860-38b2-7123-8316-abcdef122456";
+  const order = ["status", custom, "title"];
+  for (const tableColumns of [[], order]) {
+    const patch = { tableColumns };
+    assert.deepEqual(patchViewRequestSchema.parse(patch), patch);
+  }
+  for (const tableColumns of [
+    null,
+    ["status"],
+    ["title", "title"],
+    ["title", "unknown"],
+    ["title", custom.toUpperCase()],
+  ]) {
+    assert.equal(patchViewRequestSchema.safeParse({ tableColumns }).success, false);
+  }
+  for (const layout of ["board", "roadmap"]) {
+    assert.equal(patchViewRequestSchema.safeParse({ layout, tableColumns: order }).success, false);
+  }
 });

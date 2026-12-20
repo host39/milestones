@@ -17,6 +17,7 @@ import {
 import { BoardColumnField } from "@web/planning/board-column-field";
 import { ConnectionStatus, type PlanningWriteAccess } from "@web/planning/connection";
 import { readProjectFields, unauthorized, type usePlanning } from "@web/planning/data";
+import { TableColumnSettings } from "@web/planning/table-column-settings";
 import { ViewLayoutField } from "@web/planning/view-layout";
 import { ViewSortFields } from "@web/planning/view-sort";
 import { Modal } from "@web/workspace/controls";
@@ -67,6 +68,7 @@ type ViewDraft = Pick<
   | "boardColumnFieldId"
   | "boardSwimlane"
   | "tableGrouping"
+  | "tableColumns"
   | "visibleFieldIds"
 >;
 const swimlanes = [
@@ -83,6 +85,7 @@ function viewChanges(view: ViewDto | undefined, draft: ViewDraft, showBoardSetti
     boardColumnFieldId,
     boardSwimlane,
     tableGrouping,
+    tableColumns,
     visibleFieldIds,
   } = draft;
   return {
@@ -94,6 +97,11 @@ function viewChanges(view: ViewDto | undefined, draft: ViewDraft, showBoardSetti
       boardColumnFieldId !== view?.boardColumnFieldId && { boardColumnFieldId }),
     ...(showBoardSettings && boardSwimlane !== view?.boardSwimlane && { boardSwimlane }),
     ...(view && layout === "table" && tableGrouping !== view.tableGrouping && { tableGrouping }),
+    ...(view &&
+      layout === "table" &&
+      tableColumns.join(",") !== view.tableColumns.join(",") && {
+        tableColumns,
+      }),
     ...(view &&
       layout !== "roadmap" &&
       visibleFieldIds.join(",") !== view.visibleFieldIds.join(",") && { visibleFieldIds }),
@@ -108,6 +116,17 @@ function reviewFields(view: ViewDto, latest: ViewDto, draft: string[], fields: F
     .map(({ id }) => id)
     .filter((id) => (baseline.has(id) === local.has(id) ? persisted.has(id) : local.has(id)))
     .sort();
+}
+
+function reviewColumns(view: ViewDto | undefined, latest: ViewDto, draft?: string[]) {
+  const conflict =
+    draft !== undefined && view?.tableColumns.join(",") !== latest.tableColumns.join(",");
+  return {
+    order: conflict ? latest.tableColumns : (draft ?? latest.tableColumns),
+    error: conflict
+      ? "The saved columns changed. Review the current column settings before editing them again."
+      : "",
+  };
 }
 
 function useViewEditor({
@@ -129,6 +148,7 @@ function useViewEditor({
   const [tableGrouping, setTableGrouping] = useState<ViewDto["tableGrouping"]>(
     initial?.tableGrouping ?? "none"
   );
+  const [tableColumns, setTableColumns] = useState(() => initial?.tableColumns ?? []);
   const [sort, setSort] = useState<ViewDto["sort"]>(initial?.sort ?? []);
   const [visibleFieldIds, setVisibleFieldIds] = useState(initial?.visibleFieldIds ?? []);
   const [choices, setChoices] = useState<{ view: ViewDto; data: FieldDto[] | "failed" }>();
@@ -173,6 +193,7 @@ function useViewEditor({
       boardColumnFieldId: columnField,
       boardSwimlane,
       tableGrouping,
+      tableColumns,
       visibleFieldIds,
     },
     showBoardSettings
@@ -202,6 +223,9 @@ function useViewEditor({
     setSort(patch.sort ?? latest.sort);
     setSwimlane(patch.boardSwimlane ?? latest.boardSwimlane);
     setTableGrouping(patch.tableGrouping ?? latest.tableGrouping);
+    const columns = reviewColumns(view, latest, patch.tableColumns);
+    setTableColumns(columns.order);
+    setError(columns.error);
     setFilter(patch.filter ?? latest.filter);
     setColumnField(
       patch.boardColumnFieldId === undefined ? latest.boardColumnFieldId : patch.boardColumnFieldId
@@ -327,6 +351,8 @@ function useViewEditor({
     setColumnField,
     tableGrouping,
     setTableGrouping,
+    tableColumns,
+    setTableColumns,
     sort,
     setSort,
     fields: choices?.view === view ? choices?.data : undefined,
@@ -428,9 +454,6 @@ function ViewForm({
     showBoardSettings,
     sort,
     setSort,
-    fields,
-    visibleFieldIds,
-    toggleField,
     filter,
     setFilter,
     state,
@@ -476,14 +499,7 @@ function ViewForm({
           </select>
         </label>
       )}
-      {view && layout !== "roadmap" && (
-        <VisibleFields
-          fields={fields}
-          selected={visibleFieldIds}
-          toggle={toggleField}
-          disabled={!editable}
-        />
-      )}
+      <ViewFields editor={editor} />
       <ViewSortFields value={sort} onChange={setSort} disabled={!editable} />
       <label>
         Default Task Filter
@@ -574,6 +590,17 @@ function BoardSettings({ editor }: { editor: Editor }) {
         </select>
       </label>
     </>
+  );
+}
+
+function ViewFields({ editor }: { editor: Editor }) {
+  const { view, layout, fields, visibleFieldIds, toggleField, editable } = editor;
+  if (!view || layout === "roadmap") return null;
+  const props = { fields, selected: visibleFieldIds, toggle: toggleField, disabled: !editable };
+  return layout === "table" ? (
+    <TableColumnSettings {...props} order={editor.tableColumns} change={editor.setTableColumns} />
+  ) : (
+    <VisibleFields {...props} />
   );
 }
 

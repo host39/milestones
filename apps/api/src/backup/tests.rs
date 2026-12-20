@@ -1014,16 +1014,19 @@ fn archives_restore_table_grouping_and_default_missing_settings() {
 }
 
 #[test]
-fn archives_restore_column_widths_and_reject_invalid_settings() {
+fn archives_restore_table_columns_and_widths_and_reject_invalid_settings() {
     let owner = Uuid::now_v7();
     let mut rows = merge_rows();
     let archive = |rows: &Value| package(rows, |_| {}, None);
     let (_, plan) = merge::plan(Cursor::new(archive(&rows)), owner, |_, _| Ok(None)).unwrap();
     assert!(plan.data().views[0].table_column_widths().is_empty());
+    assert!(plan.data().views[0].table_columns().is_empty());
 
+    rows["views"][0]["tableColumns"] = json!(["status", "title"]);
     rows["views"][0]["tableColumnWidths"] = json!({"title": 320, "status": 140});
     let (_, plan) = merge::plan(Cursor::new(archive(&rows)), owner, |_, _| Ok(None)).unwrap();
     assert_eq!(plan.data().views[0].table_column_widths()["title"], 320);
+    assert_eq!(plan.data().views[0].table_columns(), ["status", "title"]);
 
     for widths in [
         json!({"title": 87}),
@@ -1037,8 +1040,21 @@ fn archives_restore_column_widths_and_reject_invalid_settings() {
             Err(PreviewError::Data)
         );
     }
+    rows["views"][0]["tableColumnWidths"] = json!({});
+    for columns in [
+        json!(["status"]),
+        json!(["title", "title"]),
+        json!(["title", ["due"]]),
+        Value::Null,
+    ] {
+        rows["views"][0]["tableColumns"] = columns;
+        assert_eq!(
+            preview(Cursor::new(archive(&rows))),
+            Err(PreviewError::Data)
+        );
+    }
     rows["views"][0]["layout"] = json!("board");
-    rows["views"][0]["tableColumnWidths"] = json!({"title": 320});
+    rows["views"][0]["tableColumns"] = json!(["title"]);
     assert_eq!(
         preview(Cursor::new(archive(&rows))),
         Err(PreviewError::Data)

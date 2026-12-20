@@ -5,8 +5,8 @@ use axum::http::{HeaderMap, HeaderName, StatusCode};
 use axum::{Extension, Json};
 use milestones_contracts::ErrorResponse;
 use milestones_core::domains::taskies::{
-    Accepted, Kind, MAX_SEQUENCE, PairedTaskCreate, PullPage, PullRecord, ReferencePush, Rejected,
-    SyncPage, cursor,
+    Accepted, Kind, MAX_SEQUENCE, PairedTaskCreate, PlanningField, PullPage, PullRecord,
+    ReferencePush, Rejected, SyncPage, cursor,
 };
 use milestones_core::{AppLink, DomainError, LinkApp};
 use milestones_middleware::{Caller, HttpError, JsonBody};
@@ -32,6 +32,7 @@ struct Capability {
     recurrence_writes: bool,
     title_writes: bool,
     paired_task_creates: bool,
+    planning_writes: bool,
 }
 
 pub fn capability_router() -> OpenApiRouter<AppState> {
@@ -61,6 +62,7 @@ async fn capability(
         completion_writes: state.config.taskies_reference_writes_enabled,
         recurrence_writes: state.config.taskies_reference_writes_enabled,
         title_writes: state.config.taskies_reference_writes_enabled,
+        planning_writes: state.config.taskies_reference_writes_enabled,
         paired_task_creates: state.config.taskies_task_creates_enabled
             && state.config.taskies_reference_writes_enabled,
     }))
@@ -87,6 +89,7 @@ struct WirePush {
     updated_at: i64,
     completion_for: Option<ReferenceTarget>,
     title_for: Option<ReferenceTarget>,
+    planning_for: Option<PlanningTarget>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -146,11 +149,29 @@ struct ReferenceTarget {
     id: String,
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct PlanningTarget {
+    server: String,
+    id: String,
+    field: PlanningFieldName,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+enum PlanningFieldName {
+    Schedule,
+    Priority,
+}
+
 impl TryFrom<WirePush> for ReferencePush {
     type Error = DomainError;
 
     fn try_from(push: WirePush) -> Result<Self, DomainError> {
-        if (push.completion_for.is_some() && push.title_for.is_some())
+        if (usize::from(push.completion_for.is_some())
+            + usize::from(push.title_for.is_some())
+            + usize::from(push.planning_for.is_some()))
+            > 1
             || push.id.is_empty()
             || push.id.len() > 200
             || push.kind.is_empty()
@@ -174,6 +195,17 @@ impl TryFrom<WirePush> for ReferencePush {
             title_for: push
                 .title_for
                 .map(|reference| AppLink::new(LinkApp::Taskies, reference.server, reference.id))
+                .transpose()?,
+            planning_for: push
+                .planning_for
+                .map(|target| {
+                    let field = match target.field {
+                        PlanningFieldName::Schedule => PlanningField::Schedule,
+                        PlanningFieldName::Priority => PlanningField::Priority,
+                    };
+                    AppLink::new(LinkApp::Taskies, target.server, target.id)
+                        .map(|reference| (reference, field))
+                })
                 .transpose()?,
         })
     }

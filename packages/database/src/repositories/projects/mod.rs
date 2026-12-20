@@ -228,6 +228,14 @@ impl ProjectRepository for PgProjectRepository {
         self.share_summary(reader, id).await
     }
 
+    async fn list_shared(
+        &self,
+        reader: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<SharedProject>> {
+        self.list_shares(reader, page).await
+    }
+
     async fn grant_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()> {
         self.grant_reader(owner, project, reader).await
     }

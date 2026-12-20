@@ -518,7 +518,12 @@ async fn table_settings_are_saved_independently_and_cleared_on_layout_change(poo
     assert_eq!(page.body["items"][0]["tableGrouping"], "none");
 
     assert_eq!(page.body["items"][0]["tableColumnWidths"], json!({}));
-    let patch = json!({"tableGrouping": "status", "tableColumnWidths": {"title": 240}});
+    assert_eq!(page.body["items"][0]["tableColumns"], json!([]));
+    let columns = json!(["status", "title", "due"]);
+    let patch = json!({
+        "tableGrouping": "status", "tableColumnWidths": {"title": 240, "priority": 120},
+        "tableColumns": columns
+    });
     let saved = owner
         .write("PATCH", &table, Some(FIRST), patch.clone())
         .await;
@@ -530,7 +535,11 @@ async fn table_settings_are_saved_independently_and_cleared_on_layout_change(poo
     );
     assert_eq!(
         owner.get(&table).await.body["data"]["tableColumnWidths"],
-        json!({"title": 240})
+        json!({"title": 240, "priority": 120})
+    );
+    assert_eq!(
+        owner.get(&table).await.body["data"]["tableColumns"],
+        columns
     );
     assert_eq!(owner.get(&parent).await.headers[ETAG], FIRST);
     let duplicate = owner
@@ -544,8 +553,9 @@ async fn table_settings_are_saved_independently_and_cleared_on_layout_change(poo
     assert_eq!(duplicate.status, StatusCode::CREATED);
     assert_eq!(
         duplicate.body["data"]["tableColumnWidths"],
-        json!({"title": 240})
+        json!({"title": 240, "priority": 120})
     );
+    assert_eq!(duplicate.body["data"]["tableColumns"], columns);
     failure(
         &owner.write("PATCH", &table, Some(FIRST), patch).await,
         StatusCode::PRECONDITION_FAILED,
@@ -565,6 +575,25 @@ async fn table_settings_are_saved_independently_and_cleared_on_layout_change(poo
             "VALIDATION_ERROR",
         );
     }
+    for invalid in [
+        json!(["status"]),
+        json!(["title", "title"]),
+        json!(["title", "bad"]),
+        Value::Null,
+    ] {
+        failure(
+            &owner
+                .write(
+                    "PATCH",
+                    &table,
+                    Some(SECOND),
+                    json!({"tableColumns": invalid}),
+                )
+                .await,
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+        );
+    }
     let board = owner
         .write("PATCH", &table, Some(SECOND), json!({"layout": "board"}))
         .await;
@@ -572,6 +601,7 @@ async fn table_settings_are_saved_independently_and_cleared_on_layout_change(poo
     assert_eq!(data(&board.body, "tableGrouping"), "none");
     assert_eq!(board.headers[ETAG], THIRD);
     assert_eq!(board.body["data"]["tableColumnWidths"], json!({}));
+    assert_eq!(board.body["data"]["tableColumns"], json!([]));
     failure(
         &owner
             .write(

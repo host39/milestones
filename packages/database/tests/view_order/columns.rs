@@ -28,7 +28,7 @@ impl Store {
             .change(
                 plan.project,
                 self.edit(plan.board, 1),
-                ViewChange::Update(ViewPatch {
+                ViewChange::update(ViewPatch {
                     board_column_field_id: Some(Some(field.id())),
                     ..ViewPatch::default()
                 }),
@@ -137,7 +137,7 @@ impl Store {
             .change(
                 plan.project,
                 self.edit(plan.board, 2),
-                ViewChange::Update(ViewPatch {
+                ViewChange::update(ViewPatch {
                     filter: Some("status:todo".into()),
                     sort: Some(ViewSort::new(vec![TaskSort {
                         field: TaskSortField::Title,

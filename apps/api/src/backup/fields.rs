@@ -74,6 +74,19 @@ pub(super) fn parse_column_widths(row: &Row, layout: ViewLayout) -> Option<BTree
     Some(widths)
 }
 
+pub(super) fn parse_table_columns(row: &Row, layout: ViewLayout) -> Option<Vec<String>> {
+    let columns = match row.get("tableColumns") {
+        None => Vec::new(),
+        Some(value) => value
+            .as_array()?
+            .iter()
+            .map(|column| column.as_str().map(str::to_owned))
+            .collect::<Option<_>>()?,
+    };
+    layout.validate_table_columns(&columns).ok()?;
+    Some(columns)
+}
+
 pub(super) fn parse_swimlane(row: &Row) -> Option<BoardSwimlane> {
     match row["boardSwimlane"].as_str()? {
         "none" => Some(BoardSwimlane::None),
@@ -172,15 +185,14 @@ impl FieldIndex {
         let layout = row["layout"].as_str()?;
         parse_swimlane(row)?;
         parse_table_grouping(row)?;
-        parse_column_widths(
-            row,
-            match layout {
-                "table" => ViewLayout::Table,
-                "board" => ViewLayout::Board,
-                "roadmap" => ViewLayout::Roadmap,
-                _ => return None,
-            },
-        )?;
+        let view_layout = match layout {
+            "table" => ViewLayout::Table,
+            "board" => ViewLayout::Board,
+            "roadmap" => ViewLayout::Roadmap,
+            _ => return None,
+        };
+        parse_column_widths(row, view_layout)?;
+        parse_table_columns(row, view_layout)?;
         for (key, required_layout, kinds) in [
             (
                 "boardColumnFieldId",

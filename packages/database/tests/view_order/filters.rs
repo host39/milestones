@@ -13,7 +13,7 @@ fn parse(query: &str) -> DomainResult<ViewFilter> {
 }
 
 fn setting(source: &str) -> ViewChange {
-    ViewChange::Update(ViewPatch {
+    ViewChange::update(ViewPatch {
         filter: Some(source.into()),
         ..ViewPatch::default()
     })

@@ -66,6 +66,10 @@ async function fixture(page: Page, layout: "table" | "board" = "table", custom =
       ...input,
       visibleFieldIds:
         input.layout === "roadmap" ? [] : (input.visibleFieldIds ?? state.view.visibleFieldIds),
+      tableColumns:
+        input.layout && input.layout !== "table"
+          ? []
+          : (input.tableColumns ?? state.view.tableColumns),
       revision: String(BigInt(state.view.revision) + 1n),
     } satisfies ViewDto;
     return route.fulfill({
@@ -233,7 +237,9 @@ test("deduplicates near-viewport tasks and bounds the projection by both tasks a
   const last = state.tasks.at(-1);
   if (!last) throw new Error("Expected tasks");
   expect(state.requests.flatMap(({ ids }) => ids)).not.toContain(last.id);
-  await page.locator(`[data-task-row="${last.id}"]`).scrollIntoViewIfNeeded();
+  const lastTask = page.getByRole("button", { name: last.title, exact: true });
+  await lastTask.scrollIntoViewIfNeeded();
+  await expect(lastTask).toBeInViewport();
   await expect(fieldCell(page, last.id, state.fields[0].id)).toBeVisible();
   const requested = state.requests.flatMap(({ ids }) => ids);
   expect(requested.length).toBeLessThan(state.tasks.length);
@@ -493,4 +499,92 @@ test("keeps compact rows on narrow screens and scrolls the resizing grid locally
   await page.getByRole("button", { name: "Discard", exact: true }).click();
   await resizeColumns(page).click();
   await expect(tableHeading(page, "Task")).toBeHidden();
+});
+
+test("saves Table column visibility and order with aligned widths and grouping", async ({
+  page,
+}) => {
+  const { state, url } = await fixture(page);
+  state.view = {
+    ...state.view,
+    tableGrouping: "status",
+    visibleFieldIds: [note.id, team.id],
+    tableColumnWidths: { priority: 146, [team.id]: 210 },
+  };
+  const headings = page.locator(".project-table .dashboard-labels > span");
+  await page.goto(url);
+  await expect(headings).toHaveText(["Task", "Priority", "Status", "Due", "Team", "Notes"]);
+  const dialog = await editor(page);
+  const fields = dialog.getByRole("group", { name: "Visible Fields" });
+  const checkbox = (name: string) => fields.getByRole("checkbox", { name, exact: true });
+  await expect(checkbox("Task")).toBeDisabled();
+  await checkbox("Status").press("Space");
+  await dialog.getByRole("button", { name: "Discard", exact: true }).click();
+  expect(state.writes).toEqual([]);
+  await expect(headings).toHaveText(["Task", "Priority", "Status", "Due", "Team", "Notes"]);
+
+  await editor(page);
+  await checkbox("Priority").press("Space");
+  await checkbox("Notes").press("Space");
+  const earlier = fields.getByRole("button", { name: "Move Team earlier" });
+  await earlier.press("Enter");
+  await earlier.press("Enter");
+  await earlier.press("Enter");
+  await expect(earlier).toBeDisabled();
+  expect(
+    (await new AxeBuilder({ page }).include(".view-field-settings").analyze()).violations
+  ).toEqual([]);
+  await dialog.getByRole("button", { name: "Save Changes" }).press("Enter");
+  await expect(headings).toHaveText(["Team", "Task", "Status", "Due"]);
+  expect(state.writes).toEqual([
+    { visibleFieldIds: [team.id], tableColumns: [team.id, "title", "status", "due", note.id] },
+  ]);
+  const first = page.locator("[data-task-row] > :first-child");
+  await expect(first).toHaveAttribute("data-view-field", team.id);
+  await expect(first).toHaveCSS("width", "210px");
+  await expect(headings.first()).toHaveCSS("width", "210px");
+  await expect(page.getByLabel("Group Rows By")).toHaveValue("status");
+
+  await page.reload();
+  await expect(headings).toHaveText(["Team", "Task", "Status", "Due"]);
+  await editor(page);
+  await checkbox("Priority").press("Space");
+  await dialog.getByRole("button", { name: "Save Changes" }).click();
+  await expect(headings).toHaveText(["Team", "Task", "Status", "Due", "Priority"]);
+  await expect(headings.last()).toHaveCSS("width", "146px");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("button", { name: task.title, exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+});
+
+test("reviews a concurrent Table column change without losing an unrelated view rename", async ({
+  page,
+}) => {
+  const { state, url } = await fixture(page);
+  await page.goto(url);
+  const dialog = await editor(page);
+  const fields = dialog.getByRole("group", { name: "Visible Fields" });
+  const save = dialog.getByRole("button", { name: "Save Changes" });
+  await fields.getByRole("button", { name: "Move Priority earlier" }).press("Enter");
+  await dialog.getByLabel("View Name").fill("Renamed Table");
+  state.view = { ...state.view, revision: "2", tableColumns: ["status", "title"] };
+  await save.click();
+  await expect(dialog.getByRole("alert")).toHaveText(
+    "The view changed. Refresh to review your changes."
+  );
+  await dialog.getByRole("button", { name: "Refresh" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("The saved columns changed.");
+  await expect(fields.getByRole("checkbox", { name: "Priority", exact: true })).not.toBeChecked();
+  await expect(dialog.getByLabel("View Name")).toHaveValue("Renamed Table");
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".project-table .dashboard-labels > span")).toHaveText([
+    "Status",
+    "Task",
+  ]);
+  expect(state.writes).toEqual([
+    { title: "Renamed Table", tableColumns: ["priority", "title", "status", "due"] },
+    { title: "Renamed Table" },
+  ]);
 });

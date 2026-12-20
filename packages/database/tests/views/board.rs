@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::{edit, project};
 
 fn select(field: Option<Uuid>) -> ViewChange {
-    ViewChange::Update(ViewPatch {
+    ViewChange::update(ViewPatch {
         board_column_field_id: Some(field),
         ..ViewPatch::default()
     })
@@ -153,7 +153,7 @@ async fn check_relayout(
         .change(
             id,
             current,
-            ViewChange::Update(ViewPatch {
+            ViewChange::update(ViewPatch {
                 layout: Some(ViewLayout::Table),
                 ..ViewPatch::default()
             }),

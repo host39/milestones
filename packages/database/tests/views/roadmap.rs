@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::{board::field, edit, project};
 
 fn dates(start: Option<Option<Uuid>>, end: Option<Option<Uuid>>) -> ViewChange {
-    ViewChange::Update(ViewPatch {
+    ViewChange::update(ViewPatch {
         roadmap_start_field_id: start,
         roadmap_end_field_id: end,
         ..ViewPatch::default()
@@ -167,7 +167,7 @@ async fn clear_dates(
         .change(
             id,
             edit(cleared.record(), 6),
-            ViewChange::Update(ViewPatch {
+            ViewChange::update(ViewPatch {
                 layout: Some(ViewLayout::Table),
                 ..ViewPatch::default()
             }),

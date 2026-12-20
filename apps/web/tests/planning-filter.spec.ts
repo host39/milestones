@@ -1,4 +1,5 @@
-import type { ProjectDto, TaskDto, ViewDto } from "@milestones/contracts";
+import { readFile } from "node:fs/promises";
+import type { NumberStatsDto, ProjectDto, TaskDto, ViewDto } from "@milestones/contracts";
 import { expect, type Page, test } from "@playwright/test";
 import { projectViews, viewIds } from "./fixtures/views";
 
@@ -183,17 +184,35 @@ test("project history shows only recorded observations despite the active view f
   await expect(page.getByText("No project observations have been recorded yet.")).toBeVisible();
   await disclosure.click();
   data = [
+    { day: "2026-02-20", progress: { done: 0, total: 7 } },
     { day: "2026-03-23", progress: { done: 1, total: 9 } },
     { day: "2026-03-25", progress: { done: 4, total: 10 } },
   ];
   await disclosure.click();
-  await expect(page.getByText("Whole-project task counts recorded in UTC.")).toBeVisible();
+  await expect(page.getByText(/Whole-project task counts recorded in UTC/)).toBeVisible();
   const table = page.getByRole("table", { name: "Recorded project progress" });
+  await expect(table.getByRole("rowheader")).toHaveText(["2026-02-20", "2026-03-23", "2026-03-25"]);
+  await page.getByLabel("History Range").selectOption("month");
   await expect(table.getByRole("rowheader")).toHaveText(["2026-03-23", "2026-03-25"]);
   await expect(table.getByRole("row", { name: /^2026-03-25/ }).getByRole("cell")).toHaveText([
     "10",
     "4",
   ]);
+  const [csv] = await Promise.all([
+    page.waitForEvent("download"),
+    button(page, "Download CSV").click(),
+  ]);
+  expect(csv.suggestedFilename()).toBe("milestones-project-progress.csv");
+  expect(await readFile(await csv.path(), "utf8")).toBe(
+    "date,total,done\r\n2026-03-23,9,1\r\n2026-03-25,10,4\r\n"
+  );
+  const [png] = await Promise.all([
+    page.waitForEvent("download"),
+    button(page, "Download PNG").click(),
+  ]);
+  expect(png.suggestedFilename()).toBe("milestones-project-progress.png");
+  const image = await readFile(await png.path());
+  expect(image.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
   expect(requests).toEqual(["", ""]);
 });
 
@@ -249,6 +268,74 @@ test("Table summary uses the full saved and explicitly cleared filter results", 
   await page.getByLabel("Summarize").selectOption("");
   await expect(summary).toHaveCount(0);
   await expect(page.getByRole("list", { name: "Estimate sum by status" })).toHaveCount(0);
+});
+
+test("shares one filtered summary with status and priority rows and distinguishes missing from zero", async ({
+  page,
+}) => {
+  const server = await serve(page);
+  server.views = server.views.map((view) =>
+    view.layout === "table" ? { ...view, filter: query, tableGrouping: "status" } : view
+  );
+  server.filterRows = (items) =>
+    items.map((item) => (item.id === task.id ? { ...item, priority: "urgent" } : item));
+  const zero: NumberStatsDto = { taskCount: 1, valueCount: 1, sum: 0, average: 0, min: 0, max: 0 };
+  const missing: NumberStatsDto = { ...zero, valueCount: 0, average: null, min: null, max: null };
+  const overall = { ...zero, taskCount: 2 };
+  const requests: string[] = [];
+  const priorityStarted = Promise.withResolvers<void>();
+  const releasePriority = Promise.withResolvers<void>();
+  await page.route(aggregatePath, async (route) => {
+    const search = new URL(route.request().url()).searchParams;
+    requests.push(search.toString());
+    const explicit = search.has("filter");
+    const priority = search.get("groupBy") === "priority";
+    if (priority && !explicit) {
+      priorityStarted.resolve();
+      await releasePriority.promise;
+    }
+    const groups = priority
+      ? explicit
+        ? [{ kind: "priority", priority: "high", stats: { ...twoEstimates, taskCount: 3 } }]
+        : [
+            { kind: "priority", priority: "high", stats: missing },
+            { kind: "priority", priority: "urgent", stats: zero },
+          ]
+      : [{ kind: "status", status: "inProgress", stats: overall }];
+    return route.fulfill({
+      headers: { "X-View-Revision": "1" },
+      json: { data: { overall: explicit ? { ...twoEstimates, taskCount: 3 } : overall, groups } },
+    });
+  });
+
+  await page.goto(url("table"));
+  await page.getByLabel("Summarize").selectOption("estimate");
+  const table = page.getByRole("region", { name: "Task Table" });
+  const sums = table.locator(".table-sum");
+  await expect(sums).toHaveText(["Estimate Sum0", "Total Estimate0"]);
+  await expect(page.getByRole("combobox", { name: "Group by", exact: true })).toHaveValue("rows");
+  await button(page, "In Progress 2 tasks").press("Enter");
+  await expect(table.getByRole("button", { name: task.title })).toHaveCount(0);
+  await expect(sums).toHaveText(["Estimate Sum0", "Total Estimate0"]);
+
+  try {
+    await page.getByLabel("Group Rows By").selectOption("priority");
+    await priorityStarted.promise;
+    await expect(sums).toHaveCount(0);
+  } finally {
+    releasePriority.resolve();
+  }
+  await expect(button(page, "Urgent 1 task")).toBeVisible();
+  await expect(button(page, "High 1 task")).toBeVisible();
+  await expect(sums).toHaveText(["Estimate Sum0", "Estimate SumNo values", "Total Estimate0"]);
+  await button(page, "Clear").click();
+  await expect.poll(() => appliedFilter(page)).toBe("");
+  await expect(sums).toHaveText(["Estimate Sum12", "Total Estimate12"]);
+  expect(requests).toEqual([
+    "field=estimate&groupBy=status",
+    "field=estimate&groupBy=priority",
+    "field=estimate&groupBy=priority&filter=",
+  ]);
 });
 
 test("Table summary discards a superseded request and clears private data on denial", async ({
@@ -369,10 +456,15 @@ test("Table summary discovers live Number fields on demand and checks the view r
     "4",
     "8",
   ]);
+  const total = page
+    .getByRole("region", { name: "Task Table" })
+    .locator(".table-sum[data-overall]");
+  await expect(total).toHaveText("Total Cost12");
   expect(reads).toEqual([new URLSearchParams({ field, filter: query }).toString()]);
   await page.getByLabel("Group by").selectOption("priority");
   await expect(page.getByRole("alert")).toHaveText("Couldn’t load the summary.");
   await expect(summary).toHaveCount(0);
+  await expect(total).toHaveCount(0);
   expect(reads.at(-1)).toBe(
     new URLSearchParams({ field, groupBy: "priority", filter: query }).toString()
   );

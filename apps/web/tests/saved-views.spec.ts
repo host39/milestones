@@ -27,7 +27,10 @@ const list = (items: object[], total = items.length) => ({ json: { items, total 
 
 function updateView(view: ViewDto, patch: PatchViewRequest): ViewDto {
   const next = { ...view, ...patch, revision: String(BigInt(view.revision) + 1n) };
-  if (next.layout !== "table") next.tableColumnWidths = {};
+  if (next.layout !== "table") {
+    next.tableColumnWidths = {};
+    next.tableColumns = [];
+  }
   return next;
 }
 
@@ -120,6 +123,7 @@ async function setup(page: Page) {
         ...body,
         id: newViewId,
         tableColumnWidths: {},
+        tableColumns: [],
         revision: "1",
         order: server.views.length,
       };

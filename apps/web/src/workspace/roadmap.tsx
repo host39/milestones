@@ -16,6 +16,7 @@ import {
 
 const scales = { Day: 1, Week: 7, Month: 31, Quarter: 92, Year: 365 };
 const scaleNames = Object.keys(scales) as (keyof typeof scales)[];
+const rowCaptions = { Project: "Project", Task: "Project and Task" };
 const dayMs = 86_400_000;
 
 function time(date: string) {
@@ -139,6 +140,7 @@ type Props<T> = {
   disabled?: boolean;
   busy?: boolean;
   printTitle?: string;
+  itemLabel?: "Task" | "Project";
   tasks: T[];
   allTasks: T[];
   edit?: (task: T) => void;
@@ -164,6 +166,7 @@ export function Roadmap<T extends TimelineTask>({
   disabled,
   busy,
   printTitle,
+  itemLabel = "Task",
 }: Props<T>) {
   const [scale, setScale] = useState<keyof typeof scales>("Week");
   const [offset, setOffset] = useState(0);
@@ -391,7 +394,10 @@ export function Roadmap<T extends TimelineTask>({
         {scheduleAction}
       </div>
       {dated.length > 0 && (
-        <section className="timeline-status-key" aria-label="Roadmap task statuses">
+        <section
+          className="timeline-status-key"
+          aria-label={`Roadmap ${itemLabel.toLowerCase()} statuses`}
+        >
           {statuses.map((status) => (
             <span key={status}>
               <span className="timeline-status-swatch" data-status={status} aria-hidden />
@@ -402,6 +408,7 @@ export function Roadmap<T extends TimelineTask>({
       )}
       <RoadmapSchedule
         tasks={tasks}
+        itemLabel={itemLabel}
         label={label}
         predecessors={predecessorNames}
         dates={dates}
@@ -410,7 +417,7 @@ export function Roadmap<T extends TimelineTask>({
       <div className="timeline-scroll" ref={scroll}>
         <div className="timeline">
           <div className="timeline-row timeline-caption">
-            <strong>Project and Task</strong>
+            <strong>{rowCaptions[itemLabel]}</strong>
             <div className="timeline-dates" ref={datesHeader}>
               {Array.from({ length: 6 }, (_, index) =>
                 dateAt(origin + index * scales[scale] * dayMs)
@@ -432,7 +439,7 @@ export function Roadmap<T extends TimelineTask>({
             <TimelineLinks tasks={dated} position={position} range={range} />
             {!dated.length && (
               <div className="timeline-row">
-                <span>No scheduled tasks</span>
+                <span>No scheduled {itemLabel.toLowerCase()}s</span>
                 <div className="timeline-track" />
               </div>
             )}

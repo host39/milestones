@@ -61,6 +61,8 @@ export function Comparison({
   const count = selection.goalIds.length + selection.projectIds.length;
   const layout =
     createViewRequestSchema.shape.layout.safeParse(search.get("layout")).data ?? "table";
+  const projectRoadmap = search.get("projectLayout") === "roadmap";
+  const groupProjects = search.get("projectGroup") !== "none";
 
   function setOption(key: string, value: string) {
     const next = new URLSearchParams(search);
@@ -107,6 +109,8 @@ export function Comparison({
           goalIds={selection.goalIds}
           projects={selectedProjects}
           titles={titles}
+          roadmap={projectRoadmap}
+          group={groupProjects}
         />
       );
     if (!count) return <p className="empty">Choose goals or projects to compare their tasks.</p>;
@@ -186,6 +190,39 @@ export function Comparison({
           ))}
         </fieldset>
       )}
+      {!showingTasks && (
+        <>
+          <fieldset className="view-tabs">
+            <legend className="sr-only">Project layout</legend>
+            <button
+              type="button"
+              aria-pressed={!projectRoadmap}
+              onClick={() => setOption("projectLayout", "board")}
+            >
+              Board
+            </button>
+            <button
+              type="button"
+              aria-pressed={projectRoadmap}
+              onClick={() => setOption("projectLayout", "roadmap")}
+            >
+              Roadmap
+            </button>
+          </fieldset>
+          {projectRoadmap && (
+            <label>
+              <input
+                type="checkbox"
+                checked={groupProjects}
+                onChange={(event) =>
+                  setOption("projectGroup", event.target.checked ? "goal" : "none")
+                }
+              />
+              Group by Goal
+            </label>
+          )}
+        </>
+      )}
       {result()}
     </section>
   );
@@ -195,22 +232,49 @@ function ProjectComparison({
   goalIds,
   projects,
   titles,
+  roadmap,
+  group,
 }: {
   goalIds: string[];
   projects?: ProjectDto[];
   titles: ReadonlyMap<string, string>;
+  roadmap: boolean;
+  group: boolean;
 }) {
   if (!goalIds.length) return <p className="empty">Choose goals to compare their projects.</p>;
   if (!projects) return null;
   if (!projects.length) return <p className="empty">No active projects in this selection.</p>;
+  const rows = projects.map((project) => ({
+    id: project.id,
+    title: project.title,
+    status: projectStatus[project.status],
+    start: project.start ?? "",
+    due: project.end ?? "",
+    project,
+  }));
+  if (roadmap) {
+    const goalName = ({ project }: (typeof rows)[number]) =>
+      (project.goalId && titles.get(project.goalId)) || "No Goal";
+    const ordered = group ? [...rows].sort((a, b) => goalName(a).localeCompare(goalName(b))) : rows;
+    return (
+      <Roadmap
+        tasks={ordered}
+        allTasks={ordered}
+        itemLabel="Project"
+        printTitle="Project Roadmap"
+        disabled
+        label={(row) => (
+          <div className="comparison-task">
+            <Link to={planningProjectUrl(row.id)}>{row.title}</Link>
+            {group && <small className="comparison-project">{goalName(row)}</small>}
+          </div>
+        )}
+      />
+    );
+  }
   return (
     <Board
-      items={projects.map((project) => ({
-        id: project.id,
-        title: project.title,
-        status: projectStatus[project.status],
-        project,
-      }))}
+      items={rows}
       label={(status) => (status === "Todo" ? "Icebox" : status)}
       card={({ project }) => (
         <Link className="project-card" to={planningProjectUrl(project.id)}>

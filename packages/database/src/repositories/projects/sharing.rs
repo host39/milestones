@@ -1,10 +1,26 @@
-use milestones_core::{DomainError, DomainResult, Schedule, SharedProject};
-use sqlx::{Postgres, Transaction};
+use milestones_core::{
+    DomainError, DomainResult, PaginatedResult, PaginationOptions, Schedule, SharedProject,
+};
+use sqlx::{Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::projects::PgProjectRepository;
 use crate::repositories::projects::row::parse_status;
+
+const SUMMARY_COLUMNS: &str = "SELECT p.id, p.title, p.short_description, p.status,
+    to_char(p.start_date, 'YYYY-MM-DD') AS start_date,
+    to_char(p.end_date, 'YYYY-MM-DD') AS end_date";
+const LIVE_SHARES: &str = " FROM project_readers s
+    JOIN projects p ON p.owner_id = s.owner_id AND p.id = s.project_id
+    JOIN records r ON r.owner_id = p.owner_id AND r.id = p.id AND r.kind = 'project'
+    WHERE r.deleted_at IS NULL AND NOT p.archived AND s.reader_id = ";
+
+fn shared_query(columns: &'static str, reader: Uuid) -> QueryBuilder<Postgres> {
+    let mut query = QueryBuilder::new(columns);
+    query.push(LIVE_SHARES).push_bind(reader);
+    query
+}
 
 #[derive(sqlx::FromRow)]
 struct SharedProjectRow {
@@ -56,22 +72,51 @@ impl PgProjectRepository {
         reader: Uuid,
         project: Uuid,
     ) -> DomainResult<Option<SharedProject>> {
-        sqlx::query_as::<_, SharedProjectRow>(
-            "SELECT p.id, p.title, p.short_description, p.status,
-             to_char(p.start_date, 'YYYY-MM-DD') AS start_date,
-             to_char(p.end_date, 'YYYY-MM-DD') AS end_date
-             FROM project_readers s
-             JOIN projects p ON p.owner_id = s.owner_id AND p.id = s.project_id
-             JOIN records r ON r.owner_id = p.owner_id AND r.id = p.id AND r.kind = 'project'
-             WHERE s.reader_id = $1 AND p.id = $2 AND r.deleted_at IS NULL AND NOT p.archived",
-        )
-        .bind(reader)
-        .bind(project)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failure)?
-        .map(SharedProject::try_from)
-        .transpose()
+        shared_query(SUMMARY_COLUMNS, reader)
+            .push(" AND p.id = ")
+            .push_bind(project)
+            .build_query_as::<SharedProjectRow>()
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failure)?
+            .map(SharedProject::try_from)
+            .transpose()
+    }
+
+    pub(super) async fn list_shares(
+        &self,
+        reader: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<SharedProject>> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await
+            .map_err(failure)?;
+        let total: i64 = shared_query("SELECT COUNT(*)", reader)
+            .build_query_scalar()
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(failure)?;
+        let rows = shared_query(SUMMARY_COLUMNS, reader)
+            .push(" ORDER BY p.id LIMIT ")
+            .push_bind(i64::from(page.limit))
+            .push(" OFFSET ")
+            .push_bind(i64::from(page.offset))
+            .build_query_as::<SharedProjectRow>()
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(failure)?;
+        tx.commit().await.map_err(failure)?;
+        Ok(PaginatedResult {
+            items: rows
+                .into_iter()
+                .map(SharedProject::try_from)
+                .collect::<DomainResult<_>>()?,
+            total: u64::try_from(total).map_err(|error| {
+                DomainError::internal("database.projects.share.count.invalid", error)
+            })?,
+        })
     }
 
     async fn lock_share(

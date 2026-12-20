@@ -76,6 +76,9 @@ impl<'de> Deserialize<'de> for TaskSortDto {
 }
 
 /// visibleFieldIds lists unique UUIDv7 IDs in canonical ID order. Roadmaps show none.
+/// tableColumns orders Table columns and lists the shown built-in columns. A nonempty list includes title.
+/// Custom columns are shown through visibleFieldIds. Visible custom fields omitted from tableColumns follow project field order.
+/// An empty tableColumns list shows all built-in columns and uses the default order.
 /// Board columns use Status when boardColumnFieldId is null.
 /// Roadmap uses the built-in start and end for null roadmapStartFieldId and roadmapEndFieldId.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -97,6 +100,9 @@ pub struct ViewDto {
     pub table_grouping: TableGroupingDto,
     // Per-column widths in CSS pixels. Empty means default widths.
     pub table_column_widths: BTreeMap<String, u16>,
+    // Ordered Table column keys. Empty uses the default columns and order.
+    #[schema(max_items = 104)]
+    pub table_columns: Vec<String>,
     #[schema(required, format = "uuid")]
     pub roadmap_start_field_id: Option<String>,
     #[schema(required, format = "uuid")]
@@ -141,6 +147,8 @@ pub struct CreateViewRequest {
 }
 
 /// Set visibleFieldIds for a Table or Board. Omit to preserve, [] to clear. Moving to a Roadmap clears it.
+/// Set tableColumns for Table column order and built-in visibility. Omit to keep it or send [] for defaults.
+/// Moving away from Table clears tableColumns. Set visibleFieldIds separately for custom column visibility.
 /// On a Board, select a single-select or iteration field with boardColumnFieldId.
 /// Omit it to keep the selection or send null to use Status. Changing layout away from Board clears it.
 /// Use boardSwimlane to group a Board by priority or select none. Leaving Board clears grouping.
@@ -180,6 +188,10 @@ pub struct PatchViewRequest {
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false)]
     pub table_column_widths: Option<BTreeMap<String, u16>>,
+    #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false, max_items = 104)]
+    pub table_columns: Option<Vec<String>>,
     #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "_", optional = nullable))]
     #[schema(format = "uuid")]

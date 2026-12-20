@@ -40,7 +40,7 @@ fn input() -> NewView {
 }
 
 fn update(order: Option<u32>) -> ViewChange {
-    ViewChange::Update(ViewPatch {
+    ViewChange::update(ViewPatch {
         title: Some("Week".into()),
         layout: Some(ViewLayout::Roadmap),
         filter: None,

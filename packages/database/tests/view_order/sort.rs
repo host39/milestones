@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::{Plan, Store, movement};
 
 fn setting(levels: Vec<TaskSort>) -> DomainResult<ViewChange> {
-    Ok(ViewChange::Update(ViewPatch {
+    Ok(ViewChange::update(ViewPatch {
         sort: Some(ViewSort::new(levels)?),
         ..ViewPatch::default()
     }))
