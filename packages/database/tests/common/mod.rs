@@ -4,7 +4,7 @@ use milestones_core::BoxError;
 use milestones_database::operations::migrate;
 use rsauth::opaque::{Registration, generate_setup};
 use rsauth::ports::{RandomTokens, TokenIssuer};
-use rsauth::{AuthConfig, ClientInfo, Invitee, NamesConfig, Principal, Role, RsAuth, UserId};
+use rsauth::{AuthConfig, ClientInfo, EncryptionConfig, Invitee, Principal, Role, RsAuth, UserId};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -13,11 +13,11 @@ pub type TestResult = Result<(), BoxError>;
 pub async fn administrator(pool: &PgPool) -> Result<(RsAuth, Principal), BoxError> {
     migrate::run(pool).await?;
     let setup = RandomTokens.issue().0;
-    let name_key = RandomTokens.issue().0;
+    let encryption_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
         .setup_token(setup.expose())
         .opaque_setup(generate_setup())
-        .names(NamesConfig::new(name_key.expose())?)
+        .encryption(EncryptionConfig::new(encryption_key.expose())?)
         .build()?;
     let auth = RsAuth::builder()
         .pool(pool.clone())

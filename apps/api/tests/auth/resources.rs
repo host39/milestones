@@ -7,7 +7,7 @@ use milestones_database::{DbPool, operations::migrate};
 use milestones_middleware::REQUEST_ID_HEADER;
 use rsauth::opaque::generate_setup;
 use rsauth::ports::{RandomTokens, TokenIssuer};
-use rsauth::{AuthConfig, NamesConfig, RsAuth, Signups};
+use rsauth::{AuthConfig, EncryptionConfig, RsAuth, Signups};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -141,11 +141,11 @@ pub async fn sessions_with_config(
     app_config: milestones_api::AppConfig,
 ) -> (Router, Value, Value) {
     let setup = RandomTokens.issue().0;
-    let name_key = RandomTokens.issue().0;
+    let encryption_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
         .setup_token(setup.expose())
         .opaque_setup(generate_setup())
-        .names(NamesConfig::new(name_key.expose()).expect("name key"))
+        .encryption(EncryptionConfig::new(encryption_key.expose()).expect("encryption key"))
         .registration(Signups::Open)
         .build()
         .expect("provider configuration");

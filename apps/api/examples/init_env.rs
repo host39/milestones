@@ -16,7 +16,11 @@ fn main() -> io::Result<()> {
 
 fn write_env(file: &mut File) -> io::Result<()> {
     file.write_all(include_bytes!("../.env.sample"))?;
-    writeln!(file, "\nAUTH_NAME_KEY={}", RandomTokens.issue().0.expose())?;
+    writeln!(
+        file,
+        "\nAUTH_ENCRYPTION_KEY={}",
+        RandomTokens.issue().0.expose()
+    )?;
     writeln!(file, "AUTH_OPAQUE_SETUP={}", generate_setup())?;
     writeln!(file, "AUTH_SETUP_TOKEN={}", RandomTokens.issue().0.expose())
 }

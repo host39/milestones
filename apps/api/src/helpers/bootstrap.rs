@@ -32,6 +32,9 @@ impl ApiContext {
         let env = Env::load();
         let config = AppConfig::parse(&env)?;
         let auth_config = auth_config(&env)?;
+        if auth_config.forward().is_some() && config.web_origin.is_none() {
+            return Err("api.auth.forward.requires_web_origin".into());
+        }
         let oidc_issuer = auth_config.oidc().map(|config| config.issuer().to_owned());
         milestones_logger::init(LoggerOptions {
             environment: config.environment,
@@ -104,7 +107,11 @@ impl ApiContext {
 fn auth_config(env: &Env) -> Result<AuthConfig, BoxError> {
     // Without an explicit token, rsauth generates and logs one when no administrator exists.
     let mut parser = EnvParser::new(env);
-    for name in ["AUTH_SETUP_TOKEN", "AUTH_NAME_KEY", "AUTH_OPAQUE_SETUP"] {
+    for name in [
+        "AUTH_SETUP_TOKEN",
+        "AUTH_ENCRYPTION_KEY",
+        "AUTH_OPAQUE_SETUP",
+    ] {
         if env.get(name).is_none() {
             parser.reject(name);
         }
@@ -123,7 +130,7 @@ mod tests {
         let error = auth_config(&env).expect_err("missing secrets");
         assert_eq!(
             error.to_string(),
-            "api.auth.env.invalid AUTH_SETUP_TOKEN, AUTH_NAME_KEY, AUTH_OPAQUE_SETUP"
+            "api.auth.env.invalid AUTH_SETUP_TOKEN, AUTH_ENCRYPTION_KEY, AUTH_OPAQUE_SETUP"
         );
     }
 
@@ -135,7 +142,7 @@ mod tests {
         let key = RandomTokens.issue().0;
         auth_config(&Env::from([
             ("AUTH_SETUP_TOKEN", setup.expose()),
-            ("AUTH_NAME_KEY", key.expose()),
+            ("AUTH_ENCRYPTION_KEY", key.expose()),
             ("AUTH_OPAQUE_SETUP", Fakes::SETUP),
             ("AUTH_METHODS", methods),
             ("AUTH_OIDC_ISSUER", issuer),
