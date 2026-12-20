@@ -89,6 +89,7 @@ struct SyncRequest {
     paired_create: Option<WireCreate>,
     paired_time: Option<WireTimeImport>,
     paired_label: Option<WireLabel>,
+    labels_project_id: Option<Uuid>,
     paired_deletion_state: Option<DeletionTarget>,
     #[serde(default)]
     cursor: i64,
@@ -172,6 +173,7 @@ struct WireLabel {
     taskies_task_id: String,
     taskies_label_id: String,
     linked: bool,
+    assign_project_id: Option<Uuid>,
 }
 
 impl TryFrom<WireLabel> for milestones_core::domains::taskies::PairedLabel {
@@ -194,6 +196,7 @@ impl TryFrom<WireLabel> for milestones_core::domains::taskies::PairedLabel {
                 input.taskies_label_id,
             )?,
             linked: input.linked,
+            assign_project: input.assign_project_id,
         })
     }
 }
@@ -470,6 +473,34 @@ async fn pull(
         &headers,
     )?;
     let after = cursor(request.cursor)?;
+    if let Some(project) = request.labels_project_id {
+        if !request.push.is_empty()
+            || request.project_id.is_some()
+            || request.task_id.is_some()
+            || request.paired_create.is_some()
+            || request.paired_deletion_state.is_some()
+            || request.paired_time.is_some()
+            || request.paired_label.is_some()
+        {
+            return Err(
+                DomainError::validation("Read one project's available labels by itself.").into(),
+            );
+        }
+        if !state.config.taskies_reference_writes_enabled {
+            return Err(DomainError::business_rule(
+                "Taskies label links are disabled.",
+                "TASKIES_LABEL_DISABLED",
+            )
+            .into());
+        }
+        return Ok(Json(
+            state
+                .taskies
+                .pull_labels(caller.user_id, after, project)
+                .await?
+                .into(),
+        ));
+    }
     if let Some(label) = request.paired_label {
         if after != 0
             || !request.push.is_empty()
@@ -490,6 +521,11 @@ async fn pull(
             )
             .into());
         }
+        let kind = if label.assign_project_id.is_some() {
+            "tasks"
+        } else {
+            "labels"
+        };
         let accepted = state
             .taskies
             .pair_label(caller.user_id, label.try_into()?)
@@ -497,7 +533,7 @@ async fn pull(
         return Ok(Json(SyncResponse {
             cursor: accepted.sequence,
             accepted: vec![WireAccepted {
-                kind: "labels",
+                kind,
                 id: accepted.id,
                 seq: accepted.sequence,
             }],

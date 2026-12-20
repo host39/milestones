@@ -3,7 +3,7 @@
 //! project exclusively and needs no shared-label lock.
 
 pub(crate) mod row;
-mod sql;
+pub(crate) mod sql;
 
 use async_trait::async_trait;
 use milestones_core::{
