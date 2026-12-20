@@ -22,7 +22,7 @@ apk: test-reader
 # Exercise native HTTP, session and archive handling before the Android build.
 test-reader:
 	@set -eu; classes=$$(mktemp -d); trap 'rm -rf "$$classes"' EXIT; \
-	$(JAVAC) -encoding UTF-8 -d "$$classes" \
+	$(JAVAC) -source 8 -target 8 -Xlint:-options -encoding UTF-8 -d "$$classes" \
 		$(addprefix apps/apk/src/android/,Server.java Session.java Changes.java Backup.java) \
 		apps/apk/tests/ReaderTest.java; \
 	java -ea -cp "$$classes" app.milestones.ReaderTest

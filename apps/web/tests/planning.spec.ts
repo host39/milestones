@@ -1130,7 +1130,9 @@ test("compares active projects from two goals on a Board and a Roadmap", async (
   const schedule = page.getByRole("table", { name: "Roadmap Schedule" });
   await expect(schedule.getByRole("columnheader", { name: "Project" })).toBeVisible();
   await expect(schedule.getByRole("link", { name: empty.title })).toBeVisible();
-  await page.getByLabel("Group by Goal").uncheck();
+  const groupByGoal = page.getByLabel("Group by Goal");
+  await groupByGoal.click();
+  await expect(groupByGoal).not.toBeChecked();
   await expect(timeline.getByText(goal.title, { exact: true })).toHaveCount(0);
   await page.reload();
   await expect(button(page, "Roadmap")).toHaveAttribute("aria-pressed", "true");
