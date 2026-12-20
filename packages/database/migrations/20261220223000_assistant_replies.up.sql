@@ -8,3 +8,12 @@ CREATE TABLE assistant_replies (
 );
 
 CREATE INDEX assistant_replies_recent ON assistant_replies (owner_id, created_at DESC, id DESC);
+
+-- The owner may have previously granted readonly SELECT on newly created tables.
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'readonly') THEN
+    REVOKE SELECT ON TABLE assistant_replies FROM readonly;
+  END IF;
+END
+$$;

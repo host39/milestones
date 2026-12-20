@@ -137,7 +137,7 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
     },
     TableDoc {
         name: "project_readers",
-        summary: "Read-only shares for individual project summaries",
+        summary: "Private permissions for shared projects",
         omitted_columns: &[
             OmittedColumn {
                 name: "owner_id",
@@ -146,6 +146,14 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
             OmittedColumn {
                 name: "reader_id",
                 reason: "Private share recipient",
+            },
+            OmittedColumn {
+                name: "read_tasks",
+                reason: "Private project access",
+            },
+            OmittedColumn {
+                name: "write_tasks",
+                reason: "Private project access",
             },
         ],
     },
