@@ -28,7 +28,8 @@ use milestones_database::repositories::{
     PgTaskiesPull, PgViewRepository, PgWorkRepository,
 };
 use milestones_middleware::{
-    CorsOptions, browser_session, cors, not_found, request_id, request_logger,
+    BrowserAuth, CorsOptions, browser_only_forward, browser_session, cors, not_found, request_id,
+    request_logger,
 };
 use rsauth::RsAuth;
 use tokio::sync::watch;
@@ -107,6 +108,11 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     let (router, openapi) = routes::router(&auth, stream_shutdown).split_for_parts();
     #[cfg(feature = "docs")]
     let router = if state.config.environment.is_local() {
+        let mut openapi = openapi;
+        openapi
+            .paths
+            .paths
+            .retain(|path, _| !milestones_middleware::forward_auth_path(path));
         router.merge(routes::docs::router(openapi))
     } else {
         router
@@ -120,9 +126,17 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
             .clone()
             .fallback(not_found)
             .layer(Extension(BrowserRequest))
-            .layer(from_fn_with_state(origin, browser_session))
+            .layer(from_fn_with_state(
+                BrowserAuth::new(origin, &auth),
+                browser_session,
+            ))
     });
-    let mut app = logged(router.fallback(not_found)).layer(cors(cors_options));
+    let mut app = logged(
+        router
+            .fallback(not_found)
+            .layer(from_fn(browser_only_forward)),
+    )
+    .layer(cors(cors_options));
     if let Some(web) = web {
         app = app.nest("/web", logged(web));
     }

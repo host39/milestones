@@ -105,7 +105,12 @@ Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every envi
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `AUTH_METHODS` | No | `password` | Add `oidc` for [browser sign-in through an identity provider](./deployment-container.md#browser-sign-in-with-authelia). The container includes OIDC support. Local Cargo builds require `--features oidc` |
+| `AUTH_METHODS` | No | `password` | Add `oidc` for [browser sign-in through an identity provider](./deployment-container.md#browser-sign-in-with-authelia). Add `forward` for [web reverse-proxy sign-in](./deployment-container.md#web-forward-auth-with-authelia). The container includes both features. Local Cargo builds require the respective `oidc` or `forward` feature |
+| `AUTH_FORWARD_PROVIDER` | With `forward` | none | Stable provider name. Keep it unchanged so the same proxy users retain their Milestones accounts |
+| `AUTH_FORWARD_PROXIES` | With `forward` | none | One to sixteen addresses or CIDR ranges for the direct reverse proxy peers. Set only addresses controlled by the proxy |
+| `AUTH_FORWARD_USER_HEADER` | No | `Remote-User` | Trusted header containing the stable proxy-user identity |
+| `AUTH_FORWARD_NAME_HEADER` | No | `Remote-Name` | Trusted optional header that sets a new account’s display name |
+| `AUTH_FORWARD_NEW_ACCOUNTS` | No | `pending` | First sign-in waits for administrator approval. `active` permits immediate use |
 | `AUTH_REGISTRATION` | No | `off` | Self-registration after first-run setup. `pending` requires administrator approval and `open` permits immediate sign-in |
 | `AUTH_OPAQUE_SETUP` | Yes | none | rsauth's OPAQUE server setup, beginning with `opaque-v1:`. Keep it stable across deployments |
 | `AUTH_ENCRYPTION_KEY` | Yes | none | 32 random bytes encoded as unpadded base64url. rsauth uses this key to encrypt account display names at rest |

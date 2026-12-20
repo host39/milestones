@@ -82,6 +82,65 @@ A person's first provider sign-in creates a separate Milestones account pending 
 
 On Android, connect to the same Milestones HTTPS origin that you registered. Tap **Sign In With Authelia**, authenticate in the system browser and tap **Return to Milestones**. The HTTPS callback hands the short-lived authorization code back to the app. Android keeps the PKCE verifier and Milestones session in the app.
 
+## Web Forward Auth With Authelia
+
+Enable this mode when Authelia already authenticates visitors through your reverse proxy. Password sign-in remains available with `AUTH_METHODS=password,forward`. To offer only proxy sign-in on the web, set `AUTH_METHODS=forward`. For a local API build, include the Cargo feature `forward`.
+
+```dotenv
+WEB_ORIGIN=https://milestones.example.com
+AUTH_METHODS=password,forward
+AUTH_FORWARD_PROVIDER=authelia
+AUTH_FORWARD_PROXIES=172.30.0.2
+AUTH_FORWARD_NEW_ACCOUNTS=pending
+```
+
+Use the proxy’s actual socket address as seen by Milestones. Put the API and proxy on a private network and remove the API’s published port for this deployment. Only the proxy should be able to connect from an address in `AUTH_FORWARD_PROXIES`. If a gateway rewrites the addresses of multiple services to one shared address, give the proxy a dedicated connection to the API. `AUTH_TRUSTED_PROXIES` controls client-IP reporting separately and does not authorize identity assertions.
+
+This Caddy example assumes the proxy has the dedicated address above, the API is reachable as `milestones:3000`, and the [Authelia authorization endpoint](https://www.authelia.com/integration/proxies/caddy/) is configured for the site.
+
+```caddyfile
+milestones.example.com {
+    route {
+        request_header -Remote-User
+        request_header -Remote-Name
+        request_header -Remote-Email
+        request_header -Remote-Groups
+
+        @exchange {
+            method POST
+            path /web/api/auth/forward/session
+        }
+        handle @exchange {
+            forward_auth authelia:9091 {
+                uri /api/authz/forward-auth
+                copy_headers Remote-User Remote-Name
+            }
+            reverse_proxy milestones:3000
+        }
+
+        @clients path /api/* /mcp /web/api/* /health /health/* /auth/android/callback
+        handle @clients {
+            reverse_proxy milestones:3000 {
+                flush_interval -1
+            }
+        }
+
+        handle {
+            forward_auth authelia:9091 {
+                uri /api/authz/forward-auth
+            }
+            reverse_proxy milestones:3000
+        }
+    }
+}
+```
+
+For Traefik or nginx, use the same route order. Strip the identity headers from every incoming request, then set the user and name only from the successful Authelia response on the exchange route. Preserve the request path and `Origin` header. Keep the native API and MCP paths, the Android callback, and the browser live-update stream outside the portal redirect. API and stream requests use Milestones credentials. Android and MCP clients use their own supported sign-in or tokens.
+
+After Authelia signs you in, select **Sign In with Reverse Proxy** in Milestones. On first setup, review the displayed account and enter the server’s setup token to create the first administrator. Later new accounts wait for approval by default. RSAuth uses `Remote-User` and optional `Remote-Name`. Apply group restrictions in Authelia, and manage roles and approvals in Milestones. RSAuth does not use `Remote-Email` or `Remote-Groups`. A proxy identity creates its own account, so choose either OIDC or forward auth for the same people when you want a single identity.
+
+Signing out in Milestones revokes its session cookie. Ending the Authelia session alone does not revoke a Milestones session. Disable the account in Milestones when you need to revoke access there.
+
 ## Startup and Migrations
 
 Run `setup` only on first installation. Subsequent starts reuse the private file and volumes. With the default `AUTO_MIGRATE=true`, the server checks the embedded RSAuth and Milestones migrations against PostgreSQL and applies pending versions before listening. Incompatible migration history stops startup.
