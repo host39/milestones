@@ -5,7 +5,7 @@ use milestones_core::{
 use sqlx::types::Json;
 use uuid::Uuid;
 
-use super::{PgTaskiesPull, Row, read_rows};
+use crate::repositories::taskies::{PgTaskiesPull, Row, read_rows};
 use crate::repositories::{PgWorkRepository, owner::OwnerWrite};
 
 fn failed(_: sqlx::Error) -> DomainError {
