@@ -30,6 +30,7 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 rsauth = { workspace = true, features = ["password", "postgres"] }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

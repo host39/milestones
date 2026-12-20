@@ -3,6 +3,7 @@
 //! No mutation loads siblings.
 
 mod links;
+mod recurrence;
 mod row;
 mod sql;
 
@@ -95,7 +96,10 @@ impl PgWorkRepository {
         scope: PlanningScope<'_>,
     ) -> QueryBuilder<Postgres> {
         let mut query = QueryBuilder::new(select);
-        query.push(sql::PLANNING_SCOPE).push_bind(owner);
+        query
+            .push(sql::PLANNING_SCOPE)
+            .push_bind(owner)
+            .push(" AND NOT p.archived");
         let PlanningScope::Selected { projects, goals } = scope else {
             query.push(sql::OPEN_TASKS);
             return query;
@@ -489,6 +493,25 @@ impl WorkRepository for PgWorkRepository {
         row.map(WorkHeader::try_from).transpose()
     }
 
+    async fn lookup(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+    ) -> DomainResult<Option<(WorkParent, WorkHeader)>> {
+        let mut query = QueryBuilder::new(Self::PLANNING_COLUMNS);
+        query
+            .push(sql::PLANNING_SCOPE)
+            .push_bind(owner)
+            .push(" AND w.id = ")
+            .push_bind(id);
+        let row = query
+            .build_query_as::<PlanningRow>()
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| DomainError::internal("database.work.lookup.failed", error))?;
+        row.map(PlanningRow::work).transpose()
+    }
+
     async fn links(&self, owner: Uuid, scope: WorkScope) -> DomainResult<(i64, AppLinks)> {
         let mut tx = self
             .pool
@@ -636,16 +659,7 @@ impl WorkRepository for PgWorkRepository {
 
         let items = rows
             .into_iter()
-            .map(|row| {
-                let parent = match row.parent_id {
-                    Some(task_id) => WorkParent::Task {
-                        project_id: row.project_id,
-                        task_id,
-                    },
-                    None => WorkParent::Project(row.project_id),
-                };
-                Ok((parent, WorkHeader::try_from(row.item)?))
-            })
+            .map(PlanningRow::work)
             .collect::<DomainResult<_>>()?;
         let total = u64::try_from(total)
             .map_err(|err| DomainError::internal("database.work.count.invalid", err))?;

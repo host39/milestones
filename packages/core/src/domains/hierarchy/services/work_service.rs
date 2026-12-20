@@ -165,6 +165,13 @@ impl WorkService {
             .ok_or_else(|| DomainError::not_found("Work item", id.to_string()))
     }
 
+    pub async fn lookup(&self, owner: Uuid, id: Uuid) -> DomainResult<(WorkParent, WorkHeader)> {
+        self.work
+            .lookup(owner, id)
+            .await?
+            .ok_or_else(|| DomainError::not_found("Work item", id.to_string()))
+    }
+
     pub async fn links(&self, owner: Uuid, scope: WorkScope) -> DomainResult<(i64, AppLinks)> {
         self.work.links(owner, scope).await
     }

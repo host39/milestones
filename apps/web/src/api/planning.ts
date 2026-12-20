@@ -693,6 +693,15 @@ export async function getTask(task: TaskScope, signal?: AbortSignal, owner?: str
   return readTask(response, task, task.id);
 }
 
+export async function lookupTask(taskId: string, owner: string, signal: AbortSignal) {
+  const id = taskSchema.shape.id.parse(taskId);
+  const response = await planningResponse(`/v1/tasks/${id}`, { signal, owner });
+  const { data } = await decode(response, taskDetails);
+  if (data.id !== id || data.parentTaskId === id || response.headers.get("ETag") !== taskETag(data))
+    throw new PlanningDataError();
+  return data;
+}
+
 export async function listSubtasks(
   parent: TaskScope,
   page: Page,

@@ -119,6 +119,18 @@ async function openSubtasks(page: Page) {
   return details;
 }
 
+test("opens a linked subtask from its permalink with the signed-in account", async ({ page }) => {
+  const { state } = await mockSubtasks(page);
+  const linked = state.rows[0];
+  await page.route(`/web/api/v1/tasks/${linked.id}`, (route) =>
+    route.fulfill({ json: { data: linked }, headers: { ETag: etag(linked.revision) } })
+  );
+  await page.goto(`/#/tasks/${linked.id}`);
+  const details = page.getByRole("dialog", { name: "Subtask Details", exact: true });
+  await expect(details.getByLabel("Task title", { exact: true })).toHaveValue(linked.title);
+  await expect(details.getByText("Subtasks", { exact: true })).toHaveCount(0);
+});
+
 test("lists pages and creates Todo subtasks against successive parent revisions", async ({
   page,
 }) => {
@@ -344,7 +356,19 @@ test("opens Taskies by canonical link and unlinks only the selected subtask refe
   await page.route(`${root}/links`, (route) => {
     expect(route.request().headers()["x-milestones-owner"]).toBe(owner);
     return route.fulfill({
-      json: { items: [rootLink], total: 1 },
+      json: {
+        items: [rootLink],
+        total: 1,
+        taskiesRecurrence: [
+          {
+            server: rootLink.server,
+            id: rootLink.id,
+            nextOccurrence: "2026-12-24",
+            lastCompletedAt: Date.parse("2026-12-22T12:00:00Z"),
+            total: 2,
+          },
+        ],
+      },
       headers: { ETag: etag(server.task.revision) },
     });
   });
@@ -373,6 +397,10 @@ test("opens Taskies by canonical link and unlinks only the selected subtask refe
   const open = details.getByRole("link", { name: "Open in Taskies" });
   await expect(open).toHaveAttribute("href", `${peer}/?task=root%3Fx%2Fy%23z`);
   await expect(open).toHaveAttribute("rel", "noopener noreferrer");
+  const recurrence = details.getByRole("region", { name: "Taskies Links" });
+  await expect(recurrence.getByText("Next Occurrence", { exact: true })).toBeVisible();
+  await expect(recurrence.getByText("2026-12-24", { exact: true })).toBeVisible();
+  await expect(recurrence.getByText("2", { exact: true })).toBeVisible();
   await details.getByRole("button", { name: "Find timetables" }).click();
   const leaf = page.getByRole("dialog", { name: "Subtask Details" });
   const unlink = leaf.getByRole("button", { name: "Unlink Taskies" });

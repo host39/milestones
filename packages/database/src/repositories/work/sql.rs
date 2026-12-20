@@ -115,7 +115,7 @@ pub(crate) const PLANNING_SCOPE: &str =
         AND root.id = COALESCE(w.parent_id, w.id) AND root.kind = 'task'
       JOIN records rr ON rr.owner_id = root.owner_id AND rr.id = root.id AND rr.kind = root.kind
       WHERE r.deleted_at IS NULL AND pr.deleted_at IS NULL AND rr.deleted_at IS NULL
-        AND NOT p.archived AND w.owner_id = ";
+        AND w.owner_id = ";
 
 pub(crate) const OPEN_TASKS: &str =
     " AND w.kind = 'task' AND w.parent_id IS NULL AND w.status IN ('todo', 'in_progress')";

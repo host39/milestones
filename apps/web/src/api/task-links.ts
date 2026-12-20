@@ -2,15 +2,27 @@ import { type AppLinkDto, appLinkSchema, type TaskDto } from "@milestones/contra
 import { decode, planningResponse, taskPath } from "@web/api/planning";
 import { z } from "zod";
 
-const links = z.strictObject({ items: z.array(appLinkSchema).max(32), total: z.number().int() });
+const recurrence = z.strictObject({
+  server: z.string(),
+  id: z.string(),
+  nextOccurrence: z.iso.date().nullable(),
+  lastCompletedAt: z.int().nonnegative().nullable(),
+  total: z.int().nonnegative(),
+});
+
+const links = z.strictObject({
+  items: z.array(appLinkSchema).max(32),
+  total: z.number().int(),
+  taskiesRecurrence: z.array(recurrence).max(32).optional(),
+});
 
 export async function getTaskLinks(task: TaskDto, signal: AbortSignal, owner?: string) {
   const response = await planningResponse(`${taskPath(task)}/links`, { signal, owner });
   const etag = response.headers.get("ETag");
-  const { items, total } = await decode(response, links);
+  const { items, total, taskiesRecurrence } = await decode(response, links);
   if (!etag || !/^"[1-9][0-9]*"$/.test(etag) || total !== items.length)
     throw new Error("Couldn’t verify the task’s links.");
-  return { items, etag };
+  return { items, etag, taskiesRecurrence };
 }
 
 export async function changeTaskLink(

@@ -65,6 +65,7 @@ async fn apply(
     if change.base != Some(current.sequence) || current.fields.is_none() {
         return Ok(Err(Rejected::Conflict(Box::new(current))));
     }
+    let recurrence = change.recurrence(&current);
     let completion = change.completion(&current);
     let reference = change
         .completion_for
@@ -89,7 +90,9 @@ async fn apply(
         parent,
         item_id: id,
     };
-    if let Some(status) = completion {
+    if let Some((link, summary)) = recurrence {
+        PgWorkRepository::apply_peer_recurrence(tx, owner, scope, link, summary).await?;
+    } else if let Some(status) = completion {
         PgWorkRepository::apply_peer_completion(tx, owner, scope, status).await?;
     } else if let Some(delta) = reference {
         PgWorkRepository::apply_peer_reference(tx, owner, scope, links, delta).await?;

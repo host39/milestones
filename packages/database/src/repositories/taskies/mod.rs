@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use milestones_core::domains::taskies::{
-    Fields, Kind, MAX_PULL, PullPage, PullRecord, ReferencePush, SyncPage, TaskiesRepository,
-    cursor,
+    Fields, Kind, MAX_PULL, PullPage, PullRecord, RecurrenceSummary, ReferencePush, SyncPage,
+    TaskiesRepository, cursor,
 };
 use milestones_core::{AppLink, AppLinks, DomainError, DomainResult, Priority};
 use sqlx::types::Json;
@@ -111,6 +111,36 @@ impl PgTaskiesPull {
 
 #[async_trait]
 impl TaskiesRepository for PgTaskiesPull {
+    async fn recurrence_summaries(
+        &self,
+        owner: Uuid,
+        task: Uuid,
+    ) -> DomainResult<Vec<(String, String, RecurrenceSummary)>> {
+        let rows = sqlx::query_as::<_, (String, String, Json<RecurrenceSummary>)>(
+            "SELECT DISTINCT s.server, s.remote_id, s.summary
+             FROM taskies_recurrence s
+             JOIN work_links l ON l.owner_id = s.owner_id AND l.work_id = s.work_id
+                 AND l.app = 'taskies' AND l.server = s.server AND l.remote_id = s.remote_id
+             WHERE s.owner_id = $1 AND s.work_id = $2
+                 AND NOT EXISTS (SELECT 1 FROM work_links
+                     WHERE owner_id = $1 AND work_id = $2 AND app = 'habits')",
+        )
+        .bind(owner)
+        .bind(task)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| {
+            DomainError::internal(
+                "database.taskies.recurrence.failed",
+                "Taskies recurrence storage unavailable",
+            )
+        })?;
+        Ok(rows
+            .into_iter()
+            .map(|(server, id, summary)| (server, id, summary.0))
+            .collect())
+    }
+
     async fn pull(&self, owner: Uuid, after: i64) -> DomainResult<PullPage> {
         let after = cursor(after)?;
         let rows = read_rows(&self.pool, owner, after, i64::from(MAX_PULL) + 1, &[], &[]).await?;
