@@ -22,10 +22,9 @@ pub fn router() -> OpenApiRouter<AppState> {
     tag = "health",
     responses((status = OK, description = "API info", body = RootResponse))
 )]
-pub async fn root(State(state): State<AppState>) -> Json<RootResponse> {
+pub async fn root() -> Json<RootResponse> {
     Json(RootResponse {
         status: "ok".to_owned(),
-        environment: state.config.environment.to_string(),
     })
 }
 
@@ -69,7 +68,9 @@ pub async fn ready(State(state): State<AppState>) -> (StatusCode, Json<ReadyResp
 #[cfg(test)]
 mod tests {
     use axum::body::Body;
+    use axum::http::header::STRICT_TRANSPORT_SECURITY;
     use axum::http::{Request, StatusCode};
+    use milestones_core::Environment;
     use milestones_database::{DbConfig, Env};
     use milestones_middleware::REQUEST_ID_HEADER;
     use serde_json::json;
@@ -80,10 +81,26 @@ mod tests {
     async fn root_returns_api_info() {
         let response = get(app().await, "/").await;
         assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(response.body, json!({ "status": "ok" }));
         assert_eq!(
-            response.body,
-            json!({ "status": "ok", "environment": "local" })
+            response.headers[STRICT_TRANSPORT_SECURITY],
+            "max-age=31536000"
         );
+    }
+
+    #[tokio::test]
+    async fn production_hides_api_docs_and_still_sets_transport_policy() {
+        let mut production = config();
+        production.environment = Environment::Production;
+        let app = app_with(production).await;
+        for path in ["/doc", "/ui", "/ui/init.js"] {
+            let response = get(app.clone(), path).await;
+            assert_eq!(response.status, StatusCode::NOT_FOUND);
+            assert_eq!(
+                response.headers[STRICT_TRANSPORT_SECURITY],
+                "max-age=31536000"
+            );
+        }
     }
 
     #[tokio::test]

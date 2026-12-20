@@ -92,10 +92,6 @@ jobs:
         if: needs.scope.outputs.skip_web != 'true'
         run: pnpm test
 
-      - name: Audit production JavaScript dependencies
-        if: needs.scope.outputs.skip_web != 'true'
-        run: pnpm audit --prod --audit-level=low
-
       - name: Build web
         if: needs.scope.outputs.skip_web != 'true'
         run: pnpm --filter @milestones/web build
@@ -146,10 +142,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-          components: clippy, rustfmt
+        run: rustup toolchain install stable --profile minimal --component clippy --component rustfmt
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

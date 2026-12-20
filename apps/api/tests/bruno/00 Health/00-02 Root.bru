@@ -13,7 +13,7 @@ get {
 assert {
   res.status: eq 200
   res.body.status: eq ok
-  res.body.environment: isString
+  res.body.environment: isUndefined
   res.headers["x-request-id"]: isDefined
 }
 

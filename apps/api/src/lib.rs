@@ -13,7 +13,9 @@ pub use crate::storage::LocalAttachments;
 
 use std::sync::Arc;
 
-use axum::middleware::{from_fn, from_fn_with_state};
+use axum::http::header::{HeaderValue, STRICT_TRANSPORT_SECURITY};
+use axum::middleware::{from_fn, from_fn_with_state, map_response};
+use axum::response::Response;
 use axum::{Extension, Router};
 use milestones_core::{
     DependencyService, FieldService, GoalService, LabelService, ProjectService, SearchService,
@@ -103,6 +105,14 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     };
 
     let (router, openapi) = routes::router(&auth, stream_shutdown).split_for_parts();
+    #[cfg(feature = "docs")]
+    let router = if state.config.environment.is_local() {
+        router.merge(routes::docs::router(openapi))
+    } else {
+        router
+    };
+    #[cfg(not(feature = "docs"))]
+    drop(openapi);
 
     // Share the provider, rate limits and guarded handlers. Only native routes use CORS.
     let web = state.config.web_origin.clone().map(|origin| {
@@ -112,16 +122,21 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
             .layer(Extension(BrowserRequest))
             .layer(from_fn_with_state(origin, browser_session))
     });
-    let mut app = logged(
-        router
-            .merge(routes::docs::router(openapi))
-            .fallback(not_found),
-    )
-    .layer(cors(cors_options));
+    let mut app = logged(router.fallback(not_found)).layer(cors(cors_options));
     if let Some(web) = web {
         app = app.nest("/web", logged(web));
     }
     app.with_state(state)
+        .layer(map_response(transport_security))
+}
+
+/// Send a browser policy when the response is served through the HTTPS reverse proxy.
+pub async fn transport_security(mut response: Response) -> Response {
+    response.headers_mut().insert(
+        STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_static("max-age=31536000"),
+    );
+    response
 }
 
 fn logged(router: Router<AppState>) -> Router<AppState> {

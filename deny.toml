@@ -1,0 +1,40 @@
+# Dependency policy for `cargo deny` (`make audit`, the Security workflow). Both Cargo workspaces
+# use it: the root one and `packages/native`.
+
+[advisories]
+# Vulnerabilities and unsound crates always fail. An unmaintained crate fails only as a direct
+# dependency: transitive ones wait on their parent crate.
+unmaintained = "workspace"
+yanked = "deny"
+# Each entry needs a reason and a review date: { id = "RUSTSEC-0000-0000", reason = "..." }.
+ignore = []
+
+[licenses]
+confidence-threshold = 0.9
+# Permissive licenses only, plus the CA bundle's data license (CDLA) and MPL-2.0 (file-level copyleft, in
+# the Tauri web view's CSS parser).
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+# The workspace crates are unpublished and carry the project's own license.
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = ["https://github.com/atb00ker/rsauth"]

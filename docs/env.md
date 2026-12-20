@@ -19,7 +19,7 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `HOST` | No | `127.0.0.1` | Bind address (`0.0.0.0` in containers) |
 | `PORT` | No | `3000` | HTTP port |
 | `LOG_LEVEL` | No | `info` | `debug`, `info`, `warn`, or `error` |
-| `CORS_ALLOWED_ORIGINS` | No | none | Comma-separated canonical HTTPS origins (`https://app.example.com:8443`), hostnames (`app.example.com`), or hostname suffixes (`.example.com`). Localhost and `127.0.0.1` are allowed in `local` |
+| `CORS_ALLOWED_ORIGINS` | No | none | Comma-separated exact origins with scheme, host, and optional non-default port, such as `https://app.example.com:8443` or `tauri://localhost`. The `local` environment also allows HTTP on `localhost` and `127.0.0.1` |
 | `WEB_ORIGIN` | No | unset | Exact HTTPS origin for the browser API, for example `https://app.example.com` |
 | `WEB_ROOT` | No | `/usr/local/share/milestones/web` in the container, unset otherwise | Absolute path to the directory containing the built web app and its `index.html`. Read by the long-running `server` |
 | `HABITS_API_ORIGIN` | No | unset | Exact HTTPS origin of the Habits API. Enables Habits links in the hosted Milestones web app |

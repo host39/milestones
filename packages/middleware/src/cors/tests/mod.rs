@@ -35,7 +35,9 @@ fn rejects_noncanonical_and_ambiguous_rules() {
         "https://example.org/path",
         "https://example.org?query",
         "https://example.org#fragment",
-        "http://example.org",
+        "example.org",
+        ".example.org",
+        "tauri://localhost.evil.test",
         "example.org:8443",
         ".127.0.0.1",
     ] {
@@ -67,25 +69,31 @@ fn matches_canonical_origins_without_widening_exact_rules() {
 }
 
 #[test]
-fn preserves_host_suffix_and_local_rules_for_valid_origins() {
-    for origin in ["http://localhost:4000", "https://127.0.0.1:8443"] {
+fn permits_only_local_http_and_explicit_native_origins() {
+    for origin in ["http://localhost:4000", "http://127.0.0.1:8443"] {
         assert!(is_allowed(origin, &options(true, &[])));
         assert!(!is_allowed(origin, &options(false, &[])));
     }
     let rules = options(
         false,
-        &["api.example.com", ".example.org", "tauri.localhost"],
+        &[
+            "https://api.example.com",
+            "tauri://localhost",
+            "http://tauri.localhost",
+        ],
     );
     for origin in [
         "https://api.example.com",
-        "http://api.example.com:8443",
-        "https://app.example.org",
+        "tauri://localhost",
         "http://tauri.localhost",
     ] {
         assert!(is_allowed(origin, &rules));
     }
     for origin in [
         "https://example.org",
+        "https://app.example.org",
+        "http://api.example.com:8443",
+        "tauri://localhost:80",
         "https://notexample.org",
         "https://example.org.evil.test",
         "https://api.example.com:garbage",

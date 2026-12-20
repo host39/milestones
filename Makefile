@@ -123,6 +123,12 @@ type-check:
 boundaries:
 	pnpm boundaries
 
+.PHONY: audit
+audit:
+	cargo deny --all-features check
+	cargo deny --all-features --manifest-path packages/native/Cargo.toml check
+	pnpm audit --prod
+
 check: format lint type-check test boundaries
 
 ci: lint type-check test boundaries contracts

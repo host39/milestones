@@ -4,14 +4,21 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       dev-dependencies:
         dependency-type: development
 
+  # The Tauri apps keep their own lock file (`packages/native/Cargo.lock`).
   - package-ecosystem: cargo
-    directory: /
+    directories:
+      - /
+      - /packages/native
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       rust-dependencies:
         patterns:
@@ -21,3 +28,21 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7
+
+  # Image digests: the API's build stage and the local Postgres. The Postgres service in
+  # `.github/workflows/code-quality.yml` follows `docker-compose.yml` by hand.
+  - package-ecosystem: docker
+    directory: /apps/api
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
