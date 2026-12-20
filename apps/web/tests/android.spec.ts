@@ -193,6 +193,34 @@ test.describe("Android saved Tables on a phone", () => {
     await expect(page.getByRole("table", { name: "Estimate summary" })).toHaveCount(0);
     expect(calls).toEqual(["status", "priority"]);
   });
+  test("reads whole-project progress only after opening its history", async ({ page }) => {
+    let reads = 0;
+    await openTable(
+      page,
+      () => ({ view: savedTable, items: [tableTask], total: 1 }),
+      (name, args) => {
+        expect(name).toBe("plugin:reader|project_progress");
+        expect(args).toEqual({ origin, owner, project: project.id });
+        reads++;
+        return {
+          data: [
+            { day: "2026-03-01", progress: { total: 6, done: 1 } },
+            { day: "2026-04-04", progress: { total: 9, done: 4 } },
+          ],
+        };
+      }
+    );
+    const history = page.getByText("Project Progress History", { exact: true });
+    await expect(history).toBeVisible();
+    expect(reads).toBe(0);
+    await history.click();
+    const table = page.getByRole("table", { name: "Recorded project progress" });
+    await expect(table.getByRole("rowheader")).toHaveText(["2026-03-01", "2026-04-04"]);
+    await page.getByLabel("History Range").selectOption("month");
+    await expect(table.getByRole("rowheader")).toHaveText(["2026-04-04"]);
+    await expect(table.getByRole("cell")).toHaveText(["9", "4"]);
+    expect(reads).toBe(1);
+  });
   test("browses server-ordered pages past 100 and refreshes the filtered rows after editing", async ({
     page,
   }) => {

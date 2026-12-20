@@ -63,7 +63,13 @@ function saveHistory(blob: Blob, extension: "csv" | "png") {
   link.click();
 }
 
-function HistoryResults({ samples }: { samples: ProjectProgressSampleDto[] }) {
+export function HistoryResults({
+  samples,
+  downloads = true,
+}: {
+  samples: ProjectProgressSampleDto[];
+  downloads?: boolean;
+}) {
   const [range, setRange] = useState<HistoryRange>("all");
   const [exportError, setExportError] = useState(false);
   const chart = useRef<SVGSVGElement>(null);
@@ -102,12 +108,16 @@ function HistoryResults({ samples }: { samples: ProjectProgressSampleDto[] }) {
             <option value="quarter">Last 90 Days</option>
           </select>
         </label>
-        <button type="button" className="control" onClick={exportCsv}>
-          Download CSV
-        </button>
-        <button type="button" className="control" onClick={() => void exportPng()}>
-          Download PNG
-        </button>
+        {downloads && (
+          <>
+            <button type="button" className="control" onClick={exportCsv}>
+              Download CSV
+            </button>
+            <button type="button" className="control" onClick={() => void exportPng()}>
+              Download PNG
+            </button>
+          </>
+        )}
       </div>
       {exportError && <p role="alert">Couldn’t export the progress chart.</p>}
       <HistoryChart samples={visible} chart={chart} />

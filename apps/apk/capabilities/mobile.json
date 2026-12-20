@@ -23,6 +23,7 @@
     "reader:allow-tables",
     "reader:allow-table",
     "reader:allow-table-aggregates",
+    "reader:allow-project-progress",
     "reader:allow-boards",
     "reader:allow-board",
     "reader:allow-move",

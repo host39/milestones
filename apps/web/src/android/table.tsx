@@ -1,12 +1,14 @@
 import {
   type Account,
   type EditTarget,
+  readProjectHistory,
   readTableAggregates,
   type SavedTable,
 } from "@web/android/api";
 import type { AggregateGrouping } from "@web/api/planning";
 import { AggregateDisplay, type ChartMetric } from "@web/planning/aggregate-display";
 import { taskPriority, taskStatus } from "@web/planning/lists";
+import { HistoryResults } from "@web/planning/project-history";
 import { sortFields } from "@web/planning/view-sort";
 import { StatusPill } from "@web/workspace/controls";
 import { formatDate } from "@web/workspace/model";
@@ -48,6 +50,12 @@ export function ProjectTable({
         </div>
       </dl>
       <TableInsights account={account} view={view} ready={!busy} sessionError={sessionError} />
+      <TableHistory
+        account={account}
+        project={view.projectId}
+        ready={!busy}
+        sessionError={sessionError}
+      />
       {items.length === 0 && <p className="empty">No tasks match this view.</p>}
       {items.map((row) => (
         <article className="task-card reader-table-card" key={row.id}>
@@ -104,6 +112,48 @@ export function ProjectTable({
       ))}
     </section>
   );
+}
+
+type HistoryProps = {
+  account: Account;
+  project: string;
+  sessionError: (error: unknown) => boolean;
+};
+
+function TableHistory({ ready, ...props }: HistoryProps & { ready: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details
+      className="view-summary progress-history reader-summary"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>Project Progress History</summary>
+      {open && ready && <HistoryRead {...props} />}
+    </details>
+  );
+}
+
+function HistoryRead({ account, project, sessionError }: HistoryProps) {
+  const [samples, setSamples] = useState<
+    Awaited<ReturnType<typeof readProjectHistory>> | "failed"
+  >();
+  useEffect(() => {
+    const request = new AbortController();
+    void readProjectHistory(account, project).then(
+      (data) => {
+        if (!request.signal.aborted) setSamples(data);
+      },
+      (error: unknown) => {
+        if (!request.signal.aborted && !sessionError(error)) setSamples("failed");
+      }
+    );
+    return () => request.abort();
+  }, [account, project, sessionError]);
+
+  if (samples === "failed") return <p role="alert">Couldn’t load progress history.</p>;
+  if (!samples) return <p role="status">Loading progress history…</p>;
+  if (!samples.length) return <p>No project observations have been recorded yet.</p>;
+  return <HistoryResults samples={samples} downloads={false} />;
 }
 
 function TableInsights({

@@ -567,6 +567,20 @@ public final class ReaderPlugin extends Plugin {
                 text(args, "view", 36), text(args, "revision", 19), text(args, "groupBy", 8)));
     }
 
+    @Command
+    public void project_progress(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session session = session(server, args);
+            String project = Server.record(text(args, "project", 36));
+            String body = server.request(Server.Route.PROJECT_PROGRESS, session, null, project, 0);
+            session.check(server.origin, session.owner);
+            JSONArray samples = new JSONObject(body).getJSONArray("data");
+            if (samples.length() > 366) throw new Server.Failure("RESPONSE");
+            return new JSObject().put("data", samples);
+        });
+    }
+
     private Tables tables(JSONObject args) throws Exception {
         Server server = selected(args);
         return new Tables(server, session(server, args), text(args, "project", 36));

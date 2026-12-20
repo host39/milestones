@@ -32,6 +32,7 @@ final class Server {
         GOAL("/v1/goals", false, true),
         PROJECTS("/v1/projects", false, true),
         PROJECT("/v1/projects", false, true),
+        PROJECT_PROGRESS("/v1/projects", false, true),
         CREATE("/v1/projects", true, true),
         CREATE_GOAL("/v1/goals", true, true),
         CREATE_PROJECT("/v1/projects", true, true),
@@ -105,7 +106,11 @@ final class Server {
         if (patchRoute(route) || creation(route) || viewRoute(route)
                 || ((goal != null || archived) && route != Route.PROJECTS)
                 || (goal != null && archived)) throw new Failure("INVALID");
-        String path = route == Route.TASKS ? tasks(route, project) : route.path;
+        String path = switch (route) {
+            case TASKS -> tasks(route, project);
+            case PROJECT_PROGRESS -> route.path + "/" + record(project) + "/progress-history";
+            default -> route.path;
+        };
         if (page(route)) {
             if (offset < 0) throw new Failure("PAGE");
             path += "?limit=20&offset=" + offset;
