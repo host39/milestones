@@ -143,7 +143,7 @@ const COLLECTIONS: &[(&str, &str)] = &[
         "labels",
         records!(
             "labels",
-            r#"project_id AS "projectId", name, description, color, label_links AS "labelLinks"#,
+            r#"project_id AS "projectId", name, description, color, label_links AS "labelLinks""#,
             "a.project_id = ANY($2) OR (a.project_id IS NULL AND a.id IN (
                 SELECT label_id FROM label_assignments
                 WHERE owner_id = $1 AND project_id = ANY($2) AND active))"
