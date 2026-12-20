@@ -603,7 +603,7 @@ fn merge_preserves_valid_label_links_in_the_callers_scope() {
     rows["labels"] = json!([{
         "id":key(6), "revision":"1", "createdAt":at, "updatedAt":at,
         "projectId":null, "name":"Watering", "color":65536, "description":"Notes",
-        "labelLinks":[["taskies", "https://taskies.example.org", "plant-care"]]
+        "labelLinks":[["taskies", "https://taskies.example.com", "plant-care"]]
     }]);
     let archive = |rows: &Value| Cursor::new(package(rows, |_| {}, None));
     let (_, plan) = merge::plan(archive(&rows), owner, |_, _| Ok(None)).unwrap();
