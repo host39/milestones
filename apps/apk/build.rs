@@ -36,6 +36,7 @@ fn main() {
         "watch",
         "stop",
         "ai_provider",
+        "ai_project_privacy",
         "ai_chat",
         "ai_goal_chat",
         "ai_task_chat",

@@ -81,7 +81,13 @@ async fn apply(
                 .planning(&current)
                 .map(|(planning, reference)| (PeerEdit::Planning(planning), reference))
         });
-    let reference = (change.completion_for.is_none()
+    let edit = edit.or_else(|| {
+        change
+            .deletion(&current)
+            .map(|reference| (PeerEdit::Delete, reference))
+    });
+    let reference = (change.deletion_for.is_none()
+        && change.completion_for.is_none()
         && change.title_for.is_none()
         && change.planning_for.is_none())
     .then(|| change.change(&current))
@@ -131,6 +137,7 @@ impl PgTaskiesPull {
                 change.completion_for.is_some()
                     || change.title_for.is_some()
                     || change.planning_for.is_some()
+                    || change.deletion_for.is_some()
             })
         {
             return Err(DomainError::validation(
@@ -164,7 +171,7 @@ impl PgTaskiesPull {
 
         let mut current = HashMap::new();
         if !ids.is_empty() {
-            let rows = read_rows(&mut *tx, owner, 0, MAX_PUSH as i64, &[], &ids).await?;
+            let rows = read_rows(&mut *tx, owner, 0, MAX_PUSH as i64, &[], &ids, None).await?;
             for record in rows.into_iter().map(Row::record) {
                 let record = record?;
                 if record.kind == Kind::Task {
@@ -213,6 +220,7 @@ impl PgTaskiesPull {
             i64::from(MAX_PULL) + 1,
             &written,
             task.as_slice(),
+            None,
         )
         .await?;
         let mut page = page(after, rows)?;

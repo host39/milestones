@@ -610,6 +610,16 @@ public final class ReaderTest {
         assert connection.getURL().toString().equals(ORIGIN + "/api/v1/ai/provider");
         rejects(() -> server.request(Server.Route.AI_CHAT, session, "{}", null, 0));
 
+        String preferenceProject = "01994860-38b2-7123-8316-78234be12231";
+        String privacy = ORIGIN + "/api/v1/ai/projects/" + preferenceProject + "/privacy";
+        assert server.assistantPrivacy(session, preferenceProject, null).equals("{}");
+        assert connection.getURL().toString().equals(privacy) && connection.getRequestMethod().equals("GET");
+        assert server.assistantPrivacy(session, preferenceProject, true).equals("{}");
+        assert connection.getURL().toString().equals(privacy) && connection.getRequestMethod().equals("PUT");
+        assert connection.output.toString("UTF-8").equals("{\"excluded\":true}");
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        rejects(() -> server.assistantPrivacy(session, "../provider", true));
+
         String prompt = "{\"prompt\":\"Plan one task.\"}";
         type = "text/event-stream; charset=utf-8";
         body = "event: done\ndata: {}\n\n";
@@ -656,6 +666,13 @@ public final class ReaderTest {
         assert !connection.getInstanceFollowRedirects() && connection.complete();
         rejects(() -> server.viewChatConnection(project, "../provider"));
 
+        status = 422;
+        try {
+            server.chat(server.chatConnection(project), session, prompt);
+            throw new AssertionError("accepted an excluded project");
+        } catch (Server.Failure denied) {
+            assert denied.code.equals("PROJECT_ASSISTANT_EXCLUDED");
+        }
         status = 307;
         rejects(() -> server.chat(server.chatConnection(null), session, prompt));
         status = 200;

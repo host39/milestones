@@ -78,7 +78,7 @@ fn source_id(field: &str, input: Option<Option<String>>) -> DomainResult<Option<
         .transpose()
 }
 
-pub(super) fn layout_dto(value: ViewLayout) -> ViewLayoutDto {
+fn layout_dto(value: ViewLayout) -> ViewLayoutDto {
     match value {
         ViewLayout::Table => ViewLayoutDto::Table,
         ViewLayout::Board => ViewLayoutDto::Board,

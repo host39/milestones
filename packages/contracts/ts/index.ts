@@ -52,6 +52,7 @@ import type { PatchTaskRequest } from "@contracts/generated/PatchTaskRequest";
 import type { PatchTasksRequest } from "@contracts/generated/PatchTasksRequest";
 import type { PatchViewRequest } from "@contracts/generated/PatchViewRequest";
 import type { ProgressDto } from "@contracts/generated/ProgressDto";
+import type { ProjectAssistantPreference } from "@contracts/generated/ProjectAssistantPreference";
 import type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 import type { ProjectDto } from "@contracts/generated/ProjectDto";
 import type { ProjectProgressSampleDto } from "@contracts/generated/ProjectProgressSampleDto";
@@ -135,6 +136,7 @@ export type { PatchTasksRequest } from "@contracts/generated/PatchTasksRequest";
 export type { PatchViewRequest } from "@contracts/generated/PatchViewRequest";
 export type { PriorityDto } from "@contracts/generated/PriorityDto";
 export type { ProgressDto } from "@contracts/generated/ProgressDto";
+export type { ProjectAssistantPreference } from "@contracts/generated/ProjectAssistantPreference";
 export type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 export type { ProjectDto } from "@contracts/generated/ProjectDto";
 export type { ProjectProgressSampleDto } from "@contracts/generated/ProjectProgressSampleDto";
@@ -222,6 +224,10 @@ export const providerSchema = z.strictObject({
   model: z.string().min(1).max(128),
   destination: z.url().max(512),
 }) satisfies z.ZodType<ProviderDto>;
+
+export const projectAssistantPreferenceSchema = z.strictObject({
+  excluded: z.boolean(),
+}) satisfies z.ZodType<ProjectAssistantPreference>;
 
 export const providerChatRequestSchema = z.strictObject({
   model: z.string().regex(/^[a-zA-Z0-9._:/-]{1,128}$/),

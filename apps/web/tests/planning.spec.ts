@@ -116,6 +116,38 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+test("shows the active project counts and overdue deadlines on a goal", async ({ page }) => {
+  const late = { ...project, end: "2000-01-02", status: "inProgress" } as const;
+  const done = {
+    ...late,
+    id: "01994860-38b2-7123-8316-78234be12252",
+    title: "Porto",
+    status: "completed",
+  } as const;
+  const archived = {
+    ...late,
+    id: "01994860-38b2-7123-8316-78234be12253",
+    title: "Archived Tour",
+    archived: true,
+  };
+  await page.route("**/web/api/v1/projects?*", (route) =>
+    route.fulfill(list(route.request().url().includes("archived=true") ? [archived] : [late, done]))
+  );
+  await page.goto(`/#/goals/${goal.id}`);
+  const counts = page.getByRole("list", { name: "Project Status Counts" });
+  await expect(counts.getByRole("listitem")).toHaveText(["0 Todo", "1 In Progress", "1 Done"]);
+  const projects = page.locator(".project-list");
+  const lateLink = projects.getByRole("link", { name: /Lisbon/ });
+  const doneLink = projects.getByRole("link", { name: /Porto/ });
+  await expect(lateLink).toContainText("Overdue");
+  await expect(lateLink.locator("time")).toHaveAttribute("datetime", late.end);
+  await expect(doneLink.locator("time")).toHaveAttribute("datetime", done.end);
+  await expect(doneLink).not.toContainText("Overdue");
+  await expect(projects.getByRole("link", { name: /Archived Tour/ }).locator("time")).toHaveCount(
+    0
+  );
+});
+
 test("adds a task from the Table footer and refreshes the saved view", async ({ page }) => {
   const created = {
     ...task,
@@ -1083,6 +1115,35 @@ test("compares active projects from two goals on a Board and a Roadmap", async (
   };
   const requests: { goals: string; offset: number }[] = [];
   let taskRequests = 0;
+  const edge = {
+    createdAt: date,
+    updatedAt: date,
+    revision: "1",
+    id: "01994860-38b2-7123-8316-78234be12254",
+    blocker: { kind: "project", id: active.id },
+    blocked: { kind: "project", id: empty.id },
+  };
+  let linked = false;
+  await page.route(/\/web\/api\/v1\/dependencies(?:\?|$)/, (route) => {
+    const request = route.request();
+    expect(request.headers()["x-milestones-owner"]).toBe(user.id);
+    if (request.method() === "GET") return route.fulfill(list(linked ? [edge] : []));
+    expect(request.method()).toBe("POST");
+    expect(request.postDataJSON()).toEqual({
+      blocker: { kind: "project", projectId: active.id },
+      blocked: { kind: "project", projectId: empty.id },
+    });
+    linked = true;
+    return route.fulfill({ status: 201, json: { data: edge }, headers: { ETag: '"1"' } });
+  });
+  await page.route(`**/web/api/v1/dependencies/${edge.id}`, (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    expect(route.request().headers()["if-match"]).toBe('"1"');
+    expect(route.request().headers()["x-milestones-owner"]).toBe(user.id);
+    linked = false;
+    return route.fulfill({ status: 204 });
+  });
+
   await page.route("**/web/api/v1/goals?*", (route) => route.fulfill(list([goal, secondGoal])));
   await page.route("**/web/api/v1/planning/tasks?*", (route) => {
     taskRequests++;
@@ -1137,6 +1198,17 @@ test("compares active projects from two goals on a Board and a Roadmap", async (
   await page.reload();
   await expect(button(page, "Roadmap")).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByLabel("Group by Goal")).not.toBeChecked();
+  await page.getByText("Project Dependencies", { exact: true }).click();
+  await page.getByRole("combobox", { name: "Predecessor", exact: true }).selectOption(active.id);
+  await page.getByRole("combobox", { name: "Dependent", exact: true }).selectOption(empty.id);
+  await button(page, "Add Dependency").click();
+  await expect(
+    page.getByText(`${empty.title} depends on ${active.title}`, { exact: false })
+  ).toBeVisible();
+  expect(linked).toBe(true);
+  await button(page, "Remove Dependency").click();
+  await expect(button(page, "Remove Dependency")).toHaveCount(0);
+  expect(linked).toBe(false);
   expect(taskRequests).toBe(0);
   await button(page, "Tasks").click();
   await expect(button(page, "Roadmap")).toHaveAttribute("aria-pressed", "true");
@@ -1857,6 +1929,29 @@ test("draws visible project dependencies and warns using effective Roadmap dates
     Number.parseFloat(marker.style.left)
   );
   expect(target).toBeCloseTo(targetCenter * 10);
+
+  const group = page.getByRole("combobox", { name: "Group Roadmap By" });
+  await group.selectOption("Status");
+  await expect(page.locator(".timeline-group-heading h3")).toHaveText(["Todo", "Done"]);
+  const sourceBar = page.locator(`[data-timeline-task="${blocker.id}"]`);
+  const [sourceY, targetY] = await arrows.evaluate((path: SVGPathElement) => {
+    const matrix = path.getScreenCTM();
+    if (!matrix) throw new Error("Missing Roadmap connector transform");
+    return [0, path.getTotalLength()].map(
+      (length) => path.getPointAtLength(length).matrixTransform(matrix).y
+    );
+  });
+  const [sourceBounds, targetBounds] = await Promise.all([
+    sourceBar.boundingBox(),
+    targetMarker.boundingBox(),
+  ]);
+  if (!sourceBounds || !targetBounds) throw new Error("Missing Roadmap bars");
+  expect(Math.abs(sourceY - (sourceBounds.y + sourceBounds.height / 2))).toBeLessThan(1);
+  expect(Math.abs(targetY - (targetBounds.y + targetBounds.height / 2))).toBeLessThan(1);
+  await group.selectOption("Priority");
+  await expect(page.locator(".timeline-group-heading")).toHaveCount(1);
+  await group.selectOption("");
+  await expect(page.locator(".timeline-group-heading")).toHaveCount(0);
 
   start = "2026-12-16";
   end = "2026-12-23";

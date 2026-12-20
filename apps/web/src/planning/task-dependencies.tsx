@@ -1,6 +1,6 @@
 import type { DependencyDto, TaskDto } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
-import { addTaskDependency, removeTaskDependency } from "@web/api/planning";
+import { addTaskDependency, removeDependency } from "@web/api/planning";
 import type { PlanningWriteAccess } from "@web/planning/connection";
 import { readTaskDependencies, unauthorized } from "@web/planning/data";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -104,7 +104,7 @@ export function TaskDependencies({
   function change(edge?: DependencyDto) {
     if (edge)
       return update(async (current, signal) => {
-        await removeTaskDependency(edge, signal);
+        await removeDependency(edge, signal);
         return current.edges.filter(({ id }) => id !== edge.id);
       });
     if (availableChoice)

@@ -1,18 +1,30 @@
-import { createTaskRequestSchema } from "@milestones/contracts";
+import {
+  createGoalRequestSchema,
+  createProjectRequestSchema,
+  createTaskRequestSchema,
+} from "@milestones/contracts";
 import { z } from "zod";
 
-export const titleInstruction = 'Return only a JSON object like {"title":"One task title"}.';
+export const draftKinds = ["Goal", "Project", "Task"] as const;
+export type DraftKind = (typeof draftKinds)[number];
+
+const creationSchemas = {
+  Goal: createGoalRequestSchema,
+  Project: createProjectRequestSchema,
+  Task: createTaskRequestSchema,
+};
+
+export function titleInstruction(kind: DraftKind) {
+  return `Return only a JSON object like {"title":"One ${kind.toLowerCase()} title"}.`;
+}
 
 const draftSchema = z.strictObject({ title: z.string().trim() });
 
-export function draftTitle(response: string) {
+export function draftTitle(response: string, kind: DraftKind = "Task") {
   if (new TextEncoder().encode(response).length > 1024) return;
   try {
     const { title } = draftSchema.parse(JSON.parse(response));
-    if (
-      !/[\p{Cc}\u2028\u2029]/u.test(title) &&
-      createTaskRequestSchema.safeParse({ title }).success
-    )
+    if (!/[\p{Cc}\u2028\u2029]/u.test(title) && creationSchemas[kind].safeParse({ title }).success)
       return title;
   } catch {
     return undefined;

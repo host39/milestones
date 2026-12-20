@@ -105,11 +105,26 @@ pub trait TaskiesRepository: Send + Sync {
         task: Uuid,
     ) -> DomainResult<Vec<(String, String, RecurrenceSummary)>>;
 
+    async fn paired_deletion_state(
+        &self,
+        owner: Uuid,
+        task: Uuid,
+        reference: &AppLink,
+    ) -> DomainResult<PullPage>;
+
     async fn create_task(&self, owner: Uuid, request: PairedTaskCreate) -> DomainResult<Accepted>;
 
     async fn pull(&self, owner: Uuid, after: i64) -> DomainResult<PullPage>;
 
     async fn pull_task(&self, owner: Uuid, after: i64, task: Uuid) -> DomainResult<PullPage>;
+
+    async fn pull_project(
+        &self,
+        owner: Uuid,
+        after: i64,
+        project: Uuid,
+        task: Option<Uuid>,
+    ) -> DomainResult<PullPage>;
 
     async fn push_references(
         &self,

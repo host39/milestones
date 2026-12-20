@@ -1,7 +1,7 @@
-import type { ViewDto } from "@milestones/contracts";
+import type { GoalDto, ProjectDto, ViewDto } from "@milestones/contracts";
 import type { UserResponse } from "@rsauth/contracts";
 import { browserAssistant } from "@web/assistant/api";
-import { Assistant } from "@web/assistant/panel";
+import { Assistant, type CreationReview } from "@web/assistant/panel";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { readAppearance, saveAppearance, useAppearance } from "@web/planning/appearance";
@@ -23,6 +23,7 @@ import { ProjectViews } from "@web/planning/project-views";
 import { PlanningSearch } from "@web/planning/search";
 import { ProjectShareAction } from "@web/planning/share-project";
 import { SharedProjectList } from "@web/planning/shared-project-list";
+import { tableSliceFilter } from "@web/planning/table-slice";
 import { type TaskEdit, TaskEditor } from "@web/planning/task-editor";
 import { TaskPermalink } from "@web/planning/task-permalink";
 import { planningProjectUrl } from "@web/planning/view-path";
@@ -181,6 +182,27 @@ function Settings({
   );
 }
 
+function creationReviews(
+  {
+    home,
+    goal,
+    project,
+    blocked,
+  }: {
+    home: boolean;
+    goal?: GoalDto;
+    project?: ProjectDto;
+    blocked: boolean;
+  },
+  open: (kind: Kind, title: string) => boolean
+): CreationReview | undefined {
+  if (blocked) return;
+  const review = (kind: Kind) => (title: string) => open(kind, title);
+  if (project) return project.archived ? undefined : { Task: review("Task") };
+  if (goal) return { Project: review("Project") };
+  if (home) return { Goal: review("Goal"), Project: review("Project") };
+}
+
 function Page({
   assistant,
   account,
@@ -228,6 +250,7 @@ function Page({
     [comparing, goalIds, projectIds, mode]
   );
   const override = viewId ? search.get("filter")?.trim() : undefined;
+  const slice = viewId ? tableSliceFilter(search.get("slice")) : undefined;
   const [editing, setEditing] = useState<TaskEdit>();
   const [dialog, setDialog] = useState<"settings" | "help" | "picker" | "search">();
   const [create, setCreate] = useState<{
@@ -244,6 +267,7 @@ function Page({
   }, [recheck]);
   const {
     data,
+    currentData,
     filter,
     savedFilter,
     status,
@@ -265,6 +289,7 @@ function Page({
     projectId,
     viewId,
     override,
+    slice,
     recheckAccount,
     comparison,
     [editing, create, editingView].some(Boolean),
@@ -276,7 +301,6 @@ function Page({
   useEffect(() => {
     if (status === "ready" && editingView === "fields" && !project) setEditingView(undefined);
   }, [status, editingView, project]);
-  const currentData = data?.override === override ? data : undefined;
   const goal = goals.find((item) => item.id === (goalId ?? project?.goalId));
   const activeView = views.find((view) => view.id === viewId);
   const title = taskId
@@ -339,14 +363,9 @@ function Page({
     );
   }
 
-  function taskReview() {
-    if (disabled || create || project?.archived) return;
-    return reviewTask;
-  }
-
-  function reviewTask(id: string, title: string) {
-    if (create || project?.id !== id || project.archived || !canWrite()) return false;
-    setCreate({ kind: "Task", initialTitle: title });
+  function reviewCreation(kind: Kind, title: string) {
+    if (!canWrite()) return false;
+    setCreate({ kind, initialTitle: title });
     return true;
   }
 
@@ -360,6 +379,10 @@ function Page({
           scope={comparison}
           tasks={activeComparison?.tasks}
           selectedProjects={activeComparison?.selectedProjects}
+          owner={account.id}
+          disabled={disabled}
+          canWrite={canWrite}
+          expire={expire}
           search={search}
           setSearch={setSearch}
         />
@@ -389,7 +412,7 @@ function Page({
           views={views}
           viewId={viewId}
           filter={filter}
-          override={override}
+          override={currentData?.taskOverride}
           filterError={currentData?.filterError}
           applyFilter={applyFilter}
           restoreFilter={restoreFilter}
@@ -507,7 +530,15 @@ function Page({
             <Assistant
               key={account.id}
               access={assistant}
-              reviewTask={taskReview()}
+              reviewCreation={creationReviews(
+                {
+                  home,
+                  goal,
+                  project,
+                  blocked: [disabled, create, editing].some(Boolean),
+                },
+                reviewCreation
+              )}
               reviewFilter={filterReview()}
               enabled={connection.phase === "verified"}
               project={project}

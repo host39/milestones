@@ -17,9 +17,25 @@ pub(crate) const COUNTS: &str = "SELECT COUNT(*) FILTER (WHERE p.status = 'open'
        SELECT p.owner_id, p.goal_id, p.status
        FROM projects p JOIN records pr USING (owner_id, id, kind)
        WHERE pr.deleted_at IS NULL AND NOT p.archived AND p.owner_id = $1 AND p.goal_id = $2
+         AND (NOT $3 OR NOT EXISTS (
+           SELECT 1 FROM assistant_project_preferences prefs
+           WHERE prefs.owner_id = p.owner_id AND prefs.project_id = p.id AND prefs.excluded
+         ))
      ) p ON p.owner_id = g.owner_id AND p.goal_id = g.id
      WHERE g.owner_id = $1 AND g.id = $2 AND r.deleted_at IS NULL
      GROUP BY g.id";
+
+pub(crate) const ASSISTANT_EXCLUDED: &str = "SELECT COALESCE(prefs.excluded, false)
+    FROM projects p JOIN records r USING (owner_id, id, kind)
+    LEFT JOIN assistant_project_preferences prefs ON prefs.owner_id = p.owner_id AND prefs.project_id = p.id
+    WHERE p.owner_id = $1 AND p.id = $2 AND r.deleted_at IS NULL";
+
+pub(crate) const SET_ASSISTANT_EXCLUDED: &str =
+    "INSERT INTO assistant_project_preferences (owner_id, project_id, excluded)
+    SELECT p.owner_id, p.id, $3 FROM projects p JOIN records r USING (owner_id, id, kind)
+    WHERE p.owner_id = $1 AND p.id = $2 AND r.deleted_at IS NULL
+    ON CONFLICT (owner_id, project_id) DO UPDATE SET excluded = EXCLUDED.excluded
+    RETURNING excluded";
 
 macro_rules! children {
     () => {

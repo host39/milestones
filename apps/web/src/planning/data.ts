@@ -19,6 +19,7 @@ import { ApiError } from "@web/api/errors";
 import { setFieldValue } from "@web/api/fields";
 import {
   listBoardTasks,
+  listDependencies,
   listFields,
   listGoals,
   listIterations,
@@ -58,6 +59,26 @@ export type BoardColumns = Pick<BoardTasksDto, "fieldId" | "fieldRevision" | "it
 export type BoardData = BoardColumns | "unsupported";
 export type WipData = ReadonlyMap<string, WipStatusDto> | "unavailable";
 
+type PlanningData = {
+  goals: GoalDto[];
+  projects: ProjectDto[];
+  selectedProjects?: ProjectDto[];
+  tasks: TaskDto[];
+  views: ViewDto[];
+  comparison?: ComparisonScope;
+  override?: string;
+  slice?: string;
+  taskOverride?: string;
+  proven?: boolean;
+  project?: ProjectDto;
+  view?: ViewDto;
+  board?: BoardData;
+  wip?: WipData;
+  roadmapTasks?: RoadmapTaskDto[];
+  roadmapDependencies?: ReadonlyMap<string, string[]>;
+  filterError?: ApiError;
+};
+
 export function wipLaneKey(lane: WipLaneDto) {
   switch (lane.kind) {
     case "status":
@@ -89,6 +110,10 @@ async function collect<T extends { id: string }>(read: ReadPage<T>, signal: Abor
     }
   } while (rows.size < total);
   return [...rows.values()];
+}
+
+export function readDependencies(owner: string, signal: AbortSignal) {
+  return collect((page, request) => listDependencies(page, owner, request), signal);
 }
 
 export async function readSubtasks(parent: TaskDto, signal: AbortSignal, owner?: string) {
@@ -138,9 +163,10 @@ async function load(
   projectId: string | undefined,
   viewId: string | undefined,
   override: string | undefined,
+  slice: string | undefined,
   signal: AbortSignal,
   comparison: ComparisonScope | undefined
-) {
+): Promise<PlanningData> {
   let proven = true;
   function checkOwner(value: string | null) {
     if (value === null) proven = false;
@@ -165,11 +191,11 @@ async function load(
       signal,
       checkOwner
     );
-    return { goals, projects, selectedProjects, tasks: [], views: [], comparison, override };
+    return { goals, projects, selectedProjects, tasks: [], views: [], comparison, override, slice };
   }
   if (comparison) {
     const tasks = await compareTasks(comparison.selection, active, signal);
-    return { goals, projects, tasks, views: [], comparison, override };
+    return { goals, projects, tasks, views: [], comparison, override, slice };
   }
   const project = projects.find((item) => item.id === projectId);
   const views = project
@@ -177,8 +203,12 @@ async function load(
     : [];
   if (views.some((view) => view.projectId !== projectId)) throw new PlanningDataError();
   const view = views.find((item) => item.id === viewId);
+  const taskOverride =
+    view?.layout === "table" && slice
+      ? [override ?? view.filter, slice].filter(Boolean).join(" ")
+      : override;
   const { tasks, board, roadmapTasks, roadmapDependencies, filterError } = view
-    ? await loadTasks(view, override, signal)
+    ? await loadTasks(view, taskOverride, signal)
     : { tasks: [] };
   if (tasks.some((task) => task.projectId !== projectId || task.parentTaskId !== null))
     throw new PlanningDataError();
@@ -199,6 +229,8 @@ async function load(
     views,
     view,
     override,
+    slice,
+    taskOverride,
     filterError,
     comparison,
   };
@@ -463,12 +495,14 @@ export function usePlanning(
   projectId: string | undefined,
   viewId: string | undefined,
   override: string | undefined,
+  slice: string | undefined,
   recheck: () => void,
   comparison: ComparisonScope | undefined,
   pauseLiveRefresh: boolean,
   { owner, connection, getConnection, changes: { generation, latest: received } }: Connectivity
 ) {
-  const [data, setData] = useState<Awaited<ReturnType<typeof load>>>();
+  const [data, setData] = useState<PlanningData>();
+  const currentData = data?.override === override && data?.slice === slice ? data : undefined;
   const [status, setStatus] = useState<"loading" | "ready" | "saving" | "failed">("loading");
   const [failedReads, setFailedReads] = useState(0);
   const pending = useRef<AbortController | null>(null);
@@ -512,7 +546,7 @@ export function usePlanning(
     try {
       // Bound the entire paginated refresh, even if each page is individually fast.
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(60000)]);
-      const next = await load(owner, projectId, viewId, override, signal, comparison);
+      const next = await load(owner, projectId, viewId, override, slice, signal, comparison);
       if (request.signal.aborted || getConnection() !== verified) return;
       loadedConnection.current = verified;
       covered.current = generation;
@@ -525,7 +559,7 @@ export function usePlanning(
     } finally {
       if (pending.current === request) pending.current = null;
     }
-  }, [owner, projectId, viewId, override, comparison, failedRead, getConnection, received]);
+  }, [owner, projectId, viewId, override, slice, comparison, failedRead, getConnection, received]);
 
   const invalidated = generation > covered.current;
   useEffect(() => {
@@ -581,8 +615,8 @@ export function usePlanning(
     return (
       verified.phase === "verified" &&
       loadedConnection.current === verified &&
-      data?.override === override &&
-      data?.comparison === comparison
+      currentData !== undefined &&
+      currentData.comparison === comparison
     );
   }
 
@@ -770,7 +804,7 @@ export function usePlanning(
 
   function moveTask(view: ViewDto, task: TaskDto, input: MoveTaskRequest) {
     if (
-      filter ||
+      (data?.taskOverride ?? filter) ||
       data?.view?.sort.length ||
       data?.view?.boardSwimlane === "priority" ||
       view.projectId !== projectId ||
@@ -801,6 +835,7 @@ export function usePlanning(
       loadedConnection.current !== connection);
   return {
     data,
+    currentData,
     filter,
     savedFilter,
     status,
@@ -817,6 +852,6 @@ export function usePlanning(
     moveColumn,
     saveLimits,
     saveWidths,
-    wip: data?.view?.id === viewId && data?.override === override ? data?.wip : undefined,
+    wip: currentData?.view?.id === viewId ? currentData?.wip : undefined,
   };
 }

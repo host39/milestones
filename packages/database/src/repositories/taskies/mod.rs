@@ -188,6 +188,57 @@ impl TaskiesRepository for PgTaskiesPull {
             .collect())
     }
 
+    async fn paired_deletion_state(
+        &self,
+        owner: Uuid,
+        task: Uuid,
+        reference: &AppLink,
+    ) -> DomainResult<PullPage> {
+        let eligible: Option<i64> = sqlx::query_scalar(
+            "SELECT c.seq FROM records r
+             JOIN record_changes c USING (owner_id, id, kind)
+             JOIN work_items w USING (owner_id, id, kind)
+             JOIN work_links l ON l.owner_id = r.owner_id AND l.work_id = r.id AND l.kind = r.kind
+             JOIN records project ON project.owner_id = r.owner_id AND project.id = w.project_id
+                AND project.kind = 'project' AND project.deleted_at IS NULL
+             JOIN projects p ON p.owner_id = project.owner_id AND p.id = project.id
+             WHERE r.owner_id = $1 AND r.id = $2 AND l.app = 'taskies' AND l.server = $3 AND l.remote_id = $4
+               AND NOT p.archived
+               AND NOT EXISTS (
+                   SELECT 1 FROM work_links habit
+                   WHERE habit.owner_id = r.owner_id AND habit.work_id = r.id AND habit.app = 'habits'
+               )
+               AND (w.parent_id IS NULL OR EXISTS (
+                   SELECT 1 FROM records parent WHERE parent.owner_id = r.owner_id
+                     AND parent.id = w.parent_id AND parent.kind = 'task' AND parent.deleted_at IS NULL
+               ))
+               AND NOT EXISTS (
+                   SELECT 1 FROM work_items child JOIN records rc USING (owner_id, id, kind)
+                   WHERE child.owner_id = r.owner_id AND child.parent_id = r.id
+                     AND (rc.deleted_at IS NULL OR rc.deleted_at >= r.deleted_at)
+               )",
+        )
+        .bind(owner).bind(task).bind(reference.server()).bind(reference.id())
+        .fetch_optional(&self.pool).await
+        .map_err(|_| DomainError::internal("database.taskies.deletion_state.failed", "Deletion proof unavailable"))?;
+        if let Some(seq) = eligible {
+            let page = self.pull_task(owner, 0, task).await?;
+            // Return proof only when the projected record is still the exact one checked above.
+            if page
+                .records
+                .first()
+                .is_some_and(|record| record.sequence == seq)
+            {
+                return Ok(page);
+            }
+        }
+        Ok(PullPage {
+            cursor: 0,
+            records: vec![],
+            more: false,
+        })
+    }
+
     async fn create_task(&self, owner: Uuid, request: PairedTaskCreate) -> DomainResult<Accepted> {
         let id = request.id;
         let mut tx = self
@@ -214,13 +265,66 @@ impl TaskiesRepository for PgTaskiesPull {
 
     async fn pull(&self, owner: Uuid, after: i64) -> DomainResult<PullPage> {
         let after = cursor(after)?;
-        let rows = read_rows(&self.pool, owner, after, i64::from(MAX_PULL) + 1, &[], &[]).await?;
+        let rows = read_rows(
+            &self.pool,
+            owner,
+            after,
+            i64::from(MAX_PULL) + 1,
+            &[],
+            &[],
+            None,
+        )
+        .await?;
         page(after, rows)
     }
     async fn pull_task(&self, owner: Uuid, after: i64, task: Uuid) -> DomainResult<PullPage> {
         let after = cursor(after)?;
-        let mut rows = read_rows(&self.pool, owner, after, 1, &[], &[task]).await?;
+        let mut rows = read_rows(&self.pool, owner, after, 1, &[], &[task], None).await?;
         rows.retain(|row| matches!(row.kind.as_str(), "task" | "subtask"));
+        page(after, rows)
+    }
+
+    async fn pull_project(
+        &self,
+        owner: Uuid,
+        after: i64,
+        project: Uuid,
+        task: Option<Uuid>,
+    ) -> DomainResult<PullPage> {
+        let after = cursor(after)?;
+        let active = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+                SELECT 1 FROM records r JOIN projects p USING (owner_id, id)
+                WHERE r.owner_id = $1 AND r.id = $2 AND r.kind = 'project'
+                  AND r.deleted_at IS NULL AND NOT p.archived
+            )",
+        )
+        .bind(owner)
+        .bind(project)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|_| {
+            DomainError::internal(
+                "database.taskies.project.failed",
+                "Project preview unavailable",
+            )
+        })?;
+        if !active {
+            return Err(DomainError::not_found(
+                "Active Milestones project",
+                project.to_string(),
+            ));
+        }
+        let ids = task.as_slice();
+        let limit = if task.is_some() {
+            1
+        } else {
+            i64::from(MAX_PULL) + 1
+        };
+        let mut rows = read_rows(&self.pool, owner, after, limit, &[], ids, Some(project)).await?;
+        if task.is_some() {
+            rows.retain(|row| matches!(row.kind.as_str(), "task" | "subtask"));
+        }
         page(after, rows)
     }
 
@@ -242,6 +346,7 @@ async fn read_rows<'a>(
     limit: i64,
     excluded: &[Uuid],
     only: &[Uuid],
+    project: Option<Uuid>,
 ) -> DomainResult<Vec<Row>> {
     sqlx::query_as::<_, Row>(PULL)
         .bind(owner)
@@ -249,6 +354,7 @@ async fn read_rows<'a>(
         .bind(limit)
         .bind(excluded)
         .bind(only)
+        .bind(project)
         .fetch_all(db)
         .await
         .map_err(|error| DomainError::internal("database.taskies.pull.failed", error))

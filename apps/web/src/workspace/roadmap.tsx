@@ -135,6 +135,53 @@ function ProjectSummary({
   );
 }
 
+type RoadmapGrouping<T> = {
+  field: string;
+  values: readonly string[];
+  label: (task: T) => string;
+};
+
+function timelineRows<T extends TimelineTask>(
+  tasks: T[],
+  grouping?: RoadmapGrouping<T>
+): Array<{ task: T; heading?: never } | { heading: string; task?: never }> {
+  if (!grouping) return tasks.map((task) => ({ task }));
+  const groups = new Map<string, T[]>();
+  for (const task of tasks) {
+    const label = grouping.label(task);
+    const group = groups.get(label);
+    if (group) group.push(task);
+    else groups.set(label, [task]);
+  }
+  return grouping.values.flatMap((heading) => {
+    const items = groups.get(heading);
+    return items ? [{ heading }, ...items.map((task) => ({ task }))] : [];
+  });
+}
+
+function RoadmapGroupPicker({
+  fields,
+  value,
+  onChange,
+}: {
+  fields?: { field: string }[];
+  value: string;
+  onChange: (field: string) => void;
+}) {
+  if (!fields?.length) return null;
+  return (
+    <label className="timeline-group-by">
+      Group Roadmap By
+      <select className="control" value={value} onChange={(event) => onChange(event.target.value)}>
+        <option value="">None</option>
+        {fields.map(({ field }) => (
+          <option key={field}>{field}</option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 type Props<T> = {
   project?: ProjectDates;
   disabled?: boolean;
@@ -150,6 +197,7 @@ type Props<T> = {
   rowAction?: (task: T) => ReactNode;
   predecessorTarget?: string;
   scheduleAction?: ReactNode;
+  grouping?: RoadmapGrouping<T>[];
 };
 
 export function Roadmap<T extends TimelineTask>({
@@ -163,6 +211,7 @@ export function Roadmap<T extends TimelineTask>({
   rowAction,
   predecessorTarget,
   scheduleAction,
+  grouping,
   disabled,
   busy,
   printTitle,
@@ -170,6 +219,7 @@ export function Roadmap<T extends TimelineTask>({
 }: Props<T>) {
   const [scale, setScale] = useState<keyof typeof scales>("Week");
   const [offset, setOffset] = useState(0);
+  const [groupBy, setGroupBy] = useState("");
   const [preview, setPreview] = useState<T>();
   const [ghost, setGhost] = useState<{ title: string; point: DragPosition }>();
   const roadmap = useRef<HTMLDivElement>(null);
@@ -182,6 +232,10 @@ export function Roadmap<T extends TimelineTask>({
   const dated = tasks
     .filter((task) => task.start || task.due)
     .map((task) => (preview?.id === task.id ? preview : task));
+  const rows = timelineRows(
+    dated,
+    grouping?.find(({ field }) => field === groupBy)
+  );
   const undated = tasks.filter((task) => !task.start && !task.due);
   const todayPosition = position(today);
   const showToday = todayPosition >= 0 && todayPosition < 1;
@@ -391,6 +445,7 @@ export function Roadmap<T extends TimelineTask>({
             {conflicts} dependency {conflicts === 1 ? "conflict" : "conflicts"}
           </span>
         )}
+        <RoadmapGroupPicker fields={grouping} value={groupBy} onChange={setGroupBy} />
         {scheduleAction}
       </div>
       {dated.length > 0 && (
@@ -436,14 +491,26 @@ export function Roadmap<T extends TimelineTask>({
             />
           )}
           <div className="timeline-body">
-            <TimelineLinks tasks={dated} position={position} range={range} />
+            <TimelineLinks rows={rows.map(({ task }) => task)} position={position} range={range} />
             {!dated.length && (
               <div className="timeline-row">
                 <span>No scheduled {itemLabel.toLowerCase()}s</span>
                 <div className="timeline-track" />
               </div>
             )}
-            {dated.map((task) => {
+            {rows.map((entry) => {
+              const { task } = entry;
+              if (!task) {
+                return (
+                  <div
+                    className="timeline-row timeline-group-heading"
+                    key={`group:${entry.heading}`}
+                  >
+                    <h3>{entry.heading}</h3>
+                    <div className="timeline-track" />
+                  </div>
+                );
+              }
               const { start, end, point } = timelinePlacement(task, position, range);
               const dragging = preview?.id === task.id;
               const inRange = (end > 0 && start < 1) || dragging;

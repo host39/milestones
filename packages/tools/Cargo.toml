@@ -8,18 +8,18 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+jiff = { workspace = true }
 milestones-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true }
 uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
-jiff = { workspace = true }
 milestones-database = { workspace = true }
 rsauth = { workspace = true, features = ["password", "postgres"] }
 sqlx = { workspace = true, features = ["macros", "postgres", "runtime-tokio"] }
-tokio = { workspace = true }
 
 [lints]
 workspace = true

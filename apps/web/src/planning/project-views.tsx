@@ -11,10 +11,11 @@ import {
   type InlineFields,
   useInlineFields,
 } from "@web/planning/inline-fields";
-import { taskStatus } from "@web/planning/lists";
+import { taskPriority, taskStatus } from "@web/planning/lists";
 import { CustomColumnBoard, ProjectBoard } from "@web/planning/project-board";
 import { ProjectHistory } from "@web/planning/project-history";
 import { ProjectTable, useTableGrouping } from "@web/planning/project-table";
+import { TableSlice } from "@web/planning/table-slice";
 import type { TaskEdit } from "@web/planning/task-editor";
 import { TaskFilter } from "@web/planning/task-filter";
 import { ViewEditor } from "@web/planning/view-editor";
@@ -77,6 +78,15 @@ function timelineRow(row: RoadmapTaskDto, view: ViewDto, dependencies?: string[]
 }
 
 type Row = ReturnType<typeof timelineRow>;
+
+const roadmapGrouping = [
+  { field: "Status", values: Object.values(taskStatus), label: (item: Row) => item.status },
+  {
+    field: "Priority",
+    values: Object.values(taskPriority).reverse(),
+    label: (item: Row) => taskPriority[item.row.task.priority],
+  },
+];
 
 function rescheduledDates({ row, view, start, due }: Row) {
   const dates = { start: start || null, end: due || null };
@@ -164,7 +174,7 @@ export function ProjectViews({
         moveColumn={moveColumn}
         refresh={refresh}
         expire={expire}
-        filter={filter}
+        filter={override ?? filter}
         override={override}
         grouping={grouping}
         summary={summary}
@@ -220,7 +230,10 @@ export function ProjectViews({
                 ready={!disabled}
                 expire={expire}
               />
-              {renderLayout(summary)}
+              <div className="table-with-slice">
+                <TableSlice disabled={saving} />
+                <div className="table-with-slice-content">{renderLayout(summary)}</div>
+              </div>
             </>
           )}
         </ViewSummary>
@@ -478,6 +491,7 @@ function ProjectLayout(props: LayoutProps) {
           printTitle={view.title}
           tasks={rows}
           allTasks={rows}
+          grouping={roadmapGrouping}
           disabled={archived}
           busy={disabled}
           open={open}

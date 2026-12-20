@@ -3,6 +3,7 @@ import { planningProjectUrl } from "@web/planning/view-path";
 import { StatusPill } from "@web/workspace/controls";
 import { GoalCards } from "@web/workspace/home";
 import { goalUrl } from "@web/workspace/navigation";
+import { ProjectDeadline } from "@web/workspace/project-deadline";
 import { ChevronDown, ChevronRight, Folder, House, Layers } from "lucide-react";
 import { Link, NavLink } from "react-router-dom";
 
@@ -20,7 +21,7 @@ export const taskPriority = {
 } as const;
 
 type Goal = HomeDirectory["goals"][number] & { description?: string };
-type Project = HomeDirectory["projects"][number];
+type Project = HomeDirectory["projects"][number] & { end?: string | null };
 type Props = { goals: Goal[]; projects: Project[]; goal?: Goal; project?: Project };
 
 export function Tree({
@@ -98,8 +99,19 @@ export function Projects({ goals, projects, goal }: Props) {
   const names = new Map(goals.map((item) => [item.id, item.title]));
   const visible = goal ? projects.filter((item) => item.goalId === goal.id) : projects;
   if (!visible.length) return <p className="empty">No projects yet</p>;
+  const counts = { open: 0, inProgress: 0, completed: 0 };
+  for (const project of visible) {
+    if (!project.archived) counts[project.status]++;
+  }
   return (
     <div className="project-list">
+      {goal && (
+        <ul className="goal-project-counts" aria-label="Project Status Counts">
+          <li>{counts.open} Todo</li>
+          <li>{counts.inProgress} In Progress</li>
+          <li>{counts.completed} Done</li>
+        </ul>
+      )}
       {visible.map((item) => (
         <Link key={item.id} className="project-card" to={planningProjectUrl(item.id)}>
           <span className="card-title">
@@ -110,6 +122,7 @@ export function Projects({ goals, projects, goal }: Props) {
               <StatusPill status={item.status === "open" ? "Icebox" : projectStatus[item.status]} />
             )}
           </span>
+          {item.end && !item.archived && <ProjectDeadline date={item.end} status={item.status} />}
           {!goal && item.goalId && <small className="project-mark">{names.get(item.goalId)}</small>}
         </Link>
       ))}

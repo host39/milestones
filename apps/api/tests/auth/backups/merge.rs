@@ -100,6 +100,7 @@ async fn accept_recurrence(pool: &DbPool, owner: Uuid, task: Uuid) -> Result<(),
         completion_for: Some(link),
         title_for: None,
         planning_for: None,
+        deletion_for: None,
     };
     let accepted = repo
         .push_references(owner, 0, vec![update], Some(task))

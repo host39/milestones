@@ -294,15 +294,52 @@ impl ProjectRepository for PgProjectRepository {
         })
     }
 
-    async fn counts(&self, owner: Uuid, goal_id: Uuid) -> DomainResult<ProjectCounts> {
+    async fn counts(
+        &self,
+        owner: Uuid,
+        goal_id: Uuid,
+        assistant: bool,
+    ) -> DomainResult<ProjectCounts> {
         let row = sqlx::query_as::<_, Counts>(sql::COUNTS)
             .bind(owner)
             .bind(goal_id)
+            .bind(assistant)
             .fetch_optional(&self.pool)
             .await
             .map_err(|err| DomainError::internal("database.projects.counts.failed", err))?
             .ok_or_else(|| DomainError::not_found("Goal", goal_id.to_string()))?;
         ProjectCounts::try_from(row)
+    }
+
+    async fn assistant_excluded(&self, owner: Uuid, project: Uuid) -> DomainResult<Option<bool>> {
+        sqlx::query_scalar(sql::ASSISTANT_EXCLUDED)
+            .bind(owner)
+            .bind(project)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| {
+                DomainError::internal("database.projects.assistant-preferences.read.failed", error)
+            })
+    }
+
+    async fn set_assistant_excluded(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        excluded: bool,
+    ) -> DomainResult<Option<bool>> {
+        sqlx::query_scalar(sql::SET_ASSISTANT_EXCLUDED)
+            .bind(owner)
+            .bind(project)
+            .bind(excluded)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| {
+                DomainError::internal(
+                    "database.projects.assistant-preferences.write.failed",
+                    error,
+                )
+            })
     }
 
     async fn progress_history(

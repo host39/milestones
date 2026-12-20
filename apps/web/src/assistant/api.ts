@@ -2,6 +2,7 @@ import {
   detailsResponseSchema,
   type ProviderChatRequest,
   type ProviderDto,
+  projectAssistantPreferenceSchema,
   providerGoalChatRequestSchema,
   providerProjectChatRequestSchema,
   providerSchema,
@@ -12,6 +13,7 @@ import { browserFetch } from "@web/api/browser";
 import { z } from "zod";
 
 export const providerResponse = detailsResponseSchema(providerSchema.nullable());
+export const projectPrivacyResponse = detailsResponseSchema(projectAssistantPreferenceSchema);
 export const chatPath = "/v1/ai/chat";
 export const providerPath = "/v1/ai/provider";
 
@@ -22,6 +24,7 @@ export type ChatContext =
 
 export type AssistantAccess = {
   load: (signal: AbortSignal) => Promise<ProviderDto | null>;
+  privacy: (projectId: string, signal: AbortSignal, excluded?: boolean) => Promise<boolean>;
   send: (
     request: ProviderChatRequest,
     onText: (text: string) => void,
@@ -31,6 +34,22 @@ export type AssistantAccess = {
 };
 
 const textResponse = z.strictObject({ text: z.string() });
+export const changed = "PROVIDER_SETTINGS_CHANGED";
+export const excludedProject = "PROJECT_ASSISTANT_EXCLUDED";
+export const rejectedKey = "PROVIDER_KEY_REJECTED";
+export const unavailableModel = "PROVIDER_MODEL_UNAVAILABLE";
+const rejected = z.strictObject({ code: z.enum([rejectedKey, unavailableModel]) });
+
+function routeFrame(frame: string, onText: (text: string) => void) {
+  const error = "event: error\ndata: ";
+  if (frame.startsWith(error)) {
+    const parsed = rejected.safeParse(JSON.parse(frame.slice(error.length)));
+    throw new Error(parsed.data?.code);
+  }
+  const prefix = "event: text\ndata: ";
+  if (!frame.startsWith(prefix)) throw new Error();
+  onText(textResponse.parse(JSON.parse(frame.slice(prefix.length))).text);
+}
 
 export async function readTurn(body: ReadableStream<Uint8Array>, onText: (text: string) => void) {
   const reader = body.getReader();
@@ -49,9 +68,7 @@ export async function readTurn(body: ReadableStream<Uint8Array>, onText: (text: 
         const frame = buffer.slice(0, end);
         buffer = buffer.slice(end + 2);
         if (frame === "event: done\ndata: {}") return;
-        const prefix = "event: text\ndata: ";
-        if (!frame.startsWith(prefix)) throw new Error();
-        onText(textResponse.parse(JSON.parse(frame.slice(prefix.length))).text);
+        routeFrame(frame, onText);
         end = buffer.indexOf("\n\n");
       }
     }
@@ -61,8 +78,6 @@ export async function readTurn(body: ReadableStream<Uint8Array>, onText: (text: 
     reader.releaseLock();
   }
 }
-
-export const changed = "PROVIDER_SETTINGS_CHANGED";
 
 function request(turn: ProviderChatRequest, context?: ChatContext) {
   switch (context?.kind) {
@@ -104,10 +119,19 @@ export function browserAssistant(owner: string): AssistantAccess {
       if (!response.ok) throw new Error();
       return providerResponse.parse(await response.json()).data;
     },
+    async privacy(projectId, signal, excluded) {
+      const path = `/v1/ai/projects/${encodeURIComponent(projectId)}/privacy`;
+      const write =
+        excluded === undefined ? undefined : { method: "PUT" as const, body: { excluded } };
+      const response = await browserFetch(path, { ...write, owner, signal });
+      if (!response.ok) throw new Error();
+      return projectPrivacyResponse.parse(await response.json()).data.excluded;
+    },
     async send(turn, onText, signal, context) {
       const { path, body } = request(turn, context);
       const response = await browserFetch(path, { body, owner, signal, timeoutMs: 65000 });
       if (response.status === 409) throw new Error(changed);
+      if (response.status === 422) throw new Error(excludedProject);
       if (
         !response.ok ||
         !response.body ||

@@ -113,6 +113,80 @@ async fn taskies_pull_pages_only_owner_records_and_tracks_assignment_changes(
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn taskies_project_preview_is_owner_scoped_and_preserves_subtasks(
+    pool: PgPool,
+) -> TestResult {
+    let (owner, other) = owners(&pool).await?;
+    let selected = record(&pool, owner, "project").await?;
+    let unrelated = record(&pool, owner, "project").await?;
+    let foreign = record(&pool, other, "project").await?;
+    for (account, project) in [(owner, selected), (owner, unrelated), (other, foreign)] {
+        query("INSERT INTO projects (owner_id, id, title) VALUES ($1, $2, 'Preview project')")
+            .bind(account)
+            .bind(project)
+            .execute(&pool)
+            .await?;
+    }
+    let task = record(&pool, owner, "task").await?;
+    let subtask = record(&pool, owner, "subtask").await?;
+    let outside = record(&pool, owner, "task").await?;
+    for (id, project, kind, parent) in [
+        (task, selected, "task", None),
+        (subtask, selected, "subtask", Some(task)),
+        (outside, unrelated, "task", None),
+    ] {
+        query(
+            "INSERT INTO work_items (owner_id, id, project_id, kind, parent_id, title, title_key)
+             VALUES ($1, $2, $3, $4, $5, 'Preview task', 'preview task')",
+        )
+        .bind(owner)
+        .bind(id)
+        .bind(project)
+        .bind(kind)
+        .bind(parent)
+        .execute(&pool)
+        .await?;
+    }
+    let repo = PgTaskiesPull::new(pool.clone());
+    let preview = repo.pull_project(owner, 0, selected, None).await?;
+    assert_eq!(
+        preview
+            .records
+            .iter()
+            .map(|record| record.id)
+            .collect::<Vec<_>>(),
+        [selected, task, subtask]
+    );
+    assert!(matches!(
+        preview.records[2].fields,
+        Some(Fields::Task { project, parent: Some(parent), .. })
+            if project == selected && parent == task
+    ));
+    let one = repo.pull_project(owner, 0, selected, Some(subtask)).await?;
+    assert_eq!(one.records.len(), 1);
+    assert_eq!(one.records[0].id, subtask);
+    let outside = repo.pull_project(owner, 0, selected, Some(outside)).await?;
+    assert!(outside.records.is_empty());
+    assert!(!preview.more);
+    let next = repo
+        .pull_project(owner, preview.cursor, selected, None)
+        .await?;
+    assert!(next.records.is_empty());
+    assert_eq!(next.cursor, preview.cursor);
+    assert!(repo.pull_project(owner, 0, foreign, None).await.is_err());
+    assert!(repo.pull_project(other, 0, selected, None).await.is_err());
+
+    query("UPDATE projects SET archived = true WHERE owner_id = $1 AND id = $2")
+        .bind(owner)
+        .bind(selected)
+        .execute(&pool)
+        .await?;
+    assert!(repo.pull_project(owner, 0, selected, None).await.is_err());
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn taskies_reference_writes_keep_exact_sequences_and_native_data(pool: PgPool) -> TestResult {
     use milestones_core::domains::taskies::{ReferencePush, Rejected};
     use sqlx::types::JsonValue;
@@ -165,6 +239,7 @@ async fn taskies_reference_writes_keep_exact_sequences_and_native_data(pool: PgP
         completion_for: None,
         title_for: None,
         planning_for: None,
+        deletion_for: None,
     };
 
     let foreign = repo
@@ -340,6 +415,7 @@ async fn taskies_completion_uses_exact_base_and_native_status_activity(pool: PgP
         completion_for: Some(reference.clone()),
         title_for: None,
         planning_for: None,
+        deletion_for: None,
     };
 
     let unauthorized_reference = repo
@@ -440,6 +516,68 @@ async fn taskies_completion_uses_exact_base_and_native_status_activity(pool: PgP
     .await?;
     assert_eq!(status_changes, 2);
     assert_eq!(repo.last_changes(owner, task, 3).await?.len(), 1);
+    let child = record(&pool, owner, "subtask").await?;
+    query(
+        "INSERT INTO work_items (owner_id, id, project_id, kind, parent_id, title, title_key)
+         VALUES ($1, $2, $3, 'subtask', $4, 'Child', 'child')",
+    )
+    .bind(owner)
+    .bind(child)
+    .bind(project)
+    .bind(task)
+    .execute(&pool)
+    .await?;
+    let latest = repo.pull_task(owner, 0, task).await?;
+    let row = &latest.records[0];
+    let mut again = row.data().unwrap();
+    again["completedAt"] = JsonValue::from(42);
+    assert!(
+        repo.push_references(
+            owner,
+            row.sequence,
+            vec![change(row.sequence, again, &link)],
+            Some(task),
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        repo.pull_task(owner, 0, task).await?.records[0].sequence,
+        row.sequence
+    );
+    assert!(
+        repo.pull_task(owner, 0, child).await?.records[0]
+            .data()
+            .unwrap()["completedAt"]
+            .is_null()
+    );
+
+    query(
+        "INSERT INTO work_links (owner_id, project_id, work_id, kind, position, app, server, remote_id)
+         VALUES ($1, $2, $3, 'task', 1, 'habits', 'https://habits.example.com', 'habit-42')",
+    )
+    .bind(owner)
+    .bind(project)
+    .bind(task)
+    .execute(&pool)
+    .await?;
+    let latest = repo.pull_task(owner, 0, task).await?;
+    let row = &latest.records[0];
+    let mut habit_done = row.data().unwrap();
+    habit_done["completedAt"] = JsonValue::from(42);
+    let response = repo
+        .push_references(
+            owner,
+            row.sequence,
+            vec![change(row.sequence, habit_done, &link)],
+            Some(task),
+        )
+        .await?;
+    assert!(matches!(
+        response.rejected.as_slice(),
+        [Rejected::Invalid { .. }]
+    ));
+    assert_eq!(repo.last_changes(owner, task, 3).await?.len(), 1);
     Ok(())
 }
 
@@ -494,6 +632,7 @@ async fn taskies_recurrence_keeps_one_correctable_summary(pool: PgPool) -> TestR
             completion_for: Some(link.clone()),
             title_for: None,
             planning_for: None,
+            deletion_for: None,
         }
     };
     let first = repo
@@ -595,6 +734,7 @@ async fn taskies_paired_title_keeps_other_milestones_fields(pool: PgPool) -> Tes
             data,
             completion_for: None,
             planning_for: None,
+            deletion_for: None,
             title_for: Some(
                 AppLink::new(
                     LinkApp::Taskies,
@@ -792,6 +932,7 @@ async fn taskies_paired_planning_only_changes_lossless_fields_on_the_exact_base(
         title_for: None,
         completion_for: None,
         planning_for: Some((reference.clone(), field)),
+        deletion_for: None,
     };
     let initial = repo.pull_task(owner, 0, task).await?;
     let row = &initial.records[0];
@@ -924,5 +1065,184 @@ async fn taskies_paired_planning_only_changes_lossless_fields_on_the_exact_base(
     )
     .bind(owner).bind(task).fetch_all(&pool).await?;
     assert_eq!(sources, ["taskies", "taskies"]);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn taskies_paired_deletion_uses_leaf_proof_and_exact_revision_without_cascading(
+    pool: PgPool,
+) -> TestResult {
+    use jiff::Timestamp;
+    use milestones_core::domains::taskies::{ReferencePush, Rejected};
+    use milestones_core::{AppLink, DomainError, Edit, LinkApp, WorkRepository};
+    use milestones_database::repositories::PgWorkRepository;
+    use serde_json::Value;
+
+    let (owner, other) = owners(&pool).await?;
+    let project = record(&pool, owner, "project").await?;
+    query("INSERT INTO projects (owner_id, id, title) VALUES ($1, $2, 'Fitness')")
+        .bind(owner)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    let leaf = record(&pool, owner, "task").await?;
+    let parent = record(&pool, owner, "task").await?;
+    let child = record(&pool, owner, "subtask").await?;
+    query(
+        "INSERT INTO work_items (owner_id, id, project_id, kind, title, title_key)
+           VALUES ($1, $2, $3, 'task', 'Cycle', 'cycle'), ($1, $4, $3, 'task', 'Walk', 'walk')",
+    )
+    .bind(owner)
+    .bind(leaf)
+    .bind(project)
+    .bind(parent)
+    .execute(&pool)
+    .await?;
+    query(
+        "INSERT INTO work_items (owner_id, id, project_id, parent_id, kind, title, title_key)
+           VALUES ($1, $2, $3, $4, 'subtask', 'Footpaths', 'footpaths')",
+    )
+    .bind(owner)
+    .bind(child)
+    .bind(project)
+    .bind(parent)
+    .execute(&pool)
+    .await?;
+    query("INSERT INTO work_links (owner_id, project_id, work_id, kind, position, app, server, remote_id)
+           VALUES ($1, $2, $3, 'task', 0, 'taskies', 'https://tasks.example.org', 'cycle'),
+                  ($1, $2, $4, 'task', 0, 'taskies', 'https://tasks.example.org', 'walk'),
+                  ($1, $2, $5, 'subtask', 0, 'taskies', 'https://tasks.example.org', 'footpaths')")
+        .bind(owner).bind(project).bind(leaf).bind(parent).bind(child).execute(&pool).await?;
+    let repo = PgTaskiesPull::new(pool.clone());
+    let reference = |id: &str| {
+        AppLink::new(
+            LinkApp::Taskies,
+            "https://tasks.example.org".into(),
+            id.into(),
+        )
+    };
+    let leaf_ref = reference("cycle")?;
+    let parent_ref = reference("walk")?;
+    let child_ref = reference("footpaths")?;
+    let source = repo.paired_deletion_state(owner, leaf, &leaf_ref).await?;
+    assert!(source.records[0].fields.is_some());
+    let base = source.records[0].sequence;
+    assert!(
+        repo.paired_deletion_state(other, leaf, &leaf_ref)
+            .await?
+            .records
+            .is_empty()
+    );
+    assert!(
+        repo.paired_deletion_state(owner, leaf, &parent_ref)
+            .await?
+            .records
+            .is_empty()
+    );
+    assert!(
+        repo.paired_deletion_state(owner, parent, &parent_ref)
+            .await?
+            .records
+            .is_empty()
+    );
+
+    let delete = |id: Uuid, base, reference: AppLink| ReferencePush {
+        kind: "tasks".into(),
+        id: id.to_string(),
+        base: Some(base),
+        data: Value::Null,
+        completion_for: None,
+        title_for: None,
+        planning_for: None,
+        deletion_for: Some(reference),
+    };
+    let stale = repo
+        .push_references(
+            owner,
+            0,
+            vec![delete(leaf, base - 1, leaf_ref.clone())],
+            Some(leaf),
+        )
+        .await?;
+    assert!(matches!(stale.rejected.as_slice(), [Rejected::Conflict(_)]));
+    let wrong = repo
+        .push_references(
+            owner,
+            0,
+            vec![delete(leaf, base, parent_ref.clone())],
+            Some(leaf),
+        )
+        .await?;
+    assert!(matches!(
+        wrong.rejected.as_slice(),
+        [Rejected::Invalid { .. }]
+    ));
+    let parent_page = repo.pull_task(owner, 0, parent).await?;
+    let parent_base = parent_page.records[0].sequence;
+    let refused = repo
+        .push_references(
+            owner,
+            0,
+            vec![delete(parent, parent_base, parent_ref.clone())],
+            Some(parent),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(DomainError::BusinessRule { rule_code, .. }) if rule_code == "PAIRED_DELETE_UNAVAILABLE")
+    );
+    assert!(
+        repo.pull_task(owner, 0, child).await?.records[0]
+            .fields
+            .is_some()
+    );
+
+    let accepted = repo
+        .push_references(
+            owner,
+            0,
+            vec![delete(leaf, base, leaf_ref.clone())],
+            Some(leaf),
+        )
+        .await?;
+    let proof = repo.paired_deletion_state(owner, leaf, &leaf_ref).await?;
+    assert!(proof.records[0].fields.is_none());
+    assert_eq!(proof.records[0].sequence, accepted.accepted[0].sequence);
+    let source: String = sqlx::query_scalar(
+        "SELECT source FROM record_activity WHERE owner_id = $1 AND record_id = $2 AND deleted",
+    )
+    .bind(owner)
+    .bind(leaf)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(source, "taskies");
+
+    let work = PgWorkRepository::new(pool);
+    let (scope, mut task) = work.lookup(owner, parent).await?.expect("parent");
+    let edit = Edit {
+        owner,
+        id: parent,
+        expected_revision: task.record().revision(),
+        at: Timestamp::from_microsecond(Timestamp::now().as_microsecond())?,
+    };
+    task.delete(edit)?;
+    work.save(scope, edit, &task).await?;
+    assert!(
+        repo.pull_task(owner, 0, child).await?.records[0]
+            .fields
+            .is_none()
+    );
+    assert!(
+        repo.paired_deletion_state(owner, parent, &parent_ref)
+            .await?
+            .records
+            .is_empty()
+    );
+    assert!(
+        repo.paired_deletion_state(owner, child, &child_ref)
+            .await?
+            .records
+            .is_empty()
+    );
     Ok(())
 }

@@ -43,7 +43,7 @@ async fn capability_advertises_only_enabled_pull() {
     assert_eq!(enabled.headers["cache-control"], "private, no-store");
     assert_eq!(
         enabled.body,
-        json!({"app": "milestones", "enabled": true, "mode": "pull", "referenceWrites": false, "completionWrites": false, "recurrenceWrites": false, "titleWrites": false, "pairedTaskCreates": false, "planningWrites": false})
+        json!({"app": "milestones", "enabled": true, "mode": "pull", "referenceWrites": false, "completionWrites": false, "leafCompletionWrites": false, "recurrenceWrites": false, "titleWrites": false, "pairedTaskCreates": false, "planningWrites": false, "deletionWrites": false, "projectPreviews": true})
     );
 }
 
@@ -66,7 +66,9 @@ async fn marked_requests_still_require_a_session() {
 fn preview_refuses_writes_and_requires_safe_change_revisions() {
     let request = SyncRequest {
         task_id: None,
+        project_id: None,
         paired_create: None,
+        paired_deletion_state: None,
         cursor: 0,
         push: vec![WirePush {
             kind: "tasks".into(),
@@ -77,6 +79,7 @@ fn preview_refuses_writes_and_requires_safe_change_revisions() {
             completion_for: None,
             title_for: None,
             planning_for: None,
+            deletion_for: None,
         }],
     };
     assert_eq!(
@@ -85,7 +88,9 @@ fn preview_refuses_writes_and_requires_safe_change_revisions() {
     );
     let request = SyncRequest {
         task_id: None,
+        project_id: None,
         paired_create: None,
+        paired_deletion_state: None,
         cursor: 0,
         push: vec![],
     };
@@ -93,6 +98,31 @@ fn preview_refuses_writes_and_requires_safe_change_revisions() {
         request.writes(false).unwrap_err().into_response().status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
+}
+
+#[test]
+fn project_preview_only_allows_cursor_and_optional_task_filter() {
+    let project = Uuid::now_v7();
+    let mut request: SyncRequest = serde_json::from_value(json!({
+        "projectId": project,
+        "taskId": Uuid::now_v7(),
+        "cursor": 42,
+    }))
+    .unwrap();
+    assert_eq!(request.project_preview().unwrap(), Some(project));
+    request.push.push(WirePush {
+        kind: "tasks".into(),
+        id: "ignored".into(),
+        base: Some(1),
+        data: Value::Null,
+        updated_at: 1,
+        completion_for: None,
+        title_for: None,
+        planning_for: None,
+        deletion_for: None,
+    });
+    let error = HttpError::from(request.project_preview().unwrap_err());
+    assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
 }
 
 #[test]

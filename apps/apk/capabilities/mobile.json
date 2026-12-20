@@ -42,6 +42,7 @@
     "reader:allow-watch",
     "reader:allow-stop",
     "reader:allow-ai-provider",
+    "reader:allow-ai-project-privacy",
     "reader:allow-ai-chat",
     "reader:allow-ai-goal-chat",
     "reader:allow-ai-task-chat",

@@ -164,6 +164,77 @@ const button = (page: Page, name: string) => page.getByRole("button", { name, ex
 const aggregatePath = `${projectPath}/views/${viewIds.table}/aggregates?*`;
 const twoEstimates = { taskCount: 2, valueCount: 2, sum: 12, average: 6, min: 4, max: 8 };
 
+test("Table slices the saved filter with keyboard controls and reversible URL state", async ({
+  page,
+}) => {
+  const server = await serve(page);
+  server.views = server.views.map((view) =>
+    view.layout === "table" ? { ...view, filter: query } : view
+  );
+  const empty = { taskCount: 0, valueCount: 0, sum: 0, average: null, min: null, max: null };
+  const sliced = `${query} status:todo`;
+  const explicit = "status:todo priority:high";
+  const requests: string[] = [];
+  await page.route(`${projectPath}/views/${viewIds.table}/tasks?*`, (route) => {
+    const filter = new URL(route.request().url()).searchParams.get("filter");
+    if (filter === null) return route.fallback();
+    requests.push(filter);
+    const items = filter === explicit ? [all[2]] : [];
+    return route.fulfill({
+      headers: { "X-View-Revision": "1" },
+      json: { items, total: items.length },
+    });
+  });
+  const aggregates: (string | null)[] = [];
+  await page.route(aggregatePath, (route) => {
+    const filter = new URL(route.request().url()).searchParams.get("filter");
+    aggregates.push(filter);
+    return route.fulfill({
+      headers: { "X-View-Revision": "1" },
+      json: { data: { overall: filter === sliced ? empty : twoEstimates, groups: [] } },
+    });
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(url("table"));
+  await expect(button(page, task.title)).toBeVisible();
+  await page.getByLabel("Summarize").selectOption("estimate");
+  const field = page.getByRole("combobox", { name: "Slice By" });
+  await field.press("ArrowDown");
+  await expect(field).toHaveValue("status");
+  const values = page.getByRole("group", { name: "Slice values" });
+  await expect(values.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
+  const todo = values.getByRole("button", { name: "Todo" });
+  await todo.press("Enter");
+  await expect(todo).toBeFocused();
+  await expect(todo).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("No tasks match this filter.")).toBeVisible();
+  expect(requests).toEqual([sliced]);
+  await expect.poll(() => aggregates.at(-1)).toBe(sliced);
+  await expect(input(page)).toHaveValue(query);
+  expect(appliedFilter(page)).toBeNull();
+  await expect(page).toHaveURL(/slice=status%3Atodo$/);
+  await page.reload();
+  await expect(todo).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("No tasks match this filter.")).toBeVisible();
+
+  await values.getByRole("button", { name: "All" }).press("Space");
+  await expect(button(page, task.title)).toBeVisible();
+  await page.goBack();
+  await expect(todo).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("No tasks match this filter.")).toBeVisible();
+  await page.goto(`${url("table", "status:todo")}&slice=priority%3Ahigh`);
+  await expect(values.getByRole("button", { name: "High" })).toHaveAttribute(
+    "aria-pressed",
+    "true"
+  );
+  await expect(button(page, all[2].title)).toBeVisible();
+  expect(requests.at(-1)).toBe(explicit);
+  expect(appliedFilter(page)).toBe("status:todo");
+  expect(server.writes).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+});
+
 test("project history shows only recorded observations despite the active view filter", async ({
   page,
 }) => {
