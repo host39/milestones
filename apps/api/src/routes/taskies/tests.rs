@@ -158,7 +158,7 @@ fn paired_create_uses_delimited_accounts_and_the_source_creation_time() {
     let draft = |created_at| WireCreate {
         project_id: Uuid::parse_str("01934567-89ab-7cde-8fab-123456789abc").unwrap(),
         title: "Cycle".into(),
-        taskies_server: "https://tasks.example.org".into(),
+        taskies_server: "https://tasks.example.com".into(),
         taskies_owner: Uuid::parse_str("7fd55387-74eb-4cbc-b070-518435babfc9").unwrap(),
         taskies_id: "exercise".into(),
         created_at,
@@ -166,7 +166,7 @@ fn paired_create_uses_delimited_accounts_and_the_source_creation_time() {
     let created = draft(1_700_000_000_000).bind(owner).unwrap();
     assert_eq!(
         created.id.to_string(),
-        "018bcfe5-6800-7486-acbb-2df5cba90ed0"
+        "018bcfe5-6800-711b-b7aa-fa97a5c2c32c"
     );
     assert_eq!(created.reference.id(), "exercise");
     assert!(draft(-1).bind(owner).is_err());
