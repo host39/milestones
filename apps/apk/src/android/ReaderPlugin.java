@@ -142,6 +142,40 @@ public final class ReaderPlugin extends Plugin {
     }
 
     @Command
+    public void ai_history(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session current = session(server, args);
+            JSONObject response = new JSONObject(server.request(Server.Route.AI_HISTORY, current, null, null, 0));
+            return new JSObject().put("data", response.getJSONArray("data"));
+        });
+    }
+
+    @Command
+    public void ai_save_reply(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session current = session(server, args);
+            JSONObject body = new JSONObject()
+                    .put("id", text(args, "id", 36))
+                    .put("prompt", text(args, "prompt", 4096))
+                    .put("reply", text(args, "reply", 16000));
+            server.request(Server.Route.AI_SAVE_REPLY, current, body.toString(), null, 0);
+            return new JSObject();
+        });
+    }
+
+    @Command
+    public void ai_clear_history(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session current = session(server, args);
+            server.request(Server.Route.AI_CLEAR_HISTORY, current, "{}", null, 0);
+            return new JSObject();
+        });
+    }
+
+    @Command
     public void ai_project_privacy(Invoke invoke) {
         run(invoke, args -> {
             Server server = selected(args);
@@ -736,6 +770,16 @@ public final class ReaderPlugin extends Plugin {
     public void table_aggregates(Invoke invoke) {
         run(invoke, args -> tables(args).aggregates(
                 text(args, "view", 36), text(args, "revision", 19), text(args, "groupBy", 8)));
+    }
+
+    @Command
+    public void table_iteration_progress(Invoke invoke) {
+        run(invoke, args -> {
+            Object offset = args.get("offset");
+            if (!(offset instanceof Integer)) throw new Server.Failure("PAGE");
+            return tables(args).iterationProgress(
+                    text(args, "view", 36), text(args, "revision", 19), (int) offset);
+        });
     }
 
     @Command

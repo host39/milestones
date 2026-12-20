@@ -1,4 +1,5 @@
 pub(super) mod chat;
+mod history;
 mod preferences;
 mod snapshot;
 
@@ -18,6 +19,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(settings))
         .merge(preferences::router())
+        .merge(history::router())
 }
 
 fn invalid() -> HttpError {

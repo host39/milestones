@@ -32,7 +32,9 @@ pub mod task;
 pub mod view;
 
 pub use crate::activity::{ActivityActionDto, ActivityDto, ActivitySourceDto};
-pub use crate::aggregates::{AggregateGroupDto, NumberStatsDto, ViewAggregatesDto};
+pub use crate::aggregates::{
+    AggregateGroupDto, IterationProgressDto, NumberStatsDto, ViewAggregatesDto,
+};
 pub use crate::attachment::{AttachmentDto, PatchAttachmentRequest};
 pub use crate::audit::{AuditEntryDto, AuditEventDto, AuditOutcomeDto};
 pub use crate::backup::{
@@ -66,13 +68,14 @@ pub use crate::project_field::{
     ReplaceFieldOptionsRequest, UpdateIterationRequest,
 };
 pub use crate::provider::{
-    ProjectAssistantPreference, ProviderChatRequest, ProviderDto, ProviderGoalChatRequest,
-    ProviderProjectChatRequest, ProviderTaskChatRequest, ProviderViewChatRequest,
+    AssistantReplyDto, ProjectAssistantPreference, ProviderChatRequest, ProviderDto,
+    ProviderGoalChatRequest, ProviderProjectChatRequest, ProviderTaskChatRequest,
+    ProviderViewChatRequest, SaveAssistantReply,
 };
 pub use crate::search::SearchHitDto;
 pub use crate::task::{
-    CreateTaskRequest, PatchTaskRequest, PatchTasksRequest, PriorityDto, SharedTaskDto, TaskDto,
-    TaskStatusDto, TaskTargetDto,
+    CreateTaskRequest, PatchSharedTaskRequest, PatchTaskRequest, PatchTasksRequest, PriorityDto,
+    SharedTaskDto, TaskDto, TaskStatusDto, TaskTargetDto,
 };
 pub use crate::view::{
     BoardColumnValueDto, BoardSourceDto, BoardSwimlaneDto, BoardTaskDto, BoardTasksDto,

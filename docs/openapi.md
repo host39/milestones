@@ -37,6 +37,8 @@ Existing summary grants continue to share the project title, description, status
 
 Owners list grants at `GET /api/v1/projects/{projectId}/readers` and opt into task access with `PUT /api/v1/projects/{projectId}/readers/{readerId}/tasks`. Recipients read that task list at `GET /api/v1/shared-projects/{projectId}/tasks`.
 
+Owners can grant task status and priority edits with `PUT /api/v1/projects/{projectId}/readers/{readerId}/write`. Writers use `GET /api/v1/shared-projects/{projectId}/tasks/{taskId}` to read the current `ETag`, then send it as `If-Match` on a `PATCH` to that route. Activity records the signed-in writer. Revoking the grant removes both read and write access.
+
 ## Attachment Uploads and Previews
 
 For a single request, post one multipart `file` to the parent's attachment collection. To send a larger file in chunks, use that same route and field for each request.

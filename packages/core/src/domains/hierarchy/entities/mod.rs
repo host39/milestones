@@ -22,7 +22,7 @@ pub use crate::domains::hierarchy::entities::field::{
 };
 pub use crate::domains::hierarchy::entities::goal::{Goal, ProjectCounts};
 pub use crate::domains::hierarchy::entities::iteration::{
-    Iteration, IterationBatch, IterationSchedule,
+    Iteration, IterationBatch, IterationProgress, IterationSchedule,
 };
 pub use crate::domains::hierarchy::entities::link::{AppLink, AppLinks, LinkApp, LinkChange};
 pub use crate::domains::hierarchy::entities::options::{FieldOption, OptionInput};

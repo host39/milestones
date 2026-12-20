@@ -302,6 +302,16 @@ public final class ReaderTest {
         rejects(() -> server.tableAggregates(new Session("https://other.example.com", OWNER, Long.MAX_VALUE, TOKEN),
                 project, view, revision, "priority"));
         rejects(() -> server.view(Server.Route.AGGREGATES, session, project, view));
+        server.tableIterationProgress(session, project, view, revision, 12);
+        assert connection.getURL().toString().equals(path + "/iteration-progress?limit=12&offset=12");
+        assert connection.getRequestMethod().equals("GET") && connection.output.size() == 0;
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        rejects(() -> server.tableIterationProgress(null, project, view, revision, 0));
+        rejects(() -> server.tableIterationProgress(session, project, view, revision, 1));
+        rejects(() -> server.tableIterationProgress(session, project, view, revision, -12));
+        rejects(() -> server.tableIterationProgress(session, project, "../other", revision, 0));
+        rejects(() -> server.tableIterationProgress(session, project, view, "9007199254740993", 0));
+        rejects(() -> server.view(Server.Route.ITERATION_PROGRESS, session, project, view));
         Server.checkTablePage(80, 20, 107);
         Server.checkTablePage(100, 7, 107);
         Server.checkTablePage(120, 0, 107);

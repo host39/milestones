@@ -3,16 +3,18 @@ import {
   type EditTarget,
   readProjectHistory,
   readTableAggregates,
+  readTableIterationProgress,
   type SavedTable,
 } from "@web/android/api";
 import type { AggregateGrouping } from "@web/api/planning";
 import { AggregateDisplay, type ChartMetric } from "@web/planning/aggregate-display";
+import { IterationInsights } from "@web/planning/iteration-insights";
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { HistoryResults } from "@web/planning/project-history";
 import { sortFields } from "@web/planning/view-sort";
 import { StatusPill } from "@web/workspace/controls";
 import { formatDate } from "@web/workspace/model";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export function ProjectTable({
   account,
@@ -50,6 +52,7 @@ export function ProjectTable({
         </div>
       </dl>
       <TableInsights account={account} view={view} ready={!busy} sessionError={sessionError} />
+      <ReaderIterations account={account} view={view} ready={!busy} sessionError={sessionError} />
       <TableHistory
         account={account}
         project={view.projectId}
@@ -154,6 +157,31 @@ function HistoryRead({ account, project, sessionError }: HistoryProps) {
   if (!samples) return <p role="status">Loading progress history…</p>;
   if (!samples.length) return <p>No project observations have been recorded yet.</p>;
   return <HistoryResults samples={samples} downloads={false} />;
+}
+
+function ReaderIterations({
+  account,
+  view,
+  ready,
+  sessionError,
+}: {
+  account: Account;
+  view: SavedTable["view"];
+  ready: boolean;
+  sessionError: (error: unknown) => boolean;
+}) {
+  const load = useCallback(
+    (offset: number) => readTableIterationProgress(account, view, offset),
+    [account, view]
+  );
+  return (
+    <IterationInsights
+      key={JSON.stringify([account.origin, account.owner, view.id, view.revision])}
+      ready={ready}
+      load={load}
+      handleError={sessionError}
+    />
+  );
 }
 
 function TableInsights({

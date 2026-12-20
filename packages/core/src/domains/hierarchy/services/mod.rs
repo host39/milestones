@@ -20,7 +20,9 @@ pub use crate::domains::hierarchy::services::label_service::{LabelPatch, LabelSe
 pub use crate::domains::hierarchy::services::project_service::{ProjectPatch, ProjectService};
 pub use crate::domains::hierarchy::services::search_service::SearchService;
 pub use crate::domains::hierarchy::services::view_service::ViewService;
-pub use crate::domains::hierarchy::services::work_service::{TaskBatch, WorkPatch, WorkService};
+pub use crate::domains::hierarchy::services::work_service::{
+    SharedTaskChange, SharedTaskEdit, TaskBatch, WorkPatch, WorkService,
+};
 
 /// Keep returned entities and subsequent reads identical at the stores' microsecond precision.
 fn instant(at: Timestamp) -> DomainResult<Timestamp> {

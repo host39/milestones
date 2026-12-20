@@ -6,9 +6,10 @@ use uuid::Uuid;
 use crate::domains::hierarchy::services::instant;
 use crate::{
     Activity, DomainError, DomainResult, Edit, Goal, GoalService, PaginatedResult,
-    PaginationOptions, Presentation, ProjectCounts, ProjectFields, ProjectFilter, ProjectHeader,
-    ProjectProgressSample, ProjectReader, ProjectRepository, ProjectScope, ProjectStatus, Record,
-    Schedule, SharedProject, SharedTask, ViewLayout, WeightedProgress,
+    PaginationOptions, Presentation, ProjectCounts, ProjectFields, ProjectFilter, ProjectGrant,
+    ProjectHeader, ProjectProgressSample, ProjectReader, ProjectRepository, ProjectScope,
+    ProjectStatus, Record, Schedule, SharedProject, SharedTask, VersionedSharedTask, ViewLayout,
+    WeightedProgress,
 };
 
 /// An omitted field is retained. Explicitly clear a link, color or date with Some(None).
@@ -132,8 +133,19 @@ impl ProjectService {
         reader: Uuid,
         project: Uuid,
         page: PaginationOptions,
-    ) -> DomainResult<PaginatedResult<SharedTask>> {
+    ) -> DomainResult<(PaginatedResult<SharedTask>, bool)> {
         self.projects.list_shared_tasks(reader, project, page).await
+    }
+
+    pub async fn shared_task_for_editing(
+        &self,
+        actor: Uuid,
+        project: Uuid,
+        task: Uuid,
+    ) -> DomainResult<VersionedSharedTask> {
+        self.projects
+            .shared_task_for_editing(actor, project, task)
+            .await
     }
 
     pub async fn list_readers(
@@ -150,10 +162,10 @@ impl ProjectService {
         owner: Uuid,
         project: Uuid,
         reader: Uuid,
-        read_tasks: bool,
+        grant: ProjectGrant,
     ) -> DomainResult<()> {
         self.projects
-            .grant_read(owner, project, reader, read_tasks)
+            .grant_read(owner, project, reader, grant)
             .await
     }
 

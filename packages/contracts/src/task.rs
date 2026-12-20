@@ -38,6 +38,28 @@ pub struct SharedTaskDto {
     pub end: Option<String>,
 }
 
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, optional_fields))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PatchSharedTaskRequest {
+    #[serde(
+        default,
+        with = "present_enum",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false)]
+    pub status: Option<TaskStatusDto>,
+    #[serde(
+        default,
+        with = "present_enum",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false)]
+    pub priority: Option<PriorityDto>,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

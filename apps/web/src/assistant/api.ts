@@ -1,4 +1,6 @@
 import {
+  type AssistantReplyDto,
+  assistantReplySchema,
   detailsResponseSchema,
   type ProviderChatRequest,
   type ProviderDto,
@@ -8,6 +10,8 @@ import {
   providerSchema,
   providerTaskChatRequestSchema,
   providerViewChatRequestSchema,
+  type SaveAssistantReply,
+  saveAssistantReplySchema,
 } from "@milestones/contracts";
 import { browserFetch } from "@web/api/browser";
 import { z } from "zod";
@@ -16,6 +20,8 @@ export const providerResponse = detailsResponseSchema(providerSchema.nullable())
 export const projectPrivacyResponse = detailsResponseSchema(projectAssistantPreferenceSchema);
 export const chatPath = "/v1/ai/chat";
 export const providerPath = "/v1/ai/provider";
+export const historyPath = "/v1/ai/history";
+export const historyResponse = detailsResponseSchema(assistantReplySchema.array().max(20));
 
 export type ChatContext =
   | { kind: "project" | "goal"; id: string }
@@ -24,6 +30,9 @@ export type ChatContext =
 
 export type AssistantAccess = {
   load: (signal: AbortSignal) => Promise<ProviderDto | null>;
+  history: (signal: AbortSignal) => Promise<AssistantReplyDto[]>;
+  saveReply: (reply: SaveAssistantReply, signal: AbortSignal) => Promise<void>;
+  clearHistory: (signal: AbortSignal) => Promise<void>;
   privacy: (projectId: string, signal: AbortSignal, excluded?: boolean) => Promise<boolean>;
   send: (
     request: ProviderChatRequest,
@@ -118,6 +127,23 @@ export function browserAssistant(owner: string): AssistantAccess {
       const response = await browserFetch(providerPath, { owner, signal });
       if (!response.ok) throw new Error();
       return providerResponse.parse(await response.json()).data;
+    },
+    async history(signal) {
+      const result = await browserFetch(historyPath, { owner, signal });
+      if (!result.ok) throw new Error();
+      return historyResponse.parse(await result.json()).data;
+    },
+    async saveReply(reply, signal) {
+      const result = await browserFetch(historyPath, {
+        body: saveAssistantReplySchema.parse(reply),
+        owner,
+        signal,
+      });
+      if (result.status !== 204) throw new Error();
+    },
+    async clearHistory(signal) {
+      const result = await browserFetch(`${historyPath}/clear`, { method: "POST", owner, signal });
+      if (result.status !== 204) throw new Error();
     },
     async privacy(projectId, signal, excluded) {
       const path = `/v1/ai/projects/${encodeURIComponent(projectId)}/privacy`;

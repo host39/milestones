@@ -13,8 +13,9 @@ use jiff::Timestamp;
 use milestones_core::domains::taskies::PlanningEdit;
 use milestones_core::{
     Activity, ActivitySource, AppLink, AppLinks, DomainError, DomainResult, Edit, LinkChange,
-    PaginatedResult, PaginationOptions, PlanningScope, Progress, Record, TaskBatch, TaskFilter,
-    TaskStatus, WorkHeader, WorkParent, WorkRepository, WorkScope, title_key,
+    PaginatedResult, PaginationOptions, PlanningScope, Progress, Record, SharedTaskChange,
+    SharedTaskEdit, TaskBatch, TaskFilter, TaskStatus, VersionedSharedTask, WorkHeader, WorkParent,
+    WorkRepository, WorkScope, title_key,
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
@@ -24,6 +25,7 @@ use crate::repositories::attachments::AttachmentCascade;
 use crate::repositories::dependencies::DependencyCascade;
 use crate::repositories::labels::LabelCascade;
 use crate::repositories::owner::OwnerWrite;
+use crate::repositories::projects::sharing::shared_writer;
 use crate::repositories::record::{HeaderRow, stale, validate_create, validate_save};
 use crate::repositories::search::SearchWriter;
 use crate::repositories::work::row::{PlanningRow, ProjectProgress, Totals};
@@ -276,6 +278,7 @@ impl PgWorkRepository {
             &parent_row,
             edit,
             &item,
+            owner,
             Some(ActivitySource::Taskies),
         )
         .await?;
@@ -324,6 +327,7 @@ impl PgWorkRepository {
         parent_row: &HeaderRow,
         edit: Edit,
         item: &WorkHeader,
+        actor: Uuid,
         source: Option<ActivitySource>,
     ) -> DomainResult<()> {
         let record = item.record();
@@ -337,10 +341,10 @@ impl PgWorkRepository {
         .await
         .map_err(write_error)?
         .ok_or_else(|| DomainError::not_found("Work item", edit.id.to_string()))?;
-        Self::write_item(tx, parent, edit, item, source).await?;
+        Self::write_item(tx, parent, edit, item, actor, source).await?;
         if record.is_deleted() || parse_status(&previous)?.changes_progress(item.status()) {
             let next = parent.advance(parent_row.record()?, edit)?;
-            Self::advance(tx, parent, next, edit.owner, source).await?;
+            Self::advance(tx, parent, next, actor, source).await?;
         }
         tx.index_work(parent, item).await?;
         Ok(())
@@ -464,6 +468,7 @@ impl PgWorkRepository {
         parent: WorkParent,
         edit: Edit,
         item: &WorkHeader,
+        actor: Uuid,
         source: Option<ActivitySource>,
     ) -> DomainResult<()> {
         let record = item.record();
@@ -506,6 +511,7 @@ impl PgWorkRepository {
                 .bind(record.revision())
                 .bind(edit.at.as_microsecond())
                 .bind(source.map(ActivitySource::as_str))
+                .bind(actor)
                 .execute(&mut **tx)
                 .await
                 .map_err(activity_error)?;
@@ -825,7 +831,7 @@ impl WorkRepository for PgWorkRepository {
             batch.apply(edit, &mut item)?;
             if item.record().revision() != edit.expected_revision {
                 validate_save(edit, item.record(), "work item")?;
-                Self::write_item(&mut tx, parent, edit, &item, None).await?;
+                Self::write_item(&mut tx, parent, edit, &item, owner, None).await?;
                 if previous.changes_progress(item.status()) {
                     progress = Some(edit);
                 }
@@ -850,7 +856,51 @@ impl WorkRepository for PgWorkRepository {
         let record = item.record();
         validate_save(edit, record, "work item")?;
         let (mut tx, row) = self.begin(edit.owner, parent).await?;
-        Self::save_locked(&mut tx, parent, &row, edit, item, None).await?;
+        Self::save_locked(&mut tx, parent, &row, edit, item, edit.owner, None).await?;
         tx.commit().await.map_err(write_error)
+    }
+
+    async fn update_shared_task(
+        &self,
+        share: SharedTaskEdit,
+        change: SharedTaskChange,
+    ) -> DomainResult<VersionedSharedTask> {
+        let parent = WorkParent::Project(share.project);
+        let owner: Uuid = shared_writer(share.actor, share.project)
+            .build_query_scalar()
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(write_error)?
+            .ok_or_else(|| missing(parent))?;
+        let (mut tx, parent_row) = self.begin(owner, parent).await?;
+        // Revocation and archiving lock this same project record.
+        let authorized: Option<Uuid> = shared_writer(share.actor, share.project)
+            .build_query_scalar()
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(write_error)?;
+        if authorized != Some(owner) {
+            return Err(missing(parent));
+        }
+        let row = scope!(sqlx::query_as::<_, WorkRow>(Self::GET), owner, parent)
+            .bind(share.task)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(write_error)?
+            .ok_or_else(|| DomainError::not_found("Task", share.task.to_string()))?;
+        let mut item = WorkHeader::try_from(row)?;
+        let edit = Edit {
+            owner,
+            id: share.task,
+            expected_revision: share.expected_revision,
+            at: share.at,
+        };
+        change.apply(edit, &mut item)?;
+        if item.record().revision() != edit.expected_revision {
+            validate_save(edit, item.record(), "work item")?;
+            Self::save_locked(&mut tx, parent, &parent_row, edit, &item, share.actor, None).await?;
+        }
+        tx.commit().await.map_err(write_error)?;
+        Ok((&item).into())
     }
 }

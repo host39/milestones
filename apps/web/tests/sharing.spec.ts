@@ -44,7 +44,7 @@ test("manages summary and task invitations from the project's verified account",
 }) => {
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   const methods: string[] = [];
-  let grant: { id: string; readTasks: boolean } | undefined;
+  let grant: { id: string; readTasks: boolean; writeTasks: boolean } | undefined;
   await page.route("**/web/api/auth/me", (route) => route.fulfill({ json: { data: owner } }));
   await page.route("**/web/api/v1/goals?*", (route) => route.fulfill(list([])));
   await page.route("**/web/api/v1/projects?*", (route) =>
@@ -72,8 +72,12 @@ test("manages summary and task invitations from the project's verified account",
     expect(request.headers()["x-milestones-csrf"]).toBe("1");
     expect(request.headers().authorization).toBeUndefined();
     const tasks = request.url().endsWith("/tasks");
-    methods.push(tasks ? "PUT tasks" : request.method());
-    grant = request.method() === "DELETE" ? undefined : { id: reader.id, readTasks: tasks };
+    const write = request.url().endsWith("/write");
+    methods.push(write ? "PUT write" : tasks ? "PUT tasks" : request.method());
+    grant =
+      request.method() === "DELETE"
+        ? undefined
+        : { id: reader.id, readTasks: tasks || write, writeTasks: write };
     return route.fulfill({ status: 204 });
   });
 
@@ -92,24 +96,110 @@ test("manages summary and task invitations from the project's verified account",
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(shareLink);
 
   await dialog.getByLabel("Reader Account ID").fill(owner.id);
-  await dialog.getByRole("button", { name: "Grant Read Access" }).click();
+  await dialog.getByRole("button", { name: "Grant Access" }).click();
   await expect(dialog.getByRole("alert")).toHaveText("Enter another account’s ID from Settings.");
   expect(methods).toEqual([]);
 
   await dialog.getByLabel("Reader Account ID").fill(reader.id.toUpperCase());
-  const include = dialog.getByRole("checkbox", {
-    name: "Include task titles, status, priority, and dates",
-  });
-  await expect(include).not.toBeChecked();
-  await dialog.getByRole("button", { name: "Grant Read Access" }).click();
+  const access = dialog.getByRole("combobox", { name: "Access" });
+  await expect(access).toHaveValue("summary");
+  await dialog.getByRole("button", { name: "Grant Access" }).click();
   await expect(dialog.getByText("Summary", { exact: true })).toBeVisible();
-  await include.check();
-  await dialog.getByRole("button", { name: "Grant Read Access" }).click();
-  await expect(dialog.getByText("Summary and tasks")).toBeVisible();
+  await access.selectOption("tasks");
+  await dialog.getByRole("button", { name: "Grant Access" }).click();
+  await expect(dialog.getByText("Summary and tasks", { exact: true })).toBeVisible();
+  await access.selectOption("write");
+  await dialog.getByRole("button", { name: "Grant Access" }).click();
+  await expect(dialog.getByText("Task status and priority editor")).toBeVisible();
   await dialog.getByRole("button", { name: `Revoke access for ${reader.id}` }).click();
   await expect(dialog.getByText("Access revoked.")).toBeVisible();
   await expect(dialog.getByText("No readers on this page.")).toBeVisible();
-  expect(methods).toEqual(["PUT", "PUT tasks", "DELETE"]);
+  expect(methods).toEqual(["PUT", "PUT tasks", "PUT write", "DELETE"]);
+});
+
+test("shared task writers review conflicts and lose the editor when access ends", async ({
+  page,
+}) => {
+  const task = {
+    id: "01994860-38b2-7123-8316-78234be122f1",
+    title: "Shared handoff",
+    status: "todo",
+    priority: "medium",
+    start: null,
+    end: null,
+  };
+  const path = `/web/api/v1/shared-projects/${project.id}`;
+  let write = false;
+  let active = true;
+  let revision = "12";
+  const attempts: { etag?: string; body: { status?: string; priority?: string } }[] = [];
+  await page.route("**/web/api/auth/me", (route) => route.fulfill({ json: { data: reader } }));
+  await page.route(path, (route) => route.fulfill(active ? { json: { data: summary } } : missing));
+  await page.route(`${path}/tasks?*`, (route) =>
+    route.fulfill(
+      active
+        ? { ...list([task]), headers: { "X-Milestones-Shared-Write": write ? "1" : "0" } }
+        : missing
+    )
+  );
+  await page.route(`${path}/tasks/${task.id}`, (route) => {
+    const request = route.request();
+    expect(request.headers()["x-milestones-owner"]).toBe(reader.id);
+    if (!active || !write) return route.fulfill(missing);
+    if (request.method() === "PATCH") {
+      expect(request.headers()["x-milestones-csrf"]).toBe("1");
+      const body = request.postDataJSON();
+      attempts.push({ etag: request.headers()["if-match"], body });
+      if (request.headers()["if-match"] !== `"${revision}"`) {
+        return route.fulfill({ status: 412, json: { error: "Stale", code: "STALE_REVISION" } });
+      }
+      task.status = body.status ?? task.status;
+      task.priority = body.priority ?? task.priority;
+      revision = "14";
+    }
+    return route.fulfill({ headers: { ETag: `"${revision}"` }, json: { data: task } });
+  });
+  await page.goto(sharedPath);
+  const edit = page.getByRole("button", { name: `Edit ${task.title}` });
+  await expect(page.getByText(task.title)).toBeVisible();
+  await expect(edit).toHaveCount(0);
+  write = true;
+  await page.getByRole("button", { name: "Refresh Project" }).click();
+  await edit.click();
+  const editor = page.getByRole("dialog", { name: "Edit Shared Task" });
+  const status = editor.getByRole("combobox", { name: "Status" });
+  const save = editor.getByRole("button", { name: "Save Changes" });
+  await expect(status).toHaveValue("todo");
+  await expect(save).toBeDisabled();
+  await status.selectOption("done");
+  expect(attempts).toEqual([]);
+  revision = "13";
+  task.priority = "high";
+  await save.click();
+  await expect(editor.getByRole("alert")).toHaveText(
+    "The task changed. Refresh to review your edits."
+  );
+  await editor.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(editor.getByRole("status")).toContainText(
+    "Current values are Todo and High priority."
+  );
+  await expect(status).toHaveValue("done");
+  await expect(editor.getByRole("combobox", { name: "Priority" })).toHaveValue("high");
+  expect(attempts).toEqual([{ etag: '"12"', body: { status: "done" } }]);
+  await save.click();
+  await expect(editor).toHaveCount(0);
+  expect(attempts).toEqual([
+    { etag: '"12"', body: { status: "done" } },
+    { etag: '"13"', body: { status: "done" } },
+  ]);
+  await edit.click();
+  await expect(status).toHaveValue("done");
+  await status.selectOption("todo");
+  active = false;
+  await save.click();
+  await expect(editor).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveText("This shared project is unavailable.");
+  expect(task.status).toBe("done");
 });
 
 test("opens only the signed-in shared summary and clears it after access ends", async ({

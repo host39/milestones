@@ -1,6 +1,8 @@
 import {
   detailsResponseSchema,
   listResponseSchema,
+  type PatchSharedTaskRequest,
+  patchSharedTaskSchema,
   projectReaderSchema,
   sharedProjectSchema,
   sharedTaskSchema,
@@ -14,6 +16,8 @@ const summary = detailsResponseSchema(sharedProjectSchema);
 const sharedList = listResponseSchema(sharedProjectSchema);
 const readerList = listResponseSchema(projectReaderSchema);
 const taskList = listResponseSchema(sharedTaskSchema);
+const taskDetails = detailsResponseSchema(sharedTaskSchema);
+const version = z.string().regex(/^"[1-9][0-9]{0,18}"$/);
 
 export function sharedProjectPath(project: string) {
   return `/shared-projects/${shareAccountId.parse(project).toLowerCase()}`;
@@ -49,7 +53,48 @@ export async function listSharedTasks(
     owner,
     signal,
   });
-  return decode(response, taskList);
+  const canEdit = response.headers.get("X-Milestones-Shared-Write") === "1";
+  return { ...(await decode(response, taskList)), canEdit };
+}
+
+function sharedTaskPath(project: string, task: string) {
+  return `/v1${sharedProjectPath(project)}/tasks/${shareAccountId.parse(task).toLowerCase()}`;
+}
+
+async function decodeSharedTask(response: Response, task: string) {
+  const { data } = await decode(response, taskDetails);
+  if (data.id !== task.toLowerCase()) throw new Error("Unexpected shared task");
+  return { data, etag: version.parse(response.headers.get("ETag")) };
+}
+
+export async function readSharedTask(
+  project: string,
+  task: string,
+  owner: string,
+  signal: AbortSignal
+) {
+  return decodeSharedTask(
+    await planningResponse(sharedTaskPath(project, task), { owner, signal }),
+    task
+  );
+}
+
+export async function saveSharedTask(
+  project: string,
+  task: string,
+  owner: string,
+  etag: string,
+  patch: PatchSharedTaskRequest,
+  signal: AbortSignal
+) {
+  const response = await planningResponse(sharedTaskPath(project, task), {
+    method: "PATCH",
+    owner,
+    ifMatch: version.parse(etag),
+    body: patchSharedTaskSchema.parse(patch),
+    signal,
+  });
+  return decodeSharedTask(response, task);
 }
 
 export async function listProjectReaders(
@@ -67,7 +112,8 @@ export async function listProjectReaders(
   return decode(response, readerList);
 }
 
-export type ReaderChange = "summary" | "tasks" | "revoke";
+export type ReaderGrant = "summary" | "tasks" | "write";
+export type ReaderChange = ReaderGrant | "revoke";
 
 export async function changeProjectReader(
   project: string,
@@ -77,7 +123,7 @@ export async function changeProjectReader(
   signal: AbortSignal
 ) {
   const path = `${projectPath(project)}/readers/${shareAccountId.parse(reader)}`;
-  const destination = change === "tasks" ? `${path}/tasks` : path;
+  const destination = change === "tasks" || change === "write" ? `${path}/${change}` : path;
   const method = change === "revoke" ? "DELETE" : "PUT";
   await planningResponse(destination, { method, owner, signal }, 204);
 }

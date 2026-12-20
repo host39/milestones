@@ -4,7 +4,7 @@ use uuid::Uuid;
 use crate::{
     Activity, DomainResult, Edit, PaginatedResult, PaginationOptions, Priority, ProjectCounts,
     ProjectFilter, ProjectHeader, ProjectStatus, Schedule, TaskStatus, ViewLayout,
-    WeightedProgress,
+    WeightedProgress, WorkHeader,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -31,9 +31,38 @@ pub struct SharedTask {
     pub schedule: Schedule,
 }
 
+pub struct VersionedSharedTask {
+    pub task: SharedTask,
+    pub revision: i64,
+}
+
+impl From<&WorkHeader> for VersionedSharedTask {
+    fn from(item: &WorkHeader) -> Self {
+        let fields = item.fields();
+        Self {
+            task: SharedTask {
+                id: item.id(),
+                title: fields.title.clone(),
+                status: item.status(),
+                priority: fields.details.priority,
+                schedule: fields.details.schedule,
+            },
+            revision: item.record().revision(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProjectGrant {
+    Summary,
+    ReadTasks,
+    WriteTasks,
+}
+
 pub struct ProjectReader {
     pub id: Uuid,
     pub read_tasks: bool,
+    pub write_tasks: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -63,7 +92,13 @@ pub trait ProjectRepository: Send + Sync {
         reader: Uuid,
         project: Uuid,
         page: PaginationOptions,
-    ) -> DomainResult<PaginatedResult<SharedTask>>;
+    ) -> DomainResult<(PaginatedResult<SharedTask>, bool)>;
+    async fn shared_task_for_editing(
+        &self,
+        actor: Uuid,
+        project: Uuid,
+        task: Uuid,
+    ) -> DomainResult<VersionedSharedTask>;
     async fn list_readers(
         &self,
         owner: Uuid,
@@ -75,7 +110,7 @@ pub trait ProjectRepository: Send + Sync {
         owner: Uuid,
         project: Uuid,
         reader: Uuid,
-        read_tasks: bool,
+        grant: ProjectGrant,
     ) -> DomainResult<()>;
     async fn revoke_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()>;
     async fn activity(

@@ -62,7 +62,6 @@ function ShareProject({
   const href = useHref(sharedProjectPath(project.id));
   const link = new URL(href, window.location.href).href;
   const [reader, setReader] = useState("");
-  const [includeTasks, setIncludeTasks] = useState(false);
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState({ offset: 0 });
   const [notice, setNotice] = useState<{ message: string; error?: boolean }>();
@@ -123,7 +122,9 @@ function ShareProject({
       setNotice({ message: "Enter another account’s ID from Settings.", error: true });
       return;
     }
-    void saveReader(includeTasks ? "tasks" : "summary", account.data);
+    const scope = new FormData(event.currentTarget).get("scope");
+    if (scope === "summary" || scope === "tasks" || scope === "write")
+      void saveReader(scope, account.data);
   }
 
   async function copy() {
@@ -162,21 +163,20 @@ function ShareProject({
             }}
           />
         </label>
-        <label className="sharing-checkbox">
-          <input
-            type="checkbox"
-            checked={includeTasks}
-            disabled={busy || project.archived}
-            onChange={(event) => setIncludeTasks(event.currentTarget.checked)}
-          />
-          Include task titles, status, priority, and dates
+        <label>
+          Access
+          <select name="scope" defaultValue="summary" disabled={busy || project.archived}>
+            <option value="summary">View Summary</option>
+            <option value="tasks">View Summary and Tasks</option>
+            <option value="write">Edit Task Status and Priority</option>
+          </select>
         </label>
         <button
           type="submit"
           className="primary"
           disabled={busy || project.archived || !access.canWrite()}
         >
-          Grant Read Access
+          Grant Access
         </button>
         {notice && <p role={notice.error ? "alert" : "status"}>{notice.message}</p>}
       </form>
@@ -202,7 +202,13 @@ function ShareProject({
                     <li key={item.id}>
                       <span>
                         <code>{item.id}</code>
-                        <small>{item.readTasks ? "Summary and tasks" : "Summary"}</small>
+                        <small>
+                          {item.writeTasks
+                            ? "Task status and priority editor"
+                            : item.readTasks
+                              ? "Summary and tasks"
+                              : "Summary"}
+                        </small>
                       </span>
                       <button
                         type="button"

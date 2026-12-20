@@ -41,7 +41,13 @@ pub fn configured(base: Option<&str>) -> AppConfig {
 pub async fn anonymous(router: &Router, openapi: &Value) {
     let schemas = &openapi["components"]["schemas"];
     assert!(schemas["ProviderDto"]["properties"].get("apiKey").is_none());
-    for (method, path) in [("get", SETTINGS), ("post", CHAT)] {
+    for (method, path) in [
+        ("get", SETTINGS),
+        ("post", CHAT),
+        ("get", "/api/v1/ai/history"),
+        ("post", "/api/v1/ai/history"),
+        ("post", "/api/v1/ai/history/clear"),
+    ] {
         assert_eq!(
             openapi["paths"][path][method]["security"],
             json!([{"bearerAuth":[]}])
@@ -121,4 +127,73 @@ pub async fn disabled(router: &Router, token: &str) {
 fn file_provider_is_opt_in() {
     assert!(config().provider.is_none());
     assert!(configured(None).provider.is_some());
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn saved_assistant_replies_are_private_bounded_and_clearable(
+    pool: milestones_database::DbPool,
+) {
+    use crate::resources::sessions_with_config;
+
+    let (router, member, admin) = sessions_with_config(pool, None, configured(None)).await;
+    let owner = Client {
+        router: &router,
+        token: crate::data(&member, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: crate::data(&admin, "token"),
+    };
+    let history = "/api/v1/ai/history";
+    let save = |index: u8| {
+        json!({
+            "id": format!("1277b13d-e260-48db-9d4f-{index:012x}"),
+            "prompt": format!("Question {index}"),
+            "reply": format!("Saved reply {index}")
+        })
+    };
+    let too_large = json!({
+        "id": "1277b13d-e260-48db-9d4f-999999999999",
+        "prompt": "Question",
+        "reply": "é".repeat(8001)
+    });
+    assert_eq!(
+        owner.write("POST", history, None, too_large).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    for index in 0..21 {
+        assert_eq!(
+            owner.write("POST", history, None, save(index)).await.status,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let mut repeated = save(20);
+    repeated["reply"] = json!("A retry cannot change the saved reply");
+    assert_eq!(
+        owner.write("POST", history, None, repeated).await.status,
+        StatusCode::NO_CONTENT
+    );
+    let mine = owner.get(history).await.body;
+    let items = mine["data"].as_array().unwrap();
+    assert_eq!(items.len(), 20);
+    assert_eq!(items[0]["reply"], "Saved reply 20");
+    assert_eq!(items[19]["reply"], "Saved reply 1");
+    assert_eq!(other.get(history).await.body, json!({"data":[]}));
+    assert_eq!(
+        other.write("POST", history, None, save(20)).await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        owner
+            .write("POST", "/api/v1/ai/history/clear", None, json!({}))
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(owner.get(history).await.body, json!({"data":[]}));
+    assert_eq!(
+        other.get(history).await.body["data"][0]["reply"],
+        "Saved reply 20"
+    );
 }

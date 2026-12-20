@@ -17,8 +17,8 @@ use utoipa_axum::routes;
 
 use crate::config::AppState;
 use crate::routes::input::{Filters, IfMatch, Page, ProjectId, ResourceId, TaskIds};
-pub(crate) use crate::routes::tasks::input::status;
 use crate::routes::tasks::input::{changes, fields};
+pub(crate) use crate::routes::tasks::input::{priority, status};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()

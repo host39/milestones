@@ -2,8 +2,8 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::{
-    AggregateBy, AggregateField, BoardTasks, ColumnLane, DomainResult, Edit, NewView,
-    PaginatedResult, PaginationOptions, ProjectView, RoadmapEdit, RoadmapTask, TaskMove,
+    AggregateBy, AggregateField, BoardTasks, ColumnLane, DomainResult, Edit, IterationProgress,
+    NewView, PaginatedResult, PaginationOptions, ProjectView, RoadmapEdit, RoadmapTask, TaskMove,
     ViewAggregates, ViewChange, ViewFilter, ViewValues, WipLimit, WorkHeader,
 };
 
@@ -54,6 +54,15 @@ pub trait ViewRepository: Send + Sync {
         field: AggregateField,
         group_by: Option<AggregateBy>,
     ) -> DomainResult<(i64, ViewAggregates)>;
+
+    async fn iteration_progress(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        filter: ViewFilter,
+        page: PaginationOptions,
+    ) -> DomainResult<(i64, PaginatedResult<IterationProgress>)>;
 
     async fn set_dates(&self, project: Uuid, edit: Edit, dates: RoadmapEdit) -> DomainResult<i64>;
 

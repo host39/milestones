@@ -412,6 +412,18 @@ impl ViewRepository for PgViewRepository {
             .await
     }
 
+    async fn iteration_progress(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        filter: ViewFilter,
+        page: PaginationOptions,
+    ) -> DomainResult<(i64, PaginatedResult<milestones_core::IterationProgress>)> {
+        self.read_iteration_progress(owner, project, view, filter, page)
+            .await
+    }
+
     async fn set_dates(&self, project: Uuid, edit: Edit, dates: RoadmapEdit) -> DomainResult<i64> {
         self.save_dates(project, edit, dates).await
     }

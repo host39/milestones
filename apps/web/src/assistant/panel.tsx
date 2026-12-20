@@ -2,6 +2,8 @@ import {
   type ProviderChatRequest,
   type ProviderDto,
   providerChatRequestSchema,
+  type SaveAssistantReply,
+  saveAssistantReplySchema,
   type TaskDto,
   type ViewDto,
 } from "@milestones/contracts";
@@ -25,6 +27,7 @@ import {
   titleInstruction,
   validFilter,
 } from "@web/assistant/draft";
+import { AssistantHistory } from "@web/assistant/history";
 import { ProjectPrivacy, useProjectPrivacy } from "@web/assistant/privacy";
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { Modal } from "@web/workspace/controls";
@@ -185,6 +188,7 @@ function Chat({
   const creations = draftKinds.filter((kind) => reviewCreation?.[kind]);
   const [prompt, setPrompt] = useState("");
   const [response, setResponse] = useState("");
+  const [completedReply, setCompletedReply] = useState<SaveAssistantReply>();
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
   const [proposal, setProposal] = useState<Proposal>();
@@ -227,15 +231,20 @@ function Chat({
     setSending(true);
     setError("");
     setResponse("");
+    setCompletedReply(undefined);
     setProposal(undefined);
     let draft = "";
+    let answer = "";
     try {
       await access.send(
         input,
         (text) => {
           if (turn.signal.aborted) return;
           if (action) draft = (draft + text).slice(0, 1025);
-          else setResponse((answer) => answer + text);
+          else {
+            answer += text;
+            setResponse(answer);
+          }
         },
         turn.signal,
         sharedContext
@@ -244,6 +253,13 @@ function Chat({
         const proposed = readProposal(action, draft);
         if (proposed) setProposal(proposed);
         else setError(invalidDraft(action));
+      } else if (!turn.signal.aborted) {
+        const saved = saveAssistantReplySchema.safeParse({
+          id: crypto.randomUUID(),
+          prompt: input.prompt,
+          reply: answer,
+        });
+        if (saved.success) setCompletedReply(saved.data);
       }
     } catch (failure) {
       if (!turn.signal.aborted) {
@@ -377,6 +393,7 @@ function Chat({
           ))}
         </div>
         <ProjectPrivacy privacy={privacy} canEdit={canEditPrivacy} disabled={sending} />
+        <AssistantHistory access={access} reply={completedReply} />
       </form>
     </Modal>
   );

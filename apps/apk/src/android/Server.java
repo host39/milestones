@@ -28,6 +28,9 @@ final class Server {
         LOGOUT("/auth/logout", true, true),
         CHANGES("/v1/changes/stream", false, true),
         AI_PROVIDER("/v1/ai/provider", false, true),
+        AI_HISTORY("/v1/ai/history", false, true),
+        AI_SAVE_REPLY("/v1/ai/history", true, true),
+        AI_CLEAR_HISTORY("/v1/ai/history/clear", true, true),
         AI_PROJECT_PRIVACY("/v1/ai/projects", true, true),
         AI_CHAT("/v1/ai/chat", true, true),
         GOALS("/v1/goals", false, true),
@@ -45,6 +48,7 @@ final class Server {
         CARDS("/v1/projects", false, true),
         TABLE("/v1/projects", false, true),
         AGGREGATES("/v1/projects", false, true),
+        ITERATION_PROGRESS("/v1/projects", false, true),
         LIMITS("/v1/projects", false, true),
         ROADMAP("/v1/projects", false, true),
         DATES("/v1/projects", true, true),
@@ -170,7 +174,8 @@ final class Server {
     private static boolean viewRoute(Route route) {
         return route == Route.VIEWS || route == Route.VIEW || route == Route.CARDS || route == Route.TABLE
                 || route == Route.LIMITS || route == Route.MOVE
-                || route == Route.ROADMAP || route == Route.DATES || route == Route.AGGREGATES;
+                || route == Route.ROADMAP || route == Route.DATES || route == Route.AGGREGATES
+                || route == Route.ITERATION_PROGRESS;
     }
 
     static String record(String value) throws Failure {
@@ -186,7 +191,7 @@ final class Server {
 
     Reply view(Route route, Session session, String project, String view) throws IOException {
         if (session == null || !viewRoute(route) || route.write || route == Route.TABLE || route == Route.AGGREGATES
-                || (view == null) != (route == Route.VIEWS)) throw new Failure("INVALID");
+                || route == Route.ITERATION_PROGRESS || (view == null) != (route == Route.VIEWS)) throw new Failure("INVALID");
         String path = views(project);
         if (view != null) path += "/" + record(view);
         if (route == Route.CARDS) path += "/tasks";
@@ -218,6 +223,21 @@ final class Server {
         tag(revision);
         String path = views(project) + "/" + record(view) + "/aggregates?field=estimate&groupBy=" + groupBy;
         Reply reply = send(URI.create(path).toURL(), Route.AGGREGATES, session, null, null);
+        session.check(origin, session.owner);
+        reply.checkView(revision);
+        return reply;
+    }
+
+    static final int ITERATION_PAGE_SIZE = 12;
+
+    Reply tableIterationProgress(Session session, String project, String view, String revision, int offset)
+            throws IOException {
+        if (session == null || offset < 0 || offset % ITERATION_PAGE_SIZE != 0)
+            throw new Failure("PAGE");
+        tag(revision);
+        String path = views(project) + "/" + record(view) + "/iteration-progress?limit="
+                + ITERATION_PAGE_SIZE + "&offset=" + offset;
+        Reply reply = send(URI.create(path).toURL(), Route.ITERATION_PROGRESS, session, null, null);
         session.check(origin, session.owner);
         reply.checkView(revision);
         return reply;
@@ -474,22 +494,26 @@ final class Server {
             int status = http.getResponseCode();
             if (status == 401 || status == 403)
                 throw new Failure(session == null ? "CREDENTIALS" : "DENIED");
-            if (route == Route.LOGOUT && status == 204) return new Reply("", null, null);
+            boolean noContent = route == Route.LOGOUT || route == Route.AI_SAVE_REPLY
+                    || route == Route.AI_CLEAR_HISTORY;
+            if (noContent && status == 204) return new Reply("", null, null);
             boolean created = creation(route);
             boolean details = patchRoute(route) || created || viewRoute(route);
             if (details && status == 404) throw new Failure("MISSING");
             if (condition != null && (status == 409 || status == 412)) throw new Failure("CONFLICT");
             if (route == Route.FINISH && status == 202) throw new Failure("MFA");
             if (status == 429) throw new Failure("RATE");
-            if (status != (created ? 201 : 200) || route == Route.LOGOUT) throw new Failure("RESPONSE");
+            if (status != (created ? 201 : 200) || noContent) throw new Failure("RESPONSE");
             if (route == Route.PROJECTS || route == Route.GOALS)
                 session.check(origin, http.getHeaderField("X-Milestones-Owner"));
             boolean ordered = route == Route.CARDS || route == Route.ROADMAP || route == Route.TABLE;
             boolean large = page(route) || route == Route.GOAL || route == Route.PROJECT
                     || route == Route.VIEWS || ordered;
-            String header = ordered || route == Route.DATES || route == Route.AGGREGATES ? "X-View-Revision" : "ETag";
+            boolean smallView = route == Route.AGGREGATES || route == Route.ITERATION_PROGRESS;
+            String header = ordered || route == Route.DATES || smallView ? "X-View-Revision" : "ETag";
             try (InputStream input = http.getInputStream()) {
-                int limit = large ? 2 * 1024 * 1024 : details && route != Route.AGGREGATES ? 128 * 1024 : 32768;
+                int limit = large ? 2 * 1024 * 1024 : route == Route.AI_HISTORY ? 1024 * 1024
+                        : details && !smallView ? 128 * 1024 : 32768;
                 return new Reply(read(input, limit), details ? http.getHeaderField(header) : null,
                         created ? http.getHeaderField("Location") : null);
             }

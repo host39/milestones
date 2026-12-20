@@ -15,6 +15,7 @@ import {
   detailsResponseSchema,
   fieldSchema,
   goalSchema,
+  iterationProgressSchema,
   iterationSchema,
   listResponseSchema,
   type MoveBoardTaskRequest,
@@ -497,6 +498,27 @@ export async function getViewAggregates(
   const { data } = await decode(response, aggregateDetails);
   if (data.groups.some((group) => group.kind !== groupBy)) throw new PlanningDataError();
   return data;
+}
+
+export const iterationProgressPageSize = 12;
+const iterationProgressPage = listResponseSchema(iterationProgressSchema);
+
+export async function getViewIterationProgress(
+  view: ViewVersion,
+  filter: string | undefined,
+  offset: number,
+  signal: AbortSignal
+) {
+  const query = new URLSearchParams({
+    limit: String(iterationProgressPageSize),
+    offset: String(offset),
+  });
+  if (filter !== undefined) query.set("filter", filter);
+  const response = await planningResponse(`${viewPath(view)}/iteration-progress?${query}`, {
+    signal,
+  });
+  requireViewRevision(view, response);
+  return decode(response, iterationProgressPage);
 }
 
 export async function getProjectProgressHistory(

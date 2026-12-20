@@ -1,6 +1,7 @@
 //! Read only the grouping key and selected value. The stream has one row per
 //! matching task, including tasks without a value for the selected field.
 mod deadline;
+mod iterations;
 
 use std::collections::BTreeMap;
 

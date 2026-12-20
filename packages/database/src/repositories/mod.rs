@@ -5,6 +5,7 @@
 //! `DomainError::internal("database.<area>.<operation>.failed", error)`.
 
 mod activity;
+mod assistant_replies;
 mod attachments;
 mod audit;
 mod backups;
@@ -24,6 +25,7 @@ mod views;
 mod work;
 mod work_scope;
 
+pub use crate::repositories::assistant_replies::PgAssistantReplies;
 pub use crate::repositories::attachments::{
     ATTACHMENT_QUOTA_EXCEEDED, AttachmentState, PgAttachmentRepository,
 };
