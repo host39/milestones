@@ -9,3 +9,12 @@ CREATE TABLE taskies_recurrence (
   PRIMARY KEY (owner_id, work_id, server, remote_id),
   FOREIGN KEY (owner_id, work_id, kind) REFERENCES records(owner_id, id, kind) ON DELETE CASCADE
 );
+
+-- Existing installations can grant readonly SELECT on newly created tables.
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'readonly') THEN
+    REVOKE SELECT ON TABLE taskies_recurrence FROM readonly;
+  END IF;
+END
+$$;

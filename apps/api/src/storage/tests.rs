@@ -39,7 +39,12 @@ async fn registry_protects_active_writes_and_database_errors_preserve_bytes() {
             .kind(),
         ErrorKind::AlreadyExists
     );
-    storage.reconcile().await.expect("active file skipped");
+    let guard = Arc::new(storage.reconciliation.clone().lock_owned().await);
+    storage
+        .reconcile_files(guard)
+        .await
+        .expect("active file skipped");
+    assert_eq!(fs::read(&path).await.expect("active bytes"), b"data");
     drop(upload);
     pool.close().await;
     assert!(storage.reconcile().await.is_err());

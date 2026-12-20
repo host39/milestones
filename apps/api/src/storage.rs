@@ -225,6 +225,13 @@ impl LocalAttachments {
             .await?;
             self.repository.forget_retired(&removed).await?;
         }
+        self.reconcile_files(guard).await
+    }
+
+    async fn reconcile_files(
+        &self,
+        guard: Arc<tokio::sync::OwnedMutexGuard<()>>,
+    ) -> DomainResult<()> {
         let directory = self.directory.clone();
         let mut entries = blocking(move || directory::entries(&directory)).await?;
         loop {
