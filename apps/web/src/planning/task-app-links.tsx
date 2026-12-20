@@ -3,6 +3,7 @@ import { getTask, taskETag } from "@web/api/planning";
 import { changeTaskLink, getTaskLinks } from "@web/api/task-links";
 import { unauthorized } from "@web/planning/data";
 import { TaskHabits } from "@web/planning/task-habits";
+import { ImportedTaskiesTime } from "@web/planning/taskies-time";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 type Snapshot = Awaited<ReturnType<typeof getTaskLinks>>;
@@ -120,6 +121,25 @@ export function TaskAppLinks(props: Props) {
               );
             })}
           </ul>
+          {!stale &&
+            online &&
+            taskies.map((link) => {
+              const time = snapshot?.taskiesTime?.find(
+                ({ server, id }) => server === link.server && id === link.id
+              );
+              return (
+                time && (
+                  <ImportedTaskiesTime
+                    key={JSON.stringify([link.server, link.id, task.revision])}
+                    link={link}
+                    entryCount={time.entryCount}
+                    task={task}
+                    owner={owner}
+                    expire={expire}
+                  />
+                )
+              );
+            })}
           {!stale &&
             snapshot?.taskiesRecurrence?.map((summary) => (
               <dl className="detail-fields" key={JSON.stringify([summary.server, summary.id])}>

@@ -7,6 +7,7 @@ mod links;
 mod recurrence;
 mod row;
 mod sql;
+mod time;
 
 use async_trait::async_trait;
 use jiff::Timestamp;

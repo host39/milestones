@@ -3,9 +3,9 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{StatusCode, header::ETAG};
 use axum::response::IntoResponse;
 use milestones_contracts::{AppLinkDto, ErrorResponse, LinkAppDto};
-use milestones_core::{AppLink, LinkApp, LinkChange, WorkScope};
+use milestones_core::{AppLink, LinkApp, LinkChange, WorkScope, domains::taskies::TimeEntry};
 use milestones_middleware::{Caller, HttpError, JsonBody};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -17,8 +17,10 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_task, add_task))
         .routes(routes!(unlink_task))
+        .routes(routes!(time_task))
         .routes(routes!(list_subtask, add_subtask))
         .routes(routes!(unlink_subtask))
+        .routes(routes!(time_subtask))
         .route_layer(DefaultBodyLimit::max(16 * 1024))
         .route_layer(axum::middleware::from_fn(
             crate::routes::check_expected_owner,
@@ -58,6 +60,83 @@ struct TaskiesChange {
 
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+struct TaskiesTimeLink {
+    server: String,
+    id: String,
+    entry_count: i32,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct TaskiesTimeTarget {
+    server: String,
+    id: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct TaskiesTimeEntry {
+    id: String,
+    started_at: i64,
+    #[serde(deserialize_with = "present_time")]
+    ended_at: Option<i64>,
+    #[serde(deserialize_with = "present_time")]
+    paused_at: Option<i64>,
+    paused_ms: i64,
+    note: String,
+    created_at: i64,
+    updated_at: i64,
+}
+
+fn present_time<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<i64>, D::Error> {
+    Option::deserialize(input)
+}
+
+impl From<TaskiesTimeEntry> for TimeEntry {
+    fn from(entry: TaskiesTimeEntry) -> Self {
+        Self {
+            id: entry.id,
+            started_at: entry.started_at,
+            ended_at: entry.ended_at,
+            paused_at: entry.paused_at,
+            paused_ms: entry.paused_ms,
+            note: entry.note,
+            created_at: entry.created_at,
+            updated_at: entry.updated_at,
+        }
+    }
+}
+
+impl From<TimeEntry> for TaskiesTimeEntry {
+    fn from(entry: TimeEntry) -> Self {
+        Self {
+            id: entry.id,
+            started_at: entry.started_at,
+            ended_at: entry.ended_at,
+            paused_at: entry.paused_at,
+            paused_ms: entry.paused_ms,
+            note: entry.note,
+            created_at: entry.created_at,
+            updated_at: entry.updated_at,
+        }
+    }
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct ImportedTimeEntry {
+    #[serde(flatten)]
+    entry: TaskiesTimeEntry,
+    elapsed_ms: Option<i64>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct TaskiesTimeDetails {
+    entries: Vec<ImportedTimeEntry>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 struct LinkList {
     items: Vec<AppLinkDto>,
     total: usize,
@@ -65,6 +144,8 @@ struct LinkList {
     taskies_recurrence: Vec<Recurrence>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     taskies_last_changes: Vec<TaskiesChange>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    taskies_time: Vec<TaskiesTimeLink>,
 }
 
 async fn list(
@@ -83,6 +164,22 @@ async fn list(
             server,
             id,
             accepted_at: accepted_at.to_string(),
+        })
+        .collect();
+    let taskies_time = state
+        .taskies
+        .time_links(caller.user_id, scope.item_id)
+        .await?
+        .into_iter()
+        .filter(|(server, id, _)| {
+            links.as_slice().iter().any(|link| {
+                link.app() == LinkApp::Taskies && link.server() == server && link.id() == id
+            })
+        })
+        .map(|(server, id, entry_count)| TaskiesTimeLink {
+            server,
+            id,
+            entry_count,
         })
         .collect();
     let taskies_recurrence = state
@@ -110,8 +207,81 @@ async fn list(
             items,
             taskies_recurrence,
             taskies_last_changes,
+            taskies_time,
         }),
     ))
+}
+
+async fn time_details(
+    state: AppState,
+    caller: Caller,
+    scope: WorkScope,
+    target: TaskiesTimeTarget,
+) -> Result<Json<TaskiesTimeDetails>, HttpError> {
+    let reference = AppLink::new(LinkApp::Taskies, target.server, target.id)?;
+    let (_, links) = state.work.links(caller.user_id, scope).await?;
+    if !links.as_slice().contains(&reference) {
+        return Err(milestones_core::DomainError::not_found(
+            "Taskies time",
+            scope.item_id.to_string(),
+        )
+        .into());
+    }
+    let entries = state
+        .taskies
+        .time_entries(caller.user_id, scope.item_id, &reference)
+        .await?
+        .into_iter()
+        .map(|entry| ImportedTimeEntry {
+            elapsed_ms: entry.elapsed_ms(),
+            entry: entry.into(),
+        })
+        .collect();
+    Ok(Json(TaskiesTimeDetails { entries }))
+}
+
+#[utoipa::path(
+    post, path = "/api/v1/projects/{projectId}/tasks/{taskId}/links/taskies-time", tag = "links",
+    operation_id = "readTaskTaskiesTime",
+    security(("bearerAuth" = [])),
+    params(("projectId" = String, Path, format = "uuid"), ("taskId" = String, Path, format = "uuid")),
+    request_body = TaskiesTimeTarget,
+    responses(
+        (status = 200, description = "Imported Taskies time entries", body = TaskiesTimeDetails),
+        (status = 400, description = "Invalid selected link", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 404, description = "Imported entries unavailable", body = ErrorResponse),
+    )
+)]
+async fn time_task(
+    State(state): State<AppState>,
+    caller: Caller,
+    ids: TaskIds,
+    JsonBody(target): JsonBody<TaskiesTimeTarget>,
+) -> Result<impl IntoResponse, HttpError> {
+    time_details(state, caller, ids.scope(), target).await
+}
+
+#[utoipa::path(
+    post, path = "/api/v1/projects/{projectId}/tasks/{taskId}/subtasks/{subtaskId}/links/taskies-time", tag = "links",
+    operation_id = "readSubtaskTaskiesTime",
+    security(("bearerAuth" = [])),
+    params(("projectId" = String, Path, format = "uuid"), ("taskId" = String, Path, format = "uuid"), ("subtaskId" = String, Path, format = "uuid")),
+    request_body = TaskiesTimeTarget,
+    responses(
+        (status = 200, description = "Imported Taskies time entries", body = TaskiesTimeDetails),
+        (status = 400, description = "Invalid selected link", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 404, description = "Imported entries unavailable", body = ErrorResponse),
+    )
+)]
+async fn time_subtask(
+    State(state): State<AppState>,
+    caller: Caller,
+    ids: SubtaskIds,
+    JsonBody(target): JsonBody<TaskiesTimeTarget>,
+) -> Result<impl IntoResponse, HttpError> {
+    time_details(state, caller, ids.scope(), target).await
 }
 
 // Both actions carry the exact triple in JSON to keep peer identifiers out of URLs.

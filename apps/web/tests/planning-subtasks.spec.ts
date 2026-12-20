@@ -440,6 +440,73 @@ test("opens Taskies by canonical link and unlinks only the selected subtask refe
   expect(peerRequests).toEqual([]);
 });
 
+test("opens one linked Taskies time snapshot without changing Milestones tracked minutes", async ({
+  page,
+}) => {
+  const { server } = await mockSubtasks(page);
+  server.task = { ...server.task, trackedMinutes: 27 };
+  const timeSource = { server: "https://taskies.example.org", id: "session-source" };
+  let reads = 0;
+  await page.route(`${root}/links`, (route) =>
+    route.fulfill({
+      headers: { ETag: etag(server.task.revision) },
+      json: {
+        items: [{ app: "taskies", ...timeSource }],
+        total: 1,
+        taskiesTime: [{ ...timeSource, entryCount: 2 }],
+      },
+    })
+  );
+  await page.route(`${root}/links/taskies-time`, (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("POST");
+    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    expect(request.postDataJSON()).toEqual(timeSource);
+    reads++;
+    const start = Date.parse("2026-03-01T10:00:00Z");
+    return route.fulfill({
+      json: {
+        entries: [
+          {
+            id: "finished",
+            startedAt: start,
+            endedAt: start + 300_500,
+            pausedAt: null,
+            pausedMs: 200_000,
+            note: "Keep raw session details",
+            createdAt: start,
+            updatedAt: start + 300_500,
+            elapsedMs: 100_500,
+          },
+          {
+            id: "running",
+            startedAt: start + 500_000,
+            endedAt: null,
+            pausedAt: null,
+            pausedMs: 0,
+            note: "",
+            createdAt: start + 500_000,
+            updatedAt: start + 500_000,
+            elapsedMs: null,
+          },
+        ],
+      },
+    });
+  });
+  await page.route("/habits-connection.json", (route) => route.fulfill({ status: 404 }));
+  await page.goto(board);
+  const details = await openSubtasks(page);
+  const summary = details.getByText("Imported Taskies Time (2)", { exact: true });
+  await expect(summary).toBeVisible();
+  expect(reads).toBe(0);
+  await summary.click();
+  await expect(details.getByText("0h 1m 40.5s elapsed", { exact: false })).toBeVisible();
+  await expect(details.getByText("Keep raw session details", { exact: true })).toBeVisible();
+  await expect(details.getByText("Running in Taskies", { exact: false })).toBeVisible();
+  expect(server.task.trackedMinutes).toBe(27);
+  expect(reads).toBe(1);
+});
+
 test("Ask AI shares the explicitly selected task or subtask", async ({ page }) => {
   await mockSubtasks(page);
   const provider = {
