@@ -37,9 +37,11 @@ function EditableChoice({ task, field, disabled, canWrite, change }: Omit<Props,
   const restoreFocus = useRef(false);
   useLayoutEffect(() => {
     if (editing) select.current?.focus();
-    else if (restoreFocus.current) button.current?.focus();
-    restoreFocus.current = false;
-  }, [editing]);
+    else if (restoreFocus.current && !disabled) {
+      if (document.activeElement === document.body) button.current?.focus();
+      restoreFocus.current = false;
+    }
+  }, [disabled, editing]);
   const pending = useRef(false);
   const title = labels[field];
   const options = choices[field];
