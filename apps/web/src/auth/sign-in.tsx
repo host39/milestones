@@ -5,6 +5,7 @@ import {
   type SetupStatusResponse,
 } from "@rsauth/contracts";
 import { explain } from "@web/auth/api";
+import { ForwardSignIn } from "@web/auth/forward-sign-in";
 import { messages } from "@web/auth/messages";
 import { oidcStart } from "@web/auth/oidc-paths";
 import { authenticate, type Challenge } from "@web/auth/password";
@@ -38,25 +39,35 @@ function InstallAction() {
 
 export function SignIn(props: Props) {
   const { setup } = props;
+  const browser = (globalThis as { isTauri?: boolean }).isTauri !== true;
   const oidc =
-    (globalThis as { isTauri?: boolean }).isTauri !== true &&
-    !setup.needsSetup &&
-    setup.methods.includes("oidc")
-      ? setup.oidc
-      : undefined;
-  const alternative = oidc ? (
-    <a className="control" href={oidcStart}>
-      Sign In with {oidc.name}
-    </a>
-  ) : null;
+    browser && !setup.needsSetup && setup.methods.includes("oidc") ? setup.oidc : undefined;
+  const forward = browser && setup.methods.includes("forward");
+  const alternative =
+    oidc || forward ? (
+      <>
+        {oidc && (
+          <a className="control" href={oidcStart}>
+            Sign In with {oidc.name}
+          </a>
+        )}
+        {forward && <ForwardSignIn needsSetup={setup.needsSetup} onSignedIn={props.onSignedIn} />}
+      </>
+    ) : null;
   if (setup.methods.includes("password")) {
-    return <PasswordSignIn {...props} alternative={alternative} />;
+    return (
+      <>
+        <PasswordSignIn {...props} alternative={setup.needsSetup ? null : alternative} />
+        {setup.needsSetup && alternative}
+      </>
+    );
   }
   if (!alternative) return <p role="alert">{messages.unsupported}</p>;
+  const title = setup.needsSetup ? messages.first : messages.signIn;
   return (
     <>
-      <PageTitle page={messages.signIn} />
-      <h1>{messages.signIn}</h1>
+      <PageTitle page={title} />
+      <h1>{title}</h1>
       {alternative}
       <InstallAction />
     </>

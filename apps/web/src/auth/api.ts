@@ -2,6 +2,7 @@ import {
   authRoutes,
   detailsResponseSchema,
   errorResponseSchema,
+  forwardSetupRequestSchema,
   type MfaChallengeResponse,
   mfaVerifyRequestSchema,
   retryAfterSecs,
@@ -35,7 +36,10 @@ export function explain(error: unknown) {
 }
 
 export async function request(path: string, body?: object) {
-  const response = await browserFetch(path, { body });
+  return checked(await browserFetch(path, { body }));
+}
+
+async function checked(response: Response) {
   if (!response.ok) {
     const { data } = errorResponseSchema.safeParse(await response.json().catch(() => null));
     const code = data?.code;
@@ -63,6 +67,24 @@ export async function current(onDenial: () => boolean) {
   const response = await request(authRoutes.setup);
   const { data } = setupStatusBodySchema.parse(await response.json());
   return { kind: "guest", setup: data } as const;
+}
+
+export async function forwardSignIn() {
+  const response = await checked(await browserFetch(authRoutes.forwardSession, { method: "POST" }));
+  return sessionBody.parse(await response.json()).data.user;
+}
+
+export async function claimForwardSetup(owner: string, setupToken: string) {
+  const response = await browserFetch(authRoutes.forwardSetup, {
+    owner,
+    body: forwardSetupRequestSchema.parse({ setupToken }),
+  });
+  if (response.status === 412) {
+    throw new AuthError(response.status, "The signed-in account changed. Refresh and try again.");
+  }
+  await checked(response);
+  const { data } = userBodySchema.parse(await response.json());
+  if (data.id !== owner || data.pending || data.role !== "administrator") throw new Error();
 }
 
 export async function logout() {

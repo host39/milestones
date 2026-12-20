@@ -754,3 +754,7 @@ async fn rejects_ambiguous_or_malformed_credentials() {
 #[cfg(feature = "oidc")]
 #[path = "oidc.rs"]
 mod oidc;
+
+#[cfg(feature = "forward")]
+#[path = "forward.rs"]
+mod forward;

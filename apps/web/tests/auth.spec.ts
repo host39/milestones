@@ -470,3 +470,81 @@ test("another tab rechecks the account after sign-out", async ({ context, page }
   await expect(page.getByLabel("Display name")).toBeVisible();
   await expect(page.getByLabel("Setup token")).toHaveCount(0);
 });
+
+test("uses a proxy session only on demand and shows pending approval", async ({ page }) => {
+  let exchanged = false;
+  let attempts = 0;
+  await page.route("**/web/api/auth/**", (route) => {
+    const request = route.request();
+    expect(request.headers().authorization).toBeUndefined();
+    expect(request.headers()["remote-user"]).toBeUndefined();
+    const path = new URL(request.url()).pathname;
+    const pending = { ...user, role: "user", pending: true };
+    if (path === "/web/api/auth/me") {
+      return route.fulfill(exchanged ? { json: { data: pending } } : { status: 401 });
+    }
+    if (path === "/web/api/auth/setup") {
+      return route.fulfill({ json: { data: { ...setup, methods: ["password", "forward"] } } });
+    }
+    expect(path).toBe("/web/api/auth/forward/session");
+    expect(request.method()).toBe("POST");
+    expect(request.postData()).toBeNull();
+    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    if (++attempts === 1) return route.fulfill({ status: 401 });
+    exchanged = true;
+    return route.fulfill({ json: { data: { user: pending, expiresAt: createdAt } } });
+  });
+  await page.goto("/");
+  const forward = page.getByRole("button", { name: "Sign In with Reverse Proxy" });
+  await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
+  expect(attempts).toBe(0);
+  await forward.click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "Sign in through your reverse proxy and try again."
+  );
+  await forward.click();
+  await expect(
+    page.getByText("Your account is waiting for an administrator’s approval.")
+  ).toBeVisible();
+  expect(attempts).toBe(2);
+});
+
+test("reviews the proxy identity before creating the first administrator", async ({ page }) => {
+  let approved = false;
+  let claims = 0;
+  await page.route("**/web/api/auth/**", (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const pending = { ...user, role: "user", pending: true };
+    switch (path) {
+      case "/web/api/auth/me":
+        return route.fulfill(approved ? { json: { data: user } } : { status: 401 });
+      case "/web/api/auth/setup":
+        return route.fulfill({
+          json: { data: { ...setup, methods: ["forward"], needsSetup: true } },
+        });
+      case "/web/api/auth/forward/session":
+        expect(request.postData()).toBeNull();
+        return route.fulfill({ json: { data: { user: pending, expiresAt: createdAt } } });
+      default:
+        expect(path).toBe("/web/api/auth/forward/setup");
+        expect(request.headers().authorization).toBeUndefined();
+        expect(request.headers()["x-milestones-owner"]).toBe(user.id);
+        expect(request.headers()["x-milestones-csrf"]).toBe("1");
+        expect(request.postDataJSON()).toEqual({ setupToken: "test-setup-token" });
+        claims++;
+        approved = true;
+        return route.fulfill({ json: { data: user } });
+    }
+  });
+  await page.route("**/web/api/v1/**", (route) => route.fulfill({ json: { items: [], total: 0 } }));
+  await page.goto("/");
+  const panel = page.getByRole("region", { name: "Reverse proxy sign-in" });
+  await panel.getByRole("button", { name: "Sign In with Reverse Proxy" }).click();
+  await expect(panel.getByText(user.displayName)).toBeVisible();
+  await panel.getByLabel("Setup token").fill("test-setup-token");
+  expect(claims).toBe(0);
+  await panel.getByRole("button", { name: "Create Administrator Account" }).click();
+  await expect(page.getByRole("button", { name: `${user.displayName} menu` })).toBeVisible();
+  expect(claims).toBe(1);
+});

@@ -13,7 +13,9 @@ pub mod extract;
 pub mod request_id;
 pub mod request_logger;
 
-pub use crate::auth::browser::{WebOrigin, browser_session};
+pub use crate::auth::browser::{
+    BrowserAuth, WebOrigin, browser_only_forward, browser_session, forward_auth_path,
+};
 pub use crate::auth::{Caller, ShareRecipients, StreamSession, StreamVerifier};
 pub use crate::cors::{CorsOptions, CorsOrigin, VIEW_REVISION_HEADER, cors};
 pub use crate::error_handler::{HttpError, not_found};

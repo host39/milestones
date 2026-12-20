@@ -1,6 +1,7 @@
 //! Browser transport for the same RSAuth router and guard the native API uses.
 
 use std::str::FromStr;
+use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
@@ -13,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use milestones_core::DomainError;
 use rsauth::contracts::{DetailsResponse, SignInResponse};
 use rsauth::ports::RandomTokens;
-use rsauth::{AuthError, base64url};
+use rsauth::{AuthError, AuthService, RsAuth, base64url, bearer};
 use serde_json::json;
 use url::Url;
 
@@ -22,6 +23,61 @@ use crate::{HttpError, not_found};
 const SESSION: &str = "__Host-milestones";
 const ATTRIBUTES: &str = "Path=/; Secure; HttpOnly; SameSite=Lax";
 const CSRF: &str = "x-milestones-csrf";
+const OWNER: &str = "x-milestones-owner";
+const FORWARD_SESSION: &str = "/api/auth/forward/session";
+const FORWARD_SETUP: &str = "/api/auth/forward/setup";
+
+pub fn forward_auth_path(path: &str) -> bool {
+    matches!(path, FORWARD_SESSION | FORWARD_SETUP)
+}
+
+pub async fn browser_only_forward(request: Request, next: Next) -> Response {
+    if forward_auth_path(request.uri().path()) {
+        return not_found().await;
+    }
+    next.run(request).await
+}
+
+#[derive(Clone)]
+pub struct BrowserAuth {
+    origin: WebOrigin,
+    forward: Option<Arc<AuthService>>,
+}
+
+impl BrowserAuth {
+    pub fn new(origin: WebOrigin, auth: &RsAuth) -> Self {
+        Self {
+            origin,
+            forward: auth
+                .service()
+                .config()
+                .forward()
+                .map(|_| Arc::clone(auth.service())),
+        }
+    }
+}
+
+async fn require_setup_owner(auth: &AuthService, headers: &HeaderMap) -> Result<(), HttpError> {
+    let token = headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(bearer)
+        .ok_or(AuthError::Unauthorized)?;
+    // First-run accounts may still be pending. RSAuth checks the session and setup role.
+    let caller = auth.identify(token).await?;
+    if !headers
+        .get_all(OWNER)
+        .iter()
+        .eq([caller.user_id.as_uuid().to_string().as_str()])
+    {
+        return Err(HttpError::Status {
+            status: StatusCode::PRECONDITION_FAILED,
+            message: "The signed-in account has changed. Check your account and try again.",
+            code: "ACCOUNT_CHANGED",
+        });
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WebOrigin(HeaderValue);
@@ -59,12 +115,12 @@ impl WebOrigin {
 }
 
 pub async fn browser_session(
-    State(origin): State<WebOrigin>,
+    State(auth): State<BrowserAuth>,
     request: Request,
     next: Next,
 ) -> Response {
-    let mut response = if origin.accepts(&request) {
-        dispatch(request, next).await
+    let mut response = if auth.origin.accepts(&request) {
+        dispatch(&auth, request, next).await
     } else {
         HttpError::from(DomainError::forbidden(
             "A same-origin browser request is required.",
@@ -94,6 +150,12 @@ impl Endpoint {
         if path.starts_with("/api/v1/") {
             return Some(Self::Forward);
         }
+        if *method == Method::POST && path == FORWARD_SESSION {
+            return Some(Self::Verify);
+        }
+        if *method == Method::POST && path == FORWARD_SETUP {
+            return Some(Self::Forward);
+        }
         match path.strip_prefix("/api/auth/")? {
             "opaque/login/finish" => Some(Self::Login),
             // RSAuth mounts this route only for an enabled issuer. Its sole success is a
@@ -118,18 +180,28 @@ impl Endpoint {
     }
 }
 
-async fn dispatch(mut request: Request, next: Next) -> Response {
-    let Some(endpoint) = Endpoint::select(request.uri().path(), request.method()) else {
+async fn dispatch(auth: &BrowserAuth, mut request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let Some(endpoint) = Endpoint::select(path, request.method()) else {
         return not_found().await;
     };
+    if forward_auth_path(path) && auth.forward.is_none() {
+        return not_found().await;
+    }
+    let setup = path == FORWARD_SETUP;
     if request.headers().contains_key(AUTHORIZATION) {
         return HttpError::from(AuthError::Unauthorized).into_response();
     }
+    if let Err(error) = forward_cookie(request.headers_mut()) {
+        return HttpError::from(error).into_response();
+    }
+    if let Some(forward) = auth.forward.as_ref().filter(|_| setup)
+        && let Err(error) = require_setup_owner(forward, request.headers()).await
+    {
+        return error.into_response();
+    }
     let post = request.method() == Method::POST;
-    let mut response = match forward_cookie(request.headers_mut()) {
-        Ok(()) => next.run(request).await,
-        Err(error) => HttpError::from(error).into_response(),
-    };
+    let mut response = next.run(request).await;
     if !post {
         return response;
     }
