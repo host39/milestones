@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use milestones_core::{Environment, LogLevel};
 use milestones_database::{DbConfig, Env, EnvError, EnvParser};
 use milestones_middleware::{CorsOrigin, WebOrigin};
+use uuid::Uuid;
 
 use crate::config::ProviderSettings;
 
@@ -26,6 +27,7 @@ pub struct AppConfig {
     pub taskies_reference_writes_enabled: bool,
     pub taskies_task_creates_enabled: bool,
     pub taskies_task_deletions_enabled: bool,
+    pub mcp_projects: Vec<Uuid>,
     pub db: DbConfig,
 }
 
@@ -44,6 +46,23 @@ impl AppConfig {
         let taskies_task_creates_enabled = parser.parse_or("TASKIES_TASK_CREATES_ENABLED", false);
         let taskies_task_deletions_enabled =
             parser.parse_or("TASKIES_TASK_DELETIONS_ENABLED", false);
+        let mcp_projects = parser
+            .optional("MCP_PROJECT_IDS")
+            .filter(|value| !value.trim().is_empty())
+            .map_or_else(Vec::new, |value| {
+                value
+                    .split(',')
+                    .map(|entry| entry.trim().parse::<Uuid>())
+                    .collect::<Result<Vec<_>, _>>()
+                    .ok()
+                    .filter(|ids| {
+                        ids.len() <= 100 && ids.iter().all(|id| id.get_version_num() == 7)
+                    })
+                    .unwrap_or_else(|| {
+                        parser.reject("MCP_PROJECT_IDS");
+                        Vec::new()
+                    })
+            });
         let log_level = parser.parse_or("LOG_LEVEL", LogLevel::Info);
         let cors_allowed_origins =
             parser
@@ -115,6 +134,7 @@ impl AppConfig {
             taskies_reference_writes_enabled,
             taskies_task_creates_enabled,
             taskies_task_deletions_enabled,
+            mcp_projects,
             db: DbConfig::parse(env)?,
         })
     }
@@ -149,6 +169,7 @@ mod tests {
         assert!(!config.taskies_reference_writes_enabled);
         assert!(!config.taskies_task_creates_enabled);
         assert!(!config.taskies_task_deletions_enabled);
+        assert!(config.mcp_projects.is_empty());
         assert_eq!(config.log_level, LogLevel::Info);
         assert!(config.cors_allowed_origins.is_empty());
         assert_eq!(config.audit_retention_days, 90);

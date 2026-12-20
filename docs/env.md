@@ -29,6 +29,7 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `TASKIES_TASK_CREATES_ENABLED` | No | `false` | With Taskies links and reference writes enabled, allow creating one explicitly selected Taskies task in the caller's chosen Milestones project |
 | `TASKIES_TASK_DELETIONS_ENABLED` | No | `false` | With Taskies links and reference writes enabled, allow exact deletion proof and revision-checked removal of reviewed linked leaf tasks |
 | `TASKIES_LINKS_ENABLED` | No | `false` | Enable the read-only Taskies planning projection. Requests use a bearer session and `X-Taskies-Link: 1` |
+| `MCP_PROJECT_IDS` | No | unset | Comma-separated UUIDs of up to 100 projects eligible for [read-only remote MCP](./mcp.md). Requires `AUTH_ACCESS_TOKENS=true` |
 | `DB_HOST` | Yes | none | Postgres host |
 | `DB_PORT` | Yes | none | Postgres port |
 | `DB_NAME` | Yes | none | Postgres database name |

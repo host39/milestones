@@ -6,6 +6,7 @@ use milestones_core::{
     ViewService, WorkParent, WorkScope, WorkService,
 };
 use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 mod result;
@@ -52,6 +53,58 @@ impl ReadTool {
             Self::GetView => "get_view",
             Self::GetProjectRisk => "get_project_risk",
         }
+    }
+
+    /// Metadata for adapters that describe the same input handled by `dispatch`.
+    pub fn definition(self) -> Value {
+        let uuid = || json!({"type":"string", "format":"uuid"});
+        let nullable_uuid = || json!({"type":["string", "null"], "format":"uuid"});
+        let (description, properties, required) = match self {
+            Self::GetProject => (
+                "Read one project's title and status.",
+                json!({"projectId":uuid()}),
+                vec!["projectId"],
+            ),
+            Self::GetTask => (
+                "Read a task or one-level subtask inside a selected project.",
+                json!({"projectId":uuid(), "taskId":uuid(), "parentTaskId":nullable_uuid()}),
+                vec!["projectId", "taskId"],
+            ),
+            Self::ListTasks => (
+                "List top-level tasks or the subtasks of a selected task.",
+                json!({
+                    "projectId":uuid(), "parentTaskId":nullable_uuid(),
+                    "limit":{"type":"integer", "minimum":1, "maximum":MAX_PAGE_SIZE, "default":DEFAULT_PAGE_SIZE},
+                    "offset":{"type":"integer", "minimum":0, "maximum":MAX_OFFSET, "default":0}
+                }),
+                vec!["projectId"],
+            ),
+            Self::GetProgress => (
+                "Count finished and total tasks in a selected project.",
+                json!({"projectId":uuid()}),
+                vec!["projectId"],
+            ),
+            Self::GetGoal => (
+                "Read a goal and its eligible project counts.",
+                json!({"goalId":uuid()}),
+                vec!["goalId"],
+            ),
+            Self::GetView => (
+                "Read metadata for one saved view inside a selected project.",
+                json!({"projectId":uuid(), "viewId":uuid()}),
+                vec!["projectId", "viewId"],
+            ),
+            Self::GetProjectRisk => (
+                "Count unfinished top-level tasks due before today in a selected project.",
+                json!({"projectId":uuid()}),
+                vec!["projectId"],
+            ),
+        };
+        json!({
+            "name":self.name(), "description":description,
+            "inputSchema":{"type":"object", "properties":properties, "required":required, "additionalProperties":false},
+            "annotations":{"readOnlyHint":true}
+        })
     }
 }
 
