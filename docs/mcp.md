@@ -12,14 +12,11 @@ Milestones serves read-only tools at `POST /mcp` over Streamable HTTP. Use a cli
 {"name":"Milestones MCP","scopes":["read"],"expiresInDays":30}
 ```
 
-With Docker Compose, set the API environment in a private override:
+For a [homelab Compose deployment](./deployment-container.md), add these values to the private Compose environment file and recreate the API container.
 
-```yaml
-services:
-  api:
-    environment:
-      AUTH_ACCESS_TOKENS: "true"
-      MCP_PROJECT_IDS: "018d0000-0000-7000-8000-000000000001"
+```dotenv
+AUTH_ACCESS_TOKENS=true
+MCP_PROJECT_IDS=018d0000-0000-7000-8000-000000000001
 ```
 
 The account must own the project even if its UUID is on the server allowlist. Remove a project from that list or clear the setting and restart to remove project access. Revoke a personal access token immediately with `DELETE /api/auth/tokens/{id}` using a signed-in session. `GET /api/auth/tokens` lists the ID, expiry, and most recent use.
