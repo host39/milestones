@@ -26,6 +26,8 @@ mod jobs;
 mod labels;
 #[path = "auth/links.rs"]
 mod links;
+#[path = "auth/mcp.rs"]
+mod mcp;
 #[path = "auth/ordering.rs"]
 mod ordering;
 #[path = "auth/progress.rs"]

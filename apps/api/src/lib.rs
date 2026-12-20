@@ -126,6 +126,9 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     if let Some(web) = web {
         app = app.nest("/web", logged(web));
     }
+    if !state.config.mcp_projects.is_empty() && auth.access_tokens().is_some() {
+        app = app.merge(logged(routes::mcp::router(&auth)));
+    }
     app.with_state(state)
         .layer(map_response(transport_security))
 }

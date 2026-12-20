@@ -19,6 +19,7 @@ mod iterations;
 mod jobs;
 mod labels;
 mod links;
+pub(crate) mod mcp;
 mod ordering;
 mod planning;
 mod progress;
