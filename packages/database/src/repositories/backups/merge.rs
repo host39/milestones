@@ -1,6 +1,9 @@
-//! One additive transaction. No upload can update an existing row or attach
-//! children to it, even when two imports race for the same IDs.
+//! One transaction for a fully validated graph. Only an explicit replacement
+//! can reuse identities, and only for the same owner and record kind.
 mod fields;
+mod replace;
+
+use std::collections::BTreeMap;
 
 use std::net::IpAddr;
 
@@ -32,14 +35,34 @@ type Document = (Uuid, &'static str, i32, String);
 pub struct PreparedMerge {
     plan: MergePlan,
     documents: Vec<Document>,
+    replacement: Option<i64>,
+    files: BTreeMap<Uuid, Uuid>,
 }
 
 impl From<MergePlan> for PreparedMerge {
     fn from(plan: MergePlan) -> Self {
         Self {
+            replacement: None,
+            files: BTreeMap::new(),
             documents: documents(plan.data()),
             plan,
         }
+    }
+}
+
+impl PreparedMerge {
+    pub fn replacement(plan: MergePlan, cursor: i64) -> Self {
+        let mut prepared = Self::from(plan);
+        prepared.replacement = Some(cursor);
+        // Keep the public attachment ID while staging a new immutable file.
+        for (_, attachment) in &prepared.plan.data().attachments {
+            prepared.files.insert(attachment.id(), Uuid::now_v7());
+        }
+        prepared
+    }
+
+    pub fn file_id(&self, id: Uuid) -> Uuid {
+        self.files.get(&id).copied().unwrap_or(id)
     }
 }
 
@@ -85,7 +108,25 @@ impl PgBackupRepository {
         owner_max_bytes: Option<u64>,
     ) -> DomainResult<Option<ReservedMerge>> {
         let owner = prepared.plan.owner();
-        let mut tx = self.0.begin_write(owner).await.map_err(failed)?;
+        let mut tx = if let Some(cursor) = prepared.replacement {
+            let mut tx = self.0.begin_exclusive_write(owner).await.map_err(failed)?;
+            let incoming = prepared
+                .plan
+                .records()
+                .map(|(_, record)| record.id())
+                .collect::<Vec<_>>();
+            if !replace::clear(&mut tx, owner, cursor, &incoming)
+                .await
+                .map_err(failed)?
+            {
+                tx.rollback().await.map_err(failed)?;
+                self.audit_restore_failure(owner, peer).await;
+                return Ok(None);
+            }
+            tx
+        } else {
+            self.0.begin_write(owner).await.map_err(failed)?
+        };
         let files = &prepared.plan.data().attachments;
         if let Some(limit) = owner_max_bytes
             && !files.is_empty()
@@ -126,13 +167,14 @@ impl PgBackupRepository {
             let ids = data
                 .attachments
                 .iter()
-                .map(|(_, file)| file.id())
+                .map(|(_, file)| prepared.file_id(file.id()))
                 .collect::<Vec<_>>();
             sqlx::query("SELECT pg_advisory_xact_lock($1, key) FROM
                 (SELECT DISTINCT hashtext(id::text) AS key FROM unnest($2::uuid[]) AS files(id) ORDER BY key) locks")
                 .bind(LOCK_CLASS).bind(ids).execute(&mut *tx).await?;
         }
         // Sorted globally to avoid deadlocks between overlapping batches.
+        let mut offsets = BTreeMap::new();
         let records = plan.records().collect::<Vec<_>>();
         for batch in records.chunks(BATCH) {
             let mut insert = QueryBuilder::<Postgres>::new(
@@ -147,8 +189,28 @@ impl PgBackupRepository {
                     .push_bind(record.updated_at().as_microsecond())
                     .push_bind(record.deleted_at().map(|at| at.as_microsecond()));
             });
-            insert.push(" ON CONFLICT (id) DO NOTHING");
-            if insert.build().execute(&mut *tx).await?.rows_affected() != batch.len() as u64 {
+            let inserted = if prepared.replacement.is_some() {
+                insert.push(
+                    " ON CONFLICT (id) DO UPDATE SET
+                    revision_base=records.revision,revision=records.revision+excluded.revision,
+                    created_at=excluded.created_at,updated_at=excluded.updated_at,
+                    deleted_at=excluded.deleted_at,retired=false
+                    WHERE records.owner_id=excluded.owner_id AND records.kind=excluded.kind
+                      AND records.revision < 9223372036854775807-excluded.revision
+                    RETURNING id, revision_base",
+                );
+                let rows = insert
+                    .build_query_as::<(Uuid, i64)>()
+                    .fetch_all(&mut *tx)
+                    .await?;
+                let count = rows.len();
+                offsets.extend(rows);
+                count
+            } else {
+                insert.push(" ON CONFLICT (id) DO NOTHING");
+                insert.build().execute(&mut *tx).await?.rows_affected() as usize
+            };
+            if inserted != batch.len() {
                 tx.rollback().await?;
                 self.audit_restore_failure(owner, peer).await;
                 return Ok(None);
@@ -160,9 +222,9 @@ impl PgBackupRepository {
         fields::insert(&mut tx, owner, data).await?;
         views(&mut tx, owner, data).await?;
         links(&mut tx, owner, data).await?;
-        attachments(&mut tx, owner, data).await?;
+        attachments(&mut tx, owner, prepared).await?;
         deleted_paths(&mut tx, owner, data).await?;
-        history(&mut tx, owner, data).await?;
+        history(&mut tx, owner, data, &offsets).await?;
         index(&mut tx, owner, &prepared.documents).await?;
         // The authenticated caller owns the validated plan. The upload
         // supplies neither the actor nor the observed transport address.
@@ -248,18 +310,16 @@ async fn links(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> 
     Ok(())
 }
 
-async fn attachments(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> {
-    for batch in data.attachments.chunks(BATCH) {
+async fn attachments(tx: &mut Tx, owner: Uuid, prepared: &PreparedMerge) -> sqlx::Result<()> {
+    for batch in prepared.plan.data().attachments.chunks(BATCH) {
         let mut insert = QueryBuilder::<Postgres>::new(
             "INSERT INTO attachments (owner_id,id,file_id,goal_id,project_id,work_id,work_kind,file_name,media_type,byte_size) ",
         );
         insert.push_values(batch, |mut row, (scope, file)| {
             let path = AttachmentPath::from(*scope);
-            // Additive restore reserves the logical ID and publishes under that
-            // same fresh identity. The archive never supplies a storage pointer.
             row.push_bind(owner)
                 .push_bind(file.id())
-                .push_bind(file.id())
+                .push_bind(prepared.file_id(file.id()))
                 .push_bind(path.goal)
                 .push_bind(path.project)
                 .push_bind(path.work)
@@ -495,7 +555,12 @@ async fn deleted_paths(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Res
     Ok(())
 }
 
-async fn history(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> {
+async fn history(
+    tx: &mut Tx,
+    owner: Uuid,
+    data: &MergeDraft,
+    offsets: &BTreeMap<Uuid, i64>,
+) -> sqlx::Result<()> {
     for batch in data.history.chunks(BATCH) {
         let mut insert = QueryBuilder::<Postgres>::new(
             "INSERT INTO record_activity (owner_id, user_id, record_id, kind, revision, occurred_at,
@@ -507,7 +572,7 @@ async fn history(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()
                 .push_bind(owner)
                 .push_bind(event.id)
                 .push_bind(event.kind)
-                .push_bind(event.revision)
+                .push_bind(event.revision + offsets.get(&event.id).copied().unwrap_or(0))
                 .push_bind(event.at.as_microsecond());
             for field in [
                 "title",

@@ -539,19 +539,19 @@ public final class ReaderTest {
         assert Arrays.equals(connection.output.toByteArray(), original);
         assert connection.getRequestProperty("Content-Type").equals("application/zip");
         selected[0] = 1;
-        rejects(() -> backup.merge(UUID.randomUUID().toString(), null));
+        rejects(() -> backup.restore(UUID.randomUUID().toString(), null, null));
         Session other = new Session(ORIGIN, UUID.randomUUID().toString(), Long.MAX_VALUE, TOKEN);
-        rejects(() -> new Backup(server, other).merge(handle, null));
+        rejects(() -> new Backup(server, other).restore(handle, null, null));
         Session renewed = new Session(ORIGIN, OWNER, Long.MAX_VALUE, "Z" + TOKEN.substring(1));
-        rejects(() -> new Backup(server, renewed).merge(handle, null));
-        assert new Backup(server, session).merge(handle, null).equals(body);
+        rejects(() -> new Backup(server, renewed).restore(handle, null, null));
+        assert new Backup(server, session).restore(handle, null, null).equals(body);
         backupRequest("/merge", "POST");
         assert Arrays.equals(connection.output.toByteArray(), original);
-        rejects(() -> backup.merge(handle, null));
+        rejects(() -> backup.restore(handle, null, null));
         String password = "ñ\r\n🎵";
         String encrypted = backup.preview(directory, new ByteArrayInputStream(selected), password, receipt);
         for (String stage : new String[]{"/preview/encrypted", "/merge/encrypted"}) {
-            if (stage.startsWith("/merge")) backup.merge(encrypted, password);
+            if (stage.startsWith("/merge")) backup.restore(encrypted, password, null);
             backupRequest(stage, "POST");
             String header = connection.getRequestProperty("Content-Type");
             assert header.startsWith("multipart/form-data; boundary=");
@@ -562,23 +562,31 @@ public final class ReaderTest {
             assert request.endsWith("\r\n--" + boundary + "--\r\n");
             assert !header.contains(password);
         }
+        String confirmation = "ab".repeat(32);
+        for (String credential : new String[]{null, password}) {
+            String replacement = backup.preview(
+                    directory, new ByteArrayInputStream(selected), credential, receipt);
+            assert backup.restore(replacement, credential, confirmation).equals(body);
+            backupRequest(credential == null ? "/replace" : "/replace/encrypted", "POST");
+            assert connection.getRequestProperty("If-Match").equals("\"REPLACE-" + confirmation + "\"");
+        }
         String discarded = backup.preview(directory, new ByteArrayInputStream(selected), null, receipt);
         backup.discard(discarded);
-        rejects(() -> backup.merge(discarded, null));
+        rejects(() -> backup.restore(discarded, null, null));
         String failed = backup.preview(directory, new ByteArrayInputStream(selected), password, receipt);
         status = 400;
         try {
-            backup.merge(failed, "wrong");
+            backup.restore(failed, "wrong", null);
             throw new AssertionError("accepted rejected password");
         } catch (Server.Failure invalid) {
             assert invalid.code.equals("INVALID_BACKUP");
         }
         status = 200;
-        rejects(() -> backup.merge(failed, password));
+        rejects(() -> backup.restore(failed, password, null));
         String stale = backup.preview(directory, new ByteArrayInputStream(selected), null, receipt);
         Backup.reset();
         rejects(() -> backup.save(id, 1, null, download -> download.copy(output)));
-        rejects(() -> new Backup(server, session).merge(stale, null));
+        rejects(() -> new Backup(server, session).restore(stale, null, null));
         assert directory.delete();
         Backup interrupted = new Backup(server, session);
         java.util.concurrent.CountDownLatch aborted = new java.util.concurrent.CountDownLatch(1);

@@ -21,7 +21,7 @@ macro_rules! records {
     ($table:literal, $columns:literal, $scope:literal) => {
         concat!(
             r#"SELECT row_to_json(item)::text FROM (
-               SELECT r.id, r.revision::text, r.created_at AS "createdAt", r.updated_at AS "updatedAt", "#,
+               SELECT r.id, (r.revision-r.revision_base)::text AS revision, r.created_at AS "createdAt", r.updated_at AS "updatedAt", "#,
             $columns, " FROM ", $table,
             " a JOIN records r USING (owner_id, id, kind)
               WHERE r.owner_id = $1 AND r.deleted_at IS NULL AND ($2::uuid[] IS NULL OR ",
@@ -179,7 +179,7 @@ const COLLECTIONS: &[(&str, &str)] = &[
         r#"SELECT row_to_json(item)::text, a.id, a.file_id
         FROM attachments a JOIN records r USING (owner_id, id, kind)
         CROSS JOIN LATERAL (
-            SELECT r.id, r.revision::text, r.created_at AS "createdAt", r.updated_at AS "updatedAt",
+            SELECT r.id, (r.revision-r.revision_base)::text AS revision, r.created_at AS "createdAt", r.updated_at AS "updatedAt",
               a.goal_id AS "goalId", a.project_id AS "projectId", a.work_id AS "workId", a.work_kind AS "workKind",
               a.file_name AS name, a.media_type AS "mimeType", a.byte_size AS size
         ) item
@@ -211,32 +211,35 @@ const COLLECTIONS: &[(&str, &str)] = &[
     (
         "tombstones",
         r#"SELECT row_to_json(item)::text FROM (
-        SELECT r.id, r.kind, r.revision::text, r.created_at AS "createdAt",
+        SELECT r.id, r.kind, (r.revision-r.revision_base)::text AS revision, r.created_at AS "createdAt",
           r.updated_at AS "updatedAt", r.deleted_at AS "deletedAt",
           COALESCE(w.project_id,d.project_id) AS "projectId",
           COALESCE(w.parent_id,d.parent_id) AS "parentId"
         FROM records r
         LEFT JOIN work_items w USING (owner_id,id,kind)
         LEFT JOIN deleted_work_scope d USING (owner_id,id,kind)
-        WHERE r.owner_id = $1 AND $2::uuid[] IS NULL AND r.deleted_at IS NOT NULL
+        WHERE r.owner_id = $1 AND $2::uuid[] IS NULL AND r.deleted_at IS NOT NULL AND NOT r.retired
           AND r.kind IN ('goal','project','task','subtask')
         ORDER BY r.id) item"#,
     ),
     (
         "activity",
         r#"SELECT row_to_json(item)::text FROM (
-        SELECT record_id AS "recordId", kind, revision::text, occurred_at AS "occurredAt",
+        SELECT record_id AS "recordId", kind, (revision-revision_base)::text AS revision, occurred_at AS "occurredAt",
           title, description, icon, color, sort_order AS "sortOrder", goal_link AS "goalLink",
           readme, start_date AS "startDate", end_date AS "endDate", archived, status, progress,
           views, deleted, priority, estimate, tracked_minutes AS "trackedMinutes", fields,
           custom_fields AS "customFields", links
-        FROM record_activity WHERE owner_id = $1 AND (
+        FROM record_activity JOIN
+            (SELECT owner_id,id AS record_id,revision_base FROM records WHERE owner_id=$1) offsets
+            USING (owner_id,record_id)
+        WHERE owner_id = $1 AND (
           $2::uuid[] IS NULL OR record_id = ANY($2)
           OR record_id IN (SELECT goal_id FROM projects WHERE owner_id = $1 AND id = ANY($2))
           OR record_id IN (
             SELECT id FROM work_items JOIN records USING (owner_id, id, kind)
             WHERE owner_id = $1 AND project_id = ANY($2) AND deleted_at IS NULL))
-        ORDER BY record_id, revision) item"#,
+        ORDER BY record_id, record_activity.revision) item"#,
     ),
 ];
 

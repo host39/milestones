@@ -383,6 +383,30 @@ impl PgAttachmentRepository {
         Ok(())
     }
 
+    /// The caller holds the root's reconciliation gate. Retired IDs cannot be
+    /// reused by additive restore because their public identities stay reserved.
+    pub async fn retired_files(&self, storage: Uuid) -> DomainResult<Vec<(Uuid, Uuid)>> {
+        sqlx::query_as(
+            "SELECT owner_id, file_id FROM retired_attachments retired
+            WHERE EXISTS (SELECT FROM attachment_storage WHERE id=$1)
+            AND NOT EXISTS (SELECT FROM attachments WHERE file_id=retired.file_id)
+            ORDER BY file_id LIMIT 256",
+        )
+        .bind(storage)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(write_error)
+    }
+
+    pub async fn forget_retired(&self, files: &[Uuid]) -> DomainResult<()> {
+        sqlx::query("DELETE FROM retired_attachments WHERE file_id=ANY($1)")
+            .bind(files)
+            .execute(&self.pool)
+            .await
+            .map_err(write_error)?;
+        Ok(())
+    }
+
     /// The local store excludes active uploads before calling this. A cancelled request
     /// or process can still have a COMMIT pending on the server. Skip those IDs and take
     /// a fresh snapshot *after* acquiring each batch's locks. These are immutable

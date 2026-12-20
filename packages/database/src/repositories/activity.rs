@@ -18,7 +18,7 @@ const ACTIVITY_COUNT: &str = "SELECT
           AND EXISTS (
           SELECT 1 FROM deleted_work_scope d WHERE d.owner_id = $1 AND d.id = $2
             AND d.kind = $3 AND d.project_id = $4 AND d.parent_id IS NOT DISTINCT FROM $5)))";
-const ACTIVITY: &str = "SELECT revision, occurred_at, user_id, title, description, icon,
+const ACTIVITY: &str = "SELECT revision, revision = (SELECT revision_base+1 FROM records WHERE owner_id=$1 AND id=$2) AS created, occurred_at, user_id, title, description, icon,
     color, sort_order, goal_link, readme, start_date, end_date, archived, status, progress, views, deleted,
     priority, estimate, tracked_minutes, fields, custom_fields, links
     FROM record_activity WHERE owner_id = $1 AND record_id = $2 AND kind = $3
@@ -40,6 +40,7 @@ pub(crate) fn activity_error(error: sqlx::Error) -> DomainError {
 
 #[derive(sqlx::FromRow)]
 struct ActivityRow {
+    created: bool,
     revision: i64,
     user_id: Uuid,
     occurred_at: i64,
@@ -71,7 +72,7 @@ impl TryFrom<ActivityRow> for Activity {
     fn try_from(row: ActivityRow) -> DomainResult<Self> {
         let action = if row.deleted {
             ActivityAction::Deleted
-        } else if row.revision == 1 {
+        } else if row.created {
             ActivityAction::Created
         } else {
             ActivityAction::Updated

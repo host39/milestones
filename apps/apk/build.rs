@@ -29,6 +29,7 @@ fn main() {
         "backup_save",
         "backup_preview",
         "backup_merge",
+        "backup_replace",
         "backup_discard",
         "bind",
         "watch",

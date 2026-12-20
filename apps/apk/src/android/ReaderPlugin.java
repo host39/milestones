@@ -832,14 +832,24 @@ public final class ReaderPlugin extends Plugin {
 
     @Command
     public void backupMerge(Invoke invoke) {
+        restoreBackup(invoke, false);
+    }
+
+    @Command
+    public void backupReplace(Invoke invoke) {
+        restoreBackup(invoke, true);
+    }
+
+    private void restoreBackup(Invoke invoke, boolean replace) {
         long started = lifecycle;
         run(invoke, args -> {
             Backup backup = backup(args);
             String handle = text(args, "handle", 36);
+            String token = replace ? BackupRequest.replacementToken(args) : null;
             String password = BackupRequest.password(args);
             transfer(invoke, backup, null, () -> {
                 if (paused || started != lifecycle) throw new Server.Failure("BUSY");
-                return BackupRequest.summary(backup.merge(handle, password));
+                return BackupRequest.summary(backup.restore(handle, password, token));
             });
             return null;
         });

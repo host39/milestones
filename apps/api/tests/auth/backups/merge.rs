@@ -25,7 +25,7 @@ use crate::resources::{Client, FIRST, hidden, sessions_with_storage};
 use crate::tasks::{SECOND, create_item};
 use crate::{Reply, data, request, send};
 
-async fn fixture(pool: &DbPool, owner: &Client<'_>) -> String {
+pub(super) async fn fixture(pool: &DbPool, owner: &Client<'_>) -> String {
     let goal = crate::projects::goal(owner).await;
     let project = crate::projects::create(owner, &goal).await;
     let (board, _) = create_item(
@@ -300,7 +300,7 @@ async fn graph(owner: &Client<'_>, project: &str, task: &str, leaf: &str) {
     }
 }
 
-async fn export(
+pub(super) async fn export(
     pool: &DbPool,
     storage: &Arc<LocalAttachments>,
     owner: &Client<'_>,

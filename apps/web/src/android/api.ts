@@ -27,7 +27,7 @@ import {
   opaqueLoginStartResponseSchema,
   userResponseSchema,
 } from "@rsauth/contracts";
-import { awaitBackup } from "@web/api/backups";
+import { awaitBackup, checkRestore } from "@web/api/backups";
 import type { AggregateGrouping } from "@web/api/planning";
 import { type AssistantAccess, changed, providerResponse, readTurn } from "@web/assistant/api";
 import { AuthError } from "@web/auth/api";
@@ -68,6 +68,7 @@ type Command =
   | "backup_save"
   | "backup_preview"
   | "backup_merge"
+  | "backup_replace"
   | "backup_discard"
   | "ai_provider"
   | "ai_chat"
@@ -607,21 +608,27 @@ export async function previewBackup({ origin, owner }: Account, password?: strin
   throw new Error("Invalid preview");
 }
 
-export async function mergeBackup(
+export async function restoreBackup(
   { origin, owner }: Account,
   { handle, preview }: Receipt,
+  action: "merge" | "replace",
   password?: string
 ) {
+  if (action === "replace" && !preview.replacementToken)
+    throw new Error("Missing replacement token");
   const merged = backupPreviewSchema.parse(
-    await invoke("plugin:reader|backup_merge", {
-      origin,
-      owner,
-      handle,
-      ...protection(password),
-    })
+    await invoke(
+      action === "replace" ? "plugin:reader|backup_replace" : "plugin:reader|backup_merge",
+      {
+        ...(action === "replace" && { replacementToken: preview.replacementToken }),
+        origin,
+        owner,
+        handle,
+        ...protection(password),
+      }
+    )
   );
-  if (JSON.stringify(merged) !== JSON.stringify(preview))
-    throw new Error("Unexpected merge result");
+  checkRestore(merged, preview);
 }
 
 export async function discardBackup(

@@ -90,8 +90,9 @@ export async function awaitBackup(
 
 export async function uploadBackup(
   options: Request,
-  action: "preview" | "merge",
-  { file, password }: Archive
+  action: "preview" | "merge" | "replace",
+  { file, password }: Archive,
+  preview?: BackupPreviewDto
 ): Promise<BackupPreviewDto> {
   const encrypted = password !== undefined;
   if (!file.size || file.size > (encrypted ? 1025 : 1024) * mib)
@@ -104,12 +105,23 @@ export async function uploadBackup(
   } else {
     body = file.slice(0, file.size, "application/zip");
   }
+  if (action === "replace" && !preview?.replacementToken)
+    throw new BackupError("Preview a full account backup before replacing your data.");
   const response = await request(`/${action}${encrypted ? "/encrypted" : ""}`, {
     ...options,
     body,
+    ifMatch: action === "replace" ? `"REPLACE-${preview?.replacementToken}"` : undefined,
     timeoutMs: transferTimeout,
   });
-  return summary.parse(await response.json()).data;
+  const result = summary.parse(await response.json()).data;
+  if (preview) checkRestore(result, preview);
+  return result;
+}
+
+export function checkRestore(result: BackupPreviewDto, preview: BackupPreviewDto) {
+  const { replacementToken: _, ...counts } = preview;
+  if (JSON.stringify(result) !== JSON.stringify(counts))
+    throw new Error("Unexpected restore result");
 }
 
 const tooLarge =

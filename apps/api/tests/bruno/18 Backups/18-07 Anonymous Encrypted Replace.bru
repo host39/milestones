@@ -1,0 +1,30 @@
+meta {
+  name: 18-07 Anonymous Encrypted Replace
+  type: http
+  seq: 8
+}
+
+post {
+  url: {{baseUrl}}/api/v1/backups/replace/encrypted
+  body: none
+  auth: none
+}
+
+headers {
+  Content-Type: multipart/form-data; boundary=replace
+  X-Request-Id: bruno-anonymous-encrypted-replace
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-encrypted-replace
+}
+
+docs {
+  **Endpoint:** POST /api/v1/backups/replace/encrypted
+
+  **This test verifies:** The server authenticates the caller before processing the upload.
+}

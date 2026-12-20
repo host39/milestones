@@ -165,7 +165,7 @@ async fn restored_tombstone_gets_one_local_position_without_live_content(
     Ok(())
 }
 
-// Exercise the exclusive side without exposing a destructive restore operation.
+// Hold the same exclusive owner lock used by a replacement.
 const OWNER_LOCK: i32 = i32::from_be_bytes(*b"mown");
 
 async fn behind_barrier<F: Future>(pool: &PgPool, owner: Uuid, write: F) -> F::Output {
@@ -276,5 +276,46 @@ async fn reserved_merge_shares_owner_lock_until_rollback(pool: PgPool) -> TestRe
     )
     .await??;
     assert!(repo.merge(&pending, None).await?);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn competing_replacements_consume_one_preview_and_keep_sync_tombstones(
+    pool: PgPool,
+) -> TestResult {
+    let (owner, other) = owners(&pool).await?;
+    let repo = PgBackupRepository::new(pool.clone());
+    let changes = PgChangeRepository::new(pool.clone());
+    let id = Uuid::now_v7();
+    let original = plan(owner, &[id]);
+    assert!(repo.merge(&original, None).await?);
+    let cursor = changes.cursor(owner).await?;
+    let empty = PreparedMerge::replacement(
+        MergeDraft::default()
+            .validate(owner)
+            .expect("empty account"),
+        cursor,
+    );
+    let (first, second) = tokio::join!(repo.merge(&empty, None), repo.merge(&empty, None));
+    assert_ne!(first?, second?);
+    let page = changes.page(owner, cursor, 5).await?;
+    assert_eq!(page.items.len(), 1);
+    let removed = &page.items[0].record;
+    assert_eq!(removed.id(), id);
+    assert!(removed.is_deleted());
+    assert_eq!(removed.revision(), 2);
+    assert!(!repo.merge(&original, None).await?);
+    assert!(!repo.merge(&plan(other, &[id]), None).await?);
+    let empty_again = PreparedMerge::replacement(
+        MergeDraft::default()
+            .validate(owner)
+            .expect("empty account"),
+        page.cursor,
+    );
+    assert!(repo.merge(&empty_again, None).await?);
+    assert!(!repo.merge(&empty_again, None).await?);
+    assert!(changes.cursor(owner).await? > page.cursor);
+    assert_eq!(changes.cursor(other).await?, 0);
     Ok(())
 }

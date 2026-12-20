@@ -205,6 +205,10 @@ export const backupPreviewSchema = z.strictObject({
   tasks: z.uint32(),
   subtasks: z.uint32(),
   attachments: z.uint32(),
+  replacementToken: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
 }) satisfies z.ZodType<BackupPreviewDto>;
 
 export const providerSchema = z.strictObject({

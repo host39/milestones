@@ -59,6 +59,8 @@ test("backup status and preview reject inconsistent metadata", () => {
   for (const change of [
     { version: 2 },
     { goals: -1 },
+    { replacementToken: "REPLACE" },
+    { replacementToken: null },
     { tasks: 0.1 },
     { createdAt: "yesterday" },
   ]) {
