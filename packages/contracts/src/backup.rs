@@ -66,6 +66,11 @@ pub struct BackupPreviewDto {
     pub tasks: u32,
     pub subtasks: u32,
     pub attachments: u32,
+    // Available only when previewing a full account archive including files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    #[schema(nullable = false, pattern = "^[a-f0-9]{64}$")]
+    pub replacement_token: Option<String>,
 }
 
 /// A binary age file and the passphrase for this upload only.

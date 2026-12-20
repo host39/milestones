@@ -2,6 +2,8 @@
 mod encrypted;
 #[path = "backups/merge.rs"]
 mod merge;
+#[path = "backups/replace.rs"]
+mod replace;
 
 use std::io::{Cursor, Read};
 use std::net::SocketAddr;
@@ -61,6 +63,8 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
         ("post", "/merge"),
         ("post", "/preview/encrypted"),
         ("post", "/merge/encrypted"),
+        ("post", "/replace"),
+        ("post", "/replace/encrypted"),
         ("get", "/{backupId}"),
         ("get", "/{backupId}/download"),
         ("post", "/{backupId}/download"),

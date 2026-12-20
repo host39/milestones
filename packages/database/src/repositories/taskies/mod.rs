@@ -1,12 +1,14 @@
 use async_trait::async_trait;
 use milestones_core::domains::taskies::{
-    Fields, Kind, MAX_PULL, PullPage, PullRecord, RecurrenceSummary, ReferencePush, SyncPage,
-    TaskiesRepository, cursor,
+    Accepted, Fields, Kind, MAX_PULL, PairedTaskCreate, PullPage, PullRecord, RecurrenceSummary,
+    ReferencePush, SyncPage, TaskiesRepository, cursor,
 };
 use milestones_core::{AppLink, AppLinks, DomainError, DomainResult, Priority};
 use sqlx::types::Json;
 use sqlx::{Executor, PgPool, Postgres};
 use uuid::Uuid;
+
+use crate::repositories::{PgWorkRepository, owner::OwnerWrite};
 
 mod push;
 
@@ -21,6 +23,7 @@ struct Row {
     updated_at: i64,
     deleted: bool,
     title: Option<String>,
+    archived: Option<bool>,
     project_id: Option<Uuid>,
     parent_id: Option<Uuid>,
     description: Option<String>,
@@ -82,7 +85,10 @@ impl Row {
         } else {
             let title = self.title.take().ok_or_else(invalid)?;
             Some(match kind {
-                Kind::Project => Fields::Project { title },
+                Kind::Project => Fields::Project {
+                    title,
+                    archived: self.archived.ok_or_else(invalid)?,
+                },
                 Kind::Task => self.task(title)?,
                 Kind::Label => Fields::Label { name: title },
             })
@@ -109,8 +115,49 @@ impl PgTaskiesPull {
     }
 }
 
+fn create_failed(_: sqlx::Error) -> DomainError {
+    DomainError::internal(
+        "database.taskies.create.failed",
+        "Taskies task creation unavailable",
+    )
+}
+
 #[async_trait]
 impl TaskiesRepository for PgTaskiesPull {
+    async fn last_changes(
+        &self,
+        owner: Uuid,
+        task: Uuid,
+        revision: i64,
+    ) -> DomainResult<Vec<(String, String, jiff::Timestamp)>> {
+        let rows = sqlx::query_as::<_, (String, String, i64)>(
+            "SELECT l.server, l.remote_id, l.taskies_sync_at FROM work_links l
+             JOIN records r ON r.owner_id = l.owner_id AND r.id = l.work_id AND r.kind = l.kind
+             WHERE l.owner_id = $1 AND l.work_id = $2 AND r.revision = $3 AND r.deleted_at IS NULL
+                 AND l.app = 'taskies' AND l.taskies_sync_at IS NOT NULL
+             ORDER BY l.position",
+        )
+        .bind(owner)
+        .bind(task)
+        .bind(revision)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| {
+            DomainError::internal(
+                "database.taskies.last_changes.failed",
+                "Taskies link storage unavailable",
+            )
+        })?;
+        rows.into_iter()
+            .map(|(server, id, at)| {
+                let at = jiff::Timestamp::from_microsecond(at).map_err(|error| {
+                    DomainError::internal("database.taskies.last_change.invalid", error)
+                })?;
+                Ok((server, id, at))
+            })
+            .collect()
+    }
+
     async fn recurrence_summaries(
         &self,
         owner: Uuid,
@@ -139,6 +186,30 @@ impl TaskiesRepository for PgTaskiesPull {
             .into_iter()
             .map(|(server, id, summary)| (server, id, summary.0))
             .collect())
+    }
+
+    async fn create_task(&self, owner: Uuid, request: PairedTaskCreate) -> DomainResult<Accepted> {
+        let id = request.id;
+        let mut tx = self
+            .pool
+            .begin_exclusive_write(owner)
+            .await
+            .map_err(create_failed)?;
+        PgWorkRepository::apply_peer_create(&mut tx, owner, request).await?;
+        tx.commit().await.map_err(create_failed)?;
+        // The native deferred trigger assigns the sync sequence at commit.
+        let record = self
+            .pull_task(owner, 0, id)
+            .await?
+            .records
+            .into_iter()
+            .next()
+            .filter(|record| record.fields.is_some())
+            .ok_or_else(|| DomainError::not_found("Milestones task", id.to_string()))?;
+        Ok(Accepted {
+            id,
+            sequence: record.sequence,
+        })
     }
 
     async fn pull(&self, owner: Uuid, after: i64) -> DomainResult<PullPage> {

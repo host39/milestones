@@ -144,6 +144,59 @@ test("a goal is shared only through Send With Goal", async ({ page }) => {
   });
 });
 
+test("Send With View shares the saved view even when a temporary filter is showing", async ({
+  page,
+}) => {
+  await setup(page, "table");
+  await page.route(settingsPath, (route) => route.fulfill({ json: { data: provider } }));
+  const path = `/web/api/v1/ai/projects/${project.id}/views/${viewIds.table}/chat`;
+  const sent: { search: string; input: unknown }[] = [];
+  await page.route(
+    (url) => url.pathname === path,
+    (route) => {
+      sent.push({
+        search: new URL(route.request().url()).search,
+        input: route.request().postDataJSON(),
+      });
+      return route.fulfill({
+        contentType: "text/event-stream",
+        body: 'event: text\ndata: {"text":"Summary ready."}\n\nevent: done\ndata: {}\n\n',
+      });
+    }
+  );
+  await page.goto(`${projectUrl}/${viewIds.table}?filter=status%3Adone`);
+  await expect(page.getByRole("combobox", { name: "Filter tasks" })).toHaveValue("status:done");
+  await page.getByRole("button", { name: "Ask AI" }).click();
+  const dialog = page.getByRole("dialog", { name: "Ask AI" });
+  await expect(
+    dialog.getByText(
+      /Table’s title, layout, and saved filter.*Temporary filters stay in Milestones/
+    )
+  ).toBeVisible();
+  for (const name of ["Send Prompt", "Send With Project", "Draft Filter"]) {
+    await expect(dialog.getByRole("button", { name, exact: true })).toBeVisible();
+  }
+  const prompt = "What is the saved view for?";
+  await dialog.getByLabel("Prompt").fill(prompt);
+  expect(sent).toEqual([]);
+  await dialog.getByRole("button", { name: "Send With View" }).click();
+  await expect(dialog.getByRole("region", { name: "Response" })).toHaveText("Summary ready.");
+  expect(sent).toEqual([
+    {
+      search: "",
+      input: {
+        turn: {
+          prompt,
+          model: provider.model,
+          destination: provider.destination,
+          sendPrompt: true,
+        },
+        sendViewData: true,
+      },
+    },
+  ]);
+});
+
 test("assistant task draft parser accepts one bounded title", () => {
   expect(draftTitle('{"title":"Book the train"}')).toBe("Book the train");
   for (const response of [

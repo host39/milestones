@@ -59,6 +59,8 @@ import type { ProviderChatRequest } from "@contracts/generated/ProviderChatReque
 import type { ProviderDto } from "@contracts/generated/ProviderDto";
 import type { ProviderGoalChatRequest } from "@contracts/generated/ProviderGoalChatRequest";
 import type { ProviderProjectChatRequest } from "@contracts/generated/ProviderProjectChatRequest";
+import type { ProviderTaskChatRequest } from "@contracts/generated/ProviderTaskChatRequest";
+import type { ProviderViewChatRequest } from "@contracts/generated/ProviderViewChatRequest";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 import type { ReplaceFieldOptionsRequest } from "@contracts/generated/ReplaceFieldOptionsRequest";
 import type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLimitsRequest";
@@ -141,6 +143,8 @@ export type { ProviderChatRequest } from "@contracts/generated/ProviderChatReque
 export type { ProviderDto } from "@contracts/generated/ProviderDto";
 export type { ProviderGoalChatRequest } from "@contracts/generated/ProviderGoalChatRequest";
 export type { ProviderProjectChatRequest } from "@contracts/generated/ProviderProjectChatRequest";
+export type { ProviderTaskChatRequest } from "@contracts/generated/ProviderTaskChatRequest";
+export type { ProviderViewChatRequest } from "@contracts/generated/ProviderViewChatRequest";
 export type { ReadyResponse } from "@contracts/generated/ReadyResponse";
 export type { ReplaceFieldOptionsRequest } from "@contracts/generated/ReplaceFieldOptionsRequest";
 export type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLimitsRequest";
@@ -207,6 +211,10 @@ export const backupPreviewSchema = z.strictObject({
   tasks: z.uint32(),
   subtasks: z.uint32(),
   attachments: z.uint32(),
+  replacementToken: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
 }) satisfies z.ZodType<BackupPreviewDto>;
 
 export const providerSchema = z.strictObject({
@@ -238,6 +246,16 @@ export const providerProjectChatRequestSchema = z.strictObject({
   turn: providerChatRequestSchema,
   sendProjectData: z.literal(true),
 }) satisfies z.ZodType<ProviderProjectChatRequest>;
+
+export const providerTaskChatRequestSchema = z.strictObject({
+  turn: providerChatRequestSchema,
+  sendTaskData: z.literal(true),
+}) satisfies z.ZodType<ProviderTaskChatRequest>;
+
+export const providerViewChatRequestSchema = z.strictObject({
+  turn: providerChatRequestSchema,
+  sendViewData: z.literal(true),
+}) satisfies z.ZodType<ProviderViewChatRequest>;
 
 export const rootResponseSchema = z.object({
   status: z.string(),
@@ -810,9 +828,11 @@ export const roadmapDatesSchema = z
   .refine(orderedDates) satisfies z.ZodType<RoadmapDatesDto>;
 
 export const createTaskRequestSchema = taskFields
+  .extend({ status: taskStatus })
   .partial({
     description: true,
     priority: true,
+    status: true,
     order: true,
     estimate: true,
     trackedMinutes: true,

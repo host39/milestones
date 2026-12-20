@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::{AppLinks, DomainError, DomainResult, Priority};
+use crate::{AppLink, AppLinks, DomainError, DomainResult, Priority};
 
 mod recurrence;
 mod reference;
@@ -50,6 +50,7 @@ pub enum Kind {
 pub enum Fields {
     Project {
         title: String,
+        archived: bool,
     },
     Task {
         project: Uuid,
@@ -79,13 +80,30 @@ pub fn cursor(value: i64) -> DomainResult<i64> {
     }
 }
 
+#[derive(Debug)]
+pub struct PairedTaskCreate {
+    pub id: Uuid,
+    pub project: Uuid,
+    pub title: String,
+    pub reference: AppLink,
+}
+
 #[async_trait]
 pub trait TaskiesRepository: Send + Sync {
+    async fn last_changes(
+        &self,
+        owner: Uuid,
+        task: Uuid,
+        revision: i64,
+    ) -> DomainResult<Vec<(String, String, jiff::Timestamp)>>;
+
     async fn recurrence_summaries(
         &self,
         owner: Uuid,
         task: Uuid,
     ) -> DomainResult<Vec<(String, String, RecurrenceSummary)>>;
+
+    async fn create_task(&self, owner: Uuid, request: PairedTaskCreate) -> DomainResult<Accepted>;
 
     async fn pull(&self, owner: Uuid, after: i64) -> DomainResult<PullPage>;
 
@@ -103,8 +121,8 @@ pub trait TaskiesRepository: Send + Sync {
 fn record_data(id: &Uuid, created_at: i64, updated_at: i64, fields: &Fields) -> Value {
     let id = id.to_string();
     match fields {
-        Fields::Project { title } => json!({
-            "id": id, "name": title, "parentId": null, "color": "", "inbox": false,
+        Fields::Project { title, archived } => json!({
+            "id": id, "name": title, "parentId": null, "color": "", "inbox": false, "archived": archived,
             "order": 0, "createdAt": created_at, "updatedAt": updated_at
         }),
         Fields::Label { name } => json!({

@@ -5,8 +5,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response, Sse};
 use milestones_contracts::{
     ErrorResponse, ProviderChatRequest, ProviderGoalChatRequest, ProviderProjectChatRequest,
+    ProviderTaskChatRequest, ProviderViewChatRequest,
 };
-use milestones_core::DomainError;
+use milestones_core::{DomainError, WorkScope};
 use milestones_middleware::{Caller, HttpError, StreamVerifier};
 use rsauth::AuthError;
 use tokio::sync::watch;
@@ -16,8 +17,10 @@ use uuid::Uuid;
 
 use crate::config::{AppState, normalize, valid_model};
 use crate::provider::chat::{TurnContext, events, prepare, validate_selection};
-use crate::routes::input::ResourceId;
-use crate::routes::providers::project::{goal_snapshot, project_snapshot};
+use crate::routes::input::{ResourceId, SubtaskIds, TaskIds, ViewIds};
+use crate::routes::providers::snapshot::{
+    goal_snapshot, project_snapshot, task_snapshot, view_snapshot,
+};
 use crate::routes::providers::{parse, validate};
 
 pub(in crate::routes) fn router(
@@ -28,6 +31,9 @@ pub(in crate::routes) fn router(
         .routes(routes!(chat))
         .routes(routes!(project_chat))
         .routes(routes!(goal_chat))
+        .routes(routes!(task_chat))
+        .routes(routes!(subtask_chat))
+        .routes(routes!(view_chat))
         .route_layer(DefaultBodyLimit::max(8 * 1024))
         .route_layer(Extension((verifier, shutdown)))
 }
@@ -152,9 +158,145 @@ async fn goal_chat(
     .await
 }
 
+/// Send a confirmed prompt with the current task title, status and planning dates.
+#[utoipa::path(
+    post, path = "/api/v1/ai/projects/{projectId}/tasks/{taskId}/chat", tag = "providers", operation_id = "chatAboutTask",
+    params(("projectId" = String, Path, format = "uuid"), ("taskId" = String, Path, format = "uuid")),
+    security(("bearerAuth" = [])), request_body = ProviderTaskChatRequest,
+    responses(
+        (status = 200, description = "Single turn with text, done or error events", body = String, content_type = "text/event-stream"),
+        (status = 400, description = "Invalid prompt, IDs or consent", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval or provider endpoint not allowed", body = ErrorResponse),
+        (status = 404, description = "Work item or provider not available", body = ErrorResponse),
+        (status = 409, description = "Configured provider differs from consent", body = ErrorResponse),
+        (status = 413, description = "Request too large", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 429, description = "Too many provider requests", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn task_chat(
+    State(state): State<AppState>,
+    Extension(runtime): Extension<(StreamVerifier, watch::Sender<bool>)>,
+    caller: Caller,
+    ids: TaskIds,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, HttpError> {
+    validate(query)?;
+    let input = task_consent(&headers, body)?;
+    send(
+        state,
+        runtime,
+        caller,
+        headers,
+        input.turn,
+        Some(Summary::Task(ids.scope())),
+    )
+    .await
+}
+
+/// Send a confirmed prompt with the current subtask title, status and planning dates.
+#[utoipa::path(
+    post, path = "/api/v1/ai/projects/{projectId}/tasks/{taskId}/subtasks/{subtaskId}/chat", tag = "providers", operation_id = "chatAboutSubtask",
+    params(("projectId" = String, Path, format = "uuid"), ("taskId" = String, Path, format = "uuid"), ("subtaskId" = String, Path, format = "uuid")),
+    security(("bearerAuth" = [])), request_body = ProviderTaskChatRequest,
+    responses(
+        (status = 200, description = "Single turn with text, done or error events", body = String, content_type = "text/event-stream"),
+        (status = 400, description = "Invalid prompt, IDs or consent", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval or provider endpoint not allowed", body = ErrorResponse),
+        (status = 404, description = "Work item or provider not available", body = ErrorResponse),
+        (status = 409, description = "Configured provider differs from consent", body = ErrorResponse),
+        (status = 413, description = "Request too large", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 429, description = "Too many provider requests", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn subtask_chat(
+    State(state): State<AppState>,
+    Extension(runtime): Extension<(StreamVerifier, watch::Sender<bool>)>,
+    caller: Caller,
+    ids: SubtaskIds,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, HttpError> {
+    validate(query)?;
+    let input = task_consent(&headers, body)?;
+    send(
+        state,
+        runtime,
+        caller,
+        headers,
+        input.turn,
+        Some(Summary::Task(ids.scope())),
+    )
+    .await
+}
+
+fn task_consent(
+    headers: &HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<ProviderTaskChatRequest, HttpError> {
+    let input: ProviderTaskChatRequest = parse(headers, body)?;
+    if !input.send_task_data {
+        return Err(DomainError::validation("Confirm sharing data from this task.").into());
+    }
+    Ok(input)
+}
+
+/// Send a confirmed prompt with the current view title, layout and saved filter.
+#[utoipa::path(
+    post, path = "/api/v1/ai/projects/{projectId}/views/{viewId}/chat", tag = "providers", operation_id = "chatAboutView",
+    params(("projectId" = String, Path, format = "uuid"), ("viewId" = String, Path, format = "uuid")),
+    security(("bearerAuth" = [])), request_body = ProviderViewChatRequest,
+    responses(
+        (status = 200, description = "Single turn with text, done or error events", body = String, content_type = "text/event-stream"),
+        (status = 400, description = "Invalid prompt, IDs or consent", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval or provider endpoint not allowed", body = ErrorResponse),
+        (status = 404, description = "View or provider not available", body = ErrorResponse),
+        (status = 409, description = "Configured provider differs from consent", body = ErrorResponse),
+        (status = 413, description = "Request too large", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 429, description = "Too many provider requests", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn view_chat(
+    State(state): State<AppState>,
+    Extension(runtime): Extension<(StreamVerifier, watch::Sender<bool>)>,
+    caller: Caller,
+    ids: ViewIds,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, HttpError> {
+    validate(query)?;
+    let input: ProviderViewChatRequest = parse(&headers, body)?;
+    if !input.send_view_data {
+        return Err(DomainError::validation("Confirm sharing data from this view.").into());
+    }
+    send(
+        state,
+        runtime,
+        caller,
+        headers,
+        input.turn,
+        Some(Summary::View(ids)),
+    )
+    .await
+}
+
 enum Summary {
     Project(Uuid),
     Goal(Uuid),
+    Task(WorkScope),
+    View(ViewIds),
 }
 
 async fn send(
@@ -206,6 +348,12 @@ async fn send(
         )),
         Some(Summary::Goal(goal)) => Some(TurnContext::Goal(
             goal_snapshot(&state, caller.user_id, goal).await?,
+        )),
+        Some(Summary::Task(scope)) => Some(TurnContext::Task(
+            task_snapshot(&state, caller.user_id, scope).await?,
+        )),
+        Some(Summary::View(ids)) => Some(TurnContext::View(
+            view_snapshot(&state, caller.user_id, ids.project_id, ids.view_id).await?,
         )),
         None => None,
     };

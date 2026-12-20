@@ -138,15 +138,62 @@ public final class ReaderPlugin extends Plugin {
 
     @Command
     public void ai_chat(Invoke invoke) {
-        chat(invoke, false);
+        chat(invoke, ChatScope.PROJECT);
     }
 
     @Command
     public void ai_goal_chat(Invoke invoke) {
-        chat(invoke, true);
+        chat(invoke, ChatScope.GOAL);
     }
 
-    private void chat(Invoke invoke, boolean goal) {
+    @Command
+    public void ai_task_chat(Invoke invoke) {
+        chat(invoke, ChatScope.TASK);
+    }
+
+    @Command
+    public void ai_view_chat(Invoke invoke) {
+        chat(invoke, ChatScope.VIEW);
+    }
+
+    private enum ChatScope {
+        PROJECT("sendProjectData"), GOAL("sendGoalData"), TASK("sendTaskData"), VIEW("sendViewData");
+
+        final String consent;
+
+        ChatScope(String consent) {
+            this.consent = consent;
+        }
+
+        String request(JSONObject args, JSONObject turn) throws Exception {
+            if ((this == GOAL && args.has("projectId"))
+                    || (this != GOAL && args.has("goalId"))
+                    || (this != TASK && args.has("taskId"))
+                    || (this != VIEW && args.has("viewId"))
+                    || args.has("parentTaskId") || args.has("subtaskId")) throw new Server.Failure("INVALID");
+            for (ChatScope scope : values()) {
+                if (scope != this && args.has(scope.consent)) throw new Server.Failure("INVALID");
+            }
+            boolean scoped = this != PROJECT || args.has("projectId");
+            if (scoped != Boolean.TRUE.equals(args.opt(consent))) throw new Server.Failure("INVALID");
+            return scoped ? new JSONObject().put("turn", turn).put(consent, true).toString() : turn.toString();
+        }
+
+        HttpsURLConnection connection(Server server, JSONObject args) throws Exception {
+            switch (this) {
+                case VIEW:
+                    return server.viewChatConnection(text(args, "projectId", 36), text(args, "viewId", 36));
+                case TASK:
+                    return server.taskChatConnection(text(args, "projectId", 36), text(args, "taskId", 36));
+                case GOAL:
+                    return server.goalChatConnection(text(args, "goalId", 36));
+                default:
+                    return server.chatConnection(args.has("projectId") ? text(args, "projectId", 36) : null);
+            }
+        }
+    }
+
+    private void chat(Invoke invoke, ChatScope scope) {
         long started = lifecycle;
         run(invoke, args -> {
             Server server = selected(args);
@@ -159,25 +206,10 @@ public final class ReaderPlugin extends Plugin {
                     .put("model", text(args, "model", 128))
                     .put("destination", text(args, "destination", 512))
                     .put("sendPrompt", true);
-            String context;
-            String consent;
-            if (goal) {
-                if (args.has("projectId") || args.has("sendProjectData")) throw new Server.Failure("INVALID");
-                context = text(args, "goalId", 36);
-                consent = "sendGoalData";
-            } else {
-                if (args.has("goalId") || args.has("sendGoalData")) throw new Server.Failure("INVALID");
-                context = args.has("projectId") ? text(args, "projectId", 36) : null;
-                consent = "sendProjectData";
-            }
-            if ((context != null) != Boolean.TRUE.equals(args.opt(consent)))
-                throw new Server.Failure("INVALID");
-            String body = context == null ? turn.toString() : new JSONObject()
-                    .put("turn", turn).put(consent, true).toString();
+            String body = scope.request(args, turn);
             synchronized (this) {
                 if (paused || started != lifecycle || activeAssistant != null) throw new Server.Failure("BUSY");
-                HttpsURLConnection connection = goal ? server.goalChatConnection(context) : server.chatConnection(context);
-                activeAssistant = new AssistantCall(id, connection);
+                activeAssistant = new AssistantCall(id, scope.connection(server, args));
             }
             try {
                 assistant.execute(() -> completeAssistant(invoke, server, current, id, body));
@@ -852,14 +884,24 @@ public final class ReaderPlugin extends Plugin {
 
     @Command
     public void backupMerge(Invoke invoke) {
+        restoreBackup(invoke, false);
+    }
+
+    @Command
+    public void backupReplace(Invoke invoke) {
+        restoreBackup(invoke, true);
+    }
+
+    private void restoreBackup(Invoke invoke, boolean replace) {
         long started = lifecycle;
         run(invoke, args -> {
             Backup backup = backup(args);
             String handle = text(args, "handle", 36);
+            String token = replace ? BackupRequest.replacementToken(args) : null;
             String password = BackupRequest.password(args);
             transfer(invoke, backup, null, () -> {
                 if (paused || started != lifecycle) throw new Server.Failure("BUSY");
-                return BackupRequest.summary(backup.merge(handle, password));
+                return BackupRequest.summary(backup.restore(handle, password, token));
             });
             return null;
         });

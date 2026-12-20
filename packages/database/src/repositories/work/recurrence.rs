@@ -1,6 +1,7 @@
 use jiff::Timestamp;
 use milestones_core::{
-    AppLink, DomainError, DomainResult, WorkScope, domains::taskies::RecurrenceSummary,
+    ActivitySource, AppLink, DomainError, DomainResult, WorkScope,
+    domains::taskies::RecurrenceSummary,
 };
 use sqlx::{Postgres, Transaction, types::Json};
 use uuid::Uuid;
@@ -64,9 +65,11 @@ impl PgWorkRepository {
                 .bind(kind(scope.parent))
                 .bind(record.revision() + 1)
                 .bind(at)
+                .bind(ActivitySource::Taskies.as_str())
                 .execute(&mut **tx)
                 .await
                 .map_err(failed)?;
+            Self::mark_taskies_change(tx, owner, scope.item_id, link).await?;
         }
         Ok(())
     }

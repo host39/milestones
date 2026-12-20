@@ -58,6 +58,30 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
         let path = format!("/api/v1/ai/{resource}/{}/chat", Uuid::now_v7());
         unauthorized(&send(router, request("POST", &path).body(Body::empty()).unwrap()).await);
     }
+    let task_path = "/api/v1/ai/projects/{projectId}/tasks/{taskId}";
+    let task_url = format!(
+        "/api/v1/ai/projects/{}/tasks/{}",
+        Uuid::now_v7(),
+        Uuid::now_v7()
+    );
+    let view_path = "/api/v1/ai/projects/{projectId}/views/{viewId}";
+    let view_url = format!(
+        "/api/v1/ai/projects/{}/views/{}",
+        Uuid::now_v7(),
+        Uuid::now_v7()
+    );
+    let subtask_path = format!("{task_path}/subtasks/{{subtaskId}}");
+    let subtask_url = format!("{task_url}/subtasks/{}", Uuid::now_v7());
+    for (path, url) in [
+        (task_path, task_url.as_str()),
+        (view_path, view_url.as_str()),
+        (subtask_path.as_str(), subtask_url.as_str()),
+    ] {
+        let chat = &openapi["paths"][format!("{path}/chat")]["post"];
+        assert_eq!(chat["security"], json!([{"bearerAuth":[]}]));
+        let request = request("POST", &format!("{url}/chat"));
+        unauthorized(&send(router, request.body(Body::empty()).unwrap()).await);
+    }
     assert!(
         openapi["paths"]
             .get("/api/v1/ai/providers/{provider}")

@@ -43,6 +43,7 @@ async fn list(
     list_items(state, caller, ids.into_parent(), query).await
 }
 
+/// Create a subtask in Todo.
 #[utoipa::path(
     post, path = "/api/v1/projects/{projectId}/tasks/{taskId}/subtasks", tag = "subtasks",
     operation_id = "createSubtask",

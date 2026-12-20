@@ -119,6 +119,7 @@ async fn list_items(
     }))
 }
 
+/// Create a task in the requested status, defaulting to Todo.
 #[utoipa::path(
     post, path = "/api/v1/projects/{projectId}/tasks", tag = "tasks",
     operation_id = "createTask",
@@ -168,9 +169,10 @@ async fn create_item(
     input: CreateTaskRequest,
 ) -> Result<impl IntoResponse, HttpError> {
     let edit = condition.edit(caller.user_id, parent.id());
+    let initial_status = input.status.map(status).unwrap_or(TaskStatus::Todo);
     let task = state
         .work
-        .create(parent, edit, None, fields(input)?)
+        .create_with_status(parent, edit, None, fields(input)?, initial_status)
         .await?;
     let location = match parent {
         WorkParent::Project(project_id) => {

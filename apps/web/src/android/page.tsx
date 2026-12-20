@@ -817,6 +817,7 @@ function Reader({
       online={online}
       project={project}
       goal={goal}
+      view={savedView?.view}
       reviewTask={taskReview()}
       refresh={refreshPage}
       recheck={recheck}

@@ -43,7 +43,7 @@ async fn capability_advertises_only_enabled_pull() {
     assert_eq!(enabled.headers["cache-control"], "private, no-store");
     assert_eq!(
         enabled.body,
-        json!({"app": "milestones", "enabled": true, "mode": "pull", "referenceWrites": false, "completionWrites": false, "recurrenceWrites": false, "titleWrites": false})
+        json!({"app": "milestones", "enabled": true, "mode": "pull", "referenceWrites": false, "completionWrites": false, "recurrenceWrites": false, "titleWrites": false, "pairedTaskCreates": false})
     );
 }
 
@@ -66,6 +66,7 @@ async fn marked_requests_still_require_a_session() {
 fn preview_refuses_writes_and_requires_safe_change_revisions() {
     let request = SyncRequest {
         task_id: None,
+        paired_create: None,
         cursor: 0,
         push: vec![WirePush {
             kind: "tasks".into(),
@@ -83,6 +84,7 @@ fn preview_refuses_writes_and_requires_safe_change_revisions() {
     );
     let request = SyncRequest {
         task_id: None,
+        paired_create: None,
         cursor: 0,
         push: vec![],
     };
@@ -148,4 +150,31 @@ fn serializes_taskies_calendar_dates_parent_and_tombstone() {
             ]
         })
     );
+}
+
+#[test]
+fn paired_create_uses_delimited_accounts_and_the_source_creation_time() {
+    let owner = Uuid::parse_str("5dd911bc-59fa-450f-8b10-d472dd0316ec").unwrap();
+    let draft = |created_at| WireCreate {
+        project_id: Uuid::parse_str("01934567-89ab-7cde-8fab-123456789abc").unwrap(),
+        title: "Cycle".into(),
+        taskies_server: "https://tasks.example.org".into(),
+        taskies_owner: Uuid::parse_str("7fd55387-74eb-4cbc-b070-518435babfc9").unwrap(),
+        taskies_id: "exercise".into(),
+        created_at,
+    };
+    let created = draft(1_700_000_000_000).bind(owner).unwrap();
+    assert_eq!(
+        created.id.to_string(),
+        "018bcfe5-6800-7486-acbb-2df5cba90ed0"
+    );
+    assert_eq!(created.reference.id(), "exercise");
+    assert!(draft(-1).bind(owner).is_err());
+    assert!(draft(253_402_300_800_000).bind(owner).is_err());
+    let mut wrong = draft(1_700_000_000_000);
+    wrong.taskies_owner = Uuid::nil();
+    assert!(wrong.bind(owner).is_err());
+    let mut another_project = draft(1_700_000_000_000);
+    another_project.project_id = Uuid::now_v7();
+    assert_eq!(another_project.bind(owner).unwrap().id, created.id);
 }

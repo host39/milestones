@@ -1,6 +1,7 @@
 import { taskSchema } from "@milestones/contracts";
 import {
   type Account,
+  androidAssistant,
   code,
   type DetailField,
   detailFields,
@@ -9,6 +10,7 @@ import {
   type EditTarget,
   editDetails,
 } from "@web/android/api";
+import { Assistant } from "@web/assistant/panel";
 import { ConnectionStatus } from "@web/planning/connection";
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { TaskChoices } from "@web/planning/task-choices";
@@ -18,6 +20,7 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -261,6 +264,39 @@ export function DetailsEditor({ account, target, verified, network, sessionError
           )}
         </div>
       </form>
+      <TaskAssistant
+        account={account}
+        target={target}
+        task={task}
+        enabled={online && !refresh && !locked}
+      />
     </Modal>
+  );
+}
+
+function TaskAssistant({
+  account,
+  target,
+  task,
+  enabled,
+}: {
+  account: Account;
+  target: EditTarget;
+  task?: Editable;
+  enabled: boolean;
+}) {
+  const access = useMemo(() => androidAssistant(account), [account]);
+  if (target.kind !== "Task" || !task) return null;
+  return (
+    <Assistant
+      access={access}
+      enabled={enabled}
+      task={{
+        id: task.id,
+        title: task.title,
+        projectId: target.project,
+        parentTaskId: null,
+      }}
+    />
   );
 }

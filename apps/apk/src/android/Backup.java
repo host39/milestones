@@ -276,7 +276,7 @@ final class Backup {
         }
         Preview preview = stage(directory, input, password != null);
         try {
-            T value = result.parse(preview.handle, upload(preview, password, "preview"));
+            T value = result.parse(preview.handle, upload(preview, password, "preview", null));
             synchronized (Backup.class) {
                 check();
                 long remaining = Math.min(600000, session.expires - System.currentTimeMillis());
@@ -290,17 +290,17 @@ final class Backup {
         }
     }
 
-    String merge(String handle, String password) throws IOException {
+    String restore(String handle, String password, String token) throws IOException {
         check();
         Preview preview = take(session, handle);
         try (FileInputStream file = preview.file) {
             if (preview.encrypted != (password != null)) throw new Server.Failure("INVALID_BACKUP");
             file.getChannel().position(0);
-            return upload(preview, password, "merge");
+            return upload(preview, password, token == null ? "merge" : "replace", token);
         }
     }
 
-    private String upload(Preview preview, String password, String operation) throws IOException {
+    private String upload(Preview preview, String password, String operation, String token) throws IOException {
         String type = ZIP;
         byte[] prefix = new byte[0];
         byte[] suffix = new byte[0];
@@ -316,6 +316,7 @@ final class Backup {
         int length = (int) preview.file.getChannel().size();
         HttpsURLConnection http = connect("/" + operation + (password == null ? "" : "/encrypted"), JSON);
         try {
+            if (token != null) http.setRequestProperty("If-Match", "\"REPLACE-" + token + "\"");
             try (OutputStream output = post(http, type, prefix.length + length + suffix.length)) {
                 output.write(prefix);
                 copy(preview.file, output, length, length);

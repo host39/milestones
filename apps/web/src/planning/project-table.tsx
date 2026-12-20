@@ -1,5 +1,6 @@
 import type { FieldDto, TaskDto, ViewDto } from "@milestones/contracts";
 import type { AggregateGrouping } from "@web/api/planning";
+import type { TaskGroup } from "@web/planning/create";
 import type { usePlanning } from "@web/planning/data";
 import {
   InlineFieldButton,
@@ -45,7 +46,7 @@ type Props = Omit<OrderProps, "refresh"> &
     projection: ViewValues;
     owner: string;
     expire: () => void;
-    addTask: () => void;
+    addTask: (group?: TaskGroup) => void;
     saveWidths: ReturnType<typeof usePlanning>["saveWidths"];
   };
 
@@ -223,7 +224,11 @@ export function ProjectTable(props: Props) {
     setMenu(undefined);
   }
 
-  const footer = <TableTaskFooter editable={editable} locked={locked} table={props} />;
+  const creation = {
+    addTask: props.addTask,
+    editable,
+    disabled: disabled || locked || Boolean(props.writeAccess.availability),
+  };
   return (
     <>
       {notice}
@@ -271,6 +276,7 @@ export function ProjectTable(props: Props) {
             field={groupBy}
             selecting={selecting}
             editing={inline.session?.task.id}
+            creation={creation}
             renderRow={renderRow}
           />
         ) : (
@@ -278,7 +284,7 @@ export function ProjectTable(props: Props) {
         )}
       </section>
       <EmptyTable count={tasks.length} filtered={filtered} />
-      {footer}
+      <TableTaskFooter {...creation} />
       {moving && preview && (
         <div
           className="drag-preview row-preview"
@@ -297,24 +303,13 @@ function EmptyTable({ count, filtered }: { count: number; filtered: boolean }) {
   return <p className="empty">{filtered ? "No tasks match this filter." : "No tasks yet"}</p>;
 }
 
-function TableTaskFooter({
-  editable,
-  locked,
-  table,
-}: {
-  editable: boolean;
-  locked: boolean;
-  table: Pick<Props, "disabled" | "writeAccess" | "addTask">;
-}) {
+type TaskCreation = { addTask: Props["addTask"]; editable: boolean; disabled: boolean };
+
+function TableTaskFooter({ addTask, editable, disabled }: TaskCreation) {
   if (!editable) return null;
   return (
     <div className="table-add-task">
-      <button
-        type="button"
-        className="control"
-        disabled={table.disabled || locked || Boolean(table.writeAccess.availability)}
-        onClick={table.addTask}
-      >
+      <button type="button" className="control" disabled={disabled} onClick={() => addTask()}>
         <Plus size={16} aria-hidden />
         Add Task
       </button>
@@ -364,12 +359,14 @@ function TaskGroups({
   field,
   selecting,
   editing,
+  creation,
   renderRow,
 }: {
   tasks: TaskDto[];
   field: AggregateGrouping;
   selecting: boolean;
   editing?: string;
+  creation: TaskCreation;
   renderRow: (task: TaskDto, index: number) => ReactNode;
 }) {
   const [collapsed, setCollapsed] = useState<string[]>([]);
@@ -378,23 +375,43 @@ function TaskGroups({
       selecting || !collapsed.includes(title) || items.some((task) => task.id === editing);
     return (
       <Fragment key={title}>
-        <button
-          type="button"
-          className="saved-table-group"
-          aria-expanded={expanded}
-          disabled={selecting || editing !== undefined}
-          onClick={() =>
-            setCollapsed((before) =>
-              expanded ? [...before, title] : before.filter((item) => item !== title)
-            )
-          }
-        >
-          <ChevronDown size={16} aria-hidden />
-          <span>{title}</span>
-          <span>
-            {items.length} {items.length === 1 ? "task" : "tasks"}
-          </span>
-        </button>
+        <div className="saved-table-group">
+          <button
+            type="button"
+            className="saved-table-group-toggle"
+            aria-expanded={expanded}
+            disabled={selecting || editing !== undefined}
+            onClick={() =>
+              setCollapsed((before) =>
+                expanded ? [...before, title] : before.filter((item) => item !== title)
+              )
+            }
+          >
+            <ChevronDown size={16} aria-hidden />
+            <span>{title}</span>
+            <span>
+              {items.length} {items.length === 1 ? "task" : "tasks"}
+            </span>
+          </button>
+          {creation.editable && (
+            <button
+              type="button"
+              className="control"
+              aria-label={`Add Task to ${title}`}
+              disabled={creation.disabled}
+              onClick={() => {
+                setCollapsed((before) => before.filter((item) => item !== title));
+                const first = items[0];
+                creation.addTask(
+                  field === "status" ? { status: first.status } : { priority: first.priority }
+                );
+              }}
+            >
+              <Plus size={16} aria-hidden />
+              Add Task
+            </button>
+          )}
+        </div>
         {expanded && items.map(renderRow)}
       </Fragment>
     );

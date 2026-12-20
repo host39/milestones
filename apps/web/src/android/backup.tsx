@@ -3,13 +3,13 @@ import {
   type Account,
   code,
   discardBackup,
-  mergeBackup,
   needsSession,
   pageSize,
   prepareBackup,
   previewBackup,
   type Receipt,
   read,
+  restoreBackup,
   resumeBackup,
   saveBackup,
 } from "@web/android/api";
@@ -46,16 +46,19 @@ const progress = {
   save: "Saving backup…",
   import: "Checking backup…",
   merge: "Merging backup… Closing this window won’t undo a merge.",
+  replace: "Replacing planning data… Closing this window won’t undo a replacement.",
 };
 const uncertain = "Couldn’t confirm the import. Check your workspace before trying again.";
 
 function failure(reason: unknown, action: keyof typeof progress) {
-  const merging = action === "merge";
+  const merging = action === "merge" || action === "replace";
   if (reason instanceof BackupError) return reason.message;
   switch (code(reason)) {
     case "INVALID_BACKUP":
       return "Check the backup file and password. The backup may be damaged.";
     case "CONFLICT":
+      if (action === "replace")
+        return "The workspace or backup changed, or records conflict. Preview the backup again.";
       return merging
         ? "This backup overlaps existing records. Nothing was imported."
         : "Another backup is running. Try again later.";
@@ -105,7 +108,7 @@ export function Backup({ account, mode, checking, online, recheck, refresh, clos
   function failed(reason: unknown, action: keyof typeof progress, signal: AbortSignal) {
     if (needsSession(reason)) return recheck();
     if (signal.aborted || code(reason) === "CANCELLED") return;
-    if (action === "merge") setStep({ kind: "stopped" });
+    if (action === "merge" || action === "replace") setStep({ kind: "stopped" });
     setError(failure(reason, action));
   }
 
@@ -123,7 +126,7 @@ export function Backup({ account, mode, checking, online, recheck, refresh, clos
     } catch (reason) {
       failed(reason, action, controller.signal);
     } finally {
-      if (action === "merge") refresh();
+      if (action === "merge" || action === "replace") refresh();
       active.current = null;
       if (!controller.signal.aborted) setPending(undefined);
     }
@@ -186,11 +189,14 @@ export function Backup({ account, mode, checking, online, recheck, refresh, clos
           <Preview
             counts={step.receipt.preview}
             destination={`${account.displayName} on ${origin}`}
-            merge={() =>
-              run("merge", async () => {
-                await mergeBackup(account, step.receipt, step.password);
+            restore={(action) =>
+              run(action, async () => {
+                await restoreBackup(account, step.receipt, action, step.password);
                 handle.current = undefined;
-                return { kind: "done", message: "Backup merged." };
+                return {
+                  kind: "done",
+                  message: action === "replace" ? "Planning data replaced." : "Backup merged.",
+                };
               })
             }
           />

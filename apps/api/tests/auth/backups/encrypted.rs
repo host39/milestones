@@ -16,7 +16,7 @@ use crate::{Reply, request, send};
 const MERGE: &str = "/api/v1/backups/merge/encrypted";
 const PATH: &str = "/api/v1/backups/preview/encrypted";
 
-fn form(bytes: &[u8], password: &str) -> Vec<u8> {
+pub(super) fn form(bytes: &[u8], password: &str) -> Vec<u8> {
     let mut data = format!(
         "--preview\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n{password}\r\n\
          --preview\r\nContent-Disposition: form-data; name=\"file\"; filename=\"private.zip.age\"\r\n\
@@ -59,7 +59,7 @@ pub(super) async fn busy(owner: &Client<'_>) {
 
 // A second standard age fixture at low test-only cost covers both rejected
 // paths without repeating production scrypt for each negative assertion.
-fn fixture(zip: &[u8]) -> Result<Vec<u8>, BoxError> {
+pub(super) fn fixture(zip: &[u8]) -> Result<Vec<u8>, BoxError> {
     let mut recipient = Recipient::new(SecretString::from(PASSPHRASE.to_owned()));
     recipient.set_work_factor(10);
     let encryptor =

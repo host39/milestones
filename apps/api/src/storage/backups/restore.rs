@@ -89,6 +89,10 @@ impl Restore {
         if self.files.is_empty() {
             return repository.merge(plan, peer).await;
         }
+        self.files = std::mem::take(&mut self.files)
+            .into_iter()
+            .map(|(id, staging)| (plan.file_id(id), staging))
+            .collect();
         // Drain any previous observation of the same names, then exclude
         // these IDs from future sweeps. Reads and normal uploads never wait.
         {

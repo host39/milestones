@@ -5,15 +5,17 @@ use axum::http::{HeaderMap, HeaderName, StatusCode};
 use axum::{Extension, Json};
 use milestones_contracts::ErrorResponse;
 use milestones_core::domains::taskies::{
-    Accepted, Kind, MAX_SEQUENCE, PullPage, PullRecord, ReferencePush, Rejected, SyncPage, cursor,
+    Accepted, Kind, MAX_SEQUENCE, PairedTaskCreate, PullPage, PullRecord, ReferencePush, Rejected,
+    SyncPage, cursor,
 };
 use milestones_core::{AppLink, DomainError, LinkApp};
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
-use uuid::Uuid;
+use uuid::{Builder, Uuid, Variant, Version};
 
 use crate::{AppState, BrowserRequest};
 
@@ -29,6 +31,7 @@ struct Capability {
     completion_writes: bool,
     recurrence_writes: bool,
     title_writes: bool,
+    paired_task_creates: bool,
 }
 
 pub fn capability_router() -> OpenApiRouter<AppState> {
@@ -58,6 +61,8 @@ async fn capability(
         completion_writes: state.config.taskies_reference_writes_enabled,
         recurrence_writes: state.config.taskies_reference_writes_enabled,
         title_writes: state.config.taskies_reference_writes_enabled,
+        paired_task_creates: state.config.taskies_task_creates_enabled
+            && state.config.taskies_reference_writes_enabled,
     }))
 }
 
@@ -65,6 +70,7 @@ async fn capability(
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct SyncRequest {
     task_id: Option<Uuid>,
+    paired_create: Option<WireCreate>,
     #[serde(default)]
     cursor: i64,
     #[serde(default)]
@@ -81,6 +87,56 @@ struct WirePush {
     updated_at: i64,
     completion_for: Option<ReferenceTarget>,
     title_for: Option<ReferenceTarget>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct WireCreate {
+    project_id: Uuid,
+    title: String,
+    taskies_server: String,
+    taskies_owner: Uuid,
+    taskies_id: String,
+    created_at: i64,
+}
+
+impl WireCreate {
+    fn bind(self, owner: Uuid) -> Result<PairedTaskCreate, DomainError> {
+        if self.project_id.get_variant() != Variant::RFC4122
+            || self.project_id.get_version() != Some(Version::SortRand)
+            || self.taskies_owner.is_nil()
+            || self.taskies_owner.get_variant() != Variant::RFC4122
+            || !(0..253_402_300_800_000).contains(&self.created_at)
+        {
+            return Err(DomainError::validation(
+                "Use a valid project and Taskies task identity.",
+            ));
+        }
+        let reference = AppLink::new(LinkApp::Taskies, self.taskies_server, self.taskies_id)?;
+        let identity = json!([
+            owner,
+            self.taskies_owner,
+            reference.server(),
+            "tasks",
+            reference.id()
+        ]);
+        let hash = Sha256::digest(identity.to_string().as_bytes());
+        // UUIDv7 reserves the first six bytes for Unix milliseconds. Bind the
+        // remaining random bits to the exact source task and both accounts.
+        let mut bytes = [0; 16];
+        bytes[..6].copy_from_slice(&self.created_at.to_be_bytes()[2..]);
+        bytes[6..].copy_from_slice(&hash[..10]);
+        let id = Builder::from_bytes(bytes)
+            .with_variant(Variant::RFC4122)
+            .with_version(Version::SortRand)
+            .into_uuid();
+        Ok(PairedTaskCreate {
+            id,
+            project: self.project_id,
+            title: self.title,
+            reference,
+        })
+    }
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -279,6 +335,31 @@ async fn pull(
         &headers,
     )?;
     let after = cursor(request.cursor)?;
+    if let Some(create) = request.paired_create {
+        if !(state.config.taskies_task_creates_enabled
+            && state.config.taskies_reference_writes_enabled)
+        {
+            return Err(HttpError::Status {
+                status: StatusCode::UNPROCESSABLE_ENTITY,
+                message: "Creating tasks from Taskies is disabled on this server.",
+                code: "TASKIES_CREATE_DISABLED",
+            });
+        }
+        if after != 0 || !request.push.is_empty() || request.task_id.is_some() {
+            return Err(
+                DomainError::validation("Send one selected Taskies creation by itself.").into(),
+            );
+        }
+        let create = create.bind(caller.user_id)?;
+        let accepted = state.taskies.create_task(caller.user_id, create).await?;
+        return Ok(Json(SyncResponse {
+            cursor: accepted.sequence,
+            accepted: vec![accepted.into()],
+            rejected: Vec::new(),
+            pull: Vec::new(),
+            more: false,
+        }));
+    }
     if request.push.is_empty() {
         let page = match request.task_id {
             Some(task) => state.taskies.pull_task(caller.user_id, after, task).await?,

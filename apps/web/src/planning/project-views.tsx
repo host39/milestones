@@ -2,6 +2,7 @@ import type { ProjectDto, RoadmapTaskDto, TaskDto, ViewDto } from "@milestones/c
 import { ApiError } from "@web/api/errors";
 import { BoardLimits } from "@web/planning/board-limits";
 import type { PlanningWriteAccess } from "@web/planning/connection";
+import type { TaskGroup } from "@web/planning/create";
 import { CustomFields } from "@web/planning/custom-fields";
 import type { BoardData, usePlanning, WipData } from "@web/planning/data";
 import {
@@ -45,7 +46,7 @@ type Props = {
   applyFilter: (query: string) => void;
   restoreFilter: () => void;
   saving: boolean;
-  addTask: () => void;
+  addTask: (group?: TaskGroup) => void;
   edit: (draft: TaskEdit) => void;
   editingView?: "new" | "fields" | ViewDto;
   editView: (view?: "new" | "fields" | ViewDto) => void;

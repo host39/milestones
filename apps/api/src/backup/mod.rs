@@ -44,6 +44,7 @@ pub struct Preview {
     pub tasks: u32,
     pub subtasks: u32,
     pub attachments: u32,
+    pub(crate) full_digest: Option<String>,
 }
 
 #[derive(Deserialize)]

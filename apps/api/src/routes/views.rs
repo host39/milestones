@@ -78,17 +78,21 @@ fn source_id(field: &str, input: Option<Option<String>>) -> DomainResult<Option<
         .transpose()
 }
 
+pub(super) fn layout_dto(value: ViewLayout) -> ViewLayoutDto {
+    match value {
+        ViewLayout::Table => ViewLayoutDto::Table,
+        ViewLayout::Board => ViewLayoutDto::Board,
+        ViewLayout::Roadmap => ViewLayoutDto::Roadmap,
+    }
+}
+
 fn dto(view: &ProjectView) -> ViewDto {
     let record = view.record();
     ViewDto {
         id: view.id().to_string(),
         project_id: view.project_id().to_string(),
         title: view.title().to_owned(),
-        layout: match view.layout() {
-            ViewLayout::Table => ViewLayoutDto::Table,
-            ViewLayout::Board => ViewLayoutDto::Board,
-            ViewLayout::Roadmap => ViewLayoutDto::Roadmap,
-        },
+        layout: layout_dto(view.layout()),
         visible_field_ids: view
             .visible_field_ids()
             .iter()

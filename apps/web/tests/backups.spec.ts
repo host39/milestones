@@ -138,6 +138,7 @@ test("prepares selected projects, waits for readiness and downloads the ZIP", as
 
 test("reopens a running export after stopping without starting another job", async ({ page }) => {
   let starts = 0;
+  let reopened = false;
   const started = { ...ready, status: "queued", sizeBytes: null };
   await page.route(root, (route) => {
     check(route);
@@ -146,11 +147,12 @@ test("reopens a running export after stopping without starting another job", asy
   });
   await page.route(`${root}/current`, (route) => {
     check(route, "GET");
+    reopened = true;
     return route.fulfill({ json: { data: started } });
   });
   await page.route(`${root}/${ready.id}`, (route) => {
     check(route, "GET");
-    return route.fulfill({ json: { data: ready } });
+    return route.fulfill({ json: { data: reopened ? ready : started } });
   });
   await button(page, "Download Backup").click();
   await button(page, "Prepare Backup").click();
@@ -158,7 +160,7 @@ test("reopens a running export after stopping without starting another job", asy
   await button(page, "Stop Waiting").click();
   await button(page, "Download Backup").click();
   await button(page, "Open Existing Backup").click();
-  await expect(button(page, "Download ZIP")).toBeVisible();
+  await expect(button(page, "Download ZIP")).toBeVisible({ timeout: 10_000 });
   await expect(page.getByText("Full Account", { exact: true })).toBeVisible();
   await expect(page.getByText("Included", { exact: true })).toBeVisible();
   await expect(page.locator("time")).toHaveAttribute("datetime", date);
@@ -405,4 +407,42 @@ test("oversized preview metadata cannot enable a merge", async ({ page }) => {
   await button(page, "Preview Backup").click();
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(button(page, "Merge Backup")).toHaveCount(0);
+});
+
+test("only a full preview and explicit confirmation can replace an account", async ({ page }) => {
+  const replacementToken = "f".repeat(64);
+  await page.route(`${root}/preview`, (route) =>
+    route.fulfill({ json: { data: { ...counts, replacementToken } } })
+  );
+  let requests = 0;
+  await page.route(`${root}/replace`, (route) => {
+    check(route);
+    expect(route.request().headers()["if-match"]).toBe(`"REPLACE-${replacementToken}"`);
+    expect(route.request().postDataBuffer()).toEqual(zip);
+    requests++;
+    return route.fulfill({ json: { data: counts } });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await select(page);
+  await button(page, "Preview Backup").click();
+  const choice = page.getByLabel("Replace All Planning Data");
+  await expect(choice).not.toBeChecked();
+  await choice.check();
+  await expect(page.getByRole("alert")).toContainText("@casey");
+  await expect(button(page, "Merge Backup")).toHaveCount(0);
+  const confirm = page.getByLabel("Type REPLACE to confirm");
+  const replace = button(page, "Replace Planning Data");
+  await confirm.fill("replace");
+  await expect(replace).toBeDisabled();
+  await confirm.fill("REPLACE");
+  await choice.uncheck();
+  await choice.check();
+  await expect(confirm).toHaveValue("");
+  await expect(replace).toBeDisabled();
+  expect(requests).toBe(0);
+  await confirm.fill("REPLACE");
+  expect((await new AxeBuilder({ page }).include(".dialog").analyze()).violations).toEqual([]);
+  await replace.click();
+  await expect(page.getByText("Planning data replaced.")).toBeVisible();
+  expect(requests).toBe(1);
 });

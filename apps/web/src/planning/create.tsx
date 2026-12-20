@@ -2,7 +2,9 @@ import {
   createGoalRequestSchema,
   createViewRequestSchema,
   type GoalDto,
+  type PriorityDto,
   type ProjectDto,
+  type TaskStatusDto,
 } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import {
@@ -13,6 +15,7 @@ import {
 } from "@web/api/planning";
 import { ConnectionStatus, type PlanningWriteAccess } from "@web/planning/connection";
 import { unauthorized } from "@web/planning/data";
+import { taskPriority, taskStatus } from "@web/planning/lists";
 import { ViewLayoutField } from "@web/planning/view-layout";
 import { planningProjectUrl } from "@web/planning/view-path";
 import { Modal } from "@web/workspace/controls";
@@ -20,10 +23,12 @@ import { goalUrl } from "@web/workspace/navigation";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
 export type Kind = "Goal" | "Project" | "Task";
+export type TaskGroup = { status: TaskStatusDto } | { priority: PriorityDto };
 
 type Props = {
   kind: Kind;
   initialTitle?: string;
+  taskGroup?: TaskGroup;
   goals: GoalDto[];
   goal?: GoalDto;
   project?: ProjectDto;
@@ -47,6 +52,7 @@ function failure(error: unknown) {
 export function Create({
   kind,
   initialTitle,
+  taskGroup,
   goals,
   goal,
   project,
@@ -76,7 +82,7 @@ export function Create({
       return planningProjectUrl(created.id);
     }
     if (!project) throw new Error("Missing project");
-    await createTask(project.id, { title }, signal);
+    await createTask(project.id, { title, ...taskGroup }, signal);
   }
 
   function failed(error: unknown) {
@@ -123,6 +129,7 @@ export function Create({
           {kind} Name
           <input name="title" defaultValue={initialTitle} required disabled={disabled} />
         </label>
+        {kind === "Task" && taskGroup && <TaskGroupField group={taskGroup} />}
         {kind === "Project" && goals.length > 0 && (
           <label>
             Goal
@@ -158,5 +165,18 @@ export function Create({
         </div>
       </form>
     </Modal>
+  );
+}
+
+function TaskGroupField({ group }: { group: TaskGroup }) {
+  const [field, value] =
+    "status" in group
+      ? ["Status", taskStatus[group.status]]
+      : ["Priority", taskPriority[group.priority]];
+  return (
+    <label>
+      {field}
+      <input value={value} readOnly />
+    </label>
   );
 }

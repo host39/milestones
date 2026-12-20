@@ -7,6 +7,8 @@ import {
 } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import { createSubtask, getTask, patchTask, setRoadmapTaskDates } from "@web/api/planning";
+import type { AssistantAccess } from "@web/assistant/api";
+import { Assistant } from "@web/assistant/panel";
 import { ConnectionStatus, type PlanningWriteAccess } from "@web/planning/connection";
 import { CustomFields } from "@web/planning/custom-fields";
 import { unauthorized, type usePlanning } from "@web/planning/data";
@@ -28,6 +30,7 @@ export type TaskEdit = {
 
 type Props = TaskEdit & {
   home: boolean;
+  assistant: AssistantAccess;
   owner: string;
   close: () => void;
   refresh: ReturnType<typeof usePlanning>["refresh"];
@@ -489,6 +492,7 @@ function EditTask(props: Props) {
             )}
           </div>
         </form>
+        <Assistant access={props.assistant} enabled={!availability && !source} task={task} />
         {!source && (
           <TaskAppLinks
             key={JSON.stringify([props.owner, task.id])}

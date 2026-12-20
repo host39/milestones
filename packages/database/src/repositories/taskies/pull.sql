@@ -24,7 +24,7 @@ WITH changed AS (
 )
 SELECT r.id, r.kind, page.seq, r.created_at, greatest(r.updated_at, page.changed_at) AS updated_at,
        r.deleted_at IS NOT NULL AS deleted, coalesce(p.title, w.title, l.name) AS title,
-       w.project_id, w.parent_id, w.description, to_char(w.start_date, 'YYYY-MM-DD') AS start_date,
+       p.archived, w.project_id, w.parent_id, w.description, to_char(w.start_date, 'YYYY-MM-DD') AS start_date,
        to_char(w.due_date, 'YYYY-MM-DD') AS due_date, w.priority, w.sort_order,
        CASE WHEN w.status = 'done' THEN coalesce(
          (SELECT max(a.occurred_at) FROM record_activity a

@@ -40,9 +40,18 @@ test("tasks require scope, planning fields and a lossless revision", () => {
   }
 });
 
-test("new tasks require a title and start in todo", () => {
+test("new tasks require a title and accept an optional initial status", () => {
   assert.deepEqual(createTaskRequestSchema.parse({ title: "Plant" }), { title: "Plant" });
-  for (const input of [{}, { title: " " }, { title: "Plant", status: "todo" }]) {
+  for (const status of ["todo", "inProgress", "done"]) {
+    const input = { title: "Plant", status };
+    assert.deepEqual(createTaskRequestSchema.parse(input), input);
+  }
+  for (const input of [
+    {},
+    { title: " " },
+    { title: "Plant", status: "completed" },
+    { title: "Plant", status: null },
+  ]) {
     assert.equal(createTaskRequestSchema.safeParse(input).success, false);
   }
 });

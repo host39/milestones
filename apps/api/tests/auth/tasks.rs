@@ -203,7 +203,8 @@ async fn invalid_bodies(client: &Client<'_>, collection: &str, item: &str) {
     }
     for body in [
         json!({"title":" "}),
-        json!({"title":"Plant","status":"todo"}),
+        json!({"title":"Plant","status":"completed"}),
+        json!({"title":"Plant","status":null}),
         json!({"title":"Plant","start":"2028-03-01","end":"2028-02-29"}),
     ] {
         let reply = client.write("POST", collection, Some(FIRST), body).await;
@@ -451,6 +452,84 @@ async fn scopes_tasks_and_updates_project_progress(pool: DbPool) {
     assert_eq!(removed.status, StatusCode::NO_CONTENT);
     unavailable(&owner, &collection).await;
     batch(&owner, &other).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn creates_tasks_in_the_requested_status_in_one_revision(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let parent = project(&owner).await;
+    let collection = format!("{parent}/tasks");
+    let denied = other
+        .write(
+            "POST",
+            &collection,
+            Some(FIRST),
+            json!({"title":"Denied","status":"done"}),
+        )
+        .await;
+    failure(&denied, StatusCode::NOT_FOUND, "ENTITY_NOT_FOUND");
+    assert_eq!(owner.get(&collection).await.body["total"], 0);
+    let (done_path, done) = create_item(
+        &owner,
+        &collection,
+        FIRST,
+        json!({"title":"Already done","status":"done"}),
+    )
+    .await;
+    assert_eq!(done["data"]["status"], "done");
+    assert_eq!(done["data"]["revision"], "1");
+    let completed = owner.get(&parent).await;
+    assert_eq!(completed.headers[ETAG], SECOND);
+    assert_eq!(completed.body["data"]["status"], "completed");
+    assert_eq!(
+        owner
+            .get(&format!("{collection}?filter=status:done"))
+            .await
+            .body,
+        json!({"items":[done["data"]],"total":1})
+    );
+    assert_eq!(
+        owner
+            .get(&format!("{collection}?filter=status:todo"))
+            .await
+            .body["total"],
+        0
+    );
+
+    let progress = json!({"title":"In progress now","status":"inProgress","priority":"high"});
+    let stale = owner
+        .write("POST", &collection, Some(FIRST), progress.clone())
+        .await;
+    failure(&stale, StatusCode::PRECONDITION_FAILED, "STALE_REVISION");
+    assert_eq!(owner.get(&collection).await.body["total"], 1);
+    let (_, second) = create_item(&owner, &collection, SECOND, progress).await;
+    assert_eq!(second["data"]["status"], "inProgress");
+    assert_eq!(second["data"]["priority"], "high");
+    assert_eq!(
+        owner.get(&parent).await.body["data"]["status"],
+        "inProgress"
+    );
+
+    let subtasks = format!("{done_path}/subtasks");
+    let rejected = owner
+        .write(
+            "POST",
+            &subtasks,
+            Some(FIRST),
+            json!({"title":"Subtask","status":"done"}),
+        )
+        .await;
+    failure(&rejected, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    assert_eq!(owner.get(&subtasks).await.body["total"], 0);
 }
 
 async fn batch(owner: &Client<'_>, other: &Client<'_>) {
