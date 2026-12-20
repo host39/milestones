@@ -1,14 +1,23 @@
 import type { SharedProjectDto } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
-import { needsShareSession, readSharedProject, shareAccountId } from "@web/api/sharing";
+import {
+  listSharedTasks,
+  needsShareSession,
+  readSharedProject,
+  shareAccountId,
+} from "@web/api/sharing";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import type { PlanningConnection } from "@web/planning/data";
+import { taskPriority, taskStatus } from "@web/planning/lists";
+import { SharingPagination, sharingPageSize } from "@web/planning/sharing-pagination";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
+type Tasks = Awaited<ReturnType<typeof listSharedTasks>> | "failed" | undefined;
 type Result =
-  { kind: "loading" | "unavailable" | "error" } | { kind: "ready"; summary: SharedProjectDto };
+  | { kind: "loading" | "unavailable" | "error" }
+  | { kind: "ready"; summary: SharedProjectDto; tasks: Tasks };
 
 const statuses = { open: "Open", inProgress: "In Progress", completed: "Completed" };
 
@@ -59,6 +68,7 @@ export default function SharedProject({
 }
 
 function Summary({ id, owner, recheck }: { id: string; owner: string; recheck: () => void }) {
+  const [offset, setOffset] = useState(0);
   const [result, setResult] = useState<Result>({ kind: "loading" });
   const active = useRef<AbortController | null>(null);
   const refresh = useCallback(() => {
@@ -66,9 +76,16 @@ function Summary({ id, owner, recheck }: { id: string; owner: string; recheck: (
     const request = new AbortController();
     active.current = request;
     setResult({ kind: "loading" });
-    void readSharedProject(id, owner, request.signal).then(
-      (summary) => {
-        if (!request.signal.aborted) setResult({ kind: "ready", summary });
+    const tasks = listSharedTasks(id, owner, sharingPageSize, offset, request.signal).catch(
+      (error: unknown) => {
+        if (error instanceof ApiError && error.status === 404) return undefined;
+        if (request.signal.aborted || needsShareSession(error)) throw error;
+        return "failed" as const;
+      }
+    );
+    void Promise.all([readSharedProject(id, owner, request.signal), tasks]).then(
+      ([summary, tasks]) => {
+        if (!request.signal.aborted) setResult({ kind: "ready", summary, tasks });
       },
       (error: unknown) => {
         if (request.signal.aborted) return;
@@ -82,7 +99,7 @@ function Summary({ id, owner, recheck }: { id: string; owner: string; recheck: (
         });
       }
     );
-  }, [id, owner, recheck]);
+  }, [id, offset, owner, recheck]);
 
   useEffect(() => {
     refresh();
@@ -121,8 +138,9 @@ function Summary({ id, owner, recheck }: { id: string; owner: string; recheck: (
             </div>
           )}
         </dl>
+        <SharedTasks tasks={result.tasks} offset={offset} select={setOffset} />
         <button type="button" className="control" onClick={refresh}>
-          Refresh Summary
+          Refresh Project
         </button>
       </>
     );
@@ -142,5 +160,48 @@ function Summary({ id, owner, recheck }: { id: string; owner: string; recheck: (
         </>
       )}
     </>
+  );
+}
+
+function SharedTasks({
+  tasks,
+  offset,
+  select,
+}: {
+  tasks: Tasks;
+  offset: number;
+  select: (offset: number) => void;
+}) {
+  if (!tasks) return null;
+  if (tasks === "failed") return <p role="alert">Couldn’t load shared tasks.</p>;
+  return (
+    <section className="shared-tasks" aria-label="Shared tasks">
+      <h2>Tasks</h2>
+      {tasks.items.length ? (
+        <ul className="project-list">
+          {tasks.items.map((item) => (
+            <li className="project-card" key={item.id}>
+              <strong>{item.title}</strong>
+              <span>
+                {taskStatus[item.status]} · {taskPriority[item.priority]}
+              </span>
+              {item.start && (
+                <span>
+                  Starts <time dateTime={item.start}>{item.start}</time>
+                </span>
+              )}
+              {item.end && (
+                <span>
+                  Due <time dateTime={item.end}>{item.end}</time>
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p>No tasks on this page.</p>
+      )}
+      <SharingPagination offset={offset} total={tasks.total} select={select} />
+    </section>
   );
 }

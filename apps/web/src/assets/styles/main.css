@@ -130,6 +130,13 @@ kbd { font: inherit; font-size: 0.68rem; padding: 0.12rem 0.32rem; white-space: 
 .view-tabs a, .view-tabs button { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.5rem 0.66rem; white-space: nowrap; border-bottom: 2px solid transparent; font-size: 0.8rem; color: var(--ms-muted); }
 .view-tabs a[aria-current="page"] { border-bottom-color: var(--ms-accent); color: var(--ms-fg); font-weight: 600; }
 .filter-row { display: flex; gap: 0.45rem; margin-bottom: 0.72rem; align-items: center; }
+.dialog-form .sharing-checkbox { display: flex; align-items: center; gap: 0.5rem; }
+.sharing-checkbox input { width: auto; }
+.sharing-readers ul { display: grid; gap: 0.45rem; margin-block: 0.45rem; }
+.sharing-readers li { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.sharing-readers li > span, .shared-tasks .project-card { display: grid; gap: 0.25rem; }
+.sharing-readers code { overflow-wrap: anywhere; }
+.shared-tasks { display: grid; gap: 0.45rem; }
 .filter-bar { flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.4rem; padding: 0.05rem 0.35rem 0.05rem 0.56rem; min-height: 2.12rem; background: var(--ms-surface); border: 1px solid var(--ms-line); border-radius: 8px; color: var(--ms-muted); }
 .filter-bar > svg { flex: none; }
 .filter-bar input { background: transparent; border: 0; flex: 1; font-size: 0.79rem; }

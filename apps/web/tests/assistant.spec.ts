@@ -370,6 +370,98 @@ test("a project exclusion persists and leaves plain prompts available", async ({
   expect(writes).toEqual([{ excluded: true }, { excluded: false }]);
 });
 
+test("Assistant task changes require consent, review and the existing revision-checked save", async ({
+  page,
+}) => {
+  const server = await setup(page, "table");
+  await page.route(settingsPath, (route) => route.fulfill({ json: { data: provider } }));
+  let excluded = true;
+  await page.route(`**/web/api/v1/ai/projects/${project.id}/privacy`, (route) =>
+    route.fulfill({ json: { data: { excluded } } })
+  );
+  const turns: unknown[] = [];
+  let answer: { status: string; priority: string; taskId?: string } = {
+    status: "done",
+    priority: "high",
+    taskId: task.id,
+  };
+  await page.route(`**/web/api/v1/ai/projects/${project.id}/tasks/${task.id}/chat`, (route) => {
+    turns.push(route.request().postDataJSON());
+    return route.fulfill({
+      contentType: "text/event-stream",
+      body: `event: text\ndata: ${JSON.stringify({ text: JSON.stringify(answer) })}\n\nevent: done\ndata: {}\n\n`,
+    });
+  });
+
+  await page.goto(`${projectUrl}/${viewIds.table}`);
+  await page.getByRole("button", { name: task.title, exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Task Details" });
+  const ask = editor.getByRole("button", { name: "Ask AI" });
+  const save = editor.getByRole("button", { name: "Save Changes" });
+  await expect(save).toBeDisabled();
+  const assistant = page.getByRole("dialog", { name: "Ask AI" });
+  const draft = assistant.getByRole("button", { name: "Draft Changes With Task" });
+  await ask.click();
+  await expect(assistant.getByText("This project is excluded from Ask AI.")).toBeVisible();
+  await expect(draft).toHaveCount(0);
+  expect(turns).toEqual([]);
+  await assistant.getByRole("button", { name: "Close Ask AI" }).click();
+  excluded = false;
+  await ask.click();
+  await expect(
+    assistant.getByText(/Draft Changes With Task also share.*saved title, status/)
+  ).toBeVisible();
+  await assistant.getByLabel("Prompt").fill("Finish this task and raise its priority.");
+  await draft.click();
+  await expect(assistant.getByRole("alert")).toHaveText(
+    "The assistant did not return a valid task change."
+  );
+  await expect(assistant.getByRole("button", { name: "Review Task Changes" })).toHaveCount(0);
+  expect(server.statusWrites).toEqual([]);
+  answer = { status: "done", priority: "high" };
+  await draft.click();
+  const proposal = assistant.getByRole("region", { name: "Task Change Draft" });
+  await expect(proposal.getByText("Done", { exact: true })).toBeVisible();
+  await expect(proposal.getByText("High", { exact: true })).toBeVisible();
+  expect(turns).toEqual(
+    Array(2).fill(
+      expect.objectContaining({
+        sendTaskData: true,
+        turn: expect.objectContaining({
+          sendPrompt: true,
+          prompt: expect.stringContaining("Finish this task"),
+        }),
+      })
+    )
+  );
+  expect(server.statusWrites).toEqual([]);
+  await proposal.getByRole("button", { name: "Review Task Changes" }).click();
+  await expect(assistant).toHaveCount(0);
+  await expect(editor.getByRole("combobox", { name: "Status" })).toHaveValue("done");
+  const priority = editor.getByRole("combobox", { name: "Priority" });
+  await expect(priority).toHaveValue("high");
+  await expect(editor.getByLabel("Task title")).toHaveValue(task.title);
+  expect(server.statusWrites).toEqual([]);
+  await priority.selectOption("urgent");
+  server.task = { ...server.task, revision: "13" };
+  await save.click();
+  await expect(editor.getByRole("alert")).toHaveText(
+    "The task changed. Refresh to review your edits."
+  );
+  expect(server.task.status).toBe(task.status);
+  expect(server.statusWrites).toEqual([
+    { ifMatch: `"${task.revision}"`, input: { status: "done", priority: "urgent" } },
+  ]);
+  await editor.getByRole("button", { name: "Refresh" }).click();
+  await expect(editor.getByRole("status")).toContainText("Review your edits before saving.");
+  await save.click();
+  await expect(editor).toHaveCount(0);
+  expect(server.statusWrites).toEqual([
+    { ifMatch: `"${task.revision}"`, input: { status: "done", priority: "urgent" } },
+    { ifMatch: '"13"', input: { status: "done", priority: "urgent" } },
+  ]);
+});
+
 test("the assistant explains credential and model rejection using fixed messages", async ({
   page,
 }) => {

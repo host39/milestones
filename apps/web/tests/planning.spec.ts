@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import AxeBuilder from "@axe-core/playwright";
 import type {
@@ -1929,6 +1930,15 @@ test("draws visible project dependencies and warns using effective Roadmap dates
     Number.parseFloat(marker.style.left)
   );
   expect(target).toBeCloseTo(targetCenter * 10);
+
+  const exporting = page.waitForEvent("download");
+  await button(page, "Download PNG").click();
+  const download = await exporting;
+  expect(download.suggestedFilename()).toBe("milestones-roadmap.png");
+  const png = await readFile(await download.path());
+  expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+  expect(png.readUInt32BE(16)).toBeGreaterThan(300);
+  expect(png.readUInt32BE(20)).toBeGreaterThan(100);
 
   const group = page.getByRole("combobox", { name: "Group Roadmap By" });
   await group.selectOption("Status");

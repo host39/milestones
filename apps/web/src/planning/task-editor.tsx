@@ -8,6 +8,7 @@ import {
 import { ApiError } from "@web/api/errors";
 import { createSubtask, getTask, patchTask, setRoadmapTaskDates } from "@web/api/planning";
 import type { AssistantAccess } from "@web/assistant/api";
+import type { TaskChangeDraft } from "@web/assistant/draft";
 import { Assistant } from "@web/assistant/panel";
 import { ConnectionStatus, type PlanningWriteAccess } from "@web/planning/connection";
 import { CustomFields } from "@web/planning/custom-fields";
@@ -96,6 +97,7 @@ function refreshedRoadmap(
 
 function useTaskEditor({
   initial,
+  owner,
   home,
   roadmap,
   failure,
@@ -132,12 +134,34 @@ function useTaskEditor({
   const changed = fields.filter((field) => values[field] !== current[field]);
   const patch = Object.fromEntries(changed.map((field) => [field, values[field]]));
   const canSubmit = !locked && changed.length > 0;
+  const canReviewTaskChange = !locked && !source && state === "ready" && changed.length === 0;
   const subtasksLocked = locked || fields.some((field) => draft[field] !== current[field]);
 
   function update<Key extends Field>(field: Key, value: Draft[Key]) {
     setDraft({ ...draft, [field]: value });
     setError("");
   }
+
+  function reviewTaskChange(change: TaskChangeDraft) {
+    if (!canReviewTaskChange || pending.current || !canWrite()) return false;
+    setDraft({ ...draft, ...change });
+    setState("review");
+    setError("");
+    return true;
+  }
+
+  const taskChangeReview = canReviewTaskChange
+    ? {
+        identity: JSON.stringify([
+          owner,
+          task.projectId,
+          task.parentTaskId,
+          task.id,
+          task.revision,
+        ]),
+        apply: reviewTaskChange,
+      }
+    : undefined;
 
   function updateDate(field: "start" | "end", value: string | null) {
     const start = source?.view.roadmapStartFieldId;
@@ -365,6 +389,7 @@ function useTaskEditor({
     locked,
     busy,
     canSubmit,
+    taskChangeReview,
     subtasksLocked,
     showSubtasks,
     setShowSubtasks,
@@ -423,6 +448,7 @@ function EditTask(props: Props) {
     locked,
     busy,
     canSubmit,
+    taskChangeReview,
     subtasksLocked,
     showSubtasks,
     setShowSubtasks,
@@ -492,7 +518,12 @@ function EditTask(props: Props) {
             )}
           </div>
         </form>
-        <Assistant access={props.assistant} enabled={!availability && !source} task={task} />
+        <Assistant
+          access={props.assistant}
+          enabled={!availability && !source}
+          task={task}
+          reviewTaskChange={taskChangeReview}
+        />
         {!source && (
           <TaskAppLinks
             key={JSON.stringify([props.owner, task.id])}

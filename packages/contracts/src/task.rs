@@ -22,6 +22,22 @@ pub enum TaskStatusDto {
     Done,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SharedTaskDto {
+    #[schema(format = "uuid")]
+    pub id: String,
+    #[schema(min_length = 1, max_length = 160)]
+    pub title: String,
+    pub status: TaskStatusDto,
+    pub priority: PriorityDto,
+    #[schema(required, format = Date)]
+    pub start: Option<String>,
+    #[schema(required, format = Date)]
+    pub end: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -29,6 +29,14 @@ For list filters, spaces join clauses with AND, commas join values within a fiel
 
 Send the item's strong quoted `ETag` as `If-Match` for updates and deletions, including assignment removal and attachment rename or deletion. Creating a task requires its project's current `ETag`. Creating a subtask requires its parent task's current `ETag`. Missing, malformed and stale preconditions return `428`, `400` and `412` respectively. Read the parent again after changing its child membership or progress to get its current revision.
 
+## Shared Projects
+
+Owners can invite an active account on the same server using the account ID from Settings. The Share dialog lists current grants and lets the owner revoke them. Recipients can open the private link or find the project in **Shared With Me**.
+
+Existing summary grants continue to share the project title, description, status and dates. The owner can also grant read access to top-level task titles, status, priority and dates. Subtasks, task details, attachments, views and field values remain owner-only.
+
+Owners list grants at `GET /api/v1/projects/{projectId}/readers` and opt into task access with `PUT /api/v1/projects/{projectId}/readers/{readerId}/tasks`. Recipients read that task list at `GET /api/v1/shared-projects/{projectId}/tasks`.
+
 ## Attachment Uploads and Previews
 
 For a single request, post one multipart `file` to the parent's attachment collection. To send a larger file in chunks, use that same route and field for each request.

@@ -2,6 +2,7 @@ import {
   createGoalRequestSchema,
   createProjectRequestSchema,
   createTaskRequestSchema,
+  taskSchema,
 } from "@milestones/contracts";
 import { z } from "zod";
 
@@ -49,6 +50,26 @@ export function draftFilter(response: string) {
   try {
     const { query } = filterSchema.parse(JSON.parse(response));
     if (validFilter(query)) return query;
+  } catch {
+    return undefined;
+  }
+}
+
+export const taskChangeInstruction =
+  'Return only a JSON object proposing a change to this single task. Allowed fields are "status" (todo, inProgress, or done) and "priority" (low, medium, high, or urgent). Include only the fields that should change, for example {"status":"done"}. Return {} if you cannot propose a supported change.';
+
+const taskChangeSchema = z.strictObject({
+  status: taskSchema.shape.status.optional(),
+  priority: taskSchema.shape.priority.optional(),
+});
+
+export type TaskChangeDraft = z.infer<typeof taskChangeSchema>;
+
+export function draftTaskChange(response: string): TaskChangeDraft | undefined {
+  if (new TextEncoder().encode(response).length > 1024) return;
+  try {
+    const change = taskChangeSchema.parse(JSON.parse(response));
+    if (change.status || change.priority) return change;
   } catch {
     return undefined;
   }

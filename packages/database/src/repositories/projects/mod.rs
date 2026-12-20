@@ -10,8 +10,9 @@ mod sql;
 use async_trait::async_trait;
 use milestones_core::{
     Activity, DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts,
-    ProjectFilter, ProjectHeader, ProjectPredicate, ProjectProgressSample, ProjectRepository,
-    ProjectScope, ProjectStatus, ProjectView, SharedProject, ViewLayout, WeightedProgress,
+    ProjectFilter, ProjectHeader, ProjectPredicate, ProjectProgressSample, ProjectReader,
+    ProjectRepository, ProjectScope, ProjectStatus, ProjectView, SharedProject, SharedTask,
+    ViewLayout, WeightedProgress,
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
@@ -236,8 +237,32 @@ impl ProjectRepository for PgProjectRepository {
         self.list_shares(reader, page).await
     }
 
-    async fn grant_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()> {
-        self.grant_reader(owner, project, reader).await
+    async fn list_shared_tasks(
+        &self,
+        reader: Uuid,
+        project: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<SharedTask>> {
+        self.shared_tasks(reader, project, page).await
+    }
+
+    async fn list_readers(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<ProjectReader>> {
+        self.project_readers(owner, project, page).await
+    }
+
+    async fn grant_read(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        reader: Uuid,
+        read_tasks: bool,
+    ) -> DomainResult<()> {
+        self.grant_reader(owner, project, reader, read_tasks).await
     }
 
     async fn revoke_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()> {

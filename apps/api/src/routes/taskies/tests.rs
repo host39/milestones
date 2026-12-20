@@ -43,7 +43,7 @@ async fn capability_advertises_only_enabled_pull() {
     assert_eq!(enabled.headers["cache-control"], "private, no-store");
     assert_eq!(
         enabled.body,
-        json!({"app": "milestones", "enabled": true, "mode": "pull", "referenceWrites": false, "completionWrites": false, "leafCompletionWrites": false, "recurrenceWrites": false, "titleWrites": false, "pairedTaskCreates": false, "planningWrites": false, "deletionWrites": false, "projectPreviews": true})
+        json!({"app": "milestones", "enabled": true, "mode": "pull", "referenceWrites": false, "completionWrites": false, "leafCompletionWrites": false, "recurrenceWrites": false, "titleWrites": false, "notesWrites": false, "pairedTaskCreates": false, "planningWrites": false, "deletionWrites": false, "projectPreviews": true})
     );
 }
 
@@ -77,6 +77,7 @@ fn preview_refuses_writes_and_requires_safe_change_revisions() {
             data: Value::Null,
             updated_at: 1,
             completion_for: None,
+            notes_for: None,
             title_for: None,
             planning_for: None,
             deletion_for: None,
@@ -117,6 +118,7 @@ fn project_preview_only_allows_cursor_and_optional_task_filter() {
         data: Value::Null,
         updated_at: 1,
         completion_for: None,
+        notes_for: None,
         title_for: None,
         planning_for: None,
         deletion_for: None,

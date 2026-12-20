@@ -58,6 +58,15 @@ pub struct SharedProjectDto {
     pub end: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectReaderDto {
+    #[schema(format = "uuid")]
+    pub id: String,
+    pub read_tasks: bool,
+}
+
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, optional_fields))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -90,6 +90,7 @@ pub struct PgWorkRepository {
 pub(in crate::repositories) enum PeerEdit {
     Status(TaskStatus),
     Title(String),
+    Notes(String),
     Planning(PlanningEdit),
     Delete,
 }
@@ -255,6 +256,7 @@ impl PgWorkRepository {
         }
         match change {
             PeerEdit::Title(title) => fields.title = title,
+            PeerEdit::Notes(notes) => fields.details.description = notes,
             PeerEdit::Status(next) => status = next,
             PeerEdit::Planning(PlanningEdit::Schedule(schedule)) => {
                 fields.details.schedule = schedule
