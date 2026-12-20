@@ -203,6 +203,35 @@ impl LocalAttachments {
             .expect("chunk registry")
             .retain(|_, s| !s.expired());
         let guard = Arc::new(self.reconciliation.clone().lock_owned().await);
+        let retired = self.repository.retired_files(self.identity).await?;
+        if !retired.is_empty() {
+            let directory = self.directory.clone();
+            let protection = guard.clone();
+            let removed = blocking(move || {
+                let _guard = protection;
+                let mut removed = Vec::new();
+                for (owner, file) in retired {
+                    if directory::remove(&directory, &format!("{owner}.{file}.pending")).is_ok()
+                        && directory::remove(&directory, &format!("{owner}.{file}")).is_ok()
+                    {
+                        removed.push(file);
+                    } else {
+                        tracing::warn!("api.attachments.retirement.deferred");
+                    }
+                }
+                directory.sync_all()?;
+                Ok(removed)
+            })
+            .await?;
+            self.repository.forget_retired(&removed).await?;
+        }
+        self.reconcile_files(guard).await
+    }
+
+    async fn reconcile_files(
+        &self,
+        guard: Arc<tokio::sync::OwnedMutexGuard<()>>,
+    ) -> DomainResult<()> {
         let directory = self.directory.clone();
         let mut entries = blocking(move || directory::entries(&directory)).await?;
         loop {

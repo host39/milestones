@@ -99,7 +99,11 @@ Use **Download Backup** from Settings to export the signed-in account or selecte
 | `data.json` | Readable JSON with arrays of planning records. References between records use their IDs. |
 | `attachments/` | Original file contents when included in the export. The manifest maps archive paths to attachment IDs, display names, media types, sizes, and checksums. |
 
-For portability, use **Import Backup** in the destination account. Preview the archive and confirm **Merge Backup**. The merge adds the archived records in one transaction and leaves existing data intact if validation or import fails, including when a record ID already exists. Account exports carry planning data. Installation recovery that includes RSAuth accounts and server configuration uses the procedure below.
+Use **Import Backup** in the destination account and preview the archive. **Merge Backup** adds records and stops if any record ID already exists.
+
+For a full account backup that includes attachments, you can select **Replace All Planning Data**. Check the destination account, type `REPLACE`, then choose **Replace Planning Data**. This replaces planning records, history and attachments, removes project sharing grants and clears progress samples. It preserves sign-in details, provider credentials and other accounts. If the workspace changes after preview, preview the file again.
+
+Both modes validate the archive and commit the import in one transaction. If the connection drops during import, check the workspace before retrying. Keep space for the staged files alongside the current attachments until cleanup runs. For installation recovery including RSAuth accounts and server configuration, use the procedure below.
 
 ## Backups and Upgrades
 

@@ -7,8 +7,11 @@ use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, ETAG, LOCATION};
 use http_body_util::BodyExt;
 use milestones_api::LocalAttachments;
-use milestones_core::{BoxError, LinkApp};
-use milestones_database::{DbPool, operations::migrate};
+use milestones_core::{
+    AppLink, BoxError, LinkApp,
+    domains::taskies::{ReferencePush, TaskiesRepository},
+};
+use milestones_database::{DbPool, operations::migrate, repositories::PgTaskiesPull};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tower::ServiceExt;
@@ -25,7 +28,7 @@ use crate::resources::{Client, FIRST, hidden, sessions_with_storage};
 use crate::tasks::{SECOND, create_item};
 use crate::{Reply, data, request, send};
 
-async fn fixture(pool: &DbPool, owner: &Client<'_>) -> String {
+pub(super) async fn fixture(pool: &DbPool, owner: &Client<'_>) -> String {
     let goal = crate::projects::goal(owner).await;
     let project = crate::projects::create(owner, &goal).await;
     let (board, _) = create_item(
@@ -72,6 +75,36 @@ async fn fixture(pool: &DbPool, owner: &Client<'_>) -> String {
     let file = upload(owner, &format!("{leaf}/attachments"), "photo.png", IMAGE).await;
     assert_eq!(file.status, StatusCode::CREATED);
     file.headers[LOCATION].to_str().unwrap().to_owned()
+}
+
+async fn accept_recurrence(pool: &DbPool, owner: Uuid, task: Uuid) -> Result<(), BoxError> {
+    let repo = PgTaskiesPull::new(pool.clone());
+    let page = repo.pull_task(owner, 0, task).await?;
+    let row = &page.records[0];
+    let mut data = row.data().expect("task");
+    let reference = &data["links"][0];
+    let link = AppLink::new(
+        LinkApp::Taskies,
+        reference["server"].as_str().expect("server").into(),
+        reference["id"].as_str().expect("remote ID").into(),
+    )?;
+    data["recurrenceSummary"] = json!({
+        "id": Uuid::now_v7(), "version": 1, "total": 1,
+        "lastCompletedAt": 123, "nextOccurrence": "2026-12-21",
+    });
+    let update = ReferencePush {
+        kind: "tasks".into(),
+        id: task.to_string(),
+        base: Some(row.sequence),
+        data,
+        completion_for: Some(link),
+        title_for: None,
+    };
+    let accepted = repo
+        .push_references(owner, 0, vec![update], Some(task))
+        .await?;
+    assert_eq!(accepted.accepted.len(), 1);
+    Ok(())
 }
 
 async fn board_limits(owner: &Client<'_>, board: &str) {
@@ -300,7 +333,7 @@ async fn graph(owner: &Client<'_>, project: &str, task: &str, leaf: &str) {
     }
 }
 
-async fn export(
+pub(super) async fn export(
     pool: &DbPool,
     storage: &Arc<LocalAttachments>,
     owner: &Client<'_>,
@@ -771,6 +804,15 @@ async fn merge_preserves_records_relations_history_and_search(
         token: data(&admin, "token"),
     };
     let original_path = fixture(&pool, &source).await;
+    let source_task = original_path.split_once("/subtasks/").expect("task path").0;
+    let item: Uuid = source_task.rsplit('/').next().expect("task ID").parse()?;
+    let source_owner: Uuid = user["data"]["user"]["id"]
+        .as_str()
+        .expect("owner ID")
+        .parse()?;
+    accept_recurrence(&pool, source_owner, item).await?;
+    let links = source.get(&format!("{source_task}/links")).await;
+    assert!(links.body["taskiesLastChanges"][0]["acceptedAt"].is_string());
     let project = original_path.split_once("/tasks/").expect("project path").0;
     let views = source.get(&format!("{project}/views")).await;
     let table = views.body["items"]
@@ -828,6 +870,22 @@ async fn merge_preserves_records_relations_history_and_search(
         .await?;
     reject_invalid_graph(&destination, &original).await?;
     reject_invalid_board_columns(&destination, &original).await?;
+    for (field, value) in [
+        ("source", json!("other-account")),
+        ("actorUserId", json!(source_owner)),
+    ] {
+        let (malicious, _) = independent(&original, |rows| {
+            let event = rows["activity"]
+                .as_array_mut()
+                .expect("activity")
+                .iter_mut()
+                .find(|event| event["source"] == "taskies")
+                .expect("Taskies event");
+            event[field] = value;
+        })?;
+        let denied = merge(&destination, &malicious).await;
+        assert_eq!(denied.body["code"], "INVALID_BACKUP_DATA");
+    }
     assert_eq!(destination.get("/api/v1/changes").await.body, before);
     assert_eq!(destination.get(&audit).await.body, failures);
     let (fixture, expected) = independent(&original, |_| {})?;
@@ -862,6 +920,18 @@ async fn merge_preserves_records_relations_history_and_search(
     storage.reconcile().await?;
     assert!(target.exists() && !pending.exists());
     downloaded(&destination, &restored_path, IMAGE, FIRST, "photo%2Epng").await;
+    let restored_task = restored_path.split_once("/subtasks/").expect("task path").0;
+    let restored_history = destination.get(&format!("{restored_task}/activity")).await;
+    let events = restored_history.body["items"]
+        .as_array()
+        .expect("restored history");
+    assert!(events[0].get("source").is_none());
+    let taskies = events.last().expect("recurrence activity");
+    assert_eq!(taskies["source"], "taskies");
+    assert_eq!(taskies["actorUserId"], actor.to_string());
+    assert_eq!(taskies["changedFields"], json!(["links"]));
+    let links = destination.get(&format!("{restored_task}/links")).await;
+    assert!(links.body.get("taskiesLastChanges").is_none());
     deleted_history(&destination, &source, actor, &expected).await;
     visible_graph(&destination, &expected).await;
     visible_fields(&destination, &expected).await;
@@ -965,7 +1035,14 @@ fn assert_reexported_links(rows: &Value) {
         .iter()
         .filter(|row| row["links"] == true)
         .collect();
-    assert_eq!(edits.len(), 4);
+    assert_eq!(edits.len(), 5);
+    assert_eq!(
+        edits
+            .iter()
+            .filter(|event| event["source"] == "taskies")
+            .count(),
+        1
+    );
     assert!(
         rows["tombstones"]
             .as_array()

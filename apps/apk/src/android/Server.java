@@ -405,6 +405,18 @@ final class Server {
         return (HttpsURLConnection) target.openConnection();
     }
 
+    HttpsURLConnection taskChatConnection(String project, String task) throws IOException {
+        URL target = URI.create(origin + "/api/v1/ai/projects/" + record(project)
+                + "/tasks/" + record(task) + "/chat").toURL();
+        return (HttpsURLConnection) target.openConnection();
+    }
+
+    HttpsURLConnection viewChatConnection(String project, String view) throws IOException {
+        URL target = URI.create(origin + "/api/v1/ai/projects/" + record(project)
+                + "/views/" + record(view) + "/chat").toURL();
+        return (HttpsURLConnection) target.openConnection();
+    }
+
     String chat(HttpsURLConnection http, Session session, String body) throws IOException {
         configure(http, session, true);
         http.setRequestMethod("POST");

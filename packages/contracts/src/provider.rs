@@ -44,3 +44,21 @@ pub struct ProviderGoalChatRequest {
     pub turn: ProviderChatRequest,
     pub send_goal_data: bool,
 }
+
+/// A single turn with explicit permission to share the path task or subtask summary.
+#[derive(Deserialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderTaskChatRequest {
+    pub turn: ProviderChatRequest,
+    pub send_task_data: bool,
+}
+
+/// A single turn with explicit permission to share the path view's saved metadata.
+#[derive(Deserialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderViewChatRequest {
+    pub turn: ProviderChatRequest,
+    pub send_view_data: bool,
+}

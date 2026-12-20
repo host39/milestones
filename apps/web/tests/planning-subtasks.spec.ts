@@ -346,6 +346,8 @@ test("opens Taskies by canonical link and unlinks only the selected subtask refe
   const peer = "https://taskies.example.com/account";
   const rootLink: AppLinkDto = { app: "taskies", server: peer, id: "root?x/y#z" };
   const childLink: AppLinkDto = { app: "taskies", server: peer, id: "child id" };
+  const rootAccepted = "2026-12-22T12:15:00Z";
+  const childAccepted = "2026-12-21T09:30:00Z";
   const unchanged: AppLinkDto = { app: "habits", server: "https://habits.example.com", id: "walk" };
   const childLinks = [childLink, unchanged];
   const mutations: AppLinkDto[] = [];
@@ -359,6 +361,7 @@ test("opens Taskies by canonical link and unlinks only the selected subtask refe
       json: {
         items: [rootLink],
         total: 1,
+        taskiesLastChanges: [{ server: peer, id: rootLink.id, acceptedAt: rootAccepted }],
         taskiesRecurrence: [
           {
             server: rootLink.server,
@@ -375,7 +378,13 @@ test("opens Taskies by canonical link and unlinks only the selected subtask refe
   const scoped = `${path}/${childIds[0]}/links`;
   await page.route(scoped, (route) =>
     route.fulfill({
-      json: { items: childLinks, total: childLinks.length },
+      json: {
+        items: childLinks,
+        total: childLinks.length,
+        taskiesLastChanges: childLinks.includes(childLink)
+          ? [{ server: peer, id: childLink.id, acceptedAt: childAccepted }]
+          : [],
+      },
       headers: { ETag: etag(state.rows[0].revision) },
     })
   );
@@ -398,11 +407,19 @@ test("opens Taskies by canonical link and unlinks only the selected subtask refe
   await expect(open).toHaveAttribute("href", `${peer}/?task=root%3Fx%2Fy%23z`);
   await expect(open).toHaveAttribute("rel", "noopener noreferrer");
   const recurrence = details.getByRole("region", { name: "Taskies Links" });
+  await expect(
+    recurrence.getByText("Last accepted Taskies change", { exact: false })
+  ).toBeVisible();
+  await expect(recurrence.locator("time")).toHaveAttribute("datetime", rootAccepted);
   await expect(recurrence.getByText("Next Occurrence", { exact: true })).toBeVisible();
   await expect(recurrence.getByText("2026-12-24", { exact: true })).toBeVisible();
   await expect(recurrence.getByText("2", { exact: true })).toBeVisible();
   await details.getByRole("button", { name: "Find timetables" }).click();
   const leaf = page.getByRole("dialog", { name: "Subtask Details" });
+  await expect(leaf.getByRole("region", { name: "Taskies Links" }).locator("time")).toHaveAttribute(
+    "datetime",
+    childAccepted
+  );
   const unlink = leaf.getByRole("button", { name: "Unlink Taskies" });
   await expect(leaf.getByRole("link", { name: "Open in Taskies" })).toHaveAttribute(
     "href",
@@ -421,4 +438,60 @@ test("opens Taskies by canonical link and unlinks only the selected subtask refe
   expect(mutations).toEqual([childLink]);
   expect(childLinks).toEqual([unchanged]);
   expect(peerRequests).toEqual([]);
+});
+
+test("Ask AI shares the explicitly selected task or subtask", async ({ page }) => {
+  await mockSubtasks(page);
+  const provider = {
+    provider: "openai-compatible",
+    model: "milestone-model",
+    destination: "https://assistant.example.com/v1",
+  };
+  await page.route("**/web/api/v1/ai/provider", (route) =>
+    route.fulfill({ json: { data: provider } })
+  );
+  const sent: { path: string; input: unknown }[] = [];
+  await page.route(/\/web\/api\/v1\/ai\/.*\/chat$/, (route) => {
+    sent.push({
+      path: new URL(route.request().url()).pathname,
+      input: route.request().postDataJSON(),
+    });
+    return route.fulfill({
+      contentType: "text/event-stream",
+      body: 'event: text\ndata: {"text":"Summary ready."}\n\nevent: done\ndata: {}\n\n',
+    });
+  });
+  await page.goto(board);
+  const details = await openSubtasks(page);
+  const prompt = "What is the current schedule?";
+  const input = {
+    turn: { prompt, model: provider.model, destination: provider.destination, sendPrompt: true },
+    sendTaskData: true,
+  };
+  const ai = page.getByRole("dialog", { name: "Ask AI" });
+  async function send(title: string, count: number) {
+    await expect(
+      ai.getByText(
+        `Send With Task also shares ${title}’s saved title, status, start date, and due date with this provider.`
+      )
+    ).toBeVisible();
+    await ai.getByLabel("Prompt").fill(prompt);
+    expect(sent).toHaveLength(count);
+    await ai.getByRole("button", { name: "Send With Task" }).click();
+    await expect(ai.getByRole("region", { name: "Response" })).toHaveText("Summary ready.");
+    await ai.getByRole("button", { name: "Close Ask AI" }).click();
+  }
+  await details.getByRole("button", { name: "Ask AI" }).click();
+  await send(task.title, 0);
+  await details.getByRole("button", { name: "Find timetables" }).click();
+  await page
+    .getByRole("dialog", { name: "Subtask Details" })
+    .getByRole("button", { name: "Ask AI" })
+    .click();
+  await send("Find timetables", 1);
+  const taskPath = root.replace("/v1/projects/", "/v1/ai/projects/");
+  expect(sent).toEqual([
+    { path: `${taskPath}/chat`, input },
+    { path: `${taskPath}/subtasks/${childIds[0]}/chat`, input },
+  ]);
 });

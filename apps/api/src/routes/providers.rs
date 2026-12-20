@@ -1,5 +1,5 @@
 pub(super) mod chat;
-mod project;
+mod snapshot;
 
 use axum::Json;
 use axum::body::Bytes;

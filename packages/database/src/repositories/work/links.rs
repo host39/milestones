@@ -1,7 +1,8 @@
 //! The work revision covers its ordered references. Reads use one snapshot,
 //! and writers hold the owner, project, parent and item locks until commit.
 use milestones_core::{
-    AppLink, AppLinks, DomainError, DomainResult, Edit, LinkChange, Record, WorkScope,
+    ActivitySource, AppLink, AppLinks, DomainError, DomainResult, Edit, LinkChange, Record,
+    WorkScope,
 };
 use sqlx::{Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
@@ -16,10 +17,10 @@ const READ: &str = "SELECT app, server, remote_id FROM work_links
     WHERE owner_id=$1 AND work_id=$2 ORDER BY position";
 const CLEAR: &str = "DELETE FROM work_links WHERE owner_id=$1 AND work_id=$2";
 const INSERT: &str = "INSERT INTO work_links
-    (owner_id, project_id, work_id, kind, position, app, server, remote_id) ";
+    (owner_id, project_id, work_id, kind, position, app, server, remote_id, taskies_sync_at) ";
 pub(super) const ACTIVITY: &str = "INSERT INTO record_activity
-    (owner_id, record_id, kind, user_id, revision, occurred_at, links)
-    VALUES ($1, $2, $3, $1, $4, $5, TRUE)";
+    (owner_id, record_id, kind, user_id, revision, occurred_at, links, source)
+    VALUES ($1, $2, $3, $1, $4, $5, TRUE, $6)";
 
 // Driver diagnostics may include a private peer URL or record identifier.
 pub(super) fn failed(_: sqlx::Error) -> DomainError {
@@ -82,7 +83,25 @@ impl PgWorkRepository {
             expected_revision: record.revision(),
             at: now.max(record.updated_at()),
         };
-        Self::apply_reference(tx, scope, record, links, edit, change).await?;
+        let added = match &change {
+            LinkChange::Add(link) => Some(link.clone()),
+            LinkChange::Remove(_) => None,
+        };
+        let revision = Self::apply_reference(
+            tx,
+            scope,
+            record,
+            links,
+            edit,
+            change,
+            Some(ActivitySource::Taskies),
+        )
+        .await?;
+        if let Some(link) = added
+            && revision != record.revision()
+        {
+            Self::mark_taskies_change(tx, owner, scope.item_id, &link).await?;
+        }
         Ok(())
     }
 
@@ -93,13 +112,38 @@ impl PgWorkRepository {
         links: AppLinks,
         edit: Edit,
         change: LinkChange,
+        source: Option<ActivitySource>,
     ) -> DomainResult<i64> {
         let (next, links) = links.apply(record, edit, change)?;
         if next.revision() != record.revision() {
             validate_save(edit, &next, "work item")?;
-            Self::save_links(tx, scope, &next, &links).await?;
+            Self::save_links(tx, scope, &next, &links, source).await?;
         }
         Ok(next.revision())
+    }
+
+    pub(super) async fn mark_taskies_change(
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        work: Uuid,
+        link: &AppLink,
+    ) -> DomainResult<()> {
+        let update = sqlx::query(
+            "UPDATE work_links SET taskies_sync_at = $1
+             WHERE owner_id = $2 AND work_id = $3 AND app = 'taskies' AND server = $4 AND remote_id = $5",
+        )
+        .bind(jiff::Timestamp::now().as_microsecond())
+        .bind(owner)
+        .bind(work)
+        .bind(link.server())
+        .bind(link.id())
+        .execute(&mut **tx)
+        .await
+        .map_err(failed)?;
+        if update.rows_affected() != 1 {
+            return Err(stale());
+        }
+        Ok(())
     }
 
     async fn save_links(
@@ -107,6 +151,7 @@ impl PgWorkRepository {
         scope: WorkScope,
         next: &Record,
         links: &AppLinks,
+        source: Option<ActivitySource>,
     ) -> DomainResult<()> {
         let owner = next.owner();
         let work = next.id();
@@ -123,6 +168,15 @@ impl PgWorkRepository {
         if result.rows_affected() != 1 {
             return Err(stale());
         }
+        let last_changes = sqlx::query_as::<_, (String, String, i64)>(
+            "SELECT server, remote_id, taskies_sync_at FROM work_links
+             WHERE owner_id = $1 AND work_id = $2 AND taskies_sync_at IS NOT NULL",
+        )
+        .bind(owner)
+        .bind(work)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(failed)?;
         // A bounded replacement compacts positions after an unlink.
         sqlx::query(CLEAR)
             .bind(owner)
@@ -133,6 +187,12 @@ impl PgWorkRepository {
         if !links.as_slice().is_empty() {
             let mut insert = QueryBuilder::<Postgres>::new(INSERT);
             insert.push_values((0_i32..).zip(links.as_slice()), |mut row, (index, link)| {
+                let last_change = last_changes.iter().find_map(|(server, id, at)| {
+                    (link.app() == milestones_core::LinkApp::Taskies
+                        && server == link.server()
+                        && id == link.id())
+                    .then_some(*at)
+                });
                 row.push_bind(owner)
                     .push_bind(scope.parent.project_id())
                     .push_bind(work)
@@ -140,7 +200,8 @@ impl PgWorkRepository {
                     .push_bind(index)
                     .push_bind(link.app().as_str())
                     .push_bind(link.server())
-                    .push_bind(link.id());
+                    .push_bind(link.id())
+                    .push_bind(last_change);
             });
             insert.build().execute(&mut **tx).await.map_err(failed)?;
         }
@@ -164,6 +225,7 @@ impl PgWorkRepository {
             .bind(kind)
             .bind(next.revision())
             .bind(at)
+            .bind(source.map(ActivitySource::as_str))
             .execute(&mut **tx)
             .await
             .map_err(activity_error)?;

@@ -179,10 +179,14 @@ test.describe("phone Board", () => {
       touchPoints: [{ x: frame.x + frame.width - 12, y: source.y }],
     });
     await expect(progress.getByRole("heading")).toBeInViewport({ ratio: 0.9 });
+    const destination = progress.locator(`[data-board-card="${companion.id}"]`);
+    const target = await destination.boundingBox();
+    if (!target) throw new Error("Missing destination card");
     await session.send("Input.dispatchTouchEvent", {
       type: "touchMove",
-      touchPoints: [await center(progress.getByRole("heading"))],
+      touchPoints: [{ x: target.x + target.width / 2, y: target.y + target.height / 4 }],
     });
+    await expect(destination).toHaveAttribute("data-before", "true");
     await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await expect(progress.getByRole("button", { name: task.title, exact: true })).toBeInViewport();
     await expect(dialog).toHaveCount(0);

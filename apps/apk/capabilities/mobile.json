@@ -35,6 +35,7 @@
     "reader:allow-backup-save",
     "reader:allow-backup-preview",
     "reader:allow-backup-merge",
+    "reader:allow-backup-replace",
     "reader:allow-backup-discard",
     "reader:allow-bind",
     "reader:allow-watch",
@@ -42,6 +43,8 @@
     "reader:allow-ai-provider",
     "reader:allow-ai-chat",
     "reader:allow-ai-goal-chat",
+    "reader:allow-ai-task-chat",
+    "reader:allow-ai-view-chat",
     "reader:allow-ai-cancel",
     "reader:allow-logout"
   ],

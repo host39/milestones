@@ -49,11 +49,22 @@ struct Recurrence {
 
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+struct TaskiesChange {
+    server: String,
+    id: String,
+    #[schema(format = DateTime)]
+    accepted_at: String,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 struct LinkList {
     items: Vec<AppLinkDto>,
     total: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     taskies_recurrence: Vec<Recurrence>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    taskies_last_changes: Vec<TaskiesChange>,
 }
 
 async fn list(
@@ -63,6 +74,17 @@ async fn list(
 ) -> Result<impl IntoResponse, HttpError> {
     let (revision, links) = state.work.links(caller.user_id, scope).await?;
     let items = links.as_slice().iter().map(dto).collect::<Vec<_>>();
+    let taskies_last_changes = state
+        .taskies
+        .last_changes(caller.user_id, scope.item_id, revision)
+        .await?
+        .into_iter()
+        .map(|(server, id, accepted_at)| TaskiesChange {
+            server,
+            id,
+            accepted_at: accepted_at.to_string(),
+        })
+        .collect();
     let taskies_recurrence = state
         .taskies
         .recurrence_summaries(caller.user_id, scope.item_id)
@@ -87,6 +109,7 @@ async fn list(
             total: items.len(),
             items,
             taskies_recurrence,
+            taskies_last_changes,
         }),
     ))
 }

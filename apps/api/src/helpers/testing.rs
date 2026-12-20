@@ -33,6 +33,7 @@ pub fn config() -> AppConfig {
         auto_migrate: false,
         taskies_links_enabled: false,
         taskies_reference_writes_enabled: false,
+        taskies_task_creates_enabled: false,
         db: DbConfig {
             host: "127.0.0.1".to_owned(),
             port: 1,

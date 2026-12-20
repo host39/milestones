@@ -3010,3 +3010,129 @@ test("Android assistant task draft saves only after review in Quick Add", async 
   await expect(editor).toHaveCount(0);
   expect(writes).toEqual([{ origin, owner, project: project.id, title: "Pack waterproof boots" }]);
 });
+
+test("Android shares a task through its fixed command after explicit consent", async ({ page }) => {
+  const provider = {
+    provider: "openai-compatible",
+    model: "milestone-model",
+    destination: "https://assistant.example.com/v1",
+  };
+  const sent: { name: string; args: object }[] = [];
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        return { items: [task], total: 1 };
+      case "plugin:reader|task":
+        return details(task);
+      case "plugin:reader|ai_provider":
+        return { data: provider };
+      case "plugin:reader|ai_chat":
+      case "plugin:reader|ai_task_chat":
+        sent.push({ name, args });
+        return {
+          frames: 'event: text\ndata: {"text":"Summary ready."}\n\nevent: done\ndata: {}\n\n',
+        };
+      default:
+        return {};
+    }
+  });
+  const { dialog: taskDialog } = await openEditor(page);
+  await taskDialog.getByRole("button", { name: "Ask AI" }).click();
+  const dialog = page.getByRole("dialog", { name: "Ask AI" });
+  await expect(dialog.getByText(/saved title, status, start date, and due date/)).toBeVisible();
+  const prompt = "Summarize the task.";
+  await dialog.getByLabel("Prompt").fill(prompt);
+  expect(sent).toEqual([]);
+  await dialog.getByRole("button", { name: "Send With Task" }).click();
+  await expect(dialog.getByRole("region", { name: "Response" })).toHaveText("Summary ready.");
+  expect(sent).toEqual([
+    {
+      name: "plugin:reader|ai_task_chat",
+      args: {
+        origin,
+        owner,
+        id: expect.any(String),
+        destination: provider.destination,
+        model: provider.model,
+        sendPrompt: true,
+        prompt,
+        projectId: project.id,
+        taskId: task.id,
+        sendTaskData: true,
+      },
+    },
+  ]);
+});
+
+test("Android shares a loaded saved view through its fixed command after explicit consent", async ({
+  page,
+}) => {
+  const provider = {
+    provider: "openai-compatible",
+    model: "milestone-model",
+    destination: "https://assistant.example.com/v1",
+  };
+  const sent: { name: string; args: object }[] = [];
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        return { items: [task], total: 1 };
+      case "plugin:reader|tables":
+        return { items: [{ id: savedTable.id, projectId: project.id, title: savedTable.title }] };
+      case "plugin:reader|table":
+        return { view: savedTable, items: [tableTask], total: 1 };
+      case "plugin:reader|ai_provider":
+        return { data: provider };
+      case "plugin:reader|ai_chat":
+      case "plugin:reader|ai_view_chat":
+        sent.push({ name, args });
+        return {
+          frames: 'event: text\ndata: {"text":"Summary ready."}\n\nevent: done\ndata: {}\n\n',
+        };
+      default:
+        return {};
+    }
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: /Lisbon/ }).click();
+  const ask = page.getByRole("button", { name: "Ask AI" });
+  const dialog = page.getByRole("dialog", { name: "Ask AI" });
+  await ask.click();
+  await expect(dialog.getByRole("button", { name: "Send With View" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Close Ask AI" }).click();
+  await page.getByRole("button", { name: "Tables", exact: true }).click();
+  await page.getByRole("button", { name: savedTable.title, exact: true }).click();
+  await ask.click();
+  await expect(dialog.getByText(/High Priority’s title, layout, and saved filter/)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Send With Project" })).toBeVisible();
+  const prompt = "Summarize the saved view.";
+  await dialog.getByLabel("Prompt").fill(prompt);
+  expect(sent).toEqual([]);
+  await dialog.getByRole("button", { name: "Send With View" }).click();
+  await expect(dialog.getByRole("region", { name: "Response" })).toHaveText("Summary ready.");
+  expect(sent).toEqual([
+    {
+      name: "plugin:reader|ai_view_chat",
+      args: {
+        origin,
+        owner,
+        id: expect.any(String),
+        destination: provider.destination,
+        model: provider.model,
+        sendPrompt: true,
+        prompt,
+        projectId: project.id,
+        viewId: savedTable.id,
+        sendViewData: true,
+      },
+    },
+  ]);
+});

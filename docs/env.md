@@ -26,6 +26,7 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `HABITS_WEB_ORIGIN` | No | same as `HABITS_API_ORIGIN` | Exact HTTPS origin of the Habits web app for habit links |
 | `AUTO_MIGRATE` | No | `true` | Apply pending PostgreSQL migrations before listening. Set `false` to require an up-to-date database and migrate manually |
 | `TASKIES_REFERENCE_WRITES_ENABLED` | No | `false` | With Taskies links enabled, accept exact-sequence reciprocal references, one-off completion updates and recurring summaries on selected tasks and subtasks |
+| `TASKIES_TASK_CREATES_ENABLED` | No | `false` | With Taskies links and reference writes enabled, allow creating one explicitly selected Taskies task in the caller's chosen Milestones project |
 | `TASKIES_LINKS_ENABLED` | No | `false` | Enable the read-only Taskies planning projection. Requests use a bearer session and `X-Taskies-Link: 1` |
 | `DB_HOST` | Yes | none | Postgres host |
 | `DB_PORT` | Yes | none | Postgres port |
@@ -72,7 +73,7 @@ services:
       - ./private/milestones-ai.json:/run/secrets/milestones-ai.json:ro
 ```
 
-Each signed-in user can send one prompt at a time through the assistant UI using the configured provider. The client displays the destination and sends the confirmed prompt. On a project page, **Send With Project** also sends the project title, status, progress counts, and up to ten top-level task titles and statuses. On a goal page, **Send With Goal** shares the goal title and counts of open, in-progress, and completed unarchived projects. **Send Prompt** sends only the text. The configured key and provider usage are shared by the instance. Use a dedicated provider credential with a provider-side budget.
+Each signed-in user can send one prompt at a time through the assistant UI using the configured provider. The client displays the destination and sends the confirmed prompt. On a project page, **Send With Project** also sends the project title, status, progress counts, and up to ten top-level task titles and statuses. On a goal page, **Send With Goal** shares the goal title and counts of open, in-progress, and completed unarchived projects. In task details, **Send With Task** shares the current task’s saved title, status, start date, and due date. **Send With View** shares the view title, layout, and saved filter. Temporary filters stay in Milestones. **Send Prompt** sends only the text. The configured key and provider usage are shared by the instance. Use a dedicated provider credential with a provider-side budget.
 
 ## Attachment Storage
 

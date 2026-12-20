@@ -2,6 +2,8 @@ import {
   type ProviderChatRequest,
   type ProviderDto,
   providerChatRequestSchema,
+  type TaskDto,
+  type ViewDto,
 } from "@milestones/contracts";
 import { type AssistantAccess, type ChatContext, changed } from "@web/assistant/api";
 import {
@@ -17,6 +19,8 @@ import { type SubmitEvent, useEffect, useState } from "react";
 
 export type AssistantProject = { id: string; title: string };
 type PlanningContext = ChatContext & { title: string };
+type AssistantTask = Pick<TaskDto, "id" | "title" | "projectId" | "parentTaskId">;
+export type AssistantView = Pick<ViewDto, "id" | "projectId" | "title">;
 type FilterReview = { viewId: string; apply: (id: string, query: string) => boolean };
 const draftActions = {
   draftTask: {
@@ -40,13 +44,47 @@ const disclosures = {
     label: "Send With Goal",
     data: "title and counts of open, in-progress, and completed unarchived projects",
   },
+  task: {
+    label: "Send With Task",
+    data: "saved title, status, start date, and due date",
+  },
+  view: {
+    label: "Send With View",
+    data: "title, layout, and saved filter",
+  },
 };
+
+function planningContexts(
+  project?: AssistantProject,
+  goal?: AssistantProject,
+  task?: AssistantTask,
+  view?: AssistantView
+): PlanningContext[] {
+  if (task) {
+    const { id, title, projectId, parentTaskId } = task;
+    return [{ kind: "task", id, title, projectId, parentTaskId }];
+  }
+  const contexts: PlanningContext[] = [];
+  if (project) contexts.push({ kind: "project", id: project.id, title: project.title });
+  else if (goal) contexts.push({ kind: "goal", id: goal.id, title: goal.title });
+  if (view && project?.id === view.projectId) {
+    const { id, title, projectId } = view;
+    contexts.push({ kind: "view", id, title, projectId });
+  }
+  return contexts;
+}
+
+function contextKey(contexts: PlanningContext[], viewId?: string) {
+  return JSON.stringify([viewId, ...contexts.map(({ title, ...identity }) => identity)]);
+}
 
 export function Assistant({
   access,
   enabled,
   project,
   goal,
+  task,
+  view,
   reviewTask,
   reviewFilter,
 }: {
@@ -54,6 +92,8 @@ export function Assistant({
   enabled: boolean;
   project?: AssistantProject;
   goal?: AssistantProject;
+  task?: AssistantTask;
+  view?: AssistantView;
   reviewTask?: (projectId: string, title: string) => boolean;
   reviewFilter?: FilterReview;
 }) {
@@ -75,11 +115,7 @@ export function Assistant({
 
   if (!provider || !enabled) return null;
 
-  const context: PlanningContext | undefined = project
-    ? { kind: "project", id: project.id, title: project.title }
-    : goal
-      ? { kind: "goal", id: goal.id, title: goal.title }
-      : undefined;
+  const contexts = planningContexts(project, goal, task, view);
 
   function applyQuery(query: string) {
     if (!reviewFilter?.apply(reviewFilter.viewId, query)) return false;
@@ -93,11 +129,11 @@ export function Assistant({
       </button>
       {open && (
         <Chat
-          key={JSON.stringify([context?.kind, context?.id, reviewFilter?.viewId])}
+          key={contextKey(contexts, reviewFilter?.viewId)}
           applyFilter={reviewFilter ? applyQuery : undefined}
           provider={provider}
           send={access.send}
-          context={context}
+          contexts={contexts}
           review={
             project && reviewTask
               ? (title) => {
@@ -117,14 +153,14 @@ export function Assistant({
 function Chat({
   provider,
   send,
-  context,
+  contexts,
   close,
   review,
   applyFilter,
 }: {
   provider: ProviderDto;
   send: AssistantAccess["send"];
-  context?: PlanningContext;
+  contexts: PlanningContext[];
   close: () => void;
   review?: (title: string) => boolean;
   applyFilter?: (query: string) => boolean;
@@ -153,7 +189,11 @@ function Chat({
       setError("Enter a prompt of up to 4,096 bytes without control characters.");
       return;
     }
-    await perform(parsed.data, draft, action === "shareContext" ? context : undefined);
+    await perform(
+      parsed.data,
+      draft,
+      contexts.find((context) => context.kind === action)
+    );
   }
 
   async function perform(
@@ -210,7 +250,9 @@ function Chat({
             onChange={(event) => setPrompt(event.currentTarget.value)}
           />
         </label>
-        {context && <ContextNotice context={context} />}
+        {contexts.map((context) => (
+          <ContextNotice key={context.kind} context={context} />
+        ))}
         {review && <p>Draft Task Title sends your prompt and asks for one task title in JSON.</p>}
         {applyFilter && <p>Draft Filter sends your prompt and examples from the filter syntax.</p>}
         {proposal?.action === "draftTask" && (
@@ -282,16 +324,17 @@ function Chat({
               Draft Filter
             </button>
           )}
-          {context && (
+          {contexts.map((context) => (
             <button
+              key={context.kind}
               type="submit"
-              name="shareContext"
+              name={context.kind}
               className="control"
               disabled={sending || !prompt.trim()}
             >
               {disclosures[context.kind].label}
             </button>
-          )}
+          ))}
         </div>
       </form>
     </Modal>
@@ -303,6 +346,7 @@ function ContextNotice({ context }: { context: PlanningContext }) {
   return (
     <p>
       {label} also shares {context.title}’s {data} with this provider.
+      {context.kind === "view" && " Temporary filters stay in Milestones."}
     </p>
   );
 }

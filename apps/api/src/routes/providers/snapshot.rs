@@ -1,10 +1,12 @@
-use milestones_core::DomainError;
+use milestones_core::{DomainError, WorkScope};
 use milestones_middleware::HttpError;
 use milestones_tools::{Invocation, ReadError, ReadResult, ReadTool, ReadTools};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::config::AppState;
+use crate::routes::tasks::status_dto;
+use crate::routes::views::layout_dto;
 
 pub(super) async fn project_snapshot(
     state: &AppState,
@@ -73,5 +75,35 @@ pub(super) async fn goal_snapshot(
             "inProgress":counts.in_progress,
             "completed":counts.completed,
         },
+    }))
+}
+
+pub(super) async fn task_snapshot(
+    state: &AppState,
+    owner: Uuid,
+    scope: WorkScope,
+) -> Result<Value, HttpError> {
+    let task = state.work.get(owner, scope.parent, scope.item_id).await?;
+    let fields = task.fields();
+    let schedule = &fields.details.schedule;
+    Ok(json!({
+        "title":fields.title,
+        "status":status_dto(task.status()),
+        "start":schedule.start().map(|date| date.to_string()),
+        "end":schedule.end().map(|date| date.to_string()),
+    }))
+}
+
+pub(super) async fn view_snapshot(
+    state: &AppState,
+    owner: Uuid,
+    project_id: Uuid,
+    view_id: Uuid,
+) -> Result<Value, HttpError> {
+    let view = state.views.get(owner, project_id, view_id).await?;
+    Ok(json!({
+        "title":view.title(),
+        "layout":layout_dto(view.layout()),
+        "filter":view.filter(),
     }))
 }

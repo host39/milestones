@@ -5,6 +5,8 @@ import {
   providerGoalChatRequestSchema,
   providerProjectChatRequestSchema,
   providerSchema,
+  providerTaskChatRequestSchema,
+  providerViewChatRequestSchema,
 } from "@milestones/contracts";
 import { browserFetch } from "@web/api/browser";
 import { z } from "zod";
@@ -13,7 +15,10 @@ export const providerResponse = detailsResponseSchema(providerSchema.nullable())
 export const chatPath = "/v1/ai/chat";
 export const providerPath = "/v1/ai/provider";
 
-export type ChatContext = { kind: "project" | "goal"; id: string };
+export type ChatContext =
+  | { kind: "project" | "goal"; id: string }
+  | { kind: "view"; id: string; projectId: string }
+  | { kind: "task"; id: string; projectId: string; parentTaskId: string | null };
 
 export type AssistantAccess = {
   load: (signal: AbortSignal) => Promise<ProviderDto | null>;
@@ -71,6 +76,22 @@ function request(turn: ProviderChatRequest, context?: ChatContext) {
         path: `/v1/ai/goals/${encodeURIComponent(context.id)}/chat`,
         body: providerGoalChatRequestSchema.parse({ turn, sendGoalData: true }),
       };
+    case "view":
+      return {
+        path: `/v1/ai/projects/${encodeURIComponent(context.projectId)}/views/${encodeURIComponent(context.id)}/chat`,
+        body: providerViewChatRequestSchema.parse({ turn, sendViewData: true }),
+      };
+    case "task": {
+      const project = encodeURIComponent(context.projectId);
+      const task = encodeURIComponent(context.id);
+      const item = context.parentTaskId
+        ? `${encodeURIComponent(context.parentTaskId)}/subtasks/${task}`
+        : task;
+      return {
+        path: `/v1/ai/projects/${project}/tasks/${item}/chat`,
+        body: providerTaskChatRequestSchema.parse({ turn, sendTaskData: true }),
+      };
+    }
     default:
       return { path: chatPath, body: turn };
   }

@@ -84,28 +84,41 @@ export function TaskAppLinks(props: Props) {
             </div>
           )}
           <ul aria-label="Linked Taskies Tasks">
-            {taskies.map((link) => (
-              <li key={JSON.stringify([link.server, link.id])} className="form-actions">
-                {online && (
-                  <a
+            {taskies.map((link) => {
+              const change = snapshot?.taskiesLastChanges?.find(
+                ({ server, id }) => server === link.server && id === link.id
+              );
+              return (
+                <li key={JSON.stringify([link.server, link.id])} className="form-actions">
+                  {!stale && change && (
+                    <span>
+                      Last accepted Taskies change{" "}
+                      <time dateTime={change.acceptedAt}>
+                        {new Date(change.acceptedAt).toLocaleString()}
+                      </time>
+                    </span>
+                  )}
+                  {online && (
+                    <a
+                      className="control"
+                      href={taskiesPage(link)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Open in Taskies
+                    </a>
+                  )}
+                  <button
+                    type="button"
                     className="control"
-                    href={taskiesPage(link)}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                    disabled={locked || stale || !online}
+                    onClick={() => void save(link, "unlink")}
                   >
-                    Open in Taskies
-                  </a>
-                )}
-                <button
-                  type="button"
-                  className="control"
-                  disabled={locked || stale || !online}
-                  onClick={() => void save(link, "unlink")}
-                >
-                  Unlink Taskies
-                </button>
-              </li>
-            ))}
+                    Unlink Taskies
+                  </button>
+                </li>
+              );
+            })}
           </ul>
           {!stale &&
             snapshot?.taskiesRecurrence?.map((summary) => (

@@ -41,7 +41,12 @@ const progress = {
   download: "Downloading backup…",
   import: "Checking backup…",
   merge: "Merging backup…",
+  replace: "Replacing planning data…",
 };
+function isRestore(action?: keyof typeof progress) {
+  return action === "merge" || action === "replace";
+}
+
 const uncertain = "Couldn’t confirm the import. Check your workspace before trying again.";
 
 function failure(error: unknown) {
@@ -54,6 +59,8 @@ function failure(error: unknown) {
         return "The password is incorrect or the encrypted backup is damaged.";
       case "BACKUP_IN_PROGRESS":
         return "Another backup is running. Try again later.";
+      case "BACKUP_REPLACE_CONFLICT":
+        return "The workspace or backup changed, or records conflict. Preview the backup again.";
       case "BACKUP_CONFLICT":
         return "This backup overlaps existing records. Nothing was imported.";
       case "UNSUPPORTED_BACKUP_VERSION":
@@ -96,7 +103,7 @@ export function Backup({
   useLayoutEffect(() => {
     function interrupted() {
       if (!active.current) return;
-      stop(pending === "merge" ? uncertain : "Backup interrupted. Try again when connected.");
+      stop(isRestore(pending) ? uncertain : "Backup interrupted. Try again when connected.");
     }
     function visibility() {
       if (!document.hidden) return;
@@ -118,7 +125,7 @@ export function Backup({
   useLayoutEffect(() => () => active.current?.abort(), []);
 
   function dismiss() {
-    if (pending === "merge") {
+    if (isRestore(pending)) {
       stop(uncertain);
       refresh();
     } else close();
@@ -155,6 +162,7 @@ export function Backup({
     execute: (signal: AbortSignal) => Promise<Step>
   ) {
     if (active.current || !connected()) return;
+    const importing = isRestore(action);
     const controller = new AbortController();
     active.current = controller;
     setPending(action);
@@ -165,9 +173,9 @@ export function Backup({
       signal.throwIfAborted();
       if (!connected()) throw new Error("Connection changed");
       setStep(result);
-      if (action === "merge") refresh();
+      if (importing) refresh();
     } catch (reason) {
-      if (!controller.signal.aborted) failed(reason, action === "merge");
+      if (!controller.signal.aborted) failed(reason, importing);
     } finally {
       if (active.current === controller) {
         controller.abort();
@@ -220,12 +228,13 @@ export function Backup({
           <Preview
             counts={step.counts}
             destination={`@${username}`}
-            merge={() =>
-              run("merge", async (signal) => {
-                const counts = await uploadBackup({ owner, signal }, "merge", step.archive);
-                if (JSON.stringify(counts) !== JSON.stringify(step.counts))
-                  throw new Error("Unexpected merge result");
-                return { kind: "done", message: "Backup merged." };
+            restore={(action) =>
+              run(action, async (signal) => {
+                await uploadBackup({ owner, signal }, action, step.archive, step.counts);
+                return {
+                  kind: "done",
+                  message: action === "replace" ? "Planning data replaced." : "Backup merged.",
+                };
               })
             }
           />
@@ -246,7 +255,7 @@ export function Backup({
   }
 
   const finished = step.kind === "done" || step.kind === "stopped";
-  const waiting = pending === "merge" || pending === "export";
+  const waiting = isRestore(pending) || pending === "export";
   return (
     <Modal
       title={mode === "export" ? "Download Backup" : "Import Backup"}
@@ -259,6 +268,7 @@ export function Backup({
           <p role="status">
             {progress[pending]}
             {pending === "merge" && " Stopping won’t undo a merge."}
+            {pending === "replace" && " Stopping won’t undo a replacement."}
           </p>
         )}
         <div className="backup-step" hidden={Boolean(pending)}>

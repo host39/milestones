@@ -13,7 +13,7 @@ mod task;
 mod view;
 mod wip;
 
-pub use crate::domains::hierarchy::entities::activity::{Activity, ActivityAction};
+pub use crate::domains::hierarchy::entities::activity::{Activity, ActivityAction, ActivitySource};
 pub use crate::domains::hierarchy::entities::conversion::{
     CapturedTasks, FieldConversion, MAX_CONVERSION_VALUES,
 };

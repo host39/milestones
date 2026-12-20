@@ -1,6 +1,6 @@
 import { type Account, androidAssistant } from "@web/android/api";
 import { Backup } from "@web/android/backup";
-import { Assistant, type AssistantProject } from "@web/assistant/panel";
+import { Assistant, type AssistantProject, type AssistantView } from "@web/assistant/panel";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { readAppearance, saveAppearance, useAppearance } from "@web/planning/appearance";
 import { Modal } from "@web/workspace/controls";
@@ -35,6 +35,7 @@ export function ReaderShell({
   online,
   project,
   goal,
+  view,
   reviewTask,
   refresh,
   recheck,
@@ -47,6 +48,7 @@ export function ReaderShell({
   online: boolean;
   project?: AssistantProject;
   goal?: AssistantProject;
+  view?: AssistantView;
   reviewTask?: (projectId: string, title: string) => boolean;
   refresh: () => void;
   recheck: () => void;
@@ -93,6 +95,7 @@ export function ReaderShell({
               access={assistant}
               enabled={online}
               project={project}
+              view={view}
               goal={goal?.id === "unassigned" ? undefined : goal}
               reviewTask={reviewTask}
             />

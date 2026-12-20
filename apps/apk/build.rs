@@ -29,6 +29,7 @@ fn main() {
         "backup_save",
         "backup_preview",
         "backup_merge",
+        "backup_replace",
         "backup_discard",
         "bind",
         "watch",
@@ -36,6 +37,8 @@ fn main() {
         "ai_provider",
         "ai_chat",
         "ai_goal_chat",
+        "ai_task_chat",
+        "ai_view_chat",
         "ai_cancel",
         "logout",
     ]);

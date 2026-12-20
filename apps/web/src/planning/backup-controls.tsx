@@ -188,12 +188,14 @@ export function Download({
 export function Preview({
   counts,
   destination,
-  merge,
+  restore,
 }: {
   counts: BackupPreviewDto;
   destination: string;
-  merge: () => void;
+  restore: (action: "merge" | "replace") => void;
 }) {
+  const [replace, setReplace] = useState(false);
+  const [confirmation, setConfirmation] = useState("");
   return (
     <>
       <h3>Backup Preview</h3>
@@ -205,13 +207,56 @@ export function Preview({
           </div>
         ))}
       </dl>
-      <p>
-        Merge into {destination}? Existing records stay unchanged. Any record overlap stops the
-        entire import.
-      </p>
-      <button type="button" className="primary" onClick={merge}>
-        Merge Backup
-      </button>
+      {counts.replacementToken ? (
+        <label>
+          <input
+            type="checkbox"
+            checked={replace}
+            onChange={(event) => {
+              setReplace(event.target.checked);
+              setConfirmation("");
+            }}
+          />
+          Replace All Planning Data
+        </label>
+      ) : (
+        <p>Replacement requires a full account backup with attachments.</p>
+      )}
+      {replace ? (
+        <>
+          <p role="alert">
+            This permanently replaces all projects, tasks, history and attachments for {destination}
+            . Project sharing and progress samples will be cleared. Your account and credentials
+            stay unchanged.
+          </p>
+          <label>
+            Type REPLACE to confirm
+            <input
+              autoComplete="off"
+              value={confirmation}
+              onChange={(event) => setConfirmation(event.target.value)}
+            />
+          </label>
+          <button
+            type="button"
+            className="primary"
+            disabled={confirmation !== "REPLACE"}
+            onClick={() => restore("replace")}
+          >
+            Replace Planning Data
+          </button>
+        </>
+      ) : (
+        <>
+          <p>
+            Merge into {destination}? Existing records stay unchanged. Any record overlap stops the
+            entire import.
+          </p>
+          <button type="button" className="primary" onClick={() => restore("merge")}>
+            Merge Backup
+          </button>
+        </>
+      )}
     </>
   );
 }

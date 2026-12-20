@@ -210,6 +210,11 @@ async fn taskies_reference_writes_keep_exact_sequences_and_native_data(pool: PgP
     assert_eq!(accepted.id, task);
     assert!(update.page.more && accepted.sequence > update.page.cursor);
     assert!(update.page.records.iter().all(|row| row.id != task));
+    let last = repo.last_changes(owner, task, 2).await?;
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].1, "task-1");
+    assert!(repo.last_changes(other, task, 2).await?.is_empty());
+    assert!(repo.last_changes(owner, task, 1).await?.is_empty());
 
     let scoped = repo.pull_task(owner, 0, task).await?;
     assert_eq!(scoped.records.len(), 1);
@@ -247,6 +252,7 @@ async fn taskies_reference_writes_keep_exact_sequences_and_native_data(pool: PgP
     assert_eq!(winner.sequence, accepted.sequence);
     assert_eq!(winner.data().unwrap()["links"][1], reference);
     assert!(stale.accepted.is_empty());
+    assert_eq!(repo.last_changes(owner, task, 2).await?, last);
 
     // Removal preserves the unrelated Habits reference and assignment data.
     let unlinked = repo
@@ -260,6 +266,7 @@ async fn taskies_reference_writes_keep_exact_sequences_and_native_data(pool: PgP
     assert_eq!(unlinked.accepted.len(), 1);
     assert!(unlinked.page.records.is_empty());
     assert_eq!(unlinked.page.cursor, unlinked.accepted[0].sequence);
+    assert!(repo.last_changes(owner, task, 3).await?.is_empty());
 
     query("UPDATE records SET revision=revision+1, deleted_at=updated_at WHERE id=$1")
         .bind(task)
@@ -386,6 +393,9 @@ async fn taskies_completion_uses_exact_base_and_native_status_activity(pool: PgP
         ("Reserved title", 8.0, "done")
     );
     assert!(actual.data().unwrap()["completedAt"].as_i64().is_some());
+    let last = repo.last_changes(owner, task, 2).await?;
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].1, "task-42");
 
     let duplicate = repo
         .push_references(
@@ -399,6 +409,7 @@ async fn taskies_completion_uses_exact_base_and_native_status_activity(pool: PgP
         matches!(duplicate.rejected.as_slice(), [Rejected::Conflict(current)] if current.sequence == actual.sequence)
     );
     assert!(duplicate.accepted.is_empty());
+    assert_eq!(repo.last_changes(owner, task, 2).await?, last);
 
     let mut open = actual.data().unwrap();
     open["completedAt"] = JsonValue::Null;
@@ -419,13 +430,14 @@ async fn taskies_completion_uses_exact_base_and_native_status_activity(pool: PgP
             .await?;
     assert_eq!(status, "todo");
     let status_changes: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM record_activity WHERE owner_id = $1 AND record_id = $2 AND status",
+        "SELECT count(*) FROM record_activity WHERE owner_id = $1 AND record_id = $2 AND status AND source = 'taskies'",
     )
     .bind(owner)
     .bind(task)
     .fetch_one(&pool)
     .await?;
     assert_eq!(status_changes, 2);
+    assert_eq!(repo.last_changes(owner, task, 3).await?.len(), 1);
     Ok(())
 }
 
@@ -489,10 +501,13 @@ async fn taskies_recurrence_keeps_one_correctable_summary(pool: PgPool) -> TestR
     assert!(seq > row.sequence);
     let current = repo.pull_task(owner, 0, task).await?;
     let current = &current.records[0];
+    let last = repo.last_changes(owner, task, 2).await?;
+    assert_eq!(last.len(), 1);
     let duplicate = repo
         .push_references(owner, 0, vec![change(current, 1, 1)], Some(task))
         .await?;
     assert_eq!(duplicate.accepted[0].sequence, seq);
+    assert_eq!(repo.last_changes(owner, task, 2).await?, last);
     let stale = repo
         .push_references(owner, 0, vec![change(row, 2, 0)], Some(task))
         .await?;
@@ -501,15 +516,19 @@ async fn taskies_recurrence_keeps_one_correctable_summary(pool: PgPool) -> TestR
         .push_references(owner, 0, vec![change(current, 2, 0)], Some(task))
         .await?;
     assert!(correction.accepted[0].sequence > seq);
-    let history = sqlx::query_as::<_, (i64, bool)>(
-        "SELECT revision, links FROM record_activity
+    let history = sqlx::query_as::<_, (i64, bool, String)>(
+        "SELECT revision, links, source FROM record_activity
          WHERE owner_id = $1 AND record_id = $2 ORDER BY revision",
     )
     .bind(owner)
     .bind(task)
     .fetch_all(&pool)
     .await?;
-    assert_eq!(history, [(2, true), (3, true)]);
+    assert_eq!(
+        history,
+        [(2, true, "taskies".into()), (3, true, "taskies".into())]
+    );
+    assert_eq!(repo.last_changes(owner, task, 3).await?.len(), 1);
     let summaries = repo.recurrence_summaries(owner, task).await?;
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0].2.total, 0);
@@ -606,5 +625,125 @@ async fn taskies_paired_title_keeps_other_milestones_fields(pool: PgPool) -> Tes
     let fields = sqlx::query_as::<_, (String, String, f64)>("SELECT title, description, estimate_points FROM work_items WHERE owner_id = $1 AND id = $2")
         .bind(owner).bind(task).fetch_one(&pool).await?;
     assert_eq!(fields, ("Cycle".into(), "Keep **Markdown**".into(), 8.0));
+    let last = repo.last_changes(owner, task, 2).await?;
+    assert_eq!(last.len(), 1);
+    use milestones_core::{Edit, WorkParent, WorkRepository};
+    let parent = WorkParent::Project(project);
+    let work = milestones_database::repositories::PgWorkRepository::new(pool.clone());
+    let mut item = work.get(owner, parent, task).await?.expect("paired task");
+    let edit = Edit {
+        owner,
+        id: task,
+        expected_revision: item.record().revision(),
+        at: jiff::Timestamp::from_microsecond(item.record().updated_at().as_microsecond() + 1)?,
+    };
+    let mut fields = item.fields().clone();
+    fields.title = "Manual title".into();
+    item.update(edit, fields, item.status())?;
+    work.save(parent, edit, &item).await?;
+    assert_eq!(repo.last_changes(owner, task, 3).await?, last);
+    let history = sqlx::query_as::<_, (i64, Option<String>)>(
+        "SELECT revision, source FROM record_activity WHERE owner_id = $1 AND record_id = $2 AND title ORDER BY revision",
+    ).bind(owner).bind(task).fetch_all(&pool).await?;
+    assert_eq!(history, [(2, Some("taskies".into())), (3, None)]);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn taskies_paired_create_replays_only_the_original_live_task(pool: PgPool) -> TestResult {
+    use jiff::Timestamp;
+    use milestones_core::domains::taskies::PairedTaskCreate;
+    use milestones_core::{AppLink, DomainError, Edit, LinkApp, WorkParent, WorkRepository};
+    use milestones_database::repositories::PgWorkRepository;
+
+    let (owner, other) = owners(&pool).await?;
+    let project = record(&pool, owner, "project").await?;
+    let other_project = record(&pool, owner, "project").await?;
+    query(
+        "INSERT INTO projects (owner_id, id, title) VALUES ($1, $2, 'Selected'), ($1, $3, 'Other')",
+    )
+    .bind(owner)
+    .bind(project)
+    .bind(other_project)
+    .execute(&pool)
+    .await?;
+    let repo = PgTaskiesPull::new(pool.clone());
+    let id = Uuid::now_v7();
+    let reference = AppLink::new(
+        LinkApp::Taskies,
+        "https://taskies.example.org".into(),
+        "exercise".into(),
+    )?;
+    let draft = || PairedTaskCreate {
+        id,
+        project,
+        title: "Cycle".into(),
+        reference: reference.clone(),
+    };
+    assert!(matches!(
+        repo.create_task(other, draft()).await,
+        Err(DomainError::EntityNotFound { .. })
+    ));
+
+    let (first, replay) = tokio::join!(
+        repo.create_task(owner, draft()),
+        repo.create_task(owner, draft())
+    );
+    let first = first?;
+    let replay = replay?;
+    assert_eq!(first.id, id);
+    assert_eq!(first.sequence, replay.sequence);
+    let task = repo.pull_task(owner, 0, id).await?;
+    let Some(Fields::Task {
+        title,
+        links,
+        parent,
+        ..
+    }) = &task.records[0].fields
+    else {
+        panic!("expected a live Milestones task");
+    };
+    assert_eq!(title, "Cycle");
+    assert_eq!(links.as_slice(), std::slice::from_ref(&reference));
+    assert!(parent.is_none());
+    let history = sqlx::query_as::<_, (i64, String, Uuid, bool)>(
+        "SELECT revision, source, user_id, links FROM record_activity WHERE owner_id = $1 AND record_id = $2",
+    )
+    .bind(owner).bind(id).fetch_all(&pool).await?;
+    assert_eq!(history, [(1, "taskies".to_owned(), owner, true)]);
+    assert_eq!(repo.last_changes(owner, id, 1).await?.len(), 1);
+    let wrong = PairedTaskCreate {
+        project: other_project,
+        ..draft()
+    };
+    assert!(
+        matches!(repo.create_task(owner, wrong).await, Err(DomainError::BusinessRule { rule_code, .. }) if rule_code == "PAIRED_CREATE_CONFLICT")
+    );
+    let occupied = record(&pool, owner, "label").await?;
+    let unrelated = PairedTaskCreate {
+        id: occupied,
+        ..draft()
+    };
+    assert!(
+        matches!(repo.create_task(owner, unrelated).await, Err(DomainError::BusinessRule { rule_code, .. }) if rule_code == "PAIRED_CREATE_CONFLICT")
+    );
+
+    let work = PgWorkRepository::new(pool);
+    let (parent, mut task) = work.lookup(owner, id).await?.expect("created task");
+    assert_eq!(parent, WorkParent::Project(project));
+    let edit = Edit {
+        owner,
+        id,
+        expected_revision: task.record().revision(),
+        at: Timestamp::from_microsecond(Timestamp::now().as_microsecond())?,
+    };
+    task.delete(edit)?;
+    work.save(parent, edit, &task).await?;
+    assert!(
+        matches!(repo.create_task(owner, draft()).await, Err(DomainError::BusinessRule { rule_code, .. }) if rule_code == "PAIRED_CREATE_CONFLICT")
+    );
+    let deleted = repo.pull_task(owner, 0, id).await?;
+    assert!(deleted.records[0].fields.is_none());
     Ok(())
 }

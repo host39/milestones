@@ -81,11 +81,18 @@ final class BackupRequest {
                 .put("includeAttachments", attachments);
     }
 
+    static String replacementToken(JSONObject data) throws Exception {
+        String token = text(data, "replacementToken", 64);
+        if (!token.matches("[a-f0-9]{64}")) throw new Server.Failure("INVALID_BACKUP");
+        return token;
+    }
+
     static JSObject summary(String body) throws Exception {
         JSONObject data = new JSONObject(body).getJSONObject("data");
         String created = text(data, "createdAt", 40);
         if (number(data, "version") != 1 || !created.matches("[0-9T:.+-]+Z?")) throw new Server.Failure("RESPONSE");
         JSObject result = new JSObject().put("version", 1).put("createdAt", created);
+        if (data.has("replacementToken")) result.put("replacementToken", replacementToken(data));
         for (String key : new String[]{"projects", "goals", "tasks", "subtasks", "attachments"}) {
             long value = number(data, key);
             if (value < 0 || value > 4294967295L) throw new Server.Failure("RESPONSE");

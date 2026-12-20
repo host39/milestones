@@ -38,6 +38,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(encrypted))
         .routes(routes!(merge))
+        .routes(routes!(replace))
 }
 
 fn invalid_form() -> HttpError {
@@ -217,7 +218,7 @@ fn decrypt(
     }
 }
 
-/// Validate a binary age passphrase backup for additive restore. Nothing is imported.
+/// Validate a binary age passphrase backup for restore. Nothing is imported.
 /// Send one password and one file. Accepts scrypt work factors up to 18.
 #[utoipa::path(
     post, path = "/api/v1/backups/preview/encrypted", tag = "backups", operation_id = "previewEncryptedBackup",
@@ -245,7 +246,7 @@ async fn encrypted(
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let exporter = exporter(&state, query)?;
     let input = authenticated(exporter, request).await?;
-    preview::preflight(input, caller.user_id, state.config.attachment_max_bytes).await
+    preview::preflight(input, caller.user_id, &state).await
 }
 
 /// Add a binary age passphrase backup without replacing existing records.
@@ -279,7 +280,44 @@ async fn merge(
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let exporter = exporter(&state, query)?;
     let input = authenticated(exporter, request).await?;
-    preview::apply(exporter, &state.config, caller, peer, input).await
+    preview::apply(exporter, &state, caller, peer, input, None).await
+}
+
+/// Replace the caller's planning workspace with a full account backup including files.
+/// Preview first. Confirm the destination and type REPLACE before submitting the
+/// quoted If-Match value "REPLACE-<replacementToken>". A new edit requires a new preview.
+/// Account credentials remain unchanged. Sharing grants and progress samples are cleared.
+#[utoipa::path(
+    post, path = "/api/v1/backups/replace/encrypted", tag = "backups", operation_id = "replaceEncryptedBackup",
+    security(("bearerAuth" = [])),
+    params(("If-Match" = String, Header, description = "Quoted REPLACE- token returned by preview")),
+    request_body(content = EncryptedBackupUpload, content_type = "multipart/form-data"),
+    responses(
+        (status = 200, description = "Committed archive counts", body = DetailsResponse<BackupPreviewDto>),
+        (status = 400, description = "Invalid upload, password or archive", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 408, description = "Upload timeout", body = ErrorResponse),
+        (status = 409, description = "Stale preview or conflicting record IDs", body = ErrorResponse),
+        (status = 413, description = "Restore exceeds size limits", body = ErrorResponse),
+        (status = 415, description = "Expected multipart/form-data", body = ErrorResponse),
+        (status = 422, description = "Unsupported backup content or attachment storage limit exceeded", body = ErrorResponse),
+        (status = 429, description = "Backup processing busy", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse),
+        (status = 503, description = "Storage disabled", body = ErrorResponse)
+    )
+)]
+async fn replace(
+    State(state): State<AppState>,
+    caller: Caller,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    RawQuery(query): RawQuery,
+    request: Request,
+) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
+    let exporter = exporter(&state, query)?;
+    let confirmation = preview::confirmation(&request)?;
+    let input = authenticated(exporter, request).await?;
+    preview::apply(exporter, &state, caller, peer, input, Some(confirmation)).await
 }
 
 async fn authenticated(

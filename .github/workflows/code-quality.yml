@@ -42,12 +42,12 @@ jobs:
       - name: Test CI scope
         run: bash scripts/test-ci-skip-web.sh
 
-  # Dependency-free egress runs here even when no browser checks are needed.
+  # Keep docs-only runs on the slim runner. Chromium uses two workers on the web runner.
   lint:
     name: Lint and web
     needs: scope
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-slim
+    runs-on: ${{ needs.scope.outputs.skip_web == 'true' && 'ubuntu-slim' || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - name: Checkout
