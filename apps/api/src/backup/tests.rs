@@ -605,7 +605,7 @@ fn merge_preserves_valid_label_links_in_the_callers_scope() {
         "projectId":null, "name":"Watering", "color":65536, "description":"Notes",
         "labelLinks":[["taskies", "https://taskies.example.org", "plant-care"]]
     }]);
-    let archive = |rows| Cursor::new(package(rows, |_| {}, None));
+    let archive = |rows: &Value| Cursor::new(package(rows, |_| {}, None));
     let (_, plan) = merge::plan(archive(&rows), owner, |_, _| Ok(None)).unwrap();
     let label = &plan.data().labels[0];
     assert_eq!(label.record().owner(), owner);

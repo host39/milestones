@@ -70,6 +70,7 @@ fn preview_refuses_writes_and_requires_safe_change_revisions() {
         paired_create: None,
         paired_time: None,
         paired_label: None,
+        labels_project_id: None,
         paired_deletion_state: None,
         cursor: 0,
         push: vec![WirePush {
@@ -95,6 +96,7 @@ fn preview_refuses_writes_and_requires_safe_change_revisions() {
         paired_create: None,
         paired_time: None,
         paired_label: None,
+        labels_project_id: None,
         paired_deletion_state: None,
         cursor: 0,
         push: vec![],
