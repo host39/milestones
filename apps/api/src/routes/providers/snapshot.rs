@@ -5,8 +5,6 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::config::AppState;
-use crate::routes::tasks::status_dto;
-use crate::routes::views::layout_dto;
 
 pub(super) async fn project_snapshot(
     state: &AppState,
@@ -14,7 +12,7 @@ pub(super) async fn project_snapshot(
     project_id: Uuid,
 ) -> Result<Value, HttpError> {
     let projects = [project_id];
-    let tools = ReadTools::new(&state.projects, &state.work);
+    let tools = tools(state);
     let invocation = Invocation::ReadOnly {
         owner,
         projects: &projects,
@@ -31,13 +29,18 @@ pub(super) async fn project_snapshot(
         .dispatch(invocation, ReadTool::GetProject.name(), &project_args)
         .await
         .map_err(lookup)?;
-    let (progress, tasks) = tokio::try_join!(
+    let (progress, tasks, risk) = tokio::try_join!(
         tools.dispatch(invocation, ReadTool::GetProgress.name(), &project_args),
         tools.dispatch(invocation, ReadTool::ListTasks.name(), &tasks_args),
+        tools.dispatch(invocation, ReadTool::GetProjectRisk.name(), &project_args),
     )
     .map_err(lookup)?;
-    let (ReadResult::Project(project), ReadResult::Progress(progress), ReadResult::Tasks(tasks)) =
-        (project, progress, tasks)
+    let (
+        ReadResult::Project(project),
+        ReadResult::Progress(progress),
+        ReadResult::Tasks(tasks),
+        ReadResult::ProjectRisk(risk),
+    ) = (project, progress, tasks, risk)
     else {
         return Err(DomainError::internal(
             "ai.project.snapshot.invalid",
@@ -50,13 +53,17 @@ pub(super) async fn project_snapshot(
         .into_iter()
         .map(|task| json!({"title":task.title,"status":task.status}))
         .collect();
-    Ok(json!({
+    let mut snapshot = json!({
         "title":project.title,
         "status":project.status,
         "progress":{"done":progress.done,"total":progress.total},
         "sampledTasks":sample,
         "totalTopLevelTasks":tasks.total,
-    }))
+    });
+    if let Some(overdue) = risk.overdue_open_top_level_tasks {
+        snapshot["risk"] = json!({"overdueOpenTopLevelTasks":overdue});
+    }
+    Ok(snapshot)
 }
 
 pub(super) async fn goal_snapshot(
@@ -64,16 +71,22 @@ pub(super) async fn goal_snapshot(
     owner: Uuid,
     goal_id: Uuid,
 ) -> Result<Value, HttpError> {
-    let (goal, counts) = tokio::try_join!(
-        state.goals.get(owner, goal_id),
-        state.projects.counts(owner, goal_id),
-    )?;
+    let goal = tools(state)
+        .goal(
+            Invocation::ReadGoal {
+                owner,
+                goal: goal_id,
+            },
+            goal_id,
+        )
+        .await
+        .map_err(|error| lookup(error, "Goal", goal_id, "ai.goal.snapshot.failed"))?;
     Ok(json!({
-        "title":goal.title(),
+        "title":goal.title,
         "projectCounts":{
-            "open":counts.open,
-            "inProgress":counts.in_progress,
-            "completed":counts.completed,
+            "open":goal.project_counts.open,
+            "inProgress":goal.project_counts.in_progress,
+            "completed":goal.project_counts.completed,
         },
     }))
 }
@@ -83,14 +96,22 @@ pub(super) async fn task_snapshot(
     owner: Uuid,
     scope: WorkScope,
 ) -> Result<Value, HttpError> {
-    let task = state.work.get(owner, scope.parent, scope.item_id).await?;
-    let fields = task.fields();
-    let schedule = &fields.details.schedule;
+    let projects = [scope.parent.project_id()];
+    let task = tools(state)
+        .task(
+            Invocation::ReadOnly {
+                owner,
+                projects: &projects,
+            },
+            scope,
+        )
+        .await
+        .map_err(|error| lookup(error, "Work item", scope.item_id, "ai.task.snapshot.failed"))?;
     Ok(json!({
-        "title":fields.title,
-        "status":status_dto(task.status()),
-        "start":schedule.start().map(|date| date.to_string()),
-        "end":schedule.end().map(|date| date.to_string()),
+        "title":task.summary.title,
+        "status":task.summary.status,
+        "start":task.start,
+        "end":task.end,
     }))
 }
 
@@ -100,10 +121,34 @@ pub(super) async fn view_snapshot(
     project_id: Uuid,
     view_id: Uuid,
 ) -> Result<Value, HttpError> {
-    let view = state.views.get(owner, project_id, view_id).await?;
+    let projects = [project_id];
+    let view = tools(state)
+        .view(
+            Invocation::ReadOnly {
+                owner,
+                projects: &projects,
+            },
+            project_id,
+            view_id,
+        )
+        .await
+        .map_err(|error| lookup(error, "View", view_id, "ai.view.snapshot.failed"))?;
     Ok(json!({
-        "title":view.title(),
-        "layout":layout_dto(view.layout()),
-        "filter":view.filter(),
+        "title":view.title,
+        "layout":view.layout,
+        "filter":view.filter,
     }))
+}
+
+fn tools(state: &AppState) -> ReadTools<'_> {
+    ReadTools::new(&state.projects, &state.work, &state.goals, &state.views)
+}
+
+fn lookup(error: ReadError, entity: &str, id: Uuid, log: &'static str) -> DomainError {
+    match error {
+        ReadError::NotFound | ReadError::Forbidden => {
+            DomainError::not_found(entity, id.to_string())
+        }
+        _ => DomainError::internal(log, "Assistant summary unavailable"),
+    }
 }

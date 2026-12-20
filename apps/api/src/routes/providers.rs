@@ -1,4 +1,5 @@
 pub(super) mod chat;
+mod preferences;
 mod snapshot;
 
 use axum::Json;
@@ -14,7 +15,9 @@ use utoipa_axum::routes;
 use crate::config::AppState;
 
 pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(settings))
+    OpenApiRouter::new()
+        .routes(routes!(settings))
+        .merge(preferences::router())
 }
 
 fn invalid() -> HttpError {

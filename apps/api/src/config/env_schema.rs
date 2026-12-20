@@ -25,6 +25,7 @@ pub struct AppConfig {
     pub taskies_links_enabled: bool,
     pub taskies_reference_writes_enabled: bool,
     pub taskies_task_creates_enabled: bool,
+    pub taskies_task_deletions_enabled: bool,
     pub db: DbConfig,
 }
 
@@ -41,6 +42,8 @@ impl AppConfig {
         let taskies_reference_writes_enabled =
             parser.parse_or("TASKIES_REFERENCE_WRITES_ENABLED", false);
         let taskies_task_creates_enabled = parser.parse_or("TASKIES_TASK_CREATES_ENABLED", false);
+        let taskies_task_deletions_enabled =
+            parser.parse_or("TASKIES_TASK_DELETIONS_ENABLED", false);
         let log_level = parser.parse_or("LOG_LEVEL", LogLevel::Info);
         let cors_allowed_origins =
             parser
@@ -111,6 +114,7 @@ impl AppConfig {
             taskies_links_enabled,
             taskies_reference_writes_enabled,
             taskies_task_creates_enabled,
+            taskies_task_deletions_enabled,
             db: DbConfig::parse(env)?,
         })
     }
@@ -144,6 +148,7 @@ mod tests {
         assert!(!config.taskies_links_enabled);
         assert!(!config.taskies_reference_writes_enabled);
         assert!(!config.taskies_task_creates_enabled);
+        assert!(!config.taskies_task_deletions_enabled);
         assert_eq!(config.log_level, LogLevel::Info);
         assert!(config.cors_allowed_origins.is_empty());
         assert_eq!(config.audit_retention_days, 90);

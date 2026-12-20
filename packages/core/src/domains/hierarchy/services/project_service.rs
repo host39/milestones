@@ -163,7 +163,30 @@ impl ProjectService {
     }
 
     pub async fn counts(&self, owner: Uuid, goal_id: Uuid) -> DomainResult<ProjectCounts> {
-        self.projects.counts(owner, goal_id).await
+        self.projects.counts(owner, goal_id, false).await
+    }
+
+    pub async fn assistant_counts(&self, owner: Uuid, goal: Uuid) -> DomainResult<ProjectCounts> {
+        self.projects.counts(owner, goal, true).await
+    }
+
+    pub async fn assistant_excluded(&self, owner: Uuid, project: Uuid) -> DomainResult<bool> {
+        self.projects
+            .assistant_excluded(owner, project)
+            .await?
+            .ok_or_else(|| DomainError::not_found("Project", project.to_string()))
+    }
+
+    pub async fn set_assistant_excluded(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        excluded: bool,
+    ) -> DomainResult<bool> {
+        self.projects
+            .set_assistant_excluded(owner, project, excluded)
+            .await?
+            .ok_or_else(|| DomainError::not_found("Project", project.to_string()))
     }
 
     /// Returns None when the project has no live top-level tasks with positive estimates.

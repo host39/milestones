@@ -21,7 +21,7 @@ Use the [security policy](../../SECURITY.md) to report concerns privately. Updat
 | Database and files | The API connects to PostgreSQL with verified TLS by default outside local development. Startup applies pending migrations by default. Operators can use `AUTO_MIGRATE=false` with a separate migration role. Startup requires a reachable database with the RSAuth schema in place. Optional [attachment storage](../env.md#attachment-storage) holds private files in a locked Unix directory bound to the PostgreSQL installation identity. |
 | Backups | An account export leaves server control. Every imported archive crosses back into trusted storage, even when produced by Milestones. Operators also manage separate database and file backups. |
 | Sign-in and integrations | OIDC responses, proxy identity headers, linked records and provider responses cross administrative boundaries. Taskies devices will run sync. Milestones clients will read Habits summaries. |
-| MCP server and assistant | External tools and model proposals will enter the same service layer as the REST API. A model's output cannot grant permission. |
+| MCP server and assistant | Consented Assistant contexts use the shared read tools and the same services as the REST API. Providers receive only the fields listed in the consent notice. The server never dispatches provider output as a tool call. Remote MCP awaits scoped token support. |
 | Builds and deployment | Source and dependencies enter CI. Artifacts move to self-hosted servers and devices. The [container](../deployment-container.md) serves the API and bundled web app over HTTP behind a TLS-terminating reverse proxy. |
 
 ## Threats and Mitigations

@@ -29,10 +29,13 @@ struct Capability {
     mode: &'static str,
     reference_writes: bool,
     completion_writes: bool,
+    leaf_completion_writes: bool,
     recurrence_writes: bool,
     title_writes: bool,
     paired_task_creates: bool,
     planning_writes: bool,
+    deletion_writes: bool,
+    project_previews: bool,
 }
 
 pub fn capability_router() -> OpenApiRouter<AppState> {
@@ -58,11 +61,15 @@ async fn capability(
         app: "milestones",
         enabled: true,
         mode: "pull",
+        project_previews: true,
         reference_writes: state.config.taskies_reference_writes_enabled,
         completion_writes: state.config.taskies_reference_writes_enabled,
+        leaf_completion_writes: state.config.taskies_reference_writes_enabled,
         recurrence_writes: state.config.taskies_reference_writes_enabled,
         title_writes: state.config.taskies_reference_writes_enabled,
         planning_writes: state.config.taskies_reference_writes_enabled,
+        deletion_writes: state.config.taskies_task_deletions_enabled
+            && state.config.taskies_reference_writes_enabled,
         paired_task_creates: state.config.taskies_task_creates_enabled
             && state.config.taskies_reference_writes_enabled,
     }))
@@ -72,7 +79,9 @@ async fn capability(
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct SyncRequest {
     task_id: Option<Uuid>,
+    project_id: Option<Uuid>,
     paired_create: Option<WireCreate>,
+    paired_deletion_state: Option<DeletionTarget>,
     #[serde(default)]
     cursor: i64,
     #[serde(default)]
@@ -90,6 +99,7 @@ struct WirePush {
     completion_for: Option<ReferenceTarget>,
     title_for: Option<ReferenceTarget>,
     planning_for: Option<PlanningTarget>,
+    deletion_for: Option<ReferenceTarget>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -164,13 +174,22 @@ enum PlanningFieldName {
     Priority,
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct DeletionTarget {
+    task_id: Uuid,
+    server: String,
+    id: String,
+}
+
 impl TryFrom<WirePush> for ReferencePush {
     type Error = DomainError;
 
     fn try_from(push: WirePush) -> Result<Self, DomainError> {
         if (usize::from(push.completion_for.is_some())
             + usize::from(push.title_for.is_some())
-            + usize::from(push.planning_for.is_some()))
+            + usize::from(push.planning_for.is_some())
+            + usize::from(push.deletion_for.is_some()))
             > 1
             || push.id.is_empty()
             || push.id.len() > 200
@@ -206,6 +225,10 @@ impl TryFrom<WirePush> for ReferencePush {
                     AppLink::new(LinkApp::Taskies, target.server, target.id)
                         .map(|reference| (reference, field))
                 })
+                .transpose()?,
+            deletion_for: push
+                .deletion_for
+                .map(|target| AppLink::new(LinkApp::Taskies, target.server, target.id))
                 .transpose()?,
         })
     }
@@ -367,6 +390,45 @@ async fn pull(
         &headers,
     )?;
     let after = cursor(request.cursor)?;
+    if let Some(project) = request.project_preview()? {
+        let page = state
+            .taskies
+            .pull_project(caller.user_id, after, project, request.task_id)
+            .await?;
+        return Ok(Json(page.into()));
+    }
+    let deletion_requested = request.paired_deletion_state.is_some()
+        || request
+            .push
+            .iter()
+            .any(|change| change.deletion_for.is_some());
+    if deletion_requested
+        && !(state.config.taskies_task_deletions_enabled
+            && state.config.taskies_reference_writes_enabled)
+    {
+        return Err(HttpError::Status {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            message: "Taskies deletion sync is disabled on this server.",
+            code: "TASKIES_DELETION_DISABLED",
+        });
+    }
+    if let Some(target) = request.paired_deletion_state {
+        if after != 0
+            || !request.push.is_empty()
+            || request.task_id.is_some()
+            || request.paired_create.is_some()
+        {
+            return Err(
+                DomainError::validation("Read one paired deletion state by itself.").into(),
+            );
+        }
+        let reference = AppLink::new(LinkApp::Taskies, target.server, target.id)?;
+        let page = state
+            .taskies
+            .paired_deletion_state(caller.user_id, target.task_id, &reference)
+            .await?;
+        return Ok(Json(page.into()));
+    }
     if let Some(create) = request.paired_create {
         if !(state.config.taskies_task_creates_enabled
             && state.config.taskies_reference_writes_enabled)
@@ -426,6 +488,17 @@ fn disabled() -> HttpError {
 }
 
 impl SyncRequest {
+    fn project_preview(&self) -> Result<Option<Uuid>, DomainError> {
+        if self.project_id.is_some()
+            && (!self.push.is_empty()
+                || self.paired_create.is_some()
+                || self.paired_deletion_state.is_some())
+        {
+            return Err(DomainError::validation("A project preview is read-only."));
+        }
+        Ok(self.project_id)
+    }
+
     fn writes(self, enabled: bool) -> Result<Vec<ReferencePush>, HttpError> {
         if !enabled {
             return Err(HttpError::Status {

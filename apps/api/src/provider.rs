@@ -14,6 +14,16 @@ enum Failure {
     Timeout,
 }
 
+impl Failure {
+    fn rejection_code(&self) -> Option<&'static str> {
+        match self {
+            Self::Key => Some("PROVIDER_KEY_REJECTED"),
+            Self::Model => Some("PROVIDER_MODEL_UNAVAILABLE"),
+            _ => None,
+        }
+    }
+}
+
 impl From<Failure> for HttpError {
     fn from(error: Failure) -> Self {
         let (status, code, message) = match error {

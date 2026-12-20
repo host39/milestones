@@ -148,6 +148,42 @@ async fn failures(owner: &Client<'_>, base: &str, listener: &TcpListener) {
     }
 }
 
+async fn rejected_settings(owner: &Client<'_>, base: &str, listener: &TcpListener) {
+    for (status, upstream, expected) in [
+        (
+            "401 Unauthorized",
+            "invalid_api_key",
+            "PROVIDER_KEY_REJECTED",
+        ),
+        ("403 Forbidden", "access_denied", "PROVIDER_KEY_REJECTED"),
+        (
+            "404 Not Found",
+            "model_not_found",
+            "PROVIDER_MODEL_UNAVAILABLE",
+        ),
+        (
+            "400 Bad Request",
+            "model_not_found",
+            "PROVIDER_MODEL_UNAVAILABLE",
+        ),
+        ("400 Bad Request", "other", "PROVIDER_STREAM_FAILED"),
+    ] {
+        let error = json!({"error":{"code":upstream,"message":SECRET}}).to_string();
+        let (body, mut io) = turn(owner, base, listener).await;
+        let reply = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{error}",
+            error.len()
+        );
+        io.write_all(reply.as_bytes()).await.unwrap();
+        io.shutdown().await.unwrap();
+        let frames = body.collect().await.unwrap().to_bytes();
+        assert_eq!(
+            &frames[..],
+            format!("event: error\ndata: {{\"code\":\"{expected}\"}}\n\n").as_bytes()
+        );
+    }
+}
+
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn isolated_prompt_streams_and_cancels_without_replay(pool: DbPool) {
@@ -188,6 +224,7 @@ async fn isolated_prompt_streams_and_cancels_without_replay(pool: DbPool) {
     timeout(Duration::from_secs(10), async {
         streaming(&owner, &base, &listener).await;
         failures(&owner, &base, &listener).await;
+        rejected_settings(&owner, &base, &listener).await;
     })
     .await
     .unwrap();
@@ -230,6 +267,30 @@ async fn logout_during_prompt_upload_prevents_provider_connection(pool: DbPool) 
     unauthorized(&owner.get(SETTINGS).await);
 }
 
+async fn set_excluded(owner: &Client<'_>, project: &str, excluded: bool) {
+    let path = format!("/api/v1/ai/projects/{project}/privacy");
+    let response = owner
+        .write("PUT", &path, None, json!({"excluded":excluded}))
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.body, json!({"data":{"excluded":excluded}}));
+    let saved = owner.get(&path).await;
+    assert_eq!(saved.headers[CACHE_CONTROL], "private, no-store");
+    assert_eq!(saved.body, response.body);
+}
+
+async fn excluded_turn(owner: &Client<'_>, path: &str, consent: Value, listener: &TcpListener) {
+    tokio::select! {
+        biased;
+        _ = listener.accept() => panic!("an excluded project reached the provider"),
+        reply = timeout(Duration::from_secs(5), owner.write("POST", path, None, consent)) => {
+            let reply = reply.unwrap();
+            assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(reply.body["code"], "PROJECT_ASSISTANT_EXCLUDED");
+        }
+    }
+}
+
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn project_chat_requires_owner_and_consent_and_sends_only_the_summary(pool: DbPool) {
@@ -265,7 +326,7 @@ async fn project_chat_requires_owner_and_consent_and_sends_only_the_summary(pool
                 &tasks,
                 Some(created.headers[ETAG].to_str().unwrap()),
                 json!({
-                    "title":task_title, "description":"Never share this task description"
+                    "title":task_title, "description":"Never share this task description", "end":"2001-01-01"
                 })
             )
             .await
@@ -293,6 +354,23 @@ async fn project_chat_requires_owner_and_consent_and_sends_only_the_summary(pool
         }
     }
 
+    let privacy = format!("/api/v1/ai/projects/{project}/privacy");
+    assert_eq!(
+        owner.get(&privacy).await.body,
+        json!({"data":{"excluded":false}})
+    );
+    assert_eq!(other.get(&privacy).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        other
+            .write("PUT", &privacy, None, json!({"excluded":true}))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    set_excluded(&owner, project, true).await;
+    excluded_turn(&owner, &path, approved.clone(), &listener).await;
+    set_excluded(&owner, project, false).await;
+
     let (body, mut provider, sent) = timeout(
         Duration::from_secs(5),
         exchange(&owner, &path, approved, &listener),
@@ -318,7 +396,8 @@ async fn project_chat_requires_owner_and_consent_and_sends_only_the_summary(pool
                 "status":"open",
                 "progress":{"done":0,"total":1},
                 "sampledTasks":[{"title":task_title,"status":"todo"}],
-                "totalTopLevelTasks":1
+                "totalTopLevelTasks":1,
+                "risk":{"overdueOpenTopLevelTasks":1}
             }
         })
     );
@@ -374,6 +453,35 @@ async fn goal_chat_requires_owner_and_consent_and_sends_only_title_and_counts(po
         )
         .await;
     assert_eq!(project.status, StatusCode::CREATED);
+
+    let private = owner
+        .write(
+            "POST",
+            "/api/v1/projects",
+            None,
+            json!({"title":"Excluded project","goalId":goal}),
+        )
+        .await;
+    assert_eq!(private.status, StatusCode::CREATED);
+    let private_id = data(&private.body, "id");
+    let private_path = format!("/api/v1/projects/{private_id}");
+    let active = owner
+        .write(
+            "PATCH",
+            &private_path,
+            Some(private.headers[ETAG].to_str().unwrap()),
+            json!({"status":"inProgress"}),
+        )
+        .await;
+    assert_eq!(active.status, StatusCode::OK);
+    set_excluded(&owner, private_id, true).await;
+    let native = owner
+        .get(&format!("/api/v1/goals/{goal}/project-counts"))
+        .await;
+    assert_eq!(
+        native.body,
+        json!({"data":{"open":1,"inProgress":1,"completed":0}})
+    );
 
     let path = format!("/api/v1/ai/goals/{goal}/chat");
     let approved = json!({"turn":consent(&base),"sendGoalData":true});
@@ -556,6 +664,9 @@ async fn task_chat_requires_consent_and_the_exact_owner_and_ancestors(pool: DbPo
             .to_bytes();
         assert!(frames.ends_with(b"event: done\ndata: {}\n\n"));
     }
+    set_excluded(&owner, project_id, true).await;
+    excluded_turn(&owner, &task_path, approved.clone(), &listener).await;
+    excluded_turn(&owner, &subtask_path, approved, &listener).await;
 }
 
 #[sqlx::test(migrations = false)]
@@ -626,6 +737,10 @@ async fn view_chat_requires_consent_and_sends_only_saved_view_metadata(pool: DbP
             }
         }
     }
+
+    set_excluded(&owner, project_id, true).await;
+    excluded_turn(&owner, &path, approved.clone(), &listener).await;
+    set_excluded(&owner, project_id, false).await;
 
     let (body, mut provider, sent) = timeout(
         Duration::from_secs(5),

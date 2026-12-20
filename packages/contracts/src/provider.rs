@@ -62,3 +62,11 @@ pub struct ProviderViewChatRequest {
     pub turn: ProviderChatRequest,
     pub send_view_data: bool,
 }
+
+/// The project owner's preference for including this project in Assistant context.
+#[derive(Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectAssistantPreference {
+    pub excluded: bool,
+}

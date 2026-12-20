@@ -17,26 +17,25 @@ export function timelinePlacement(task: TimelineTask, position: Position, range:
 }
 
 export function TimelineLinks({
-  tasks,
+  rows,
   position,
   range,
 }: {
-  tasks: TimelineTask[];
+  rows: (TimelineTask | undefined)[];
   position: Position;
   range: number;
 }) {
   const marker = useId();
-  const rows = new Map(
-    tasks.map((task, index) => [
-      task.id,
-      { task, index, ...timelinePlacement(task, position, range) },
-    ])
+  const placements = new Map(
+    rows.flatMap((task, index) =>
+      task ? [[task.id, { task, index, ...timelinePlacement(task, position, range) }] as const] : []
+    )
   );
-  const connectors = [...rows.values()].flatMap(({ task, index, start: anchor }) => {
+  const connectors = [...placements.values()].flatMap(({ task, index, start: anchor }) => {
     const target = anchor * 1000;
     if (target < 0 || target > 1000) return [];
     return (task.dependencies ?? []).flatMap((id) => {
-      const source = rows.get(id);
+      const source = placements.get(id);
       if (!source) return [];
       const start = source.end * 1000;
       if (start < 0 || start > 1000) return [];
@@ -53,7 +52,7 @@ export function TimelineLinks({
       aria-hidden="true"
       width="100%"
       height="100%"
-      viewBox={`0 0 1000 ${tasks.length * 40}`}
+      viewBox={`0 0 1000 ${rows.length * 40}`}
       preserveAspectRatio="none"
     >
       <defs>

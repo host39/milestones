@@ -72,6 +72,7 @@ async fn chat(
 
 /// Send one confirmed prompt and a bounded, owner-scoped summary of the project.
 /// The snapshot contains the project title and status, progress counts and at most ten task titles and statuses.
+/// Active projects also include the count of overdue open top-level tasks.
 #[utoipa::path(
     post, path = "/api/v1/ai/projects/{projectId}/chat", tag = "providers", operation_id = "chatAboutProject",
     security(("bearerAuth" = [])), params(("projectId" = String, Path, format = "uuid")),
@@ -85,6 +86,7 @@ async fn chat(
         (status = 409, description = "Configured provider differs from consent", body = ErrorResponse),
         (status = 413, description = "Request too large", body = ErrorResponse),
         (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 422, description = "Project is excluded from Ask AI", body = ErrorResponse),
         (status = 429, description = "Too many provider requests", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse)
     )
@@ -172,6 +174,7 @@ async fn goal_chat(
         (status = 409, description = "Configured provider differs from consent", body = ErrorResponse),
         (status = 413, description = "Request too large", body = ErrorResponse),
         (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 422, description = "Project is excluded from Ask AI", body = ErrorResponse),
         (status = 429, description = "Too many provider requests", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse)
     )
@@ -212,6 +215,7 @@ async fn task_chat(
         (status = 409, description = "Configured provider differs from consent", body = ErrorResponse),
         (status = 413, description = "Request too large", body = ErrorResponse),
         (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 422, description = "Project is excluded from Ask AI", body = ErrorResponse),
         (status = 429, description = "Too many provider requests", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse)
     )
@@ -263,6 +267,7 @@ fn task_consent(
         (status = 409, description = "Configured provider differs from consent", body = ErrorResponse),
         (status = 413, description = "Request too large", body = ErrorResponse),
         (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 422, description = "Project is excluded from Ask AI", body = ErrorResponse),
         (status = 429, description = "Too many provider requests", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse)
     )
@@ -297,6 +302,17 @@ enum Summary {
     Goal(Uuid),
     Task(WorkScope),
     View(ViewIds),
+}
+
+impl Summary {
+    fn project(&self) -> Option<Uuid> {
+        match self {
+            Self::Project(id) => Some(*id),
+            Self::Task(scope) => Some(scope.parent.project_id()),
+            Self::View(ids) => Some(ids.project_id),
+            Self::Goal(_) => None,
+        }
+    }
 }
 
 async fn send(
@@ -342,6 +358,7 @@ async fn send(
             code: "PROVIDER_BUSY",
             message: "Too many provider requests. Try again later.",
         })?;
+    let project = summary.as_ref().and_then(Summary::project);
     let context = match summary {
         Some(Summary::Project(project)) => Some(TurnContext::Project(
             project_snapshot(&state, caller.user_id, project).await?,
@@ -357,6 +374,18 @@ async fn send(
         )),
         None => None,
     };
+    if let Some(project) = project
+        && state
+            .projects
+            .assistant_excluded(caller.user_id, project)
+            .await?
+    {
+        return Err(HttpError::Status {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code: "PROJECT_ASSISTANT_EXCLUDED",
+            message: "This project is excluded from Ask AI.",
+        });
+    }
     if context.is_some() && !session.valid().await {
         return Err(AuthError::Unauthorized.into());
     }

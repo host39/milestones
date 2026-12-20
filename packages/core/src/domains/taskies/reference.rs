@@ -15,6 +15,7 @@ pub struct ReferencePush {
     pub completion_for: Option<AppLink>,
     pub title_for: Option<AppLink>,
     pub planning_for: Option<(AppLink, PlanningField)>,
+    pub deletion_for: Option<AppLink>,
 }
 
 impl ReferencePush {
@@ -65,6 +66,21 @@ impl ReferencePush {
         (desired == projected && title != *original && title.trim() == title).then_some(title)
     }
 
+    pub fn deletion(&self, current: &PullRecord) -> Option<&AppLink> {
+        let reference = self.deletion_for.as_ref()?;
+        let Some(Fields::Task { links, .. }) = &current.fields else {
+            return None;
+        };
+        (self.data.is_null()
+            && reference.app() == LinkApp::Taskies
+            && links.as_slice().contains(reference)
+            && !links
+                .as_slice()
+                .iter()
+                .any(|link| link.app() == LinkApp::Habits))
+        .then_some(reference)
+    }
+
     /// Limit a completion exchange to an existing reciprocal triple and its done bit.
     pub fn completion(&self, current: &PullRecord) -> Option<TaskStatus> {
         let Some(Fields::Task {
@@ -76,7 +92,13 @@ impl ReferencePush {
             return None;
         };
         let reference = self.completion_for.as_ref()?;
-        if reference.app() != LinkApp::Taskies || !links.as_slice().contains(reference) {
+        if reference.app() != LinkApp::Taskies
+            || !links.as_slice().contains(reference)
+            || links
+                .as_slice()
+                .iter()
+                .any(|link| link.app() == LinkApp::Habits)
+        {
             return None;
         }
         let Value::Object(mut desired) = self.data.clone() else {

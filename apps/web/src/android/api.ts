@@ -35,6 +35,8 @@ import {
   type AssistantAccess,
   type ChatContext,
   changed,
+  excludedProject,
+  projectPrivacyResponse,
   providerResponse,
   readTurn,
 } from "@web/assistant/api";
@@ -80,6 +82,7 @@ type Command =
   | "backup_replace"
   | "backup_discard"
   | "ai_provider"
+  | "ai_project_privacy"
   | "ai_chat"
   | "ai_goal_chat"
   | "ai_task_chat"
@@ -140,6 +143,17 @@ export function androidAssistant({ origin, owner }: Account): AssistantAccess {
       const result = await invoke("plugin:reader|ai_provider", session);
       return providerResponse.parse(result).data;
     },
+    async privacy(projectId, signal, excluded) {
+      signal.throwIfAborted();
+      const setting = excluded === undefined ? {} : { excluded };
+      const result = await invoke("plugin:reader|ai_project_privacy", {
+        ...session,
+        projectId,
+        ...setting,
+      });
+      signal.throwIfAborted();
+      return projectPrivacyResponse.parse(result).data.excluded;
+    },
     async send(request, onText, signal, context) {
       const id = crypto.randomUUID();
       const cancel = () =>
@@ -153,13 +167,8 @@ export function androidAssistant({ origin, owner }: Account): AssistantAccess {
         const stream = new Response(frames).body;
         if (!signal.aborted && stream) await readTurn(stream, onText);
       } catch (failure) {
-        if (
-          typeof failure === "object" &&
-          failure !== null &&
-          "code" in failure &&
-          failure.code === changed
-        )
-          throw new Error(changed);
+        const native = code(failure);
+        if (native === changed || native === excludedProject) throw new Error(native);
         throw failure;
       } finally {
         signal.removeEventListener("abort", cancel);

@@ -24,12 +24,14 @@ import { DetailsEditor } from "@web/android/details";
 import { AddButton, QuickAdd, useQuickAdd } from "@web/android/quick-add";
 import { ProjectRoadmap, RoadmapEditor, useRoadmapDates } from "@web/android/roadmap";
 import { ProjectTable } from "@web/android/table";
+import type { CreationReview } from "@web/assistant/panel";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { ConnectionStatus } from "@web/planning/connection";
 import { projectStatus, taskStatus } from "@web/planning/lists";
 import { StatusPill } from "@web/workspace/controls";
 import { formatDate } from "@web/workspace/model";
+import { ProjectDeadline } from "@web/workspace/project-deadline";
 import {
   type Dispatch,
   type ReactElement,
@@ -313,6 +315,7 @@ function DirectoryCards({
           >
             <strong>{row.title}</strong>
             <StatusPill status={projectStatus[row.status]} />
+            {row.end && <ProjectDeadline date={row.end} status={row.status} />}
           </button>
         ))}
     </>
@@ -805,10 +808,12 @@ function Reader({
     select({ goal, offset: 0 });
   }
 
-  function taskReview() {
-    if (!ready || add.open || add.draft) return;
-    return (projectId: string, title: string) =>
-      navigator.onLine && !document.hidden && add.reviewTask(projectId, title);
+  function creationReview(): CreationReview | undefined {
+    if (!ready || editing || add.open || add.draft) return;
+    return {
+      [add.target.kind]: (title: string) =>
+        navigator.onLine && !document.hidden && add.reviewTitle(title),
+    };
   }
 
   const addButton = <AddButton draft={add} ready={ready} />;
@@ -818,7 +823,7 @@ function Reader({
       project={project}
       goal={goal}
       view={savedView?.view}
-      reviewTask={taskReview()}
+      reviewCreation={creationReview()}
       refresh={refreshPage}
       recheck={recheck}
       account={account}

@@ -61,7 +61,20 @@ pub trait ProjectRepository: Send + Sync {
         filter: &ProjectFilter,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<ProjectHeader>>;
-    async fn counts(&self, owner: Uuid, goal_id: Uuid) -> DomainResult<ProjectCounts>;
+    async fn counts(
+        &self,
+        owner: Uuid,
+        goal_id: Uuid,
+        assistant: bool,
+    ) -> DomainResult<ProjectCounts>;
+
+    async fn assistant_excluded(&self, owner: Uuid, project: Uuid) -> DomainResult<Option<bool>>;
+    async fn set_assistant_excluded(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        excluded: bool,
+    ) -> DomainResult<Option<bool>>;
 
     /// Returns None for a missing project and an empty list when it has no observations.
     async fn progress_history(

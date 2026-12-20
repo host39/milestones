@@ -4,11 +4,12 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use axum::http::{Request, Response, StatusCode};
 use hyper::body::Incoming;
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
+use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -116,6 +117,7 @@ where
             StatusCode::OK => read(response).await,
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Failure::Key),
             StatusCode::NOT_FOUND => Err(Failure::Model),
+            StatusCode::BAD_REQUEST => Err(classify_rejection(response.into_body()).await),
             _ => Err(Failure::Endpoint),
         }
     };
@@ -126,5 +128,21 @@ where
             done.map_err(|_| Failure::Endpoint)?;
             response.await
         }
+    }
+}
+
+// Some OpenAI-compatible servers return 400 with a machine-readable error
+// code. Only recognize fixed tokens, with a small limit on the upstream body.
+async fn classify_rejection(body: Incoming) -> Failure {
+    let Ok(bytes) = to_bytes(Body::new(body), 8192).await else {
+        return Failure::Endpoint;
+    };
+    let Ok(error) = serde_json::from_slice::<Value>(&bytes) else {
+        return Failure::Endpoint;
+    };
+    match error["error"]["code"].as_str() {
+        Some("invalid_api_key") => Failure::Key,
+        Some("model_not_found") => Failure::Model,
+        _ => Failure::Endpoint,
     }
 }

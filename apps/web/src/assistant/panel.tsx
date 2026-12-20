@@ -5,14 +5,24 @@ import {
   type TaskDto,
   type ViewDto,
 } from "@milestones/contracts";
-import { type AssistantAccess, type ChatContext, changed } from "@web/assistant/api";
 import {
+  type AssistantAccess,
+  type ChatContext,
+  changed,
+  excludedProject,
+  rejectedKey,
+  unavailableModel,
+} from "@web/assistant/api";
+import {
+  type DraftKind,
   draftFilter,
+  draftKinds,
   draftTitle,
   filterInstruction,
   titleInstruction,
   validFilter,
 } from "@web/assistant/draft";
+import { ProjectPrivacy, useProjectPrivacy } from "@web/assistant/privacy";
 import { Modal } from "@web/workspace/controls";
 import { Sparkles } from "lucide-react";
 import { type SubmitEvent, useEffect, useState } from "react";
@@ -22,27 +32,16 @@ type PlanningContext = ChatContext & { title: string };
 type AssistantTask = Pick<TaskDto, "id" | "title" | "projectId" | "parentTaskId">;
 export type AssistantView = Pick<ViewDto, "id" | "projectId" | "title">;
 type FilterReview = { viewId: string; apply: (id: string, query: string) => boolean };
-const draftActions = {
-  draftTask: {
-    instruction: titleInstruction,
-    parse: draftTitle,
-    invalid: "The assistant did not return a valid task title.",
-  },
-  draftFilter: {
-    instruction: filterInstruction,
-    parse: draftFilter,
-    invalid: "The assistant did not return a valid query draft.",
-  },
-};
-type DraftAction = keyof typeof draftActions;
+export type CreationReview = Partial<Record<DraftKind, (title: string) => boolean>>;
+type DraftAction = DraftKind | "draftFilter";
 const disclosures = {
   project: {
     label: "Send With Project",
-    data: "title, status, progress counts, and up to 10 task titles and statuses",
+    data: "title, status, progress counts, overdue open top-level task count, and up to 10 task titles and statuses",
   },
   goal: {
     label: "Send With Goal",
-    data: "title and counts of open, in-progress, and completed unarchived projects",
+    data: "title and counts by status for unarchived projects included in Ask AI",
   },
   task: {
     label: "Send With Task",
@@ -85,7 +84,7 @@ export function Assistant({
   goal,
   task,
   view,
-  reviewTask,
+  reviewCreation,
   reviewFilter,
 }: {
   access: AssistantAccess;
@@ -94,7 +93,7 @@ export function Assistant({
   goal?: AssistantProject;
   task?: AssistantTask;
   view?: AssistantView;
-  reviewTask?: (projectId: string, title: string) => boolean;
+  reviewCreation?: CreationReview;
   reviewFilter?: FilterReview;
 }) {
   const [provider, setProvider] = useState<ProviderDto | null>(null);
@@ -132,17 +131,11 @@ export function Assistant({
           key={contextKey(contexts, reviewFilter?.viewId)}
           applyFilter={reviewFilter ? applyQuery : undefined}
           provider={provider}
-          send={access.send}
+          access={access}
           contexts={contexts}
-          review={
-            project && reviewTask
-              ? (title) => {
-                  if (!reviewTask(project.id, title)) return false;
-                  setOpen(false);
-                  return true;
-                }
-              : undefined
-          }
+          projectId={project?.id ?? task?.projectId}
+          canEditPrivacy={Boolean(project)}
+          reviewCreation={reviewCreation}
           close={() => setOpen(false)}
         />
       )}
@@ -152,19 +145,26 @@ export function Assistant({
 
 function Chat({
   provider,
-  send,
+  access,
   contexts,
+  projectId,
+  canEditPrivacy,
   close,
-  review,
+  reviewCreation,
   applyFilter,
 }: {
   provider: ProviderDto;
-  send: AssistantAccess["send"];
+  access: AssistantAccess;
   contexts: PlanningContext[];
+  projectId?: string;
+  canEditPrivacy: boolean;
   close: () => void;
-  review?: (title: string) => boolean;
+  reviewCreation?: CreationReview;
   applyFilter?: (query: string) => boolean;
 }) {
+  const privacy = useProjectPrivacy(access, projectId);
+  const allowed = privacy.excluded ? [] : contexts;
+  const creations = draftKinds.filter((kind) => reviewCreation?.[kind]);
   const [prompt, setPrompt] = useState("");
   const [response, setResponse] = useState("");
   const [error, setError] = useState("");
@@ -177,10 +177,11 @@ function Chat({
     event.preventDefault();
     if (sending) return;
     const action = event.nativeEvent.submitter?.getAttribute("name");
-    const draft = allowedDraft(action, Boolean(review), Boolean(applyFilter));
+    const draft =
+      action === "draftFilter" && applyFilter ? action : creations.find((kind) => kind === action);
     const text = prompt.trim();
     const parsed = providerChatRequestSchema.safeParse({
-      prompt: draft ? `${text}\n\n${draftActions[draft].instruction}` : text,
+      prompt: draft ? `${text}\n\n${draftInstruction(draft)}` : text,
       model: provider.model,
       destination: provider.destination,
       sendPrompt: true,
@@ -192,7 +193,7 @@ function Chat({
     await perform(
       parsed.data,
       draft,
-      contexts.find((context) => context.kind === action)
+      allowed.find((context) => context.kind === action)
     );
   }
 
@@ -209,7 +210,7 @@ function Chat({
     setProposal(undefined);
     let draft = "";
     try {
-      await send(
+      await access.send(
         input,
         (text) => {
           if (turn.signal.aborted) return;
@@ -220,10 +221,9 @@ function Chat({
         sharedContext
       );
       if (action && !turn.signal.aborted) {
-        const selected = draftActions[action];
-        const text = selected.parse(draft);
+        const text = action === "draftFilter" ? draftFilter(draft) : draftTitle(draft, action);
         if (text) setProposal({ action, text });
-        else setError(selected.invalid);
+        else setError(invalidDraft(action));
       }
     } catch (failure) {
       if (!turn.signal.aborted) {
@@ -250,25 +250,25 @@ function Chat({
             onChange={(event) => setPrompt(event.currentTarget.value)}
           />
         </label>
-        {contexts.map((context) => (
+        {allowed.map((context) => (
           <ContextNotice key={context.kind} context={context} />
         ))}
-        {review && <p>Draft Task Title sends your prompt and asks for one task title in JSON.</p>}
+        {creations.length > 0 && (
+          <p>Draft titles use your prompt. You can edit the proposal before creating anything.</p>
+        )}
         {applyFilter && <p>Draft Filter sends your prompt and examples from the filter syntax.</p>}
-        {proposal?.action === "draftTask" && (
-          <section aria-label="Task Draft">
-            <p>{proposal.text}</p>
-            <button
-              type="button"
-              className="control"
-              onClick={() => {
-                if (!review?.(proposal.text))
-                  setError("The task editor is unavailable. Check your project and try again.");
-              }}
-            >
-              Review Task
-            </button>
-          </section>
+        {proposal && proposal.action !== "draftFilter" && (
+          <TitleDraft
+            kind={proposal.action}
+            title={proposal.text}
+            onReview={(kind, title) => {
+              if (reviewCreation?.[kind]?.(title)) close();
+              else
+                setError(
+                  `The ${kind.toLowerCase()} form is unavailable. Try again from the current page.`
+                );
+            }}
+          />
         )}
         {proposal?.action === "draftFilter" && (
           <section aria-label="Filter Draft">
@@ -304,16 +304,17 @@ function Chat({
           <button type="submit" className="primary" disabled={sending || !prompt.trim()}>
             Send Prompt
           </button>
-          {review && (
+          {creations.map((kind) => (
             <button
+              key={kind}
               type="submit"
-              name="draftTask"
+              name={kind}
               className="control"
               disabled={sending || !prompt.trim()}
             >
-              Draft Task Title
+              Draft {kind} Title
             </button>
-          )}
+          ))}
           {applyFilter && (
             <button
               type="submit"
@@ -324,18 +325,19 @@ function Chat({
               Draft Filter
             </button>
           )}
-          {contexts.map((context) => (
+          {allowed.map((context) => (
             <button
               key={context.kind}
               type="submit"
               name={context.kind}
               className="control"
-              disabled={sending || !prompt.trim()}
+              disabled={sending || privacy.saving || !prompt.trim()}
             >
               {disclosures[context.kind].label}
             </button>
           ))}
         </div>
+        <ProjectPrivacy privacy={privacy} canEdit={canEditPrivacy} disabled={sending} />
       </form>
     </Modal>
   );
@@ -351,13 +353,46 @@ function ContextNotice({ context }: { context: PlanningContext }) {
   );
 }
 
-function allowedDraft(action: string | null | undefined, task: boolean, filter: boolean) {
-  if (action === "draftTask" && task) return action;
-  if (action === "draftFilter" && filter) return action;
+function TitleDraft({
+  kind,
+  title,
+  onReview,
+}: {
+  kind: DraftKind;
+  title: string;
+  onReview: (kind: DraftKind, title: string) => void;
+}) {
+  return (
+    <section aria-label={`${kind} Draft`}>
+      <p>{title}</p>
+      <button type="button" className="control" onClick={() => onReview(kind, title)}>
+        Review {kind}
+      </button>
+    </section>
+  );
+}
+
+function draftInstruction(action: DraftAction) {
+  return action === "draftFilter" ? filterInstruction : titleInstruction(action);
+}
+
+function invalidDraft(action: DraftAction) {
+  return action === "draftFilter"
+    ? "The assistant did not return a valid query draft."
+    : `The assistant did not return a valid ${action.toLowerCase()} title.`;
 }
 
 function explain(failure: unknown) {
-  return failure instanceof Error && failure.message === changed
-    ? "The provider settings changed. Close Ask AI and check the new settings."
-    : "The assistant could not complete the request. Try again.";
+  switch (failure instanceof Error && failure.message) {
+    case changed:
+      return "The provider settings changed. Close Ask AI and check the new settings.";
+    case rejectedKey:
+      return "The provider rejected the credentials. Ask the server administrator to check the API key and its permissions.";
+    case unavailableModel:
+      return "The provider could not find the model or endpoint. Ask the server administrator to check the model name, access, and base URL.";
+    case excludedProject:
+      return "This project is excluded from Ask AI.";
+    default:
+      return "The assistant could not complete the request. Try again.";
+  }
 }

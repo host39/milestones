@@ -70,7 +70,9 @@ test("a project is shared only through Send With Project", async ({ page }) => {
   await page.goto(`${projectUrl}/${viewIds.table}`);
   await page.getByRole("button", { name: "Ask AI" }).click();
   const dialog = page.getByRole("dialog", { name: "Ask AI" });
-  await expect(dialog.getByText(/also shares Lisbon/)).toBeVisible();
+  await expect(
+    dialog.getByText(/also shares Lisbon.*overdue open top-level task count/)
+  ).toBeVisible();
   await dialog.getByLabel("Prompt").fill("Summarize the project.");
   expect(sent).toEqual([]);
   await dialog.getByRole("button", { name: "Send With Project" }).click();
@@ -316,4 +318,182 @@ test("the web assistant docks on wide screens and restores focus when dismissed"
   await page.keyboard.press("Escape");
   await expect(assistant).toHaveCount(0);
   await expect(open).toBeFocused();
+});
+
+test("a project exclusion persists and leaves plain prompts available", async ({ page }) => {
+  await setup(page, "table");
+  await page.route(settingsPath, (route) => route.fulfill({ json: { data: provider } }));
+  let excluded = false;
+  const writes: unknown[] = [];
+  await page.route(`**/web/api/v1/ai/projects/${project.id}/privacy`, async (route) => {
+    if (route.request().method() === "PUT") {
+      expect(await route.request().headerValue("x-milestones-csrf")).toBe("1");
+      const input = route.request().postDataJSON();
+      writes.push(input);
+      excluded = input.excluded;
+    }
+    return route.fulfill({ json: { data: { excluded } } });
+  });
+  const plain: unknown[] = [];
+  await page.route("**/web/api/v1/ai/chat", (route) => {
+    plain.push(route.request().postDataJSON());
+    return route.fulfill({
+      contentType: "text/event-stream",
+      body: 'event: text\ndata: {"text":"One suggestion."}\n\nevent: done\ndata: {}\n\n',
+    });
+  });
+  await page.goto(`${projectUrl}/${viewIds.table}`);
+  const ask = page.getByRole("button", { name: "Ask AI" });
+  const dialog = page.getByRole("dialog", { name: "Ask AI" });
+  await ask.click();
+  await dialog.getByRole("button", { name: "Exclude Project From Ask AI" }).click();
+  await expect(dialog.getByText("This project is excluded from Ask AI.")).toBeVisible();
+  expect(writes).toEqual([{ excluded: true }]);
+  await page.reload();
+  await ask.click();
+  await expect(dialog.getByRole("button", { name: "Allow Project in Ask AI" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Send With Project" })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Send With View" })).toHaveCount(0);
+  await dialog.getByLabel("Prompt").fill("What should I plan first?");
+  await dialog.getByRole("button", { name: "Send Prompt" }).click();
+  await expect(dialog.getByRole("region", { name: "Response" })).toHaveText("One suggestion.");
+  expect(plain).toEqual([
+    {
+      destination: provider.destination,
+      model: provider.model,
+      sendPrompt: true,
+      prompt: "What should I plan first?",
+    },
+  ]);
+  await dialog.getByRole("button", { name: "Allow Project in Ask AI" }).click();
+  await expect(dialog.getByRole("button", { name: "Send With Project" })).toBeVisible();
+  expect(writes).toEqual([{ excluded: true }, { excluded: false }]);
+});
+
+test("the assistant explains credential and model rejection using fixed messages", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.route(settingsPath, (route) => route.fulfill({ json: { data: provider } }));
+  let code = "PROVIDER_KEY_REJECTED";
+  await page.route("**/web/api/v1/ai/chat", (route) =>
+    route.fulfill({
+      contentType: "text/event-stream",
+      body: `event: error\ndata: ${JSON.stringify({ code })}\n\n`,
+    })
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Ask AI" }).click();
+  const dialog = page.getByRole("dialog", { name: "Ask AI" });
+  await dialog.getByLabel("Prompt").fill("Summarize.");
+  const send = dialog.getByRole("button", { name: "Send Prompt" });
+  await send.click();
+  await expect(dialog.getByRole("alert")).toHaveText(/check the API key and its permissions/);
+  code = "PROVIDER_MODEL_UNAVAILABLE";
+  await send.click();
+  await expect(dialog.getByRole("alert")).toHaveText(/check the model name, access, and base URL/);
+  code = "private upstream failure details";
+  await send.click();
+  await expect(dialog.getByRole("alert")).toHaveText(
+    "The assistant could not complete the request. Try again."
+  );
+});
+
+test("web assistant goal and project drafts go through editable create forms", async ({ page }) => {
+  await setup(page);
+  await page.route(settingsPath, (route) => route.fulfill({ json: { data: provider } }));
+  const goal = {
+    id: "01994860-38b2-7123-8316-78234be12236",
+    title: "Confirmed Goal",
+    description: "",
+    icon: "",
+    color: null,
+    order: 0,
+    revision: "1",
+    createdAt: project.createdAt,
+    updatedAt: project.updatedAt,
+  };
+  const writes: unknown[] = [];
+  let goalSaved = false;
+  let invalidTitle = true;
+  await page.route(
+    (url) => url.pathname === "/web/api/v1/goals",
+    (route) => {
+      if (route.request().method() === "GET") {
+        const items = goalSaved ? [goal] : [];
+        return route.fulfill({ json: { items, total: items.length } });
+      }
+      expect(route.request().method()).toBe("POST");
+      writes.push(route.request().postDataJSON());
+      goalSaved = true;
+      return route.fulfill({ status: 201, json: { data: goal } });
+    }
+  );
+  await page.route("**/web/api/v1/projects", (route) => {
+    expect(route.request().method()).toBe("POST");
+    const input = route.request().postDataJSON();
+    writes.push(input);
+    return route.fulfill({
+      status: 201,
+      json: { data: { ...project, title: input.title, goalId: goal.id } },
+    });
+  });
+  await page.route("**/web/api/v1/ai/chat", (route) => {
+    const input = route.request().postDataJSON();
+    const kind = input.prompt.includes("One goal title") ? "Goal" : "Project";
+    expect(input).toEqual({
+      model: provider.model,
+      destination: provider.destination,
+      sendPrompt: true,
+      prompt: expect.stringContaining(`{"title":"One ${kind.toLowerCase()} title"}`),
+    });
+    const proposal = invalidTitle
+      ? { title: `Draft ${kind}`, goalId: goal.id }
+      : { title: `Draft ${kind}` };
+    const frame = JSON.stringify({ text: JSON.stringify(proposal) });
+    return route.fulfill({
+      contentType: "text/event-stream",
+      body: `event: text\ndata: ${frame}\n\nevent: done\ndata: {}\n\n`,
+    });
+  });
+
+  await page.goto("/");
+  const ask = page.getByRole("button", { name: "Ask AI" });
+  const assistant = page.getByRole("dialog", { name: "Ask AI" });
+  await ask.click();
+  await assistant.getByLabel("Prompt").fill("Plan a travel goal.");
+  const draftGoal = assistant.getByRole("button", { name: "Draft Goal Title" });
+  await draftGoal.click();
+  await expect(assistant.getByRole("alert")).toHaveText(
+    "The assistant did not return a valid goal title."
+  );
+  await expect(assistant.getByRole("button", { name: "Review Goal" })).toHaveCount(0);
+  invalidTitle = false;
+  await draftGoal.click();
+  await assistant.getByRole("button", { name: "Review Goal" }).click();
+  const goalEditor = page.getByRole("dialog", { name: "New Goal" });
+  await expect(goalEditor.getByLabel("Goal Name")).toHaveValue("Draft Goal");
+  expect(writes).toEqual([]);
+  await goalEditor.getByLabel("Goal Name").fill(goal.title);
+  await goalEditor.getByRole("button", { name: "Create Goal" }).click();
+  await expect(page.getByRole("heading", { name: goal.title })).toBeVisible();
+
+  await ask.click();
+  await assistant.getByLabel("Prompt").fill("Plan a travel project.");
+  await assistant.getByRole("button", { name: "Draft Project Title" }).click();
+  await assistant.getByRole("button", { name: "Review Project" }).click();
+  const projectEditor = page.getByRole("dialog", { name: "New Project" });
+  await expect(projectEditor.getByLabel("Project Name")).toHaveValue("Draft Project");
+  await expect(projectEditor.getByRole("combobox", { name: "Goal", exact: true })).toHaveValue(
+    goal.id
+  );
+  expect(writes).toEqual([{ title: goal.title }]);
+  await projectEditor.getByLabel("Project Name").fill("Confirmed Project");
+  await projectEditor.getByRole("combobox", { name: "Initial View" }).selectOption("board");
+  await projectEditor.getByRole("button", { name: "Create Project" }).click();
+  await expect(projectEditor).toHaveCount(0);
+  expect(writes).toEqual([
+    { title: goal.title },
+    { title: "Confirmed Project", goalId: goal.id, initialLayout: "board" },
+  ]);
 });

@@ -38,6 +38,7 @@ struct Delta {
 pub(super) enum Frame {
     Text(String),
     Done,
+    Rejected(&'static str),
 }
 
 pub(super) struct Decoder {

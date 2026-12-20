@@ -137,6 +137,23 @@ public final class ReaderPlugin extends Plugin {
     }
 
     @Command
+    public void ai_project_privacy(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session current = session(server, args);
+            String project = text(args, "projectId", 36);
+            Boolean excluded = null;
+            if (args.has("excluded")) {
+                Object value = args.get("excluded");
+                if (!(value instanceof Boolean)) throw new Server.Failure("INVALID");
+                excluded = (Boolean) value;
+            }
+            JSONObject response = new JSONObject(server.assistantPrivacy(current, project, excluded));
+            return new JSObject().put("data", response.getJSONObject("data"));
+        });
+    }
+
+    @Command
     public void ai_chat(Invoke invoke) {
         chat(invoke, ChatScope.PROJECT);
     }

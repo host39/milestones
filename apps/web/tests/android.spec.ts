@@ -1164,7 +1164,7 @@ test("Android filters projects by goal and keeps an uncertain quick-add draft fo
         projectScopes.push(args.goal);
         return args.goal === "unassigned"
           ? { items: [], total: 0 }
-          : { items: [project], total: 1 };
+          : { items: [{ ...project, end: "2000-01-02" }], total: 1 };
       case "plugin:reader|tasks":
         expect(args.project).toBe(project.id);
         return { items: tasks, total: tasks.length };
@@ -1181,7 +1181,7 @@ test("Android filters projects by goal and keeps an uncertain quick-add draft fo
   await page.getByRole("button", { name: "Goals", exact: true }).click();
   await page.getByRole("button", { name: goal.title }).click();
   await expect(page.getByRole("heading", { name: goal.title })).toBeVisible();
-  await expect(page.getByRole("button", { name: /Lisbon/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Lisbon.*Overdue/ })).toBeVisible();
   await page.getByRole("button", { name: "Unassigned", exact: true }).click();
   await expect(page.getByText("No active projects")).toBeVisible();
   await page.getByRole("button", { name: "All Projects", exact: true }).click();
@@ -3162,5 +3162,119 @@ test("Android shares a loaded saved view through its fixed command after explici
         sendViewData: true,
       },
     },
+  ]);
+});
+
+test("Android saves a project's Assistant exclusion through the fixed Reader command", async ({
+  page,
+}) => {
+  let excluded = false;
+  const writes: object[] = [];
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        return { items: [task], total: 1 };
+      case "plugin:reader|ai_provider":
+        return {
+          data: {
+            provider: "openai-compatible",
+            model: "local-model",
+            destination: "https://assistant.example.com/v1",
+          },
+        };
+      case "plugin:reader|ai_project_privacy":
+        if ("excluded" in args) {
+          writes.push(args);
+          expect(args.excluded).toBe(true);
+          excluded = true;
+        }
+        return { data: { excluded } };
+      default:
+        return {};
+    }
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: /Lisbon/ }).click();
+  await page.getByRole("button", { name: "Ask AI" }).click();
+  const dialog = page.getByRole("dialog", { name: "Ask AI" });
+  await dialog.getByRole("button", { name: "Exclude Project From Ask AI" }).click();
+  await expect(dialog.getByRole("button", { name: "Allow Project in Ask AI" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Send With Project" })).toHaveCount(0);
+  expect(writes).toEqual([{ origin, owner, projectId: project.id, excluded: true }]);
+});
+
+test("Android assistant goal and project drafts use the current Quick Add form", async ({
+  page,
+}) => {
+  const goalId = "01994860-38b2-7123-8316-78234be12236";
+  const writes: object[] = [];
+  const goals: { id: string; title: string }[] = [];
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|goals":
+        return { items: goals, total: goals.length };
+      case "plugin:reader|projects":
+        return { items: [], total: 0 };
+      case "plugin:reader|ai_provider":
+        return {
+          data: {
+            provider: "openai",
+            model: "test",
+            destination: "https://assistant.example.com/v1",
+          },
+        };
+      case "plugin:reader|ai_chat": {
+        expect(args).not.toHaveProperty("goalId");
+        expect(args).not.toHaveProperty("projectId");
+        const kind = args.prompt.includes("One goal title") ? "Goal" : "Project";
+        const text = JSON.stringify({ title: `Draft ${kind}` });
+        return {
+          frames: `event: text\ndata: ${JSON.stringify({ text })}\n\nevent: done\ndata: {}\n\n`,
+        };
+      }
+      case "plugin:reader|create_goal": {
+        writes.push(args);
+        const goal = { id: goalId, title: args.title };
+        goals.push(goal);
+        return { ...goal, revision: "1" };
+      }
+      case "plugin:reader|create_project":
+        writes.push(args);
+        return { ...project, title: args.title, goalId, revision: "1" };
+      default:
+        return {};
+    }
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Goals", exact: true }).click();
+  async function review(kind: "Goal" | "Project") {
+    await page.getByRole("button", { name: "Ask AI" }).click();
+    const assistant = page.getByRole("dialog", { name: "Ask AI" });
+    await assistant.getByLabel("Prompt").fill(`Plan a travel ${kind.toLowerCase()}.`);
+    await assistant.getByRole("button", { name: `Draft ${kind} Title` }).click();
+    await assistant.getByRole("button", { name: `Review ${kind}` }).click();
+    const editor = page.getByRole("dialog", { name: `New ${kind}` });
+    await expect(editor.getByLabel(`${kind} Name`)).toHaveValue(`Draft ${kind}`);
+    return editor;
+  }
+  const goalEditor = await review("Goal");
+  expect(writes).toEqual([]);
+  await goalEditor.getByLabel("Goal Name").fill("Confirmed Goal");
+  await goalEditor.getByRole("button", { name: "Create Goal" }).click();
+  await page.getByRole("button", { name: "Confirmed Goal" }).click();
+  const projectEditor = await review("Project");
+  expect(writes).toEqual([{ origin, owner, title: "Confirmed Goal" }]);
+  await projectEditor.getByLabel("Project Name").fill("Confirmed Project");
+  await projectEditor.getByRole("button", { name: "Create Project" }).click();
+  await expect(projectEditor).toHaveCount(0);
+  expect(writes).toEqual([
+    { origin, owner, title: "Confirmed Goal" },
+    { origin, owner, goalId, title: "Confirmed Project" },
   ]);
 });

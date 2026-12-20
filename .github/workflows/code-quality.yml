@@ -195,10 +195,9 @@ jobs:
           git diff --exit-code -- packages/contracts/ts/generated
           test -z "$(git ls-files --others --exclude-standard -- packages/contracts/ts/generated)"
 
-      - name: Build API
-        run: cargo build --release --locked -p milestones-api -p milestones-database
-
+      # Cargo builds the server binary for the API integration tests. The
+      # self-host image workflow builds and smoke-tests the production binary.
       - name: Run Bruno smoke tests
         env:
-          BRUNO_API_EXECUTABLE: target/release/server
+          BRUNO_API_EXECUTABLE: target/debug/server
         run: make test-bruno

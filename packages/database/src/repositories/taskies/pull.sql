@@ -1,12 +1,22 @@
 -- Link edits advance the work record. Assignment edits advance their own
 -- records, so additionally use the assignment position for the affected task.
-WITH changed AS (
+WITH active_project AS (
+  SELECT r.id FROM records r JOIN projects p USING (owner_id, id)
+  WHERE r.owner_id = $1 AND r.id = $6::uuid AND r.kind = 'project'
+    AND r.deleted_at IS NULL AND NOT p.archived
+), project_members AS (
+  SELECT id FROM active_project
+  UNION ALL
+  SELECT w.id FROM work_items w JOIN active_project p ON p.id = w.project_id
+  WHERE w.owner_id = $1
+), changed AS (
   SELECT c.id, c.kind, c.seq, r.updated_at
   FROM record_changes c JOIN records r USING (owner_id, id, kind)
   WHERE c.owner_id = $1 AND c.seq > $2
     AND c.kind IN ('project', 'task', 'subtask', 'label')
     AND (cardinality($5::uuid[]) = 0 OR c.id = ANY($5))
     AND NOT c.id = ANY($4::uuid[])
+    AND ($6::uuid IS NULL OR c.id IN (SELECT id FROM project_members))
   UNION ALL
   SELECT a.work_id, a.work_kind, c.seq, r.updated_at
   FROM record_changes c
@@ -15,6 +25,7 @@ WITH changed AS (
   WHERE c.owner_id = $1 AND c.seq > $2 AND c.kind = 'label_assignment'
     AND (cardinality($5::uuid[]) = 0 OR a.work_id = ANY($5))
     AND NOT a.work_id = ANY($4::uuid[])
+    AND ($6::uuid IS NULL OR a.work_id IN (SELECT id FROM project_members))
 ), page AS (
   SELECT id, kind, max(seq) AS seq, max(updated_at) AS changed_at
   FROM changed

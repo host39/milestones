@@ -65,8 +65,8 @@ pub use crate::project_field::{
     ReplaceFieldOptionsRequest, UpdateIterationRequest,
 };
 pub use crate::provider::{
-    ProviderChatRequest, ProviderDto, ProviderGoalChatRequest, ProviderProjectChatRequest,
-    ProviderTaskChatRequest, ProviderViewChatRequest,
+    ProjectAssistantPreference, ProviderChatRequest, ProviderDto, ProviderGoalChatRequest,
+    ProviderProjectChatRequest, ProviderTaskChatRequest, ProviderViewChatRequest,
 };
 pub use crate::search::SearchHitDto;
 pub use crate::task::{

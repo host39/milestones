@@ -8,6 +8,7 @@ import {
   type ViewLayoutDto,
 } from "@milestones/contracts";
 import { type TaskSelection, taskSelectionLimit } from "@web/api/planning";
+import { ProjectComparisonRoadmap } from "@web/planning/comparison-roadmap";
 import type { ComparisonScope } from "@web/planning/data";
 import { projectStatus, taskStatus } from "@web/planning/lists";
 import { viewLayouts } from "@web/planning/view-layout";
@@ -43,6 +44,10 @@ type Props = {
   selectedProjects?: ProjectDto[];
   search: URLSearchParams;
   setSearch: SetURLSearchParams;
+  owner: string;
+  disabled: boolean;
+  canWrite: () => boolean;
+  expire: () => void;
 };
 
 export function Comparison({
@@ -53,6 +58,7 @@ export function Comparison({
   selectedProjects,
   search,
   setSearch,
+  ...access
 }: Props) {
   const { mode, selection } = scope;
   const showingTasks = mode === "tasks";
@@ -111,6 +117,7 @@ export function Comparison({
           titles={titles}
           roadmap={projectRoadmap}
           group={groupProjects}
+          {...access}
         />
       );
     if (!count) return <p className="empty">Choose goals or projects to compare their tasks.</p>;
@@ -234,13 +241,14 @@ function ProjectComparison({
   titles,
   roadmap,
   group,
+  ...access
 }: {
   goalIds: string[];
   projects?: ProjectDto[];
   titles: ReadonlyMap<string, string>;
   roadmap: boolean;
   group: boolean;
-}) {
+} & Pick<Props, "owner" | "disabled" | "canWrite" | "expire">) {
   if (!goalIds.length) return <p className="empty">Choose goals to compare their projects.</p>;
   if (!projects) return null;
   if (!projects.length) return <p className="empty">No active projects in this selection.</p>;
@@ -248,27 +256,19 @@ function ProjectComparison({
     id: project.id,
     title: project.title,
     status: projectStatus[project.status],
-    start: project.start ?? "",
-    due: project.end ?? "",
     project,
   }));
   if (roadmap) {
-    const goalName = ({ project }: (typeof rows)[number]) =>
-      (project.goalId && titles.get(project.goalId)) || "No Goal";
-    const ordered = group ? [...rows].sort((a, b) => goalName(a).localeCompare(goalName(b))) : rows;
     return (
-      <Roadmap
-        tasks={ordered}
-        allTasks={ordered}
-        itemLabel="Project"
-        printTitle="Project Roadmap"
-        disabled
-        label={(row) => (
-          <div className="comparison-task">
-            <Link to={planningProjectUrl(row.id)}>{row.title}</Link>
-            {group && <small className="comparison-project">{goalName(row)}</small>}
-          </div>
-        )}
+      <ProjectComparisonRoadmap
+        key={projects
+          .map(({ id }) => id)
+          .sort()
+          .join(",")}
+        projects={projects}
+        titles={titles}
+        group={group}
+        {...access}
       />
     );
   }

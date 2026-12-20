@@ -379,6 +379,38 @@ export async function replaceWipLimits(
   );
 }
 
+export async function listDependencies(page: Page, owner: string, signal: AbortSignal) {
+  const response = await planningResponse(`/v1/dependencies?${pageQuery(page)}`, { owner, signal });
+  return decode(response, projectDependencyList);
+}
+
+export async function addProjectDependency(
+  blockerId: string,
+  blockedId: string,
+  owner: string,
+  signal: AbortSignal
+) {
+  const response = await planningResponse("/v1/dependencies", {
+    method: "POST",
+    body: dependencyRequestSchema.parse({
+      blocker: { kind: "project", projectId: blockerId },
+      blocked: { kind: "project", projectId: blockedId },
+    }),
+    owner,
+    signal,
+  });
+  const { data } = await decode(response, detailsResponseSchema(dependencySchema));
+  if (
+    data.blocker.kind !== "project" ||
+    data.blocker.id !== blockerId ||
+    data.blocked.kind !== "project" ||
+    data.blocked.id !== blockedId ||
+    response.headers.get("ETag") !== `"${data.revision}"`
+  )
+    throw new PlanningDataError();
+  return data;
+}
+
 export async function listProjectTaskDependencies(
   projectId: string,
   page: Page,
@@ -417,11 +449,12 @@ export async function addTaskDependency(
   return data;
 }
 
-export async function removeTaskDependency(edge: DependencyDto, signal: AbortSignal) {
+export async function removeDependency(edge: DependencyDto, signal: AbortSignal, owner?: string) {
   const { id, revision } = dependencySchema.parse(edge);
   await planningResponse(`/v1/dependencies/${id}`, {
     method: "DELETE",
     ifMatch: `"${revision}"`,
+    owner,
     signal,
   });
 }

@@ -91,6 +91,7 @@ pub(in crate::repositories) enum PeerEdit {
     Status(TaskStatus),
     Title(String),
     Planning(PlanningEdit),
+    Delete,
 }
 
 impl PgWorkRepository {
@@ -248,6 +249,10 @@ impl PgWorkRepository {
         };
         let mut fields = item.fields().clone();
         let mut status = item.status();
+        let deleting = matches!(change, PeerEdit::Delete);
+        if matches!(change, PeerEdit::Status(_) | PeerEdit::Delete) {
+            Self::require_taskies_leaf(tx, owner, scope.item_id, deleting).await?;
+        }
         match change {
             PeerEdit::Title(title) => fields.title = title,
             PeerEdit::Status(next) => status = next,
@@ -257,8 +262,11 @@ impl PgWorkRepository {
             PeerEdit::Planning(PlanningEdit::Priority(priority)) => {
                 fields.details.priority = priority
             }
+            PeerEdit::Delete => item.delete(edit)?,
         }
-        item.update(edit, fields, status)?;
+        if !deleting {
+            item.update(edit, fields, status)?;
+        }
         validate_save(edit, item.record(), "work item")?;
         Self::save_locked(
             tx,
@@ -269,7 +277,43 @@ impl PgWorkRepository {
             Some(ActivitySource::Taskies),
         )
         .await?;
-        Self::mark_taskies_change(tx, owner, scope.item_id, link).await
+        if !item.record().is_deleted() {
+            Self::mark_taskies_change(tx, owner, scope.item_id, link).await?;
+        }
+        Ok(())
+    }
+
+    async fn require_taskies_leaf(
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        task: Uuid,
+        deleting: bool,
+    ) -> DomainResult<()> {
+        let has_children: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM work_items w JOIN records r USING (owner_id, id, kind)
+                WHERE r.owner_id = $1 AND w.parent_id = $2 AND r.deleted_at IS NULL
+            )",
+        )
+        .bind(owner)
+        .bind(task)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(write_error)?;
+        if has_children {
+            return Err(if deleting {
+                DomainError::business_rule(
+                    "Only a linked leaf task can be deleted by Taskies.",
+                    "PAIRED_DELETE_UNAVAILABLE",
+                )
+            } else {
+                DomainError::business_rule(
+                    "Only a linked leaf task can receive a Taskies completion.",
+                    "PAIRED_COMPLETION_UNAVAILABLE",
+                )
+            });
+        }
+        Ok(())
     }
 
     async fn save_locked(
@@ -442,6 +486,7 @@ impl PgWorkRepository {
                 .bind(kind(parent))
                 .bind(record.revision())
                 .bind(edit.at.as_microsecond())
+                .bind(source.map(ActivitySource::as_str))
                 .execute(&mut **tx)
                 .await
                 .map_err(activity_error)?;

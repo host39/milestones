@@ -72,8 +72,8 @@ pub(crate) const CREATED: &str =
      VALUES ($1, $2, $3, $1, 1, $4, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, $5, $6)";
 
 pub(crate) const DELETED: &str =
-    "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, deleted)
-     VALUES ($1, $2, $3, $1, $4, $5, TRUE)";
+    "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, deleted, source)
+     VALUES ($1, $2, $3, $1, $4, $5, TRUE, $6)";
 
 pub(crate) const LANE_ACTIVITY: &str =
     "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, status)
