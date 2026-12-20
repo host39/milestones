@@ -81,8 +81,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/contracts
       '@rsauth/contracts':
-        specifier: github:atb00ker/rsauth#9b3a8e187cadc9b148e68a0ab4687b00a2aead47&path:packages/contracts
-        version: https://codeload.github.com/atb00ker/rsauth/tar.gz/9b3a8e187cadc9b148e68a0ab4687b00a2aead47#path:packages/contracts(zod@4.6.7)
+        specifier: github:atb00ker/rsauth#a9a58dbf7df49645a9029dc4f34cbd503c69746e&path:packages/contracts
+        version: https://codeload.github.com/atb00ker/rsauth/tar.gz/a9a58dbf7df49645a9029dc4f34cbd503c69746e#path:packages/contracts(zod@4.6.7)
       '@serenity-kit/opaque':
         specifier: 1.1.0
         version: 1.1.0
@@ -750,8 +750,8 @@ packages:
   '@protobufjs/utf8@1.1.2':
     resolution: {integrity: sha512-b1UQwcEZ4yCnMCD8DAL1VlbvBJE9/IX4FTIp7BG1xYpf29SLazLSrqUkj4w7Y5y7cCVP6E5tcqqcI0xemPkHug==}
 
-  '@rsauth/contracts@https://codeload.github.com/atb00ker/rsauth/tar.gz/9b3a8e187cadc9b148e68a0ab4687b00a2aead47#path:packages/contracts':
-    resolution: {path: packages/contracts, tarball: https://codeload.github.com/atb00ker/rsauth/tar.gz/9b3a8e187cadc9b148e68a0ab4687b00a2aead47}
+  '@rsauth/contracts@https://codeload.github.com/atb00ker/rsauth/tar.gz/a9a58dbf7df49645a9029dc4f34cbd503c69746e#path:packages/contracts':
+    resolution: {path: packages/contracts, tarball: https://codeload.github.com/atb00ker/rsauth/tar.gz/a9a58dbf7df49645a9029dc4f34cbd503c69746e}
     version: 0.1.0
     peerDependencies:
       zod: ^4.0.0
@@ -4129,7 +4129,7 @@ snapshots:
 
   '@protobufjs/utf8@1.1.2': {}
 
-  '@rsauth/contracts@https://codeload.github.com/atb00ker/rsauth/tar.gz/9b3a8e187cadc9b148e68a0ab4687b00a2aead47#path:packages/contracts(zod@4.6.7)':
+  '@rsauth/contracts@https://codeload.github.com/atb00ker/rsauth/tar.gz/a9a58dbf7df49645a9029dc4f34cbd503c69746e#path:packages/contracts(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
 

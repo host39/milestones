@@ -23,7 +23,7 @@ Open `~/.config/milestones/.env` in a private editor. Add `WEB_ORIGIN=https://mi
 | Setting | Purpose |
 | --- | --- |
 | `DB_PASSWORD` | Password for the PostgreSQL role |
-| `AUTH_NAME_KEY` | RSAuth key that encrypts display names |
+| `AUTH_ENCRYPTION_KEY` | RSAuth key that encrypts display names |
 | `AUTH_OPAQUE_SETUP` | RSAuth server setup for password sign-in |
 | `AUTH_SETUP_TOKEN` | First administrator registration token |
 
@@ -85,6 +85,8 @@ On Android, connect to the same Milestones HTTPS origin that you registered. Tap
 ## Startup and Migrations
 
 Run `setup` only on first installation. Subsequent starts reuse the private file and volumes. With the default `AUTO_MIGRATE=true`, the server checks the embedded RSAuth and Milestones migrations against PostgreSQL and applies pending versions before listening. Incompatible migration history stops startup.
+
+The current pre-release RSAuth baseline requires an empty PostgreSQL database when replacing an older Milestones install. Start the new image with fresh PostgreSQL and attachment volumes. Use `setup` or provide `AUTH_ENCRYPTION_KEY` in the private environment file, then create the first administrator in the browser. The previous database's accounts, sessions, and planning data are removed if you delete its volume.
 
 For manual control, set `AUTO_MIGRATE=false` in the environment file. Run the following before starting a new version. In this mode the server checks both schemas without applying migrations.
 

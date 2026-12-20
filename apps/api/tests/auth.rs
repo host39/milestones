@@ -65,7 +65,7 @@ use milestones_middleware::{Caller, REQUEST_ID_HEADER, request_id};
 use rsauth::opaque::{Login, Registration, generate_setup};
 use rsauth::ports::{RandomTokens, TokenIssuer};
 use rsauth::testing::{FakeOpaque, Fakes};
-use rsauth::{AuthConfig, BuildError, NamesConfig, RsAuth, base64url};
+use rsauth::{AuthConfig, BuildError, EncryptionConfig, RsAuth, base64url};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -330,11 +330,11 @@ async fn register(router: &Router, username: &str, setup: Option<&str>) -> Value
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
     let setup = RandomTokens.issue().0;
-    let name_key = RandomTokens.issue().0;
+    let encryption_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
         .setup_token(setup.expose())
         .opaque_setup(generate_setup())
-        .names(NamesConfig::new(name_key.expose()).expect("name key"))
+        .encryption(EncryptionConfig::new(encryption_key.expose()).expect("encryption key"))
         .build()
         .expect("provider configuration");
     let unmigrated = RsAuth::builder()

@@ -37,7 +37,7 @@ pub fn generate(path: &Path) -> io::Result<()> {
     }
 
     let mut additions = Vec::new();
-    for key in ["DB_PASSWORD", "AUTH_NAME_KEY", "AUTH_SETUP_TOKEN"] {
+    for key in ["DB_PASSWORD", "AUTH_ENCRYPTION_KEY", "AUTH_SETUP_TOKEN"] {
         if !keys.contains(key) {
             writeln!(additions, "{key}={}", RandomTokens.issue().0.expose())?;
         }
@@ -72,7 +72,7 @@ mod tests {
         let full = fs::read_to_string(&path)?;
         assert_eq!(full.lines().count(), 4);
         assert!(full.contains("AUTH_OPAQUE_SETUP=opaque-v1:"));
-        assert!(full.contains("AUTH_NAME_KEY="));
+        assert!(full.contains("AUTH_ENCRYPTION_KEY="));
         assert!(full.contains("AUTH_SETUP_TOKEN="));
         assert!(full.contains("DB_PASSWORD="));
         let existing = "WEB_ORIGIN=https://example.com\nDB_PASSWORD='my password'";

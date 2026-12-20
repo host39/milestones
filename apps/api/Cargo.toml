@@ -13,6 +13,8 @@ default = ["docs"]
 docs = ["dep:utoipa-swagger-ui"]
 # Optional official ID token exchange. Runtime activation requires AUTH_METHODS including oidc.
 oidc = ["rsauth/oidc"]
+# Optional web sign-in behind a trusted reverse proxy. Runtime activation is explicit.
+forward = ["rsauth/forward"]
 
 [[bin]]
 name = "server"

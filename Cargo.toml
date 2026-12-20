@@ -25,7 +25,7 @@ async-trait = "0.1.89"
 axum = "0.8.9"
 http-body-util = "0.1.3"
 jiff = { version = "1.1.0", default-features = false, features = ["std"] }
-rsauth = { git = "https://github.com/atb00ker/rsauth", rev = "9b3a8e187cadc9b148e68a0ab4687b00a2aead47", default-features = false }
+rsauth = { git = "https://github.com/atb00ker/rsauth", rev = "a9a58dbf7df49645a9029dc4f34cbd503c69746e", default-features = false }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 sqlx = { version = "0.9.1", default-features = false }

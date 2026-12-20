@@ -6,7 +6,7 @@ use milestones_database::{DbPool, operations::migrate};
 use rsauth::opaque::generate_setup;
 use rsauth::ports::{RandomTokens, TokenIssuer};
 use rsauth::testing::{FAKE_ISSUER, FakeVerifier, Fakes};
-use rsauth::{AuthConfig, AuthMethod, NamesConfig, OidcConfig, RsAuth};
+use rsauth::{AuthConfig, AuthMethod, EncryptionConfig, OidcConfig, RsAuth};
 use serde_json::json;
 
 use crate::browser::{
@@ -158,7 +158,7 @@ async fn postgres_shares_subject_and_single_use_exchange_across_replicas(pool: D
     let config = AuthConfig::builder()
         .setup_token(setup.expose())
         .opaque_setup(generate_setup())
-        .names(NamesConfig::new(key.expose()).expect("name key"))
+        .encryption(EncryptionConfig::new(key.expose()).expect("encryption key"))
         .methods(vec![AuthMethod::Password, AuthMethod::Oidc])
         .oidc(issuer())
         .build()
