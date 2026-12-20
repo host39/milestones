@@ -7,7 +7,7 @@ use milestones_core::{
 use uuid::Uuid;
 
 use crate::repositories::{
-    labels::row::encode_label_links,
+    labels::{row::encode_label_links, sql},
     owner::OwnerWrite,
     taskies::{PgTaskiesPull, Row, read_rows},
 };
@@ -57,7 +57,14 @@ impl PgTaskiesPull {
             .find(|row| row.id == edit.task && row.sequence == edit.task_base)
             .and_then(|row| row.fields.as_ref())
             .ok_or_else(unavailable)?;
-        let Fields::Task { project, links, .. } = task else {
+        let Fields::Task {
+            project,
+            parent,
+            labels,
+            links,
+            ..
+        } = task
+        else {
             return Err(unavailable());
         };
         if !links.as_slice().contains(&edit.task_reference)
@@ -69,6 +76,8 @@ impl PgTaskiesPull {
             return Err(unavailable());
         }
         let project = *project;
+        let kind = if parent.is_some() { "subtask" } else { "task" };
+        let assigned = labels.contains(&edit.label);
         let active: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM projects p JOIN records r USING(owner_id,id,kind)
               WHERE p.owner_id = $1 AND p.id = $2 AND r.deleted_at IS NULL AND NOT p.archived)",
@@ -98,6 +107,52 @@ impl PgTaskiesPull {
             return Err(unavailable());
         }
         let present = links.as_slice().contains(&edit.label_reference);
+        if let Some(selected_project) = edit.assign_project {
+            if selected_project != project || !edit.linked || !present {
+                return Err(unavailable());
+            }
+            let sequence = if assigned {
+                edit.task_base
+            } else {
+                let id = Uuid::now_v7();
+                sqlx::query(sql::INSERT_RECORD)
+                    .bind(id)
+                    .bind(owner)
+                    .bind("label_assignment")
+                    .bind(Timestamp::now().as_microsecond())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(failed)?;
+                let inserted = sqlx::query(sql::ASSIGN)
+                    .bind(id)
+                    .bind(owner)
+                    .bind(edit.label)
+                    .bind(project)
+                    .bind(edit.task)
+                    .bind(kind)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(failed)?;
+                if inserted.rows_affected() != 1 {
+                    return Err(unavailable());
+                }
+                sqlx::query("SET CONSTRAINTS advance_owner_cursor IMMEDIATE")
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(failed)?;
+                sqlx::query_scalar("SELECT seq FROM record_changes WHERE owner_id = $1 AND id = $2")
+                    .bind(owner)
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(failed)?
+            };
+            tx.commit().await.map_err(failed)?;
+            return Ok(Accepted {
+                id: edit.task,
+                sequence: cursor(sequence)?,
+            });
+        }
         let mut sequence = label.sequence;
         if present != edit.linked {
             if edit.linked {

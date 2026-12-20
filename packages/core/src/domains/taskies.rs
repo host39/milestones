@@ -102,6 +102,7 @@ pub struct PairedLabel {
     pub task_reference: AppLink,
     pub label_reference: AppLink,
     pub linked: bool,
+    pub assign_project: Option<Uuid>,
 }
 
 #[async_trait]
@@ -143,6 +144,8 @@ pub trait TaskiesRepository: Send + Sync {
     async fn create_task(&self, owner: Uuid, request: PairedTaskCreate) -> DomainResult<Accepted>;
 
     async fn pull(&self, owner: Uuid, after: i64) -> DomainResult<PullPage>;
+
+    async fn pull_labels(&self, owner: Uuid, after: i64, project: Uuid) -> DomainResult<PullPage>;
 
     async fn pull_task(&self, owner: Uuid, after: i64, task: Uuid) -> DomainResult<PullPage>;
 

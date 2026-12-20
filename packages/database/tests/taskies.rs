@@ -1500,6 +1500,15 @@ async fn taskies_label_links_require_the_current_pair_and_the_label_scope(
         .await?;
     }
     let repo = PgTaskiesPull::new(pool.clone());
+    let eligible = repo.pull_labels(owner, 0, project).await?;
+    assert_eq!(
+        eligible
+            .records
+            .iter()
+            .map(|record| record.id)
+            .collect::<Vec<_>>(),
+        [label]
+    );
     let before = repo.pull(owner, 0).await?;
     let sequence = |id| {
         before
@@ -1525,6 +1534,7 @@ async fn taskies_label_links_require_the_current_pair_and_the_label_scope(
         task_reference: reference("walk"),
         label_reference: reference("tag"),
         linked,
+        assign_project: None,
     };
     assert!(
         repo.pair_label(other, edit(label, sequence(label), true))
@@ -1539,6 +1549,9 @@ async fn taskies_label_links_require_the_current_pair_and_the_label_scope(
     let mut stale = edit(label, sequence(label), true);
     stale.task_base += 1;
     assert!(repo.pair_label(owner, stale).await.is_err());
+    let mut unpaired_assignment = edit(label, sequence(label), true);
+    unpaired_assignment.assign_project = Some(project);
+    assert!(repo.pair_label(owner, unpaired_assignment).await.is_err());
     let accepted = repo
         .pair_label(owner, edit(label, sequence(label), true))
         .await?;
@@ -1574,13 +1587,32 @@ async fn taskies_label_links_require_the_current_pair_and_the_label_scope(
         .pair_label(owner, edit(label, accepted.sequence, true))
         .await?;
     assert_eq!(unchanged.sequence, accepted.sequence);
-    let unlinked = repo
-        .pair_label(owner, edit(label, accepted.sequence, false))
-        .await?;
+    let mut assignment = edit(label, accepted.sequence, true);
+    assignment.assign_project = Some(outside);
+    assert!(repo.pair_label(owner, assignment).await.is_err());
+    let mut assignment = edit(label, accepted.sequence, true);
+    assignment.assign_project = Some(project);
+    let assigned = repo.pair_label(owner, assignment).await?;
+    assert_eq!(assigned.id, task);
+    assert!(assigned.sequence > sequence(task));
+    let task_data = repo.pull_task(owner, 0, task).await?.records[0]
+        .data()
+        .unwrap();
+    assert_eq!(task_data["labels"], json!([label]));
+    let mut replay = edit(label, accepted.sequence, true);
+    replay.assign_project = Some(project);
+    replay.task_base = assigned.sequence;
+    assert_eq!(
+        repo.pair_label(owner, replay).await?.sequence,
+        assigned.sequence
+    );
+    let mut removal = edit(label, accepted.sequence, false);
+    removal.task_base = assigned.sequence;
+    let unlinked = repo.pair_label(owner, removal).await?;
     assert!(unlinked.sequence > accepted.sequence);
     assert_eq!(
         repo.pull_task(owner, 0, task).await?.records[0].sequence,
-        sequence(task)
+        assigned.sequence
     );
     Ok(())
 }

@@ -16,13 +16,18 @@ WITH active_project AS (
     AND c.kind IN ('project', 'task', 'subtask', 'label')
     AND (cardinality($5::uuid[]) = 0 OR c.id = ANY($5))
     AND NOT c.id = ANY($4::uuid[])
-    AND ($6::uuid IS NULL OR c.id IN (SELECT id FROM project_members))
+    AND (CASE WHEN $7::boolean THEN c.kind = 'label' AND r.deleted_at IS NULL
+      AND EXISTS (SELECT 1 FROM active_project)
+      AND EXISTS (SELECT 1 FROM labels l WHERE l.owner_id = c.owner_id AND l.id = c.id
+        AND (l.project_id IS NULL OR l.project_id = $6::uuid))
+      ELSE $6::uuid IS NULL OR c.id IN (SELECT id FROM project_members) END)
   UNION ALL
   SELECT a.work_id, a.work_kind, c.seq, r.updated_at
   FROM record_changes c
   JOIN label_assignments a USING (owner_id, id, kind)
   JOIN records r USING (owner_id, id, kind)
   WHERE c.owner_id = $1 AND c.seq > $2 AND c.kind = 'label_assignment'
+    AND NOT $7::boolean
     AND (cardinality($5::uuid[]) = 0 OR a.work_id = ANY($5))
     AND NOT a.work_id = ANY($4::uuid[])
     AND ($6::uuid IS NULL OR a.work_id IN (SELECT id FROM project_members))
