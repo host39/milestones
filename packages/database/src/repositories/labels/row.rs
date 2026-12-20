@@ -1,7 +1,9 @@
 use jiff::Timestamp;
 use milestones_core::{
-    DomainError, DomainResult, Label, LabelAssignment, LabelFields, LabelScope, Record, WorkScope,
+    AppLink, AppLinks, DomainError, DomainResult, Label, LabelAssignment, LabelFields, LabelScope,
+    Record, WorkScope,
 };
+use sqlx::types::Json;
 use uuid::Uuid;
 
 use crate::repositories::record::rgb;
@@ -37,6 +39,7 @@ pub(crate) struct LabelRow {
     name: String,
     color: i32,
     description: String,
+    label_links: Json<Vec<[String; 3]>>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -70,8 +73,42 @@ impl TryFrom<LabelRow> for Label {
                 .map_err(invalid)?
                 .ok_or_else(|| invalid("color"))?,
         };
-        Label::restore(row.metadata.restore()?, scope(row.project_id), fields).map_err(invalid)
+        let links = decode_label_links(row.label_links.0)?;
+        Label::restore_with_links(
+            row.metadata.restore()?,
+            scope(row.project_id),
+            fields,
+            links,
+        )
+        .map_err(invalid)
     }
+}
+
+pub(crate) fn decode_label_links(rows: Vec<[String; 3]>) -> DomainResult<AppLinks> {
+    let mut links = AppLinks::default();
+    for [app, server, id] in rows {
+        links
+            .insert(AppLink::new(app.parse().map_err(invalid)?, server, id)?)
+            .map_err(invalid)?;
+    }
+    milestones_core::validate_label_links(&links)?;
+    Ok(links)
+}
+
+pub(crate) fn encode_label_links(links: &AppLinks) -> Json<Vec<[String; 3]>> {
+    Json(
+        links
+            .as_slice()
+            .iter()
+            .map(|link| {
+                [
+                    link.app().as_str().to_owned(),
+                    link.server().to_owned(),
+                    link.id().to_owned(),
+                ]
+            })
+            .collect(),
+    )
 }
 
 impl AssignmentRow {

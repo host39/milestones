@@ -48,7 +48,7 @@ pub use crate::domains::hierarchy::repositories::{
 };
 pub use crate::domains::hierarchy::resources::{
     Attachment, AttachmentFields, AttachmentScope, AttachmentTarget, Label, LabelAssignment,
-    LabelFields, LabelScope, WorkScope,
+    LabelFields, LabelScope, WorkScope, validate_label_links,
 };
 pub use crate::domains::hierarchy::services::{
     AttachmentService, DependencyService, FieldService, GoalPatch, GoalService, LabelPatch,

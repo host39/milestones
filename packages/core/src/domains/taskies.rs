@@ -71,6 +71,8 @@ pub enum Fields {
     },
     Label {
         name: String,
+        project: Option<Uuid>,
+        links: AppLinks,
     },
 }
 
@@ -92,8 +94,20 @@ pub struct PairedTaskCreate {
     pub reference: AppLink,
 }
 
+pub struct PairedLabel {
+    pub label: Uuid,
+    pub base: i64,
+    pub task: Uuid,
+    pub task_base: i64,
+    pub task_reference: AppLink,
+    pub label_reference: AppLink,
+    pub linked: bool,
+}
+
 #[async_trait]
 pub trait TaskiesRepository: Send + Sync {
+    async fn pair_label(&self, owner: Uuid, edit: PairedLabel) -> DomainResult<Accepted>;
+
     async fn time_links(&self, owner: Uuid, task: Uuid)
     -> DomainResult<Vec<(String, String, i32)>>;
 
@@ -156,8 +170,15 @@ fn record_data(id: &Uuid, created_at: i64, updated_at: i64, fields: &Fields) -> 
             "id": id, "name": title, "parentId": null, "color": "", "inbox": false, "archived": archived,
             "order": 0, "createdAt": created_at, "updatedAt": updated_at
         }),
-        Fields::Label { name } => json!({
-            "id": id, "name": name, "color": "", "order": 0,
+        Fields::Label {
+            name,
+            project,
+            links,
+        } => json!({
+            "id": id, "name": name, "color": "", "order": 0, "projectId": project,
+            "links": links.as_slice().iter().map(|link| json!({
+                "app": link.app().as_str(), "server": link.server(), "id": link.id()
+            })).collect::<Vec<_>>(),
             "createdAt": created_at, "updatedAt": updated_at
         }),
         Fields::Task {

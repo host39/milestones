@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use milestones_core::domains::taskies::{
-    Accepted, Fields, Kind, MAX_PULL, PairedTaskCreate, PullPage, PullRecord, RecurrenceSummary,
-    ReferencePush, SyncPage, TaskiesRepository, TimeEntry, TimeImport, cursor,
+    Accepted, Fields, Kind, MAX_PULL, PairedLabel, PairedTaskCreate, PullPage, PullRecord,
+    RecurrenceSummary, ReferencePush, SyncPage, TaskiesRepository, TimeEntry, TimeImport, cursor,
 };
 use milestones_core::{AppLink, AppLinks, DomainError, DomainResult, Priority};
 use sqlx::types::Json;
@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::repositories::{PgWorkRepository, owner::OwnerWrite};
 
+mod labels;
 mod push;
 mod time;
 
@@ -34,6 +35,8 @@ struct Row {
     sort_order: Option<i64>,
     completed_at: Option<i64>,
     labels: Vec<Uuid>,
+    label_project_id: Option<Uuid>,
+    label_links: Json<Vec<[String; 3]>>,
     links: Json<Vec<[String; 3]>>,
 }
 
@@ -91,7 +94,13 @@ impl Row {
                     archived: self.archived.ok_or_else(invalid)?,
                 },
                 Kind::Task => self.task(title)?,
-                Kind::Label => Fields::Label { name: title },
+                Kind::Label => Fields::Label {
+                    name: title,
+                    project: self.label_project_id,
+                    links: crate::repositories::labels::row::decode_label_links(
+                        self.label_links.0,
+                    )?,
+                },
             })
         };
         Ok(PullRecord {
@@ -125,6 +134,10 @@ fn create_failed(_: sqlx::Error) -> DomainError {
 
 #[async_trait]
 impl TaskiesRepository for PgTaskiesPull {
+    async fn pair_label(&self, owner: Uuid, edit: PairedLabel) -> DomainResult<Accepted> {
+        self.write_paired_label(owner, edit).await
+    }
+
     async fn time_links(
         &self,
         owner: Uuid,

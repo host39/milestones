@@ -596,6 +596,27 @@ fn merge_preserves_manual_status_without_tasks() {
 }
 
 #[test]
+fn merge_preserves_valid_label_links_in_the_callers_scope() {
+    let owner = Uuid::now_v7();
+    let at = "2024-02-01T00:00:00Z";
+    let mut rows = empty();
+    rows["labels"] = json!([{
+        "id":key(6), "revision":"1", "createdAt":at, "updatedAt":at,
+        "projectId":null, "name":"Watering", "color":65536, "description":"Notes",
+        "labelLinks":[["taskies", "https://taskies.example.org", "plant-care"]]
+    }]);
+    let archive = |rows| Cursor::new(package(rows, |_| {}, None));
+    let (_, plan) = merge::plan(archive(&rows), owner, |_, _| Ok(None)).unwrap();
+    let label = &plan.data().labels[0];
+    assert_eq!(label.record().owner(), owner);
+    assert_eq!(label.links().as_slice()[0].id(), "plant-care");
+    assert_eq!(label.description(), "Notes");
+
+    rows["labels"][0]["labelLinks"][0][0] = json!("habits");
+    assert!(matches!(preview(archive(&rows)), Err(PreviewError::Data)));
+}
+
+#[test]
 fn merge_validates_label_and_dependency_pairs_across_projects() {
     let owner = Uuid::now_v7();
     let check = |rows: &Value| {

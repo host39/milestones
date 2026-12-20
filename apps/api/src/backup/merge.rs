@@ -17,8 +17,8 @@ use uuid::Uuid;
 
 use crate::backup::data::{COLLECTIONS, Fields, id};
 use crate::backup::fields::{
-    append_link, kind, parse_column_widths, parse_iteration, parse_schedule, parse_swimlane,
-    parse_table_columns, parse_table_grouping, parse_value, parse_wip,
+    append_link, kind, parse_column_widths, parse_iteration, parse_label_links, parse_schedule,
+    parse_swimlane, parse_table_columns, parse_table_grouping, parse_value, parse_wip,
 };
 use crate::backup::{Preview, PreviewError as Error, checked};
 
@@ -238,7 +238,11 @@ fn label(owner: Uuid, row: &Row) -> Option<Label> {
     if name.trim() != name {
         return None;
     }
-    Label::restore(
+    let links = match row.get("labelLinks") {
+        Some(value) => parse_label_links(value)?,
+        None => Default::default(),
+    };
+    Label::restore_with_links(
         header(owner, row)?,
         scope,
         LabelFields {
@@ -246,6 +250,7 @@ fn label(owner: Uuid, row: &Row) -> Option<Label> {
             description: row["description"].as_str()?.to_owned(),
             color: rgb(&row["color"])?,
         },
+        links,
     )
     .ok()
 }

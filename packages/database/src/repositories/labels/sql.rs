@@ -14,7 +14,7 @@ pub(crate) const UPDATE: &str = "UPDATE labels SET name = $4, color = $5, descri
 macro_rules! labels {
     () => {
         "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision,
-                l.name, l.color, l.description, l.project_id"
+                l.name, l.color, l.description, l.project_id, l.label_links"
     };
 }
 

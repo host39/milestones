@@ -43,7 +43,7 @@ async fn capability_advertises_only_enabled_pull() {
     assert_eq!(enabled.headers["cache-control"], "private, no-store");
     assert_eq!(
         enabled.body,
-        json!({"app": "milestones", "enabled": true, "mode": "pull", "referenceWrites": false, "completionWrites": false, "leafCompletionWrites": false, "recurrenceWrites": false, "titleWrites": false, "notesWrites": false, "pairedTaskCreates": false, "planningWrites": false, "deletionWrites": false, "projectPreviews": true, "timeWrites": false})
+        json!({"app": "milestones", "enabled": true, "mode": "pull", "referenceWrites": false, "completionWrites": false, "leafCompletionWrites": false, "recurrenceWrites": false, "titleWrites": false, "notesWrites": false, "pairedTaskCreates": false, "planningWrites": false, "deletionWrites": false, "projectPreviews": true, "timeWrites": false, "labelLinks": false})
     );
 }
 
@@ -69,6 +69,7 @@ fn preview_refuses_writes_and_requires_safe_change_revisions() {
         project_id: None,
         paired_create: None,
         paired_time: None,
+        paired_label: None,
         paired_deletion_state: None,
         cursor: 0,
         push: vec![WirePush {
@@ -93,6 +94,7 @@ fn preview_refuses_writes_and_requires_safe_change_revisions() {
         project_id: None,
         paired_create: None,
         paired_time: None,
+        paired_label: None,
         paired_deletion_state: None,
         cursor: 0,
         push: vec![],
