@@ -16,14 +16,14 @@ const taskiesChange = z.strictObject({
   acceptedAt: z.iso.datetime(),
 });
 
-const timeLink = z.strictObject({
+export const taskiesTimeLinkSchema = z.strictObject({
   server: z.string(),
   id: z.string(),
   entryCount: z.int().min(0).max(250),
 });
 
 const millis = z.int().min(0).max(253_402_300_799_999);
-const timeEntries = z.strictObject({
+export const taskiesTimeEntriesSchema = z.strictObject({
   entries: z
     .array(
       z.strictObject({
@@ -46,7 +46,7 @@ const links = z.strictObject({
   total: z.number().int(),
   taskiesRecurrence: z.array(recurrence).max(32).optional(),
   taskiesLastChanges: z.array(taskiesChange).max(32).optional(),
-  taskiesTime: z.array(timeLink).max(32).optional(),
+  taskiesTime: z.array(taskiesTimeLinkSchema).max(32).optional(),
 });
 
 export async function getTaskLinks(task: TaskDto, signal: AbortSignal, owner?: string) {
@@ -73,7 +73,7 @@ export async function getTaskiesTime(
     { method: "POST", body: { server, id }, signal, owner },
     200
   );
-  return (await decode(response, timeEntries)).entries;
+  return (await decode(response, taskiesTimeEntriesSchema)).entries;
 }
 
 export async function changeTaskLink(

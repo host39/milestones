@@ -9,6 +9,8 @@ fn main() {
         "projects",
         "tasks",
         "task",
+        "taskies_time_links",
+        "taskies_time_entries",
         "patch",
         "goal_details",
         "project_details",
