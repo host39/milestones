@@ -7,7 +7,7 @@ use axum::http::header::{
     ACCEPT, CACHE_CONTROL, CONTENT_SECURITY_POLICY, REFERRER_POLICY, VARY, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::{HeaderValue, Method, StatusCode};
-use axum::middleware::{Next, from_fn_with_state};
+use axum::middleware::{Next, from_fn_with_state, map_response};
 use axum::response::{Html, IntoResponse, Response};
 use axum::{Json, Router};
 use milestones_core::BoxError;
@@ -138,7 +138,9 @@ pub(crate) async fn mount(
         oidc_page,
         habits,
     };
-    Ok(app.layer(from_fn_with_state(web, serve)))
+    Ok(app
+        .layer(from_fn_with_state(web, serve))
+        .layer(map_response(milestones_api::transport_security)))
 }
 
 async fn serve(State(web): State<Web>, request: Request, next: Next) -> Response {

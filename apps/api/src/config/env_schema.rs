@@ -355,15 +355,15 @@ mod tests {
             ("ENVIRONMENT", "local"),
             (
                 "CORS_ALLOWED_ORIGINS",
-                "app.example.com, .example.com, https://app.example.com:8443,",
+                "https://app.example.com, tauri://localhost, https://app.example.com:8443,",
             ),
         ]))
         .expect("valid");
         assert_eq!(
             config.cors_allowed_origins,
             [
-                "app.example.com",
-                ".example.com",
+                "https://app.example.com",
+                "tauri://localhost",
                 "https://app.example.com:8443"
             ]
             .map(|entry| entry.parse::<CorsOrigin>().expect("valid CORS rule"))

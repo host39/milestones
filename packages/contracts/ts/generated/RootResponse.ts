@@ -3,4 +3,4 @@
 /**
  * `GET /`: API info.
  */
-export type RootResponse = { status: string, environment: string, };
+export type RootResponse = { status: string, };

@@ -61,7 +61,7 @@ async fn browser_with(settings: AuthConfig, fakes: &Fakes) -> Router {
     config.web_origin = Some(SITE.parse().expect("origin"));
     config
         .cors_allowed_origins
-        .push(".example.org".parse().expect("CORS rule"));
+        .push(SITE.parse().expect("CORS rule"));
     let mut ports = fakes.ports();
     ports.tokens = Arc::new(RandomTokens);
     let auth = RsAuth::builder()
@@ -710,7 +710,9 @@ async fn requires_same_origin_and_intent_for_browser_writes() {
     assert_eq!(profile.status, StatusCode::OK);
     assert!(!profile.headers.contains_key(ACCESS_CONTROL_ALLOW_ORIGIN));
     let native = empty(&router, request("GET", ME).header(ORIGIN, other)).await;
-    assert_eq!(native.headers[ACCESS_CONTROL_ALLOW_ORIGIN], other);
+    assert!(!native.headers.contains_key(ACCESS_CONTROL_ALLOW_ORIGIN));
+    let native = empty(&router, request("GET", ME).header(ORIGIN, SITE)).await;
+    assert_eq!(native.headers[ACCESS_CONTROL_ALLOW_ORIGIN], SITE);
 }
 
 #[tokio::test]

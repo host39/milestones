@@ -11,7 +11,7 @@ Open these endpoints while the API is running locally.
 
 Both endpoints are public. The specification includes the RSAuth routes under `/api/auth` and `/api/admin`. Signed-in routes use the `bearerAuth` security scheme.
 
-The API serves the bundled Swagger UI assets locally. The explorer disables the remote validator and uses a Content Security Policy that restricts scripts and network connections to the API origin. A Chromium smoke test rendered the RSAuth routes with requests only to that origin.
+The API exposes these routes when it was built with the `docs` feature and `ENVIRONMENT=local`. Cargo enables `docs` in local builds by default. The homelab image builds with OIDC support and omits the documentation routes. The Swagger UI uses bundled assets and restricts scripts and requests to the API origin.
 
 ## Core Planning Routes
 

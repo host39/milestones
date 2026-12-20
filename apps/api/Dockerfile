@@ -19,7 +19,6 @@ COPY tsconfig.json ./
 RUN umask 022 && PUBLIC_API_URL= pnpm --filter @milestones/web build
 
 FROM rust:1.100.1-alpine@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0 AS build
-RUN apk add --no-cache build-base cmake perl git
 WORKDIR /app
 
 COPY .cargo/ .cargo/
@@ -31,9 +30,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
     target="$(rustc -vV | sed -n 's/^host: //p')" \
     && RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked \
-        --target "$target" -p milestones-api --features oidc --bin server \
+        --target "$target" -p milestones-api --no-default-features --features oidc --bin server \
     && cp "target/$target/release/server" /server \
-    && ! readelf -l /server | grep -q INTERP
+    && readelf -l -d /server > /server.elf \
+    && ! grep -Eq 'INTERP|NEEDED' /server.elf
 
 # Docker copies the private directory into a fresh named volume on first use.
 RUN mkdir -p /data/attachments && chmod 0700 /data/attachments

@@ -7,7 +7,6 @@ use utoipa::ToSchema;
 #[serde(rename_all = "camelCase")]
 pub struct RootResponse {
     pub status: String,
-    pub environment: String,
 }
 
 /// `GET /health`: liveness check.

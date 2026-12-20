@@ -83,7 +83,11 @@ jobs:
           curl --fail --silent --show-error --max-time 5 --output /dev/null "$base_url/favicon.svg"
 
           curl --fail --silent --show-error --max-time 5 -H 'Accept: application/json' "$base_url/" \
-            | jq -e '.status == "ok" and .environment == "production"'
+            | jq -e '. == {"status":"ok"}'
+          for path in /doc /ui; do
+            code=$(curl --silent --show-error --max-time 5 --output /dev/null --write-out '%{http_code}' "$base_url$path")
+            [[ "$code" == '404' ]]
+          done
           for path in /api/v1/projects /web/api/v1/projects; do
             response=$(curl --silent --show-error --max-time 5 -H 'Accept: text/html' \
               -H "Origin: $WEB_ORIGIN" --output /dev/null \

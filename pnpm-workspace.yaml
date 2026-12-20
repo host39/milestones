@@ -15,3 +15,5 @@ catalog:
 # Install scripts that are not needed (protobufjs only prints a notice for @usebruno/cli).
 ignoredBuiltDependencies:
   - protobufjs
+
+minimumReleaseAge: 10080

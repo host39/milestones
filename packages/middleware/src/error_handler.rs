@@ -84,35 +84,20 @@ pub fn status_code(error: &DomainError) -> StatusCode {
 }
 
 pub fn format_error(error: &DomainError) -> ErrorResponse {
-    match error {
-        DomainError::Forbidden { message, .. } => ErrorResponse {
-            error: message.clone(),
-            ..ErrorResponse::default()
-        },
-        DomainError::Validation { message, field, .. } => ErrorResponse {
-            error: message.clone(),
-            code: Some(error.code().to_owned()),
-            field: field.clone(),
-            details: Some(error.context()).filter(|context| !context.is_empty()),
-            ..ErrorResponse::default()
-        },
-        DomainError::Domain { message, .. } | DomainError::BusinessRule { message, .. } => {
-            ErrorResponse {
-                error: message.clone(),
-                code: Some(error.code().to_owned()),
-                details: Some(error.context()).filter(|context| !context.is_empty()),
-                ..ErrorResponse::default()
-            }
-        }
-        DomainError::EntityNotFound { .. } => ErrorResponse {
-            error: error.to_string(),
-            code: Some(error.code().to_owned()),
-            details: Some(error.context()),
-            ..ErrorResponse::default()
-        },
-        DomainError::Internal { .. } => {
-            ErrorResponse::new("An unexpected error occurred", "INTERNAL_ERROR")
-        }
+    if matches!(error, DomainError::Internal { .. }) {
+        return ErrorResponse::new("An unexpected error occurred", "INTERNAL_ERROR");
+    }
+    let field = match error {
+        DomainError::Validation { field, .. } => field.clone(),
+        _ => None,
+    };
+    let details = error.context();
+    ErrorResponse {
+        error: error.to_string(),
+        code: Some(error.code().to_owned()),
+        field,
+        details: (!details.is_empty()).then_some(details),
+        ..ErrorResponse::default()
     }
 }
 
@@ -174,9 +159,12 @@ mod tests {
 
     #[test]
     fn maps_forbidden_to_403() {
-        let error = DomainError::forbidden("Not allowed");
+        let error = DomainError::forbidden("Not allowed").with_context("scope", "project");
         assert_eq!(status_code(&error), StatusCode::FORBIDDEN);
-        assert_eq!(json_body(&error), json!({ "error": "Not allowed" }));
+        assert_eq!(
+            json_body(&error),
+            json!({ "error": "Not allowed", "code": "FORBIDDEN", "details": { "scope": "project" } })
+        );
     }
 
     #[test]
