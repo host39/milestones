@@ -35,3 +35,12 @@ pub struct ProviderProjectChatRequest {
     pub turn: ProviderChatRequest,
     pub send_project_data: bool,
 }
+
+/// A single turn with explicit permission to send bounded context for the path goal.
+#[derive(Deserialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderGoalChatRequest {
+    pub turn: ProviderChatRequest,
+    pub send_goal_data: bool,
+}

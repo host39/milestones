@@ -51,7 +51,7 @@ async fn anthropic_turn_uses_messages_and_places_project_instructions_at_the_top
         authorization: Some(key),
     };
     for project in [None, Some(json!({"title":"Launch"}))] {
-        let turn = prepare(&settings, &input, project.clone()).unwrap();
+        let turn = prepare(&settings, &input, project.clone().map(TurnContext::Project)).unwrap();
         assert_eq!(turn.url.as_str(), "https://api.anthropic.com/v1/messages");
         let headers = turn.request.headers();
         assert!(headers.get(header::AUTHORIZATION).is_none());

@@ -497,6 +497,7 @@ function Page({
               reviewFilter={filterReview()}
               enabled={connection.phase === "verified"}
               project={project}
+              goal={goal}
             />
             <ProjectShareAction
               project={project}

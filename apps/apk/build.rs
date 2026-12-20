@@ -35,6 +35,7 @@ fn main() {
         "stop",
         "ai_provider",
         "ai_chat",
+        "ai_goal_chat",
         "ai_cancel",
         "logout",
     ]);

@@ -41,6 +41,7 @@
     "reader:allow-stop",
     "reader:allow-ai-provider",
     "reader:allow-ai-chat",
+    "reader:allow-ai-goal-chat",
     "reader:allow-ai-cancel",
     "reader:allow-logout"
   ],

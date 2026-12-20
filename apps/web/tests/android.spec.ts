@@ -2902,6 +2902,69 @@ test("Android shares only the selected project after explicit consent", async ({
   ]);
 });
 
+test("Android shares a real goal through its fixed command after explicit consent", async ({
+  page,
+}) => {
+  const goal = { id: "01994860-38b2-7123-8316-78234be12236", title: "Travel" };
+  const provider = {
+    provider: "openai-compatible",
+    model: "milestone-model",
+    destination: "https://assistant.example.com/v1",
+  };
+  const sent: { name: string; args: object }[] = [];
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|goals":
+        return { items: [goal], total: 1 };
+      case "plugin:reader|projects":
+        return { items: [], total: 0 };
+      case "plugin:reader|ai_provider":
+        return { data: provider };
+      case "plugin:reader|ai_chat":
+      case "plugin:reader|ai_goal_chat":
+        sent.push({ name, args });
+        return {
+          frames: 'event: text\ndata: {"text":"Summary ready."}\n\nevent: done\ndata: {}\n\n',
+        };
+      default:
+        return {};
+    }
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Goals", exact: true }).click();
+  await page.getByRole("button", { name: goal.title }).click();
+  await page.getByRole("button", { name: "Ask AI" }).click();
+  const dialog = page.getByRole("dialog", { name: "Ask AI" });
+  await expect(dialog.getByText(/also shares Travel’s title and counts/)).toBeVisible();
+  const prompt = "Summarize the goal.";
+  await dialog.getByLabel("Prompt").fill(prompt);
+  expect(sent).toEqual([]);
+  await dialog.getByRole("button", { name: "Send With Goal" }).click();
+  await expect(dialog.getByRole("region", { name: "Response" })).toHaveText("Summary ready.");
+  expect(sent).toEqual([
+    {
+      name: "plugin:reader|ai_goal_chat",
+      args: {
+        origin,
+        owner,
+        id: expect.any(String),
+        destination: provider.destination,
+        model: provider.model,
+        sendPrompt: true,
+        prompt,
+        goalId: goal.id,
+        sendGoalData: true,
+      },
+    },
+  ]);
+  await dialog.getByRole("button", { name: "Close Ask AI" }).click();
+  await page.getByRole("button", { name: "Unassigned", exact: true }).click();
+  await page.getByRole("button", { name: "Ask AI" }).click();
+  await expect(dialog.getByRole("button", { name: "Send With Goal" })).toHaveCount(0);
+});
+
 test("Android assistant task draft saves only after review in Quick Add", async ({ page }) => {
   const writes: unknown[] = [];
   await bridge(page, (name, args) => {

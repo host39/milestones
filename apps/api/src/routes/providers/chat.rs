@@ -3,7 +3,9 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, RawQuery, State, rejection::BytesRejection};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response, Sse};
-use milestones_contracts::{ErrorResponse, ProviderChatRequest, ProviderProjectChatRequest};
+use milestones_contracts::{
+    ErrorResponse, ProviderChatRequest, ProviderGoalChatRequest, ProviderProjectChatRequest,
+};
 use milestones_core::DomainError;
 use milestones_middleware::{Caller, HttpError, StreamVerifier};
 use rsauth::AuthError;
@@ -13,9 +15,9 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::config::{AppState, normalize, valid_model};
-use crate::provider::chat::{events, prepare, validate_selection};
+use crate::provider::chat::{TurnContext, events, prepare, validate_selection};
 use crate::routes::input::ResourceId;
-use crate::routes::providers::project::snapshot;
+use crate::routes::providers::project::{goal_snapshot, project_snapshot};
 use crate::routes::providers::{parse, validate};
 
 pub(in crate::routes) fn router(
@@ -25,6 +27,7 @@ pub(in crate::routes) fn router(
     OpenApiRouter::new()
         .routes(routes!(chat))
         .routes(routes!(project_chat))
+        .routes(routes!(goal_chat))
         .route_layer(DefaultBodyLimit::max(8 * 1024))
         .route_layer(Extension((verifier, shutdown)))
 }
@@ -94,7 +97,64 @@ async fn project_chat(
     if !input.send_project_data {
         return Err(DomainError::validation("Confirm sharing data from this project.").into());
     }
-    send(state, runtime, caller, headers, input.turn, Some(project)).await
+    send(
+        state,
+        runtime,
+        caller,
+        headers,
+        input.turn,
+        Some(Summary::Project(project)),
+    )
+    .await
+}
+
+/// Send one confirmed prompt and a bounded, owner-scoped summary of the goal.
+/// The snapshot contains the goal title and counts of live unarchived projects by status.
+#[utoipa::path(
+    post, path = "/api/v1/ai/goals/{goalId}/chat", tag = "providers", operation_id = "chatAboutGoal",
+    security(("bearerAuth" = [])), params(("goalId" = String, Path, format = "uuid")),
+    request_body = ProviderGoalChatRequest,
+    responses(
+        (status = 200, description = "Single turn with text, done or error events", body = String, content_type = "text/event-stream"),
+        (status = 400, description = "Invalid prompt, goal ID or consent", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval or provider endpoint not allowed", body = ErrorResponse),
+        (status = 404, description = "Goal or provider not available", body = ErrorResponse),
+        (status = 409, description = "Configured provider differs from consent", body = ErrorResponse),
+        (status = 413, description = "Request too large", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 429, description = "Too many provider requests", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn goal_chat(
+    State(state): State<AppState>,
+    Extension(runtime): Extension<(StreamVerifier, watch::Sender<bool>)>,
+    caller: Caller,
+    ResourceId(goal): ResourceId,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, HttpError> {
+    validate(query)?;
+    let input: ProviderGoalChatRequest = parse(&headers, body)?;
+    if !input.send_goal_data {
+        return Err(DomainError::validation("Confirm sharing data from this goal.").into());
+    }
+    send(
+        state,
+        runtime,
+        caller,
+        headers,
+        input.turn,
+        Some(Summary::Goal(goal)),
+    )
+    .await
+}
+
+enum Summary {
+    Project(Uuid),
+    Goal(Uuid),
 }
 
 async fn send(
@@ -103,7 +163,7 @@ async fn send(
     caller: Caller,
     headers: HeaderMap,
     input: ProviderChatRequest,
-    project: Option<Uuid>,
+    summary: Option<Summary>,
 ) -> Result<Response, HttpError> {
     if !input.send_prompt
         || !valid_model(&input.model)
@@ -140,16 +200,19 @@ async fn send(
             code: "PROVIDER_BUSY",
             message: "Too many provider requests. Try again later.",
         })?;
-    let project_data = if let Some(project) = project {
-        let snapshot = snapshot(&state, caller.user_id, project).await?;
-        if !session.valid().await {
-            return Err(AuthError::Unauthorized.into());
-        }
-        Some(snapshot)
-    } else {
-        None
+    let context = match summary {
+        Some(Summary::Project(project)) => Some(TurnContext::Project(
+            project_snapshot(&state, caller.user_id, project).await?,
+        )),
+        Some(Summary::Goal(goal)) => Some(TurnContext::Goal(
+            goal_snapshot(&state, caller.user_id, goal).await?,
+        )),
+        None => None,
     };
-    let turn = prepare(settings, &input, project_data)?;
+    if context.is_some() && !session.valid().await {
+        return Err(AuthError::Unauthorized.into());
+    }
+    let turn = prepare(settings, &input, context)?;
     Ok((
         [("x-accel-buffering", "no")],
         Sse::new(events(turn, permit, session, shutdown.subscribe())),
