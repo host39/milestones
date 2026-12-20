@@ -1,7 +1,13 @@
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import AxeBuilder from "@axe-core/playwright";
-import type { GoalDto, ProjectDto, RoadmapTaskDto, TaskDto } from "@milestones/contracts";
+import type {
+  CreateTaskRequest,
+  GoalDto,
+  ProjectDto,
+  RoadmapTaskDto,
+  TaskDto,
+} from "@milestones/contracts";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { projectViews, viewIds } from "./fixtures/views";
 
@@ -137,6 +143,95 @@ test("adds a task from the Table footer and refreshes the saved view", async ({ 
   await expect(editor).toHaveCount(0);
   await expect(button(page, created.title)).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`${viewIds.table}$`));
+});
+
+test("creates a Done task in one request from a filtered Table group", async ({ page }) => {
+  const done = { ...task, status: "done" } as const;
+  const title = "Print train tickets";
+  const created = { ...done, id: "01994860-38b2-7123-8316-78234be12239", title };
+  const filter = "status:done";
+  const filteredView = `${view}?group=status&filter=${encodeURIComponent(filter)}`;
+  const writes: CreateTaskRequest[] = [];
+  let tasks = [done];
+  await page.route(viewTasksPath, (route) => {
+    expect(new URL(route.request().url()).searchParams.get("filter")).toBe(filter);
+    return route.fulfill(taskList(tasks));
+  });
+  await page.route(`${projectPath}/tasks`, (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("POST");
+    expect(request.headers()["if-match"]).toBe('"12"');
+    writes.push(request.postDataJSON());
+    tasks = [...tasks, created];
+    return route.fulfill({ status: 201, json: { data: created } });
+  });
+
+  await page.goto(filteredView);
+  await button(page, "Done 1 task").click();
+  await expect(button(page, task.title)).toBeHidden();
+  await button(page, "Add Task to Done").press("Enter");
+  const dialog = page.getByRole("dialog", { name: "New Task" });
+  await expect(dialog.getByLabel("Status", { exact: true })).toHaveValue("Done");
+  await expect(dialog.getByLabel("Status", { exact: true })).not.toBeEditable();
+  await dialog.getByLabel("Task Name").fill(title);
+  await dialog.getByRole("button", { name: "Create Task" }).press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(button(page, "Done 2 tasks")).toBeVisible();
+  await expect(button(page, title)).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`filter=${encodeURIComponent(filter)}$`));
+  expect(writes).toEqual([{ title, status: "done" }]);
+});
+
+test("recovers a stale priority-group create without leaving a row", async ({ page }) => {
+  const high = { ...task, priority: "high" } as const;
+  const title = "Reserve seats";
+  const created = { ...high, id: "01994860-38b2-7123-8316-78234be12239", title };
+  const writes: { input: CreateTaskRequest; ifMatch: string }[] = [];
+  let tasks = [high];
+  let revision = "12";
+  await page.route(projectPath, (route) =>
+    route.fulfill({ headers: { ETag: `"${revision}"` }, json: { data: { ...project, revision } } })
+  );
+  await page.route(viewTasksPath, (route) => route.fulfill(taskList(tasks)));
+  await page.route(`${projectPath}/tasks`, (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("POST");
+    writes.push({ ifMatch: request.headers()["if-match"], input: request.postDataJSON() });
+    if (revision === "12") {
+      revision = "13";
+      return route.fulfill({ status: 412 });
+    }
+    tasks = [...tasks, created];
+    return route.fulfill({ status: 201, json: { data: created } });
+  });
+
+  await page.goto(`${view}?group=priority`);
+  const add = button(page, "Add Task to High");
+  const dialog = page.getByRole("dialog", { name: "New Task" });
+  const create = dialog.getByRole("button", { name: "Create Task" });
+  await add.click();
+  await expect(dialog.getByLabel("Priority", { exact: true })).toHaveValue("High");
+  await dialog.getByLabel("Task Name").fill(title);
+  await create.click();
+  await expect(dialog.getByRole("alert")).toHaveText(
+    "The workspace changed. Refresh before trying again."
+  );
+  await expect(create).toBeDisabled();
+  expect(tasks).toEqual([high]);
+  await dialog.getByRole("button", { name: "Refresh" }).click();
+  await expect(button(page, "High 1 task")).toBeVisible();
+  await expect(button(page, title)).toHaveCount(0);
+
+  await add.click();
+  await dialog.getByLabel("Task Name").fill(title);
+  await create.click();
+  await expect(button(page, "High 2 tasks")).toBeVisible();
+  await expect(button(page, title)).toBeVisible();
+  await expect(page).toHaveURL(/group=priority$/);
+  expect(writes).toEqual([
+    { ifMatch: '"12"', input: { title, priority: "high" } },
+    { ifMatch: '"13"', input: { title, priority: "high" } },
+  ]);
 });
 
 test("Table opens subtasks on demand, retries a failed read, and opens the existing editor", async ({

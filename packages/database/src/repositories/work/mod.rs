@@ -457,10 +457,13 @@ impl WorkRepository for PgWorkRepository {
         if parent_edit.id != parent.id() {
             return Err(stale());
         }
-        if item.record().created_at() != parent_edit.at || item.status() != TaskStatus::Todo {
+        if item.record().created_at() != parent_edit.at {
             return Err(DomainError::validation(
-                "New work must start in Todo at the parent edit time.",
+                "New work must start at the parent edit time.",
             ));
+        }
+        if matches!(parent, WorkParent::Task { .. }) && item.status() != TaskStatus::Todo {
+            return Err(DomainError::validation("New subtasks must start in Todo."));
         }
         let (mut tx, row) = self.begin(owner, parent).await?;
         let next = parent.advance(row.record()?, parent_edit)?;

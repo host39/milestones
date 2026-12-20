@@ -803,9 +803,11 @@ export const roadmapDatesSchema = z
   .refine(orderedDates) satisfies z.ZodType<RoadmapDatesDto>;
 
 export const createTaskRequestSchema = taskFields
+  .extend({ status: taskStatus })
   .partial({
     description: true,
     priority: true,
+    status: true,
     order: true,
     estimate: true,
     trackedMinutes: true,

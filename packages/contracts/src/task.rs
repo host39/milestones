@@ -73,6 +73,14 @@ pub struct CreateTaskRequest {
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false)]
     pub priority: Option<PriorityDto>,
+    #[serde(
+        default,
+        with = "present_enum",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false)]
+    pub status: Option<TaskStatusDto>,
     #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false, format = Int64, minimum = 0, maximum = 4_294_967_295u32)]

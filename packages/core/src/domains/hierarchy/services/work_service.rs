@@ -151,9 +151,21 @@ impl WorkService {
         client_id: Option<Uuid>,
         fields: WorkFields,
     ) -> DomainResult<WorkHeader> {
+        self.create_with_status(parent, parent_edit, client_id, fields, TaskStatus::Todo)
+            .await
+    }
+
+    pub async fn create_with_status(
+        &self,
+        parent: WorkParent,
+        parent_edit: Edit,
+        client_id: Option<Uuid>,
+        fields: WorkFields,
+        status: TaskStatus,
+    ) -> DomainResult<WorkHeader> {
         let edit = normalized(parent_edit)?;
         let record = Record::new(edit.owner, client_id, edit.at)?;
-        let item = WorkHeader::new(record, fields)?;
+        let item = WorkHeader::restore(record, fields, status)?;
         self.work.create(parent, edit, &item).await?;
         Ok(item)
     }

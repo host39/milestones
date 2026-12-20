@@ -13,7 +13,7 @@ import {
   type PlanningAvailability,
   planningAvailability,
 } from "@web/planning/connection";
-import { Create, type Kind } from "@web/planning/create";
+import { Create, type Kind, type TaskGroup } from "@web/planning/create";
 import { type ComparisonScope, type PlanningConnection, usePlanning } from "@web/planning/data";
 import { HabitsProvider } from "@web/planning/habits-session";
 import { type HomeDirectory, type HomeLease, readHome, saveHome } from "@web/planning/home-cache";
@@ -229,7 +229,11 @@ function Page({
   const override = viewId ? search.get("filter")?.trim() : undefined;
   const [editing, setEditing] = useState<TaskEdit>();
   const [dialog, setDialog] = useState<"settings" | "help" | "picker" | "search">();
-  const [create, setCreate] = useState<{ kind: Kind; initialTitle?: string }>();
+  const [create, setCreate] = useState<{
+    kind: Kind;
+    initialTitle?: string;
+    taskGroup?: TaskGroup;
+  }>();
   const [editingView, setEditingView] = useState<"new" | "fields" | ViewDto>();
   const recheckAccount = useCallback(() => {
     setEditing(undefined);
@@ -389,8 +393,9 @@ function Page({
           applyFilter={applyFilter}
           restoreFilter={restoreFilter}
           saving={status === "saving"}
-          addTask={() => {
-            if (!create && !project.archived && canWrite()) setCreate({ kind: "Task" });
+          addTask={(taskGroup) => {
+            if (!create && !disabled && !project.archived && canWrite())
+              setCreate({ kind: "Task", taskGroup });
           }}
           edit={setEditing}
           editingView={editingView}
