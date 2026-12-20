@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use milestones_core::{
     AppLink, AppLinks, BoardSwimlane, FieldType, FieldValue, Iteration, IterationSchedule,
-    MAX_WIP_COLUMNS, MAX_WIP_ITEMS, TableGrouping, TaskFilter, WipLane, WipLimit,
+    MAX_WIP_COLUMNS, MAX_WIP_ITEMS, TableGrouping, TaskFilter, ViewLayout, WipLane, WipLimit,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -59,6 +59,19 @@ pub(super) fn parse_table_grouping(row: &Row) -> Option<TableGrouping> {
         Some(value) => TableGrouping::parse(value.as_str()?)?,
     };
     (value == TableGrouping::None || row["layout"] == "table").then_some(value)
+}
+
+pub(super) fn parse_column_widths(row: &Row, layout: ViewLayout) -> Option<BTreeMap<String, u16>> {
+    let widths = match row.get("tableColumnWidths") {
+        None => BTreeMap::new(),
+        Some(value) => value
+            .as_object()?
+            .iter()
+            .map(|(key, value)| Some((key.clone(), u16::try_from(value.as_u64()?).ok()?)))
+            .collect::<Option<_>>()?,
+    };
+    layout.validate_table_column_widths(&widths).ok()?;
+    Some(widths)
 }
 
 pub(super) fn parse_swimlane(row: &Row) -> Option<BoardSwimlane> {
@@ -159,6 +172,15 @@ impl FieldIndex {
         let layout = row["layout"].as_str()?;
         parse_swimlane(row)?;
         parse_table_grouping(row)?;
+        parse_column_widths(
+            row,
+            match layout {
+                "table" => ViewLayout::Table,
+                "board" => ViewLayout::Board,
+                "roadmap" => ViewLayout::Roadmap,
+                _ => return None,
+            },
+        )?;
         for (key, required_layout, kinds) in [
             (
                 "boardColumnFieldId",

@@ -1014,6 +1014,38 @@ fn archives_restore_table_grouping_and_default_missing_settings() {
 }
 
 #[test]
+fn archives_restore_column_widths_and_reject_invalid_settings() {
+    let owner = Uuid::now_v7();
+    let mut rows = merge_rows();
+    let archive = |rows: &Value| package(rows, |_| {}, None);
+    let (_, plan) = merge::plan(Cursor::new(archive(&rows)), owner, |_, _| Ok(None)).unwrap();
+    assert!(plan.data().views[0].table_column_widths().is_empty());
+
+    rows["views"][0]["tableColumnWidths"] = json!({"title": 320, "status": 140});
+    let (_, plan) = merge::plan(Cursor::new(archive(&rows)), owner, |_, _| Ok(None)).unwrap();
+    assert_eq!(plan.data().views[0].table_column_widths()["title"], 320);
+
+    for widths in [
+        json!({"title": 87}),
+        json!({"status": 960.5}),
+        json!({"unknown": 140}),
+        Value::Null,
+    ] {
+        rows["views"][0]["tableColumnWidths"] = widths;
+        assert_eq!(
+            preview(Cursor::new(archive(&rows))),
+            Err(PreviewError::Data)
+        );
+    }
+    rows["views"][0]["layout"] = json!("board");
+    rows["views"][0]["tableColumnWidths"] = json!({"title": 320});
+    assert_eq!(
+        preview(Cursor::new(archive(&rows))),
+        Err(PreviewError::Data)
+    );
+}
+
+#[test]
 fn board_swimlane_is_required_canonical_and_restricted_to_boards() {
     let reject = |rows: &Value| {
         for scope in [Value::Null, json!([key(1)])] {

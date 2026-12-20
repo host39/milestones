@@ -1427,7 +1427,13 @@ async function schedule(
   custom?: Pick<TaskDto, "start" | "end">
 ) {
   await page.clock.setFixedTime(new Date("2026-12-14T12:00:00Z"));
-  const server = { task: { ...initial }, custom, viewRevision: "1", writes: [] as object[] };
+  const server = {
+    task: { ...initial },
+    additional: [] as RoadmapTaskDto[],
+    custom,
+    viewRevision: "1",
+    writes: [] as object[],
+  };
   const savedViews = projectViews(project.id);
   const selected = savedViews.find((view) => view.id === viewIds.roadmap);
   if (!selected) throw new Error("Expected a Roadmap fixture");
@@ -1449,7 +1455,10 @@ async function schedule(
   const path = `${projectPath}/views/${viewIds.roadmap}`;
   await page.route(`${path}/roadmap-tasks?*`, (route) => {
     const { start, end } = server.custom ?? server.task;
-    return route.fulfill({ ...list([{ task: server.task, start, end }]), headers: viewHeader() });
+    return route.fulfill({
+      ...list([{ task: server.task, start, end }, ...server.additional]),
+      headers: viewHeader(),
+    });
   });
   await page.route(`${path}/tasks/${initial.id}/dates`, (route) => {
     const request = route.request();
@@ -1514,6 +1523,9 @@ test("prints the active Roadmap timeline without editing controls", async ({ pag
 
   const dateLabels = page.locator(".timeline-dates span");
   const monthLabels = await dateLabels.allTextContents();
+  await page.getByText("Schedule Table", { exact: true }).press("Enter");
+  const scheduleTable = page.getByRole("table", { name: "Roadmap Schedule" });
+  await expect(scheduleTable).toBeVisible();
   await page.emulateMedia({ media: "print" });
   await expect(page.getByRole("heading", { name: project.title })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Roadmap" })).toBeVisible();
@@ -1522,12 +1534,74 @@ test("prints the active Roadmap timeline without editing controls", async ({ pag
   await expect(dateLabels).toHaveText(monthLabels);
   await expect(page.getByRole("navigation", { name: "Views" })).toBeHidden();
   await expect(print).toBeHidden();
+  await expect(scheduleTable).toBeHidden();
   await expect(button(page, `Edit predecessors for ${task.title}`)).toBeHidden();
   await expect(button(page, `Change due date for ${task.title}`)).toBeHidden();
 
   await page.emulateMedia({ media: "screen" });
   await expect(print).toBeVisible();
+  await expect(scheduleTable).toBeVisible();
   await expect(page.getByRole("heading", { name: "Roadmap" })).toBeHidden();
+});
+
+test("moves a Roadmap point by keyboard and lists effective dates and undated tasks in the schedule table", async ({
+  page,
+}) => {
+  const server = await schedule(page, { ...scheduled, start: null });
+  const undated = { ...task, id: "01994860-38b2-7123-8316-78234be12276", title: "Pack Bags" };
+  const later = {
+    ...task,
+    id: "01994860-38b2-7123-8316-78234be12277",
+    title: "Renew Pass",
+    start: "2027-10-12",
+  };
+  server.additional = [
+    { task: undated, start: null, end: null },
+    { task: later, start: later.start, end: null },
+  ];
+  await page.route(`${projectPath}/task-dependencies?*`, (route) =>
+    route.fulfill(
+      list([
+        {
+          id: "01994860-38b2-7123-8316-78234be12278",
+          revision: "1",
+          createdAt: date,
+          updatedAt: date,
+          blocker: { kind: "task", id: later.id },
+          blocked: { kind: "task", id: task.id },
+        },
+      ])
+    )
+  );
+  await page.goto(roadmap);
+  const point = page.locator(`[data-timeline-task="${task.id}"]`);
+  const move = point.getByRole("button", {
+    name: `Open ${task.title}, due 19 Dec, depends on Renew Pass`,
+  });
+  await expect(point).toHaveAttribute("data-point", "true");
+  await move.press("ArrowRight");
+  await expect(point.getByRole("button", { name: /due 20 Dec/ })).toBeFocused();
+  expect(server.writes).toEqual([
+    { revision: '"1"', body: { taskRevision: "12", start: null, end: "2026-12-20" } },
+  ]);
+  await expect(page.locator(`[data-timeline-task="${later.id}"]`)).toHaveCount(0);
+
+  await page.getByText("Schedule Table", { exact: true }).press("Enter");
+  const table = page.getByRole("table", { name: "Roadmap Schedule" });
+  const currentRow = table.getByRole("row", { name: /^Book train/ });
+  await expect(currentRow.locator("time")).toHaveAttribute("datetime", "2026-12-20");
+  await expect(currentRow.getByRole("cell", { name: "Todo", exact: true })).toBeVisible();
+  await expect(currentRow.getByRole("cell", { name: later.title, exact: true })).toBeVisible();
+  const laterRow = table.getByRole("row", { name: /^Renew Pass/ });
+  await expect(laterRow.locator("time")).toHaveText("12 Oct 2027");
+  const undatedRow = table.getByRole("row", { name: /^Pack Bags/ });
+  await expect(undatedRow.getByRole("cell", { name: "No date", exact: true })).toHaveCount(2);
+  const audit = await new AxeBuilder({ page }).include(".roadmap-schedule").analyze();
+  expect(audit.violations).toEqual([]);
+  await undatedRow.getByRole("button", { name: "Edit dates for Pack Bags" }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Roadmap Dates" });
+  await expect(dialog.getByLabel("Start")).toHaveValue("");
+  await expect(dialog.getByLabel("Due")).toHaveValue("");
 });
 
 test("shows Roadmap project dates and falls back to the scheduled task span", async ({ page }) => {
@@ -1654,19 +1728,33 @@ test("draws visible project dependencies and warns using effective Roadmap dates
   start = null;
   end = "2026-12-16";
   await button(page, "Refresh").click();
-  await expect(bar).toHaveAccessibleName(/16 Dec to 16 Dec, depends on Prepare travel/);
+  await expect(bar).toHaveAccessibleName(/due 16 Dec, depends on Prepare travel/);
   await expect(warning).toHaveCount(0);
   await expect(arrows).toHaveCount(1);
+  const targetMarker = page.locator(`[data-timeline-task="${blocked.id}"][data-point]`);
+  const target = await arrows.evaluate(
+    (path: SVGPathElement) => path.getPointAtLength(path.getTotalLength()).x
+  );
+  const targetCenter = await targetMarker.evaluate((marker) =>
+    Number.parseFloat(marker.style.left)
+  );
+  expect(target).toBeCloseTo(targetCenter * 10);
 
   start = "2026-12-16";
   end = "2026-12-23";
   blockerEnd = null;
   await button(page, "Refresh").click();
   await expect(page.getByRole("button", { name: /^Open Prepare travel/ })).toHaveAccessibleName(
-    /17 Dec to 17 Dec/
+    /starts 17 Dec/
   );
   await expect(warning).toHaveCount(0);
   await expect(arrows).toHaveCount(1);
+  const sourceMarker = page.locator(`[data-timeline-task="${blocker.id}"][data-point]`);
+  const source = await arrows.evaluate((path: SVGPathElement) => path.getPointAtLength(0).x);
+  const sourceCenter = await sourceMarker.evaluate((marker) =>
+    Number.parseFloat(marker.style.left)
+  );
+  expect(source).toBeCloseTo(sourceCenter * 10);
 
   start = "2026-12-18";
   blockerEnd = "2026-12-18";
@@ -1815,7 +1903,8 @@ test("reads and edits effective custom Roadmap dates without changing ordinary t
   const server = await schedule(page, scheduled, { start: null, end: "2026-12-20" });
   await page.goto(roadmap);
   const bar = page.getByRole("button", { name: /^Open Book train/ });
-  await expect(bar).toHaveAccessibleName(/20 Dec to 20 Dec/);
+  await expect(bar).toHaveAccessibleName(/due 20 Dec/);
+  await expect(page.locator(".timeline-bar")).toHaveAttribute("data-point", "true");
   await button(page, "Change due date for Book train").click();
   const dates = page.getByRole("dialog", { name: "Roadmap Dates" });
   await expect(dates.getByLabel("Start")).toHaveValue("");
@@ -1824,6 +1913,7 @@ test("reads and edits effective custom Roadmap dates without changing ordinary t
   await button(page, "Save Changes").click();
   await expect(dates).toHaveCount(0);
   await expect(bar).toHaveAccessibleName(/16 Dec to 20 Dec/);
+  await expect(page.locator(".timeline-bar")).not.toHaveAttribute("data-point");
   await dragBar(page, bar, 2);
   await page.mouse.up();
   await expect(bar).toHaveAccessibleName(/18 Dec to 22 Dec/);

@@ -17,6 +17,7 @@ export function projectViews(projectId: string): ViewDto[] {
     boardColumnFieldId: null,
     boardSwimlane: "none",
     tableGrouping: "none",
+    tableColumnWidths: {},
     roadmapStartFieldId: null,
     roadmapEndFieldId: null,
     filter: "",

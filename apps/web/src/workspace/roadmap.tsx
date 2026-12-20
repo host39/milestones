@@ -1,8 +1,9 @@
 import type { ProjectDto } from "@milestones/contracts";
 import { formatDate, statuses, today } from "@web/workspace/model";
 import { type DragHandlers, type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
+import { RoadmapSchedule } from "@web/workspace/roadmap-schedule";
 import { useRoadmapTouch } from "@web/workspace/roadmap-touch";
-import { TimelineLinks, type TimelineTask } from "@web/workspace/timeline-links";
+import { TimelineLinks, type TimelineTask, timelinePlacement } from "@web/workspace/timeline-links";
 import { ArrowDownRight, ChevronLeft, ChevronRight, Printer } from "lucide-react";
 import {
   type KeyboardEvent,
@@ -40,6 +41,12 @@ function shift<T extends TimelineTask>(task: T, edge: Edge, days: number): T {
     return { ...task, due: task.start && due < task.start ? task.start : due };
   }
   return { ...task, start: move(task.start), due: move(task.due) };
+}
+
+function dateDescription({ start, due }: TimelineTask) {
+  if (!start) return `due ${formatDate(due)}`;
+  if (!due) return `starts ${formatDate(start)}`;
+  return `${formatDate(start)} to ${formatDate(due)}`;
 }
 
 function dateConflict(task: TimelineTask, tasks: ReadonlyMap<string, TimelineTask>) {
@@ -284,22 +291,29 @@ export function Roadmap<T extends TimelineTask>({
     );
   }
 
-  function barActions(task: T, showStart: boolean, showEnd: boolean) {
-    const deps = (task.dependencies ?? []).map((id) => lookup.get(id)?.title).filter(Boolean);
+  function predecessorNames(task: T) {
+    return (task.dependencies ?? []).flatMap((id) => {
+      const predecessor = lookup.get(id);
+      return predecessor ? [predecessor.title] : [];
+    });
+  }
+
+  function barActions(task: T, showStart: boolean, showEnd: boolean, point: boolean) {
+    const deps = predecessorNames(task);
     return (
       <>
         <button
           type="button"
           {...controls}
           className="timeline-move"
-          aria-label={`Open ${task.title}, ${formatDate(task.start || task.due)} to ${formatDate(task.due || task.start)}${deps.length ? `, depends on ${deps.join(", ")}` : ""}`}
+          aria-label={`Open ${task.title}, ${dateDescription(task)}${deps.length ? `, depends on ${deps.join(", ")}` : ""}`}
           aria-description={task.status}
           title="Drag or press Left and Right to move"
           onClick={() => select(task)}
           onKeyDown={(event) => keyboard(event, task, "move")}
           {...barDrag(task, "move")}
         >
-          {deps.length > 0 && <ArrowDownRight size={13} />}
+          {deps.length > 0 && !point && <ArrowDownRight size={13} aria-hidden />}
         </button>
         {showStart && (
           <button
@@ -386,6 +400,13 @@ export function Roadmap<T extends TimelineTask>({
           ))}
         </section>
       )}
+      <RoadmapSchedule
+        tasks={tasks}
+        label={label}
+        predecessors={predecessorNames}
+        dates={dates}
+        disabled={disabled || busy}
+      />
       <div className="timeline-scroll" ref={scroll}>
         <div className="timeline">
           <div className="timeline-row timeline-caption">
@@ -416,8 +437,7 @@ export function Roadmap<T extends TimelineTask>({
               </div>
             )}
             {dated.map((task) => {
-              const start = position(task.start || task.due);
-              const end = position(task.due || task.start) + 1 / range;
+              const { start, end, point } = timelinePlacement(task, position, range);
               const dragging = preview?.id === task.id;
               const inRange = (end > 0 && start < 1) || dragging;
               return (
@@ -433,12 +453,17 @@ export function Roadmap<T extends TimelineTask>({
                         data-timeline-task={task.id}
                         data-dependency-target={predecessorTarget === task.id || undefined}
                         data-status={task.status}
-                        title={task.status}
+                        data-point={point || undefined}
+                        title={`${task.status}, ${dateDescription(task)}`}
                         data-moving={dragging}
-                        style={barStyle(start, end)}
+                        style={
+                          point
+                            ? { left: `${Math.min(1, Math.max(0, start)) * 100}%` }
+                            : barStyle(start, end)
+                        }
                       >
                         {edit ? (
-                          barActions(task, start >= 0 || dragging, end <= 1 || dragging)
+                          barActions(task, start >= 0 || dragging, end <= 1 || dragging, point)
                         ) : (
                           <span className="sr-only">{task.status}</span>
                         )}

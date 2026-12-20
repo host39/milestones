@@ -6,7 +6,7 @@ import {
   type ViewBoardField,
   viewValuesLimit,
 } from "@web/api/planning";
-import { unauthorized } from "@web/planning/data";
+import { readProjectFields, unauthorized } from "@web/planning/data";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 type Props = {
@@ -86,6 +86,25 @@ export function useViewValues({ view, tasks, owner, filter, board, ready, expire
     if (!snapshot) return;
     const current = snapshot;
     const request = new AbortController();
+    if (!snapshot.tasks.length && snapshot.view.layout === "table") {
+      // Field values require at least one task, but an empty Table still has resizable headers.
+      void readProjectFields(snapshot.view.projectId, request.signal).then(
+        (fields) => {
+          if (request.signal.aborted) return;
+          const visible = new Set(snapshot.view.visibleFieldIds);
+          const columns = fields
+            .filter(({ id }) => visible.has(id))
+            .sort((left, right) => left.order - right.order || left.id.localeCompare(right.id));
+          setResult({ snapshot: current, fields: columns });
+        },
+        (error: unknown) => {
+          if (request.signal.aborted) return;
+          if (unauthorized(error)) expire();
+          else setResult({ snapshot: current, failed: true });
+        }
+      );
+      return () => request.abort();
+    }
     const candidates = new Map(snapshot.tasks.map((task) => [task.id, task]));
     const fieldCount = snapshot.view.visibleFieldIds.length;
     const limit = viewValuesLimit(fieldCount);

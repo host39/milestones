@@ -12,4 +12,4 @@ import type { ViewLayoutDto } from "./ViewLayoutDto";
  * On a Roadmap, select Date fields with roadmapStartFieldId and roadmapEndFieldId.
  * Omit either to keep it or send null to use its built-in date. Leaving Roadmap clears both.
  */
-export type PatchViewRequest = { visibleFieldIds?: Array<string>, boardColumnFieldId?: string | null | null, boardSwimlane?: BoardSwimlaneDto, tableGrouping?: TableGroupingDto, roadmapStartFieldId?: string | null | null, roadmapEndFieldId?: string | null | null, title?: string, layout?: ViewLayoutDto, filter?: string, sort?: Array<TaskSortDto>, order?: number, };
+export type PatchViewRequest = { visibleFieldIds?: Array<string>, boardColumnFieldId?: string | null | null, boardSwimlane?: BoardSwimlaneDto, tableGrouping?: TableGroupingDto, tableColumnWidths?: { [key in string]: number }, roadmapStartFieldId?: string | null | null, roadmapEndFieldId?: string | null | null, title?: string, layout?: ViewLayoutDto, filter?: string, sort?: Array<TaskSortDto>, order?: number, };

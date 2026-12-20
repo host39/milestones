@@ -771,6 +771,28 @@ async fn merge_preserves_records_relations_history_and_search(
         token: data(&admin, "token"),
     };
     let original_path = fixture(&pool, &source).await;
+    let project = original_path.split_once("/tasks/").expect("project path").0;
+    let views = source.get(&format!("{project}/views")).await;
+    let table = views.body["items"]
+        .as_array()
+        .expect("views")
+        .iter()
+        .find(|view| view["layout"] == "table")
+        .expect("Table");
+    let table_path = format!(
+        "{project}/views/{}",
+        table["id"].as_str().expect("Table ID")
+    );
+    let widths = json!({"title": 288, "priority": 120});
+    let saved = source
+        .write(
+            "PATCH",
+            &table_path,
+            Some(FIRST),
+            json!({"tableColumnWidths": widths}),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
     let original = export(&pool, &storage, &source, json!({})).await?;
     let before = destination.get("/api/v1/changes").await.body;
     let audit = format!("{AUDIT}?eventType=backup.restore");
@@ -843,6 +865,20 @@ async fn merge_preserves_records_relations_history_and_search(
     deleted_history(&destination, &source, actor, &expected).await;
     visible_graph(&destination, &expected).await;
     visible_fields(&destination, &expected).await;
+    let view = expected["views"]
+        .as_array()
+        .expect("views")
+        .iter()
+        .find(|view| view["tableColumnWidths"] == widths)
+        .expect("exported Table column widths");
+    let restored_table = format!(
+        "/api/v1/projects/{}/views/{}",
+        view["projectId"].as_str().expect("project ID"),
+        view["id"].as_str().expect("Table ID"),
+    );
+    let restored = destination.get(&restored_table).await;
+    assert_eq!(restored.status, StatusCode::OK);
+    assert_eq!(restored.body["data"]["tableColumnWidths"], widths);
     let after = destination.get("/api/v1/changes").await.body;
     assert_ne!(before, after);
     assert_eq!(

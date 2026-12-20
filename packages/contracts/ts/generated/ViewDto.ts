@@ -9,4 +9,4 @@ import type { ViewLayoutDto } from "./ViewLayoutDto";
  * Board columns use Status when boardColumnFieldId is null.
  * Roadmap uses the built-in start and end for null roadmapStartFieldId and roadmapEndFieldId.
  */
-export type ViewDto = { id: string, projectId: string, title: string, layout: ViewLayoutDto, visibleFieldIds: Array<string>, boardColumnFieldId: string | null, boardSwimlane: BoardSwimlaneDto, tableGrouping: TableGroupingDto, roadmapStartFieldId: string | null, roadmapEndFieldId: string | null, filter: string, sort: Array<TaskSortDto>, order: number, revision: string, createdAt: string, updatedAt: string, };
+export type ViewDto = { id: string, projectId: string, title: string, layout: ViewLayoutDto, visibleFieldIds: Array<string>, boardColumnFieldId: string | null, boardSwimlane: BoardSwimlaneDto, tableGrouping: TableGroupingDto, tableColumnWidths: { [key in string]: number }, roadmapStartFieldId: string | null, roadmapEndFieldId: string | null, filter: string, sort: Array<TaskSortDto>, order: number, revision: string, createdAt: string, updatedAt: string, };

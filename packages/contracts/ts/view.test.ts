@@ -152,6 +152,7 @@ test("view identities and revisions retain their precision", () => {
     boardColumnFieldId: null,
     boardSwimlane: "none",
     tableGrouping: "none",
+    tableColumnWidths: {},
     visibleFieldIds: [],
     roadmapStartFieldId: null,
     roadmapEndFieldId: null,
@@ -195,4 +196,27 @@ test("task moves require both edges and a precise revision", () => {
   ]) {
     assert.equal(moveTaskRequestSchema.safeParse({ ...input, ...invalid }).success, false);
   }
+});
+
+test("saved Table column widths accept bounded pixels and canonical column keys", () => {
+  const field = "01994860-38b2-7123-8316-78234be12253";
+  const tableColumnWidths = { title: 960, [field]: 88 };
+  assert.deepEqual(patchViewRequestSchema.parse({ tableColumnWidths }), { tableColumnWidths });
+  assert.deepEqual(patchViewRequestSchema.parse({ tableColumnWidths: {} }), {
+    tableColumnWidths: {},
+  });
+  for (const widths of [
+    null,
+    { title: 87 },
+    { due: 961 },
+    { status: 91.5 },
+    { extra: 120 },
+    { [field.toUpperCase()]: 120 },
+  ]) {
+    assert.equal(patchViewRequestSchema.safeParse({ tableColumnWidths: widths }).success, false);
+  }
+  assert.equal(
+    patchViewRequestSchema.safeParse({ layout: "board", tableColumnWidths }).success,
+    false
+  );
 });

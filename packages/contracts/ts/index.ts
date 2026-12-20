@@ -457,6 +457,17 @@ function orderedDates({ start, end }: { start?: string | null; end?: string | nu
 
 const boardSwimlane = z.enum(["none", "priority"]);
 const tableGrouping = z.enum(["none", "status", "priority"]);
+export const TABLE_COLUMN_MIN_WIDTH = 88;
+export const TABLE_COLUMN_MAX_WIDTH = 960;
+const tableColumnWidths = z
+  .record(
+    z.union([
+      z.enum(["title", "priority", "status", "due"]),
+      z.uuidv7().refine((id) => id === id.toLowerCase()),
+    ]),
+    z.int().min(TABLE_COLUMN_MIN_WIDTH).max(TABLE_COLUMN_MAX_WIDTH)
+  )
+  .refine((widths) => Object.keys(widths).length <= 104);
 const layout = z.enum(["table", "board", "roadmap"]);
 const taskSort = z
   .array(
@@ -488,6 +499,7 @@ export const viewSchema = viewFields.extend({
   boardColumnFieldId: z.uuidv7().nullable(),
   boardSwimlane,
   tableGrouping,
+  tableColumnWidths,
   roadmapStartFieldId: z.uuidv7().nullable(),
   roadmapEndFieldId: z.uuidv7().nullable(),
 }) satisfies z.ZodType<ViewDto>;
@@ -504,13 +516,18 @@ export const patchViewRequestSchema = viewFields
     boardColumnFieldId: z.uuidv7().nullable(),
     boardSwimlane,
     tableGrouping,
+    tableColumnWidths,
     roadmapStartFieldId: z.uuidv7().nullable(),
     roadmapEndFieldId: z.uuidv7().nullable(),
   })
   .partial()
   .refine(hasChanges)
+  .refine((patch) => patch.layout !== "roadmap" || !patch.visibleFieldIds?.length)
   .refine(
-    (patch) => patch.layout !== "roadmap" || !patch.visibleFieldIds?.length
+    (patch) =>
+      !patch.layout ||
+      patch.layout === "table" ||
+      !Object.keys(patch.tableColumnWidths ?? {}).length
   ) satisfies z.ZodType<PatchViewRequest>;
 
 const projectFields = presentation.extend({

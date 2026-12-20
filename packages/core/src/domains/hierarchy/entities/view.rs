@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
+
 use jiff::Timestamp;
-use uuid::Uuid;
+use uuid::{Uuid, Variant, Version};
 
 use crate::domains::hierarchy::entities::{MAX_TITLE_LENGTH, title, validate_text};
 use crate::{DomainError, DomainResult, Edit, ProjectHeader, Record, TaskFilter, ViewSort};
@@ -10,6 +12,32 @@ pub enum ViewLayout {
     Table,
     Board,
     Roadmap,
+}
+
+impl ViewLayout {
+    pub fn validate_table_column_widths(self, widths: &BTreeMap<String, u16>) -> DomainResult<()> {
+        if self != Self::Table && !widths.is_empty() {
+            return Err(DomainError::validation("Resize columns on a Table view.")
+                .with_field("tableColumnWidths"));
+        }
+        if widths.len() > 104
+            || widths.iter().any(|(key, width)| {
+                let column = matches!(key.as_str(), "title" | "priority" | "status" | "due")
+                    || Uuid::parse_str(key).is_ok_and(|id| {
+                        id.get_variant() == Variant::RFC4122
+                            && id.get_version() == Some(Version::SortRand)
+                            && id.hyphenated().to_string() == *key
+                    });
+                !column || !(88..=960).contains(width)
+            })
+        {
+            return Err(DomainError::validation(
+                "Use valid Table columns and widths between 88 and 960 pixels.",
+            )
+            .with_field("tableColumnWidths"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -64,6 +92,7 @@ pub struct ViewPatch {
     pub board_column_field_id: Option<Option<Uuid>>,
     pub board_swimlane: Option<BoardSwimlane>,
     pub table_grouping: Option<TableGrouping>,
+    pub table_column_widths: Option<BTreeMap<String, u16>>,
     pub roadmap_start_field_id: Option<Option<Uuid>>,
     pub roadmap_end_field_id: Option<Option<Uuid>>,
     pub order: Option<u32>,
@@ -86,6 +115,7 @@ pub struct ProjectView {
     board_column_field_id: Option<Uuid>,
     board_swimlane: BoardSwimlane,
     table_grouping: TableGrouping,
+    table_column_widths: BTreeMap<String, u16>,
     roadmap_start_field_id: Option<Uuid>,
     roadmap_end_field_id: Option<Uuid>,
     order: u32,
@@ -328,6 +358,7 @@ impl ProjectView {
             board_column_field_id: None,
             board_swimlane: BoardSwimlane::None,
             table_grouping: TableGrouping::None,
+            table_column_widths: BTreeMap::new(),
             roadmap_start_field_id: None,
             roadmap_end_field_id: None,
             layout,
@@ -399,6 +430,19 @@ impl ProjectView {
 
     pub fn table_grouping(&self) -> TableGrouping {
         self.table_grouping
+    }
+
+    pub fn table_column_widths(&self) -> &BTreeMap<String, u16> {
+        &self.table_column_widths
+    }
+
+    pub fn restore_table_column_widths(
+        mut self,
+        widths: BTreeMap<String, u16>,
+    ) -> DomainResult<Self> {
+        self.layout.validate_table_column_widths(&widths)?;
+        self.table_column_widths = widths;
+        Ok(self)
     }
 
     pub fn restore_table_grouping(mut self, value: TableGrouping) -> DomainResult<Self> {
@@ -544,6 +588,13 @@ impl ProjectView {
                 )?;
                 let swimlane = board_swimlane(layout, self.board_swimlane, patch.board_swimlane)?;
                 let grouping = table_grouping(layout, self.table_grouping, patch.table_grouping)?;
+                let widths = patch.table_column_widths.or_else(|| {
+                    (layout != ViewLayout::Table && !self.table_column_widths.is_empty())
+                        .then(BTreeMap::new)
+                });
+                if let Some(widths) = &widths {
+                    layout.validate_table_column_widths(widths)?;
+                }
                 let start = roadmap_date(
                     layout,
                     self.roadmap_start_field_id,
@@ -578,6 +629,9 @@ impl ProjectView {
                     || layout != self.layout
                     || swimlane != self.board_swimlane
                     || grouping != self.table_grouping
+                    || widths
+                        .as_ref()
+                        .is_some_and(|widths| *widths != self.table_column_widths)
                     || patch.sort.as_ref().is_some_and(|s| *s != self.sort)
                     || filter.as_ref().is_some_and(|s| *s != self.filter)
                     || name.as_ref().is_some_and(|s| *s != self.title);
@@ -599,6 +653,9 @@ impl ProjectView {
                 self.board_column_field_id = column;
                 self.board_swimlane = swimlane;
                 self.table_grouping = grouping;
+                if let Some(widths) = widths {
+                    self.table_column_widths = widths;
+                }
                 self.roadmap_start_field_id = start;
                 self.roadmap_end_field_id = end;
                 Ok(project_changed)
