@@ -1343,7 +1343,7 @@ async fn taskies_time_snapshots_replace_only_the_original_pair_and_preserve_manu
         "https://taskies.example.org".into(),
         "walk".into(),
     )?;
-    let source = Uuid::new_v4();
+    let source = Uuid::now_v7();
     let time = TimeEntry {
         id: "session".into(),
         started_at: 20,
@@ -1392,7 +1392,7 @@ async fn taskies_time_snapshots_replace_only_the_original_pair_and_preserve_manu
         .await?;
     assert_eq!(unseen.sequence, first.sequence);
     let mut foreign = snapshot(first.sequence, 13, vec![]);
-    foreign.source_owner = Uuid::new_v4();
+    foreign.source_owner = Uuid::now_v7();
     assert!(repo.import_time(owner, foreign).await.is_err());
     let removed = repo
         .import_time(owner, snapshot(first.sequence, 13, vec![]))
