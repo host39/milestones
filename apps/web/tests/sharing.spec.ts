@@ -317,8 +317,9 @@ test("shared readers can see comments, writers can post, and revocation clears t
   await thread.getByRole("button", { name: "Post Comment" }).click();
   await expect(thread.getByText("Reviewed.")).toBeVisible();
   expect(posts).toBe(1);
+  await expect(thread.getByRole("button", { name: "Refresh Comments" })).toBeEnabled();
   active = false;
-  await thread.getByRole("button", { name: "Refresh Comments" }).click();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(dialog.getByRole("alert")).toHaveText("Comments are unavailable.");
   await expect(dialog.getByText("Reviewed.")).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "Post Comment" })).toHaveCount(0);
