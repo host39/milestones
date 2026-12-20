@@ -133,7 +133,7 @@ async fn task_comments_obey_owned_read_write_and_revoked_project_access(pool: Db
     assert_eq!(owner.get(&own).await.body["total"], 2);
 }
 
-async fn task(owner: &Client<'_>, title: &str) -> (String, String, String) {
+pub(crate) async fn task(owner: &Client<'_>, title: &str) -> (String, String, String) {
     let project = owner
         .write("POST", COLLECTION, None, json!({"title":title}))
         .await;

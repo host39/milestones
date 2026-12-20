@@ -15,7 +15,7 @@ pub use crate::domains::backups::{
 };
 pub use crate::domains::hierarchy::{
     Activity, ActivityAction, ActivitySource, AggregateBy, AggregateField, AggregateGroup, AppLink,
-    AppLinks, Attachment, AttachmentFields, AttachmentRepository, AttachmentScope,
+    AppLinks, AssignmentScope, Attachment, AttachmentFields, AttachmentRepository, AttachmentScope,
     AttachmentService, AttachmentTarget, BoardSource, BoardSwimlane, BoardTask, BoardTasks,
     CapturedTasks, ColumnLane, ColumnValue, CommentAccess, CommentScope, Dependency, DependencyId,
     DependencyRepository, DependencyScheduleWarning, DependencyScope, DependencyService,
@@ -30,12 +30,12 @@ pub use crate::domains::hierarchy::{
     ProjectProgressSample, ProjectReader, ProjectRepository, ProjectScope, ProjectService,
     ProjectStatus, ProjectView, Record, RoadmapEdit, RoadmapTask, Schedule, SearchHit, SearchQuery,
     SearchRepository, SearchService, SearchTarget, SharedProject, SharedTask, SharedTaskChange,
-    SharedTaskEdit, Subtask, TableGrouping, Task, TaskBatch, TaskComment, TaskComparison,
-    TaskDateField, TaskDateTest, TaskDetails, TaskFilter, TaskFilterClause, TaskFilterError,
-    TaskFilterPredicate, TaskIteration, TaskMove, TaskNameTest, TaskPositions, TaskSort,
-    TaskSortField, TaskStatus, TaskValues, VersionedSharedTask, ViewAggregates, ViewChange,
-    ViewFilter, ViewLayout, ViewPatch, ViewRepository, ViewService, ViewSort, ViewValues,
-    WeightedProgress, WipLane, WipLimit, WorkFields, WorkHeader, WorkParent, WorkPatch,
+    SharedTaskEdit, Subtask, TableGrouping, Task, TaskAssignment, TaskBatch, TaskComment,
+    TaskComparison, TaskDateField, TaskDateTest, TaskDetails, TaskFilter, TaskFilterClause,
+    TaskFilterError, TaskFilterPredicate, TaskIteration, TaskMove, TaskNameTest, TaskPositions,
+    TaskSort, TaskSortField, TaskStatus, TaskValues, VersionedSharedTask, ViewAggregates,
+    ViewChange, ViewFilter, ViewLayout, ViewPatch, ViewRepository, ViewService, ViewSort,
+    ViewValues, WeightedProgress, WipLane, WipLimit, WorkFields, WorkHeader, WorkParent, WorkPatch,
     WorkRepository, WorkScope, WorkService, search_words, title_key,
 };
 // Ports (interfaces implemented by adapters in other crates)

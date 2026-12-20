@@ -9,6 +9,7 @@
 
 pub mod activity;
 pub mod aggregates;
+pub mod assignment;
 pub mod attachment;
 pub mod audit;
 pub mod backup;
@@ -36,6 +37,7 @@ pub use crate::activity::{ActivityActionDto, ActivityDto, ActivitySourceDto};
 pub use crate::aggregates::{
     AggregateGroupDto, IterationProgressDto, NumberStatsDto, ViewAggregatesDto,
 };
+pub use crate::assignment::{SetTaskAssigneeRequest, TaskAssigneeDto, TaskAssignmentDto};
 pub use crate::attachment::{AttachmentDto, PatchAttachmentRequest};
 pub use crate::audit::{AuditEntryDto, AuditEventDto, AuditOutcomeDto};
 pub use crate::backup::{

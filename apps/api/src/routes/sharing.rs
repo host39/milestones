@@ -15,6 +15,8 @@ use milestones_core::{
 use milestones_middleware::JsonBody;
 use milestones_middleware::{Caller, HttpError, ShareRecipients};
 use rsauth::RsAuth;
+use serde::Deserialize;
+use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -49,7 +51,7 @@ fn summary(project: SharedProject) -> SharedProjectDto {
     }
 }
 
-fn task(item: SharedTask) -> SharedTaskDto {
+fn task(item: SharedTask, assignee_name: Option<String>) -> SharedTaskDto {
     SharedTaskDto {
         id: item.id.to_string(),
         title: item.title,
@@ -57,6 +59,7 @@ fn task(item: SharedTask) -> SharedTaskDto {
         priority: priority_dto(item.priority),
         start: item.schedule.start().map(|day| day.to_string()),
         end: item.schedule.end().map(|day| day.to_string()),
+        assignee_name,
     }
 }
 
@@ -64,7 +67,7 @@ fn task_reply(item: VersionedSharedTask) -> impl IntoResponse {
     (
         [(ETAG, format!("\"{}\"", item.revision))],
         Json(DetailsResponse {
-            data: task(item.task),
+            data: task(item.task, None),
         }),
     )
 }
@@ -125,11 +128,21 @@ async fn shared(
     }))
 }
 
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SharedTaskPage {
+    #[param(minimum = 1, maximum = 100)]
+    limit: Option<u32>,
+    offset: Option<u32>,
+    include_assignees: Option<bool>,
+}
+
 #[utoipa::path(
     get, path = "/api/v1/shared-projects/{projectId}/tasks", tag = "projects",
     operation_id = "listSharedProjectTasks",
     security(("bearerAuth" = [])),
-    params(("projectId" = String, Path, format = "uuid"), Page),
+    params(("projectId" = String, Path, format = "uuid"), SharedTaskPage),
     responses(
         (status = 200, description = "Top-level task summaries shared with the caller", body = ListResponse<SharedTaskDto>, headers(("X-Milestones-Shared-Write" = String))),
         (status = 400, description = "Invalid project ID or pagination", body = ErrorResponse),
@@ -142,22 +155,47 @@ async fn shared(
 )]
 async fn shared_tasks(
     State(state): State<AppState>,
+    Extension(members): Extension<ShareRecipients>,
     caller: Caller,
     ResourceId(project): ResourceId,
-    page: Result<Query<Page>, QueryRejection>,
+    page: Result<Query<SharedTaskPage>, QueryRejection>,
 ) -> Result<impl IntoResponse, HttpError> {
     let Query(page) = page.map_err(|_| DomainError::validation("Enter valid pagination."))?;
+    let options = Page {
+        limit: page.limit,
+        offset: page.offset,
+    }
+    .options()?;
     let (result, can_edit) = state
         .projects
-        .list_shared_tasks(caller.user_id, project, page.options()?)
+        .list_shared_tasks(caller.user_id, project, options)
         .await?;
+    let names = if page.include_assignees == Some(true) {
+        let mut ids = result
+            .items
+            .iter()
+            .filter_map(|item| item.assignee)
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.dedup();
+        members.active_member_names(&ids).await?
+    } else {
+        Default::default()
+    };
     Ok((
         [(
             "x-milestones-shared-write",
             if can_edit { "1" } else { "0" },
         )],
         Json(ListResponse {
-            items: result.items.into_iter().map(task).collect(),
+            items: result
+                .items
+                .into_iter()
+                .map(|item| {
+                    let name = item.assignee.and_then(|id| names.get(&id)).cloned();
+                    task(item, name)
+                })
+                .collect(),
             total: result.total,
         }),
     ))

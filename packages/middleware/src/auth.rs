@@ -10,7 +10,7 @@ use axum::http::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use axum::http::request::Parts;
 use milestones_core::{DomainError, DomainResult};
 pub use rsauth::HttpError as AuthRejection;
-use rsauth::{AuthError, AuthService, AuthUser, RsAuth, UserId, bearer};
+use rsauth::{AuthError, AuthService, AuthUser, RsAuth, User, UserId, bearer};
 use uuid::Uuid;
 
 use crate::error_handler::HttpError;
@@ -60,23 +60,36 @@ impl ShareRecipients {
         &self,
         authors: &[Uuid],
     ) -> DomainResult<BTreeMap<Uuid, String>> {
-        let authors = authors
-            .iter()
-            .copied()
-            .map(UserId::from)
-            .collect::<Vec<_>>();
-        if authors.is_empty() {
-            return Ok(BTreeMap::new());
-        }
-        let users = self
-            .0
-            .users(&authors)
-            .await
-            .map_err(|error| DomainError::internal("auth.comment.authors.failed", error))?;
+        let users = self.known_users(authors).await?;
         Ok(users
             .into_iter()
             .map(|user| (user.id.as_uuid(), user.display_name.as_str().to_owned()))
             .collect())
+    }
+
+    /// Resolve people identified by the caller's authorized member or assignment data.
+    pub async fn active_member_names(
+        &self,
+        members: &[Uuid],
+    ) -> DomainResult<BTreeMap<Uuid, String>> {
+        Ok(self
+            .known_users(members)
+            .await?
+            .into_iter()
+            .filter(|user| !user.is_disabled() && !user.is_pending())
+            .map(|user| (user.id.as_uuid(), user.display_name.as_str().to_owned()))
+            .collect())
+    }
+
+    async fn known_users(&self, ids: &[Uuid]) -> DomainResult<Vec<User>> {
+        let ids = ids.iter().copied().map(UserId::from).collect::<Vec<_>>();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.0
+            .users(&ids)
+            .await
+            .map_err(|error| DomainError::internal("auth.project.accounts.failed", error))
     }
 }
 

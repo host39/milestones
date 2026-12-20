@@ -5,10 +5,10 @@ use uuid::{Uuid, Variant, Version};
 
 use crate::domains::hierarchy::services::instant;
 use crate::{
-    Activity, AppLinks, CommentScope, DomainError, DomainResult, Edit, Estimate, LinkChange,
-    PaginatedResult, PaginationOptions, PlanningScope, Priority, Progress, Record, Schedule,
-    TaskComment, TaskDetails, TaskFilter, TaskStatus, VersionedSharedTask, WorkFields, WorkHeader,
-    WorkParent, WorkRepository, WorkScope,
+    Activity, AppLinks, AssignmentScope, CommentScope, DomainError, DomainResult, Edit, Estimate,
+    LinkChange, PaginatedResult, PaginationOptions, PlanningScope, Priority, Progress, Record,
+    Schedule, TaskAssignment, TaskComment, TaskDetails, TaskFilter, TaskStatus,
+    VersionedSharedTask, WorkFields, WorkHeader, WorkParent, WorkRepository, WorkScope,
 };
 
 /// Omitted fields are retained. Some(None) clears an optional value.
@@ -352,6 +352,30 @@ impl WorkService {
         };
         self.work.post_comment(scope, &comment).await?;
         Ok(comment)
+    }
+
+    pub async fn task_assignment(
+        &self,
+        scope: AssignmentScope,
+        page: PaginationOptions,
+    ) -> DomainResult<TaskAssignment> {
+        self.work.task_assignment(scope, page).await
+    }
+
+    pub async fn require_assignee(
+        &self,
+        scope: AssignmentScope,
+        assignee: Uuid,
+    ) -> DomainResult<()> {
+        self.work.require_assignee(scope, assignee).await
+    }
+
+    pub async fn set_assignee(
+        &self,
+        scope: AssignmentScope,
+        assignee: Option<Uuid>,
+    ) -> DomainResult<()> {
+        self.work.set_assignee(scope, assignee).await
     }
 
     pub async fn delete(&self, parent: WorkParent, edit: Edit) -> DomainResult<()> {

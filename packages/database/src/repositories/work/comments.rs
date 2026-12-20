@@ -3,7 +3,6 @@ use milestones_core::{
     CommentAccess, CommentScope, DomainError, DomainResult, PaginatedResult, PaginationOptions,
     TaskComment, WorkParent,
 };
-use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::projects::sharing::{shared_task_reader, shared_writer};
@@ -15,32 +14,6 @@ fn failed(error: sqlx::Error) -> DomainError {
 
 fn missing(scope: CommentScope) -> DomainError {
     DomainError::not_found("Task", scope.task.to_string())
-}
-
-async fn require_task(
-    tx: &mut Transaction<'_, Postgres>,
-    owner: Uuid,
-    scope: CommentScope,
-    allow_archived: bool,
-) -> DomainResult<()> {
-    sqlx::query_scalar::<_, Uuid>(
-        "SELECT w.id FROM work_items w
-         JOIN records r ON r.owner_id = w.owner_id AND r.id = w.id AND r.kind = w.kind
-         JOIN projects p ON p.owner_id = w.owner_id AND p.id = w.project_id
-         JOIN records pr ON pr.owner_id = p.owner_id AND pr.id = p.id AND pr.kind = p.kind
-         WHERE w.owner_id = $1 AND w.project_id = $2 AND w.id = $3
-           AND w.kind = 'task' AND w.parent_id IS NULL AND r.deleted_at IS NULL
-           AND pr.deleted_at IS NULL AND ($4 OR NOT p.archived)",
-    )
-    .bind(owner)
-    .bind(scope.project)
-    .bind(scope.task)
-    .bind(allow_archived)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(failed)?
-    .ok_or_else(|| missing(scope))?;
-    Ok(())
 }
 
 impl PgWorkRepository {
@@ -63,10 +36,11 @@ impl PgWorkRepository {
                 .map_err(failed)?
                 .ok_or_else(|| missing(scope))?,
         };
-        require_task(
+        Self::require_live_top_level_task(
             &mut tx,
             owner,
-            scope,
+            scope.project,
+            scope.task,
             matches!(scope.access, CommentAccess::Owner),
         )
         .await?;
@@ -136,7 +110,7 @@ impl PgWorkRepository {
         {
             return Err(missing(scope));
         }
-        require_task(&mut tx, owner, scope, false).await?;
+        Self::require_live_top_level_task(&mut tx, owner, scope.project, scope.task, false).await?;
         sqlx::query(
             "INSERT INTO task_comments (id, owner_id, project_id, task_id, author_id, body, created_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -144,15 +118,7 @@ impl PgWorkRepository {
         .bind(comment.id).bind(owner).bind(scope.project).bind(scope.task).bind(scope.actor)
         .bind(&comment.body).bind(comment.created_at.as_microsecond())
         .execute(&mut *tx).await.map_err(failed)?;
-        // A replace preview made before this comment must not erase the new thread entry.
-        sqlx::query(
-            "INSERT INTO owner_changes (owner_id, revision) VALUES ($1, 1)
-             ON CONFLICT (owner_id) DO UPDATE SET revision = owner_changes.revision + 1",
-        )
-        .bind(owner)
-        .execute(&mut *tx)
-        .await
-        .map_err(failed)?;
+        Self::advance_owner_cursor(&mut tx, owner).await?;
         tx.commit().await.map_err(failed)
     }
 }

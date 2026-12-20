@@ -2,4 +2,4 @@
 import type { PriorityDto } from "./PriorityDto";
 import type { TaskStatusDto } from "./TaskStatusDto";
 
-export type SharedTaskDto = { id: string, title: string, status: TaskStatusDto, priority: PriorityDto, start: string | null, end: string | null, };
+export type SharedTaskDto = { id: string, title: string, status: TaskStatusDto, priority: PriorityDto, start: string | null, end: string | null, assigneeName?: string, };

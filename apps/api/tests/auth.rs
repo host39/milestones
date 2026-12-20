@@ -1,5 +1,7 @@
 //! The Milestones router with the provider's in-memory and disposable Postgres adapters.
 
+#[path = "auth/assignees.rs"]
+mod assignees;
 #[path = "auth/assignments.rs"]
 mod assignments;
 #[path = "auth/attachments.rs"]

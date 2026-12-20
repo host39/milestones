@@ -79,8 +79,11 @@ import type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 import type { RootResponse } from "@contracts/generated/RootResponse";
 import type { SaveAssistantReply } from "@contracts/generated/SaveAssistantReply";
 import type { SearchHitDto } from "@contracts/generated/SearchHitDto";
+import type { SetTaskAssigneeRequest } from "@contracts/generated/SetTaskAssigneeRequest";
 import type { SharedProjectDto } from "@contracts/generated/SharedProjectDto";
 import type { SharedTaskDto } from "@contracts/generated/SharedTaskDto";
+import type { TaskAssigneeDto } from "@contracts/generated/TaskAssigneeDto";
+import type { TaskAssignmentDto } from "@contracts/generated/TaskAssignmentDto";
 import type { TaskCommentDto } from "@contracts/generated/TaskCommentDto";
 import type { TaskDto } from "@contracts/generated/TaskDto";
 import type { TaskValuesDto } from "@contracts/generated/TaskValuesDto";
@@ -170,10 +173,13 @@ export type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
 export type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 export type { RootResponse } from "@contracts/generated/RootResponse";
 export type { SearchHitDto } from "@contracts/generated/SearchHitDto";
+export type { SetTaskAssigneeRequest } from "@contracts/generated/SetTaskAssigneeRequest";
 export type { SharedProjectDto } from "@contracts/generated/SharedProjectDto";
 export type { SharedTaskDto } from "@contracts/generated/SharedTaskDto";
 export type { SortDirectionDto } from "@contracts/generated/SortDirectionDto";
 export type { TableGroupingDto } from "@contracts/generated/TableGroupingDto";
+export type { TaskAssigneeDto } from "@contracts/generated/TaskAssigneeDto";
+export type { TaskAssignmentDto } from "@contracts/generated/TaskAssignmentDto";
 export type { TaskCommentDto } from "@contracts/generated/TaskCommentDto";
 export type { TaskDto } from "@contracts/generated/TaskDto";
 export type { TaskSortDto } from "@contracts/generated/TaskSortDto";
@@ -784,8 +790,22 @@ export const taskSchema = taskFields
 
 export const sharedTaskSchema = taskFields
   .pick({ title: true, priority: true, start: true, end: true })
-  .extend({ id: record.id, status: taskStatus })
+  .extend({ id: record.id, status: taskStatus, assigneeName: z.string().optional() })
   .refine(orderedDates) satisfies z.ZodType<SharedTaskDto>;
+
+const taskAssigneeSchema = z.strictObject({
+  id: z.uuid(),
+  displayName: z.string().nullable(),
+}) satisfies z.ZodType<TaskAssigneeDto>;
+
+export const taskAssignmentSchema = z.strictObject({
+  assignee: taskAssigneeSchema.nullable(),
+  candidates: listResponseSchema(taskAssigneeSchema),
+}) satisfies z.ZodType<TaskAssignmentDto>;
+
+export const setTaskAssigneeSchema = z.strictObject({
+  assigneeId: taskAssigneeSchema.shape.id,
+}) satisfies z.ZodType<SetTaskAssigneeRequest>;
 
 const commentBody = z.string().refine((value) => {
   const length = Array.from(value.trim()).length;

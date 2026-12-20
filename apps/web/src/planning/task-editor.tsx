@@ -16,6 +16,7 @@ import { unauthorized, type usePlanning } from "@web/planning/data";
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { Subtasks } from "@web/planning/subtasks";
 import { TaskAppLinks } from "@web/planning/task-app-links";
+import { TaskAssignee } from "@web/planning/task-assignee";
 import { TaskChoices } from "@web/planning/task-choices";
 import { TaskComments } from "@web/planning/task-comments";
 import { TaskDependencies } from "@web/planning/task-dependencies";
@@ -540,6 +541,15 @@ function EditTask(props: Props) {
         )}
         {!source && task.parentTaskId === null && (
           <>
+            <TaskAssignee
+              key={JSON.stringify([props.owner, task.projectId, task.id])}
+              owner={props.owner}
+              project={task.projectId}
+              task={task.id}
+              online={!availability}
+              canEdit={!locked && props.writeAccess.canWrite()}
+              expire={expire}
+            />
             <OwnerComments
               key={task.id}
               owner={props.owner}
