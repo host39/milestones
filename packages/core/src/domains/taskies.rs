@@ -6,7 +6,9 @@ use uuid::Uuid;
 
 use crate::{AppLinks, DomainError, DomainResult, Priority};
 
+mod recurrence;
 mod reference;
+pub use recurrence::RecurrenceSummary;
 pub use reference::{Accepted, MAX_PUSH, ReferencePush, Rejected, SyncPage};
 
 pub const MAX_PULL: u32 = 100;
@@ -79,6 +81,12 @@ pub fn cursor(value: i64) -> DomainResult<i64> {
 
 #[async_trait]
 pub trait TaskiesRepository: Send + Sync {
+    async fn recurrence_summaries(
+        &self,
+        owner: Uuid,
+        task: Uuid,
+    ) -> DomainResult<Vec<(String, String, RecurrenceSummary)>>;
+
     async fn pull(&self, owner: Uuid, after: i64) -> DomainResult<PullPage>;
 
     async fn pull_task(&self, owner: Uuid, after: i64, task: Uuid) -> DomainResult<PullPage>;

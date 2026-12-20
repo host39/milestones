@@ -23,6 +23,8 @@ import { ProjectViews } from "@web/planning/project-views";
 import { PlanningSearch } from "@web/planning/search";
 import { ProjectShareAction } from "@web/planning/share-project";
 import { type TaskEdit, TaskEditor } from "@web/planning/task-editor";
+import { TaskPermalink } from "@web/planning/task-permalink";
+import { planningProjectUrl } from "@web/planning/view-path";
 import { Modal } from "@web/workspace/controls";
 import { Appearance, type AppearanceSettings, Shortcuts } from "@web/workspace/dialogs";
 import { AccountMenu, goalUrl } from "@web/workspace/navigation";
@@ -51,6 +53,7 @@ export default function Planning(props: Props) {
   const landing = useMatch("/projects/:projectId")?.params;
   const projectId = viewRoute?.projectId ?? landing?.projectId;
   const goalId = useMatch("/goals/:goalId")?.params.goalId;
+  const taskId = useMatch("/tasks/:taskId")?.params.taskId;
   const [appearance, setAppearance] = useState(readAppearance);
   useAppearance(appearance);
   return (
@@ -64,6 +67,7 @@ export default function Planning(props: Props) {
         projectId={projectId}
         viewId={viewRoute?.viewId}
         goalId={goalId}
+        taskId={taskId}
         home={pathname === "/"}
         comparing={pathname === "/selection"}
         appearance={appearance}
@@ -190,6 +194,7 @@ function Page({
   projectId,
   viewId,
   goalId,
+  taskId,
   home,
   comparing,
   appearance,
@@ -199,6 +204,7 @@ function Page({
   projectId?: string;
   viewId?: string;
   goalId?: string;
+  taskId?: string;
   home: boolean;
   comparing: boolean;
   changes: ReturnType<typeof usePlanningChanges>;
@@ -267,7 +273,11 @@ function Page({
   }, [status, editingView, project]);
   const currentData = data?.override === override ? data : undefined;
   const goal = goals.find((item) => item.id === (goalId ?? project?.goalId));
-  const title = comparing ? "Compare work" : (project?.title ?? goal?.title ?? "Home");
+  const title = taskId
+    ? "Task"
+    : comparing
+      ? "Compare work"
+      : (project?.title ?? goal?.title ?? "Home");
   const searchAvailable = connection.phase === "verified";
   useShortcuts(setDialog, searchAvailable);
   const menu = {
@@ -506,7 +516,18 @@ function Page({
           refresh={refresh}
           availability={availability}
         />
-        {loaded && content()}
+        {taskId ? (
+          <TaskPermalink
+            taskId={taskId}
+            owner={account.id}
+            connection={connection}
+            getConnection={getConnection}
+            open={setEditing}
+            expire={expire}
+          />
+        ) : (
+          loaded && content()
+        )}
       </main>
       {dialog === "picker" && (
         <Modal title="Goals and Projects" variant="palette" close={close}>
@@ -550,7 +571,10 @@ function Page({
           owner={account.id}
           project={projects.find((item) => item.id === (projectId ?? editing.initial.projectId))}
           writeAccess={writeAccess}
-          close={() => setEditing(undefined)}
+          close={() => {
+            if (taskId) navigate(planningProjectUrl(editing.initial.projectId));
+            else setEditing(undefined);
+          }}
           refresh={refresh}
           expire={expire}
         />

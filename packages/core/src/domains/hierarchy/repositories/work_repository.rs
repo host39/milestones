@@ -31,6 +31,8 @@ pub trait WorkRepository: Send + Sync {
         parent: WorkParent,
         id: Uuid,
     ) -> DomainResult<Option<WorkHeader>>;
+    async fn lookup(&self, owner: Uuid, id: Uuid)
+    -> DomainResult<Option<(WorkParent, WorkHeader)>>;
     async fn links(&self, owner: Uuid, scope: WorkScope) -> DomainResult<(i64, AppLinks)>;
     async fn change_link(
         &self,

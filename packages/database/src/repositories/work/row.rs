@@ -1,6 +1,6 @@
 use milestones_core::{
     DomainError, DomainResult, Estimate, Priority, Progress, Schedule, TaskDetails, TaskStatus,
-    WorkFields, WorkHeader,
+    WorkFields, WorkHeader, WorkParent,
 };
 
 use uuid::Uuid;
@@ -13,6 +13,20 @@ pub(crate) struct PlanningRow {
     pub(crate) parent_id: Option<Uuid>,
     #[sqlx(flatten)]
     pub(crate) item: WorkRow,
+}
+
+impl PlanningRow {
+    pub(super) fn work(self) -> DomainResult<(WorkParent, WorkHeader)> {
+        let parent = self
+            .parent_id
+            .map_or(WorkParent::Project(self.project_id), |task_id| {
+                WorkParent::Task {
+                    project_id: self.project_id,
+                    task_id,
+                }
+            });
+        Ok((parent, WorkHeader::try_from(self.item)?))
+    }
 }
 
 #[derive(sqlx::FromRow)]

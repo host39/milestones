@@ -2,9 +2,11 @@ use axum::Json;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{StatusCode, header::ETAG};
 use axum::response::IntoResponse;
-use milestones_contracts::{AppLinkDto, ErrorResponse, LinkAppDto, ListResponse};
+use milestones_contracts::{AppLinkDto, ErrorResponse, LinkAppDto};
 use milestones_core::{AppLink, LinkApp, LinkChange, WorkScope};
 use milestones_middleware::{Caller, HttpError, JsonBody};
+use serde::Serialize;
+use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -35,6 +37,25 @@ fn dto(link: &AppLink) -> AppLinkDto {
     }
 }
 
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct Recurrence {
+    server: String,
+    id: String,
+    next_occurrence: Option<String>,
+    last_completed_at: Option<i64>,
+    total: u32,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct LinkList {
+    items: Vec<AppLinkDto>,
+    total: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    taskies_recurrence: Vec<Recurrence>,
+}
+
 async fn list(
     state: AppState,
     caller: Caller,
@@ -42,11 +63,30 @@ async fn list(
 ) -> Result<impl IntoResponse, HttpError> {
     let (revision, links) = state.work.links(caller.user_id, scope).await?;
     let items = links.as_slice().iter().map(dto).collect::<Vec<_>>();
+    let taskies_recurrence = state
+        .taskies
+        .recurrence_summaries(caller.user_id, scope.item_id)
+        .await?
+        .into_iter()
+        .filter(|(server, id, _)| {
+            links.as_slice().iter().any(|link| {
+                link.app() == LinkApp::Taskies && link.server() == server && link.id() == id
+            })
+        })
+        .map(|(server, id, summary)| Recurrence {
+            server,
+            id,
+            next_occurrence: summary.next_occurrence.map(|date| date.to_string()),
+            last_completed_at: summary.last_completed_at,
+            total: summary.total,
+        })
+        .collect();
     Ok((
         [(ETAG, format!("\"{revision}\""))],
-        Json(ListResponse {
-            total: items.len() as u64,
+        Json(LinkList {
+            total: items.len(),
             items,
+            taskies_recurrence,
         }),
     ))
 }
@@ -83,7 +123,7 @@ async fn change(
         ("taskId" = String, Path, format = "uuid")
     ),
     responses(
-        (status = 200, description = "Up to 32 references in insertion order with the current task revision", body = ListResponse<AppLinkDto>, headers(("ETag" = String))),
+        (status = 200, description = "Task references and recurrence summaries with the current revision", body = LinkList, headers(("ETag" = String))),
         (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
         (status = 403, description = "Account pending approval", body = ErrorResponse),
@@ -191,7 +231,7 @@ async fn unlink_task(
         ("subtaskId" = String, Path, format = "uuid")
     ),
     responses(
-        (status = 200, description = "Up to 32 references in insertion order with the current subtask revision", body = ListResponse<AppLinkDto>, headers(("ETag" = String))),
+        (status = 200, description = "Subtask references and recurrence summaries with the current revision", body = LinkList, headers(("ETag" = String))),
         (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
         (status = 403, description = "Account pending approval", body = ErrorResponse),

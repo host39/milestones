@@ -426,3 +426,100 @@ async fn taskies_completion_uses_exact_base_and_native_status_activity(pool: PgP
     assert_eq!(status_changes, 2);
     Ok(())
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn taskies_recurrence_keeps_one_correctable_summary(pool: PgPool) -> TestResult {
+    use milestones_core::domains::taskies::{ReferencePush, Rejected};
+    use milestones_core::{AppLink, LinkApp};
+    use serde_json::json;
+
+    let (owner, other) = owners(&pool).await?;
+    let project = record(&pool, owner, "project").await?;
+    query("INSERT INTO projects (owner_id, id, title) VALUES ($1, $2, 'Physical Health')")
+        .bind(owner)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    let task = record(&pool, owner, "task").await?;
+    query(
+        "INSERT INTO work_items (owner_id, id, project_id, kind, title, title_key)
+           VALUES ($1, $2, $3, 'task', 'Exercise', 'exercise')",
+    )
+    .bind(owner)
+    .bind(task)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    query("INSERT INTO work_links (owner_id, project_id, work_id, kind, position, app, server, remote_id)
+           VALUES ($1, $2, $3, 'task', 0, 'taskies', 'https://taskies.example.com', 'exercise')")
+        .bind(owner).bind(project).bind(task).execute(&pool).await?;
+    let link = AppLink::new(
+        LinkApp::Taskies,
+        "https://taskies.example.com".into(),
+        "exercise".into(),
+    )?;
+    let repo = PgTaskiesPull::new(pool.clone());
+    let initial = repo.pull_task(owner, 0, task).await?;
+    let row = &initial.records[0];
+    let receipt = Uuid::now_v7();
+    let change = |row: &milestones_core::domains::taskies::PullRecord, version, total| {
+        let mut data = row.data().expect("current projection");
+        data["recurrenceSummary"] = json!({
+          "id": receipt, "version": version, "total": total,
+          "lastCompletedAt": (total == 1).then_some(123),
+          "nextOccurrence": if total == 1 { "2026-12-21" } else { "2026-12-20" },
+        });
+        ReferencePush {
+            kind: "tasks".into(),
+            id: task.to_string(),
+            base: Some(row.sequence),
+            data,
+            completion_for: Some(link.clone()),
+        }
+    };
+    let first = repo
+        .push_references(owner, 0, vec![change(row, 1, 1)], Some(task))
+        .await?;
+    assert_eq!(first.accepted.len(), 1);
+    let seq = first.accepted[0].sequence;
+    assert!(seq > row.sequence);
+    let current = repo.pull_task(owner, 0, task).await?;
+    let current = &current.records[0];
+    let duplicate = repo
+        .push_references(owner, 0, vec![change(current, 1, 1)], Some(task))
+        .await?;
+    assert_eq!(duplicate.accepted[0].sequence, seq);
+    let stale = repo
+        .push_references(owner, 0, vec![change(row, 2, 0)], Some(task))
+        .await?;
+    assert!(matches!(stale.rejected.as_slice(), [Rejected::Conflict(_)]));
+    let correction = repo
+        .push_references(owner, 0, vec![change(current, 2, 0)], Some(task))
+        .await?;
+    assert!(correction.accepted[0].sequence > seq);
+    let summaries = repo.recurrence_summaries(owner, task).await?;
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(summaries[0].2.total, 0);
+    assert_eq!(summaries[0].2.version, 2);
+    assert!(repo.recurrence_summaries(other, task).await?.is_empty());
+
+    query("INSERT INTO work_links (owner_id, project_id, work_id, kind, position, app, server, remote_id)
+           VALUES ($1, $2, $3, 'task', 1, 'habits', 'https://habits.example.com', 'exercise')")
+        .bind(owner).bind(project).bind(task).execute(&pool).await?;
+    assert!(repo.recurrence_summaries(owner, task).await?.is_empty());
+    let with_habits = repo.pull_task(owner, 0, task).await?;
+    let protected = repo
+        .push_references(
+            owner,
+            0,
+            vec![change(&with_habits.records[0], 3, 1)],
+            Some(task),
+        )
+        .await?;
+    assert!(matches!(
+        protected.rejected.as_slice(),
+        [Rejected::Invalid { .. }]
+    ));
+    Ok(())
+}

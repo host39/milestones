@@ -27,6 +27,7 @@ struct Capability {
     mode: &'static str,
     reference_writes: bool,
     completion_writes: bool,
+    recurrence_writes: bool,
 }
 
 pub fn capability_router() -> OpenApiRouter<AppState> {
@@ -54,6 +55,7 @@ async fn capability(
         mode: "pull",
         reference_writes: state.config.taskies_reference_writes_enabled,
         completion_writes: state.config.taskies_reference_writes_enabled,
+        recurrence_writes: state.config.taskies_reference_writes_enabled,
     }))
 }
 

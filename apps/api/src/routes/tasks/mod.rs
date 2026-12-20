@@ -24,6 +24,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list, create, patch_tasks))
         .routes(routes!(get, patch, delete))
+        .routes(routes!(lookup))
         .merge(subtasks::router())
         .route_layer(axum::middleware::from_fn(
             crate::routes::check_expected_owner,
@@ -212,6 +213,29 @@ async fn get(
 ) -> Result<impl IntoResponse, HttpError> {
     let parent = WorkParent::Project(ids.project_id);
     let task = state.work.get(caller.user_id, parent, ids.task_id).await?;
+    Ok(details(parent, &task))
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/tasks/{taskId}", tag = "tasks",
+    operation_id = "lookupTask",
+    security(("bearerAuth" = [])),
+    params(("taskId" = String, Path, format = "uuid")),
+    responses(
+        (status = 200, description = "Task or subtask with its parent context", body = DetailsResponse<TaskDto>, headers(("ETag" = String))),
+        (status = 400, description = "Invalid task ID", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Task not found", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn lookup(
+    State(state): State<AppState>,
+    caller: Caller,
+    ResourceId(id): ResourceId,
+) -> Result<impl IntoResponse, HttpError> {
+    let (parent, task) = state.work.lookup(caller.user_id, id).await?;
     Ok(details(parent, &task))
 }
 

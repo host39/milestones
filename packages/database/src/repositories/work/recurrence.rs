@@ -1,0 +1,59 @@
+use jiff::Timestamp;
+use milestones_core::{
+    AppLink, DomainError, DomainResult, WorkScope, domains::taskies::RecurrenceSummary,
+};
+use sqlx::{Postgres, Transaction, types::Json};
+use uuid::Uuid;
+
+use crate::repositories::{
+    PgWorkRepository,
+    work::{kind, sql},
+};
+
+fn failed(_: sqlx::Error) -> DomainError {
+    DomainError::internal(
+        "database.taskies.recurrence.failed",
+        "Taskies recurrence storage unavailable",
+    )
+}
+
+impl PgWorkRepository {
+    pub(in crate::repositories) async fn apply_peer_recurrence(
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        scope: WorkScope,
+        link: &AppLink,
+        summary: RecurrenceSummary,
+    ) -> DomainResult<()> {
+        let record = Self::link_target(tx, owner, scope, sql::LINK_TARGET).await?;
+        let updated = sqlx::query(
+            "INSERT INTO taskies_recurrence (owner_id, work_id, kind, server, remote_id, version, summary)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             ON CONFLICT (owner_id, work_id, server, remote_id) DO UPDATE
+             SET version = EXCLUDED.version, summary = EXCLUDED.summary
+             WHERE taskies_recurrence.version < EXCLUDED.version",
+        )
+        .bind(owner)
+        .bind(scope.item_id)
+        .bind(kind(scope.parent))
+        .bind(link.server())
+        .bind(link.id())
+        .bind(i64::from(summary.version))
+        .bind(Json(summary))
+        .execute(&mut **tx)
+        .await
+        .map_err(failed)?;
+        if updated.rows_affected() != 0 {
+            let now = Timestamp::now().max(record.updated_at());
+            sqlx::query(sql::ADVANCE)
+                .bind(now.as_microsecond())
+                .bind(owner)
+                .bind(scope.item_id)
+                .bind(record.revision())
+                .execute(&mut **tx)
+                .await
+                .map_err(failed)?;
+        }
+        Ok(())
+    }
+}

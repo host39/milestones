@@ -16,6 +16,14 @@ const LIST: &str = "/api/v1/projects/{projectId}/tasks/{taskId}/subtasks";
 const TEMPLATE: &str = "/api/v1/projects/{projectId}/tasks/{taskId}/subtasks/{subtaskId}";
 
 pub async fn anonymous(router: &Router, openapi: &Value) {
+    unauthorized(
+        &read(
+            router,
+            "/api/v1/tasks/018d0000-0000-7000-8000-000000000003",
+            None,
+        )
+        .await,
+    );
     unauthorized(&read(router, &format!("{ITEM}/activity"), None).await);
     assert_eq!(
         openapi["paths"][format!("{TEMPLATE}/activity")]["get"]["security"],
@@ -65,6 +73,26 @@ fn id(path: &str) -> &str {
 }
 
 async fn scope(owner: &Client<'_>, other: &Client<'_>, task: &str, sibling: &str, leaf: &str) {
+    for path in [task, leaf] {
+        let permalink = format!("/api/v1/tasks/{}", id(path));
+        let scoped = owner.get(path).await;
+        let looked_up = owner.get(&permalink).await;
+        assert_eq!(looked_up.status, StatusCode::OK);
+        assert_eq!(looked_up.body, scoped.body);
+        assert_eq!(looked_up.headers[ETAG], scoped.headers[ETAG]);
+        failure(
+            &other.get(&permalink).await,
+            StatusCode::NOT_FOUND,
+            "ENTITY_NOT_FOUND",
+        );
+        assert_eq!(
+            owner
+                .write("DELETE", &permalink, Some(FIRST), Value::Null)
+                .await
+                .status,
+            StatusCode::METHOD_NOT_ALLOWED,
+        );
+    }
     unavailable(other, &format!("{task}/subtasks")).await;
     hidden(other, leaf).await;
     for reply in [
@@ -151,18 +179,18 @@ async fn lifecycle(client: &Client<'_>, project: &str, task: &str, sibling: &str
         .await;
     assert_eq!(archive.headers[ETAG], FOURTH);
     assert_eq!(archive.body["data"]["archived"], true);
+    let permalink = format!("/api/v1/tasks/{}", id(leaf));
+    assert_eq!(client.get(&permalink).await.status, StatusCode::OK);
     let collection = format!("{task}/subtasks");
     let (earlier, _) =
         create_item(client, &collection, FOURTH, json!({"title":"Prepare soil"})).await;
-    for (offset, path) in [earlier.as_str(), leaf].into_iter().enumerate() {
-        let page = client
-            .get(&format!("{collection}?limit=1&offset={offset}"))
-            .await;
-        assert_eq!(page.body["total"], 2);
-        assert_eq!(page.body["items"].as_array().expect("page").len(), 1);
-        assert_eq!(page.body["items"][0]["id"], id(path));
-    }
+    verify_subtask_pages(client, &collection, [earlier.as_str(), leaf]).await;
     remove(client, leaf, FOURTH).await;
+    failure(
+        &client.get(&permalink).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
     parent(client, task, "\"6\"").await;
     assert_eq!(client.get(&collection).await.body["total"], 1);
     assert_eq!(client.get(project).await.body, archive.body);
@@ -186,6 +214,17 @@ async fn lifecycle(client: &Client<'_>, project: &str, task: &str, sibling: &str
         ],
     )
     .await;
+}
+
+async fn verify_subtask_pages(client: &Client<'_>, collection: &str, paths: [&str; 2]) {
+    for (offset, path) in paths.into_iter().enumerate() {
+        let page = client
+            .get(&format!("{collection}?limit=1&offset={offset}"))
+            .await;
+        assert_eq!(page.body["total"], 2);
+        assert_eq!(page.body["items"].as_array().expect("page").len(), 1);
+        assert_eq!(page.body["items"][0]["id"], id(path));
+    }
 }
 
 async fn verify_deleted_activity(client: &Client<'_>, subjects: &[(&str, u64)]) {

@@ -107,6 +107,27 @@ export function TaskAppLinks(props: Props) {
               </li>
             ))}
           </ul>
+          {!stale &&
+            snapshot?.taskiesRecurrence?.map((summary) => (
+              <dl className="detail-fields" key={JSON.stringify([summary.server, summary.id])}>
+                <div>
+                  <dt>Next Occurrence</dt>
+                  <dd>{summary.nextOccurrence ?? "None Scheduled"}</dd>
+                </div>
+                <div>
+                  <dt>Total Completions</dt>
+                  <dd>{summary.total}</dd>
+                </div>
+                <div>
+                  <dt>Last Completion</dt>
+                  <dd>
+                    {summary.lastCompletedAt === null
+                      ? "None Yet"
+                      : new Date(summary.lastCompletedAt).toLocaleDateString()}
+                  </dd>
+                </div>
+              </dl>
+            ))}
         </section>
       )}
       <TaskHabits {...props} snapshot={snapshot} error={error} reload={reload} save={save} />
