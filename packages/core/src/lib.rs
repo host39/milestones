@@ -36,7 +36,7 @@ pub use crate::domains::hierarchy::{
     TaskSort, TaskSortField, TaskStatus, TaskValues, VersionedSharedTask, ViewAggregates,
     ViewChange, ViewFilter, ViewLayout, ViewPatch, ViewRepository, ViewService, ViewSort,
     ViewValues, WeightedProgress, WipLane, WipLimit, WorkFields, WorkHeader, WorkParent, WorkPatch,
-    WorkRepository, WorkScope, WorkService, search_words, title_key,
+    WorkRepository, WorkScope, WorkService, search_words, title_key, validate_label_links,
 };
 // Ports (interfaces implemented by adapters in other crates)
 pub use crate::domains::hierarchy::ChangeRepository;

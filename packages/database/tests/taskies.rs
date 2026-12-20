@@ -1446,3 +1446,141 @@ async fn taskies_time_snapshots_replace_only_the_original_pair_and_preserve_manu
     assert_eq!(residue, 0);
     Ok(())
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn taskies_label_links_require_the_current_pair_and_the_label_scope(
+    pool: PgPool,
+) -> TestResult {
+    use milestones_core::domains::taskies::PairedLabel;
+    use milestones_core::{AppLink, LinkApp};
+    use serde_json::json;
+
+    let (owner, other) = owners(&pool).await?;
+    let project = record(&pool, owner, "project").await?;
+    let outside = record(&pool, owner, "project").await?;
+    for id in [project, outside] {
+        query("INSERT INTO projects (owner_id,id,title) VALUES ($1,$2,'Project')")
+            .bind(owner)
+            .bind(id)
+            .execute(&pool)
+            .await?;
+    }
+    let task = record(&pool, owner, "task").await?;
+    query(
+        "INSERT INTO work_items (owner_id,project_id,id,kind,title,title_key)
+           VALUES ($1,$2,$3,'task','Exercise','exercise')",
+    )
+    .bind(owner)
+    .bind(project)
+    .bind(task)
+    .execute(&pool)
+    .await?;
+    query(
+        "INSERT INTO work_links (owner_id,project_id,work_id,kind,position,app,server,remote_id)
+           VALUES ($1,$2,$3,'task',0,'taskies','https://taskies.example.org','walk')",
+    )
+    .bind(owner)
+    .bind(project)
+    .bind(task)
+    .execute(&pool)
+    .await?;
+
+    let label = record(&pool, owner, "label").await?;
+    let blocked = record(&pool, owner, "label").await?;
+    for (id, scope) in [(label, None), (blocked, Some(outside))] {
+        query(
+            "INSERT INTO labels (owner_id,id,project_id,name,color,description)
+               VALUES ($1,$2,$3,'Local label',123,'Keep this description')",
+        )
+        .bind(owner)
+        .bind(id)
+        .bind(scope)
+        .execute(&pool)
+        .await?;
+    }
+    let repo = PgTaskiesPull::new(pool.clone());
+    let before = repo.pull(owner, 0).await?;
+    let sequence = |id| {
+        before
+            .records
+            .iter()
+            .find(|row| row.id == id)
+            .expect("record")
+            .sequence
+    };
+    let reference = |id: &str| {
+        AppLink::new(
+            LinkApp::Taskies,
+            "https://taskies.example.org".into(),
+            id.into(),
+        )
+        .expect("reference")
+    };
+    let edit = |label, base, linked| PairedLabel {
+        label,
+        base,
+        task,
+        task_base: sequence(task),
+        task_reference: reference("walk"),
+        label_reference: reference("tag"),
+        linked,
+    };
+    assert!(
+        repo.pair_label(other, edit(label, sequence(label), true))
+            .await
+            .is_err()
+    );
+    assert!(
+        repo.pair_label(owner, edit(blocked, sequence(blocked), true))
+            .await
+            .is_err()
+    );
+    let mut stale = edit(label, sequence(label), true);
+    stale.task_base += 1;
+    assert!(repo.pair_label(owner, stale).await.is_err());
+    let accepted = repo
+        .pair_label(owner, edit(label, sequence(label), true))
+        .await?;
+    assert!(
+        repo.pair_label(owner, edit(label, sequence(label), false))
+            .await
+            .is_err()
+    );
+    let after = repo.pull(owner, sequence(label)).await?;
+    let linked = after
+        .records
+        .iter()
+        .find(|row| row.id == label)
+        .expect("label")
+        .data()
+        .unwrap();
+    assert_eq!(linked["projectId"], serde_json::Value::Null);
+    assert_eq!(
+        linked["links"],
+        json!([{"app":"taskies","server":"https://taskies.example.org","id":"tag"}])
+    );
+    let label_fields: (String, i32, String) =
+        sqlx::query_as("SELECT name,color,description FROM labels WHERE owner_id=$1 AND id=$2")
+            .bind(owner)
+            .bind(label)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        label_fields,
+        ("Local label".into(), 123, "Keep this description".into())
+    );
+    let unchanged = repo
+        .pair_label(owner, edit(label, accepted.sequence, true))
+        .await?;
+    assert_eq!(unchanged.sequence, accepted.sequence);
+    let unlinked = repo
+        .pair_label(owner, edit(label, accepted.sequence, false))
+        .await?;
+    assert!(unlinked.sequence > accepted.sequence);
+    assert_eq!(
+        repo.pull_task(owner, 0, task).await?.records[0].sequence,
+        sequence(task)
+    );
+    Ok(())
+}

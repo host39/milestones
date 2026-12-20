@@ -1,7 +1,9 @@
 use uuid::Uuid;
 
 use crate::domains::hierarchy::entities::validate_text;
-use crate::{DomainError, DomainResult, Edit, Project, Record, Subtask, Task, WorkParent};
+use crate::{
+    AppLinks, DomainError, DomainResult, Edit, LinkApp, Project, Record, Subtask, Task, WorkParent,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LabelScope {
@@ -42,6 +44,7 @@ pub struct Label {
     record: Record,
     scope: LabelScope,
     fields: LabelFields,
+    links: AppLinks,
 }
 
 impl Label {
@@ -69,11 +72,17 @@ impl Label {
         )
     }
 
-    pub fn restore(
+    pub fn restore(record: Record, scope: LabelScope, fields: LabelFields) -> DomainResult<Self> {
+        Self::restore_with_links(record, scope, fields, AppLinks::default())
+    }
+
+    pub fn restore_with_links(
         record: Record,
         scope: LabelScope,
         mut fields: LabelFields,
+        links: AppLinks,
     ) -> DomainResult<Self> {
+        validate_label_links(&links)?;
         if fields.name.trim().is_empty() || fields.name.chars().any(char::is_control) {
             return Err(DomainError::validation("Enter a valid label name.").with_field("name"));
         }
@@ -83,12 +92,14 @@ impl Label {
             record,
             scope,
             fields,
+            links,
         })
     }
 
     /// Scope is immutable. Sharing a local label requires creating a separate label.
     pub fn update(&mut self, edit: Edit, fields: LabelFields) -> DomainResult<()> {
-        let mut next = Self::restore(self.record, self.scope, fields)?;
+        let mut next =
+            Self::restore_with_links(self.record, self.scope, fields, self.links.clone())?;
         next.record = self.record.checked(edit, *self != next)?;
         *self = next;
         Ok(())
@@ -122,11 +133,31 @@ impl Label {
         &self.fields.description
     }
 
+    pub fn links(&self) -> &AppLinks {
+        &self.links
+    }
+
     pub fn require_project(&self, project: &Project) -> DomainResult<()> {
         self.record.require_live(project.record().owner())?;
         project.record().require_live(self.record.owner())?;
         self.scope.require_project(project.id())
     }
+}
+
+pub fn validate_label_links(links: &AppLinks) -> DomainResult<()> {
+    for (index, link) in links.as_slice().iter().enumerate() {
+        if link.app() != LinkApp::Taskies
+            || links.as_slice()[..index]
+                .iter()
+                .any(|other| other.server() == link.server())
+        {
+            return Err(
+                DomainError::validation("Use one Taskies label link per server.")
+                    .with_field("links"),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// An assignment has its own version and identity. Reapplying a removed label

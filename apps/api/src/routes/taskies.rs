@@ -38,6 +38,7 @@ struct Capability {
     deletion_writes: bool,
     project_previews: bool,
     time_writes: bool,
+    label_links: bool,
 }
 
 pub fn capability_router() -> OpenApiRouter<AppState> {
@@ -65,6 +66,7 @@ async fn capability(
         mode: "pull",
         project_previews: true,
         time_writes: state.config.taskies_reference_writes_enabled,
+        label_links: state.config.taskies_reference_writes_enabled,
         reference_writes: state.config.taskies_reference_writes_enabled,
         completion_writes: state.config.taskies_reference_writes_enabled,
         leaf_completion_writes: state.config.taskies_reference_writes_enabled,
@@ -86,6 +88,7 @@ struct SyncRequest {
     project_id: Option<Uuid>,
     paired_create: Option<WireCreate>,
     paired_time: Option<WireTimeImport>,
+    paired_label: Option<WireLabel>,
     paired_deletion_state: Option<DeletionTarget>,
     #[serde(default)]
     cursor: i64,
@@ -154,6 +157,43 @@ impl WireCreate {
             project: self.project_id,
             title: self.title,
             reference,
+        })
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct WireLabel {
+    label_id: Uuid,
+    base: i64,
+    task_id: Uuid,
+    task_base: i64,
+    taskies_server: String,
+    taskies_task_id: String,
+    taskies_label_id: String,
+    linked: bool,
+}
+
+impl TryFrom<WireLabel> for milestones_core::domains::taskies::PairedLabel {
+    type Error = DomainError;
+
+    fn try_from(input: WireLabel) -> Result<Self, DomainError> {
+        Ok(Self {
+            label: input.label_id,
+            base: input.base,
+            task: input.task_id,
+            task_base: input.task_base,
+            task_reference: AppLink::new(
+                LinkApp::Taskies,
+                input.taskies_server.clone(),
+                input.taskies_task_id,
+            )?,
+            label_reference: AppLink::new(
+                LinkApp::Taskies,
+                input.taskies_server,
+                input.taskies_label_id,
+            )?,
+            linked: input.linked,
         })
     }
 }
@@ -430,6 +470,42 @@ async fn pull(
         &headers,
     )?;
     let after = cursor(request.cursor)?;
+    if let Some(label) = request.paired_label {
+        if after != 0
+            || !request.push.is_empty()
+            || request.project_id.is_some()
+            || request.task_id.is_some()
+            || request.paired_create.is_some()
+            || request.paired_deletion_state.is_some()
+            || request.paired_time.is_some()
+        {
+            return Err(
+                DomainError::validation("Send one Taskies label link edit by itself.").into(),
+            );
+        }
+        if !state.config.taskies_reference_writes_enabled {
+            return Err(DomainError::business_rule(
+                "Taskies label links are disabled.",
+                "TASKIES_LABEL_DISABLED",
+            )
+            .into());
+        }
+        let accepted = state
+            .taskies
+            .pair_label(caller.user_id, label.try_into()?)
+            .await?;
+        return Ok(Json(SyncResponse {
+            cursor: accepted.sequence,
+            accepted: vec![WireAccepted {
+                kind: "labels",
+                id: accepted.id,
+                seq: accepted.sequence,
+            }],
+            rejected: Vec::new(),
+            pull: Vec::new(),
+            more: false,
+        }));
+    }
     if let Some(time) = request.paired_time {
         if after != 0
             || !request.push.is_empty()

@@ -42,6 +42,7 @@ SELECT r.id, r.kind, page.seq, r.created_at, greatest(r.updated_at, page.changed
           WHERE a.owner_id = r.owner_id AND a.record_id = r.id AND a.status),
          r.created_at
        ) END AS completed_at,
+       l.project_id AS label_project_id, coalesce(l.label_links, '[]') AS label_links,
        ARRAY(SELECT a.label_id
              FROM label_assignments a
              JOIN records label ON label.owner_id = a.owner_id AND label.id = a.label_id AND label.kind = 'label'

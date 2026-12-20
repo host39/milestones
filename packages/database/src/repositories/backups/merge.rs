@@ -259,7 +259,7 @@ impl PgBackupRepository {
 async fn links(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> {
     for batch in data.labels.chunks(BATCH) {
         let mut insert = QueryBuilder::<Postgres>::new(
-            "INSERT INTO labels (owner_id,id,project_id,name,color,description) ",
+            "INSERT INTO labels (owner_id,id,project_id,name,color,description,label_links) ",
         );
         insert.push_values(batch, |mut row, label| {
             row.push_bind(owner)
@@ -267,7 +267,10 @@ async fn links(tx: &mut Tx, owner: Uuid, data: &MergeDraft) -> sqlx::Result<()> 
                 .push_bind(label.scope().project_id())
                 .push_bind(label.name())
                 .push_bind(label_color(label))
-                .push_bind(label.description());
+                .push_bind(label.description())
+                .push_bind(crate::repositories::labels::row::encode_label_links(
+                    label.links(),
+                ));
         });
         insert.build().execute(&mut **tx).await?;
     }

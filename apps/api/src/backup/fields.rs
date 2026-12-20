@@ -354,6 +354,31 @@ impl FieldIndex {
     }
 }
 
+pub(super) fn parse_label_links(value: &Value) -> Option<AppLinks> {
+    let rows = value.as_array()?;
+    if rows.len() > 32 {
+        return None;
+    }
+    let mut links = AppLinks::default();
+    for row in rows {
+        let [app, server, id] = row.as_array()?.as_slice() else {
+            return None;
+        };
+        links
+            .insert(
+                AppLink::new(
+                    app.as_str()?.parse().ok()?,
+                    server.as_str()?.to_owned(),
+                    id.as_str()?.to_owned(),
+                )
+                .ok()?,
+            )
+            .ok()?;
+    }
+    milestones_core::validate_label_links(&links).ok()?;
+    Some(links)
+}
+
 pub(super) fn append_link(links: &mut AppLinks, row: &Row) -> Option<()> {
     if row["position"].as_u64()? != links.as_slice().len() as u64 {
         return None;
