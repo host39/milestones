@@ -204,8 +204,8 @@ pub(super) const COLLECTIONS: &[(&str, &[&str])] = &[
     ),
 ];
 
-// Reject duplicate keys before collecting a row. Column widths are the only
-// nested object and have their own bounded visitor. Table columns use a bounded string array.
+// Reject duplicate keys before collecting a row. The nested settings and
+// label links have explicit shapes and size limits.
 pub(super) struct Fields(pub(super) BTreeMap<String, Value>);
 
 impl<'de> Deserialize<'de> for Fields {
@@ -237,6 +237,15 @@ impl<'de> Visitor<'de> for Flat {
             } else if key == "tableColumns" && raw.len() <= 8192 {
                 let columns = serde_json::from_str::<Vec<String>>(raw).map_err(A::Error::custom)?;
                 Value::Array(columns.into_iter().map(Value::String).collect())
+            } else if key == "labelLinks" && raw.len() <= 160_000 {
+                let links =
+                    serde_json::from_str::<Vec<[String; 3]>>(raw).map_err(A::Error::custom)?;
+                Value::Array(
+                    links
+                        .into_iter()
+                        .map(|link| Value::from(Vec::from(link)))
+                        .collect(),
+                )
             } else {
                 if raw.starts_with(['[', '{']) {
                     return Err(A::Error::custom("invalid field"));
