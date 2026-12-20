@@ -1,5 +1,5 @@
 import "@web/assets/styles/main.css";
-import { oidcCallback, oidcStart } from "@web/auth/oidc-paths";
+import { androidOidcCallback, oidcCallback, oidcStart } from "@web/auth/oidc-paths";
 import { Session } from "@web/auth/session";
 import { UpdateNotice } from "@web/pwa/update-notice";
 import NotFoundPage from "@web/routes/not-found/page";
@@ -8,6 +8,7 @@ import { Route, Routes } from "react-router-dom";
 
 const Android = lazy(() => import("@web/android/page"));
 const OidcPage = lazy(() => import("@web/auth/oidc-page"));
+const AndroidOidcCallback = lazy(() => import("@web/auth/oidc-android-callback"));
 const WorkspacePage = lazy(async () => ({
   default: (await import("@web/workspace/page")).WorkspacePage,
 }));
@@ -17,6 +18,7 @@ export function AppRouter() {
   const hosted = globalThis.location?.protocol === "https:";
   const native = (globalThis as { isTauri?: boolean }).isTauri === true;
   const path = globalThis.location?.pathname;
+  if (!native && path === androidOidcCallback) return <AndroidOidcCallback />;
   if (!native && (path === oidcStart || path === oidcCallback)) {
     return <OidcPage callback={path === oidcCallback} />;
   }

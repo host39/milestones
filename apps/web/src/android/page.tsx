@@ -16,6 +16,7 @@ import {
   restore,
   type SavedTable,
   signIn,
+  signInOidc,
   viewLists,
   watch,
 } from "@web/android/api";
@@ -47,6 +48,111 @@ import { flushSync } from "react-dom";
 
 function session(connection?: Connection) {
   return connection && "owner" in connection ? { account: connection } : { guest: connection };
+}
+
+function SignInForm({
+  title,
+  guest,
+  busy,
+  retry,
+  update,
+  changeServer,
+}: {
+  title: string;
+  guest: Exclude<Connection, Account>;
+  busy: boolean;
+  retry: () => void;
+  update: (action: () => Promise<Connection>) => Promise<void>;
+  changeServer: () => void;
+}) {
+  const password = guest.password !== false;
+  function submit(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const origin = guest.origin;
+    if (!origin) return void update(() => connect(String(fields.get("origin")).trim()));
+    form.reset();
+    void update(() =>
+      signIn(origin, String(fields.get("username")).trim(), String(fields.get("password")))
+    );
+  }
+
+  return (
+    <>
+      <h1>{title}</h1>
+      {guest.localOnly && (
+        <p role="alert">Signed out on this device. Couldn’t confirm server sign-out.</p>
+      )}
+      <form key={title} method="post" onSubmit={submit}>
+        <fieldset disabled={busy}>
+          {guest.origin && <p>{guest.origin}</p>}
+          {guest.origin && guest.loginUnavailable && (
+            <>
+              <p role="alert">Couldn’t load sign-in options for this server.</p>
+              <button type="button" className="control" onClick={retry}>
+                {messages.retry}
+              </button>
+            </>
+          )}
+          {guest.origin ? (
+            password && (
+              <>
+                <label>
+                  Username
+                  <input
+                    name="username"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    required
+                  />
+                </label>
+                <label>
+                  Password
+                  <input name="password" type="password" autoComplete="current-password" required />
+                </label>
+              </>
+            )
+          ) : (
+            <label>
+              Server URL
+              <input
+                name="origin"
+                type="url"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder="https://milestones.example.com"
+                required
+              />
+            </label>
+          )}
+          {(!guest.origin || password) && (
+            <button type="submit" className="primary">
+              {busy ? messages.working : title}
+            </button>
+          )}
+          {guest.origin && guest.oidc && (
+            <button
+              type="button"
+              className={password ? "control" : "primary"}
+              onClick={() => {
+                const origin = guest.origin;
+                if (origin) void update(() => signInOidc(origin));
+              }}
+            >
+              {busy ? messages.working : `Sign In With ${guest.oidc}`}
+            </button>
+          )}
+          {guest.origin && (
+            <button type="button" className="text-button" onClick={changeServer}>
+              Change Server
+            </button>
+          )}
+        </fieldset>
+      </form>
+    </>
+  );
 }
 
 export default function Android() {
@@ -108,18 +214,6 @@ export default function Android() {
     };
   }, [account, hidden, verify]);
 
-  function submit(event: SubmitEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const fields = new FormData(form);
-    const origin = connection?.origin;
-    if (!origin) return void update(() => connect(String(fields.get("origin")).trim()));
-    form.reset();
-    void update(() =>
-      signIn(origin, String(fields.get("username")).trim(), String(fields.get("password")))
-    );
-  }
-
   const signOut = () => void update(logout, true);
   const title = guest?.origin ? messages.signIn : "Connect to Server";
   const auth = (
@@ -142,67 +236,17 @@ export default function Android() {
             </>
           )
         ) : (
-          <>
-            <h1>{title}</h1>
-            {guest.localOnly && (
-              <p role="alert">Signed out on this device. Couldn’t confirm server sign-out.</p>
-            )}
-            <form key={title} method="post" onSubmit={submit}>
-              <fieldset disabled={busy}>
-                {guest.origin ? (
-                  <>
-                    <p>{guest.origin}</p>
-                    <label>
-                      Username
-                      <input
-                        name="username"
-                        autoComplete="username"
-                        autoCapitalize="none"
-                        spellCheck={false}
-                        required
-                      />
-                    </label>
-                    <label>
-                      Password
-                      <input
-                        name="password"
-                        type="password"
-                        autoComplete="current-password"
-                        required
-                      />
-                    </label>
-                  </>
-                ) : (
-                  <label>
-                    Server URL
-                    <input
-                      name="origin"
-                      type="url"
-                      autoCapitalize="none"
-                      spellCheck={false}
-                      placeholder="https://milestones.example.com"
-                      required
-                    />
-                  </label>
-                )}
-                <button type="submit" className="primary">
-                  {busy ? messages.working : title}
-                </button>
-                {guest.origin && (
-                  <button
-                    type="button"
-                    className="text-button"
-                    onClick={() => {
-                      setError("");
-                      setConnection({});
-                    }}
-                  >
-                    Change Server
-                  </button>
-                )}
-              </fieldset>
-            </form>
-          </>
+          <SignInForm
+            title={title}
+            guest={guest}
+            busy={busy}
+            retry={verify}
+            update={update}
+            changeServer={() => {
+              setError("");
+              setConnection({});
+            }}
+          />
         )}
       </div>
     </main>

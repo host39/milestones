@@ -53,7 +53,7 @@ AUTH_OIDC_NAME=Authelia
 AUTH_OIDC_NEW_ACCOUNTS=pending
 ```
 
-Use the issuer URL exactly as Authelia publishes it. The browser must be able to reach the issuer, authorization endpoint and token endpoint on the same HTTPS origin. Register a public client using PKCE and the callback at your Milestones `WEB_ORIGIN`. If Taskies uses the same Authelia instance, keep its own client alongside the Milestones client.
+Use the issuer URL exactly as Authelia publishes it. The browser and Android app must be able to reach the issuer, authorization endpoint and token endpoint on the same HTTPS origin. Register a public client using PKCE and the callbacks at your Milestones `WEB_ORIGIN`. If Taskies uses the same Authelia instance, keep its own client alongside the Milestones client.
 
 ```yaml
 identity_providers:
@@ -69,7 +69,9 @@ identity_providers:
         authorization_policy: 'two_factor'
         require_pkce: true
         pkce_challenge_method: 'S256'
-        redirect_uris: ['https://milestones.example.com/auth/callback']
+        redirect_uris:
+          - 'https://milestones.example.com/auth/callback'
+          - 'https://milestones.example.com/auth/android/callback'
         scopes: ['openid', 'profile', 'email']
         response_types: ['code']
         grant_types: ['authorization_code']
@@ -77,6 +79,8 @@ identity_providers:
 ```
 
 A person's first provider sign-in creates a separate Milestones account pending approval unless you set `AUTH_OIDC_NEW_ACCOUNTS=active`. An administrator with an authenticated API session can approve a pending account using `POST /api/admin/users/{id}/approve`. Signing out in Milestones ends its own session. Disable the account in Milestones as well if you revoke access at the provider.
+
+On Android, connect to the same Milestones HTTPS origin that you registered. Tap **Sign In With Authelia**, authenticate in the system browser and tap **Return to Milestones**. The HTTPS callback hands the short-lived authorization code back to the app. Android keeps the PKCE verifier and Milestones session in the app.
 
 ## Startup and Migrations
 

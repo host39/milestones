@@ -186,8 +186,12 @@ async fn serve(State(web): State<Web>, request: Request, next: Next) -> Response
         return response;
     }
 
-    let mut response = if matches!(path, "/auth/oidc" | "/auth/callback") && web.oidc_page.is_some()
-    {
+    let mut response = if path == "/auth/android/callback" && web.oidc_page.is_some() {
+        let mut page = serve_page(&web, None, request, "no-store").await;
+        page.headers_mut()
+            .insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+        page
+    } else if matches!(path, "/auth/oidc" | "/auth/callback") && web.oidc_page.is_some() {
         let mut page = serve_page(&web, web.oidc_page.as_ref(), request, "no-store").await;
         page.headers_mut()
             .insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
@@ -369,6 +373,16 @@ mod tests {
                 "connect-src 'self' ipc: http://ipc.localhost https://auth.example.com;"
             ));
         }
+        let relay = send(
+            &app,
+            Method::GET,
+            "/auth/android/callback?code=temporary-code",
+            "text/html",
+        )
+        .await;
+        assert_eq!(relay.status(), StatusCode::OK);
+        assert_eq!(relay.headers()[CACHE_CONTROL], "no-store");
+        assert!(web_policy(&relay, "no-referrer").contains("connect-src 'self';"));
         std::fs::remove_dir_all(root).expect("remove fixture");
     }
 
@@ -421,8 +435,10 @@ mod tests {
         }
         let disabled = send(&app, Method::GET, super::HABITS_CONNECTION_PATH, "*/*").await;
         assert_eq!(disabled.status(), StatusCode::NOT_FOUND);
-        let callback = send(&app, Method::GET, "/auth/callback", "text/html").await;
-        assert_eq!(callback.status(), StatusCode::NOT_FOUND);
+        for path in ["/auth/callback", "/auth/android/callback"] {
+            let callback = send(&app, Method::GET, path, "text/html").await;
+            assert_eq!(callback.status(), StatusCode::NOT_FOUND);
+        }
         let asset = send(&app, Method::HEAD, "/static/js/index.abcd012345.js", "*/*").await;
         assert_eq!(asset.status(), StatusCode::OK);
         assert_eq!(

@@ -50,6 +50,7 @@ type Command =
   | "restore"
   | "start"
   | "finish"
+  | "oidc_sign_in"
   | "goals"
   | "projects"
   | "tasks"
@@ -100,7 +101,13 @@ type Native = {
 
 const { invoke, Channel } = (globalThis as typeof globalThis & Native).__TAURI__.core;
 
-const guest = z.strictObject({ origin: z.string().optional(), localOnly: z.boolean().optional() });
+const guest = z.strictObject({
+  origin: z.string().optional(),
+  localOnly: z.boolean().optional(),
+  password: z.boolean().optional(),
+  oidc: z.string().optional(),
+  loginUnavailable: z.boolean().optional(),
+});
 const account = z.strictObject({
   origin: z.string(),
   owner: userResponseSchema.shape.id,
@@ -189,6 +196,10 @@ export async function connect(origin: string) {
 
 export async function logout() {
   return guest.parse(await invoke("plugin:reader|logout"));
+}
+
+export async function signInOidc(origin: string) {
+  return account.parse(await invoke("plugin:reader|oidc_sign_in", { origin }));
 }
 
 export async function signIn(origin: string, username: string, password: string) {
@@ -715,8 +726,14 @@ export function message(error: unknown) {
       return "Use an HTTPS server address without a path, query or sign-in details.";
     case "SETUP":
       return "Finish setting up this server on the web first.";
-    case "PASSWORD":
-      return "This app supports password sign-in only. Use the web for single sign-on.";
+    case "SIGN_IN_METHOD":
+      return "This server has no sign-in method available on Android.";
+    case "OIDC":
+      return "Couldn’t complete single sign-on. Try again.";
+    case "APPROVAL":
+      return "Your account needs approval from a Milestones administrator.";
+    case "CANCELLED":
+      return "Sign-in cancelled.";
     case "MFA":
       return "This account needs a second step. Sign in on the web.";
     case "CREDENTIALS":

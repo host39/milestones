@@ -23,6 +23,7 @@ final class Server {
         SETUP("/auth/setup", false, false),
         START("/auth/opaque/login/start", true, false),
         FINISH("/auth/opaque/login/finish", true, false),
+        OIDC_SESSION("/auth/oidc/session", true, false),
         ME("/auth/me", false, true),
         LOGOUT("/auth/logout", true, true),
         CHANGES("/v1/changes/stream", false, true),
