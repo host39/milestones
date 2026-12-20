@@ -7,7 +7,8 @@ use uuid::Uuid;
 
 use crate::repositories::{
     PgWorkRepository,
-    work::{kind, sql},
+    record::stale,
+    work::{kind, links::ACTIVITY, sql},
 };
 
 fn failed(_: sqlx::Error) -> DomainError {
@@ -45,11 +46,24 @@ impl PgWorkRepository {
         .map_err(failed)?;
         if updated.rows_affected() != 0 {
             let now = Timestamp::now().max(record.updated_at());
-            sqlx::query(sql::ADVANCE)
-                .bind(now.as_microsecond())
+            let at = now.as_microsecond();
+            let revised = sqlx::query(sql::ADVANCE)
+                .bind(at)
                 .bind(owner)
                 .bind(scope.item_id)
                 .bind(record.revision())
+                .execute(&mut **tx)
+                .await
+                .map_err(failed)?;
+            if revised.rows_affected() != 1 {
+                return Err(stale());
+            }
+            sqlx::query(ACTIVITY)
+                .bind(owner)
+                .bind(scope.item_id)
+                .bind(kind(scope.parent))
+                .bind(record.revision() + 1)
+                .bind(at)
                 .execute(&mut **tx)
                 .await
                 .map_err(failed)?;

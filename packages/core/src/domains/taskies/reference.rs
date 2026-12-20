@@ -13,6 +13,7 @@ pub struct ReferencePush {
     pub base: Option<i64>,
     pub data: Value,
     pub completion_for: Option<AppLink>,
+    pub title_for: Option<AppLink>,
 }
 
 impl ReferencePush {
@@ -37,6 +38,32 @@ impl ReferencePush {
         }
         delta(links, parse_links(desired_links)?)
     }
+    pub fn title(&self, current: &PullRecord) -> Option<String> {
+        let Some(Fields::Task {
+            links,
+            title: original,
+            ..
+        }) = &current.fields
+        else {
+            return None;
+        };
+        let reference = self.title_for.as_ref()?;
+        if reference.app() != LinkApp::Taskies
+            || !links.as_slice().contains(reference)
+            || links
+                .as_slice()
+                .iter()
+                .any(|link| link.app() == LinkApp::Habits)
+        {
+            return None;
+        }
+        let mut desired = self.data.as_object()?.clone();
+        let title = desired.remove("title")?.as_str()?.to_owned();
+        let mut projected = current.data()?.as_object()?.clone();
+        projected.remove("title");
+        (desired == projected && title != *original && title.trim() == title).then_some(title)
+    }
+
     /// Limit a completion exchange to an existing reciprocal triple and its done bit.
     pub fn completion(&self, current: &PullRecord) -> Option<TaskStatus> {
         let Some(Fields::Task {

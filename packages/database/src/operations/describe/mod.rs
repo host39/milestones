@@ -83,20 +83,6 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         ],
     },
     TableDoc {
-        name: "retired_attachments",
-        summary: "Private files retired during account restore",
-        omitted_columns: &[
-            OmittedColumn {
-                name: "file_id",
-                reason: "Private storage identifier",
-            },
-            OmittedColumn {
-                name: "owner_id",
-                reason: "Private attachment owner",
-            },
-        ],
-    },
-    TableDoc {
         name: "retired_archives",
         summary: "Files awaiting removal after retirement",
         omitted_columns: &[OmittedColumn {

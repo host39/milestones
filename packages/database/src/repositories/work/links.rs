@@ -17,7 +17,7 @@ const READ: &str = "SELECT app, server, remote_id FROM work_links
 const CLEAR: &str = "DELETE FROM work_links WHERE owner_id=$1 AND work_id=$2";
 const INSERT: &str = "INSERT INTO work_links
     (owner_id, project_id, work_id, kind, position, app, server, remote_id) ";
-const ACTIVITY: &str = "INSERT INTO record_activity
+pub(super) const ACTIVITY: &str = "INSERT INTO record_activity
     (owner_id, record_id, kind, user_id, revision, occurred_at, links)
     VALUES ($1, $2, $3, $1, $4, $5, TRUE)";
 
