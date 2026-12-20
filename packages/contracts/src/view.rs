@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 
@@ -93,6 +95,8 @@ pub struct ViewDto {
     pub board_column_field_id: Option<String>,
     pub board_swimlane: BoardSwimlaneDto,
     pub table_grouping: TableGroupingDto,
+    // Per-column widths in CSS pixels. Empty means default widths.
+    pub table_column_widths: BTreeMap<String, u16>,
     #[schema(required, format = "uuid")]
     pub roadmap_start_field_id: Option<String>,
     #[schema(required, format = "uuid")]
@@ -171,6 +175,11 @@ pub struct PatchViewRequest {
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false)]
     pub table_grouping: Option<TableGroupingDto>,
+    // Replace the saved widths. An empty object restores the default widths.
+    #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(as = "_"))]
+    #[schema(nullable = false)]
+    pub table_column_widths: Option<BTreeMap<String, u16>>,
     #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "_", optional = nullable))]
     #[schema(format = "uuid")]

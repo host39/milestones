@@ -37,6 +37,7 @@ import {
   PlanningDataError,
   patchTask,
   patchTasks,
+  patchView,
   replaceWipLimits,
   setRoadmapTaskDates,
   type TaskSelection,
@@ -651,6 +652,30 @@ export function usePlanning(
     return saveChange((signal) => replaceWipLimits(view, input, signal));
   }
 
+  function saveWidths(view: ViewDto, tableColumnWidths: ViewDto["tableColumnWidths"]) {
+    if (
+      !canSaveChanges() ||
+      view.id !== viewId ||
+      view.projectId !== projectId ||
+      view.layout !== "table" ||
+      data?.view?.id !== view.id ||
+      data.view.revision !== view.revision
+    )
+      return { error: new PlanningDataError() };
+    return saveChange(
+      (signal) => patchView(view, { tableColumnWidths }, signal),
+      (next) => {
+        const saved = next?.view;
+        if (saved?.id !== view.id || saved.layout !== "table") return false;
+        const widths = Object.entries(tableColumnWidths);
+        return (
+          widths.length === Object.keys(saved.tableColumnWidths).length &&
+          widths.every(([column, width]) => width === saved.tableColumnWidths[column])
+        );
+      }
+    );
+  }
+
   async function changeTask(task: TaskDto, changes: PatchTaskRequest) {
     const failure = await saveTaskChange(task, (signal) => patchTask(task, changes, signal));
     if (failure) return { initial: task, failure: { changes, error: failure.error } };
@@ -791,6 +816,7 @@ export function usePlanning(
     moveTask,
     moveColumn,
     saveLimits,
+    saveWidths,
     wip: data?.view?.id === viewId && data?.override === override ? data?.wip : undefined,
   };
 }

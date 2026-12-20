@@ -34,6 +34,7 @@ type Props = {
   board?: BoardData;
   wip?: WipData;
   saveLimits: ReturnType<typeof usePlanning>["saveLimits"];
+  saveWidths: ReturnType<typeof usePlanning>["saveWidths"];
   roadmapTasks?: RoadmapTaskDto[];
   roadmapDependencies?: ReadonlyMap<string, string[]>;
   views: ViewDto[];
@@ -92,6 +93,7 @@ export function ProjectViews({
   board,
   wip,
   saveLimits,
+  saveWidths,
   roadmapTasks,
   roadmapDependencies,
   views,
@@ -195,6 +197,7 @@ export function ProjectViews({
           board={board}
           wip={wip}
           saveLimits={saveLimits}
+          saveWidths={saveWidths}
           roadmapTasks={roadmapTasks}
           roadmapDependencies={roadmapDependencies}
           addTask={addTask}
@@ -257,6 +260,7 @@ type LayoutProps = Pick<
   | "board"
   | "wip"
   | "saveLimits"
+  | "saveWidths"
   | "refresh"
   | "expire"
   | "roadmapTasks"
@@ -490,6 +494,7 @@ function ProjectLayout(props: LayoutProps) {
         view={view}
         tasks={tasks}
         addTask={props.addTask}
+        saveWidths={props.saveWidths}
         edit={edit}
         moveTask={moveTask}
         changeTask={changeTask}

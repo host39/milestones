@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { FieldDto, PatchViewRequest, ViewDto, ViewValuesDto } from "@milestones/contracts";
 import { expect, type Page, test } from "@playwright/test";
-import { initialRevision, projectUrl, setup, task, viewsPath } from "./fixtures/order";
+import { center, initialRevision, projectUrl, setup, task, viewsPath } from "./fixtures/order";
 import { projectViews, viewIds } from "./fixtures/views";
 
 const owner = "01994860-38b2-7123-8316-78234be12230";
@@ -362,4 +362,135 @@ test.describe("on a touch screen", () => {
     ).toBeVisible();
     await expect(page.locator(".drag-preview")).toHaveCount(0);
   });
+});
+
+const resizeGrip = (page: Page, title: string) =>
+  page.getByRole("slider", { name: `Resize ${title} column` });
+
+const resizeColumns = (page: Page) => page.getByRole("button", { name: "Resize Columns" });
+const saveWidths = (page: Page) => page.getByRole("button", { name: "Save Widths" });
+const tableHeading = (page: Page, title: string) =>
+  page.locator(".dashboard-labels .table-column-heading").filter({ hasText: title });
+
+async function previewWidth(page: Page, title: string, delta: number) {
+  const grip = resizeGrip(page, title);
+  await grip.scrollIntoViewIfNeeded();
+  const box = await grip.boundingBox();
+  if (!box) throw new Error("Resize grip is hidden");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + delta, box.y + box.height / 2, { steps: 6 });
+}
+
+test("previews, discards, saves and resets aligned Table column widths", async ({ page }) => {
+  const { state, url } = await fixture(page);
+  state.view = { ...state.view, visibleFieldIds: [team.id], tableColumnWidths: { status: 172 } };
+  await page.goto(url);
+  await resizeColumns(page).click();
+  const title = tableHeading(page, "Task");
+  const titleCell = page.locator("[data-task-row] > .task-cell");
+  const teamCell = fieldCell(page, task.id, team.id);
+  const titleStart = Number(await resizeGrip(page, "Task").inputValue());
+  await previewWidth(page, "Task", 80);
+  await expect(title).toHaveCSS("width", `${titleStart + 80}px`);
+  await expect(titleCell).toHaveCSS("width", `${titleStart + 80}px`);
+  expect(state.writes).toEqual([]);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect(title).toHaveCSS("width", `${titleStart}px`);
+  await expect(saveWidths(page)).toHaveCount(0);
+
+  await previewWidth(page, "Task", 80);
+  await page.mouse.up();
+  await expect(page.getByText("Unsaved column widths", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await expect(title).toHaveCSS("width", `${titleStart}px`);
+  expect(state.writes).toEqual([]);
+
+  await previewWidth(page, "Task", 80);
+  await page.mouse.up();
+  await resizeGrip(page, "Team").press("Home");
+  await expect(resizeGrip(page, "Team")).toHaveValue("88");
+  await resizeGrip(page, "Team").press("ArrowRight");
+  await expect(tableHeading(page, "Team")).toHaveCSS("width", "104px");
+  await expect(teamCell).toHaveCSS("width", "104px");
+  expect((await new AxeBuilder({ page }).include(".project-table").analyze()).violations).toEqual(
+    []
+  );
+  await saveWidths(page).press("Enter");
+  await expect(saveWidths(page)).toHaveCount(0);
+  expect(state.writes).toEqual([
+    { tableColumnWidths: { status: 172, title: titleStart + 80, [team.id]: 104 } },
+  ]);
+  await page.reload();
+  await expect(titleCell).toHaveCSS("width", `${titleStart + 80}px`);
+  await expect(teamCell).toHaveCSS("width", "104px");
+
+  await resizeColumns(page).click();
+  await page.getByRole("button", { name: "Reset Widths" }).click();
+  await saveWidths(page).click();
+  await expect(saveWidths(page)).toHaveCount(0);
+  expect(state.writes.at(-1)).toEqual({ tableColumnWidths: {} });
+  await page.reload();
+  await expect(titleCell).toHaveCSS("width", `${titleStart}px`);
+});
+
+test("reloads newer widths after a stale Table edit without overwriting them", async ({ page }) => {
+  const { state, url } = await fixture(page);
+  await page.goto(url);
+  await resizeColumns(page).click();
+  await resizeGrip(page, "Priority").press("ArrowRight");
+  state.view = { ...state.view, revision: "2", tableColumnWidths: { status: 230 } };
+  await saveWidths(page).click();
+  await expect(page.getByText("The saved view changed.", { exact: false })).toBeVisible();
+  await expect(saveWidths(page)).toHaveCount(0);
+  await page.getByRole("button", { name: "Reload Widths" }).click();
+  await expect(resizeGrip(page, "Status")).toHaveValue("230");
+  await expect(resizeGrip(page, "Priority")).toHaveValue("112");
+  await resizeGrip(page, "Priority").press("ArrowRight");
+  await saveWidths(page).click();
+  await expect(saveWidths(page)).toHaveCount(0);
+  expect(state.writes).toEqual([
+    { tableColumnWidths: { priority: 128 } },
+    { tableColumnWidths: { status: 230, priority: 128 } },
+  ]);
+});
+
+test("keeps compact rows on narrow screens and scrolls the resizing grid locally", async ({
+  page,
+}) => {
+  const { state, url } = await fixture(page);
+  state.tasks = [];
+  state.view = { ...state.view, visibleFieldIds: [team.id], tableColumnWidths: { title: 460 } };
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(url);
+  await expect(page.getByText("No tasks yet", { exact: true })).toBeVisible();
+  await expect(tableHeading(page, "Task")).toBeHidden();
+  await resizeColumns(page).click();
+  await expect(tableHeading(page, "Task")).toHaveCSS("width", "460px");
+  const grip = resizeGrip(page, "Task");
+  await grip.scrollIntoViewIfNeeded();
+  const { x, y } = await center(grip);
+  const touch = await page.context().newCDPSession(page);
+  await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+  await touch.send("Input.dispatchTouchEvent", {
+    type: "touchMove",
+    touchPoints: [{ x: x - 40, y }],
+  });
+  await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await expect(tableHeading(page, "Task")).toHaveCSS("width", "420px");
+
+  await resizeGrip(page, "Team").press("End");
+  await expect(resizeGrip(page, "Team")).toHaveValue("960");
+  await expect(tableHeading(page, "Team")).toHaveCSS("width", "960px");
+  const dimensions = await page.getByRole("region", { name: "Task Table" }).evaluate((table) => ({
+    localOverflow: table.scrollWidth - table.clientWidth,
+    pageOverflow: document.documentElement.scrollWidth - innerWidth,
+  }));
+  expect(dimensions.localOverflow).toBeGreaterThan(960);
+  expect(dimensions.pageOverflow).toBe(0);
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await resizeColumns(page).click();
+  await expect(tableHeading(page, "Task")).toBeHidden();
 });

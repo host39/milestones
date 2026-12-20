@@ -7,6 +7,15 @@ export type TimelineTask = Pick<Task, "id" | "title" | "status" | "start" | "due
 
 type Position = (date: string) => number;
 
+export function timelinePlacement(task: TimelineTask, position: Position, range: number) {
+  const start = position(task.start || task.due);
+  if (!task.start || !task.due) {
+    const center = start + 0.5 / range;
+    return { start: center, end: center, point: true };
+  }
+  return { start, end: position(task.due) + 1 / range, point: false };
+}
+
 export function TimelineLinks({
   tasks,
   position,
@@ -17,14 +26,19 @@ export function TimelineLinks({
   range: number;
 }) {
   const marker = useId();
-  const rows = new Map(tasks.map((task, index) => [task.id, { task, index }]));
-  const connectors = tasks.flatMap((task, index) => {
-    const target = position(task.start || task.due) * 1000;
+  const rows = new Map(
+    tasks.map((task, index) => [
+      task.id,
+      { task, index, ...timelinePlacement(task, position, range) },
+    ])
+  );
+  const connectors = [...rows.values()].flatMap(({ task, index, start: anchor }) => {
+    const target = anchor * 1000;
     if (target < 0 || target > 1000) return [];
     return (task.dependencies ?? []).flatMap((id) => {
       const source = rows.get(id);
       if (!source) return [];
-      const start = (position(source.task.due || source.task.start) + 1 / range) * 1000;
+      const start = source.end * 1000;
       if (start < 0 || start > 1000) return [];
       const y1 = source.index * 40 + 20;
       const y2 = index * 40 + 20;

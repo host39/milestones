@@ -1,5 +1,6 @@
 import type { FieldDto, TaskDto, ViewDto } from "@milestones/contracts";
 import type { AggregateGrouping } from "@web/api/planning";
+import type { usePlanning } from "@web/planning/data";
 import {
   InlineFieldButton,
   InlineFieldEditor,
@@ -7,6 +8,7 @@ import {
 } from "@web/planning/inline-fields";
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { SubtaskRows, useSubtaskRows } from "@web/planning/subtasks";
+import { tableColumns, useTableWidths } from "@web/planning/table-column-widths";
 import { type BulkAccess, TaskBulkEditor, useTaskSelection } from "@web/planning/task-bulk-editor";
 import { type MoveSource, type OrderProps, useTaskOrder } from "@web/planning/task-order";
 import { ViewFieldValue, type ViewValues } from "@web/planning/view-values";
@@ -44,6 +46,7 @@ type Props = Omit<OrderProps, "refresh"> &
     owner: string;
     expire: () => void;
     addTask: () => void;
+    saveWidths: ReturnType<typeof usePlanning>["saveWidths"];
   };
 
 function targetAt(
@@ -66,7 +69,7 @@ function targetAt(
 export function ProjectTable(props: Props) {
   const { tasks, view, edit, disabled, archived, filtered, inline, projection } = props;
   const { fields, values, watch } = projection;
-  const fieldCount = view.visibleFieldIds.length;
+  const columns = tableColumns(fields ?? view.visibleFieldIds.map((id) => ({ id, title: "" })));
   const { busy, move, notice } = useTaskOrder(props);
   const table = useRef<HTMLElement>(null);
   const [preview, setPreview] = useState<Preview>();
@@ -76,6 +79,15 @@ export function ProjectTable(props: Props) {
   const locked = Boolean(preview ?? inline.session ?? busy);
   const selection = useTaskSelection(props, locked);
   const selecting = selection.active;
+  const widths = useTableWidths({
+    view,
+    saveWidths: props.saveWidths,
+    refresh: props.refresh,
+    writeAccess: props.writeAccess,
+    archived,
+    disabled: disabled || selecting || locked,
+  });
+  const tracks = columns.map(widths.width);
   const editable = !archived && !selecting;
   const movable = editable && !filtered && !groupBy && view.sort.length === 0 && tasks.length > 1;
   const moving = movable && !busy;
@@ -212,13 +224,6 @@ export function ProjectTable(props: Props) {
   }
 
   const footer = <TableTaskFooter editable={editable} locked={locked} table={props} />;
-  if (!tasks.length && !selecting)
-    return (
-      <>
-        <EmptyTable filtered={filtered} />
-        {footer}
-      </>
-    );
   return (
     <>
       {notice}
@@ -238,27 +243,27 @@ export function ProjectTable(props: Props) {
             <option value="priority">Priority</option>
           </select>
         </label>
+        {widths.toggle}
       </TableTools>
+      {widths.actions}
       <section
         className="dashboard-tasks project-table"
         data-movable={movable}
         data-selecting={selecting}
         data-defer-offscreen={!movable && tasks.length >= largeTableRows ? "" : undefined}
-        data-view-fields={fieldCount ? "" : undefined}
-        style={{ "--view-fields": fieldCount } as CSSProperties}
-        tabIndex={fieldCount ? 0 : undefined}
+        data-resizing={widths.editing}
+        style={
+          {
+            "--table-columns": tracks.map((width) => `${width}px`).join(" "),
+            "--table-track-width": `${tracks.reduce((total, width) => total + width, 0)}px`,
+            "--table-gaps": tracks.length - 1,
+          } as CSSProperties
+        }
+        tabIndex={widths.focusable ? 0 : undefined}
         aria-label="Task Table"
         ref={table}
       >
-        <div className="dashboard-row dashboard-labels">
-          <span>Task</span>
-          <span>Priority</span>
-          <span>Status</span>
-          <span>Due</span>
-          {fields?.map(({ id, title }) => (
-            <span key={id}>{title}</span>
-          ))}
-        </div>
+        <div className="dashboard-row dashboard-labels">{columns.map(widths.heading)}</div>
         {groupBy ? (
           <TaskGroups
             key={groupBy}
@@ -272,6 +277,7 @@ export function ProjectTable(props: Props) {
           tasks.map(renderRow)
         )}
       </section>
+      <EmptyTable count={tasks.length} filtered={filtered} />
       {footer}
       {moving && preview && (
         <div
@@ -286,7 +292,8 @@ export function ProjectTable(props: Props) {
   );
 }
 
-function EmptyTable({ filtered }: { filtered: boolean }) {
+function EmptyTable({ count, filtered }: { count: number; filtered: boolean }) {
+  if (count) return null;
   return <p className="empty">{filtered ? "No tasks match this filter." : "No tasks yet"}</p>;
 }
 

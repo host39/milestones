@@ -204,8 +204,8 @@ pub(super) const COLLECTIONS: &[(&str, &[&str])] = &[
     ),
 ];
 
-// v1 emits flat objects. Reject duplicate keys before collecting a map and
-// never materialize untrusted nested arrays or an entire collection of rows.
+// Reject duplicate keys before collecting a row. Column widths are the only
+// nested object and have their own bounded visitor.
 pub(super) struct Fields(pub(super) BTreeMap<String, Value>);
 
 impl<'de> Deserialize<'de> for Fields {
@@ -227,15 +227,48 @@ impl<'de> Visitor<'de> for Flat {
         let mut values = BTreeMap::new();
         while let Some(key) = map.next_key::<String>()? {
             let raw = map.next_value::<&RawValue>()?.get();
-            if values.len() >= 32 || key.len() > 64 || raw.starts_with(['[', '{']) {
+            if values.len() >= 32 || key.len() > 64 {
                 return Err(A::Error::custom("invalid field"));
             }
-            let value = serde_json::from_str(raw).map_err(A::Error::custom)?;
+            let value = if key == "tableColumnWidths" && raw.len() <= 16_384 {
+                serde_json::Deserializer::from_str(raw)
+                    .deserialize_map(ColumnWidths)
+                    .map_err(A::Error::custom)?
+            } else {
+                if raw.starts_with(['[', '{']) {
+                    return Err(A::Error::custom("invalid field"));
+                }
+                serde_json::from_str(raw).map_err(A::Error::custom)?
+            };
             if values.insert(key, value).is_some() {
                 return Err(A::Error::custom("duplicate field"));
             }
         }
         Ok(Fields(values))
+    }
+}
+
+struct ColumnWidths;
+
+impl<'de> Visitor<'de> for ColumnWidths {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a map of column widths")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut widths = serde_json::Map::new();
+        while let Some(column) = map.next_key::<String>()? {
+            if widths.len() >= 104 || column.len() > 36 {
+                return Err(A::Error::custom("invalid column width"));
+            }
+            let width = map.next_value::<u16>()?;
+            if widths.insert(column, Value::from(width)).is_some() {
+                return Err(A::Error::custom("duplicate column width"));
+            }
+        }
+        Ok(Value::Object(widths))
     }
 }
 
@@ -253,6 +286,7 @@ fn valid_field(collection: &str, key: &str, value: &Value) -> bool {
         "name" if collection == "fieldIterations" => value.is_null() || value.is_string(),
         "title" | "name" => value.as_str().is_some_and(|s| !s.trim().is_empty()),
         "archived" => value.is_boolean(),
+        "tableColumnWidths" if collection == "views" => value.is_object(),
         // Bound allocations before copying into AppLink. A 200-scalar ID can
         // occupy up to 800 UTF-8 bytes. Core checks the actual character count.
         "server" => value.as_str().is_some_and(|s| s.len() <= 2048),
@@ -339,8 +373,15 @@ impl State<'_> {
                 | "activity"
         );
         let common = if record { RECORD } else { &[] };
-        let optional_grouping = usize::from(name == "views" && row.contains_key("tableGrouping"));
-        if row.len() != common.len() + keys.len() + optional_grouping
+        let optional_view_fields = if name == "views" {
+            ["tableGrouping", "tableColumnWidths"]
+                .iter()
+                .filter(|&&key| row.contains_key(key))
+                .count()
+        } else {
+            0
+        };
+        if row.len() != common.len() + keys.len() + optional_view_fields
             || !common.iter().chain(keys).all(|key| row.contains_key(*key))
         {
             return None;

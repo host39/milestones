@@ -1,4 +1,4 @@
-import type { ProjectDto, ViewDto } from "@milestones/contracts";
+import type { PatchViewRequest, ProjectDto, ViewDto } from "@milestones/contracts";
 import { expect, type Page, test } from "@playwright/test";
 import { projectViews, viewIds } from "./fixtures/views";
 
@@ -24,6 +24,12 @@ const path = `/web/api/v1/projects/${project.id}`;
 const newViewId = "01994860-38b2-7123-8316-78234be12243";
 const viewUrl = (viewId: string) => `${bare}/views/${viewId}`;
 const list = (items: object[], total = items.length) => ({ json: { items, total } });
+
+function updateView(view: ViewDto, patch: PatchViewRequest): ViewDto {
+  const next = { ...view, ...patch, revision: String(BigInt(view.revision) + 1n) };
+  if (next.layout !== "table") next.tableColumnWidths = {};
+  return next;
+}
 
 async function setup(page: Page) {
   const server = {
@@ -113,6 +119,7 @@ async function setup(page: Page) {
         ...server.views[0],
         ...body,
         id: newViewId,
+        tableColumnWidths: {},
         revision: "1",
         order: server.views.length,
       };
@@ -120,11 +127,7 @@ async function setup(page: Page) {
       return route.fulfill({ status: 201, headers: { ETag: '"1"' }, json: { data: next } });
     }
     if (!current) return route.fulfill({ status: 404 });
-    const next: ViewDto = {
-      ...current,
-      ...body,
-      revision: (BigInt(current.revision) + 1n).toString(),
-    };
+    const next = updateView(current, body);
     server.views = server.views.map((view) => (view === current ? next : view));
     return route.fulfill({
       headers: { ETag: `"${next.revision}"` },
@@ -155,6 +158,7 @@ test("copies a saved view into a new tab and protects an unsaved draft", async (
   const source = server.views[0];
   source.filter = "is:open";
   source.tableGrouping = "priority";
+  source.tableColumnWidths = { title: 430 };
   source.sort = [{ field: "priority", direction: "desc" }];
   await page.route(`${path}/views/${source.id}/duplicate`, (route) => {
     expect(route.request().method()).toBe("POST");
@@ -182,9 +186,35 @@ test("copies a saved view into a new tab and protects an unsaved draft", async (
     "aria-current",
     "page"
   );
+  const taskHeading = page.locator(".dashboard-labels .table-column-heading").getByText("Task");
+  await expect(taskHeading).toHaveCSS("width", "430px");
+  await page.getByRole("button", { name: "Resize Columns" }).click();
+  await page.getByRole("slider", { name: "Resize Task column" }).press("ArrowRight");
+  await page.getByRole("button", { name: "Save Widths" }).click();
+  await expect(page.getByRole("button", { name: "Save Widths" })).toHaveCount(0);
+  await page.reload();
+  await expect(taskHeading).toHaveCSS("width", "446px");
+  await page.getByRole("link", { name: "Table", exact: true }).click();
+  await expect(taskHeading).toHaveCSS("width", "430px");
+  await page.getByRole("link", { name: "Table Copy", exact: true }).click();
   await page.getByRole("button", { name: "Edit View" }).click();
   await expect(editor.getByLabel("Default Task Filter")).toHaveValue("is:open");
   await expect(editor.getByLabel("Default Row Grouping")).toHaveValue("priority");
+  await editor.getByLabel("View Name").fill("Renamed Copy");
+  await editor.getByRole("button", { name: "Save Changes" }).click();
+  await expect(editor).toBeHidden();
+  await expect(taskHeading).toHaveCSS("width", "446px");
+
+  await page.getByRole("button", { name: "Edit View" }).click();
+  await editor.getByLabel("Layout").selectOption("roadmap");
+  await editor.getByRole("button", { name: "Save Changes" }).click();
+  await expect(editor).toBeHidden();
+  await expect(page.getByRole("button", { name: "Resize Columns" })).toHaveCount(0);
+  expect(server.views.find(({ id }) => id === newViewId)?.tableColumnWidths).toEqual({});
+  expect(server.writes.slice(-2).map(({ body }) => body)).toEqual([
+    { title: "Renamed Copy" },
+    { layout: "roadmap" },
+  ]);
 });
 
 test("moves a saved view within its tabs and keeps it selected", async ({ page }) => {

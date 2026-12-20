@@ -248,6 +248,7 @@ function Page({
     moveTask,
     moveColumn,
     saveLimits,
+    saveWidths,
     wip,
   } = usePlanning(
     projectId,
@@ -367,6 +368,7 @@ function Page({
           board={currentData?.board}
           wip={wip}
           saveLimits={saveLimits}
+          saveWidths={saveWidths}
           roadmapTasks={currentData?.roadmapTasks}
           roadmapDependencies={currentData?.roadmapDependencies}
           views={views}
