@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::{
@@ -14,6 +15,27 @@ pub enum PlanningScope<'a> {
         projects: &'a [Uuid],
         goals: &'a [Uuid],
     },
+}
+
+#[derive(Clone, Copy)]
+pub enum CommentAccess {
+    Owner,
+    Shared,
+}
+
+#[derive(Clone, Copy)]
+pub struct CommentScope {
+    pub actor: Uuid,
+    pub project: Uuid,
+    pub task: Uuid,
+    pub access: CommentAccess,
+}
+
+pub struct TaskComment {
+    pub id: Uuid,
+    pub author: Uuid,
+    pub body: String,
+    pub created_at: Timestamp,
 }
 
 /// Reads and writes are bound to one owner and one sibling set. A transaction locks
@@ -68,4 +90,10 @@ pub trait WorkRepository: Send + Sync {
         edit: SharedTaskEdit,
         change: SharedTaskChange,
     ) -> DomainResult<VersionedSharedTask>;
+    async fn list_comments(
+        &self,
+        scope: CommentScope,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<TaskComment>>;
+    async fn post_comment(&self, scope: CommentScope, comment: &TaskComment) -> DomainResult<()>;
 }

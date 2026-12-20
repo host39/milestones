@@ -2,6 +2,7 @@
 //! then the target. Hold these locks through the parent revision/status update.
 //! No mutation loads siblings.
 
+mod comments;
 mod create_peer;
 mod links;
 mod recurrence;
@@ -13,10 +14,10 @@ use async_trait::async_trait;
 use jiff::Timestamp;
 use milestones_core::domains::taskies::PlanningEdit;
 use milestones_core::{
-    Activity, ActivitySource, AppLink, AppLinks, DomainError, DomainResult, Edit, LinkChange,
-    PaginatedResult, PaginationOptions, PlanningScope, Progress, Record, SharedTaskChange,
-    SharedTaskEdit, TaskBatch, TaskFilter, TaskStatus, VersionedSharedTask, WorkHeader, WorkParent,
-    WorkRepository, WorkScope, title_key,
+    Activity, ActivitySource, AppLink, AppLinks, CommentScope, DomainError, DomainResult, Edit,
+    LinkChange, PaginatedResult, PaginationOptions, PlanningScope, Progress, Record,
+    SharedTaskChange, SharedTaskEdit, TaskBatch, TaskComment, TaskFilter, TaskStatus,
+    VersionedSharedTask, WorkHeader, WorkParent, WorkRepository, WorkScope, title_key,
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
@@ -903,5 +904,17 @@ impl WorkRepository for PgWorkRepository {
         }
         tx.commit().await.map_err(write_error)?;
         Ok((&item).into())
+    }
+
+    async fn list_comments(
+        &self,
+        scope: CommentScope,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<TaskComment>> {
+        self.comment_page(scope, page).await
+    }
+
+    async fn post_comment(&self, scope: CommentScope, comment: &TaskComment) -> DomainResult<()> {
+        self.insert_comment(scope, comment).await
     }
 }

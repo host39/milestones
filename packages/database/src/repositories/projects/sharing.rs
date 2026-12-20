@@ -38,6 +38,17 @@ pub(in crate::repositories) fn shared_writer(actor: Uuid, project: Uuid) -> Quer
     query
 }
 
+pub(in crate::repositories) fn shared_task_reader(
+    actor: Uuid,
+    project: Uuid,
+) -> QueryBuilder<Postgres> {
+    let mut query = shared_query("SELECT p.owner_id", actor);
+    query
+        .push(" AND s.read_tasks AND p.id = ")
+        .push_bind(project);
+    query
+}
+
 fn tasks_query(columns: &'static str, owner: Uuid, project: Uuid) -> QueryBuilder<Postgres> {
     let mut query = QueryBuilder::new(columns);
     query

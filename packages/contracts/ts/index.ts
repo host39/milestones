@@ -22,6 +22,7 @@ import type { CreateFieldRequest } from "@contracts/generated/CreateFieldRequest
 import type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 import type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
 import type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
+import type { CreateTaskCommentRequest } from "@contracts/generated/CreateTaskCommentRequest";
 import type { CreateTaskRequest } from "@contracts/generated/CreateTaskRequest";
 import type { CreateViewRequest } from "@contracts/generated/CreateViewRequest";
 import type { DeleteFieldRequest } from "@contracts/generated/DeleteFieldRequest";
@@ -80,6 +81,7 @@ import type { SaveAssistantReply } from "@contracts/generated/SaveAssistantReply
 import type { SearchHitDto } from "@contracts/generated/SearchHitDto";
 import type { SharedProjectDto } from "@contracts/generated/SharedProjectDto";
 import type { SharedTaskDto } from "@contracts/generated/SharedTaskDto";
+import type { TaskCommentDto } from "@contracts/generated/TaskCommentDto";
 import type { TaskDto } from "@contracts/generated/TaskDto";
 import type { TaskValuesDto } from "@contracts/generated/TaskValuesDto";
 import type { UpdateIterationRequest } from "@contracts/generated/UpdateIterationRequest";
@@ -106,6 +108,7 @@ export type { CreateFieldRequest } from "@contracts/generated/CreateFieldRequest
 export type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 export type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
 export type { CreateProjectRequest } from "@contracts/generated/CreateProjectRequest";
+export type { CreateTaskCommentRequest } from "@contracts/generated/CreateTaskCommentRequest";
 export type { CreateTaskRequest } from "@contracts/generated/CreateTaskRequest";
 export type { CreateViewRequest } from "@contracts/generated/CreateViewRequest";
 export type { DeleteFieldRequest } from "@contracts/generated/DeleteFieldRequest";
@@ -171,6 +174,7 @@ export type { SharedProjectDto } from "@contracts/generated/SharedProjectDto";
 export type { SharedTaskDto } from "@contracts/generated/SharedTaskDto";
 export type { SortDirectionDto } from "@contracts/generated/SortDirectionDto";
 export type { TableGroupingDto } from "@contracts/generated/TableGroupingDto";
+export type { TaskCommentDto } from "@contracts/generated/TaskCommentDto";
 export type { TaskDto } from "@contracts/generated/TaskDto";
 export type { TaskSortDto } from "@contracts/generated/TaskSortDto";
 export type { TaskSortFieldDto } from "@contracts/generated/TaskSortFieldDto";
@@ -782,6 +786,23 @@ export const sharedTaskSchema = taskFields
   .pick({ title: true, priority: true, start: true, end: true })
   .extend({ id: record.id, status: taskStatus })
   .refine(orderedDates) satisfies z.ZodType<SharedTaskDto>;
+
+const commentBody = z.string().refine((value) => {
+  const length = Array.from(value.trim()).length;
+  return length > 0 && length <= 2000;
+});
+
+export const createTaskCommentSchema = z.strictObject({
+  body: commentBody,
+}) satisfies z.ZodType<CreateTaskCommentRequest>;
+
+export const taskCommentSchema = z.strictObject({
+  id: record.id,
+  authorId: z.uuid(),
+  authorName: z.string().nullable(),
+  body: commentBody,
+  createdAt: z.iso.datetime(),
+}) satisfies z.ZodType<TaskCommentDto>;
 
 export const patchSharedTaskSchema = z
   .strictObject({

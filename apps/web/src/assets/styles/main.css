@@ -135,6 +135,11 @@ kbd { font: inherit; font-size: 0.68rem; padding: 0.12rem 0.32rem; white-space: 
 .sharing-readers li > span, .shared-tasks .project-card { display: grid; gap: 0.25rem; }
 .sharing-readers code { overflow-wrap: anywhere; }
 .shared-tasks { display: grid; gap: 0.45rem; }
+.task-thread, .comment-list { display: grid; gap: 0.65rem; }
+.comment-list li { border-block-end: 1px solid var(--ms-line); padding-block-end: 0.6rem; }
+.comment-list header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem; }
+.comment-list time { font-size: 0.75rem; color: var(--ms-muted); }
+.comment-list p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .filter-bar { flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.4rem; padding: 0.05rem 0.35rem 0.05rem 0.56rem; min-height: 2.12rem; background: var(--ms-surface); border: 1px solid var(--ms-line); border-radius: 8px; color: var(--ms-muted); }
 .filter-bar > svg { flex: none; }
 .filter-bar input { background: transparent; border: 0; flex: 1; font-size: 0.79rem; }
