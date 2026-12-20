@@ -6,8 +6,8 @@ use sqlx::{Postgres, QueryBuilder, Transaction};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::deadline;
 use crate::repositories::PgViewRepository;
+use crate::repositories::views::ordering::aggregates::deadline;
 use crate::repositories::views::ordering::{read_error, sql};
 
 const DEFINED: &str = "

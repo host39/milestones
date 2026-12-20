@@ -80,6 +80,7 @@ function EditableChoice({ task, field, disabled, canWrite, change }: Omit<Props,
   }
 
   const name = `Edit ${title} for ${task.title}`;
+  const valueLabel = field === "status" ? taskStatus[task.status] : taskPriority[task.priority];
   return (
     <div className="table-task-choice">
       {editing ? (
@@ -115,7 +116,7 @@ function EditableChoice({ task, field, disabled, canWrite, change }: Omit<Props,
           ref={button}
           type="button"
           className="table-task-choice-trigger"
-          aria-label={name}
+          aria-label={`${valueLabel}, ${name}`}
           disabled={disabled}
           onClick={() => setEditing(true)}
           onCopy={copy}
