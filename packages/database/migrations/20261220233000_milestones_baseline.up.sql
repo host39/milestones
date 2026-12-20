@@ -1,17 +1,24 @@
+-- Milestones baseline for a new PostgreSQL 18 database.
+-- The RSAuth migrator installs auth.users before this migration runs.
+
 -- Reserve each UUIDv7 once for the lifetime of the installation, including tombstones.
 -- Both live records and tombstones retain their RSAuth owner.
 -- All three instants are signed Unix microseconds.
 CREATE TABLE records (
-  created_at bigint NOT NULL,
-  updated_at bigint NOT NULL,
-  deleted_at bigint,
-  revision   bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
-  id         uuid   PRIMARY KEY,
-  owner_id   uuid   NOT NULL CHECK (owner_id <> '00000000-0000-0000-0000-000000000000'),
-  kind       text   NOT NULL CHECK (kind IN ('goal', 'project', 'project_view', 'project_field', 'task', 'subtask', 'attachment', 'label', 'label_assignment', 'dependency')),
+  created_at    bigint NOT NULL,
+  updated_at    bigint NOT NULL,
+  deleted_at    bigint,
+  revision      bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
+  revision_base bigint NOT NULL DEFAULT 0,
+  id            uuid    PRIMARY KEY,
+  owner_id      uuid    NOT NULL CHECK (owner_id <> '00000000-0000-0000-0000-000000000000'),
+  retired       boolean NOT NULL DEFAULT false,
+  kind          text    NOT NULL CHECK (kind IN ('goal', 'project', 'project_view', 'project_field', 'task', 'subtask', 'attachment', 'label', 'label_assignment', 'dependency')),
   CHECK ((get_byte(uuid_send(id), 6) >> 4) = 7 AND (get_byte(uuid_send(id), 8) & 192) = 128),
-  CHECK (created_at <= updated_at),
-  CHECK (deleted_at IS NULL OR deleted_at = updated_at),
+  CONSTRAINT records_check CHECK (created_at <= updated_at),
+  CONSTRAINT records_check1 CHECK (deleted_at IS NULL OR deleted_at = updated_at),
+  CONSTRAINT records_check2 CHECK (revision_base >= 0 AND revision_base < revision),
+  CONSTRAINT records_check3 CHECK (NOT retired OR deleted_at IS NOT NULL),
   UNIQUE (owner_id, id, kind),
   -- This immediate constraint returns the foreign key violation mapped by RSAuth.
   FOREIGN KEY (owner_id) REFERENCES auth.users (id) ON DELETE NO ACTION NOT DEFERRABLE
@@ -20,17 +27,17 @@ CREATE TABLE records (
 -- Imported deletion history has no work_items content. Retain only the
 -- scoped activity path, with references to live or deleted identities.
 CREATE TABLE deleted_work_scope (
-    id uuid PRIMARY KEY NOT NULL,
-    owner_id uuid NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('task', 'subtask')),
-    project_id uuid NOT NULL,
-    project_kind TEXT NOT NULL DEFAULT 'project' CHECK (project_kind = 'project'),
-    parent_id uuid,
-    parent_kind TEXT NOT NULL DEFAULT 'task' CHECK (parent_kind = 'task'),
-    CHECK ((kind = 'task') = (parent_id IS NULL)),
-    FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
-    FOREIGN KEY (owner_id, project_id, project_kind) REFERENCES records (owner_id, id, kind),
-    FOREIGN KEY (owner_id, parent_id, parent_kind) REFERENCES records (owner_id, id, kind)
+  id           uuid PRIMARY KEY NOT NULL,
+  owner_id     uuid NOT NULL,
+  project_id   uuid NOT NULL,
+  parent_id    uuid,
+  kind         text NOT NULL CHECK (kind IN ('task', 'subtask')),
+  project_kind text NOT NULL DEFAULT 'project' CHECK (project_kind = 'project'),
+  parent_kind  text NOT NULL DEFAULT 'task' CHECK (parent_kind = 'task'),
+  CHECK ((kind = 'task') = (parent_id IS NULL)),
+  FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
+  FOREIGN KEY (owner_id, project_id, project_kind) REFERENCES records (owner_id, id, kind),
+  FOREIGN KEY (owner_id, parent_id, parent_kind) REFERENCES records (owner_id, id, kind)
 );
 
 CREATE TABLE goals (
@@ -46,14 +53,14 @@ CREATE TABLE goals (
   FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind)
 );
 
--- Current writes are user-authored in that user's own namespace.
--- Retain only field flags, never the user's content.
+-- Retain field flags and the initiating actor without storing the user's content.
+-- The source is set only for accepted Taskies changes.
 CREATE TABLE record_activity (
   revision    bigint NOT NULL CHECK (revision > 0),
   occurred_at bigint NOT NULL,
   owner_id    uuid NOT NULL,
   record_id   uuid NOT NULL,
-  user_id     uuid NOT NULL CHECK (user_id = owner_id),
+  user_id     uuid NOT NULL,
   title       boolean NOT NULL DEFAULT FALSE,
   description boolean NOT NULL DEFAULT FALSE,
   icon        boolean NOT NULL DEFAULT FALSE,
@@ -74,13 +81,17 @@ CREATE TABLE record_activity (
   fields          boolean NOT NULL DEFAULT FALSE,
   custom_fields   boolean NOT NULL DEFAULT FALSE,
   links           boolean NOT NULL DEFAULT FALSE,
-  kind        TEXT NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask')),
-  CHECK (title OR description OR icon OR color OR sort_order OR goal_link OR readme
+  kind        text NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask')),
+  source      text,
+  CONSTRAINT record_activity_shared_actor
+    CHECK (user_id = owner_id OR (kind IN ('task', 'project') AND source IS NULL AND (status OR priority OR progress))),
+  CONSTRAINT record_activity_check1 CHECK (title OR description OR icon OR color OR sort_order OR goal_link OR readme
          OR start_date OR end_date OR archived OR status OR progress OR views OR deleted
          OR priority OR estimate OR tracked_minutes OR fields OR custom_fields OR links),
-  CHECK (NOT fields OR kind = 'project'),
-  CHECK (NOT custom_fields OR kind = 'task'),
-  CHECK (NOT links OR kind IN ('task', 'subtask')),
+  CONSTRAINT record_activity_check2 CHECK (NOT fields OR kind = 'project'),
+  CONSTRAINT record_activity_check3 CHECK (NOT custom_fields OR kind = 'task'),
+  CONSTRAINT record_activity_check4 CHECK (NOT links OR kind IN ('task', 'subtask')),
+  CONSTRAINT record_activity_check5 CHECK (source IS NULL OR (source = 'taskies' AND kind IN ('project', 'task', 'subtask'))),
   PRIMARY KEY (owner_id, record_id, revision),
   FOREIGN KEY (owner_id, record_id, kind) REFERENCES records (owner_id, id, kind)
 );
@@ -92,8 +103,22 @@ END;
 $$;
 
 CREATE TRIGGER immutable_record_activity
-BEFORE UPDATE OR DELETE OR TRUNCATE ON record_activity
+BEFORE UPDATE OR TRUNCATE ON record_activity
 FOR EACH STATEMENT EXECUTE FUNCTION reject_activity_change();
+
+-- A reviewed account replacement may remove only the caller's activity.
+CREATE FUNCTION protect_activity_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('milestones.replace_owner', true) = OLD.owner_id::text THEN
+    RETURN OLD;
+  END IF;
+  RAISE EXCEPTION 'Activity is append-only';
+END;
+$$;
+
+CREATE TRIGGER protect_activity_delete
+BEFORE DELETE ON record_activity
+FOR EACH ROW EXECUTE FUNCTION protect_activity_delete();
 
 CREATE TABLE projects (
   color             integer CHECK (color BETWEEN 0 AND 16777215),
@@ -116,6 +141,43 @@ CREATE TABLE projects (
 );
 
 CREATE INDEX projects_goal_idx ON projects (owner_id, goal_id);
+
+CREATE TABLE project_readers (
+  owner_id    uuid    NOT NULL,
+  project_id  uuid    NOT NULL,
+  reader_id   uuid    NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  read_tasks  boolean NOT NULL DEFAULT false,
+  write_tasks boolean NOT NULL DEFAULT false,
+  CONSTRAINT project_writers_can_read CHECK (NOT write_tasks OR read_tasks),
+  PRIMARY KEY (owner_id, project_id, reader_id),
+  CHECK (owner_id <> reader_id),
+  FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX project_readers_recipient_idx ON project_readers (reader_id, project_id);
+
+CREATE TABLE project_progress_samples (
+  total      bigint NOT NULL CHECK (total BETWEEN 0 AND 9007199254740991),
+  done       bigint NOT NULL CHECK (done BETWEEN 0 AND total),
+  day        date   NOT NULL,
+  owner_id   uuid   NOT NULL,
+  project_id uuid   NOT NULL,
+  PRIMARY KEY (owner_id, project_id, day),
+  FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX project_progress_samples_day_idx ON project_progress_samples (day);
+
+-- Keep this private preference with the stable identity, including through
+-- replacement of a planning backup that contains the same project.
+CREATE TABLE assistant_project_preferences (
+  owner_id     uuid    NOT NULL,
+  project_id   uuid    NOT NULL,
+  excluded     boolean NOT NULL,
+  project_kind text    NOT NULL DEFAULT 'project' CHECK (project_kind = 'project'),
+  PRIMARY KEY (owner_id, project_id),
+  FOREIGN KEY (owner_id, project_id, project_kind) REFERENCES records (owner_id, id, kind) ON DELETE CASCADE
+);
 
 CREATE TABLE project_fields (
   sort_order bigint NOT NULL CHECK (sort_order BETWEEN 0 AND 4294967295),
@@ -161,7 +223,6 @@ CREATE TABLE project_field_options (
 
 -- Link each cycle to its predecessor's inclusive end, ruling out overlaps and missing cycles.
 CREATE TABLE project_field_iterations (
-  name text CHECK (char_length(name) BETWEEN 1 AND 64 AND name = trim(name)),
   ordinal INTEGER NOT NULL CHECK (ordinal BETWEEN 1 AND 3652059),
   previous_ordinal INTEGER GENERATED ALWAYS AS (NULLIF(ordinal - 1, 0)) STORED,
   duration_days INTEGER NOT NULL CHECK (duration_days BETWEEN 1 AND 366),
@@ -173,6 +234,7 @@ CREATE TABLE project_field_iterations (
   field_id uuid NOT NULL,
   id uuid NOT NULL,
   field_type TEXT NOT NULL DEFAULT 'iteration' CHECK (field_type = 'iteration'),
+  name text CHECK (char_length(name) BETWEEN 1 AND 64 AND name = trim(name)),
   CHECK (duration_days = last_date - first_date + 1),
   CHECK ((ordinal = 1) = (previous_end IS NULL)),
   CHECK (first_date > previous_end),
@@ -202,6 +264,18 @@ CREATE TABLE project_views (
   sort_direction text CHECK (sort_direction IN ('asc', 'desc')),
   then_field text CHECK (then_field IN ('title', 'status', 'priority', 'start', 'due')),
   then_direction text CHECK (then_direction IN ('asc', 'desc')),
+  table_grouping text NOT NULL DEFAULT 'none',
+  table_column_widths jsonb NOT NULL DEFAULT '{}'::jsonb,
+  table_columns text[] NOT NULL DEFAULT '{}',
+  CONSTRAINT project_views_table_grouping
+    CHECK (table_grouping IN ('none', 'status', 'priority') AND (table_grouping = 'none' OR layout = 'table')),
+  CONSTRAINT project_views_table_column_widths
+    CHECK (jsonb_typeof(table_column_widths) = 'object'
+      AND (layout = 'table' OR table_column_widths = '{}'::jsonb)),
+  CONSTRAINT project_views_table_columns
+    CHECK (cardinality(table_columns) <= 104
+      AND (cardinality(table_columns) = 0
+        OR (layout = 'table' AND array_position(table_columns, 'title') IS NOT NULL))),
   CHECK (board_column_field_id IS NULL OR layout = 'board'),
   CHECK (board_swimlane = 'none' OR layout = 'board'),
   CHECK (layout = 'roadmap' OR (roadmap_start_field_id IS NULL AND roadmap_end_field_id IS NULL)),
@@ -274,6 +348,7 @@ CREATE TABLE work_items (
 CREATE INDEX work_items_parent_idx ON work_items (owner_id, project_id, parent_id);
 
 CREATE TABLE work_links (
+  taskies_sync_at bigint CHECK (taskies_sync_at IS NULL OR app = 'taskies'),
   position   integer NOT NULL CHECK (position BETWEEN 0 AND 31),
   owner_id   uuid    NOT NULL,
   project_id uuid    NOT NULL,
@@ -286,6 +361,76 @@ CREATE TABLE work_links (
   FOREIGN KEY (owner_id, project_id, work_id, kind)
     REFERENCES work_items (owner_id, project_id, id, kind)
 );
+
+CREATE TABLE task_comments (
+  created_at bigint NOT NULL,
+  id         uuid   PRIMARY KEY,
+  owner_id   uuid   NOT NULL,
+  project_id uuid   NOT NULL,
+  task_id    uuid   NOT NULL,
+  author_id  uuid   NOT NULL,
+  task_kind  text   NOT NULL DEFAULT 'task' CHECK (task_kind = 'task'),
+  body       text   NOT NULL CHECK (char_length(body) BETWEEN 1 AND 2000),
+  FOREIGN KEY (owner_id, project_id, task_id, task_kind)
+    REFERENCES work_items (owner_id, project_id, id, kind) ON DELETE CASCADE
+);
+
+CREATE INDEX task_comments_thread_idx
+    ON task_comments (owner_id, project_id, task_id, created_at DESC, id DESC);
+
+CREATE TABLE task_assignees (
+  owner_id    uuid NOT NULL,
+  project_id  uuid NOT NULL,
+  task_id     uuid NOT NULL,
+  assignee_id uuid NOT NULL,
+  task_kind   text NOT NULL DEFAULT 'task' CHECK (task_kind = 'task'),
+  PRIMARY KEY (owner_id, project_id, task_id),
+  FOREIGN KEY (owner_id, project_id, task_id, task_kind)
+    REFERENCES work_items (owner_id, project_id, id, kind) ON DELETE CASCADE,
+  FOREIGN KEY (owner_id, project_id, assignee_id)
+    REFERENCES project_readers (owner_id, project_id, reader_id) ON DELETE CASCADE
+);
+
+CREATE INDEX task_assignees_grant_idx ON task_assignees (owner_id, project_id, assignee_id);
+
+CREATE TABLE taskies_recurrence (
+  version   bigint NOT NULL CHECK (version BETWEEN 1 AND 4294967295),
+  owner_id  uuid   NOT NULL,
+  work_id   uuid   NOT NULL,
+  kind      text   NOT NULL CHECK (kind IN ('task', 'subtask')),
+  server    text   NOT NULL CHECK (octet_length(server) BETWEEN 1 AND 2048),
+  remote_id text   NOT NULL CHECK (char_length(remote_id) BETWEEN 1 AND 200),
+  summary   jsonb  NOT NULL,
+  PRIMARY KEY (owner_id, work_id, server, remote_id),
+  FOREIGN KEY (owner_id, work_id, kind) REFERENCES records(owner_id, id, kind) ON DELETE CASCADE
+);
+
+-- Existing installations can grant readonly SELECT on newly created tables.
+
+CREATE TABLE taskies_time (
+  task_created_at bigint NOT NULL CHECK (task_created_at BETWEEN 0 AND 253402300799999),
+  generation      bigint NOT NULL CHECK (generation BETWEEN 1 AND 9007199254740991),
+  owner_id        uuid   NOT NULL,
+  work_id         uuid   NOT NULL,
+  source_owner    uuid   NOT NULL,
+  kind            text   NOT NULL CHECK (kind IN ('task', 'subtask')),
+  server          text   NOT NULL CHECK (octet_length(server) BETWEEN 1 AND 2048),
+  remote_id       text   NOT NULL CHECK (char_length(remote_id) BETWEEN 1 AND 200),
+  entries         jsonb  NOT NULL CHECK (jsonb_typeof(entries) = 'array' AND jsonb_array_length(entries) <= 250),
+  PRIMARY KEY (owner_id, work_id, server, remote_id),
+  FOREIGN KEY (owner_id, work_id, kind) REFERENCES records(owner_id, id, kind) ON DELETE CASCADE
+);
+
+CREATE FUNCTION clear_deleted_taskies_time() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  DELETE FROM taskies_time WHERE owner_id = NEW.owner_id AND work_id = NEW.id;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER clear_deleted_taskies_time
+AFTER UPDATE OF deleted_at ON records FOR EACH ROW
+WHEN (NEW.deleted_at IS NOT NULL AND OLD.deleted_at IS NULL AND NEW.kind IN ('task', 'subtask'))
+EXECUTE FUNCTION clear_deleted_taskies_time();
 
 CREATE TABLE task_field_values (
   number_value double precision CHECK (number_value > '-Infinity' AND number_value < 'Infinity'),
@@ -372,6 +517,13 @@ CREATE TABLE attachments (
 CREATE INDEX attachments_goal_idx ON attachments (owner_id, goal_id, id) WHERE goal_id IS NOT NULL;
 CREATE INDEX attachments_work_idx ON attachments (owner_id, project_id, work_id, id) WHERE work_id IS NOT NULL;
 
+-- A replacement queues only the caller's former physical files. Absence of
+-- attachment metadata alone never permits removal of a published file.
+CREATE TABLE retired_attachments (
+  file_id uuid PRIMARY KEY,
+  owner_id uuid NOT NULL
+);
+
 CREATE TABLE labels (
   color       integer NOT NULL CHECK (color BETWEEN 0 AND 16777215),
   id          uuid    PRIMARY KEY,
@@ -380,6 +532,8 @@ CREATE TABLE labels (
   kind        text    NOT NULL DEFAULT 'label' CHECK (kind = 'label'),
   name        text    NOT NULL CHECK (btrim(name) <> ''),
   description text    NOT NULL DEFAULT '',
+  label_links jsonb   NOT NULL DEFAULT '[]'::jsonb
+    CHECK (jsonb_typeof(label_links) = 'array' AND jsonb_array_length(label_links) <= 32),
   UNIQUE (owner_id, id),
   FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
   FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id)
@@ -618,3 +772,31 @@ CREATE TABLE ai_providers (
   PRIMARY KEY (owner_id, provider),
   CHECK ((provider = 'openai-compatible') = (base_url IS NOT NULL))
 );
+
+CREATE TABLE assistant_replies (
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  owner_id   uuid        NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  id         uuid        NOT NULL,
+  prompt     text        NOT NULL CHECK (octet_length(prompt) BETWEEN 1 AND 4096),
+  reply      text        NOT NULL CHECK (octet_length(reply) BETWEEN 1 AND 16000),
+  PRIMARY KEY (owner_id, id)
+);
+
+CREATE INDEX assistant_replies_recent ON assistant_replies (owner_id, created_at DESC, id DESC);
+
+-- A cluster-level readonly role may already have default grants in this
+-- database. Apply the same restrictions as the reporting registry.
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'readonly') THEN
+    REVOKE SELECT ON TABLE assistant_project_preferences, assistant_replies,
+      retired_attachments, task_assignees, task_comments, taskies_recurrence, taskies_time FROM readonly;
+    REVOKE SELECT ON TABLE project_readers FROM readonly;
+    GRANT SELECT (project_id) ON TABLE project_readers TO readonly;
+    IF has_table_privilege('readonly', 'public.labels', 'SELECT') THEN
+      REVOKE SELECT ON TABLE labels FROM readonly;
+      GRANT SELECT (color, id, owner_id, project_id, kind, name, description) ON TABLE labels TO readonly;
+    END IF;
+  END IF;
+END
+$$;
