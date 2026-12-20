@@ -163,6 +163,7 @@ async fn taskies_reference_writes_keep_exact_sequences_and_native_data(pool: PgP
         base: Some(base),
         data,
         completion_for: None,
+        title_for: None,
     };
 
     let foreign = repo
@@ -329,6 +330,7 @@ async fn taskies_completion_uses_exact_base_and_native_status_activity(pool: PgP
         base: Some(base),
         data,
         completion_for: Some(reference.clone()),
+        title_for: None,
     };
 
     let unauthorized_reference = repo
@@ -476,6 +478,7 @@ async fn taskies_recurrence_keeps_one_correctable_summary(pool: PgPool) -> TestR
             base: Some(row.sequence),
             data,
             completion_for: Some(link.clone()),
+            title_for: None,
         }
     };
     let first = repo
@@ -498,6 +501,15 @@ async fn taskies_recurrence_keeps_one_correctable_summary(pool: PgPool) -> TestR
         .push_references(owner, 0, vec![change(current, 2, 0)], Some(task))
         .await?;
     assert!(correction.accepted[0].sequence > seq);
+    let history = sqlx::query_as::<_, (i64, bool)>(
+        "SELECT revision, links FROM record_activity
+         WHERE owner_id = $1 AND record_id = $2 ORDER BY revision",
+    )
+    .bind(owner)
+    .bind(task)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(history, [(2, true), (3, true)]);
     let summaries = repo.recurrence_summaries(owner, task).await?;
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0].2.total, 0);
@@ -521,5 +533,78 @@ async fn taskies_recurrence_keeps_one_correctable_summary(pool: PgPool) -> TestR
         protected.rejected.as_slice(),
         [Rejected::Invalid { .. }]
     ));
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn taskies_paired_title_keeps_other_milestones_fields(pool: PgPool) -> TestResult {
+    use milestones_core::domains::taskies::{ReferencePush, Rejected};
+    use milestones_core::{AppLink, LinkApp};
+    use serde_json::json;
+
+    let (owner, other) = owners(&pool).await?;
+    let project = record(&pool, owner, "project").await?;
+    query("INSERT INTO projects (owner_id, id, title) VALUES ($1, $2, 'Physical Health')")
+        .bind(owner)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    let task = record(&pool, owner, "task").await?;
+    query("INSERT INTO work_items (owner_id, id, project_id, kind, title, title_key, description, estimate_points)
+           VALUES ($1, $2, $3, 'task', 'Exercise', 'exercise', 'Keep **Markdown**', 8)")
+        .bind(owner).bind(task).bind(project).execute(&pool).await?;
+    query("INSERT INTO work_links (owner_id, project_id, work_id, kind, position, app, server, remote_id)
+           VALUES ($1, $2, $3, 'task', 0, 'taskies', 'https://taskies.example.com', 'exercise')")
+        .bind(owner).bind(project).bind(task).execute(&pool).await?;
+    let repo = PgTaskiesPull::new(pool.clone());
+    let first = repo.pull_task(owner, 0, task).await?;
+    let row = &first.records[0];
+    let change = |id: &str, notes: bool| {
+        let mut data = row.data().expect("task");
+        data["title"] = json!("Cycle");
+        if notes {
+            data["notes"] = json!("Overwrite");
+        }
+        ReferencePush {
+            kind: "tasks".to_owned(),
+            id: task.to_string(),
+            base: Some(row.sequence),
+            data,
+            completion_for: None,
+            title_for: Some(
+                AppLink::new(
+                    LinkApp::Taskies,
+                    "https://taskies.example.com".into(),
+                    id.into(),
+                )
+                .expect("link"),
+            ),
+        }
+    };
+    for (actor, id, notes) in [
+        (other, "exercise", false),
+        (owner, "other", false),
+        (owner, "exercise", true),
+    ] {
+        let denied = repo
+            .push_references(actor, 0, vec![change(id, notes)], Some(task))
+            .await?;
+        assert!(matches!(
+            denied.rejected.as_slice(),
+            [Rejected::Invalid { .. }]
+        ));
+    }
+    let accepted = repo
+        .push_references(owner, 0, vec![change("exercise", false)], Some(task))
+        .await?;
+    assert_eq!(accepted.accepted.len(), 1);
+    let stale = repo
+        .push_references(owner, 0, vec![change("exercise", false)], Some(task))
+        .await?;
+    assert!(matches!(stale.rejected.as_slice(), [Rejected::Conflict(_)]));
+    let fields = sqlx::query_as::<_, (String, String, f64)>("SELECT title, description, estimate_points FROM work_items WHERE owner_id = $1 AND id = $2")
+        .bind(owner).bind(task).fetch_one(&pool).await?;
+    assert_eq!(fields, ("Cycle".into(), "Keep **Markdown**".into(), 8.0));
     Ok(())
 }

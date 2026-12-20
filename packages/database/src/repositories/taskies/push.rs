@@ -11,7 +11,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::taskies::{PgTaskiesPull, Row, page, read_rows};
-use crate::repositories::{PgWorkRepository, owner::OwnerWrite};
+use crate::repositories::{PgWorkRepository, owner::OwnerWrite, work::PeerEdit};
 
 fn failed(_: sqlx::Error) -> DomainError {
     DomainError::internal(
@@ -66,10 +66,11 @@ async fn apply(
         return Ok(Err(Rejected::Conflict(Box::new(current))));
     }
     let recurrence = change.recurrence(&current);
-    let completion = change.completion(&current);
-    let reference = change
-        .completion_for
-        .is_none()
+    let edit = change
+        .completion(&current)
+        .map(PeerEdit::Status)
+        .or_else(|| change.title(&current).map(PeerEdit::Title));
+    let reference = (change.completion_for.is_none() && change.title_for.is_none())
         .then(|| change.change(&current))
         .flatten();
     let Some(Fields::Task {
@@ -92,8 +93,8 @@ async fn apply(
     };
     if let Some((link, summary)) = recurrence {
         PgWorkRepository::apply_peer_recurrence(tx, owner, scope, link, summary).await?;
-    } else if let Some(status) = completion {
-        PgWorkRepository::apply_peer_completion(tx, owner, scope, status).await?;
+    } else if let Some(edit) = edit {
+        PgWorkRepository::apply_peer_edit(tx, owner, scope, edit).await?;
     } else if let Some(delta) = reference {
         PgWorkRepository::apply_peer_reference(tx, owner, scope, links, delta).await?;
     } else {
@@ -112,9 +113,13 @@ impl PgTaskiesPull {
     ) -> DomainResult<SyncPage> {
         let after = cursor(after)?;
         let ids = targets(&push)?;
-        if task.is_none() && push.iter().any(|change| change.completion_for.is_some()) {
+        if task.is_none()
+            && push
+                .iter()
+                .any(|change| change.completion_for.is_some() || change.title_for.is_some())
+        {
             return Err(DomainError::validation(
-                "Select one task for completion sync.",
+                "Select one task for the scoped sync change.",
             ));
         }
         if let Some(task) = task
