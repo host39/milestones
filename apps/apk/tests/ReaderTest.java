@@ -267,6 +267,26 @@ public final class ReaderTest {
         }
     }
 
+    private static void taskTime(Server server, Session session) throws Exception {
+        String project = "01994860-38b2-7123-8316-78234be12231";
+        String task = "01994860-38b2-7123-8316-78234be12233";
+        String path = ORIGIN + "/api/v1/projects/" + project + "/tasks/" + task + "/links";
+        server.taskTime(session, project, task, null);
+        assert connection.getURL().toString().equals(path);
+        assert connection.getRequestMethod().equals("GET") && connection.output.size() == 0;
+        String link = "{\"server\":\"https://taskies.example.org\",\"id\":\"original-task\"}";
+        server.taskTime(session, project, task, link);
+        assert connection.getURL().toString().equals(path + "/taskies-time");
+        assert connection.getRequestMethod().equals("POST");
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        assert connection.output.toString("UTF-8").equals(link);
+        rejects(() -> server.taskTime(null, project, task, null));
+        rejects(() -> server.taskTime(session, project, "../other", link));
+        rejects(() -> server.taskTime(session, project, task, "x".repeat(8193)));
+        rejects(() -> server.request(Server.Route.TIME_LINKS, session, null, project, 0));
+        rejects(() -> server.request(Server.Route.IMPORTED_TIME, session, link, project, 0));
+    }
+
     private static void table(Server server, Session session) throws Exception {
         String project = "01994860-38b2-7123-8316-78234be12231";
         String view = "01994860-38b2-7123-8316-78234be12232";
@@ -745,6 +765,7 @@ public final class ReaderTest {
         editEntries(server, session);
         entryBounds(server, session);
         table(server, session);
+        taskTime(server, session);
         boards(server, session);
         roadmap(server, session);
         changes(server, session);

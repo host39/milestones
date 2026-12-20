@@ -32,6 +32,7 @@ import {
 } from "@rsauth/contracts";
 import { awaitBackup, checkRestore } from "@web/api/backups";
 import { type AggregateGrouping, iterationProgressPageSize } from "@web/api/planning";
+import { taskiesTimeEntriesSchema, taskiesTimeLinkSchema } from "@web/api/task-links";
 import {
   type AssistantAccess,
   type ChatContext,
@@ -68,6 +69,8 @@ type Command =
   | "table_aggregates"
   | "table_iteration_progress"
   | "project_progress"
+  | "taskies_time_links"
+  | "taskies_time_entries"
   | "boards"
   | "board"
   | "move"
@@ -592,6 +595,39 @@ async function createTask({ origin, owner }: Account, project: string, title: st
   if (created.title !== title || created.status !== "todo" || created.end !== null)
     throw new Error();
   return created;
+}
+
+const timeLinks = z.strictObject({ links: z.array(taskiesTimeLinkSchema).max(32) });
+export type AndroidTimeLink = z.infer<typeof taskiesTimeLinkSchema>;
+
+export async function readTaskiesTimeLinks(
+  { origin, owner }: Account,
+  project: string,
+  task: string
+) {
+  const page = timeLinks.parse(
+    await invoke("plugin:reader|taskies_time_links", { origin, owner, project, task })
+  );
+  return page.links;
+}
+
+export async function readTaskiesTimeEntries(
+  { origin, owner }: Account,
+  project: string,
+  task: string,
+  { server, id }: AndroidTimeLink
+) {
+  const page = taskiesTimeEntriesSchema.parse(
+    await invoke("plugin:reader|taskies_time_entries", {
+      origin,
+      owner,
+      project,
+      task,
+      server,
+      id,
+    })
+  );
+  return page.entries;
 }
 
 export type EditTarget =

@@ -780,6 +780,64 @@ async function openEditor(page: Page) {
   return { dialog, status, save, refresh };
 }
 
+test("Android opens imported Taskies entries from the fixed read-only task bridge", async ({
+  page,
+}) => {
+  const link = { server: "https://taskies.example.org", id: "original-task", entryCount: 1 };
+  const timeReads: string[] = [];
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        return { items: [task], total: 1 };
+      case "plugin:reader|task":
+        return details(task);
+      case "plugin:reader|taskies_time_links":
+        expect(args).toEqual(scope);
+        timeReads.push(name);
+        return { links: [link] };
+      case "plugin:reader|taskies_time_entries":
+        expect(args).toEqual({ ...scope, server: link.server, id: link.id });
+        timeReads.push(name);
+        return {
+          entries: [
+            {
+              id: "session",
+              startedAt: 1_000,
+              endedAt: 101_500,
+              pausedAt: null,
+              pausedMs: 200,
+              note: "Travel planning",
+              elapsedMs: 100_300,
+              createdAt: 1_000,
+              updatedAt: 101_500,
+            },
+          ],
+        };
+      default:
+        throw new Error(name);
+    }
+  });
+  const { dialog } = await openEditor(page);
+  expect(timeReads).toEqual([]);
+  await dialog.getByText("Taskies Time", { exact: true }).click();
+  const imported = dialog.getByText("Imported Taskies Time (1)", { exact: true });
+  await expect(imported).toBeVisible();
+  expect(timeReads).toEqual(["plugin:reader|taskies_time_links"]);
+  await imported.click();
+  await expect(dialog.getByText("Travel planning", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("0h 1m 40.3s elapsed", { exact: false })).toBeVisible();
+  await page.context().setOffline(true);
+  await expect(dialog.getByText("Travel planning", { exact: true })).toHaveCount(0);
+  expect(timeReads).toEqual([
+    "plugin:reader|taskies_time_links",
+    "plugin:reader|taskies_time_entries",
+  ]);
+});
+
 test("Android reviews a conflict and only saves the draft on explicit confirmation", async ({
   page,
 }) => {

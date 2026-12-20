@@ -10,6 +10,7 @@ import {
   type EditTarget,
   editDetails,
 } from "@web/android/api";
+import { AndroidTaskTime } from "@web/android/taskies-time";
 import type { TaskChangeDraft } from "@web/assistant/draft";
 import { Assistant, type TaskChangeReview } from "@web/assistant/panel";
 import { ConnectionStatus } from "@web/planning/connection";
@@ -279,56 +280,70 @@ export function DetailsEditor({ account, target, verified, network, sessionError
           )}
         </div>
       </form>
-      <TaskAssistant
+      <TaskSupplements
         account={account}
         target={target}
         task={task}
         enabled={!readOnly}
         review={canReviewTaskChange ? reviewTaskChange : undefined}
+        sessionError={sessionError}
       />
     </Modal>
   );
 }
 
-function TaskAssistant({
+function TaskSupplements({
   account,
   target,
   task,
   enabled,
   review,
+  sessionError,
 }: {
   account: Account;
   target: EditTarget;
   task?: Editable;
   enabled: boolean;
   review?: TaskChangeReview["apply"];
+  sessionError: Props["sessionError"];
 }) {
   const access = useMemo(() => androidAssistant(account), [account]);
   if (target.kind !== "Task" || !task) return null;
   return (
-    <Assistant
-      access={access}
-      enabled={enabled}
-      task={{
-        id: task.id,
-        title: task.title,
-        projectId: target.project,
-        parentTaskId: null,
-      }}
-      reviewTaskChange={
-        review && task.status && task.priority
-          ? {
-              identity: JSON.stringify([
-                account.origin,
-                account.owner,
-                target.project,
-                task.id,
-                task.revision,
-              ]),
-              apply: review,
-            }
-          : undefined
-      }
-    />
+    <>
+      {enabled && (
+        <AndroidTaskTime
+          key={JSON.stringify([account.origin, account.owner, target.project, task.id])}
+          account={account}
+          project={target.project}
+          task={task.id}
+          sessionError={sessionError}
+        />
+      )}
+      <Assistant
+        access={access}
+        enabled={enabled}
+        task={{
+          id: task.id,
+          title: task.title,
+          projectId: target.project,
+          parentTaskId: null,
+        }}
+        reviewTaskChange={
+          review && task.status && task.priority
+            ? {
+                identity: JSON.stringify([
+                  account.origin,
+                  account.owner,
+                  target.project,
+                  task.id,
+                  task.revision,
+                ]),
+                apply: review,
+              }
+            : undefined
+        }
+      />
+    </>
   );
 }

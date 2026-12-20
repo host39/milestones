@@ -43,6 +43,8 @@ final class Server {
         CREATE_PROJECT("/v1/projects", true, true),
         TASKS("/v1/projects", false, true),
         TASK("/v1/projects", false, true),
+        TIME_LINKS("/v1/projects", false, true),
+        IMPORTED_TIME("/v1/projects", true, true),
         VIEWS("/v1/projects", false, true),
         VIEW("/v1/projects", false, true),
         CARDS("/v1/projects", false, true),
@@ -110,6 +112,7 @@ final class Server {
 
     private URL url(Route route, String project, int offset, String goal, boolean archived) throws IOException {
         if (patchRoute(route) || creation(route) || viewRoute(route)
+                || route == Route.TIME_LINKS || route == Route.IMPORTED_TIME
                 || ((goal != null || archived) && route != Route.PROJECTS)
                 || (goal != null && archived)) throw new Failure("INVALID");
         String path = route.path;
@@ -126,7 +129,8 @@ final class Server {
 
     String request(Route route, Session session, String body, String project, int offset)
             throws IOException {
-        if (route == Route.CHANGES || route == Route.AI_CHAT || route == Route.AI_PROJECT_PRIVACY || route.authenticated != (session != null) || route.write != (body != null))
+        if (route == Route.CHANGES || route == Route.AI_CHAT || route == Route.AI_PROJECT_PRIVACY || route == Route.TIME_LINKS
+                || route == Route.IMPORTED_TIME || route.authenticated != (session != null) || route.write != (body != null))
             throw new Failure("INVALID");
         return send(url(route, project, offset), route, session, body, null).body;
     }
@@ -346,6 +350,17 @@ final class Server {
         return patch(target, Route.TASK, session, revision, patch);
     }
 
+    Reply taskTime(Session session, String project, String task, String filter) throws IOException {
+        if (session == null || (filter != null && filter.getBytes(StandardCharsets.UTF_8).length > 8192))
+            throw new Failure("INVALID");
+        String path = origin + "/api" + tasks(Route.TASK, record(project)) + "/" + record(task) + "/links";
+        boolean entries = filter != null;
+        URL target = URI.create(entries ? path + "/taskies-time" : path).toURL();
+        Reply result = send(target, entries ? Route.IMPORTED_TIME : Route.TIME_LINKS, session, filter, null);
+        session.check(origin, session.owner);
+        return result;
+    }
+
     private static boolean patchRoute(Route route) {
         return route == Route.TASK || route == Route.GOAL || route == Route.PROJECT;
     }
@@ -498,7 +513,8 @@ final class Server {
                     || route == Route.AI_CLEAR_HISTORY;
             if (noContent && status == 204) return new Reply("", null, null);
             boolean created = creation(route);
-            boolean details = patchRoute(route) || created || viewRoute(route);
+            boolean details = patchRoute(route) || created || viewRoute(route)
+                    || route == Route.TIME_LINKS || route == Route.IMPORTED_TIME;
             if (details && status == 404) throw new Failure("MISSING");
             if (condition != null && (status == 409 || status == 412)) throw new Failure("CONFLICT");
             if (route == Route.FINISH && status == 202) throw new Failure("MFA");
@@ -508,7 +524,7 @@ final class Server {
                 session.check(origin, http.getHeaderField("X-Milestones-Owner"));
             boolean ordered = route == Route.CARDS || route == Route.ROADMAP || route == Route.TABLE;
             boolean large = page(route) || route == Route.GOAL || route == Route.PROJECT
-                    || route == Route.VIEWS || ordered;
+                    || route == Route.VIEWS || route == Route.IMPORTED_TIME || ordered;
             boolean smallView = route == Route.AGGREGATES || route == Route.ITERATION_PROGRESS;
             String header = ordered || route == Route.DATES || smallView ? "X-View-Revision" : "ETag";
             try (InputStream input = http.getInputStream()) {

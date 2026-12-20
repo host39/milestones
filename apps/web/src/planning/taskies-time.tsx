@@ -1,7 +1,7 @@
 import type { AppLinkDto, TaskDto } from "@milestones/contracts";
 import { getTaskiesTime } from "@web/api/task-links";
 import { unauthorized } from "@web/planning/data";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 type Props = {
   link: AppLinkDto;
@@ -12,11 +12,40 @@ type Props = {
 };
 
 export function ImportedTaskiesTime(props: Props) {
+  const { task, link, owner, expire } = props;
+  const load = useCallback(
+    (signal: AbortSignal) => getTaskiesTime(task, link, signal, owner),
+    [task, link, owner]
+  );
+  const handleError = useCallback(
+    (error: unknown) => {
+      if (!unauthorized(error)) return false;
+      expire();
+      return true;
+    },
+    [expire]
+  );
+  return (
+    <TaskiesTimeDisclosure entryCount={props.entryCount} load={load} handleError={handleError} />
+  );
+}
+
+type TimeEntriesLoader = (signal: AbortSignal) => ReturnType<typeof getTaskiesTime>;
+
+export function TaskiesTimeDisclosure({
+  entryCount,
+  load,
+  handleError,
+}: {
+  entryCount: number;
+  load: TimeEntriesLoader;
+  handleError: (error: unknown) => boolean;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <details onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>Imported Taskies Time ({props.entryCount})</summary>
-      {open && <TimeEntries {...props} />}
+      <summary>Imported Taskies Time ({entryCount})</summary>
+      {open && <TimeEntries load={load} handleError={handleError} />}
     </details>
   );
 }
@@ -31,22 +60,27 @@ function duration(milliseconds: bigint) {
   return `${hours}h ${minutes}m ${seconds}${fraction ? `.${fraction}` : ""}s`;
 }
 
-function TimeEntries({ task, link, owner, expire }: Props) {
+function TimeEntries({
+  load,
+  handleError,
+}: {
+  load: TimeEntriesLoader;
+  handleError: (error: unknown) => boolean;
+}) {
   const [entries, setEntries] = useState<Awaited<ReturnType<typeof getTaskiesTime>> | "failed">();
   useEffect(() => {
     const request = new AbortController();
-    void getTaskiesTime(task, link, request.signal, owner).then(
+    void load(request.signal).then(
       (data) => {
         if (!request.signal.aborted) setEntries(data);
       },
       (error: unknown) => {
         if (request.signal.aborted) return;
-        if (unauthorized(error)) expire();
-        else setEntries("failed");
+        if (!handleError(error)) setEntries("failed");
       }
     );
     return () => request.abort();
-  }, [task, link, owner, expire]);
+  }, [load, handleError]);
   if (entries === "failed") return <p role="alert">Couldn’t load imported Taskies time.</p>;
   if (!entries) return <p role="status">Loading imported time…</p>;
   const elapsed = entries.reduce((sum, entry) => sum + BigInt(entry.elapsedMs ?? 0), 0n);

@@ -894,6 +894,63 @@ public final class ReaderPlugin extends Plugin {
     }
 
     @Command
+    public void taskies_time_links(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session session = session(server, args);
+            Server.Reply reply = server.taskTime(session, text(args, "project", 36), text(args, "task", 36), null);
+            JSONArray imported = new JSONObject(reply.body).optJSONArray("taskiesTime");
+            JSONArray links = new JSONArray();
+            if (imported != null) {
+                if (imported.length() > 32) throw new Server.Failure("RESPONSE");
+                for (int i = 0; i < imported.length(); i++) {
+                    JSONObject link = imported.getJSONObject(i);
+                    Object count = link.get("entryCount");
+                    if (!(count instanceof Integer) || (int) count < 0 || (int) count > 250)
+                        throw new Server.Failure("RESPONSE");
+                    links.put(new JSONObject()
+                            .put("server", session.display(text(link, "server", 2048)))
+                            .put("id", session.display(text(link, "id", 400)))
+                            .put("entryCount", count));
+                }
+            }
+            return new JSObject().put("links", links);
+        });
+    }
+
+    @Command
+    public void taskies_time_entries(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session session = session(server, args);
+            JSONObject filter = new JSONObject()
+                    .put("server", text(args, "server", 2048))
+                    .put("id", text(args, "id", 400));
+            Server.Reply reply = server.taskTime(session, text(args, "project", 36), text(args, "task", 36), filter.toString());
+            JSONArray source = new JSONObject(reply.body).getJSONArray("entries");
+            if (source.length() > 250) throw new Server.Failure("RESPONSE");
+            JSONArray entries = new JSONArray();
+            for (int i = 0; i < source.length(); i++) {
+                JSONObject raw = source.getJSONObject(i);
+                Object note = raw.get("note");
+                if (!(note instanceof String) || ((String) note).length() > 2000)
+                    throw new Server.Failure("RESPONSE");
+                JSONObject clean = new JSONObject()
+                        .put("id", session.display(text(raw, "id", 400)))
+                        .put("note", session.display((String) note));
+                for (String key : new String[]{"startedAt", "endedAt", "pausedAt", "pausedMs", "createdAt", "updatedAt", "elapsedMs"}) {
+                    Object value = raw.get(key);
+                    if (value != JSONObject.NULL && !(value instanceof Integer) && !(value instanceof Long))
+                        throw new Server.Failure("RESPONSE");
+                    clean.put(key, value);
+                }
+                entries.put(clean);
+            }
+            return new JSObject().put("entries", entries);
+        });
+    }
+
+    @Command
     public void patch(Invoke invoke) {
         long started = lifecycle;
         run(invoke, args -> {
