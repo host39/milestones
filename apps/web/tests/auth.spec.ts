@@ -33,6 +33,23 @@ async function signIn(page: Page, value = password) {
   await page.getByRole("button", { name: "Sign In", exact: true }).click();
 }
 
+test("the Android OIDC callback relays only a single code and state to Milestones", async ({
+  page,
+}) => {
+  const callback = "/auth/android/callback";
+  await page.goto(
+    `${callback}?code=one%2Btwo&state=state&iss=https%3A%2F%2Fauth.example.com&id_token=ignore&target=https://other.example.com`
+  );
+  await expect(page).toHaveURL(new RegExp(`${callback}$`));
+  await expect(page.getByRole("link", { name: "Return to Milestones" })).toHaveAttribute(
+    "href",
+    "app.milestones:/oauth2redirect?code=one%2Btwo&state=state&iss=https%3A%2F%2Fauth.example.com"
+  );
+  await page.goto(`${callback}?code=code&state=first&state=second`);
+  await expect(page).toHaveURL(new RegExp(`${callback}$`));
+  await expect(page.getByRole("link", { name: "Return to Milestones" })).toHaveCount(0);
+});
+
 test("signs in with a confined OIDC provider and rejects a mismatched callback", async ({
   page,
   baseURL,

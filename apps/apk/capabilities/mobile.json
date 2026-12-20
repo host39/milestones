@@ -10,6 +10,7 @@
     "reader:allow-restore",
     "reader:allow-start",
     "reader:allow-finish",
+    "reader:allow-oidc-sign-in",
     "reader:allow-goals",
     "reader:allow-projects",
     "reader:allow-tasks",

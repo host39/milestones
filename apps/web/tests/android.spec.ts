@@ -413,6 +413,40 @@ test("Android keeps a warm Table read-only offline and rechecks live and foregro
   await expect(page.getByText(savedTable.title, { exact: true })).toHaveCount(0);
 });
 
+test("Android signs into an OIDC-only server through the native sign-in command", async ({
+  page,
+}) => {
+  let attempts = 0;
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return {};
+      case "plugin:reader|connect":
+        expect(args).toEqual({ origin });
+        return { origin, password: false, oidc: "Authelia" };
+      case "plugin:reader|oidc_sign_in":
+        expect(args).toEqual({ origin });
+        return ++attempts === 1 ? { code: "CANCELLED" } : account;
+      case "plugin:reader|projects":
+      case "plugin:reader|goals":
+        return { items: [], total: 0 };
+      case "plugin:reader|ai_provider":
+        return { data: null };
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  await page.getByLabel("Server URL").fill(origin);
+  await page.getByRole("button", { name: "Connect to Server" }).click();
+  await expect(page.getByLabel("Password")).toHaveCount(0);
+  const signIn = page.getByRole("button", { name: "Sign In With Authelia" });
+  await signIn.click();
+  await expect(page.getByRole("alert")).toHaveText("Sign-in cancelled.");
+  await signIn.click();
+  await expect(accountMenu(page)).toBeVisible();
+});
+
 test("Android signs in with the password worker and reads projects and tasks only over IPC", async ({
   page,
 }) => {

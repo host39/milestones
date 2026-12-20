@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import androidx.activity.result.ActivityResult;
 import androidx.appcompat.app.AppCompatActivity;
@@ -38,6 +39,9 @@ public final class ReaderPlugin extends Plugin {
             1, 1, 0L, TimeUnit.MILLISECONDS, new SynchronousQueue<>());
     private static String pending;
     private AssistantCall activeAssistant;
+    private OidcLogin oidcLogin;
+    private long signInRevision;
+    private final Handler main = new Handler(Looper.getMainLooper());
 
     private static final class AssistantCall {
         final String id;
@@ -85,6 +89,7 @@ public final class ReaderPlugin extends Plugin {
         picker = null;
         Backup.reset();
         channel = null;
+        cancelOidc();
         finishAssistant(null);
         Changes.stop(null);
     }
@@ -285,11 +290,11 @@ public final class ReaderPlugin extends Plugin {
         JSObject run(JSONObject args) throws Exception;
     }
 
-    private void run(Invoke invoke, Action action) {
+    private boolean run(Invoke invoke, Action action) {
         try {
             queue.execute(() -> {
                 try {
-                    // Document commands complete later, after the picker or file worker returns.
+                    // Sign-in and document commands can complete through an activity result.
                     JSObject result = action.run(invoke.getArgs());
                     if (result != null) invoke.resolve(result);
                 } catch (Server.Failure failure) {
@@ -308,8 +313,10 @@ public final class ReaderPlugin extends Plugin {
                     invoke.reject("Request failed", "UNAVAILABLE");
                 }
             });
+            return true;
         } catch (RejectedExecutionException busy) {
             invoke.reject("Reader busy", "BUSY");
+            return false;
         }
     }
 
@@ -325,23 +332,56 @@ public final class ReaderPlugin extends Plugin {
         run(invoke, args -> {
             Changes.stop(null);
             pending = null;
+            cancelOidc();
             Server server = new Server(text(args, "origin", 512));
-            JSONObject setup = new JSONObject(server.request(Server.Route.SETUP, null, null, null, 0))
-                    .getJSONObject("data");
-            if (setup.getBoolean("needsSetup")) throw new Server.Failure("SETUP");
-            JSONArray methods = setup.getJSONArray("methods");
-            for (int i = 0; i < methods.length(); i++) {
-                if ("password".equals(methods.get(i))) {
-                    store.select(server);
-                    return guest(server);
-                }
-            }
-            throw new Server.Failure("PASSWORD");
+            LoginOptions options = loginOptions(server);
+            store.select(server);
+            return options.guest(server);
         });
     }
 
-    private static JSObject guest(Server server) {
+    private static JSObject origin(Server server) {
         return new JSObject().put("origin", server.origin);
+    }
+
+    private static final class LoginOptions {
+        final boolean password;
+        final JSONObject oidc;
+        final String provider;
+
+        LoginOptions(JSONObject setup) throws Exception {
+            if (setup.getBoolean("needsSetup")) throw new Server.Failure("SETUP");
+            JSONArray methods = setup.getJSONArray("methods");
+            boolean passwordEnabled = false;
+            boolean oidcEnabled = false;
+            for (int i = 0; i < methods.length(); i++) {
+                if ("password".equals(methods.get(i))) passwordEnabled = true;
+                if ("oidc".equals(methods.get(i))) oidcEnabled = true;
+            }
+            password = passwordEnabled;
+            oidc = oidcEnabled ? setup.getJSONObject("oidc") : null;
+            provider = oidc == null ? null : text(oidc, "name", 256);
+            if (!password && oidc == null) throw new Server.Failure("SIGN_IN_METHOD");
+        }
+
+        JSObject guest(Server server) {
+            JSObject guest = origin(server).put("password", password);
+            if (provider != null) guest.put("oidc", provider);
+            return guest;
+        }
+    }
+
+    private static LoginOptions loginOptions(Server server) throws Exception {
+        return new LoginOptions(new JSONObject(server.request(Server.Route.SETUP, null, null, null, 0))
+                .getJSONObject("data"));
+    }
+
+    private static JSObject guest(Server server) {
+        try {
+            return loginOptions(server).guest(server);
+        } catch (Exception unavailable) {
+            return origin(server).put("password", false).put("loginUnavailable", true);
+        }
     }
 
     private Server selected(JSONObject args) throws Exception {
@@ -355,6 +395,7 @@ public final class ReaderPlugin extends Plugin {
     public void start(Invoke invoke) {
         run(invoke, args -> {
             pending = null;
+            cancelOidc();
             Server server = selected(args);
             if (store.read(server) != null) throw new Server.Failure("STALE");
             JSONObject body = new JSONObject()
@@ -381,21 +422,134 @@ public final class ReaderPlugin extends Plugin {
                     .put("credentialFinalization", text(args, "credentialFinalization", 4096));
             JSONObject data = new JSONObject(server.request(Server.Route.FINISH, null,
                     body.toString(), null, 0)).getJSONObject("data");
-            Session session = new Session(server.origin, data.getJSONObject("user").getString("id"),
-                    Session.expiry(data.getString("expiresAt")), data.getString("token"));
-            try {
-                JSObject answer = account(server, session);
-                store.save(session);
-                return answer;
-            } catch (Exception failed) {
-                try {
-                    store.clear();
-                } finally {
-                    revoke(server, session);
-                }
-                throw failed;
-            }
+            return saveSession(server, data, null);
         });
+    }
+
+    private JSObject saveSession(Server server, JSONObject data, OidcLogin login) throws Exception {
+        Session session = new Session(server.origin, data.getJSONObject("user").getString("id"),
+                Session.expiry(data.getString("expiresAt")), data.getString("token"));
+        try {
+            if (login != null && Boolean.TRUE.equals(data.getJSONObject("user").opt("pending")))
+                throw new Server.Failure("APPROVAL");
+            JSObject answer = account(server, session);
+            synchronized (this) {
+                if (login != null && !activeOidc(login)) throw new Server.Failure("OIDC");
+                store.save(session);
+            }
+            return answer;
+        } catch (Exception failed) {
+            try {
+                store.clear();
+            } finally {
+                revoke(server, session);
+            }
+            throw failed;
+        }
+    }
+
+    @Command
+    public void oidc_sign_in(Invoke invoke) {
+        long started = lifecycle;
+        run(invoke, args -> {
+            Server server = selected(args);
+            if (store.read(server) != null) throw new Server.Failure("STALE");
+            JSONObject options = loginOptions(server).oidc;
+            if (options == null) throw new Server.Failure("SIGN_IN_METHOD");
+            pending = null;
+            synchronized (this) {
+                long revision = signInRevision;
+                main.post(() -> launchOidc(invoke, server, options, started, revision));
+            }
+            return null;
+        });
+    }
+
+    private synchronized boolean activeOidc(OidcLogin login) {
+        return oidcLogin == login && !login.expired();
+    }
+
+    private synchronized void cancelOidc() {
+        signInRevision++;
+        endOidc(null, "CANCELLED");
+    }
+
+    private synchronized void endOidc(OidcLogin expected, String error) {
+        OidcLogin login = oidcLogin;
+        if (login == null || (expected != null && login != expected)) return;
+        oidcLogin = null;
+        main.removeCallbacksAndMessages(login);
+        main.post(login::close);
+        if (error != null) login.invoke.reject("Single sign-on interrupted", error);
+    }
+
+    private synchronized void launchOidc(
+            Invoke invoke, Server server, JSONObject options, long started, long revision) {
+        Activity activity = presentingActivity(invoke);
+        if (oidcLogin != null || picker != null || paused || started != lifecycle
+                || signInRevision != revision || activity == null) {
+            invoke.reject("Reader busy", "BUSY");
+            return;
+        }
+        try {
+            OidcLogin login = new OidcLogin(invoke, server, activity, options);
+            oidcLogin = login;
+            main.postAtTime(() -> endOidc(login, "OIDC"), login, SystemClock.uptimeMillis() + OidcLogin.LIFETIME);
+            login.discover((configuration, failure) -> {
+                if (!activeOidc(login)) return;
+                if (paused || started != lifecycle || presentingActivity(invoke) == null) {
+                    endOidc(login, "CANCELLED");
+                    return;
+                }
+                try {
+                    startActivityForResult(invoke, login.browser(configuration), "oidcResult");
+                } catch (Exception unavailable) {
+                    endOidc(login, "OIDC");
+                }
+            });
+        } catch (Exception unavailable) {
+            if (oidcLogin != null) endOidc(oidcLogin, "OIDC");
+            else invoke.reject("Single sign-on unavailable", "OIDC");
+        }
+    }
+
+    @ActivityCallback
+    private void oidcResult(Invoke invoke, ActivityResult result) {
+        OidcLogin login;
+        synchronized (this) {
+            login = oidcLogin;
+            if (login == null || login.invoke.getId() != invoke.getId()) return;
+        }
+        if (result.getResultCode() != Activity.RESULT_OK) {
+            endOidc(login, "CANCELLED");
+            return;
+        }
+        try {
+            login.exchange(result.getData(), (token, failure) -> {
+                if (!activeOidc(login)) return;
+                if (token == null) {
+                    endOidc(login, "OIDC");
+                    return;
+                }
+                boolean queued = run(invoke, args -> {
+                    if (!activeOidc(login)) return null;
+                    try {
+                        Server server = selected(args);
+                        if (!login.server.origin.equals(server.origin) || store.read(server) != null)
+                            throw new Server.Failure("STALE");
+                        String body = login.sessionBody(token.idToken);
+                        JSONObject data = new JSONObject(server.request(Server.Route.OIDC_SESSION, null,
+                                body, null, 0)).getJSONObject("data");
+                        return saveSession(server, data, login);
+                    } finally {
+                        endOidc(login, null);
+                    }
+                });
+                if (!queued) endOidc(login, null);
+            });
+        } catch (Exception unavailable) {
+            endOidc(login, "OIDC");
+        }
     }
 
     private static JSObject account(Server server, Session session) throws Exception {
@@ -404,7 +558,7 @@ public final class ReaderPlugin extends Plugin {
         session.check(server.origin, user.getString("id"));
         if (!Boolean.FALSE.equals(user.opt("pending")) || !Boolean.FALSE.equals(user.opt("disabled")))
             throw new Server.Failure("DENIED");
-        return guest(server).put("owner", session.owner).put("expires", session.expires)
+        return origin(server).put("owner", session.owner).put("expires", session.expires)
                 .put("displayName", session.display(text(user, "displayName", 512)));
     }
 
@@ -952,11 +1106,13 @@ public final class ReaderPlugin extends Plugin {
             finishAssistant(null);
             Changes.stop(null);
             pending = null;
+            cancelOidc();
             Server server = store.server();
             Session session = server == null ? null : store.read(server);
             store.clear();
             if (server == null) return new JSObject();
-            return guest(server).put("localOnly", session != null && !revoke(server, session));
+            boolean localOnly = session != null && !revoke(server, session);
+            return guest(server).put("localOnly", localOnly);
         });
     }
 

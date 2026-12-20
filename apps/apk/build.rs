@@ -4,6 +4,7 @@ fn main() {
         "restore",
         "start",
         "finish",
+        "oidc_sign_in",
         "goals",
         "projects",
         "tasks",

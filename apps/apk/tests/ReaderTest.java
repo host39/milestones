@@ -715,6 +715,14 @@ public final class ReaderTest {
         rejects(() -> server.request(Server.Route.ME, session, "{}", null, 0));
         server.request(Server.Route.SETUP, null, null, null, 0);
         assert connection.getRequestProperty("Authorization") == null;
+        String identityGrant = "{\"idToken\":\"test.oidc.token\",\"nonce\":\"original-nonce\"}";
+        rejects(() -> server.request(Server.Route.OIDC_SESSION, session, identityGrant, null, 0));
+        server.request(Server.Route.OIDC_SESSION, null, identityGrant, null, 0);
+        assert connection.getURL().toString().equals(ORIGIN + "/api/auth/oidc/session");
+        assert !connection.getInstanceFollowRedirects() && !connection.getUseCaches();
+        assert connection.getRequestMethod().equals("POST");
+        assert connection.getRequestProperty("Authorization") == null;
+        assert connection.output.toString("UTF-8").equals(identityGrant);
         for (Server.Route route : new Server.Route[]{Server.Route.ME, Server.Route.PROJECTS, Server.Route.TASKS}) {
             assert server.request(route, session, null, id, 0).equals("{}");
             assert !connection.getInstanceFollowRedirects() && !connection.getUseCaches();
