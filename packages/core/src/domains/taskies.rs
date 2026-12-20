@@ -81,6 +81,13 @@ pub fn cursor(value: i64) -> DomainResult<i64> {
 
 #[async_trait]
 pub trait TaskiesRepository: Send + Sync {
+    async fn last_changes(
+        &self,
+        owner: Uuid,
+        task: Uuid,
+        revision: i64,
+    ) -> DomainResult<Vec<(String, String, jiff::Timestamp)>>;
+
     async fn recurrence_summaries(
         &self,
         owner: Uuid,

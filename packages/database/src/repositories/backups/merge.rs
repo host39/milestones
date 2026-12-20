@@ -565,7 +565,7 @@ async fn history(
         let mut insert = QueryBuilder::<Postgres>::new(
             "INSERT INTO record_activity (owner_id, user_id, record_id, kind, revision, occurred_at,
              title,description,icon,color,sort_order,goal_link,readme,start_date,end_date,archived,
-             status,progress,views,priority,estimate,tracked_minutes,fields,custom_fields,links,deleted) "
+             status,progress,views,priority,estimate,tracked_minutes,fields,custom_fields,links,deleted,source) "
         );
         insert.push_values(batch, |mut row, event| {
             row.push_bind(owner)
@@ -598,6 +598,7 @@ async fn history(
             ] {
                 row.push_bind(event.changes.contains(&field));
             }
+            row.push_bind(event.source.map(milestones_core::ActivitySource::as_str));
         });
         insert.build().execute(&mut **tx).await?;
     }

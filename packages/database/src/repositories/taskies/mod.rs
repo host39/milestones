@@ -111,6 +111,40 @@ impl PgTaskiesPull {
 
 #[async_trait]
 impl TaskiesRepository for PgTaskiesPull {
+    async fn last_changes(
+        &self,
+        owner: Uuid,
+        task: Uuid,
+        revision: i64,
+    ) -> DomainResult<Vec<(String, String, jiff::Timestamp)>> {
+        let rows = sqlx::query_as::<_, (String, String, i64)>(
+            "SELECT l.server, l.remote_id, l.taskies_sync_at FROM work_links l
+             JOIN records r ON r.owner_id = l.owner_id AND r.id = l.work_id AND r.kind = l.kind
+             WHERE l.owner_id = $1 AND l.work_id = $2 AND r.revision = $3 AND r.deleted_at IS NULL
+                 AND l.app = 'taskies' AND l.taskies_sync_at IS NOT NULL
+             ORDER BY l.position",
+        )
+        .bind(owner)
+        .bind(task)
+        .bind(revision)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| {
+            DomainError::internal(
+                "database.taskies.last_changes.failed",
+                "Taskies link storage unavailable",
+            )
+        })?;
+        rows.into_iter()
+            .map(|(server, id, at)| {
+                let at = jiff::Timestamp::from_microsecond(at).map_err(|error| {
+                    DomainError::internal("database.taskies.last_change.invalid", error)
+                })?;
+                Ok((server, id, at))
+            })
+            .collect()
+    }
+
     async fn recurrence_summaries(
         &self,
         owner: Uuid,

@@ -10,9 +10,9 @@ mod sql;
 use async_trait::async_trait;
 use jiff::Timestamp;
 use milestones_core::{
-    Activity, AppLinks, DomainError, DomainResult, Edit, LinkChange, PaginatedResult,
-    PaginationOptions, PlanningScope, Progress, Record, TaskBatch, TaskFilter, TaskStatus,
-    WorkHeader, WorkParent, WorkRepository, WorkScope, title_key,
+    Activity, ActivitySource, AppLink, AppLinks, DomainError, DomainResult, Edit, LinkChange,
+    PaginatedResult, PaginationOptions, PlanningScope, Progress, Record, TaskBatch, TaskFilter,
+    TaskStatus, WorkHeader, WorkParent, WorkRepository, WorkScope, title_key,
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
@@ -169,6 +169,7 @@ impl PgWorkRepository {
         tx: &mut Transaction<'_, Postgres>,
         owner: Uuid,
         scope: WorkScope,
+        link: &AppLink,
         change: PeerEdit,
     ) -> DomainResult<()> {
         let parent = scope.parent;
@@ -213,7 +214,16 @@ impl PgWorkRepository {
         }
         item.update(edit, fields, status)?;
         validate_save(edit, item.record(), "work item")?;
-        Self::save_locked(tx, parent, &parent_row, edit, &item).await
+        Self::save_locked(
+            tx,
+            parent,
+            &parent_row,
+            edit,
+            &item,
+            Some(ActivitySource::Taskies),
+        )
+        .await?;
+        Self::mark_taskies_change(tx, owner, scope.item_id, link).await
     }
 
     async fn save_locked(
@@ -222,6 +232,7 @@ impl PgWorkRepository {
         parent_row: &HeaderRow,
         edit: Edit,
         item: &WorkHeader,
+        source: Option<ActivitySource>,
     ) -> DomainResult<()> {
         let record = item.record();
         let previous = scope!(
@@ -234,10 +245,10 @@ impl PgWorkRepository {
         .await
         .map_err(write_error)?
         .ok_or_else(|| DomainError::not_found("Work item", edit.id.to_string()))?;
-        Self::write_item(tx, parent, edit, item).await?;
+        Self::write_item(tx, parent, edit, item, source).await?;
         if record.is_deleted() || parse_status(&previous)?.changes_progress(item.status()) {
             let next = parent.advance(parent_row.record()?, edit)?;
-            Self::advance(tx, parent, next, edit.owner).await?;
+            Self::advance(tx, parent, next, edit.owner, source).await?;
         }
         tx.index_work(parent, item).await?;
         Ok(())
@@ -287,7 +298,14 @@ impl PgWorkRepository {
             .map_err(activity_error)?;
         if previous.changes_progress(next) {
             let parent = WorkParent::Project(project.id());
-            Self::advance(tx, parent, parent.advance(*project, edit)?, edit.owner).await?;
+            Self::advance(
+                tx,
+                parent,
+                parent.advance(*project, edit)?,
+                edit.owner,
+                None,
+            )
+            .await?;
         }
         Ok(())
     }
@@ -297,6 +315,7 @@ impl PgWorkRepository {
         parent: WorkParent,
         next: Record,
         actor: Uuid,
+        source: Option<ActivitySource>,
     ) -> DomainResult<()> {
         let changed = sqlx::query(sql::ADVANCE)
             .bind(next.updated_at().as_microsecond())
@@ -341,6 +360,7 @@ impl PgWorkRepository {
             .bind(next.revision())
             .bind(next.updated_at().as_microsecond())
             .bind(status_changed)
+            .bind(source.map(ActivitySource::as_str))
             .execute(&mut **tx)
             .await
             .map_err(activity_error)?;
@@ -352,6 +372,7 @@ impl PgWorkRepository {
         parent: WorkParent,
         edit: Edit,
         item: &WorkHeader,
+        source: Option<ActivitySource>,
     ) -> DomainResult<()> {
         let record = item.record();
         let changed = sqlx::query(sql::SAVE_RECORD)
@@ -391,6 +412,7 @@ impl PgWorkRepository {
             let entry = bind_item!(sqlx::query(Self::CHANGED), parent, item)
                 .bind(record.revision())
                 .bind(edit.at.as_microsecond())
+                .bind(source.map(ActivitySource::as_str))
                 .execute(&mut **tx)
                 .await
                 .map_err(activity_error)?;
@@ -485,7 +507,7 @@ impl WorkRepository for PgWorkRepository {
             .execute(&mut *tx)
             .await
             .map_err(activity_error)?;
-        Self::advance(&mut tx, parent, next, owner).await?;
+        Self::advance(&mut tx, parent, next, owner, None).await?;
         tx.index_work(parent, item).await?;
         tx.commit().await.map_err(write_error)
     }
@@ -548,7 +570,8 @@ impl WorkRepository for PgWorkRepository {
         };
         let record = Self::link_target(&mut tx, edit.owner, scope, Self::LOCK_LINK_TARGET).await?;
         let links = Self::load_links(&mut tx, edit.owner, edit.id).await?;
-        let revision = Self::apply_reference(&mut tx, scope, record, links, edit, change).await?;
+        let revision =
+            Self::apply_reference(&mut tx, scope, record, links, edit, change, None).await?;
         tx.commit().await.map_err(links::failed)?;
         Ok(revision)
     }
@@ -728,7 +751,7 @@ impl WorkRepository for PgWorkRepository {
             batch.apply(edit, &mut item)?;
             if item.record().revision() != edit.expected_revision {
                 validate_save(edit, item.record(), "work item")?;
-                Self::write_item(&mut tx, parent, edit, &item).await?;
+                Self::write_item(&mut tx, parent, edit, &item, None).await?;
                 if previous.changes_progress(item.status()) {
                     progress = Some(edit);
                 }
@@ -736,7 +759,14 @@ impl WorkRepository for PgWorkRepository {
             items.push(item);
         }
         if let Some(edit) = progress {
-            Self::advance(&mut tx, parent, parent.advance(project, edit)?, edit.owner).await?;
+            Self::advance(
+                &mut tx,
+                parent,
+                parent.advance(project, edit)?,
+                edit.owner,
+                None,
+            )
+            .await?;
         }
         tx.commit().await.map_err(write_error)?;
         Ok(items)
@@ -746,7 +776,7 @@ impl WorkRepository for PgWorkRepository {
         let record = item.record();
         validate_save(edit, record, "work item")?;
         let (mut tx, row) = self.begin(edit.owner, parent).await?;
-        Self::save_locked(&mut tx, parent, &row, edit, item).await?;
+        Self::save_locked(&mut tx, parent, &row, edit, item, None).await?;
         tx.commit().await.map_err(write_error)
     }
 }

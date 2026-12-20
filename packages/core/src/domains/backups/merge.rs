@@ -6,9 +6,10 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::{
-    AppLinks, Attachment, AttachmentScope, Dependency, DependencyId, FieldOption, FieldType,
-    FieldValue, Goal, Iteration, IterationSchedule, Label, LabelAssignment, Progress, ProjectField,
-    ProjectHeader, ProjectView, Record, TaskStatus, WipLane, WipLimit, WorkHeader, WorkParent,
+    ActivitySource, AppLinks, Attachment, AttachmentScope, Dependency, DependencyId, FieldOption,
+    FieldType, FieldValue, Goal, Iteration, IterationSchedule, Label, LabelAssignment, Progress,
+    ProjectField, ProjectHeader, ProjectView, Record, TaskStatus, WipLane, WipLimit, WorkHeader,
+    WorkParent,
 };
 
 pub struct BackupWipLimit {
@@ -47,6 +48,7 @@ pub struct BackupEvent {
     pub revision: i64,
     pub at: Timestamp,
     pub changes: Vec<&'static str>,
+    pub source: Option<ActivitySource>,
 }
 
 /// The child tables are scoped to a definition. Vector position is the
@@ -554,7 +556,8 @@ fn contains_time(parent: &Record, child: &Record) -> bool {
 
 impl BackupEvent {
     fn valid_changes(&self) -> bool {
-        !self.changes.is_empty()
+        (self.source.is_none() || matches!(self.kind, "project" | "task" | "subtask"))
+            && !self.changes.is_empty()
             && self.changes.iter().all(|&field| match field {
                 "deleted" => self.changes.len() == 1,
                 "title" | "description" => true,

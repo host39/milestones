@@ -1,7 +1,9 @@
 use axum::Json;
 use axum::extract::{Query, State, rejection::QueryRejection};
-use milestones_contracts::{ActivityActionDto, ActivityDto, ErrorResponse, ListResponse};
-use milestones_core::{Activity, ActivityAction, DomainError, PaginatedResult};
+use milestones_contracts::{
+    ActivityActionDto, ActivityDto, ActivitySourceDto, ErrorResponse, ListResponse,
+};
+use milestones_core::{Activity, ActivityAction, ActivitySource, DomainError, PaginatedResult};
 use milestones_middleware::{Caller, HttpError};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -24,6 +26,9 @@ fn response(page: PaginatedResult<Activity>) -> Json<ListResponse<ActivityDto>> 
         .map(|entry| ActivityDto {
             revision: entry.revision.to_string(),
             actor_user_id: entry.user_id.to_string(),
+            source: entry.source.map(|source| match source {
+                ActivitySource::Taskies => ActivitySourceDto::Taskies,
+            }),
             occurred_at: entry.occurred_at.to_string(),
             action: match entry.action {
                 ActivityAction::Created => ActivityActionDto::Created,

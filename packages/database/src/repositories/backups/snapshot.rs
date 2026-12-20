@@ -224,12 +224,12 @@ const COLLECTIONS: &[(&str, &str)] = &[
     ),
     (
         "activity",
-        r#"SELECT row_to_json(item)::text FROM (
+        r#"SELECT json_strip_nulls(row_to_json(item))::text FROM (
         SELECT record_id AS "recordId", kind, (revision-revision_base)::text AS revision, occurred_at AS "occurredAt",
           title, description, icon, color, sort_order AS "sortOrder", goal_link AS "goalLink",
           readme, start_date AS "startDate", end_date AS "endDate", archived, status, progress,
           views, deleted, priority, estimate, tracked_minutes AS "trackedMinutes", fields,
-          custom_fields AS "customFields", links
+          custom_fields AS "customFields", links, source
         FROM record_activity JOIN
             (SELECT owner_id,id AS record_id,revision_base FROM records WHERE owner_id=$1) offsets
             USING (owner_id,record_id)

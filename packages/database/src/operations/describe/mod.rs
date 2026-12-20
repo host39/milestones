@@ -186,6 +186,10 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
                 name: "remote_id",
                 reason: "Private peer record identity",
             },
+            OmittedColumn {
+                name: "taskies_sync_at",
+                reason: "Private peer sync timestamp",
+            },
         ],
     },
     TableDoc {

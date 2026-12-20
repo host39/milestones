@@ -280,7 +280,11 @@ fn valid_field(collection: &str, key: &str, value: &Value) -> bool {
             .is_some_and(|n| n > 0);
     }
     if collection == "activity" && key != "kind" {
-        return value.is_boolean();
+        return if key == "source" {
+            value == "taskies"
+        } else {
+            value.is_boolean()
+        };
     }
     match key {
         "name" if collection == "fieldIterations" => value.is_null() || value.is_string(),
@@ -373,15 +377,17 @@ impl State<'_> {
                 | "activity"
         );
         let common = if record { RECORD } else { &[] };
-        let optional_view_fields = if name == "views" {
+        let optional_fields = if name == "views" {
             ["tableGrouping", "tableColumnWidths"]
                 .iter()
                 .filter(|&&key| row.contains_key(key))
                 .count()
+        } else if name == "activity" {
+            usize::from(row.contains_key("source"))
         } else {
             0
         };
-        if row.len() != common.len() + keys.len() + optional_view_fields
+        if row.len() != common.len() + keys.len() + optional_fields
             || !common.iter().chain(keys).all(|key| row.contains_key(*key))
         {
             return None;

@@ -79,8 +79,8 @@ pub(crate) const LANE_ACTIVITY: &str =
      VALUES ($1, $2, 'task', $1, $3, $4, TRUE)";
 
 pub(crate) const PROGRESS_ACTIVITY: &str =
-    "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, progress, status)
-     VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7)";
+    "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, progress, status, source)
+     VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $8)";
 
 pub(crate) const SET_STATUS: &str =
     "UPDATE projects SET status = $1 WHERE owner_id = $2 AND id = $3";
@@ -190,8 +190,8 @@ impl PgWorkRepository {
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,", "$13::text::date", ",", "$14::text::date", ",$15)");
     pub(crate) const CHANGED: &'static str = concat!(
         "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at,
-            title, description, status, priority, estimate, tracked_minutes, sort_order, start_date, end_date)
-         SELECT owner_id, id, kind, $1, $15, $16,
+            source, title, description, status, priority, estimate, tracked_minutes, sort_order, start_date, end_date)
+         SELECT owner_id, id, kind, $1, $15, $16, $17,
                 title IS DISTINCT FROM $6, description IS DISTINCT FROM $7,
                 status IS DISTINCT FROM $8, priority IS DISTINCT FROM $9,
                 estimate_points IS DISTINCT FROM $10, tracked_minutes IS DISTINCT FROM $11,

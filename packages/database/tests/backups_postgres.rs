@@ -24,6 +24,7 @@ fn plan(owner: Uuid, ids: &[Uuid]) -> PreparedMerge {
         let record = Record::new(owner, Some(id), at).unwrap();
         draft.goals.push(Goal::new(record, "Calendar").unwrap());
         draft.history.push(BackupEvent {
+            source: None,
             id,
             kind: "goal",
             at,
@@ -145,6 +146,7 @@ async fn restored_tombstone_gets_one_local_position_without_live_content(
     draft.tombstones.push(BackupTombstone::Goal(record));
     for (revision, at, field) in [(1, start, "title"), (2, end, "deleted")] {
         draft.history.push(BackupEvent {
+            source: None,
             id,
             kind: "goal",
             at,

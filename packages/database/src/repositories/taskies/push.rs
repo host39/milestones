@@ -69,7 +69,13 @@ async fn apply(
     let edit = change
         .completion(&current)
         .map(PeerEdit::Status)
-        .or_else(|| change.title(&current).map(PeerEdit::Title));
+        .zip(change.completion_for.as_ref())
+        .or_else(|| {
+            change
+                .title(&current)
+                .map(PeerEdit::Title)
+                .zip(change.title_for.as_ref())
+        });
     let reference = (change.completion_for.is_none() && change.title_for.is_none())
         .then(|| change.change(&current))
         .flatten();
@@ -93,8 +99,8 @@ async fn apply(
     };
     if let Some((link, summary)) = recurrence {
         PgWorkRepository::apply_peer_recurrence(tx, owner, scope, link, summary).await?;
-    } else if let Some(edit) = edit {
-        PgWorkRepository::apply_peer_edit(tx, owner, scope, edit).await?;
+    } else if let Some((edit, link)) = edit {
+        PgWorkRepository::apply_peer_edit(tx, owner, scope, link, edit).await?;
     } else if let Some(delta) = reference {
         PgWorkRepository::apply_peer_reference(tx, owner, scope, links, delta).await?;
     } else {

@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use jiff::Timestamp;
 use milestones_core::{
-    Activity, ActivityAction, DomainError, DomainResult, PaginatedResult, PaginationOptions,
-    WorkParent,
+    Activity, ActivityAction, ActivitySource, DomainError, DomainResult, PaginatedResult,
+    PaginationOptions, WorkParent,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -18,7 +18,9 @@ const ACTIVITY_COUNT: &str = "SELECT
           AND EXISTS (
           SELECT 1 FROM deleted_work_scope d WHERE d.owner_id = $1 AND d.id = $2
             AND d.kind = $3 AND d.project_id = $4 AND d.parent_id IS NOT DISTINCT FROM $5)))";
-const ACTIVITY: &str = "SELECT revision, revision = (SELECT revision_base+1 FROM records WHERE owner_id=$1 AND id=$2) AS created, occurred_at, user_id, title, description, icon,
+const ACTIVITY: &str = "SELECT revision,
+    revision = (SELECT revision_base+1 FROM records WHERE owner_id=$1 AND id=$2) AS created,
+    occurred_at, user_id, source, title, description, icon,
     color, sort_order, goal_link, readme, start_date, end_date, archived, status, progress, views, deleted,
     priority, estimate, tracked_minutes, fields, custom_fields, links
     FROM record_activity WHERE owner_id = $1 AND record_id = $2 AND kind = $3
@@ -43,6 +45,7 @@ struct ActivityRow {
     created: bool,
     revision: i64,
     user_id: Uuid,
+    source: Option<String>,
     occurred_at: i64,
     title: bool,
     description: bool,
@@ -105,6 +108,16 @@ impl TryFrom<ActivityRow> for Activity {
         Ok(Self {
             revision: row.revision,
             user_id: row.user_id,
+            source: match row.source.as_deref() {
+                Some("taskies") => Some(ActivitySource::Taskies),
+                None => None,
+                Some(_) => {
+                    return Err(DomainError::internal(
+                        "database.activity.source.invalid",
+                        "Invalid activity source",
+                    ));
+                }
+            },
             occurred_at: Timestamp::from_microsecond(row.occurred_at)
                 .map_err(|err| DomainError::internal("database.activity.time.invalid", err))?,
             action,

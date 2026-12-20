@@ -5,12 +5,12 @@ use std::io::{Read, Seek};
 
 use jiff::civil::Date;
 use milestones_core::{
-    Attachment, AttachmentFields, AttachmentScope, BackupEvent, BackupField, BackupRank,
-    BackupTombstone, BackupWipLimit, Dependency, DependencyId, Estimate, FieldOption, Goal, Label,
-    LabelAssignment, LabelFields, LabelScope, MergeDraft, MergePlan, Presentation, Priority,
-    ProjectField, ProjectFields, ProjectHeader, ProjectStatus, ProjectView, Record, Schedule,
-    SortDirection, TaskDetails, TaskSort, TaskSortField, TaskStatus, ViewLayout, ViewSort,
-    WorkFields, WorkHeader, WorkParent, WorkScope,
+    ActivitySource, Attachment, AttachmentFields, AttachmentScope, BackupEvent, BackupField,
+    BackupRank, BackupTombstone, BackupWipLimit, Dependency, DependencyId, Estimate, FieldOption,
+    Goal, Label, LabelAssignment, LabelFields, LabelScope, MergeDraft, MergePlan, Presentation,
+    Priority, ProjectField, ProjectFields, ProjectHeader, ProjectStatus, ProjectView, Record,
+    Schedule, SortDirection, TaskDetails, TaskSort, TaskSortField, TaskStatus, ViewLayout,
+    ViewSort, WorkFields, WorkHeader, WorkParent, WorkScope,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -534,7 +534,13 @@ fn event(row: &Row) -> Option<BackupEvent> {
         .copied()
         .filter(|key| row[*key] == true)
         .collect();
+    let source = match row.get("source") {
+        Some(value) if value == "taskies" => Some(ActivitySource::Taskies),
+        None => None,
+        Some(_) => return None,
+    };
     Some(BackupEvent {
+        source,
         id: id(row["recordId"].as_str()?)?,
         kind,
         revision: number(&row["revision"])?,
