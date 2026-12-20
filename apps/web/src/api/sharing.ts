@@ -48,7 +48,11 @@ export async function listSharedTasks(
   offset: number,
   signal: AbortSignal
 ) {
-  const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  const query = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+    includeAssignees: "true",
+  });
   const response = await planningResponse(`/v1${sharedProjectPath(project)}/tasks?${query}`, {
     owner,
     signal,

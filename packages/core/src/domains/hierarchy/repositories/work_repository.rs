@@ -38,6 +38,18 @@ pub struct TaskComment {
     pub created_at: Timestamp,
 }
 
+#[derive(Clone, Copy)]
+pub struct AssignmentScope {
+    pub owner: Uuid,
+    pub project: Uuid,
+    pub task: Uuid,
+}
+
+pub struct TaskAssignment {
+    pub assignee: Option<Uuid>,
+    pub candidates: PaginatedResult<Uuid>,
+}
+
 /// Reads and writes are bound to one owner and one sibling set. A transaction locks
 /// the live project before its tasks and applies all derived revisions together.
 #[async_trait]
@@ -96,4 +108,15 @@ pub trait WorkRepository: Send + Sync {
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<TaskComment>>;
     async fn post_comment(&self, scope: CommentScope, comment: &TaskComment) -> DomainResult<()>;
+    async fn task_assignment(
+        &self,
+        scope: AssignmentScope,
+        page: PaginationOptions,
+    ) -> DomainResult<TaskAssignment>;
+    async fn require_assignee(&self, scope: AssignmentScope, assignee: Uuid) -> DomainResult<()>;
+    async fn set_assignee(
+        &self,
+        scope: AssignmentScope,
+        assignee: Option<Uuid>,
+    ) -> DomainResult<()>;
 }

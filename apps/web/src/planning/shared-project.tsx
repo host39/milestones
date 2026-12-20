@@ -229,6 +229,7 @@ function SharedTasks({
           {tasks.items.map((item) => (
             <li className="project-card" key={item.id}>
               <strong>{item.title}</strong>
+              {item.assigneeName && <span>Assigned to {item.assigneeName}</span>}
               <span>
                 {taskStatus[item.status]} · {taskPriority[item.priority]}
               </span>

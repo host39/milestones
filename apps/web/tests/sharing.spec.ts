@@ -451,3 +451,74 @@ test("discovers granted summaries from Home and clears revoked projects on refre
   await granted.click();
   await expect(page.getByRole("heading", { name: summary.title })).toBeVisible();
 });
+
+test("owner assigns and clears a member in the current task editor", async ({ page }) => {
+  await setupTable(page);
+  const member = { id: reader.id, displayName: "Morgan Park" };
+  let assignment: typeof member | null = null;
+  const writes: string[] = [];
+  const path = `/web/api/v1/projects/${ownedTask.projectId}/tasks/${ownedTask.id}/assignee`;
+  await page.route(
+    (url) => url.pathname === path,
+    (route) => {
+      const request = route.request();
+      expect(request.headers()["x-milestones-owner"]).toBe(owner.id);
+      if (request.method() === "GET") {
+        return route.fulfill({
+          json: { data: { assignee: assignment, candidates: { items: [member], total: 1 } } },
+        });
+      }
+      expect(request.headers()["x-milestones-csrf"]).toBe("1");
+      writes.push(request.method());
+      if (request.method() === "PUT") {
+        expect(request.postDataJSON()).toEqual({ assigneeId: member.id });
+        assignment = member;
+      } else {
+        expect(request.method()).toBe("DELETE");
+        assignment = null;
+      }
+      return route.fulfill({ status: 204 });
+    }
+  );
+  await page.goto(`${ownedProject}/${viewIds.table}`);
+  await page.getByRole("button", { name: ownedTask.title, exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Task Details" });
+  await editor.getByText("Assignee", { exact: true }).click();
+  const panel = editor.getByRole("region", { name: "Task assignment" });
+  await expect(panel.getByText("Unassigned", { exact: true })).toBeVisible();
+  expect(writes).toEqual([]);
+  await panel.getByRole("button", { name: "Assign to Morgan Park" }).press("Enter");
+  await expect(panel.getByText("Assigned to Morgan Park", { exact: true })).toBeVisible();
+  await panel.getByRole("button", { name: "Clear Assignee" }).click();
+  await expect(panel.getByText("Unassigned", { exact: true })).toBeVisible();
+  expect(writes).toEqual(["PUT", "DELETE"]);
+});
+
+test("shared task display requests assignee names and refreshes after revocation", async ({
+  page,
+}) => {
+  const name = "<img src=x>";
+  const task = {
+    id: ownedTask.id,
+    title: ownedTask.title,
+    status: "todo",
+    priority: "medium",
+    start: null,
+    end: null,
+  };
+  let assigned = true;
+  const path = `/web/api/v1/shared-projects/${project.id}`;
+  await page.route("**/web/api/auth/me", (route) => route.fulfill({ json: { data: reader } }));
+  await page.route(path, (route) => route.fulfill({ json: { data: summary } }));
+  await page.route(`${path}/tasks?*`, (route) => {
+    expect(new URL(route.request().url()).searchParams.get("includeAssignees")).toBe("true");
+    return route.fulfill(list([{ ...task, ...(assigned ? { assigneeName: name } : {}) }]));
+  });
+  await page.goto(sharedPath);
+  const text = page.getByText(`Assigned to ${name}`, { exact: true });
+  await expect(text).toBeVisible();
+  await expect(page.getByRole("region", { name: "Shared tasks" }).locator("img")).toHaveCount(0);
+  assigned = false;
+  await page.getByRole("button", { name: "Refresh Project" }).click();
+  await expect(text).toHaveCount(0);
+});

@@ -13,7 +13,8 @@ use crate::repositories::work::{parse_priority, parse_status as task_status};
 const SUMMARY_COLUMNS: &str = "SELECT p.id, p.title, p.short_description, p.status,
     to_char(p.start_date, 'YYYY-MM-DD') AS start_date,
     to_char(p.end_date, 'YYYY-MM-DD') AS end_date";
-const TASK_COLUMNS: &str = "SELECT w.id, w.title, w.status, w.priority, r.revision,
+const TASK_COLUMNS: &str =
+    "SELECT w.id, w.title, w.status, w.priority, r.revision, g.reader_id AS assignee,
     to_char(w.start_date, 'YYYY-MM-DD') AS start_date,
     to_char(w.due_date, 'YYYY-MM-DD') AS end_date";
 const LIVE_SHARES: &str = " FROM project_readers s
@@ -22,6 +23,9 @@ const LIVE_SHARES: &str = " FROM project_readers s
     WHERE r.deleted_at IS NULL AND NOT p.archived AND s.reader_id = ";
 const LIVE_TASKS: &str = " FROM work_items w
     JOIN records r ON r.owner_id = w.owner_id AND r.id = w.id AND r.kind = w.kind
+    LEFT JOIN task_assignees a ON a.owner_id = w.owner_id AND a.project_id = w.project_id AND a.task_id = w.id
+    LEFT JOIN project_readers g ON g.owner_id = a.owner_id AND g.project_id = a.project_id
+      AND g.reader_id = a.assignee_id AND g.read_tasks
     WHERE w.kind = 'task' AND w.parent_id IS NULL AND r.deleted_at IS NULL AND w.owner_id = ";
 
 fn shared_query(columns: &'static str, reader: Uuid) -> QueryBuilder<Postgres> {
@@ -76,6 +80,7 @@ struct SharedTaskRow {
     status: String,
     priority: String,
     revision: i64,
+    assignee: Option<Uuid>,
     start_date: Option<String>,
     end_date: Option<String>,
 }
@@ -114,6 +119,7 @@ impl TryFrom<SharedTaskRow> for SharedTask {
             title: row.title,
             status: task_status(&row.status)?,
             priority: parse_priority(&row.priority)?,
+            assignee: row.assignee,
             schedule: schedule(row.start_date, row.end_date)?,
         })
     }

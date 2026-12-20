@@ -29,6 +29,7 @@ pub struct SharedTask {
     pub status: TaskStatus,
     pub priority: Priority,
     pub schedule: Schedule,
+    pub assignee: Option<Uuid>,
 }
 
 pub struct VersionedSharedTask {
@@ -46,6 +47,7 @@ impl From<&WorkHeader> for VersionedSharedTask {
                 status: item.status(),
                 priority: fields.details.priority,
                 schedule: fields.details.schedule,
+                assignee: None,
             },
             revision: item.record().revision(),
         }

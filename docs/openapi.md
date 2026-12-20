@@ -41,6 +41,8 @@ Owners can grant task status and priority edits with `PUT /api/v1/projects/{proj
 
 Top-level tasks have a paginated `/comments` collection on the owned and shared task routes. Owners and writers can post plain text. Recipients with task access can read the thread. Comments stay in the live workspace. Replacing a workspace removes its current threads along with its tasks.
 
+Owners manage one assignee per top-level task through `GET`, `PUT` and `DELETE` on its `/assignee` route. Eligible assignees are active accounts with task access to the project. Revoking a grant clears that member’s assignments. Recipients can request a display name for each assigned task with `includeAssignees=true` on the shared task list. Assignments stay in the live workspace.
+
 ## Attachment Uploads and Previews
 
 For a single request, post one multipart `file` to the parent's attachment collection. To send a larger file in chunks, use that same route and field for each request.

@@ -2,6 +2,7 @@
 //! then the target. Hold these locks through the parent revision/status update.
 //! No mutation loads siblings.
 
+mod assignees;
 mod comments;
 mod create_peer;
 mod links;
@@ -14,10 +15,10 @@ use async_trait::async_trait;
 use jiff::Timestamp;
 use milestones_core::domains::taskies::PlanningEdit;
 use milestones_core::{
-    Activity, ActivitySource, AppLink, AppLinks, CommentScope, DomainError, DomainResult, Edit,
-    LinkChange, PaginatedResult, PaginationOptions, PlanningScope, Progress, Record,
-    SharedTaskChange, SharedTaskEdit, TaskBatch, TaskComment, TaskFilter, TaskStatus,
-    VersionedSharedTask, WorkHeader, WorkParent, WorkRepository, WorkScope, title_key,
+    Activity, ActivitySource, AppLink, AppLinks, AssignmentScope, CommentScope, DomainError,
+    DomainResult, Edit, LinkChange, PaginatedResult, PaginationOptions, PlanningScope, Progress,
+    Record, SharedTaskChange, SharedTaskEdit, TaskAssignment, TaskBatch, TaskComment, TaskFilter,
+    TaskStatus, VersionedSharedTask, WorkHeader, WorkParent, WorkRepository, WorkScope, title_key,
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
@@ -172,6 +173,49 @@ impl PgWorkRepository {
                     .ok_or_else(|| missing(parent))
             }
         }
+    }
+
+    async fn require_live_top_level_task(
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        project: Uuid,
+        task: Uuid,
+        allow_archived: bool,
+    ) -> DomainResult<()> {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT w.id FROM work_items w
+             JOIN records r ON r.owner_id = w.owner_id AND r.id = w.id AND r.kind = w.kind
+             JOIN projects p ON p.owner_id = w.owner_id AND p.id = w.project_id
+             JOIN records pr ON pr.owner_id = p.owner_id AND pr.id = p.id AND pr.kind = p.kind
+             WHERE w.owner_id = $1 AND w.project_id = $2 AND w.id = $3
+               AND w.kind = 'task' AND w.parent_id IS NULL AND r.deleted_at IS NULL
+               AND pr.deleted_at IS NULL AND ($4 OR NOT p.archived)",
+        )
+        .bind(owner)
+        .bind(project)
+        .bind(task)
+        .bind(allow_archived)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(write_error)?
+        .ok_or_else(|| DomainError::not_found("Task", task.to_string()))?;
+        Ok(())
+    }
+
+    async fn advance_owner_cursor(
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+    ) -> DomainResult<()> {
+        // Invalidate replacement previews for changes stored outside planning records.
+        sqlx::query(
+            "INSERT INTO owner_changes (owner_id, revision) VALUES ($1, 1)
+             ON CONFLICT (owner_id) DO UPDATE SET revision = owner_changes.revision + 1",
+        )
+        .bind(owner)
+        .execute(&mut **tx)
+        .await
+        .map_err(write_error)?;
+        Ok(())
     }
 
     async fn insert_created(
@@ -916,5 +960,25 @@ impl WorkRepository for PgWorkRepository {
 
     async fn post_comment(&self, scope: CommentScope, comment: &TaskComment) -> DomainResult<()> {
         self.insert_comment(scope, comment).await
+    }
+
+    async fn task_assignment(
+        &self,
+        scope: AssignmentScope,
+        page: PaginationOptions,
+    ) -> DomainResult<TaskAssignment> {
+        self.assignment_page(scope, page).await
+    }
+
+    async fn require_assignee(&self, scope: AssignmentScope, assignee: Uuid) -> DomainResult<()> {
+        self.check_assignee(scope, assignee).await
+    }
+
+    async fn set_assignee(
+        &self,
+        scope: AssignmentScope,
+        assignee: Option<Uuid>,
+    ) -> DomainResult<()> {
+        self.update_assignee(scope, assignee).await
     }
 }
