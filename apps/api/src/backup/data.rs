@@ -205,7 +205,7 @@ pub(super) const COLLECTIONS: &[(&str, &[&str])] = &[
 ];
 
 // Reject duplicate keys before collecting a row. Column widths are the only
-// nested object and have their own bounded visitor.
+// nested object and have their own bounded visitor. Table columns use a bounded string array.
 pub(super) struct Fields(pub(super) BTreeMap<String, Value>);
 
 impl<'de> Deserialize<'de> for Fields {
@@ -234,6 +234,9 @@ impl<'de> Visitor<'de> for Flat {
                 serde_json::Deserializer::from_str(raw)
                     .deserialize_map(ColumnWidths)
                     .map_err(A::Error::custom)?
+            } else if key == "tableColumns" && raw.len() <= 8192 {
+                let columns = serde_json::from_str::<Vec<String>>(raw).map_err(A::Error::custom)?;
+                Value::Array(columns.into_iter().map(Value::String).collect())
             } else {
                 if raw.starts_with(['[', '{']) {
                     return Err(A::Error::custom("invalid field"));
@@ -291,6 +294,7 @@ fn valid_field(collection: &str, key: &str, value: &Value) -> bool {
         "title" | "name" => value.as_str().is_some_and(|s| !s.trim().is_empty()),
         "archived" => value.is_boolean(),
         "tableColumnWidths" if collection == "views" => value.is_object(),
+        "tableColumns" if collection == "views" => value.is_array(),
         // Bound allocations before copying into AppLink. A 200-scalar ID can
         // occupy up to 800 UTF-8 bytes. Core checks the actual character count.
         "server" => value.as_str().is_some_and(|s| s.len() <= 2048),
@@ -378,7 +382,7 @@ impl State<'_> {
         );
         let common = if record { RECORD } else { &[] };
         let optional_fields = if name == "views" {
-            ["tableGrouping", "tableColumnWidths"]
+            ["tableGrouping", "tableColumnWidths", "tableColumns"]
                 .iter()
                 .filter(|&&key| row.contains_key(key))
                 .count()

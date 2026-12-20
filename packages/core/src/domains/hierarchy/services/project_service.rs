@@ -107,6 +107,14 @@ impl ProjectService {
             .ok_or_else(|| DomainError::not_found("Project", id.to_string()))
     }
 
+    pub async fn list_shared(
+        &self,
+        reader: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<SharedProject>> {
+        self.projects.list_shared(reader, page).await
+    }
+
     /// Check ownership before looking up a recipient in the account provider.
     pub async fn check_reader(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()> {
         let owned = self.get(owner, project).await?;

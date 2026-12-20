@@ -1,7 +1,7 @@
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::domains::taskies::{Fields, PullPage, PullRecord};
+use crate::domains::taskies::{Fields, PlanningField, PullPage, PullRecord};
 use crate::{AppLink, AppLinks, LinkApp, LinkChange, TaskStatus};
 
 pub const MAX_PUSH: usize = 20;
@@ -14,6 +14,7 @@ pub struct ReferencePush {
     pub data: Value,
     pub completion_for: Option<AppLink>,
     pub title_for: Option<AppLink>,
+    pub planning_for: Option<(AppLink, PlanningField)>,
 }
 
 impl ReferencePush {

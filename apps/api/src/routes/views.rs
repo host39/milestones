@@ -100,6 +100,7 @@ fn dto(view: &ProjectView) -> ViewDto {
             .collect(),
         board_column_field_id: view.board_column_field_id().map(|id| id.to_string()),
         table_column_widths: view.table_column_widths().clone(),
+        table_columns: view.table_columns().to_vec(),
         table_grouping: match view.table_grouping() {
             TableGrouping::None => TableGroupingDto::None,
             TableGrouping::Status => TableGroupingDto::Status,
@@ -350,6 +351,7 @@ async fn patch(
             .transpose()?,
         board_column_field_id: source_id("boardColumnFieldId", input.board_column_field_id)?,
         table_column_widths: input.table_column_widths,
+        table_columns: input.table_columns,
         table_grouping: input.table_grouping.map(|value| match value {
             TableGroupingDto::None => TableGrouping::None,
             TableGroupingDto::Status => TableGrouping::Status,
@@ -367,7 +369,7 @@ async fn patch(
     };
     let view = state
         .views
-        .change(ids.project_id, edit, ViewChange::Update(patch))
+        .change(ids.project_id, edit, ViewChange::update(patch))
         .await?;
     Ok(details(&view))
 }

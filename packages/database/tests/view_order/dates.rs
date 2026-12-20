@@ -19,7 +19,7 @@ fn range(task_id: Uuid, task_revision: i64) -> RoadmapEdit {
 }
 
 fn date_filter(source: String) -> ViewChange {
-    ViewChange::Update(ViewPatch {
+    ViewChange::update(ViewPatch {
         filter: Some(source),
         ..ViewPatch::default()
     })
@@ -215,7 +215,7 @@ impl Store {
             .change(
                 plan.project,
                 self.edit(plan.roadmap, revision),
-                ViewChange::Update(ViewPatch {
+                ViewChange::update(ViewPatch {
                     roadmap_start_field_id: Some(start),
                     roadmap_end_field_id: Some(end),
                     ..ViewPatch::default()

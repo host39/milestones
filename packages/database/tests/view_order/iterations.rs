@@ -157,7 +157,7 @@ impl Store {
             .change(
                 project,
                 self.edit(table, 1),
-                ViewChange::Update(ViewPatch {
+                ViewChange::update(ViewPatch {
                     filter: Some("iteration:@current,@previous".into()),
                     ..ViewPatch::default()
                 }),

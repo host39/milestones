@@ -9,12 +9,14 @@ function dateCell(date: string) {
 
 export function RoadmapSchedule<T extends TimelineTask>({
   tasks,
+  itemLabel,
   label,
   predecessors,
   dates,
   disabled,
 }: {
   tasks: T[];
+  itemLabel: string;
   label?: (task: T) => ReactNode;
   predecessors: (task: T) => string[];
   dates?: (task: T) => void;
@@ -34,7 +36,7 @@ export function RoadmapSchedule<T extends TimelineTask>({
             <caption className="sr-only">Roadmap Schedule</caption>
             <thead>
               <tr>
-                <th scope="col">Task</th>
+                <th scope="col">{itemLabel}</th>
                 <th scope="col">Start</th>
                 <th scope="col">Due</th>
                 <th scope="col">Status</th>

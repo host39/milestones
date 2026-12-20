@@ -154,3 +154,38 @@ test("opens only the signed-in shared summary and clears it after access ends", 
   await expect(page.getByRole("alert")).toHaveText("This shared project is unavailable.");
   expect(personal).toEqual([]);
 });
+
+test("discovers granted summaries from Home and clears revoked projects on refresh", async ({
+  page,
+}) => {
+  let allowed = true;
+  let reads = 0;
+  await page.route("**/web/api/auth/me", (route) => route.fulfill({ json: { data: reader } }));
+  await page.route("**/web/api/v1/**?*", (route) => route.fulfill(list([])));
+  await page.route("**/web/api/v1/changes/stream", (route) =>
+    route.fulfill({ contentType: "text/event-stream", body: "retry: 60000\n\n" })
+  );
+  await page.route("**/web/api/v1/shared-projects?*", (route) => {
+    expect(route.request().headers()["x-milestones-owner"]).toBe(reader.id);
+    reads++;
+    return route.fulfill(list(allowed ? [summary] : []));
+  });
+  await page.route(`**/web/api/v1/shared-projects/${project.id}`, (route) =>
+    route.fulfill({ json: { data: summary } })
+  );
+  await page.goto("/#/");
+  const disclosure = page.getByText("Shared With Me", { exact: true });
+  await expect(disclosure).toBeVisible();
+  expect(reads).toBe(0);
+  await disclosure.click();
+  const granted = page.getByRole("link", { name: summary.title });
+  await expect(granted).toHaveAttribute("href", sharedPath.slice(1));
+  allowed = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(granted).toHaveCount(0);
+  await expect(page.getByText("No shared projects on this page.")).toBeVisible();
+  allowed = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await granted.click();
+  await expect(page.getByRole("heading", { name: summary.title })).toBeVisible();
+});

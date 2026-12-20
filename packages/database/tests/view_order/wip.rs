@@ -63,7 +63,7 @@ impl Store {
         filter: ViewFilter,
     ) -> DomainResult<()> {
         let project = self.projects.get(self.owner, plan.project).await?;
-        let patch = ViewChange::Update(ViewPatch {
+        let patch = ViewChange::update(ViewPatch {
             board_swimlane: Some(BoardSwimlane::Priority),
             ..ViewPatch::default()
         });

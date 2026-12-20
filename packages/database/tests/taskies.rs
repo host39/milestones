@@ -164,6 +164,7 @@ async fn taskies_reference_writes_keep_exact_sequences_and_native_data(pool: PgP
         data,
         completion_for: None,
         title_for: None,
+        planning_for: None,
     };
 
     let foreign = repo
@@ -338,6 +339,7 @@ async fn taskies_completion_uses_exact_base_and_native_status_activity(pool: PgP
         data,
         completion_for: Some(reference.clone()),
         title_for: None,
+        planning_for: None,
     };
 
     let unauthorized_reference = repo
@@ -491,6 +493,7 @@ async fn taskies_recurrence_keeps_one_correctable_summary(pool: PgPool) -> TestR
             data,
             completion_for: Some(link.clone()),
             title_for: None,
+            planning_for: None,
         }
     };
     let first = repo
@@ -591,6 +594,7 @@ async fn taskies_paired_title_keeps_other_milestones_fields(pool: PgPool) -> Tes
             base: Some(row.sequence),
             data,
             completion_for: None,
+            planning_for: None,
             title_for: Some(
                 AppLink::new(
                     LinkApp::Taskies,
@@ -745,5 +749,180 @@ async fn taskies_paired_create_replays_only_the_original_live_task(pool: PgPool)
     );
     let deleted = repo.pull_task(owner, 0, id).await?;
     assert!(deleted.records[0].fields.is_none());
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn taskies_paired_planning_only_changes_lossless_fields_on_the_exact_base(
+    pool: PgPool,
+) -> TestResult {
+    use milestones_core::domains::taskies::{PlanningField, ReferencePush, Rejected};
+    use milestones_core::{AppLink, LinkApp};
+    use serde_json::json;
+
+    let (owner, other) = owners(&pool).await?;
+    let project = record(&pool, owner, "project").await?;
+    query("INSERT INTO projects (owner_id, id, title) VALUES ($1, $2, 'Fitness')")
+        .bind(owner)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    let task = record(&pool, owner, "task").await?;
+    let low = record(&pool, owner, "task").await?;
+    query("INSERT INTO work_items (owner_id, id, project_id, kind, title, title_key, description, priority, estimate_points)
+           VALUES ($1, $2, $3, 'task', 'Cycle', 'cycle', 'Keep', 'high', 8),
+                  ($1, $4, $3, 'task', 'Walk', 'walk', 'Keep', 'low', 3)")
+        .bind(owner).bind(task).bind(project).bind(low).execute(&pool).await?;
+    query("INSERT INTO work_links (owner_id, project_id, work_id, kind, position, app, server, remote_id)
+           VALUES ($1, $2, $3, 'task', 0, 'taskies', 'https://tasks.example.org', 'exercise'),
+                  ($1, $2, $4, 'task', 0, 'taskies', 'https://tasks.example.org', 'exercise')")
+        .bind(owner).bind(project).bind(task).bind(low).execute(&pool).await?;
+    let repo = PgTaskiesPull::new(pool.clone());
+    let reference = AppLink::new(
+        LinkApp::Taskies,
+        "https://tasks.example.org".into(),
+        "exercise".into(),
+    )?;
+    let change = |id: Uuid, base, data, field| ReferencePush {
+        kind: "tasks".into(),
+        id: id.to_string(),
+        base: Some(base),
+        data,
+        title_for: None,
+        completion_for: None,
+        planning_for: Some((reference.clone(), field)),
+    };
+    let initial = repo.pull_task(owner, 0, task).await?;
+    let row = &initial.records[0];
+    let mut desired = row.data().expect("task projection");
+    desired["start"] = json!({"date": "2026-12-20", "time": null});
+    desired["due"] = json!({"date": "2026-12-26", "time": null});
+    let dated = repo
+        .push_references(
+            owner,
+            0,
+            vec![change(
+                task,
+                row.sequence,
+                desired.clone(),
+                PlanningField::Schedule,
+            )],
+            Some(task),
+        )
+        .await?;
+    assert_eq!(dated.accepted.len(), 1);
+    let stale = repo
+        .push_references(
+            owner,
+            0,
+            vec![change(task, row.sequence, desired, PlanningField::Schedule)],
+            Some(task),
+        )
+        .await?;
+    assert!(matches!(stale.rejected.as_slice(), [Rejected::Conflict(_)]));
+    let current = repo.pull_task(owner, 0, task).await?;
+    let row = &current.records[0];
+    let snapshot = row.data().expect("dated task");
+    let mut timed = snapshot.clone();
+    timed["due"] = json!({"date": "2026-12-27", "time": "09:00:00"});
+    let refused = repo
+        .push_references(
+            owner,
+            0,
+            vec![change(task, row.sequence, timed, PlanningField::Schedule)],
+            Some(task),
+        )
+        .await?;
+    assert!(matches!(
+        refused.rejected.as_slice(),
+        [Rejected::Invalid { .. }]
+    ));
+    let mut priority = snapshot.clone();
+    priority["priority"] = json!(1);
+    let mut unrelated = priority.clone();
+    unrelated["notes"] = json!("Replace");
+    let refused = repo
+        .push_references(
+            owner,
+            0,
+            vec![change(
+                task,
+                row.sequence,
+                unrelated,
+                PlanningField::Priority,
+            )],
+            Some(task),
+        )
+        .await?;
+    assert!(matches!(
+        refused.rejected.as_slice(),
+        [Rejected::Invalid { .. }]
+    ));
+    let foreign = repo
+        .push_references(
+            other,
+            0,
+            vec![change(
+                task,
+                row.sequence,
+                priority.clone(),
+                PlanningField::Priority,
+            )],
+            Some(task),
+        )
+        .await?;
+    assert!(foreign.accepted.is_empty());
+    let changed = repo
+        .push_references(
+            owner,
+            0,
+            vec![change(
+                task,
+                row.sequence,
+                priority,
+                PlanningField::Priority,
+            )],
+            Some(task),
+        )
+        .await?;
+    assert_eq!(changed.accepted.len(), 1);
+    let data = repo.pull_task(owner, 0, task).await?.records[0]
+        .data()
+        .expect("changed task");
+    assert_eq!(data["start"], snapshot["start"]);
+    assert_eq!(data["due"], snapshot["due"]);
+    assert_eq!(data["priority"], 1);
+    assert_eq!(data["notes"], "Keep");
+    let estimate = sqlx::query_scalar::<_, f64>(
+        "SELECT estimate_points FROM work_items WHERE owner_id = $1 AND id = $2",
+    )
+    .bind(owner)
+    .bind(task)
+    .fetch_one(&pool)
+    .await?;
+    assert!((estimate - 8.0).abs() < f64::EPSILON);
+
+    let original_low = repo.pull_task(owner, 0, low).await?;
+    let row = &original_low.records[0];
+    let mut priority = row.data().expect("low task");
+    priority["priority"] = json!(2);
+    let refused = repo
+        .push_references(
+            owner,
+            0,
+            vec![change(low, row.sequence, priority, PlanningField::Priority)],
+            Some(low),
+        )
+        .await?;
+    assert!(matches!(
+        refused.rejected.as_slice(),
+        [Rejected::Invalid { .. }]
+    ));
+    let sources = sqlx::query_scalar::<_, String>(
+        "SELECT source FROM record_activity WHERE owner_id = $1 AND record_id = $2 ORDER BY revision",
+    )
+    .bind(owner).bind(task).fetch_all(&pool).await?;
+    assert_eq!(sources, ["taskies", "taskies"]);
     Ok(())
 }

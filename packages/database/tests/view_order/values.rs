@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::{Plan, Store, movement};
 
 fn visible(ids: &[Uuid]) -> ViewChange {
-    ViewChange::Update(ViewPatch {
+    ViewChange::update(ViewPatch {
         visible_field_ids: Some(ids.to_vec()),
         ..ViewPatch::default()
     })
@@ -239,7 +239,7 @@ impl Store {
             .change(
                 plan.project,
                 self.edit(plan.board, 2),
-                ViewChange::Update(ViewPatch {
+                ViewChange::update(ViewPatch {
                     layout: Some(ViewLayout::Roadmap),
                     ..ViewPatch::default()
                 }),
@@ -251,7 +251,7 @@ impl Store {
                 .change(
                     plan.project,
                     self.edit(plan.roadmap, 1),
-                    ViewChange::Update(ViewPatch {
+                    ViewChange::update(ViewPatch {
                         layout: Some(ViewLayout::Table),
                         visible_field_ids: Some(vec![field]),
                         ..ViewPatch::default()
@@ -296,7 +296,7 @@ impl Store {
             .change(
                 plan.project,
                 self.edit(plan.board, 1),
-                ViewChange::Update(ViewPatch {
+                ViewChange::update(ViewPatch {
                     filter: Some("is:done".into()),
                     board_column_field_id: Some(Some(source)),
                     visible_field_ids: Some(vec![text]),

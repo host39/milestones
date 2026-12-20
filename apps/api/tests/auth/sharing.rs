@@ -40,10 +40,16 @@ async fn project_summary_access_is_scoped_to_an_active_grant(pool: DbPool) {
     let grant = format!("{project}/readers/{reader_id}");
     let other_grant = format!("{project}/readers/{other_id}");
     let shared = format!("/api/v1/shared-projects/{id}");
+    let shared_list = "/api/v1/shared-projects";
 
     let signed_out = read(&router, &shared, None).await;
     unauthorized(&signed_out);
     assert_eq!(signed_out.headers[CACHE_CONTROL], "private, no-store");
+    unauthorized(&read(&router, shared_list, None).await);
+    assert_eq!(
+        reader.get(shared_list).await.body,
+        json!({"items":[],"total":0})
+    );
     not_shared(&reader, &shared).await;
     failure(
         &outsider.write("PUT", &grant, None, Value::Null).await,
@@ -63,6 +69,19 @@ async fn project_summary_access_is_scoped_to_an_active_grant(pool: DbPool) {
         summary.body["data"],
         json!({"id":id,"title":"Launch","description":"Public update","status":"open","start":null,"end":null}),
     );
+    let listed = reader.get(shared_list).await;
+    assert_eq!(listed.status, StatusCode::OK);
+    assert_eq!(listed.headers[CACHE_CONTROL], "private, no-store");
+    assert_eq!(
+        listed.body,
+        json!({"items":[summary.body["data"]],"total":1})
+    );
+    let next = reader.get(&format!("{shared_list}?limit=1&offset=1")).await;
+    assert_eq!(next.body, json!({"items":[],"total":1}));
+    assert_eq!(
+        outsider.get(shared_list).await.body,
+        json!({"items":[],"total":0})
+    );
     not_shared(&outsider, &shared).await;
     hidden(&reader, project).await;
 
@@ -72,6 +91,10 @@ async fn project_summary_access_is_scoped_to_an_active_grant(pool: DbPool) {
         .await;
     assert_eq!(archived.status, StatusCode::OK);
     not_shared(&reader, &shared).await;
+    assert_eq!(
+        reader.get(shared_list).await.body,
+        json!({"items":[],"total":0})
+    );
     for _ in 0..2 {
         assert_eq!(
             owner
@@ -91,6 +114,10 @@ async fn project_summary_access_is_scoped_to_an_active_grant(pool: DbPool) {
         .await;
     assert_eq!(restored.status, StatusCode::OK);
     not_shared(&reader, &shared).await;
+    assert_eq!(
+        reader.get(shared_list).await.body,
+        json!({"items":[],"total":0})
+    );
     assert_eq!(
         owner.write("PUT", &grant, None, Value::Null).await.status,
         StatusCode::NO_CONTENT,

@@ -39,6 +39,11 @@ pub trait ProjectRepository: Send + Sync {
     ) -> DomainResult<()>;
     async fn get(&self, owner: Uuid, id: Uuid) -> DomainResult<Option<ProjectHeader>>;
     async fn shared(&self, reader: Uuid, id: Uuid) -> DomainResult<Option<SharedProject>>;
+    async fn list_shared(
+        &self,
+        reader: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<SharedProject>>;
     async fn grant_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()>;
     async fn revoke_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()>;
     async fn activity(

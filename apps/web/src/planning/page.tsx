@@ -22,6 +22,7 @@ import { OpenTasks } from "@web/planning/open-tasks";
 import { ProjectViews } from "@web/planning/project-views";
 import { PlanningSearch } from "@web/planning/search";
 import { ProjectShareAction } from "@web/planning/share-project";
+import { SharedProjectList } from "@web/planning/shared-project-list";
 import { type TaskEdit, TaskEditor } from "@web/planning/task-editor";
 import { TaskPermalink } from "@web/planning/task-permalink";
 import { planningProjectUrl } from "@web/planning/view-path";
@@ -439,6 +440,14 @@ function Page({
           </header>
           <Projects {...tree} />
         </section>
+        {home && (
+          <SharedProjectList
+            key={account.id}
+            owner={account.id}
+            ready={connection.phase === "verified"}
+            expire={expire}
+          />
+        )}
       </>
     );
   }

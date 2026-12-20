@@ -484,14 +484,19 @@ const boardSwimlane = z.enum(["none", "priority"]);
 const tableGrouping = z.enum(["none", "status", "priority"]);
 export const TABLE_COLUMN_MIN_WIDTH = 88;
 export const TABLE_COLUMN_MAX_WIDTH = 960;
+const tableColumnKey = z.union([
+  z.enum(["title", "priority", "status", "due"]),
+  z.uuidv7().refine((id) => id === id.toLowerCase()),
+]);
+const tableColumns = z
+  .array(tableColumnKey)
+  .max(104)
+  .refine(
+    (columns) =>
+      !columns.length || (columns.includes("title") && new Set(columns).size === columns.length)
+  );
 const tableColumnWidths = z
-  .record(
-    z.union([
-      z.enum(["title", "priority", "status", "due"]),
-      z.uuidv7().refine((id) => id === id.toLowerCase()),
-    ]),
-    z.int().min(TABLE_COLUMN_MIN_WIDTH).max(TABLE_COLUMN_MAX_WIDTH)
-  )
+  .record(tableColumnKey, z.int().min(TABLE_COLUMN_MIN_WIDTH).max(TABLE_COLUMN_MAX_WIDTH))
   .refine((widths) => Object.keys(widths).length <= 104);
 const layout = z.enum(["table", "board", "roadmap"]);
 const taskSort = z
@@ -515,19 +520,24 @@ const visibleFieldIds = z
   .max(100)
   .refine((ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length);
 
-export const viewSchema = viewFields.extend({
-  visibleFieldIds: visibleFieldIds.refine((ids) =>
-    ids.every((id, index) => !index || ids[index - 1] < id)
-  ),
-  ...record,
-  projectId: z.uuidv7(),
-  boardColumnFieldId: z.uuidv7().nullable(),
-  boardSwimlane,
-  tableGrouping,
-  tableColumnWidths,
-  roadmapStartFieldId: z.uuidv7().nullable(),
-  roadmapEndFieldId: z.uuidv7().nullable(),
-}) satisfies z.ZodType<ViewDto>;
+export const viewSchema = viewFields
+  .extend({
+    visibleFieldIds: visibleFieldIds.refine((ids) =>
+      ids.every((id, index) => !index || ids[index - 1] < id)
+    ),
+    ...record,
+    projectId: z.uuidv7(),
+    boardColumnFieldId: z.uuidv7().nullable(),
+    boardSwimlane,
+    tableGrouping,
+    tableColumnWidths,
+    tableColumns,
+    roadmapStartFieldId: z.uuidv7().nullable(),
+    roadmapEndFieldId: z.uuidv7().nullable(),
+  })
+  .refine(
+    (view) => view.layout === "table" || !view.tableColumns.length
+  ) satisfies z.ZodType<ViewDto>;
 
 export const createViewRequestSchema = viewFields.partial({
   filter: true,
@@ -542,6 +552,7 @@ export const patchViewRequestSchema = viewFields
     boardSwimlane,
     tableGrouping,
     tableColumnWidths,
+    tableColumns,
     roadmapStartFieldId: z.uuidv7().nullable(),
     roadmapEndFieldId: z.uuidv7().nullable(),
   })
@@ -552,7 +563,7 @@ export const patchViewRequestSchema = viewFields
     (patch) =>
       !patch.layout ||
       patch.layout === "table" ||
-      !Object.keys(patch.tableColumnWidths ?? {}).length
+      (!Object.keys(patch.tableColumnWidths ?? {}).length && !patch.tableColumns?.length)
   ) satisfies z.ZodType<PatchViewRequest>;
 
 const projectFields = presentation.extend({

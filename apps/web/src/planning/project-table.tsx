@@ -1,5 +1,6 @@
-import type { FieldDto, TaskDto, ViewDto } from "@milestones/contracts";
+import type { NumberStatsDto, TaskDto, ViewDto } from "@milestones/contracts";
 import type { AggregateGrouping } from "@web/api/planning";
+import { formatSummaryNumber } from "@web/planning/aggregate-display";
 import type { TaskGroup } from "@web/planning/create";
 import type { usePlanning } from "@web/planning/data";
 import {
@@ -12,6 +13,7 @@ import { SubtaskRows, useSubtaskRows } from "@web/planning/subtasks";
 import { tableColumns, useTableWidths } from "@web/planning/table-column-widths";
 import { type BulkAccess, TaskBulkEditor, useTaskSelection } from "@web/planning/task-bulk-editor";
 import { type MoveSource, type OrderProps, useTaskOrder } from "@web/planning/task-order";
+import type { TableSummary } from "@web/planning/view-summary";
 import { ViewFieldValue, type ViewValues } from "@web/planning/view-values";
 import { Progress, StatusPill } from "@web/workspace/controls";
 import { formatDate } from "@web/workspace/model";
@@ -36,8 +38,42 @@ function groupTasks(tasks: TaskDto[], field: AggregateGrouping) {
   }
   return labels.flatMap((title) => {
     const items = groups.get(title);
-    return items ? [{ title, items }] : [];
+    return items ? [{ title, items, key: items[0][field] }] : [];
   });
+}
+
+type RowColumn = { id: string; span?: number };
+
+function unloadedColumns(columns: readonly RowColumn[], customFields: readonly string[]) {
+  const cells: RowColumn[] = [];
+  for (const { id } of columns) {
+    if (!customFields.includes(id)) {
+      cells.push({ id });
+      continue;
+    }
+    // Keep the grid aligned without mounting every custom cell on unloaded rows.
+    const previous = cells.at(-1);
+    if (previous?.span) previous.span++;
+    else cells.push({ id, span: 1 });
+  }
+  return cells;
+}
+
+function renderCells(
+  columns: readonly RowColumn[],
+  unloaded: readonly RowColumn[],
+  hasValues: boolean,
+  value: (id: string) => ReactNode
+) {
+  return (hasValues ? columns : unloaded).map(({ id, span }) => (
+    <Fragment key={id}>
+      {span ? (
+        <span className="view-field-value" data-unset style={{ gridColumn: `span ${span}` }} />
+      ) : (
+        value(id)
+      )}
+    </Fragment>
+  ));
 }
 
 type Props = Omit<OrderProps, "refresh"> &
@@ -47,6 +83,8 @@ type Props = Omit<OrderProps, "refresh"> &
     owner: string;
     expire: () => void;
     addTask: (group?: TaskGroup) => void;
+    grouping: ReturnType<typeof useTableGrouping>;
+    summary?: TableSummary;
     saveWidths: ReturnType<typeof usePlanning>["saveWidths"];
   };
 
@@ -70,13 +108,18 @@ function targetAt(
 export function ProjectTable(props: Props) {
   const { tasks, view, edit, disabled, archived, filtered, inline, projection } = props;
   const { fields, values, watch } = projection;
-  const columns = tableColumns(fields ?? view.visibleFieldIds.map((id) => ({ id, title: "" })));
+  const columns = tableColumns(
+    fields ?? view.visibleFieldIds.map((id) => ({ id, title: "" })),
+    view.tableColumns
+  );
+  const unloaded = unloadedColumns(columns, view.visibleFieldIds);
+  const fieldPositions = new Map(fields?.map((field, index) => [field.id, { field, index }]));
   const { busy, move, notice } = useTaskOrder(props);
   const table = useRef<HTMLElement>(null);
   const [preview, setPreview] = useState<Preview>();
   const [menu, setMenu] = useState<string>();
   const [expanded, setExpanded] = useState<string>();
-  const { groupBy, updateGroup } = useGrouping(view.tableGrouping);
+  const { groupBy, updateGroup } = props.grouping;
   const locked = Boolean(preview ?? inline.session ?? busy);
   const selection = useTaskSelection(props, locked);
   const selecting = selection.active;
@@ -150,6 +193,54 @@ export function ProjectTable(props: Props) {
   function renderTask(task: TaskDto, index: number, disclosure: ReactNode) {
     const check = selection.check(task);
     const row = values?.get(task.id);
+    const title = (
+      <div className="task-cell">
+        {check && (
+          <label className="task-check">
+            <input type="checkbox" aria-label={`Select ${task.title}`} {...check} />
+          </label>
+        )}
+        {rowGrip(task, index)}
+        {!editable ? (
+          <strong>{task.title}</strong>
+        ) : (
+          <button
+            type="button"
+            className="task-name"
+            aria-haspopup="dialog"
+            disabled={disabled}
+            onClick={() => edit({ initial: task })}
+          >
+            {task.title}
+          </button>
+        )}
+        {moving && menu === task.id && <RowMoves index={index} total={tasks.length} step={step} />}
+        <InlineFieldButton task={task} editor={inline} disabled={busy} hidden={!editable} />
+        {disclosure}
+      </div>
+    );
+
+    function cell(column: string) {
+      switch (column) {
+        case "title":
+          return title;
+        case "priority":
+          return <small className="capitalize table-priority">{task.priority}</small>;
+        case "status":
+          return <StatusPill status={taskStatus[task.status]} />;
+        case "due":
+          return <small className="table-due">{formatDate(task.end ?? "")}</small>;
+        default: {
+          const slot = fieldPositions.get(column);
+          return row && slot ? (
+            <ViewFieldValue field={slot.field} value={row[slot.index]} />
+          ) : (
+            <span className="view-field-value" data-unset />
+          );
+        }
+      }
+    }
+
     return (
       <div
         className="dashboard-row"
@@ -161,36 +252,7 @@ export function ProjectTable(props: Props) {
         data-before={target?.before === task.id}
         data-after={Boolean(target && !target.before && index === tasks.length - 1)}
       >
-        <div className="task-cell">
-          {check && (
-            <label className="task-check">
-              <input type="checkbox" aria-label={`Select ${task.title}`} {...check} />
-            </label>
-          )}
-          {rowGrip(task, index)}
-          {!editable ? (
-            <strong>{task.title}</strong>
-          ) : (
-            <button
-              type="button"
-              className="task-name"
-              aria-haspopup="dialog"
-              disabled={disabled}
-              onClick={() => edit({ initial: task })}
-            >
-              {task.title}
-            </button>
-          )}
-          {moving && menu === task.id && (
-            <RowMoves index={index} total={tasks.length} step={step} />
-          )}
-          <InlineFieldButton task={task} editor={inline} disabled={busy} hidden={!editable} />
-          {disclosure}
-        </div>
-        <small className="capitalize">{task.priority}</small>
-        <StatusPill status={taskStatus[task.status]} />
-        <small>{formatDate(task.end ?? "")}</small>
-        {fieldCells(fields, row)}
+        {renderCells(columns, unloaded, Boolean(row), cell)}
         {inline.session?.task.id === task.id && <InlineFieldEditor editor={inline} />}
       </div>
     );
@@ -277,10 +339,14 @@ export function ProjectTable(props: Props) {
             selecting={selecting}
             editing={inline.session?.task.id}
             creation={creation}
+            summary={props.summary}
             renderRow={renderRow}
           />
         ) : (
           tasks.map(renderRow)
+        )}
+        {props.summary && (
+          <TableSum summary={props.summary} stats={props.summary.overall} overall />
         )}
       </section>
       <EmptyTable count={tasks.length} filtered={filtered} />
@@ -336,7 +402,7 @@ function TableSubtasks({ id, parent, props }: { id: string; parent: TaskDto; pro
   );
 }
 
-function useGrouping(saved: ViewDto["tableGrouping"]) {
+export function useTableGrouping(saved: ViewDto["tableGrouping"] = "none") {
   const [search, setSearch] = useSearchParams();
   const group = (value: string | null): AggregateGrouping | undefined =>
     value === "status" || value === "priority" ? value : undefined;
@@ -360,6 +426,7 @@ function TaskGroups({
   selecting,
   editing,
   creation,
+  summary,
   renderRow,
 }: {
   tasks: TaskDto[];
@@ -367,10 +434,12 @@ function TaskGroups({
   selecting: boolean;
   editing?: string;
   creation: TaskCreation;
+  summary?: TableSummary;
   renderRow: (task: TaskDto, index: number) => ReactNode;
 }) {
   const [collapsed, setCollapsed] = useState<string[]>([]);
-  return groupTasks(tasks, field).map(({ title, items }) => {
+  return groupTasks(tasks, field).map(({ title, items, key }) => {
+    const stats = summary?.groups.get(key);
     const expanded =
       selecting || !collapsed.includes(title) || items.some((task) => task.id === editing);
     return (
@@ -412,17 +481,32 @@ function TaskGroups({
             </button>
           )}
         </div>
+        {summary && stats && <TableSum summary={summary} stats={stats} />}
         {expanded && items.map(renderRow)}
       </Fragment>
     );
   });
 }
 
-function fieldCells(fields?: FieldDto[], values?: (string | null)[]) {
-  if (!values) return null;
-  return fields?.map((field, index) => (
-    <ViewFieldValue key={field.id} field={field} value={values[index]} />
-  ));
+function TableSum({
+  summary,
+  stats,
+  overall,
+}: {
+  summary: TableSummary;
+  stats: NumberStatsDto;
+  overall?: boolean;
+}) {
+  const value = stats.valueCount ? formatSummaryNumber(stats.sum) : "No values";
+  return (
+    <div className="table-sum" data-overall={overall || undefined}>
+      <span>{overall ? `Total ${summary.title}` : `${summary.title} Sum`}</span>
+      <strong>
+        {value}
+        {stats.valueCount > 0 && summary.unit && ` ${summary.unit}`}
+      </strong>
+    </div>
+  );
 }
 
 function TableTools({

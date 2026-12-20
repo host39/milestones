@@ -6,10 +6,12 @@ import type { ViewLayoutDto } from "./ViewLayoutDto";
 
 /**
  * Set visibleFieldIds for a Table or Board. Omit to preserve, [] to clear. Moving to a Roadmap clears it.
+ * Set tableColumns for Table column order and built-in visibility. Omit to keep it or send [] for defaults.
+ * Moving away from Table clears tableColumns. Set visibleFieldIds separately for custom column visibility.
  * On a Board, select a single-select or iteration field with boardColumnFieldId.
  * Omit it to keep the selection or send null to use Status. Changing layout away from Board clears it.
  * Use boardSwimlane to group a Board by priority or select none. Leaving Board clears grouping.
  * On a Roadmap, select Date fields with roadmapStartFieldId and roadmapEndFieldId.
  * Omit either to keep it or send null to use its built-in date. Leaving Roadmap clears both.
  */
-export type PatchViewRequest = { visibleFieldIds?: Array<string>, boardColumnFieldId?: string | null | null, boardSwimlane?: BoardSwimlaneDto, tableGrouping?: TableGroupingDto, tableColumnWidths?: { [key in string]: number }, roadmapStartFieldId?: string | null | null, roadmapEndFieldId?: string | null | null, title?: string, layout?: ViewLayoutDto, filter?: string, sort?: Array<TaskSortDto>, order?: number, };
+export type PatchViewRequest = { visibleFieldIds?: Array<string>, boardColumnFieldId?: string | null | null, boardSwimlane?: BoardSwimlaneDto, tableGrouping?: TableGroupingDto, tableColumnWidths?: { [key in string]: number }, tableColumns?: Array<string>, roadmapStartFieldId?: string | null | null, roadmapEndFieldId?: string | null | null, title?: string, layout?: ViewLayoutDto, filter?: string, sort?: Array<TaskSortDto>, order?: number, };

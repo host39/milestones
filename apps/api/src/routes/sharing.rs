@@ -1,8 +1,9 @@
-use axum::extract::State;
+use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::http::StatusCode;
 use axum::middleware::from_fn;
 use axum::{Extension, Json};
-use milestones_contracts::{DetailsResponse, ErrorResponse, SharedProjectDto};
+use milestones_contracts::{DetailsResponse, ErrorResponse, ListResponse, SharedProjectDto};
+use milestones_core::{DomainError, SharedProject};
 use milestones_middleware::{Caller, HttpError, ShareRecipients};
 use rsauth::RsAuth;
 use utoipa_axum::router::OpenApiRouter;
@@ -10,15 +11,57 @@ use utoipa_axum::routes;
 
 use crate::config::AppState;
 use crate::routes::check_expected_owner;
-use crate::routes::input::{ReaderIds, ResourceId};
+use crate::routes::input::{Page, ReaderIds, ResourceId};
 use crate::routes::projects::status_dto;
 
 pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
+        .routes(routes!(list_shared))
         .routes(routes!(shared))
         .routes(routes!(grant_read, revoke_read))
         .route_layer(Extension(ShareRecipients::new(auth)))
         .route_layer(from_fn(check_expected_owner))
+}
+
+fn summary(project: SharedProject) -> SharedProjectDto {
+    SharedProjectDto {
+        id: project.id.to_string(),
+        title: project.title,
+        description: project.description,
+        status: status_dto(project.status),
+        start: project.schedule.start().map(|day| day.to_string()),
+        end: project.schedule.end().map(|day| day.to_string()),
+    }
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/shared-projects", tag = "projects",
+    operation_id = "listSharedProjects",
+    security(("bearerAuth" = [])),
+    params(Page),
+    responses(
+        (status = 200, description = "Active project summaries shared with the caller", body = ListResponse<SharedProjectDto>),
+        (status = 400, description = "Invalid pagination", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn list_shared(
+    State(state): State<AppState>,
+    caller: Caller,
+    page: Result<Query<Page>, QueryRejection>,
+) -> Result<Json<ListResponse<SharedProjectDto>>, HttpError> {
+    let Query(page) = page.map_err(|_| DomainError::validation("Enter valid pagination."))?;
+    let result = state
+        .projects
+        .list_shared(caller.user_id, page.options()?)
+        .await?;
+    Ok(Json(ListResponse {
+        items: result.items.into_iter().map(summary).collect(),
+        total: result.total,
+    }))
 }
 
 #[utoipa::path(
@@ -43,14 +86,7 @@ async fn shared(
 ) -> Result<Json<DetailsResponse<SharedProjectDto>>, HttpError> {
     let project = state.projects.shared(caller.user_id, project).await?;
     Ok(Json(DetailsResponse {
-        data: SharedProjectDto {
-            id: project.id.to_string(),
-            title: project.title,
-            description: project.description,
-            status: status_dto(project.status),
-            start: project.schedule.start().map(|day| day.to_string()),
-            end: project.schedule.end().map(|day| day.to_string()),
-        },
+        data: summary(project),
     }))
 }
 

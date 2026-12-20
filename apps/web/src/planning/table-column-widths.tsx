@@ -253,9 +253,19 @@ function WidthActions({
   );
 }
 
-export function tableColumns(fields: Pick<Column, "id" | "title">[]) {
-  return [
-    ...builtInColumns,
-    ...fields.map(({ id, title }) => ({ id, title, defaultWidth: customColumnWidth })),
-  ];
+export function tableColumns(fields: Pick<Column, "id" | "title">[], order: string[] = []) {
+  const custom: Column[] = fields.map(({ id, title }) => ({
+    id,
+    title,
+    defaultWidth: customColumnWidth,
+  }));
+  if (!order.length) return [...builtInColumns, ...custom];
+  const available = new Map([...builtInColumns, ...custom].map((column) => [column.id, column]));
+  const ordered = order.flatMap((id) => {
+    const column = available.get(id);
+    if (!column) return [];
+    available.delete(id);
+    return column;
+  });
+  return [...ordered, ...custom.filter(({ id }) => available.has(id))];
 }

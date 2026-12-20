@@ -43,7 +43,7 @@ impl Store {
             .change(
                 project,
                 self.edit(table, 1),
-                ViewChange::Update(ViewPatch {
+                ViewChange::update(ViewPatch {
                     filter: Some(format!("number.{id}:<=0")),
                     ..ViewPatch::default()
                 }),

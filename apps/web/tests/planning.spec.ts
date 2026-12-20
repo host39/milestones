@@ -1060,15 +1060,21 @@ test("an aggregate 403 clears task results before rechecking the signed-in accou
   await expect(page.getByText(/account is disabled/)).toBeVisible();
 });
 
-test("compares active projects from two goals on a read-only Board", async ({ page }) => {
+test("compares active projects from two goals on a Board and a Roadmap", async ({ page }) => {
   const secondGoal = { ...goal, id: "01994860-38b2-7123-8316-78234be12251", title: "Home" };
   const empty = {
     ...project,
     id: "01994860-38b2-7123-8316-78234be12252",
     goalId: secondGoal.id,
     title: "Empty project",
+    start: null,
+    end: null,
   };
-  const active = { ...project, status: "inProgress" } as const;
+  const active = {
+    ...project,
+    status: "inProgress",
+    start: new Date().toISOString().slice(0, 10),
+  } as const;
   const archive = {
     ...project,
     id: "01994860-38b2-7123-8316-78234be12253",
@@ -1114,6 +1120,21 @@ test("compares active projects from two goals on a read-only Board", async ({ pa
   await page.reload();
   await expect(button(page, "Projects")).toHaveAttribute("aria-pressed", "true");
   await expect(icebox.getByText(empty.title)).toBeVisible();
+  await button(page, "Roadmap").click();
+  const timeline = page.locator(".timeline");
+  await expect(timeline.getByRole("link", { name: active.title })).toBeVisible();
+  await expect(timeline.locator(".timeline-bar")).toHaveCount(1);
+  await expect(timeline.getByText(goal.title, { exact: true })).toBeVisible();
+  await expect(page.locator(".undated").getByRole("link", { name: empty.title })).toBeVisible();
+  await page.getByText("Schedule Table", { exact: true }).click();
+  const schedule = page.getByRole("table", { name: "Roadmap Schedule" });
+  await expect(schedule.getByRole("columnheader", { name: "Project" })).toBeVisible();
+  await expect(schedule.getByRole("link", { name: empty.title })).toBeVisible();
+  await page.getByLabel("Group by Goal").uncheck();
+  await expect(timeline.getByText(goal.title, { exact: true })).toHaveCount(0);
+  await page.reload();
+  await expect(button(page, "Roadmap")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByLabel("Group by Goal")).not.toBeChecked();
   expect(taskRequests).toBe(0);
   await button(page, "Tasks").click();
   await expect(button(page, "Roadmap")).toHaveAttribute("aria-pressed", "true");

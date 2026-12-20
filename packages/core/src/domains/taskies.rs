@@ -6,7 +6,9 @@ use uuid::Uuid;
 
 use crate::{AppLink, AppLinks, DomainError, DomainResult, Priority};
 
+mod planning;
 mod recurrence;
+pub use planning::{PlanningEdit, PlanningField};
 mod reference;
 pub use recurrence::RecurrenceSummary;
 pub use reference::{Accepted, MAX_PUSH, ReferencePush, Rejected, SyncPage};

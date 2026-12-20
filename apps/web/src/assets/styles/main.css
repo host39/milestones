@@ -510,6 +510,8 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .project-table [data-task-row] > .status { max-width: 100%; white-space: normal; }
 .project-table .task-cell > strong { min-width: 0; overflow-wrap: anywhere; }
 .table-add-task { display: flex; padding-block: 0.5rem; }
+.table-sum { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.5rem; padding: 0.35rem 0.7rem; border-bottom: 1px solid var(--pill); background: var(--tint); color: var(--ms-fg-2); font-size: 0.78rem; }
+.table-sum[data-overall] { background: var(--pill); border-bottom: 0; }
 .table-subtask-toggle svg { transform: rotate(-90deg); }
 .table-subtask-toggle[aria-expanded="true"] svg { transform: none; }
 .table-subtasks { padding: 0.3rem 0.7rem 0.4rem 2.2rem; border-bottom: 1px solid var(--pill); }
@@ -519,6 +521,9 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .view-field-name, .view-field-unit { color: var(--ms-muted); }
 .view-field-settings { min-width: 0; margin: 0; padding: 0; border: 0; }
 .view-field-choices { max-height: 11rem; overflow-y: auto; padding: 0.2rem; }
+.table-column-choice { display: flex; align-items: center; gap: 0.1rem; }
+.table-column-choice label { flex: 1; min-width: 0; }
+.table-column-choice .icon-button { flex: none; }
 .view-field-choices label { display: flex; align-items: center; min-height: 2rem; gap: 0.5rem; overflow-wrap: anywhere; }
 .view-field-choices input { flex: none; }
 .board-fields { display: grid; gap: 0.22rem; padding: 0 0.72rem 0.65rem; background: var(--ms-surface); border: 1px solid var(--ms-line); border-top: 0; border-radius: 0 0 10px 10px; font-size: 0.75rem; }
@@ -542,6 +547,8 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
   .project-table:not([data-resizing="true"]) .view-field-value { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 0.5rem; }
   .project-table:not([data-resizing="true"]) .view-field-value[data-unset] { display: none; }
   .project-table[data-resizing="true"] > .dashboard-labels { display: grid; }
+  .project-table:not([data-resizing="true"]) > .dashboard-row > .table-priority { grid-column: 1; grid-row: 2; }
+  .project-table:not([data-resizing="true"]) > .dashboard-row > .table-due { grid-column: 2; grid-row: 2; }
   .project-table[data-resizing="true"] > .dashboard-row > :is(.task-cell, .status, small:last-of-type) { grid-column: auto; grid-row: auto; }
   .project-table[data-resizing="true"] .view-field-name { @apply sr-only; }
   .table-column-resize { width: 2rem; min-height: 2.75rem; }

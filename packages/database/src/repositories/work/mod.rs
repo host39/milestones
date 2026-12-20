@@ -10,6 +10,7 @@ mod sql;
 
 use async_trait::async_trait;
 use jiff::Timestamp;
+use milestones_core::domains::taskies::PlanningEdit;
 use milestones_core::{
     Activity, ActivitySource, AppLink, AppLinks, DomainError, DomainResult, Edit, LinkChange,
     PaginatedResult, PaginationOptions, PlanningScope, Progress, Record, TaskBatch, TaskFilter,
@@ -89,6 +90,7 @@ pub struct PgWorkRepository {
 pub(in crate::repositories) enum PeerEdit {
     Status(TaskStatus),
     Title(String),
+    Planning(PlanningEdit),
 }
 
 impl PgWorkRepository {
@@ -249,6 +251,12 @@ impl PgWorkRepository {
         match change {
             PeerEdit::Title(title) => fields.title = title,
             PeerEdit::Status(next) => status = next,
+            PeerEdit::Planning(PlanningEdit::Schedule(schedule)) => {
+                fields.details.schedule = schedule
+            }
+            PeerEdit::Planning(PlanningEdit::Priority(priority)) => {
+                fields.details.priority = priority
+            }
         }
         item.update(edit, fields, status)?;
         validate_save(edit, item.record(), "work item")?;

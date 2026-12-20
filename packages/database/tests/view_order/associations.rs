@@ -152,7 +152,7 @@ impl Store {
             .change(
                 project,
                 self.edit(board, 1),
-                ViewChange::Update(ViewPatch {
+                ViewChange::update(ViewPatch {
                     filter: Some(query.into()),
                     ..ViewPatch::default()
                 }),

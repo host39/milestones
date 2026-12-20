@@ -20,6 +20,7 @@ pub(crate) struct ViewRow {
     board_swimlane: String,
     table_grouping: String,
     table_column_widths: sqlx::types::Json<BTreeMap<String, u16>>,
+    table_columns: Vec<String>,
     roadmap_start_field_id: Option<Uuid>,
     roadmap_end_field_id: Option<Uuid>,
     task_filter: String,
@@ -151,6 +152,7 @@ impl TryFrom<ViewRow> for ProjectView {
         .and_then(|view| view.restore_board_swimlane(grouping))
         .and_then(|view| view.restore_table_grouping(table))
         .and_then(|view| view.restore_table_column_widths(row.table_column_widths.0))
+        .and_then(|view| view.restore_table_columns(row.table_columns))
         .and_then(|view| {
             view.restore_roadmap_dates(row.roadmap_start_field_id, row.roadmap_end_field_id)
         })

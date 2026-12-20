@@ -77,6 +77,7 @@ macro_rules! fields {
             .bind(swimlane($view.board_swimlane()))
             .bind($view.table_grouping().as_str())
             .bind(sqlx::types::Json($view.table_column_widths()))
+            .bind($view.table_columns())
     };
 }
 

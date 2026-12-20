@@ -68,6 +68,10 @@ function SummaryTable({
 
 const numeric = new Intl.NumberFormat(undefined, { maximumFractionDigits: 20 });
 
+export function formatSummaryNumber(value: number) {
+  return numeric.format(value);
+}
+
 function CurrentStateChart({
   groups,
   groupBy,
@@ -110,7 +114,7 @@ function CurrentStateChart({
                 }}
               />
             </span>
-            <span>{value === null ? "—" : numeric.format(value)}</span>
+            <span>{value === null ? "—" : formatSummaryNumber(value)}</span>
           </li>
         );
       })}
@@ -133,7 +137,7 @@ function SummaryRow({ label, stats }: { label: string; stats: NumberStatsDto }) 
         {label}
       </th>
       {values.map(([key, value]) => (
-        <td key={key}>{value === null ? "—" : numeric.format(value)}</td>
+        <td key={key}>{value === null ? "—" : formatSummaryNumber(value)}</td>
       ))}
     </tr>
   );

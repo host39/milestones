@@ -75,10 +75,17 @@ async fn apply(
                 .title(&current)
                 .map(PeerEdit::Title)
                 .zip(change.title_for.as_ref())
+        })
+        .or_else(|| {
+            change
+                .planning(&current)
+                .map(|(planning, reference)| (PeerEdit::Planning(planning), reference))
         });
-    let reference = (change.completion_for.is_none() && change.title_for.is_none())
-        .then(|| change.change(&current))
-        .flatten();
+    let reference = (change.completion_for.is_none()
+        && change.title_for.is_none()
+        && change.planning_for.is_none())
+    .then(|| change.change(&current))
+    .flatten();
     let Some(Fields::Task {
         project,
         parent,
@@ -120,9 +127,11 @@ impl PgTaskiesPull {
         let after = cursor(after)?;
         let ids = targets(&push)?;
         if task.is_none()
-            && push
-                .iter()
-                .any(|change| change.completion_for.is_some() || change.title_for.is_some())
+            && push.iter().any(|change| {
+                change.completion_for.is_some()
+                    || change.title_for.is_some()
+                    || change.planning_for.is_some()
+            })
         {
             return Err(DomainError::validation(
                 "Select one task for the scoped sync change.",
