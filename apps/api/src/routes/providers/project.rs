@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::config::AppState;
 
-pub(super) async fn snapshot(
+pub(super) async fn project_snapshot(
     state: &AppState,
     owner: Uuid,
     project_id: Uuid,
@@ -54,5 +54,24 @@ pub(super) async fn snapshot(
         "progress":{"done":progress.done,"total":progress.total},
         "sampledTasks":sample,
         "totalTopLevelTasks":tasks.total,
+    }))
+}
+
+pub(super) async fn goal_snapshot(
+    state: &AppState,
+    owner: Uuid,
+    goal_id: Uuid,
+) -> Result<Value, HttpError> {
+    let (goal, counts) = tokio::try_join!(
+        state.goals.get(owner, goal_id),
+        state.projects.counts(owner, goal_id),
+    )?;
+    Ok(json!({
+        "title":goal.title(),
+        "projectCounts":{
+            "open":counts.open,
+            "inProgress":counts.in_progress,
+            "completed":counts.completed,
+        },
     }))
 }

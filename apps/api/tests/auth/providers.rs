@@ -51,10 +51,13 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
             .unwrap();
         unauthorized(&send(router, req).await);
     }
-    let project_chat = &openapi["paths"]["/api/v1/ai/projects/{projectId}/chat"]["post"];
-    assert_eq!(project_chat["security"], json!([{"bearerAuth":[]}]));
-    let path = format!("/api/v1/ai/projects/{}/chat", Uuid::now_v7());
-    unauthorized(&send(router, request("POST", &path).body(Body::empty()).unwrap()).await);
+    for (resource, param) in [("projects", "projectId"), ("goals", "goalId")] {
+        let template = format!("/api/v1/ai/{resource}/{{{param}}}/chat");
+        let chat = &openapi["paths"][template]["post"];
+        assert_eq!(chat["security"], json!([{"bearerAuth":[]}]));
+        let path = format!("/api/v1/ai/{resource}/{}/chat", Uuid::now_v7());
+        unauthorized(&send(router, request("POST", &path).body(Body::empty()).unwrap()).await);
+    }
     assert!(
         openapi["paths"]
             .get("/api/v1/ai/providers/{provider}")

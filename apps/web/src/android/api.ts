@@ -29,7 +29,13 @@ import {
 } from "@rsauth/contracts";
 import { awaitBackup } from "@web/api/backups";
 import type { AggregateGrouping } from "@web/api/planning";
-import { type AssistantAccess, changed, providerResponse, readTurn } from "@web/assistant/api";
+import {
+  type AssistantAccess,
+  type ChatContext,
+  changed,
+  providerResponse,
+  readTurn,
+} from "@web/assistant/api";
 import { AuthError } from "@web/auth/api";
 import { messages } from "@web/auth/messages";
 import { openWorker } from "@web/auth/password";
@@ -71,6 +77,7 @@ type Command =
   | "backup_discard"
   | "ai_provider"
   | "ai_chat"
+  | "ai_goal_chat"
   | "ai_cancel"
   | "logout";
 type Native = {
@@ -94,6 +101,19 @@ const account = z.strictObject({
 export type Account = z.infer<typeof account>;
 export type Connection = Account | z.infer<typeof guest>;
 
+function chatCommand(context?: ChatContext) {
+  if (context?.kind === "goal") {
+    return {
+      command: "plugin:reader|ai_goal_chat" as const,
+      scope: { goalId: context.id, sendGoalData: true },
+    };
+  }
+  return {
+    command: "plugin:reader|ai_chat" as const,
+    scope: context ? { projectId: context.id, sendProjectData: true } : {},
+  };
+}
+
 export function androidAssistant({ origin, owner }: Account): AssistantAccess {
   const session = { origin, owner };
   return {
@@ -101,20 +121,15 @@ export function androidAssistant({ origin, owner }: Account): AssistantAccess {
       const result = await invoke("plugin:reader|ai_provider", session);
       return providerResponse.parse(result).data;
     },
-    async send(request, onText, signal, projectId) {
+    async send(request, onText, signal, context) {
       const id = crypto.randomUUID();
       const cancel = () =>
         void invoke("plugin:reader|ai_cancel", { ...session, id }).catch(() => {});
       if (signal.aborted) return;
       signal.addEventListener("abort", cancel, { once: true });
       try {
-        const project = projectId ? { projectId, sendProjectData: true } : {};
-        const result = await invoke("plugin:reader|ai_chat", {
-          ...session,
-          ...request,
-          ...project,
-          id,
-        });
+        const { command, scope } = chatCommand(context);
+        const result = await invoke(command, { ...session, ...request, ...scope, id });
         const { frames } = z.strictObject({ frames: z.string().max(512 * 1024) }).parse(result);
         const stream = new Response(frames).body;
         if (!signal.aborted && stream) await readTurn(stream, onText);

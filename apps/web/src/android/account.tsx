@@ -34,6 +34,7 @@ export function ReaderShell({
   signOut,
   online,
   project,
+  goal,
   reviewTask,
   refresh,
   recheck,
@@ -45,6 +46,7 @@ export function ReaderShell({
   signOut: () => void;
   online: boolean;
   project?: AssistantProject;
+  goal?: AssistantProject;
   reviewTask?: (projectId: string, title: string) => boolean;
   refresh: () => void;
   recheck: () => void;
@@ -91,6 +93,7 @@ export function ReaderShell({
               access={assistant}
               enabled={online}
               project={project}
+              goal={goal?.id === "unassigned" ? undefined : goal}
               reviewTask={reviewTask}
             />
           </header>

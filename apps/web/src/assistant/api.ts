@@ -2,6 +2,7 @@ import {
   detailsResponseSchema,
   type ProviderChatRequest,
   type ProviderDto,
+  providerGoalChatRequestSchema,
   providerProjectChatRequestSchema,
   providerSchema,
 } from "@milestones/contracts";
@@ -12,13 +13,15 @@ export const providerResponse = detailsResponseSchema(providerSchema.nullable())
 export const chatPath = "/v1/ai/chat";
 export const providerPath = "/v1/ai/provider";
 
+export type ChatContext = { kind: "project" | "goal"; id: string };
+
 export type AssistantAccess = {
   load: (signal: AbortSignal) => Promise<ProviderDto | null>;
   send: (
     request: ProviderChatRequest,
     onText: (text: string) => void,
     signal: AbortSignal,
-    projectId?: string
+    context?: ChatContext
   ) => Promise<void>;
 };
 
@@ -56,6 +59,23 @@ export async function readTurn(body: ReadableStream<Uint8Array>, onText: (text: 
 
 export const changed = "PROVIDER_SETTINGS_CHANGED";
 
+function request(turn: ProviderChatRequest, context?: ChatContext) {
+  switch (context?.kind) {
+    case "project":
+      return {
+        path: `/v1/ai/projects/${encodeURIComponent(context.id)}/chat`,
+        body: providerProjectChatRequestSchema.parse({ turn, sendProjectData: true }),
+      };
+    case "goal":
+      return {
+        path: `/v1/ai/goals/${encodeURIComponent(context.id)}/chat`,
+        body: providerGoalChatRequestSchema.parse({ turn, sendGoalData: true }),
+      };
+    default:
+      return { path: chatPath, body: turn };
+  }
+}
+
 export function browserAssistant(owner: string): AssistantAccess {
   return {
     async load(signal) {
@@ -63,11 +83,8 @@ export function browserAssistant(owner: string): AssistantAccess {
       if (!response.ok) throw new Error();
       return providerResponse.parse(await response.json()).data;
     },
-    async send(turn, onText, signal, projectId) {
-      const path = projectId ? `/v1/ai/projects/${encodeURIComponent(projectId)}/chat` : chatPath;
-      const body = projectId
-        ? providerProjectChatRequestSchema.parse({ turn, sendProjectData: true })
-        : turn;
+    async send(turn, onText, signal, context) {
+      const { path, body } = request(turn, context);
       const response = await browserFetch(path, { body, owner, signal, timeoutMs: 65000 });
       if (response.status === 409) throw new Error(changed);
       if (

@@ -72,7 +72,7 @@ services:
       - ./private/milestones-ai.json:/run/secrets/milestones-ai.json:ro
 ```
 
-Each signed-in user can send one prompt at a time through the assistant UI using the configured provider. The client displays the destination and sends the confirmed prompt. On a project page, **Send With Project** also sends the project title, status, progress counts, and up to ten top-level task titles and statuses. **Send Prompt** sends only the text. The configured key and provider usage are shared by the instance. Use a dedicated provider credential with a provider-side budget.
+Each signed-in user can send one prompt at a time through the assistant UI using the configured provider. The client displays the destination and sends the confirmed prompt. On a project page, **Send With Project** also sends the project title, status, progress counts, and up to ten top-level task titles and statuses. On a goal page, **Send With Goal** shares the goal title and counts of open, in-progress, and completed unarchived projects. **Send Prompt** sends only the text. The configured key and provider usage are shared by the instance. Use a dedicated provider credential with a provider-side budget.
 
 ## Attachment Storage
 

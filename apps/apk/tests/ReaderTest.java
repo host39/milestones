@@ -611,6 +611,16 @@ public final class ReaderTest {
         assert connection.getURL().toString().equals(ORIGIN + "/api/v1/ai/projects/" + project + "/chat");
         rejects(() -> server.chatConnection("../provider"));
 
+        String goal = "01994860-38b2-7123-8316-78234be12236";
+        String goalTurn = "{\"turn\":" + prompt + ",\"sendGoalData\":true}";
+        assert server.chat(server.goalChatConnection(goal), session, goalTurn).equals(body);
+        assert connection.getURL().toString().equals(ORIGIN + "/api/v1/ai/goals/" + goal + "/chat");
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        assert connection.getRequestMethod().equals("POST");
+        assert connection.output.toString("UTF-8").equals(goalTurn);
+        assert !connection.getInstanceFollowRedirects() && connection.complete();
+        rejects(() -> server.goalChatConnection("../provider"));
+
         status = 307;
         rejects(() -> server.chat(server.chatConnection(null), session, prompt));
         status = 200;

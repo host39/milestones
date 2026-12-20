@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Route, test } from "@playwright/test";
 import { draftTitle } from "@web/assistant/draft";
 import { project, projectUrl, setup, task } from "./fixtures/order";
 import { viewIds } from "./fixtures/views";
@@ -88,6 +88,60 @@ test("a project is shared only through Send With Project", async ({ page }) => {
       sendProjectData: true,
     },
   ]);
+});
+
+test("a goal is shared only through Send With Goal", async ({ page }) => {
+  await setup(page);
+  const goal = {
+    id: "01994860-38b2-7123-8316-78234be12236",
+    title: "Travel",
+    description: "",
+    icon: "",
+    color: null,
+    order: 0,
+    revision: "1",
+    createdAt: project.createdAt,
+    updatedAt: project.updatedAt,
+  };
+  await page.route("**/web/api/v1/goals?*", (route) =>
+    route.fulfill({ json: { items: [goal], total: 1 } })
+  );
+  await page.route(settingsPath, (route) => route.fulfill({ json: { data: provider } }));
+  const sent: { path: string; input: unknown }[] = [];
+  await page.route(/\/web\/api\/v1\/ai\/(goals\/[^/]+\/)?chat$/, answer);
+  async function answer(route: Route) {
+    sent.push({
+      path: new URL(route.request().url()).pathname,
+      input: route.request().postDataJSON(),
+    });
+    await route.fulfill({
+      contentType: "text/event-stream",
+      body: 'event: text\ndata: {"text":"Summary ready."}\n\nevent: done\ndata: {}\n\n',
+    });
+  }
+  await page.goto(`/#/goals/${goal.id}`);
+  await expect(page.getByRole("heading", { name: goal.title })).toBeVisible();
+  await page.getByRole("button", { name: "Ask AI" }).click();
+  const dialog = page.getByRole("dialog", { name: "Ask AI" });
+  await expect(dialog.getByText(/also shares Travel’s title and counts/)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Send With Project" })).toHaveCount(0);
+  const prompt = "Summarize the goal.";
+  const turn = {
+    destination: provider.destination,
+    model: provider.model,
+    sendPrompt: true,
+    prompt,
+  };
+  await dialog.getByLabel("Prompt").fill(prompt);
+  await dialog.getByRole("button", { name: "Send Prompt" }).click();
+  await expect(dialog.getByRole("region", { name: "Response" })).toHaveText("Summary ready.");
+  expect(sent).toEqual([{ path: "/web/api/v1/ai/chat", input: turn }]);
+  await dialog.getByRole("button", { name: "Send With Goal" }).click();
+  await expect(dialog.getByRole("region", { name: "Response" })).toHaveText("Summary ready.");
+  expect(sent[1]).toEqual({
+    path: `/web/api/v1/ai/goals/${goal.id}/chat`,
+    input: { turn, sendGoalData: true },
+  });
 });
 
 test("assistant task draft parser accepts one bounded title", () => {

@@ -816,6 +816,7 @@ function Reader({
     <ReaderShell
       online={online}
       project={project}
+      goal={goal}
       reviewTask={taskReview()}
       refresh={refreshPage}
       recheck={recheck}

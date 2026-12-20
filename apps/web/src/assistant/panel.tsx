@@ -3,7 +3,7 @@ import {
   type ProviderDto,
   providerChatRequestSchema,
 } from "@milestones/contracts";
-import { type AssistantAccess, changed } from "@web/assistant/api";
+import { type AssistantAccess, type ChatContext, changed } from "@web/assistant/api";
 import {
   draftFilter,
   draftTitle,
@@ -16,6 +16,7 @@ import { Sparkles } from "lucide-react";
 import { type SubmitEvent, useEffect, useState } from "react";
 
 export type AssistantProject = { id: string; title: string };
+type PlanningContext = ChatContext & { title: string };
 type FilterReview = { viewId: string; apply: (id: string, query: string) => boolean };
 const draftActions = {
   draftTask: {
@@ -30,17 +31,29 @@ const draftActions = {
   },
 };
 type DraftAction = keyof typeof draftActions;
+const disclosures = {
+  project: {
+    label: "Send With Project",
+    data: "title, status, progress counts, and up to 10 task titles and statuses",
+  },
+  goal: {
+    label: "Send With Goal",
+    data: "title and counts of open, in-progress, and completed unarchived projects",
+  },
+};
 
 export function Assistant({
   access,
   enabled,
   project,
+  goal,
   reviewTask,
   reviewFilter,
 }: {
   access: AssistantAccess;
   enabled: boolean;
   project?: AssistantProject;
+  goal?: AssistantProject;
   reviewTask?: (projectId: string, title: string) => boolean;
   reviewFilter?: FilterReview;
 }) {
@@ -62,6 +75,12 @@ export function Assistant({
 
   if (!provider || !enabled) return null;
 
+  const context: PlanningContext | undefined = project
+    ? { kind: "project", id: project.id, title: project.title }
+    : goal
+      ? { kind: "goal", id: goal.id, title: goal.title }
+      : undefined;
+
   function applyQuery(query: string) {
     if (!reviewFilter?.apply(reviewFilter.viewId, query)) return false;
     setOpen(false);
@@ -74,11 +93,11 @@ export function Assistant({
       </button>
       {open && (
         <Chat
-          key={JSON.stringify([project?.id, reviewFilter?.viewId])}
+          key={JSON.stringify([context?.kind, context?.id, reviewFilter?.viewId])}
           applyFilter={reviewFilter ? applyQuery : undefined}
           provider={provider}
           send={access.send}
-          project={project}
+          context={context}
           review={
             project && reviewTask
               ? (title) => {
@@ -98,14 +117,14 @@ export function Assistant({
 function Chat({
   provider,
   send,
-  project,
+  context,
   close,
   review,
   applyFilter,
 }: {
   provider: ProviderDto;
   send: AssistantAccess["send"];
-  project?: AssistantProject;
+  context?: PlanningContext;
   close: () => void;
   review?: (title: string) => boolean;
   applyFilter?: (query: string) => boolean;
@@ -134,13 +153,13 @@ function Chat({
       setError("Enter a prompt of up to 4,096 bytes without control characters.");
       return;
     }
-    await perform(parsed.data, draft, action === "shareProject");
+    await perform(parsed.data, draft, action === "shareContext" ? context : undefined);
   }
 
   async function perform(
     input: ProviderChatRequest,
     action: DraftAction | undefined,
-    shareProject: boolean
+    sharedContext?: ChatContext
   ) {
     const turn = new AbortController();
     setAbort(turn);
@@ -158,7 +177,7 @@ function Chat({
           else setResponse((answer) => answer + text);
         },
         turn.signal,
-        shareProject ? project?.id : undefined
+        sharedContext
       );
       if (action && !turn.signal.aborted) {
         const selected = draftActions[action];
@@ -191,12 +210,7 @@ function Chat({
             onChange={(event) => setPrompt(event.currentTarget.value)}
           />
         </label>
-        {project && (
-          <p>
-            Send With Project also shares {project.title}’s title, status, progress counts, and up
-            to 10 task titles and statuses with this provider.
-          </p>
-        )}
+        {context && <ContextNotice context={context} />}
         {review && <p>Draft Task Title sends your prompt and asks for one task title in JSON.</p>}
         {applyFilter && <p>Draft Filter sends your prompt and examples from the filter syntax.</p>}
         {proposal?.action === "draftTask" && (
@@ -268,19 +282,28 @@ function Chat({
               Draft Filter
             </button>
           )}
-          {project && (
+          {context && (
             <button
               type="submit"
-              name="shareProject"
+              name="shareContext"
               className="control"
               disabled={sending || !prompt.trim()}
             >
-              Send With Project
+              {disclosures[context.kind].label}
             </button>
           )}
         </div>
       </form>
     </Modal>
+  );
+}
+
+function ContextNotice({ context }: { context: PlanningContext }) {
+  const { label, data } = disclosures[context.kind];
+  return (
+    <p>
+      {label} also shares {context.title}’s {data} with this provider.
+    </p>
   );
 }
 

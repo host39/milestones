@@ -138,6 +138,15 @@ public final class ReaderPlugin extends Plugin {
 
     @Command
     public void ai_chat(Invoke invoke) {
+        chat(invoke, false);
+    }
+
+    @Command
+    public void ai_goal_chat(Invoke invoke) {
+        chat(invoke, true);
+    }
+
+    private void chat(Invoke invoke, boolean goal) {
         long started = lifecycle;
         run(invoke, args -> {
             Server server = selected(args);
@@ -150,14 +159,25 @@ public final class ReaderPlugin extends Plugin {
                     .put("model", text(args, "model", 128))
                     .put("destination", text(args, "destination", 512))
                     .put("sendPrompt", true);
-            String project = args.has("projectId") ? text(args, "projectId", 36) : null;
-            if ((project != null) != Boolean.TRUE.equals(args.opt("sendProjectData")))
+            String context;
+            String consent;
+            if (goal) {
+                if (args.has("projectId") || args.has("sendProjectData")) throw new Server.Failure("INVALID");
+                context = text(args, "goalId", 36);
+                consent = "sendGoalData";
+            } else {
+                if (args.has("goalId") || args.has("sendGoalData")) throw new Server.Failure("INVALID");
+                context = args.has("projectId") ? text(args, "projectId", 36) : null;
+                consent = "sendProjectData";
+            }
+            if ((context != null) != Boolean.TRUE.equals(args.opt(consent)))
                 throw new Server.Failure("INVALID");
-            String body = project == null ? turn.toString() : new JSONObject()
-                    .put("turn", turn).put("sendProjectData", true).toString();
+            String body = context == null ? turn.toString() : new JSONObject()
+                    .put("turn", turn).put(consent, true).toString();
             synchronized (this) {
                 if (paused || started != lifecycle || activeAssistant != null) throw new Server.Failure("BUSY");
-                activeAssistant = new AssistantCall(id, server.chatConnection(project));
+                HttpsURLConnection connection = goal ? server.goalChatConnection(context) : server.chatConnection(context);
+                activeAssistant = new AssistantCall(id, connection);
             }
             try {
                 assistant.execute(() -> completeAssistant(invoke, server, current, id, body));

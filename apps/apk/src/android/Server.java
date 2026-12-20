@@ -400,6 +400,11 @@ final class Server {
         return (HttpsURLConnection) target.openConnection();
     }
 
+    HttpsURLConnection goalChatConnection(String goal) throws IOException {
+        URL target = URI.create(origin + "/api/v1/ai/goals/" + record(goal) + "/chat").toURL();
+        return (HttpsURLConnection) target.openConnection();
+    }
+
     String chat(HttpsURLConnection http, Session session, String body) throws IOException {
         configure(http, session, true);
         http.setRequestMethod("POST");
