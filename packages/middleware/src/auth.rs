@@ -2,6 +2,7 @@
 
 pub mod browser;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::extract::FromRequestParts;
@@ -52,6 +53,30 @@ impl ShareRecipients {
             return Err(DomainError::not_found("Account", id.to_string()));
         }
         Ok(())
+    }
+
+    /// Resolve the caller or authors from an already authorized comment page.
+    pub async fn comment_author_names(
+        &self,
+        authors: &[Uuid],
+    ) -> DomainResult<BTreeMap<Uuid, String>> {
+        let authors = authors
+            .iter()
+            .copied()
+            .map(UserId::from)
+            .collect::<Vec<_>>();
+        if authors.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let users = self
+            .0
+            .users(&authors)
+            .await
+            .map_err(|error| DomainError::internal("auth.comment.authors.failed", error))?;
+        Ok(users
+            .into_iter()
+            .map(|user| (user.id.as_uuid(), user.display_name.as_str().to_owned()))
+            .collect())
     }
 }
 

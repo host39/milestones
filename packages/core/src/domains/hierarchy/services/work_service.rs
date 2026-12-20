@@ -5,10 +5,10 @@ use uuid::{Uuid, Variant, Version};
 
 use crate::domains::hierarchy::services::instant;
 use crate::{
-    Activity, AppLinks, DomainError, DomainResult, Edit, Estimate, LinkChange, PaginatedResult,
-    PaginationOptions, PlanningScope, Priority, Progress, Record, Schedule, TaskDetails,
-    TaskFilter, TaskStatus, VersionedSharedTask, WorkFields, WorkHeader, WorkParent,
-    WorkRepository, WorkScope,
+    Activity, AppLinks, CommentScope, DomainError, DomainResult, Edit, Estimate, LinkChange,
+    PaginatedResult, PaginationOptions, PlanningScope, Priority, Progress, Record, Schedule,
+    TaskComment, TaskDetails, TaskFilter, TaskStatus, VersionedSharedTask, WorkFields, WorkHeader,
+    WorkParent, WorkRepository, WorkScope,
 };
 
 /// Omitted fields are retained. Some(None) clears an optional value.
@@ -315,6 +315,43 @@ impl WorkService {
         }
         edit.at = instant(edit.at)?;
         self.work.update_shared_task(edit, change).await
+    }
+
+    pub async fn list_comments(
+        &self,
+        scope: CommentScope,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<TaskComment>> {
+        self.work.list_comments(scope, page).await
+    }
+
+    pub async fn post_comment(
+        &self,
+        scope: CommentScope,
+        body: String,
+        at: Timestamp,
+    ) -> DomainResult<TaskComment> {
+        let body = body.replace("\r\n", "\n");
+        let body = body.trim();
+        if body.is_empty()
+            || body.chars().count() > 2000
+            || body
+                .chars()
+                .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+        {
+            return Err(
+                DomainError::validation("Enter a comment of 1–2,000 characters.")
+                    .with_field("body"),
+            );
+        }
+        let comment = TaskComment {
+            id: Uuid::now_v7(),
+            author: scope.actor,
+            body: body.to_owned(),
+            created_at: instant(at)?,
+        };
+        self.work.post_comment(scope, &comment).await?;
+        Ok(comment)
     }
 
     pub async fn delete(&self, parent: WorkParent, edit: Edit) -> DomainResult<()> {

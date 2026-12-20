@@ -13,6 +13,7 @@ pub mod attachment;
 pub mod audit;
 pub mod backup;
 pub mod changes;
+pub mod comment;
 pub mod dependency;
 pub mod envelopes;
 pub mod error;
@@ -41,6 +42,7 @@ pub use crate::backup::{
     BackupDto, BackupPasswordRequest, BackupPreviewDto, BackupStatusDto, ExportRequest,
 };
 pub use crate::changes::ChangesDto;
+pub use crate::comment::{CreateTaskCommentRequest, TaskCommentDto};
 pub use crate::dependency::{
     DependencyDto, DependencyEndpoint, DependencyKind, DependencyPath, DependencyRequest,
     DependencyScheduleWarningDto,

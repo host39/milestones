@@ -40,10 +40,10 @@ pub use crate::domains::hierarchy::filter::{
     TaskIteration, TaskNameTest, ViewFilter,
 };
 pub use crate::domains::hierarchy::repositories::{
-    AttachmentRepository, ChangeRepository, DependencyRepository, FieldRepository, GoalRepository,
-    LabelRepository, PlanningScope, ProjectGrant, ProjectProgressSample, ProjectReader,
-    ProjectRepository, ProjectScope, SearchRepository, SharedProject, SharedTask,
-    VersionedSharedTask, ViewRepository, WorkRepository,
+    AttachmentRepository, ChangeRepository, CommentAccess, CommentScope, DependencyRepository,
+    FieldRepository, GoalRepository, LabelRepository, PlanningScope, ProjectGrant,
+    ProjectProgressSample, ProjectReader, ProjectRepository, ProjectScope, SearchRepository,
+    SharedProject, SharedTask, TaskComment, VersionedSharedTask, ViewRepository, WorkRepository,
 };
 pub use crate::domains::hierarchy::resources::{
     Attachment, AttachmentFields, AttachmentScope, AttachmentTarget, Label, LabelAssignment,

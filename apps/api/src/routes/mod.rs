@@ -6,6 +6,7 @@ mod attachments;
 mod audit;
 mod backups;
 mod changes;
+mod comments;
 mod dependencies;
 pub mod docs;
 mod field_options;
@@ -77,6 +78,7 @@ pub fn router(auth: &RsAuth, shutdown: watch::Sender<bool>) -> OpenApiRouter<App
                 .merge(attachments::router())
                 .merge(backups::router())
                 .merge(changes)
+                .merge(comments::router(auth))
                 .merge(dependencies::router())
                 .merge(planning::router())
                 .merge(progress::router())

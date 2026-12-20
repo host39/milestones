@@ -39,6 +39,8 @@ Owners list grants at `GET /api/v1/projects/{projectId}/readers` and opt into ta
 
 Owners can grant task status and priority edits with `PUT /api/v1/projects/{projectId}/readers/{readerId}/write`. Writers use `GET /api/v1/shared-projects/{projectId}/tasks/{taskId}` to read the current `ETag`, then send it as `If-Match` on a `PATCH` to that route. Activity records the signed-in writer. Revoking the grant removes both read and write access.
 
+Top-level tasks have a paginated `/comments` collection on the owned and shared task routes. Owners and writers can post plain text. Recipients with task access can read the thread. Comments stay in the live workspace. Replacing a workspace removes its current threads along with its tasks.
+
 ## Attachment Uploads and Previews
 
 For a single request, post one multipart `file` to the parent's attachment collection. To send a larger file in chunks, use that same route and field for each request.

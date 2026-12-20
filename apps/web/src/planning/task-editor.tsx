@@ -17,6 +17,7 @@ import { taskPriority, taskStatus } from "@web/planning/lists";
 import { Subtasks } from "@web/planning/subtasks";
 import { TaskAppLinks } from "@web/planning/task-app-links";
 import { TaskChoices } from "@web/planning/task-choices";
+import { TaskComments } from "@web/planning/task-comments";
 import { TaskDependencies } from "@web/planning/task-dependencies";
 import { Modal } from "@web/workspace/controls";
 import { type FormEvent, type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -539,6 +540,14 @@ function EditTask(props: Props) {
         )}
         {!source && task.parentTaskId === null && (
           <>
+            <OwnerComments
+              key={task.id}
+              owner={props.owner}
+              task={task}
+              online={!availability}
+              canPost={!locked && props.writeAccess.canWrite()}
+              expire={expire}
+            />
             <div className="field-entry">
               <button
                 className="control"
@@ -593,6 +602,39 @@ function EditTask(props: Props) {
         />
       )}
     </>
+  );
+}
+
+function OwnerComments({
+  owner,
+  task,
+  online,
+  canPost,
+  expire,
+}: {
+  owner: string;
+  task: TaskDto;
+  online: boolean;
+  canPost: boolean;
+  expire: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="dialog-form" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>Comments</summary>
+      {open &&
+        (online ? (
+          <TaskComments
+            owner={owner}
+            project={task.projectId}
+            task={task.id}
+            canPost={canPost}
+            expire={expire}
+          />
+        ) : (
+          <p>Reconnect to view comments.</p>
+        ))}
+    </details>
   );
 }
 

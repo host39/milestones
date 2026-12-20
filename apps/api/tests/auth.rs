@@ -10,6 +10,8 @@ mod backups;
 mod browser;
 #[path = "auth/changes.rs"]
 mod changes;
+#[path = "auth/comments.rs"]
+mod comments;
 #[path = "auth/dependencies.rs"]
 mod dependencies;
 #[path = "auth/fields.rs"]

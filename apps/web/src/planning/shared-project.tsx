@@ -1,4 +1,4 @@
-import type { SharedProjectDto } from "@milestones/contracts";
+import type { SharedProjectDto, SharedTaskDto } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import {
   listSharedTasks,
@@ -12,6 +12,8 @@ import type { PlanningConnection } from "@web/planning/data";
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { SharedTaskEditor } from "@web/planning/shared-task-editor";
 import { SharingPagination, sharingPageSize } from "@web/planning/sharing-pagination";
+import { TaskComments } from "@web/planning/task-comments";
+import { Modal } from "@web/workspace/controls";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -71,6 +73,7 @@ export default function SharedProject({
 function Summary({ id, owner, recheck }: { id: string; owner: string; recheck: () => void }) {
   const [offset, setOffset] = useState(0);
   const [editing, setEditing] = useState<string>();
+  const [commenting, setCommenting] = useState<Pick<SharedTaskDto, "id" | "title">>();
   const [result, setResult] = useState<Result>({ kind: "loading" });
   const active = useRef<AbortController | null>(null);
   const refresh = useCallback(() => {
@@ -108,10 +111,10 @@ function Summary({ id, owner, recheck }: { id: string; owner: string; recheck: (
     return () => active.current?.abort();
   }, [refresh]);
   useEffect(() => {
-    if (editing) return;
+    if (editing || commenting) return;
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
-  }, [editing, refresh]);
+  }, [commenting, editing, refresh]);
 
   if (result.kind === "ready") {
     const { title, description, status, start, end } = result.summary;
@@ -141,7 +144,13 @@ function Summary({ id, owner, recheck }: { id: string; owner: string; recheck: (
             </div>
           )}
         </dl>
-        <SharedTasks tasks={result.tasks} offset={offset} select={setOffset} edit={setEditing} />
+        <SharedTasks
+          tasks={result.tasks}
+          offset={offset}
+          select={setOffset}
+          edit={setEditing}
+          comment={setCommenting}
+        />
         {editing && (
           <SharedTaskEditor
             key={editing}
@@ -152,6 +161,26 @@ function Summary({ id, owner, recheck }: { id: string; owner: string; recheck: (
             refresh={refresh}
             recheck={recheck}
           />
+        )}
+        {commenting && (
+          <Modal
+            title={`Comments for ${commenting.title}`}
+            variant="small-dialog"
+            close={() => {
+              setCommenting(undefined);
+              refresh();
+            }}
+          >
+            <TaskComments
+              key={commenting.id}
+              owner={owner}
+              project={id}
+              task={commenting.id}
+              shared
+              canPost={Boolean(result.tasks && result.tasks !== "failed" && result.tasks.canEdit)}
+              expire={recheck}
+            />
+          </Modal>
         )}
         <button type="button" className="control" onClick={refresh}>
           Refresh Project
@@ -182,11 +211,13 @@ function SharedTasks({
   offset,
   select,
   edit,
+  comment,
 }: {
   tasks: Tasks;
   offset: number;
   select: (offset: number) => void;
   edit: (id: string) => void;
+  comment: (task: Pick<SharedTaskDto, "id" | "title">) => void;
 }) {
   if (!tasks) return null;
   if (tasks === "failed") return <p role="alert">Couldn’t load shared tasks.</p>;
@@ -211,16 +242,26 @@ function SharedTasks({
                   Due <time dateTime={item.end}>{item.end}</time>
                 </span>
               )}
-              {tasks.canEdit && (
+              <div className="form-actions">
+                {tasks.canEdit && (
+                  <button
+                    type="button"
+                    className="control"
+                    aria-label={`Edit ${item.title}`}
+                    onClick={() => edit(item.id)}
+                  >
+                    Edit Task
+                  </button>
+                )}
                 <button
                   type="button"
                   className="control"
-                  aria-label={`Edit ${item.title}`}
-                  onClick={() => edit(item.id)}
+                  aria-label={`Comments for ${item.title}`}
+                  onClick={() => comment(item)}
                 >
-                  Edit Task
+                  Comments
                 </button>
-              )}
+              </div>
             </li>
           ))}
         </ul>
