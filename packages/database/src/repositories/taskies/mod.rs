@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use milestones_core::domains::taskies::{
     Accepted, Fields, Kind, MAX_PULL, PairedTaskCreate, PullPage, PullRecord, RecurrenceSummary,
-    ReferencePush, SyncPage, TaskiesRepository, cursor,
+    ReferencePush, SyncPage, TaskiesRepository, TimeEntry, TimeImport, cursor,
 };
 use milestones_core::{AppLink, AppLinks, DomainError, DomainResult, Priority};
 use sqlx::types::Json;
@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::repositories::{PgWorkRepository, owner::OwnerWrite};
 
 mod push;
+mod time;
 
 const PULL: &str = include_str!("pull.sql");
 
@@ -124,6 +125,27 @@ fn create_failed(_: sqlx::Error) -> DomainError {
 
 #[async_trait]
 impl TaskiesRepository for PgTaskiesPull {
+    async fn time_links(
+        &self,
+        owner: Uuid,
+        task: Uuid,
+    ) -> DomainResult<Vec<(String, String, i32)>> {
+        self.read_time_links(owner, task).await
+    }
+
+    async fn time_entries(
+        &self,
+        owner: Uuid,
+        task: Uuid,
+        reference: &AppLink,
+    ) -> DomainResult<Vec<TimeEntry>> {
+        self.read_time_entries(owner, task, reference).await
+    }
+
+    async fn import_time(&self, owner: Uuid, input: TimeImport) -> DomainResult<Accepted> {
+        self.write_time_entries(owner, input).await
+    }
+
     async fn last_changes(
         &self,
         owner: Uuid,

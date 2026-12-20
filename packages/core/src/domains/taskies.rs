@@ -10,8 +10,10 @@ mod planning;
 mod recurrence;
 pub use planning::{PlanningEdit, PlanningField};
 mod reference;
+mod time;
 pub use recurrence::RecurrenceSummary;
 pub use reference::{Accepted, MAX_PUSH, ReferencePush, Rejected, SyncPage};
+pub use time::{TimeEntry, TimeImport};
 
 pub const MAX_PULL: u32 = 100;
 pub const MAX_SEQUENCE: i64 = (1_i64 << 53) - 1;
@@ -92,6 +94,18 @@ pub struct PairedTaskCreate {
 
 #[async_trait]
 pub trait TaskiesRepository: Send + Sync {
+    async fn time_links(&self, owner: Uuid, task: Uuid)
+    -> DomainResult<Vec<(String, String, i32)>>;
+
+    async fn time_entries(
+        &self,
+        owner: Uuid,
+        task: Uuid,
+        reference: &AppLink,
+    ) -> DomainResult<Vec<TimeEntry>>;
+
+    async fn import_time(&self, owner: Uuid, input: TimeImport) -> DomainResult<Accepted>;
+
     async fn last_changes(
         &self,
         owner: Uuid,

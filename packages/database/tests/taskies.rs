@@ -1308,3 +1308,141 @@ async fn taskies_paired_deletion_uses_leaf_proof_and_exact_revision_without_casc
     );
     Ok(())
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn taskies_time_snapshots_replace_only_the_original_pair_and_preserve_manual_time(
+    pool: PgPool,
+) -> TestResult {
+    use milestones_core::domains::taskies::{ReferencePush, TimeEntry, TimeImport};
+    use milestones_core::{AppLink, LinkApp};
+    use serde_json::json;
+
+    let (owner, other) = owners(&pool).await?;
+    let project = record(&pool, owner, "project").await?;
+    query("INSERT INTO projects (owner_id,id,title) VALUES ($1,$2,'Project')")
+        .bind(owner)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    let task = record(&pool, owner, "task").await?;
+    query("INSERT INTO work_items (owner_id,project_id,id,kind,title,title_key,tracked_minutes,estimate_points)
+           VALUES ($1,$2,$3,'task','Exercise','exercise',27,8)")
+        .bind(owner).bind(project).bind(task).execute(&pool).await?;
+    query(
+        "INSERT INTO work_links (owner_id,project_id,work_id,kind,position,app,server,remote_id)
+           VALUES ($1,$2,$3,'task',0,'taskies','https://taskies.example.org','walk')",
+    )
+    .bind(owner)
+    .bind(project)
+    .bind(task)
+    .execute(&pool)
+    .await?;
+    let linked = AppLink::new(
+        LinkApp::Taskies,
+        "https://taskies.example.org".into(),
+        "walk".into(),
+    )?;
+    let source = Uuid::new_v4();
+    let time = TimeEntry {
+        id: "session".into(),
+        started_at: 20,
+        ended_at: Some(5_020),
+        paused_at: None,
+        paused_ms: 500,
+        note: "Keep this note".into(),
+        created_at: 20,
+        updated_at: 5_020,
+    };
+    let repo = PgTaskiesPull::new(pool.clone());
+    let base = repo.pull_task(owner, 0, task).await?.records[0].sequence;
+    let snapshot = |base, generation, entries| TimeImport {
+        task,
+        base,
+        reference: linked.clone(),
+        source_owner: source,
+        task_created_at: 1,
+        generation,
+        entries,
+    };
+    assert!(
+        repo.import_time(other, snapshot(base, 11, vec![time.clone()]))
+            .await
+            .is_err()
+    );
+    let first = repo
+        .import_time(owner, snapshot(base, 11, vec![time.clone()]))
+        .await?;
+    assert!(first.sequence > base);
+    let unchanged = repo
+        .import_time(owner, snapshot(first.sequence, 11, vec![time.clone()]))
+        .await?;
+    assert_eq!(unchanged.sequence, first.sequence);
+    let current = repo.time_entries(owner, task, &linked).await?;
+    assert_eq!(current, [time]);
+    assert_eq!(current[0].elapsed_ms(), Some(4_500));
+    assert!(repo.time_entries(other, task, &linked).await.is_err());
+    assert!(
+        repo.import_time(owner, snapshot(first.sequence, 11, vec![]))
+            .await
+            .is_err()
+    );
+    let unseen = repo
+        .import_time(owner, snapshot(first.sequence, 12, current.clone()))
+        .await?;
+    assert_eq!(unseen.sequence, first.sequence);
+    let mut foreign = snapshot(first.sequence, 13, vec![]);
+    foreign.source_owner = Uuid::new_v4();
+    assert!(repo.import_time(owner, foreign).await.is_err());
+    let removed = repo
+        .import_time(owner, snapshot(first.sequence, 13, vec![]))
+        .await?;
+    assert!(removed.sequence > first.sequence);
+    assert!(repo.time_entries(owner, task, &linked).await?.is_empty());
+    assert!(
+        repo.import_time(owner, snapshot(removed.sequence, 12, current))
+            .await
+            .is_err()
+    );
+
+    let saved: (i64, f64) = sqlx::query_as(
+        "SELECT tracked_minutes, estimate_points FROM work_items WHERE owner_id = $1 AND id = $2",
+    )
+    .bind(owner)
+    .bind(task)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(saved, (27, 8.0));
+
+    let row = repo.pull_task(owner, 0, task).await?;
+    let mut unlinked = row.records[0].data().expect("task");
+    unlinked["links"] = json!([]);
+    let change = ReferencePush {
+        kind: "tasks".into(),
+        id: task.to_string(),
+        base: Some(removed.sequence),
+        data: unlinked,
+        completion_for: None,
+        title_for: None,
+        notes_for: None,
+        planning_for: None,
+        deletion_for: None,
+    };
+    assert_eq!(
+        repo.push_references(owner, 0, vec![change], Some(task))
+            .await?
+            .accepted
+            .len(),
+        1
+    );
+    assert!(repo.time_links(owner, task).await?.is_empty());
+    let residue: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM taskies_time WHERE owner_id = $1 AND work_id = $2",
+    )
+    .bind(owner)
+    .bind(task)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(residue, 0);
+    Ok(())
+}

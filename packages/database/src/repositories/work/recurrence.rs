@@ -46,31 +46,41 @@ impl PgWorkRepository {
         .await
         .map_err(failed)?;
         if updated.rows_affected() != 0 {
-            let now = Timestamp::now().max(record.updated_at());
-            let at = now.as_microsecond();
-            let revised = sqlx::query(sql::ADVANCE)
-                .bind(at)
-                .bind(owner)
-                .bind(scope.item_id)
-                .bind(record.revision())
-                .execute(&mut **tx)
-                .await
-                .map_err(failed)?;
-            if revised.rows_affected() != 1 {
-                return Err(stale());
-            }
-            sqlx::query(ACTIVITY)
-                .bind(owner)
-                .bind(scope.item_id)
-                .bind(kind(scope.parent))
-                .bind(record.revision() + 1)
-                .bind(at)
-                .bind(ActivitySource::Taskies.as_str())
-                .execute(&mut **tx)
-                .await
-                .map_err(failed)?;
-            Self::mark_taskies_change(tx, owner, scope.item_id, link).await?;
+            Self::advance_taskies_projection(tx, owner, scope, link, &record).await?;
         }
         Ok(())
+    }
+
+    pub(in crate::repositories) async fn advance_taskies_projection(
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        scope: WorkScope,
+        link: &AppLink,
+        record: &milestones_core::Record,
+    ) -> DomainResult<()> {
+        let now = Timestamp::now().max(record.updated_at());
+        let at = now.as_microsecond();
+        let revised = sqlx::query(sql::ADVANCE)
+            .bind(at)
+            .bind(owner)
+            .bind(scope.item_id)
+            .bind(record.revision())
+            .execute(&mut **tx)
+            .await
+            .map_err(failed)?;
+        if revised.rows_affected() != 1 {
+            return Err(stale());
+        }
+        sqlx::query(ACTIVITY)
+            .bind(owner)
+            .bind(scope.item_id)
+            .bind(kind(scope.parent))
+            .bind(record.revision() + 1)
+            .bind(at)
+            .bind(ActivitySource::Taskies.as_str())
+            .execute(&mut **tx)
+            .await
+            .map_err(failed)?;
+        Self::mark_taskies_change(tx, owner, scope.item_id, link).await
     }
 }

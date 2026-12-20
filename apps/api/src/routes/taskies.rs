@@ -37,6 +37,7 @@ struct Capability {
     planning_writes: bool,
     deletion_writes: bool,
     project_previews: bool,
+    time_writes: bool,
 }
 
 pub fn capability_router() -> OpenApiRouter<AppState> {
@@ -63,6 +64,7 @@ async fn capability(
         enabled: true,
         mode: "pull",
         project_previews: true,
+        time_writes: state.config.taskies_reference_writes_enabled,
         reference_writes: state.config.taskies_reference_writes_enabled,
         completion_writes: state.config.taskies_reference_writes_enabled,
         leaf_completion_writes: state.config.taskies_reference_writes_enabled,
@@ -83,6 +85,7 @@ struct SyncRequest {
     task_id: Option<Uuid>,
     project_id: Option<Uuid>,
     paired_create: Option<WireCreate>,
+    paired_time: Option<WireTimeImport>,
     paired_deletion_state: Option<DeletionTarget>,
     #[serde(default)]
     cursor: i64,
@@ -151,6 +154,35 @@ impl WireCreate {
             project: self.project_id,
             title: self.title,
             reference,
+        })
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct WireTimeImport {
+    task_id: Uuid,
+    base: i64,
+    taskies_server: String,
+    taskies_id: String,
+    source_owner: Uuid,
+    task_created_at: i64,
+    generation: i64,
+    entries: Vec<crate::routes::links::TaskiesTimeEntry>,
+}
+
+impl TryFrom<WireTimeImport> for milestones_core::domains::taskies::TimeImport {
+    type Error = DomainError;
+
+    fn try_from(body: WireTimeImport) -> Result<Self, DomainError> {
+        Ok(Self {
+            task: body.task_id,
+            base: body.base,
+            reference: AppLink::new(LinkApp::Taskies, body.taskies_server, body.taskies_id)?,
+            source_owner: body.source_owner,
+            task_created_at: body.task_created_at,
+            generation: body.generation,
+            entries: body.entries.into_iter().map(Into::into).collect(),
         })
     }
 }
@@ -398,6 +430,35 @@ async fn pull(
         &headers,
     )?;
     let after = cursor(request.cursor)?;
+    if let Some(time) = request.paired_time {
+        if after != 0
+            || !request.push.is_empty()
+            || request.project_id.is_some()
+            || request.task_id.is_some()
+            || request.paired_create.is_some()
+            || request.paired_deletion_state.is_some()
+        {
+            return Err(DomainError::validation("Send one Taskies time import by itself.").into());
+        }
+        if !state.config.taskies_reference_writes_enabled {
+            return Err(DomainError::business_rule(
+                "Taskies time import is disabled.",
+                "TASKIES_TIME_DISABLED",
+            )
+            .into());
+        }
+        let accepted = state
+            .taskies
+            .import_time(caller.user_id, time.try_into()?)
+            .await?;
+        return Ok(Json(SyncResponse {
+            cursor: accepted.sequence,
+            accepted: vec![accepted.into()],
+            rejected: Vec::new(),
+            pull: Vec::new(),
+            more: false,
+        }));
+    }
     if let Some(project) = request.project_preview()? {
         let page = state
             .taskies

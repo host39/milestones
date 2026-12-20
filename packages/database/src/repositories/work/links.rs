@@ -219,6 +219,20 @@ impl PgWorkRepository {
         .execute(&mut **tx)
         .await
         .map_err(failed)?;
+        sqlx::query(
+            "DELETE FROM taskies_time s
+             WHERE s.owner_id = $1 AND s.work_id = $2
+                 AND NOT EXISTS (
+                     SELECT 1 FROM work_links l WHERE l.owner_id = s.owner_id
+                         AND l.work_id = s.work_id AND l.app = 'taskies'
+                         AND l.server = s.server AND l.remote_id = s.remote_id
+                 )",
+        )
+        .bind(owner)
+        .bind(work)
+        .execute(&mut **tx)
+        .await
+        .map_err(failed)?;
         sqlx::query(ACTIVITY)
             .bind(owner)
             .bind(work)
