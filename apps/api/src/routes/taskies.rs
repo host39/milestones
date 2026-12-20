@@ -28,6 +28,7 @@ struct Capability {
     reference_writes: bool,
     completion_writes: bool,
     recurrence_writes: bool,
+    title_writes: bool,
 }
 
 pub fn capability_router() -> OpenApiRouter<AppState> {
@@ -56,6 +57,7 @@ async fn capability(
         reference_writes: state.config.taskies_reference_writes_enabled,
         completion_writes: state.config.taskies_reference_writes_enabled,
         recurrence_writes: state.config.taskies_reference_writes_enabled,
+        title_writes: state.config.taskies_reference_writes_enabled,
     }))
 }
 
@@ -77,12 +79,13 @@ struct WirePush {
     base: Option<i64>,
     data: Value,
     updated_at: i64,
-    completion_for: Option<CompletionReference>,
+    completion_for: Option<ReferenceTarget>,
+    title_for: Option<ReferenceTarget>,
 }
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct CompletionReference {
+struct ReferenceTarget {
     server: String,
     id: String,
 }
@@ -91,7 +94,8 @@ impl TryFrom<WirePush> for ReferencePush {
     type Error = DomainError;
 
     fn try_from(push: WirePush) -> Result<Self, DomainError> {
-        if push.id.is_empty()
+        if (push.completion_for.is_some() && push.title_for.is_some())
+            || push.id.is_empty()
             || push.id.len() > 200
             || push.kind.is_empty()
             || push.kind.len() > 40
@@ -109,6 +113,10 @@ impl TryFrom<WirePush> for ReferencePush {
             data: push.data,
             completion_for: push
                 .completion_for
+                .map(|reference| AppLink::new(LinkApp::Taskies, reference.server, reference.id))
+                .transpose()?,
+            title_for: push
+                .title_for
                 .map(|reference| AppLink::new(LinkApp::Taskies, reference.server, reference.id))
                 .transpose()?,
         })

@@ -85,6 +85,11 @@ pub struct PgWorkRepository {
     pool: PgPool,
 }
 
+pub(in crate::repositories) enum PeerEdit {
+    Status(TaskStatus),
+    Title(String),
+}
+
 impl PgWorkRepository {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
@@ -160,11 +165,11 @@ impl PgWorkRepository {
         }
     }
 
-    pub(in crate::repositories) async fn apply_peer_completion(
+    pub(in crate::repositories) async fn apply_peer_edit(
         tx: &mut Transaction<'_, Postgres>,
         owner: Uuid,
         scope: WorkScope,
-        status: TaskStatus,
+        change: PeerEdit,
     ) -> DomainResult<()> {
         let parent = scope.parent;
         let parent_row = Self::lock_parent(tx, owner, parent).await?;
@@ -179,7 +184,7 @@ impl PgWorkRepository {
         .map_err(write_error)?;
         if archived {
             return Err(DomainError::business_rule(
-                "Archived projects do not accept Taskies completion changes.",
+                "Archived projects do not accept Taskies changes.",
                 "PROJECT_ARCHIVED",
             ));
         }
@@ -200,7 +205,13 @@ impl PgWorkRepository {
                 .max(item.record().updated_at())
                 .max(parent_record.updated_at()),
         };
-        item.update(edit, item.fields().clone(), status)?;
+        let mut fields = item.fields().clone();
+        let mut status = item.status();
+        match change {
+            PeerEdit::Title(title) => fields.title = title,
+            PeerEdit::Status(next) => status = next,
+        }
+        item.update(edit, fields, status)?;
         validate_save(edit, item.record(), "work item")?;
         Self::save_locked(tx, parent, &parent_row, edit, &item).await
     }

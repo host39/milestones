@@ -43,7 +43,7 @@ async fn capability_advertises_only_enabled_pull() {
     assert_eq!(enabled.headers["cache-control"], "private, no-store");
     assert_eq!(
         enabled.body,
-        json!({"app": "milestones", "enabled": true, "mode": "pull", "referenceWrites": false, "completionWrites": false, "recurrenceWrites": false})
+        json!({"app": "milestones", "enabled": true, "mode": "pull", "referenceWrites": false, "completionWrites": false, "recurrenceWrites": false, "titleWrites": false})
     );
 }
 
@@ -74,6 +74,7 @@ fn preview_refuses_writes_and_requires_safe_change_revisions() {
             data: Value::Null,
             updated_at: 1,
             completion_for: None,
+            title_for: None,
         }],
     };
     assert_eq!(
