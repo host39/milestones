@@ -239,7 +239,10 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
     TableDoc {
         name: "labels",
         summary: "Shared and project-specific labels",
-        omitted_columns: &[],
+        omitted_columns: &[OmittedColumn {
+            name: "label_links",
+            reason: "Private peer addresses and label identities",
+        }],
     },
     TableDoc {
         name: "label_assignments",
