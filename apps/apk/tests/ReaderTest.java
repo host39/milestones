@@ -147,6 +147,13 @@ public final class ReaderTest {
         assert connection.getURL().toString().equals(projects + "/" + project);
         assert connection.getRequestMethod().equals("GET");
         assert connection.getRequestProperty("If-Match") == null;
+        String historyProject = "01994860-38b2-7123-8316-78234be12231";
+        server.request(Server.Route.PROJECT_PROGRESS, session, null, historyProject, 0);
+        assert connection.getURL().toString().equals(projects + "/" + historyProject + "/progress-history");
+        assert connection.getRequestMethod().equals("GET");
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        rejects(() -> server.request(Server.Route.PROJECT_PROGRESS, session, null, "../other", 0));
+        rejects(() -> server.request(Server.Route.PROJECT_PROGRESS, null, null, historyProject, 0));
         String input = "{\"title\":\"New task\"}";
         rejects(() -> server.create(session, project, input, "*"));
         rejects(() -> server.create(session, "../other", input, "1"));

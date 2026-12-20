@@ -17,6 +17,7 @@ fn main() {
         "tables",
         "table",
         "table_aggregates",
+        "project_progress",
         "boards",
         "board",
         "move",

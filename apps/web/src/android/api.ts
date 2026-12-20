@@ -6,6 +6,7 @@ import {
   createGoalRequestSchema,
   createProjectRequestSchema,
   createTaskRequestSchema,
+  detailsResponseSchema,
   type ExportRequest,
   exportRequestSchema,
   goalSchema,
@@ -14,6 +15,7 @@ import {
   patchGoalRequestSchema,
   patchProjectRequestSchema,
   patchTaskRequestSchema,
+  projectProgressSampleSchema,
   projectSchema,
   roadmapDatesSchema,
   taskSchema,
@@ -59,6 +61,7 @@ type Command =
   | "tables"
   | "table"
   | "table_aggregates"
+  | "project_progress"
   | "boards"
   | "board"
   | "move"
@@ -224,7 +227,11 @@ export type DetailField = (typeof detailFields)[number];
 export type Draft = Pick<TaskDetails, DetailField>;
 const tasks = listResponseSchema(task);
 
-const summary = viewSchema.pick({ id: true, projectId: true, title: true }).strict();
+const summary = z.strictObject({
+  id: viewSchema.shape.id,
+  projectId: viewSchema.shape.projectId,
+  title: viewSchema.shape.title,
+});
 const views = z.strictObject({ items: z.array(summary).max(100) });
 const view = summary.extend({ revision: viewSchema.shape.revision });
 export const pageSize = 20;
@@ -269,6 +276,22 @@ export async function readTableAggregates(
   );
   if (response.revision !== revision || response.data.groups.some(({ kind }) => kind !== groupBy))
     throw new Error();
+  return response.data;
+}
+
+const progressHistory = detailsResponseSchema(z.array(projectProgressSampleSchema).max(366));
+
+export async function readProjectHistory({ origin, owner }: Account, projectId: string) {
+  const project = projectSchema.shape.id.parse(projectId);
+  const response = progressHistory.parse(
+    await invoke("plugin:reader|project_progress", { origin, owner, project })
+  );
+  if (
+    response.data.some(
+      (sample, index, samples) => index > 0 && sample.day <= samples[index - 1].day
+    )
+  )
+    throw new Error("Unordered progress history");
   return response.data;
 }
 
