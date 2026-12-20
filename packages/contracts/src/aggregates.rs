@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::{PriorityDto, TaskStatusDto};
+use crate::{IterationDto, PriorityDto, TaskStatusDto};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -41,4 +41,16 @@ pub struct ViewAggregatesDto {
     pub overall: NumberStatsDto,
     #[schema(max_items = 4)]
     pub groups: Vec<AggregateGroupDto>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IterationProgressDto {
+    #[schema(format = "uuid")]
+    pub field_id: String,
+    pub field_title: String,
+    pub iteration: IterationDto,
+    pub planned: u64,
+    pub done: u64,
 }

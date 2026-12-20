@@ -130,8 +130,6 @@ kbd { font: inherit; font-size: 0.68rem; padding: 0.12rem 0.32rem; white-space: 
 .view-tabs a, .view-tabs button { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.5rem 0.66rem; white-space: nowrap; border-bottom: 2px solid transparent; font-size: 0.8rem; color: var(--ms-muted); }
 .view-tabs a[aria-current="page"] { border-bottom-color: var(--ms-accent); color: var(--ms-fg); font-weight: 600; }
 .filter-row { display: flex; gap: 0.45rem; margin-bottom: 0.72rem; align-items: center; }
-.dialog-form .sharing-checkbox { display: flex; align-items: center; gap: 0.5rem; }
-.sharing-checkbox input { width: auto; }
 .sharing-readers ul { display: grid; gap: 0.45rem; margin-block: 0.45rem; }
 .sharing-readers li { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
 .sharing-readers li > span, .shared-tasks .project-card { display: grid; gap: 0.25rem; }
@@ -521,6 +519,10 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .project-table .task-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .project-table [data-task-row] > .status { max-width: 100%; white-space: normal; }
 .project-table .task-cell > strong { min-width: 0; overflow-wrap: anywhere; }
+.table-task-choice { min-width: 0; width: 100%; }
+.table-task-choice-trigger { padding: 0; background: none; border: 0; color: inherit; text-align: start; }
+.table-task-choice select { box-sizing: border-box; max-width: 100%; min-width: 0; font-size: inherit; }
+.table-task-choice [role="alert"] { display: block; color: var(--ms-fg); font-size: 0.72rem; }
 .table-add-task { display: flex; padding-block: 0.5rem; }
 .table-sum { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.5rem; padding: 0.35rem 0.7rem; border-bottom: 1px solid var(--pill); background: var(--tint); color: var(--ms-fg-2); font-size: 0.78rem; }
 .table-sum[data-overall] { background: var(--pill); border-bottom: 0; }
@@ -693,3 +695,10 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
   .roadmap-print .task-name:disabled { opacity: 1; }
   .roadmap-print .timeline-bar:not([data-point]), .roadmap-print .timeline-bar[data-point]::before { border: 1px solid var(--ms-fg-2); }
 }
+
+.iteration-bars { display: grid; gap: 0.45rem; margin-block: 0.65rem; padding: 0; list-style: none; }
+.iteration-bars li { display: grid; grid-template-columns: minmax(7rem, 3fr) minmax(4rem, 4fr); align-items: center; gap: 0.6rem; }
+.iteration-bar-pair { display: grid; gap: 0.18rem; }
+.iteration-bar-pair span { display: block; min-height: 0.35rem; border-radius: 2px; }
+.iteration-planned { background: var(--ms-fg-2); }
+.iteration-done { background: var(--ms-accent); }

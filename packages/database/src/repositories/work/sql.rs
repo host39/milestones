@@ -192,7 +192,7 @@ impl PgWorkRepository {
     pub(crate) const CHANGED: &'static str = concat!(
         "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at,
             source, title, description, status, priority, estimate, tracked_minutes, sort_order, start_date, end_date)
-         SELECT owner_id, id, kind, $1, $15, $16, $17,
+         SELECT owner_id, id, kind, $18, $15, $16, $17,
                 title IS DISTINCT FROM $6, description IS DISTINCT FROM $7,
                 status IS DISTINCT FROM $8, priority IS DISTINCT FROM $9,
                 estimate_points IS DISTINCT FROM $10, tracked_minutes IS DISTINCT FROM $11,

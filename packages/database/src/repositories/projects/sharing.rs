@@ -1,6 +1,6 @@
 use milestones_core::{
-    DomainError, DomainResult, PaginatedResult, PaginationOptions, ProjectReader, Schedule,
-    SharedProject, SharedTask,
+    DomainError, DomainResult, PaginatedResult, PaginationOptions, ProjectGrant, ProjectReader,
+    Schedule, SharedProject, SharedTask, VersionedSharedTask,
 };
 use sqlx::{Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
@@ -13,6 +13,9 @@ use crate::repositories::work::{parse_priority, parse_status as task_status};
 const SUMMARY_COLUMNS: &str = "SELECT p.id, p.title, p.short_description, p.status,
     to_char(p.start_date, 'YYYY-MM-DD') AS start_date,
     to_char(p.end_date, 'YYYY-MM-DD') AS end_date";
+const TASK_COLUMNS: &str = "SELECT w.id, w.title, w.status, w.priority, r.revision,
+    to_char(w.start_date, 'YYYY-MM-DD') AS start_date,
+    to_char(w.due_date, 'YYYY-MM-DD') AS end_date";
 const LIVE_SHARES: &str = " FROM project_readers s
     JOIN projects p ON p.owner_id = s.owner_id AND p.id = s.project_id
     JOIN records r ON r.owner_id = p.owner_id AND r.id = p.id AND r.kind = 'project'
@@ -24,6 +27,14 @@ const LIVE_TASKS: &str = " FROM work_items w
 fn shared_query(columns: &'static str, reader: Uuid) -> QueryBuilder<Postgres> {
     let mut query = QueryBuilder::new(columns);
     query.push(LIVE_SHARES).push_bind(reader);
+    query
+}
+
+pub(in crate::repositories) fn shared_writer(actor: Uuid, project: Uuid) -> QueryBuilder<Postgres> {
+    let mut query = shared_query("SELECT p.owner_id", actor);
+    query
+        .push(" AND s.write_tasks AND p.id = ")
+        .push_bind(project);
     query
 }
 
@@ -53,6 +64,7 @@ struct SharedTaskRow {
     title: String,
     status: String,
     priority: String,
+    revision: i64,
     start_date: Option<String>,
     end_date: Option<String>,
 }
@@ -168,17 +180,17 @@ impl PgProjectRepository {
         reader: Uuid,
         project: Uuid,
         page: PaginationOptions,
-    ) -> DomainResult<PaginatedResult<SharedTask>> {
+    ) -> DomainResult<(PaginatedResult<SharedTask>, bool)> {
         // The grant, count, and page must all describe the same database snapshot.
         let mut tx = self
             .pool
             .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .await
             .map_err(failure)?;
-        let owner: Uuid = shared_query("SELECT p.owner_id", reader)
+        let (owner, write_tasks) = shared_query("SELECT p.owner_id, s.write_tasks", reader)
             .push(" AND s.read_tasks AND p.id = ")
             .push_bind(project)
-            .build_query_scalar()
+            .build_query_as::<(Uuid, bool)>()
             .fetch_optional(&mut *tx)
             .await
             .map_err(failure)?
@@ -188,28 +200,55 @@ impl PgProjectRepository {
             .fetch_one(&mut *tx)
             .await
             .map_err(failure)?;
-        let rows = tasks_query(
-            "SELECT w.id, w.title, w.status, w.priority,
-             to_char(w.start_date, 'YYYY-MM-DD') AS start_date,
-             to_char(w.due_date, 'YYYY-MM-DD') AS end_date",
-            owner,
-            project,
-        )
-        .push(" ORDER BY w.sort_order, w.id LIMIT ")
-        .push_bind(i64::from(page.limit))
-        .push(" OFFSET ")
-        .push_bind(i64::from(page.offset))
-        .build_query_as::<SharedTaskRow>()
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(failure)?;
+        let rows = tasks_query(TASK_COLUMNS, owner, project)
+            .push(" ORDER BY w.sort_order, w.id LIMIT ")
+            .push_bind(i64::from(page.limit))
+            .push(" OFFSET ")
+            .push_bind(i64::from(page.offset))
+            .build_query_as::<SharedTaskRow>()
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(failure)?;
         tx.commit().await.map_err(failure)?;
-        paginated(
+        let page = paginated(
             rows.into_iter()
                 .map(SharedTask::try_from)
                 .collect::<DomainResult<_>>()?,
             total,
-        )
+        )?;
+        Ok((page, write_tasks))
+    }
+
+    pub(super) async fn shared_editable_task(
+        &self,
+        actor: Uuid,
+        project: Uuid,
+        task: Uuid,
+    ) -> DomainResult<VersionedSharedTask> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await
+            .map_err(failure)?;
+        let owner: Uuid = shared_writer(actor, project)
+            .build_query_scalar()
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failure)?
+            .ok_or_else(|| missing_project(project))?;
+        let row = tasks_query(TASK_COLUMNS, owner, project)
+            .push(" AND w.id = ")
+            .push_bind(task)
+            .build_query_as::<SharedTaskRow>()
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failure)?
+            .ok_or_else(|| DomainError::not_found("Task", task.to_string()))?;
+        tx.commit().await.map_err(failure)?;
+        Ok(VersionedSharedTask {
+            revision: row.revision,
+            task: row.try_into()?,
+        })
     }
 
     pub(super) async fn project_readers(
@@ -241,8 +280,8 @@ impl PgProjectRepository {
         .fetch_one(&mut *tx)
         .await
         .map_err(failure)?;
-        let rows = sqlx::query_as::<_, (Uuid, bool)>(
-            "SELECT reader_id, read_tasks FROM project_readers WHERE owner_id = $1 AND project_id = $2
+        let rows = sqlx::query_as::<_, (Uuid, bool, bool)>(
+            "SELECT reader_id, read_tasks, write_tasks FROM project_readers WHERE owner_id = $1 AND project_id = $2
              ORDER BY reader_id LIMIT $3 OFFSET $4",
         )
         .bind(owner).bind(project).bind(i64::from(page.limit)).bind(i64::from(page.offset))
@@ -250,7 +289,11 @@ impl PgProjectRepository {
         tx.commit().await.map_err(failure)?;
         paginated(
             rows.into_iter()
-                .map(|(id, read_tasks)| ProjectReader { id, read_tasks })
+                .map(|(id, read_tasks, write_tasks)| ProjectReader {
+                    id,
+                    read_tasks,
+                    write_tasks,
+                })
                 .collect(),
             total,
         )
@@ -281,7 +324,7 @@ impl PgProjectRepository {
         owner: Uuid,
         project: Uuid,
         reader: Uuid,
-        read_tasks: bool,
+        grant: ProjectGrant,
     ) -> DomainResult<()> {
         let mut tx = self.lock_share(owner, project).await?;
         // Read archive state after acquiring the same record lock as project writes.
@@ -298,15 +341,19 @@ impl PgProjectRepository {
         }
 
         sqlx::query(
-            "INSERT INTO project_readers (owner_id, project_id, reader_id, read_tasks)
-             VALUES ($1, $2, $3, $4)
-             ON CONFLICT (owner_id, project_id, reader_id) DO UPDATE SET read_tasks = TRUE
-             WHERE EXCLUDED.read_tasks AND NOT project_readers.read_tasks",
+            "INSERT INTO project_readers (owner_id, project_id, reader_id, read_tasks, write_tasks)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (owner_id, project_id, reader_id) DO UPDATE SET
+               read_tasks = EXCLUDED.read_tasks OR project_readers.read_tasks,
+               write_tasks = EXCLUDED.write_tasks OR project_readers.write_tasks
+             WHERE (EXCLUDED.read_tasks AND NOT project_readers.read_tasks)
+                OR (EXCLUDED.write_tasks AND NOT project_readers.write_tasks)",
         )
         .bind(owner)
         .bind(project)
         .bind(reader)
-        .bind(read_tasks)
+        .bind(grant != ProjectGrant::Summary)
+        .bind(grant == ProjectGrant::WriteTasks)
         .execute(&mut *tx)
         .await
         .map_err(|error| {

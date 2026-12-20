@@ -13,6 +13,15 @@ pub struct Iteration {
     pub name: Option<String>,
 }
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct IterationProgress {
+    pub field_id: Uuid,
+    pub field_title: String,
+    pub iteration: Iteration,
+    pub planned: u64,
+    pub done: u64,
+}
+
 impl Iteration {
     /// Check an already persisted calendar in ordinal order. Restoring a
     /// calendar must not regenerate its IDs, dates or optional display names.

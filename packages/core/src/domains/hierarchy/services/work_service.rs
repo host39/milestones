@@ -7,7 +7,8 @@ use crate::domains::hierarchy::services::instant;
 use crate::{
     Activity, AppLinks, DomainError, DomainResult, Edit, Estimate, LinkChange, PaginatedResult,
     PaginationOptions, PlanningScope, Priority, Progress, Record, Schedule, TaskDetails,
-    TaskFilter, TaskStatus, WorkFields, WorkHeader, WorkParent, WorkRepository, WorkScope,
+    TaskFilter, TaskStatus, VersionedSharedTask, WorkFields, WorkHeader, WorkParent,
+    WorkRepository, WorkScope,
 };
 
 /// Omitted fields are retained. Some(None) clears an optional value.
@@ -50,6 +51,30 @@ impl WorkPatch {
                 )?,
             },
         })
+    }
+}
+
+pub struct SharedTaskEdit {
+    pub actor: Uuid,
+    pub project: Uuid,
+    pub task: Uuid,
+    pub expected_revision: i64,
+    pub at: Timestamp,
+}
+
+pub struct SharedTaskChange {
+    pub status: Option<TaskStatus>,
+    pub priority: Option<Priority>,
+}
+
+impl SharedTaskChange {
+    pub fn apply(self, edit: Edit, item: &mut WorkHeader) -> DomainResult<()> {
+        WorkPatch {
+            status: self.status,
+            priority: self.priority,
+            ..WorkPatch::default()
+        }
+        .apply(edit, item)
     }
 }
 
@@ -278,6 +303,18 @@ impl WorkService {
         batch: TaskBatch,
     ) -> DomainResult<Vec<WorkHeader>> {
         self.work.patch_tasks(project, batch).await
+    }
+
+    pub async fn update_shared_task(
+        &self,
+        mut edit: SharedTaskEdit,
+        change: SharedTaskChange,
+    ) -> DomainResult<VersionedSharedTask> {
+        if change.status.is_none() && change.priority.is_none() {
+            return Err(DomainError::validation("Choose a task status or priority."));
+        }
+        edit.at = instant(edit.at)?;
+        self.work.update_shared_task(edit, change).await
     }
 
     pub async fn delete(&self, parent: WorkParent, edit: Edit) -> DomainResult<()> {

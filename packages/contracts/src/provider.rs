@@ -70,3 +70,25 @@ pub struct ProviderViewChatRequest {
 pub struct ProjectAssistantPreference {
     pub excluded: bool,
 }
+
+/// Client-confirmed text only. Credentials and planning snapshots are never saved here.
+#[derive(Deserialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveAssistantReply {
+    pub id: String,
+    #[schema(min_length = 1, max_length = 4096)]
+    pub prompt: String,
+    #[schema(min_length = 1, max_length = 16000)]
+    pub reply: String,
+}
+
+#[derive(Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantReplyDto {
+    pub id: String,
+    pub created_at: String,
+    pub prompt: String,
+    pub reply: String,
+}

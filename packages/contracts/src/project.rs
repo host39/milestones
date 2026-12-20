@@ -65,6 +65,7 @@ pub struct ProjectReaderDto {
     #[schema(format = "uuid")]
     pub id: String,
     pub read_tasks: bool,
+    pub write_tasks: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]

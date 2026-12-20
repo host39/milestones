@@ -11,11 +11,12 @@ import {
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { SubtaskRows, useSubtaskRows } from "@web/planning/subtasks";
 import { tableColumns, useTableWidths } from "@web/planning/table-column-widths";
+import { TableTaskChoice } from "@web/planning/table-task-choice";
 import { type BulkAccess, TaskBulkEditor, useTaskSelection } from "@web/planning/task-bulk-editor";
 import { type MoveSource, type OrderProps, useTaskOrder } from "@web/planning/task-order";
 import type { TableSummary } from "@web/planning/view-summary";
 import { ViewFieldValue, type ViewValues } from "@web/planning/view-values";
-import { Progress, StatusPill } from "@web/workspace/controls";
+import { Progress } from "@web/workspace/controls";
 import { formatDate } from "@web/workspace/model";
 import { type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
 import { ChevronDown, GripVertical, Plus } from "lucide-react";
@@ -225,9 +226,17 @@ export function ProjectTable(props: Props) {
         case "title":
           return title;
         case "priority":
-          return <small className="capitalize table-priority">{task.priority}</small>;
         case "status":
-          return <StatusPill status={taskStatus[task.status]} />;
+          return (
+            <TableTaskChoice
+              task={task}
+              field={column}
+              editable={editable}
+              disabled={disabled || locked}
+              canWrite={props.writeAccess.canWrite}
+              change={props.changeTask}
+            />
+          );
         case "due":
           return <small className="table-due">{formatDate(task.end ?? "")}</small>;
         default: {

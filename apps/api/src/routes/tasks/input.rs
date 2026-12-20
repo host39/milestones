@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::routes::input::{date, task_targets};
 
-fn priority(value: PriorityDto) -> Priority {
+pub(crate) fn priority(value: PriorityDto) -> Priority {
     match value {
         PriorityDto::Low => Priority::Low,
         PriorityDto::Medium => Priority::Medium,

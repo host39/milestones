@@ -11,6 +11,7 @@ import {
   type InlineFields,
   useInlineFields,
 } from "@web/planning/inline-fields";
+import { HostedIterationInsights } from "@web/planning/iteration-insights";
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { CustomColumnBoard, ProjectBoard } from "@web/planning/project-board";
 import { ProjectHistory } from "@web/planning/project-history";
@@ -228,6 +229,13 @@ export function ProjectViews({
                 project={project.id}
                 owner={owner}
                 ready={!disabled}
+                expire={expire}
+              />
+              <HostedIterationInsights
+                key={JSON.stringify([view.id, view.revision, override])}
+                view={view}
+                filter={override}
+                ready={!disabled && tasks !== undefined && !filterError}
                 expire={expire}
               />
               <div className="table-with-slice">

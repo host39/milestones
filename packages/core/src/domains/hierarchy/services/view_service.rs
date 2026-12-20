@@ -4,9 +4,10 @@ use uuid::Uuid;
 
 use crate::domains::hierarchy::services::instant;
 use crate::{
-    AggregateBy, AggregateField, BoardTasks, ColumnLane, DomainError, DomainResult, Edit, NewView,
-    PaginatedResult, PaginationOptions, ProjectView, RoadmapEdit, RoadmapTask, TaskMove,
-    ViewAggregates, ViewChange, ViewFilter, ViewRepository, ViewValues, WipLimit, WorkHeader,
+    AggregateBy, AggregateField, BoardTasks, ColumnLane, DomainError, DomainResult, Edit,
+    IterationProgress, NewView, PaginatedResult, PaginationOptions, ProjectView, RoadmapEdit,
+    RoadmapTask, TaskMove, ViewAggregates, ViewChange, ViewFilter, ViewRepository, ViewValues,
+    WipLimit, WorkHeader,
 };
 
 pub struct ViewService {
@@ -80,6 +81,19 @@ impl ViewService {
     ) -> DomainResult<(i64, ViewAggregates)> {
         self.views
             .aggregates(owner, project, view, filter, field, group_by)
+            .await
+    }
+
+    pub async fn iteration_progress(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        view: Uuid,
+        filter: ViewFilter,
+        page: PaginationOptions,
+    ) -> DomainResult<(i64, PaginatedResult<IterationProgress>)> {
+        self.views
+            .iteration_progress(owner, project, view, filter, page)
             .await
     }
 

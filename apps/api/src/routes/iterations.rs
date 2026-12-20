@@ -22,7 +22,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(update))
 }
 
-fn dto(item: Iteration) -> IterationDto {
+pub(super) fn dto(item: Iteration) -> IterationDto {
     IterationDto {
         id: item.id.to_string(),
         ordinal: item.ordinal,

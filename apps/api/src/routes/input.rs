@@ -425,6 +425,10 @@ impl<S: Send + Sync> FromRequestParts<S> for AssignmentId {
 pub struct IfMatch(i64);
 
 impl IfMatch {
+    pub fn revision(&self) -> i64 {
+        self.0
+    }
+
     pub fn edit(self, owner: Uuid, id: Uuid) -> Edit {
         Edit {
             owner,

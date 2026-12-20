@@ -10,6 +10,7 @@ import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import type { PlanningConnection } from "@web/planning/data";
 import { taskPriority, taskStatus } from "@web/planning/lists";
+import { SharedTaskEditor } from "@web/planning/shared-task-editor";
 import { SharingPagination, sharingPageSize } from "@web/planning/sharing-pagination";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -69,6 +70,7 @@ export default function SharedProject({
 
 function Summary({ id, owner, recheck }: { id: string; owner: string; recheck: () => void }) {
   const [offset, setOffset] = useState(0);
+  const [editing, setEditing] = useState<string>();
   const [result, setResult] = useState<Result>({ kind: "loading" });
   const active = useRef<AbortController | null>(null);
   const refresh = useCallback(() => {
@@ -103,12 +105,13 @@ function Summary({ id, owner, recheck }: { id: string; owner: string; recheck: (
 
   useEffect(() => {
     refresh();
-    window.addEventListener("focus", refresh);
-    return () => {
-      active.current?.abort();
-      window.removeEventListener("focus", refresh);
-    };
+    return () => active.current?.abort();
   }, [refresh]);
+  useEffect(() => {
+    if (editing) return;
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [editing, refresh]);
 
   if (result.kind === "ready") {
     const { title, description, status, start, end } = result.summary;
@@ -138,7 +141,18 @@ function Summary({ id, owner, recheck }: { id: string; owner: string; recheck: (
             </div>
           )}
         </dl>
-        <SharedTasks tasks={result.tasks} offset={offset} select={setOffset} />
+        <SharedTasks tasks={result.tasks} offset={offset} select={setOffset} edit={setEditing} />
+        {editing && (
+          <SharedTaskEditor
+            key={editing}
+            owner={owner}
+            project={id}
+            task={editing}
+            close={() => setEditing(undefined)}
+            refresh={refresh}
+            recheck={recheck}
+          />
+        )}
         <button type="button" className="control" onClick={refresh}>
           Refresh Project
         </button>
@@ -167,10 +181,12 @@ function SharedTasks({
   tasks,
   offset,
   select,
+  edit,
 }: {
   tasks: Tasks;
   offset: number;
   select: (offset: number) => void;
+  edit: (id: string) => void;
 }) {
   if (!tasks) return null;
   if (tasks === "failed") return <p role="alert">Couldn’t load shared tasks.</p>;
@@ -194,6 +210,16 @@ function SharedTasks({
                 <span>
                   Due <time dateTime={item.end}>{item.end}</time>
                 </span>
+              )}
+              {tasks.canEdit && (
+                <button
+                  type="button"
+                  className="control"
+                  aria-label={`Edit ${item.title}`}
+                  onClick={() => edit(item.id)}
+                >
+                  Edit Task
+                </button>
               )}
             </li>
           ))}

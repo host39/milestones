@@ -193,6 +193,57 @@ test.describe("Android saved Tables on a phone", () => {
     await expect(page.getByRole("table", { name: "Estimate summary" })).toHaveCount(0);
     expect(calls).toEqual(["status", "priority"]);
   });
+  test("reads iteration progress from the saved Table with the exact revision", async ({
+    page,
+  }) => {
+    let calls = 0;
+    await openTable(
+      page,
+      () => ({ view: savedTable, items: [tableTask], total: 1 }),
+      (name, args) => {
+        expect(name).toBe("plugin:reader|table_iteration_progress");
+        expect(args).toEqual({
+          origin,
+          owner,
+          project: project.id,
+          view: savedTable.id,
+          revision: savedTable.revision,
+          offset: 0,
+        });
+        calls++;
+        return {
+          revision: savedTable.revision,
+          total: 1,
+          items: [
+            {
+              fieldId: "01994860-38b2-7123-8316-78234be12244",
+              fieldTitle: "Sprints",
+              iteration: {
+                id: "01994860-38b2-7123-8316-78234be12245",
+                ordinal: 1,
+                durationDays: 2,
+                firstDate: "2026-03-01",
+                lastDate: "2026-03-02",
+                name: "Discovery",
+              },
+              planned: 3,
+              done: 1,
+            },
+          ],
+        };
+      }
+    );
+    expect(calls).toBe(0);
+    await page.getByText("Iteration Progress", { exact: true }).click();
+    const result = page.getByRole("table", { name: "Iteration progress", exact: true });
+    await expect(result.getByRole("rowheader")).toHaveText("Sprints · Discovery");
+    await expect(result.getByRole("cell")).toHaveText(["2026-03-01 – 2026-03-02", "3", "1"]);
+    expect(calls).toBe(1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true
+    );
+  });
+
   test("reads whole-project progress only after opening its history", async ({ page }) => {
     let reads = 0;
     await openTable(
@@ -2874,6 +2925,7 @@ test("Android sends a confirmed assistant turn through fixed Reader commands", a
     destination: "https://assistant.example.com/v1",
   };
   const sent: Record<string, string>[] = [];
+  const saved: Record<string, string>[] = [];
   await bridge(page, (name, args) => {
     switch (name) {
       case "plugin:reader|restore":
@@ -2882,6 +2934,25 @@ test("Android sends a confirmed assistant turn through fixed Reader commands", a
         return { items: [project], total: 1 };
       case "plugin:reader|ai_provider":
         return { data: provider };
+      case "plugin:reader|ai_history":
+        expect(args).toEqual({ origin, owner });
+        return { data: saved };
+      case "plugin:reader|ai_save_reply": {
+        expect(args).toEqual({
+          origin,
+          owner,
+          id: expect.any(String),
+          prompt: "What comes first?",
+          reply: "Plan one task.",
+        });
+        const { id, prompt, reply } = args;
+        saved.push({ id, prompt, reply, createdAt: "2026-12-20T19:50:00Z" });
+        return {};
+      }
+      case "plugin:reader|ai_clear_history":
+        expect(args).toEqual({ origin, owner });
+        saved.length = 0;
+        return {};
       case "plugin:reader|ai_chat":
         sent.push(args);
         return {
@@ -2909,6 +2980,12 @@ test("Android sends a confirmed assistant turn through fixed Reader commands", a
       prompt: "What comes first?",
     },
   ]);
+  expect(saved).toHaveLength(0);
+  await dialog.getByRole("button", { name: "Save Reply" }).click();
+  await expect(dialog.locator("summary").getByText("What comes first?")).toBeVisible();
+  await dialog.getByRole("button", { name: "Clear History", exact: true }).click();
+  await dialog.getByRole("button", { name: "Confirm Clear History" }).click();
+  await expect(dialog.getByText("No saved replies.")).toBeVisible();
 });
 
 test("Android shares only the selected project after explicit consent", async ({ page }) => {

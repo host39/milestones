@@ -1,6 +1,8 @@
 #[path = "views/board.rs"]
 mod board;
 mod common;
+#[path = "views/iterations.rs"]
+mod iterations;
 #[path = "views/roadmap.rs"]
 mod roadmap;
 

@@ -117,6 +117,51 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+test("edits Table status in place and pastes a single supported priority", async ({ page }) => {
+  let current = task;
+  const writes: object[] = [];
+  await page.route(viewTasksPath, (route) => route.fulfill(taskList([current])));
+  await page.route(`${projectPath}/tasks/${task.id}`, (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("PATCH");
+    expect(request.headers()["if-match"]).toBe(`"${current.revision}"`);
+    const changes = request.postDataJSON();
+    writes.push(changes);
+    current = { ...current, ...changes, revision: String(Number(current.revision) + 1) };
+    return route.fulfill({ json: { data: current }, headers: { ETag: `"${current.revision}"` } });
+  });
+  await page.goto(view);
+  const status = "Edit Status for Book train";
+  const priority = button(page, "Edit Priority for Book train");
+  await button(page, status).press("Enter");
+  await page.getByRole("combobox", { name: status }).selectOption("done");
+  await expect(button(page, status)).toHaveText("Done");
+  expect(writes).toEqual([{ status: "done" }]);
+
+  const clipboard = await priority.evaluate((element) => {
+    const data = new DataTransfer();
+    element.dispatchEvent(
+      new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: data })
+    );
+    return data.getData("text/plain");
+  });
+  expect(clipboard).toBe("Medium");
+  const paste = (value: string) =>
+    priority.evaluate((element, input) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", input);
+      element.dispatchEvent(
+        new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data })
+      );
+    }, value);
+  await paste("High\tLow");
+  await expect(page.getByText("Paste one valid priority value.")).toBeVisible();
+  expect(writes).toHaveLength(1);
+  await paste("High");
+  await expect(priority).toHaveText("high");
+  expect(writes).toEqual([{ status: "done" }, { priority: "high" }]);
+});
+
 test("shows the active project counts and overdue deadlines on a goal", async ({ page }) => {
   const late = { ...project, end: "2000-01-02", status: "inProgress" } as const;
   const done = {

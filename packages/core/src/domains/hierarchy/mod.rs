@@ -6,12 +6,13 @@ pub use crate::domains::hierarchy::entities::{
     Activity, ActivityAction, ActivitySource, AppLink, AppLinks, BoardSource, BoardSwimlane,
     BoardTask, BoardTasks, CapturedTasks, ColumnLane, ColumnValue, Edit, Estimate, FieldChange,
     FieldConversion, FieldImpact, FieldOption, FieldPatch, FieldType, FieldValue, Goal, Iteration,
-    IterationBatch, IterationSchedule, LinkApp, LinkChange, MAX_CONVERSION_VALUES, MAX_WIP_COLUMNS,
-    MAX_WIP_ITEMS, NewField, NewView, OptionInput, Placement, Presentation, Priority, Progress,
-    Project, ProjectCounts, ProjectField, ProjectFields, ProjectHeader, ProjectStatus, ProjectView,
-    Record, RoadmapEdit, RoadmapTask, Schedule, Subtask, TableGrouping, Task, TaskDetails,
-    TaskMove, TaskPositions, TaskStatus, TaskValues, ViewChange, ViewLayout, ViewPatch, ViewValues,
-    WeightedProgress, WipLane, WipLimit, WorkFields, WorkHeader, WorkParent,
+    IterationBatch, IterationProgress, IterationSchedule, LinkApp, LinkChange,
+    MAX_CONVERSION_VALUES, MAX_WIP_COLUMNS, MAX_WIP_ITEMS, NewField, NewView, OptionInput,
+    Placement, Presentation, Priority, Progress, Project, ProjectCounts, ProjectField,
+    ProjectFields, ProjectHeader, ProjectStatus, ProjectView, Record, RoadmapEdit, RoadmapTask,
+    Schedule, Subtask, TableGrouping, Task, TaskDetails, TaskMove, TaskPositions, TaskStatus,
+    TaskValues, ViewChange, ViewLayout, ViewPatch, ViewValues, WeightedProgress, WipLane, WipLimit,
+    WorkFields, WorkHeader, WorkParent,
 };
 
 mod aggregates;
@@ -40,8 +41,9 @@ pub use crate::domains::hierarchy::filter::{
 };
 pub use crate::domains::hierarchy::repositories::{
     AttachmentRepository, ChangeRepository, DependencyRepository, FieldRepository, GoalRepository,
-    LabelRepository, PlanningScope, ProjectProgressSample, ProjectReader, ProjectRepository,
-    ProjectScope, SearchRepository, SharedProject, SharedTask, ViewRepository, WorkRepository,
+    LabelRepository, PlanningScope, ProjectGrant, ProjectProgressSample, ProjectReader,
+    ProjectRepository, ProjectScope, SearchRepository, SharedProject, SharedTask,
+    VersionedSharedTask, ViewRepository, WorkRepository,
 };
 pub use crate::domains::hierarchy::resources::{
     Attachment, AttachmentFields, AttachmentScope, AttachmentTarget, Label, LabelAssignment,
@@ -49,6 +51,6 @@ pub use crate::domains::hierarchy::resources::{
 };
 pub use crate::domains::hierarchy::services::{
     AttachmentService, DependencyService, FieldService, GoalPatch, GoalService, LabelPatch,
-    LabelService, ProjectPatch, ProjectService, SearchService, TaskBatch, ViewService, WorkPatch,
-    WorkService,
+    LabelService, ProjectPatch, ProjectService, SearchService, SharedTaskChange, SharedTaskEdit,
+    TaskBatch, ViewService, WorkPatch, WorkService,
 };

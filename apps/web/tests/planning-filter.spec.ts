@@ -235,6 +235,76 @@ test("Table slices the saved filter with keyboard controls and reversible URL st
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
 });
 
+test("iteration progress applies the Table filter to both counts and shows defined empty cycles", async ({
+  page,
+}) => {
+  await serve(page);
+  const scope = `${projectPath}/views/${viewIds.table}/iteration-progress?*`;
+  const filters: (string | null)[] = [];
+  await page.route(scope, (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get("limit")).toBe("12");
+    expect(params.get("offset")).toBe("0");
+    filters.push(params.get("filter"));
+    const iteration = {
+      id: "01994860-38b2-7123-8316-78234be12245",
+      ordinal: 1,
+      durationDays: 2,
+      firstDate: "2026-03-01",
+      lastDate: "2026-03-02",
+      name: "Discovery",
+    };
+    return route.fulfill({
+      headers: { "X-View-Revision": "1" },
+      json: {
+        total: 2,
+        items: [
+          {
+            fieldId: "01994860-38b2-7123-8316-78234be12244",
+            fieldTitle: "Sprints",
+            iteration: {
+              ...iteration,
+              id: "01994860-38b2-7123-8316-78234be12246",
+              ordinal: 2,
+              name: null,
+              firstDate: "2026-03-03",
+              lastDate: "2026-03-04",
+            },
+            planned: 0,
+            done: 0,
+          },
+          {
+            fieldId: "01994860-38b2-7123-8316-78234be12244",
+            fieldTitle: "Sprints",
+            iteration,
+            planned: 3,
+            done: 1,
+          },
+        ],
+      },
+    });
+  });
+  await page.goto(url("table", query));
+  await expect(button(page, task.title)).toBeVisible();
+  expect(filters).toEqual([]);
+  await page.getByText("Iteration Progress", { exact: true }).click();
+  const result = page.getByRole("table", { name: "Iteration progress", exact: true });
+  await expect(result.getByRole("rowheader")).toHaveText([
+    "Sprints · Iteration 2",
+    "Sprints · Discovery",
+  ]);
+  await expect(result.getByRole("cell")).toHaveText([
+    "2026-03-03 – 2026-03-04",
+    "0",
+    "0",
+    "2026-03-01 – 2026-03-02",
+    "3",
+    "1",
+  ]);
+  expect(filters).toEqual([query]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 test("project history shows only recorded observations despite the active view filter", async ({
   page,
 }) => {

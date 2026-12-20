@@ -32,6 +32,23 @@ test("the web assistant shows the destination and sends only the confirmed promp
       body: 'event: text\ndata: {"text":"Here is one idea."}\n\nevent: done\ndata: {}\n\n',
     });
   });
+  const saved: { id: string; createdAt: string; prompt: string; reply: string }[] = [];
+  await page.route("**/web/api/v1/ai/history", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { data: saved } });
+    const input = route.request().postDataJSON();
+    expect(input).toEqual({
+      id: expect.any(String),
+      prompt: "What should I plan first?",
+      reply: "Here is one idea.",
+    });
+    saved.push({ ...input, createdAt: "2026-12-20T19:50:00Z" });
+    return route.fulfill({ status: 204 });
+  });
+  await page.route("**/web/api/v1/ai/history/clear", (route) => {
+    expect(route.request().method()).toBe("POST");
+    saved.length = 0;
+    return route.fulfill({ status: 204 });
+  });
   await page.goto("/");
   await page.getByRole("button", { name: "Ask AI" }).click();
   const dialog = page.getByRole("dialog", { name: "Ask AI" });
@@ -50,6 +67,16 @@ test("the web assistant shows the destination and sends only the confirmed promp
       prompt: "What should I plan first?",
     },
   ]);
+  expect(saved).toHaveLength(0);
+  await dialog.getByRole("button", { name: "Save Reply" }).click();
+  await expect(dialog.getByRole("button", { name: "Reply Saved" })).toBeDisabled();
+  await expect(dialog.locator("summary").getByText("What should I plan first?")).toBeVisible();
+  expect(saved).toHaveLength(1);
+  await dialog.getByRole("button", { name: "Clear History", exact: true }).click();
+  expect(saved).toHaveLength(1);
+  await dialog.getByRole("button", { name: "Confirm Clear History" }).click();
+  await expect(dialog.getByText("No saved replies.")).toBeVisible();
+  expect(saved).toHaveLength(0);
 });
 
 test("a project is shared only through Send With Project", async ({ page }) => {

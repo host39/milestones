@@ -10,6 +10,11 @@ import type { AttachmentDto } from "@contracts/generated/AttachmentDto";
 import type { BackupDto } from "@contracts/generated/BackupDto";
 import type { BackupPasswordRequest } from "@contracts/generated/BackupPasswordRequest";
 import type { BackupPreviewDto } from "@contracts/generated/BackupPreviewDto";
+
+export type { AssistantReplyDto } from "@contracts/generated/AssistantReplyDto";
+export type { SaveAssistantReply } from "@contracts/generated/SaveAssistantReply";
+
+import type { AssistantReplyDto } from "@contracts/generated/AssistantReplyDto";
 import type { BoardTaskDto } from "@contracts/generated/BoardTaskDto";
 import type { BoardTasksDto } from "@contracts/generated/BoardTasksDto";
 import type { ConvertFieldRequest } from "@contracts/generated/ConvertFieldRequest";
@@ -37,6 +42,7 @@ import type { HealthResponse } from "@contracts/generated/HealthResponse";
 import type { IterationBatchDto } from "@contracts/generated/IterationBatchDto";
 import type { IterationCadenceDto } from "@contracts/generated/IterationCadenceDto";
 import type { IterationDto } from "@contracts/generated/IterationDto";
+import type { IterationProgressDto } from "@contracts/generated/IterationProgressDto";
 import type { IterationScheduleDto } from "@contracts/generated/IterationScheduleDto";
 import type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto";
 import type { LabelDto } from "@contracts/generated/LabelDto";
@@ -48,6 +54,7 @@ import type { PatchFieldRequest } from "@contracts/generated/PatchFieldRequest";
 import type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 import type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
 import type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
+import type { PatchSharedTaskRequest } from "@contracts/generated/PatchSharedTaskRequest";
 import type { PatchTaskRequest } from "@contracts/generated/PatchTaskRequest";
 import type { PatchTasksRequest } from "@contracts/generated/PatchTasksRequest";
 import type { PatchViewRequest } from "@contracts/generated/PatchViewRequest";
@@ -69,6 +76,7 @@ import type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLim
 import type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
 import type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 import type { RootResponse } from "@contracts/generated/RootResponse";
+import type { SaveAssistantReply } from "@contracts/generated/SaveAssistantReply";
 import type { SearchHitDto } from "@contracts/generated/SearchHitDto";
 import type { SharedProjectDto } from "@contracts/generated/SharedProjectDto";
 import type { SharedTaskDto } from "@contracts/generated/SharedTaskDto";
@@ -120,6 +128,7 @@ export type { HealthResponse } from "@contracts/generated/HealthResponse";
 export type { IterationBatchDto } from "@contracts/generated/IterationBatchDto";
 export type { IterationCadenceDto } from "@contracts/generated/IterationCadenceDto";
 export type { IterationDto } from "@contracts/generated/IterationDto";
+export type { IterationProgressDto } from "@contracts/generated/IterationProgressDto";
 export type { IterationScheduleDto } from "@contracts/generated/IterationScheduleDto";
 export type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto";
 export type { LabelDto } from "@contracts/generated/LabelDto";
@@ -133,6 +142,7 @@ export type { PatchFieldRequest } from "@contracts/generated/PatchFieldRequest";
 export type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 export type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
 export type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
+export type { PatchSharedTaskRequest } from "@contracts/generated/PatchSharedTaskRequest";
 export type { PatchTaskRequest } from "@contracts/generated/PatchTaskRequest";
 export type { PatchTasksRequest } from "@contracts/generated/PatchTasksRequest";
 export type { PatchViewRequest } from "@contracts/generated/PatchViewRequest";
@@ -222,6 +232,26 @@ export const backupPreviewSchema = z.strictObject({
     .regex(/^[a-f0-9]{64}$/)
     .optional(),
 }) satisfies z.ZodType<BackupPreviewDto>;
+
+const assistantText = (limit: number) =>
+  z
+    .string()
+    .refine(
+      (text) =>
+        text.trim().length > 0 &&
+        new TextEncoder().encode(text).length <= limit &&
+        !/\p{Cc}/u.test(text.replace(/[\t\r\n]/g, ""))
+    );
+
+export const saveAssistantReplySchema = z.strictObject({
+  id: z.uuidv4(),
+  prompt: assistantText(4096),
+  reply: assistantText(16000),
+}) satisfies z.ZodType<SaveAssistantReply>;
+
+export const assistantReplySchema = saveAssistantReplySchema.extend({
+  createdAt: z.iso.datetime({ offset: true }),
+}) satisfies z.ZodType<AssistantReplyDto>;
 
 export const providerSchema = z.strictObject({
   provider: z.enum(["openai", "anthropic", "openai-compatible"]),
@@ -598,6 +628,7 @@ export const sharedProjectSchema = projectFields
 export const projectReaderSchema = z.strictObject({
   id: record.id,
   readTasks: z.boolean(),
+  writeTasks: z.boolean(),
 }) satisfies z.ZodType<ProjectReaderDto>;
 
 const printable = (limit: number) =>
@@ -752,6 +783,15 @@ export const sharedTaskSchema = taskFields
   .extend({ id: record.id, status: taskStatus })
   .refine(orderedDates) satisfies z.ZodType<SharedTaskDto>;
 
+export const patchSharedTaskSchema = z
+  .strictObject({
+    status: taskStatus.optional(),
+    priority: taskFields.shape.priority.optional(),
+  })
+  .refine(
+    ({ status, priority }) => status !== undefined || priority !== undefined
+  ) satisfies z.ZodType<PatchSharedTaskRequest>;
+
 const fieldOptionSchema = z.strictObject({
   id: record.id,
   name: printable(64),
@@ -809,6 +849,16 @@ export const iterationSchema = z
     ({ firstDate, lastDate, durationDays }) =>
       Date.parse(lastDate) - Date.parse(firstDate) === (durationDays - 1) * 86_400_000
   ) satisfies z.ZodType<IterationDto>;
+
+export const iterationProgressSchema = z
+  .strictObject({
+    fieldId: record.id,
+    fieldTitle: z.string().min(1).max(320),
+    iteration: iterationSchema,
+    planned: z.int().nonnegative(),
+    done: z.int().nonnegative(),
+  })
+  .refine(({ planned, done }) => done <= planned) satisfies z.ZodType<IterationProgressDto>;
 
 export const iterationBatchSchema = z.strictObject({
   iterations: z.array(iterationSchema).min(1).max(52),

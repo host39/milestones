@@ -3,7 +3,8 @@ use uuid::Uuid;
 
 use crate::{
     Activity, AppLinks, DomainResult, Edit, LinkChange, PaginatedResult, PaginationOptions,
-    Progress, TaskBatch, TaskFilter, WorkHeader, WorkParent, WorkScope,
+    Progress, SharedTaskChange, SharedTaskEdit, TaskBatch, TaskFilter, VersionedSharedTask,
+    WorkHeader, WorkParent, WorkScope,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -62,4 +63,9 @@ pub trait WorkRepository: Send + Sync {
     async fn progress(&self, owner: Uuid, parent: WorkParent) -> DomainResult<Progress>;
     async fn patch_tasks(&self, project: Uuid, batch: TaskBatch) -> DomainResult<Vec<WorkHeader>>;
     async fn save(&self, parent: WorkParent, edit: Edit, item: &WorkHeader) -> DomainResult<()>;
+    async fn update_shared_task(
+        &self,
+        edit: SharedTaskEdit,
+        change: SharedTaskChange,
+    ) -> DomainResult<VersionedSharedTask>;
 }

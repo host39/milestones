@@ -102,4 +102,15 @@ final class Tables extends Views {
         Server.Reply reply = server.tableAggregates(session, project, view, revision, groupBy);
         return new JSObject().put("revision", revision).put("data", new JSONObject(reply.body).getJSONObject("data"));
     }
+
+    JSObject iterationProgress(String view, String revision, int offset) throws Exception {
+        Server.Reply reply = server.tableIterationProgress(session, project, view, revision, offset);
+        JSONObject page = new JSONObject(reply.body);
+        JSONArray items = page.getJSONArray("items");
+        Object total = page.get("total");
+        if (!(total instanceof Integer) || (int) total < 0
+                || items.length() != Math.max(0, Math.min(Server.ITERATION_PAGE_SIZE, (int) total - offset)))
+            throw new Server.Failure("RESPONSE");
+        return new JSObject().put("revision", revision).put("items", items).put("total", total);
+    }
 }

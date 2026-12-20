@@ -10,6 +10,7 @@ import {
   type ExportRequest,
   exportRequestSchema,
   goalSchema,
+  iterationProgressSchema,
   listResponseSchema,
   moveTaskRequestSchema,
   patchGoalRequestSchema,
@@ -30,12 +31,13 @@ import {
   userResponseSchema,
 } from "@rsauth/contracts";
 import { awaitBackup, checkRestore } from "@web/api/backups";
-import type { AggregateGrouping } from "@web/api/planning";
+import { type AggregateGrouping, iterationProgressPageSize } from "@web/api/planning";
 import {
   type AssistantAccess,
   type ChatContext,
   changed,
   excludedProject,
+  historyResponse,
   projectPrivacyResponse,
   providerResponse,
   readTurn,
@@ -64,6 +66,7 @@ type Command =
   | "tables"
   | "table"
   | "table_aggregates"
+  | "table_iteration_progress"
   | "project_progress"
   | "boards"
   | "board"
@@ -83,6 +86,9 @@ type Command =
   | "backup_replace"
   | "backup_discard"
   | "ai_provider"
+  | "ai_history"
+  | "ai_save_reply"
+  | "ai_clear_history"
   | "ai_project_privacy"
   | "ai_chat"
   | "ai_goal_chat"
@@ -149,6 +155,22 @@ export function androidAssistant({ origin, owner }: Account): AssistantAccess {
     async load() {
       const result = await invoke("plugin:reader|ai_provider", session);
       return providerResponse.parse(result).data;
+    },
+    async history(signal) {
+      signal.throwIfAborted();
+      const result = await invoke("plugin:reader|ai_history", session);
+      signal.throwIfAborted();
+      return historyResponse.parse(result).data;
+    },
+    async saveReply(reply, signal) {
+      signal.throwIfAborted();
+      await invoke("plugin:reader|ai_save_reply", { ...session, ...reply });
+      signal.throwIfAborted();
+    },
+    async clearHistory(signal) {
+      signal.throwIfAborted();
+      await invoke("plugin:reader|ai_clear_history", session);
+      signal.throwIfAborted();
     },
     async privacy(projectId, signal, excluded) {
       signal.throwIfAborted();
@@ -297,6 +319,35 @@ export async function readTableAggregates(
   if (response.revision !== revision || response.data.groups.some(({ kind }) => kind !== groupBy))
     throw new Error();
   return response.data;
+}
+
+const iterationProgressReply = z.strictObject({
+  revision: viewSchema.shape.revision,
+  items: z.array(iterationProgressSchema).max(iterationProgressPageSize),
+  total: z.int32().nonnegative(),
+});
+
+export async function readTableIterationProgress(
+  { origin, owner }: Account,
+  { projectId, id, revision }: SavedTable["view"],
+  offset: number
+) {
+  const page = iterationProgressReply.parse(
+    await invoke("plugin:reader|table_iteration_progress", {
+      origin,
+      owner,
+      project: projectId,
+      view: id,
+      revision,
+      offset,
+    })
+  );
+  if (
+    page.revision !== revision ||
+    page.items.length !== Math.max(0, Math.min(iterationProgressPageSize, page.total - offset))
+  )
+    throw new Error("Invalid iteration progress page");
+  return page;
 }
 
 const progressHistory = detailsResponseSchema(z.array(projectProgressSampleSchema).max(366));
