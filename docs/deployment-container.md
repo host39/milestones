@@ -93,6 +93,12 @@ docker compose --env-file "$HOME/.config/milestones/.env" \
   -f compose.self-host.postgres.yml run --rm api migrate
 ```
 
+## Taskies Links
+
+Set `TASKIES_LINKS_ENABLED=true` to connect Taskies and `TASKIES_REFERENCE_WRITES_ENABLED=true` to exchange approved changes, including imported time. Add the exact Taskies web origin to `CORS_ALLOWED_ORIGINS` when you use Taskies in a browser. Sign in to Milestones from Taskies, select the work to pair, and enable time sync on the paired task when you want its Taskies entries displayed in Milestones.
+
+Set `TASKIES_TASK_CREATES_ENABLED=true` to allow selected Taskies records to be copied into an owned Milestones project. Set `TASKIES_TASK_DELETIONS_ENABLED=true` to allow reviewed deletions of paired leaf tasks. Both controls default to off.
+
 ## Account Exports
 
 Use **Download Backup** from Settings to export the signed-in account or selected projects. You can include attachments and protect the download with a password. A password-protected export uses the `.zip.age` extension. Keep its password so it can be opened during import.
