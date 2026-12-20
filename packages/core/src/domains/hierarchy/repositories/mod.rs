@@ -16,7 +16,8 @@ pub use crate::domains::hierarchy::repositories::field_repository::FieldReposito
 pub use crate::domains::hierarchy::repositories::goal_repository::GoalRepository;
 pub use crate::domains::hierarchy::repositories::label_repository::LabelRepository;
 pub use crate::domains::hierarchy::repositories::project_repository::{
-    ProjectProgressSample, ProjectRepository, ProjectScope, SharedProject,
+    ProjectProgressSample, ProjectReader, ProjectRepository, ProjectScope, SharedProject,
+    SharedTask,
 };
 pub use crate::domains::hierarchy::repositories::search_repository::SearchRepository;
 pub use crate::domains::hierarchy::repositories::view_repository::ViewRepository;

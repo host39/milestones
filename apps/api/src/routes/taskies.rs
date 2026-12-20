@@ -32,6 +32,7 @@ struct Capability {
     leaf_completion_writes: bool,
     recurrence_writes: bool,
     title_writes: bool,
+    notes_writes: bool,
     paired_task_creates: bool,
     planning_writes: bool,
     deletion_writes: bool,
@@ -67,6 +68,7 @@ async fn capability(
         leaf_completion_writes: state.config.taskies_reference_writes_enabled,
         recurrence_writes: state.config.taskies_reference_writes_enabled,
         title_writes: state.config.taskies_reference_writes_enabled,
+        notes_writes: state.config.taskies_reference_writes_enabled,
         planning_writes: state.config.taskies_reference_writes_enabled,
         deletion_writes: state.config.taskies_task_deletions_enabled
             && state.config.taskies_reference_writes_enabled,
@@ -98,6 +100,7 @@ struct WirePush {
     updated_at: i64,
     completion_for: Option<ReferenceTarget>,
     title_for: Option<ReferenceTarget>,
+    notes_for: Option<ReferenceTarget>,
     planning_for: Option<PlanningTarget>,
     deletion_for: Option<ReferenceTarget>,
 }
@@ -188,6 +191,7 @@ impl TryFrom<WirePush> for ReferencePush {
     fn try_from(push: WirePush) -> Result<Self, DomainError> {
         if (usize::from(push.completion_for.is_some())
             + usize::from(push.title_for.is_some())
+            + usize::from(push.notes_for.is_some())
             + usize::from(push.planning_for.is_some())
             + usize::from(push.deletion_for.is_some()))
             > 1
@@ -213,6 +217,10 @@ impl TryFrom<WirePush> for ReferencePush {
                 .transpose()?,
             title_for: push
                 .title_for
+                .map(|reference| AppLink::new(LinkApp::Taskies, reference.server, reference.id))
+                .transpose()?,
+            notes_for: push
+                .notes_for
                 .map(|reference| AppLink::new(LinkApp::Taskies, reference.server, reference.id))
                 .transpose()?,
             planning_for: push

@@ -78,6 +78,12 @@ async fn apply(
         })
         .or_else(|| {
             change
+                .notes(&current)
+                .map(PeerEdit::Notes)
+                .zip(change.notes_for.as_ref())
+        })
+        .or_else(|| {
+            change
                 .planning(&current)
                 .map(|(planning, reference)| (PeerEdit::Planning(planning), reference))
         });
@@ -89,6 +95,7 @@ async fn apply(
     let reference = (change.deletion_for.is_none()
         && change.completion_for.is_none()
         && change.title_for.is_none()
+        && change.notes_for.is_none()
         && change.planning_for.is_none())
     .then(|| change.change(&current))
     .flatten();
@@ -136,6 +143,7 @@ impl PgTaskiesPull {
             && push.iter().any(|change| {
                 change.completion_for.is_some()
                     || change.title_for.is_some()
+                    || change.notes_for.is_some()
                     || change.planning_for.is_some()
                     || change.deletion_for.is_some()
             })

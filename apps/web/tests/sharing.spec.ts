@@ -35,15 +35,16 @@ const project: ProjectDto = {
 };
 const projectEndpoint = `/web/api/v1/projects/${project.id}`;
 const sharedPath = `/#/shared-projects/${project.id}`;
-const list = (items: object[]) => ({ json: { items, total: items.length } });
+const list = (items: object[], total = items.length) => ({ json: { items, total } });
 const missing = { status: 404, json: { error: "Unavailable", code: "ENTITY_NOT_FOUND" } };
 
-test("shares and revokes a summary from the project's verified account", async ({
+test("manages summary and task invitations from the project's verified account", async ({
   page,
   baseURL,
 }) => {
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   const methods: string[] = [];
+  let grant: { id: string; readTasks: boolean } | undefined;
   await page.route("**/web/api/auth/me", (route) => route.fulfill({ json: { data: owner } }));
   await page.route("**/web/api/v1/goals?*", (route) => route.fulfill(list([])));
   await page.route("**/web/api/v1/projects?*", (route) =>
@@ -61,12 +62,18 @@ test("shares and revokes a summary from the project's verified account", async (
   await page.route(`${projectEndpoint}/views/*/tasks?*`, (route) =>
     route.fulfill({ ...list([]), headers: { "X-View-Revision": "1" } })
   );
-  await page.route(`${projectEndpoint}/readers/${reader.id}`, (route) => {
+  await page.route(`${projectEndpoint}/readers?*`, (route) => {
+    expect(route.request().headers()["x-milestones-owner"]).toBe(owner.id);
+    return route.fulfill(list(grant ? [grant] : []));
+  });
+  await page.route(`${projectEndpoint}/readers/${reader.id}**`, (route) => {
     const request = route.request();
     expect(request.headers()["x-milestones-owner"]).toBe(owner.id);
     expect(request.headers()["x-milestones-csrf"]).toBe("1");
     expect(request.headers().authorization).toBeUndefined();
-    methods.push(request.method());
+    const tasks = request.url().endsWith("/tasks");
+    methods.push(tasks ? "PUT tasks" : request.method());
+    grant = request.method() === "DELETE" ? undefined : { id: reader.id, readTasks: tasks };
     return route.fulfill({ status: 204 });
   });
 
@@ -77,9 +84,9 @@ test("shares and revokes a summary from the project's verified account", async (
   await expect(settings.getByText(owner.id, { exact: true })).toBeVisible();
   await settings.getByRole("button", { name: "Close Settings" }).click();
   await page.getByRole("button", { name: "Share", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Share Project Summary" });
+  const dialog = page.getByRole("dialog", { name: "Share Project" });
   const shareLink = new URL(sharedPath, baseURL).href;
-  await expect(dialog.getByLabel("Summary Link")).toHaveValue(shareLink);
+  await expect(dialog.getByLabel("Project Link")).toHaveValue(shareLink);
   await dialog.getByRole("button", { name: "Copy Link" }).click();
   await expect(dialog.getByRole("status")).toHaveText("Link copied.");
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(shareLink);
@@ -90,17 +97,26 @@ test("shares and revokes a summary from the project's verified account", async (
   expect(methods).toEqual([]);
 
   await dialog.getByLabel("Reader Account ID").fill(reader.id.toUpperCase());
+  const include = dialog.getByRole("checkbox", {
+    name: "Include task titles, status, priority, and dates",
+  });
+  await expect(include).not.toBeChecked();
   await dialog.getByRole("button", { name: "Grant Read Access" }).click();
-  await expect(dialog.getByRole("status")).toHaveText("Access granted.");
-  await dialog.getByRole("button", { name: "Revoke Access" }).click();
-  await expect(dialog.getByRole("status")).toHaveText("Access revoked.");
-  expect(methods).toEqual(["PUT", "DELETE"]);
+  await expect(dialog.getByText("Summary", { exact: true })).toBeVisible();
+  await include.check();
+  await dialog.getByRole("button", { name: "Grant Read Access" }).click();
+  await expect(dialog.getByText("Summary and tasks")).toBeVisible();
+  await dialog.getByRole("button", { name: `Revoke access for ${reader.id}` }).click();
+  await expect(dialog.getByText("Access revoked.")).toBeVisible();
+  await expect(dialog.getByText("No readers on this page.")).toBeVisible();
+  expect(methods).toEqual(["PUT", "PUT tasks", "DELETE"]);
 });
 
 test("opens only the signed-in shared summary and clears it after access ends", async ({
   page,
 }) => {
   let allowed = true;
+  let taskAllowed = false;
   let account: typeof owner | undefined;
   const reads: string[] = [];
   await page.route("**/web/api/auth/me", (route) =>
@@ -122,6 +138,29 @@ test("opens only the signed-in shared summary and clears it after access ends", 
     const id = route.request().headers()["x-milestones-owner"];
     reads.push(id);
     return route.fulfill(allowed && id === reader.id ? { json: { data: summary } } : missing);
+  });
+  await page.route(`**/web/api/v1/shared-projects/${project.id}/tasks?*`, (route) => {
+    const id = route.request().headers()["x-milestones-owner"];
+    if (!allowed || !taskAllowed || id !== reader.id) return route.fulfill(missing);
+    const offset = Number(new URL(route.request().url()).searchParams.get("offset"));
+    const items = offset
+      ? [{ id: "01994860-38b2-7123-8316-78234be122f0", title: "Later task" }]
+      : Array.from({ length: 20 }, (_, index) => ({
+          id: `01994860-38b2-7123-8316-78234be122${index.toString(16).padStart(2, "0")}`,
+          title: index ? `Handoff ${index}` : "Shared handoff",
+        }));
+    return route.fulfill(
+      list(
+        items.map((item) => ({
+          ...item,
+          status: "todo",
+          priority: "high",
+          start: null,
+          end: "2026-03-30",
+        })),
+        21
+      )
+    );
   });
   const personal: string[] = [];
   page.on("request", (request) => {
@@ -146,9 +185,17 @@ test("opens only the signed-in shared summary and clears it after access ends", 
   await expect(page.getByText("In Progress")).toBeVisible();
   await expect(page.getByText("Private project notes")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Share", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Shared tasks" })).toHaveCount(0);
+  taskAllowed = true;
+  await page.getByRole("button", { name: "Refresh Project" }).click();
+  await expect(page.getByText("Shared handoff")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Shared handoff" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Next" }).click();
+  await expect(page.getByText("Later task")).toBeVisible();
   await page.context().setOffline(true);
   await expect(page.getByText("Reconnect to view this project.")).toBeVisible();
   await expect(page.getByRole("heading", { name: project.title })).toHaveCount(0);
+  await expect(page.getByText("Later task")).toHaveCount(0);
   allowed = false;
   await page.context().setOffline(false);
   await expect(page.getByRole("alert")).toHaveText("This shared project is unavailable.");
@@ -172,6 +219,9 @@ test("discovers granted summaries from Home and clears revoked projects on refre
   });
   await page.route(`**/web/api/v1/shared-projects/${project.id}`, (route) =>
     route.fulfill({ json: { data: summary } })
+  );
+  await page.route(`**/web/api/v1/shared-projects/${project.id}/tasks?*`, (route) =>
+    route.fulfill(missing)
   );
   await page.goto("/#/");
   const disclosure = page.getByText("Shared With Me", { exact: true });

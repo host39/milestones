@@ -7,8 +7,8 @@ use crate::domains::hierarchy::services::instant;
 use crate::{
     Activity, DomainError, DomainResult, Edit, Goal, GoalService, PaginatedResult,
     PaginationOptions, Presentation, ProjectCounts, ProjectFields, ProjectFilter, ProjectHeader,
-    ProjectProgressSample, ProjectRepository, ProjectScope, ProjectStatus, Record, Schedule,
-    SharedProject, ViewLayout, WeightedProgress,
+    ProjectProgressSample, ProjectReader, ProjectRepository, ProjectScope, ProjectStatus, Record,
+    Schedule, SharedProject, SharedTask, ViewLayout, WeightedProgress,
 };
 
 /// An omitted field is retained. Explicitly clear a link, color or date with Some(None).
@@ -127,8 +127,34 @@ impl ProjectService {
         Ok(())
     }
 
-    pub async fn grant_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()> {
-        self.projects.grant_read(owner, project, reader).await
+    pub async fn list_shared_tasks(
+        &self,
+        reader: Uuid,
+        project: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<SharedTask>> {
+        self.projects.list_shared_tasks(reader, project, page).await
+    }
+
+    pub async fn list_readers(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<ProjectReader>> {
+        self.projects.list_readers(owner, project, page).await
+    }
+
+    pub async fn grant_read(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        reader: Uuid,
+        read_tasks: bool,
+    ) -> DomainResult<()> {
+        self.projects
+            .grant_read(owner, project, reader, read_tasks)
+            .await
     }
 
     pub async fn revoke_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()> {

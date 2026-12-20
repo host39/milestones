@@ -10,7 +10,8 @@ import {
   type EditTarget,
   editDetails,
 } from "@web/android/api";
-import { Assistant } from "@web/assistant/panel";
+import type { TaskChangeDraft } from "@web/assistant/draft";
+import { Assistant, type TaskChangeReview } from "@web/assistant/panel";
 import { ConnectionStatus } from "@web/planning/connection";
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { TaskChoices } from "@web/planning/task-choices";
@@ -144,13 +145,23 @@ export function DetailsEditor({ account, target, verified, network, sessionError
   const refresh = opening || reconnected || state === "stale" || state === "refreshing";
   const { changed, patch } = changes(task, draft);
   const locked = !online || busy || state === "missing";
+  const readOnly = locked || refresh;
   const disabled = locked || (!refresh && changed.length === 0);
   const action = actionFor(state, reconnected, locked);
+  const canReviewTaskChange = !readOnly && !changed.length;
 
   function update<Field extends DetailField>(field: Field, value: EditDraft[Field]) {
     if (!draft) return;
     setDraft({ ...draft, [field]: value });
     setError("");
+  }
+
+  function reviewTaskChange(change: TaskChangeDraft) {
+    if (!canReviewTaskChange || !draft || !canUseSession()) return false;
+    setDraft({ ...draft, ...change });
+    setState("review");
+    setError("");
+    return true;
   }
 
   function cancel() {
@@ -182,7 +193,11 @@ export function DetailsEditor({ account, target, verified, network, sessionError
   }
 
   function canSend() {
-    return verified && !pending.current && !disabled && navigator.onLine && !document.hidden;
+    return !disabled && canUseSession();
+  }
+
+  function canUseSession() {
+    return verified && !pending.current && navigator.onLine && !document.hidden;
   }
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -234,7 +249,7 @@ export function DetailsEditor({ account, target, verified, network, sessionError
         {!online && <ConnectionStatus availability={{ status: "offline" }} />}
         {opening && <p role="status">Loading…</p>}
         {draft && (
-          <fieldset disabled={locked || refresh}>
+          <fieldset disabled={readOnly}>
             <input
               aria-label={`${target.kind} Title`}
               className="task-title"
@@ -268,7 +283,8 @@ export function DetailsEditor({ account, target, verified, network, sessionError
         account={account}
         target={target}
         task={task}
-        enabled={online && !refresh && !locked}
+        enabled={!readOnly}
+        review={canReviewTaskChange ? reviewTaskChange : undefined}
       />
     </Modal>
   );
@@ -279,11 +295,13 @@ function TaskAssistant({
   target,
   task,
   enabled,
+  review,
 }: {
   account: Account;
   target: EditTarget;
   task?: Editable;
   enabled: boolean;
+  review?: TaskChangeReview["apply"];
 }) {
   const access = useMemo(() => androidAssistant(account), [account]);
   if (target.kind !== "Task" || !task) return null;
@@ -297,6 +315,20 @@ function TaskAssistant({
         projectId: target.project,
         parentTaskId: null,
       }}
+      reviewTaskChange={
+        review && task.status && task.priority
+          ? {
+              identity: JSON.stringify([
+                account.origin,
+                account.owner,
+                target.project,
+                task.id,
+                task.revision,
+              ]),
+              apply: review,
+            }
+          : undefined
+      }
     />
   );
 }

@@ -1,13 +1,15 @@
 import type { ProjectDto } from "@milestones/contracts";
 import { formatDate, statuses, today } from "@web/workspace/model";
 import { type DragHandlers, type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
+import { downloadRoadmapImage } from "@web/workspace/roadmap-image";
 import { RoadmapSchedule } from "@web/workspace/roadmap-schedule";
 import { useRoadmapTouch } from "@web/workspace/roadmap-touch";
 import { TimelineLinks, type TimelineTask, timelinePlacement } from "@web/workspace/timeline-links";
-import { ArrowDownRight, ChevronLeft, ChevronRight, Printer } from "lucide-react";
+import { ArrowDownRight, ChevronLeft, ChevronRight, Download, Printer } from "lucide-react";
 import {
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
   useEffectEvent,
   useLayoutEffect,
   useRef,
@@ -159,6 +161,33 @@ function timelineRows<T extends TimelineTask>(
   });
 }
 
+function RoadmapExport({
+  title,
+  timeline,
+}: {
+  title?: string;
+  timeline: RefObject<HTMLDivElement | null>;
+}) {
+  const [failed, setFailed] = useState(false);
+  if (!title) return null;
+  function download() {
+    if (!title || !timeline.current) return;
+    setFailed(false);
+    void downloadRoadmapImage(timeline.current, title).catch(() => setFailed(true));
+  }
+  return (
+    <>
+      <button type="button" className="control" onClick={download}>
+        <Download size={14} aria-hidden /> Download PNG
+      </button>
+      <button type="button" className="control" onClick={() => window.print()}>
+        <Printer size={14} aria-hidden /> Print / Save as PDF
+      </button>
+      {failed && <span role="alert">Couldn’t download the Roadmap image.</span>}
+    </>
+  );
+}
+
 function RoadmapGroupPicker({
   fields,
   value,
@@ -225,6 +254,7 @@ export function Roadmap<T extends TimelineTask>({
   const roadmap = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const datesHeader = useRef<HTMLDivElement>(null);
+  const timeline = useRef<HTMLDivElement>(null);
   const controls = { disabled, "aria-disabled": busy || disabled };
   const range = scales[scale] * 6;
   const origin = time(today) + (offset - 2) * scales[scale] * dayMs;
@@ -435,11 +465,7 @@ export function Roadmap<T extends TimelineTask>({
         >
           <ChevronRight size={16} />
         </button>
-        {printTitle && (
-          <button type="button" className="control" onClick={() => window.print()}>
-            <Printer size={14} aria-hidden /> Print / Save as PDF
-          </button>
-        )}
+        <RoadmapExport title={printTitle} timeline={timeline} />
         {conflicts > 0 && (
           <span className="risk" role="status">
             {conflicts} dependency {conflicts === 1 ? "conflict" : "conflicts"}
@@ -470,7 +496,7 @@ export function Roadmap<T extends TimelineTask>({
         disabled={disabled || busy}
       />
       <div className="timeline-scroll" ref={scroll}>
-        <div className="timeline">
+        <div className="timeline" ref={timeline}>
           <div className="timeline-row timeline-caption">
             <strong>{rowCaptions[itemLabel]}</strong>
             <div className="timeline-dates" ref={datesHeader}>

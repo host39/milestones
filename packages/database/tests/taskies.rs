@@ -237,6 +237,7 @@ async fn taskies_reference_writes_keep_exact_sequences_and_native_data(pool: PgP
         base: Some(base),
         data,
         completion_for: None,
+        notes_for: None,
         title_for: None,
         planning_for: None,
         deletion_for: None,
@@ -413,6 +414,7 @@ async fn taskies_completion_uses_exact_base_and_native_status_activity(pool: PgP
         base: Some(base),
         data,
         completion_for: Some(reference.clone()),
+        notes_for: None,
         title_for: None,
         planning_for: None,
         deletion_for: None,
@@ -630,6 +632,7 @@ async fn taskies_recurrence_keeps_one_correctable_summary(pool: PgPool) -> TestR
             base: Some(row.sequence),
             data,
             completion_for: Some(link.clone()),
+            notes_for: None,
             title_for: None,
             planning_for: None,
             deletion_for: None,
@@ -735,6 +738,7 @@ async fn taskies_paired_title_keeps_other_milestones_fields(pool: PgPool) -> Tes
             completion_for: None,
             planning_for: None,
             deletion_for: None,
+            notes_for: None,
             title_for: Some(
                 AppLink::new(
                     LinkApp::Taskies,
@@ -790,6 +794,62 @@ async fn taskies_paired_title_keeps_other_milestones_fields(pool: PgPool) -> Tes
         "SELECT revision, source FROM record_activity WHERE owner_id = $1 AND record_id = $2 AND title ORDER BY revision",
     ).bind(owner).bind(task).fetch_all(&pool).await?;
     assert_eq!(history, [(2, Some("taskies".into())), (3, None)]);
+    let projection = repo.pull_task(owner, 0, task).await?;
+    let row = &projection.records[0];
+    let mut notes = row.data().expect("task");
+    let raw = "  **Cycle**\r\n\r\n- café 🚲\n  ";
+    notes["notes"] = json!(raw);
+    let note_change = |data| ReferencePush {
+        kind: "tasks".into(),
+        id: task.to_string(),
+        base: Some(row.sequence),
+        data,
+        completion_for: None,
+        title_for: None,
+        notes_for: Some(
+            AppLink::new(
+                LinkApp::Taskies,
+                "https://taskies.example.com".into(),
+                "exercise".into(),
+            )
+            .expect("link"),
+        ),
+        planning_for: None,
+        deletion_for: None,
+    };
+    let mut mixed = notes.clone();
+    mixed["title"] = json!("Unsafe edit");
+    let mut oversized = notes.clone();
+    oversized["notes"] = json!("🚲".repeat(5_001));
+    for denied in [mixed, oversized] {
+        let response = repo
+            .push_references(owner, 0, vec![note_change(denied)], Some(task))
+            .await?;
+        assert!(matches!(
+            response.rejected.as_slice(),
+            [Rejected::Invalid { .. }]
+        ));
+    }
+    let response = repo
+        .push_references(owner, 0, vec![note_change(notes.clone())], Some(task))
+        .await?;
+    assert_eq!(response.accepted.len(), 1);
+    let changed = repo.pull_task(owner, 0, task).await?;
+    let mut exact = changed.records[0].data().expect("task");
+    exact["updatedAt"] = notes["updatedAt"].clone();
+    assert_eq!(exact, notes);
+    let replay = repo
+        .push_references(owner, 0, vec![note_change(notes)], Some(task))
+        .await?;
+    assert!(matches!(
+        replay.rejected.as_slice(),
+        [Rejected::Conflict(_)]
+    ));
+    let history = sqlx::query_as::<_, (i64, Option<String>)>(
+        "SELECT revision, source FROM record_activity WHERE owner_id = $1 AND record_id = $2 AND description ORDER BY revision",
+    ).bind(owner).bind(task).fetch_all(&pool).await?;
+    assert_eq!(history, [(4, Some("taskies".into()))]);
+    assert_eq!(repo.last_changes(owner, task, 4).await?.len(), 1);
     Ok(())
 }
 
@@ -929,6 +989,7 @@ async fn taskies_paired_planning_only_changes_lossless_fields_on_the_exact_base(
         id: id.to_string(),
         base: Some(base),
         data,
+        notes_for: None,
         title_for: None,
         completion_for: None,
         planning_for: Some((reference.clone(), field)),
@@ -1153,6 +1214,7 @@ async fn taskies_paired_deletion_uses_leaf_proof_and_exact_revision_without_casc
         base: Some(base),
         data: Value::Null,
         completion_for: None,
+        notes_for: None,
         title_for: None,
         planning_for: None,
         deletion_for: Some(reference),

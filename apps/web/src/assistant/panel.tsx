@@ -17,12 +17,16 @@ import {
   type DraftKind,
   draftFilter,
   draftKinds,
+  draftTaskChange,
   draftTitle,
   filterInstruction,
+  type TaskChangeDraft,
+  taskChangeInstruction,
   titleInstruction,
   validFilter,
 } from "@web/assistant/draft";
 import { ProjectPrivacy, useProjectPrivacy } from "@web/assistant/privacy";
+import { taskPriority, taskStatus } from "@web/planning/lists";
 import { Modal } from "@web/workspace/controls";
 import { Sparkles } from "lucide-react";
 import { type SubmitEvent, useEffect, useState } from "react";
@@ -33,7 +37,11 @@ type AssistantTask = Pick<TaskDto, "id" | "title" | "projectId" | "parentTaskId"
 export type AssistantView = Pick<ViewDto, "id" | "projectId" | "title">;
 type FilterReview = { viewId: string; apply: (id: string, query: string) => boolean };
 export type CreationReview = Partial<Record<DraftKind, (title: string) => boolean>>;
-type DraftAction = DraftKind | "draftFilter";
+export type TaskChangeReview = { identity: string; apply: (change: TaskChangeDraft) => boolean };
+type DraftAction = DraftKind | "draftFilter" | "draftTaskChange";
+type Proposal =
+  | { action: DraftKind | "draftFilter"; text: string }
+  | { action: "draftTaskChange"; change: TaskChangeDraft };
 const disclosures = {
   project: {
     label: "Send With Project",
@@ -73,8 +81,12 @@ function planningContexts(
   return contexts;
 }
 
-function contextKey(contexts: PlanningContext[], viewId?: string) {
-  return JSON.stringify([viewId, ...contexts.map(({ title, ...identity }) => identity)]);
+function contextKey(contexts: PlanningContext[], viewId?: string, taskReview?: string) {
+  return JSON.stringify([
+    viewId,
+    taskReview,
+    ...contexts.map(({ title, ...identity }) => identity),
+  ]);
 }
 
 export function Assistant({
@@ -86,6 +98,7 @@ export function Assistant({
   view,
   reviewCreation,
   reviewFilter,
+  reviewTaskChange,
 }: {
   access: AssistantAccess;
   enabled: boolean;
@@ -95,6 +108,7 @@ export function Assistant({
   view?: AssistantView;
   reviewCreation?: CreationReview;
   reviewFilter?: FilterReview;
+  reviewTaskChange?: TaskChangeReview;
 }) {
   const [provider, setProvider] = useState<ProviderDto | null>(null);
   const [open, setOpen] = useState(false);
@@ -128,7 +142,7 @@ export function Assistant({
       </button>
       {open && (
         <Chat
-          key={contextKey(contexts, reviewFilter?.viewId)}
+          key={contextKey(contexts, reviewFilter?.viewId, reviewTaskChange?.identity)}
           applyFilter={reviewFilter ? applyQuery : undefined}
           provider={provider}
           access={access}
@@ -136,6 +150,7 @@ export function Assistant({
           projectId={project?.id ?? task?.projectId}
           canEditPrivacy={Boolean(project)}
           reviewCreation={reviewCreation}
+          reviewTaskChange={reviewTaskChange?.apply}
           close={() => setOpen(false)}
         />
       )}
@@ -151,6 +166,7 @@ function Chat({
   canEditPrivacy,
   close,
   reviewCreation,
+  reviewTaskChange,
   applyFilter,
 }: {
   provider: ProviderDto;
@@ -160,16 +176,18 @@ function Chat({
   canEditPrivacy: boolean;
   close: () => void;
   reviewCreation?: CreationReview;
+  reviewTaskChange?: TaskChangeReview["apply"];
   applyFilter?: (query: string) => boolean;
 }) {
   const privacy = useProjectPrivacy(access, projectId);
   const allowed = privacy.excluded ? [] : contexts;
+  const taskDraftScope = taskDraftContext(allowed, privacy, reviewTaskChange);
   const creations = draftKinds.filter((kind) => reviewCreation?.[kind]);
   const [prompt, setPrompt] = useState("");
   const [response, setResponse] = useState("");
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
-  const [proposal, setProposal] = useState<{ action: DraftAction; text: string }>();
+  const [proposal, setProposal] = useState<Proposal>();
   const [abort, setAbort] = useState<AbortController>();
   useEffect(() => () => abort?.abort(), [abort]);
 
@@ -177,8 +195,8 @@ function Chat({
     event.preventDefault();
     if (sending) return;
     const action = event.nativeEvent.submitter?.getAttribute("name");
-    const draft =
-      action === "draftFilter" && applyFilter ? action : creations.find((kind) => kind === action);
+    if (action === "draftTaskChange" && !taskDraftScope) return;
+    const draft = draftAction(action, creations, Boolean(applyFilter));
     const text = prompt.trim();
     const parsed = providerChatRequestSchema.safeParse({
       prompt: draft ? `${text}\n\n${draftInstruction(draft)}` : text,
@@ -193,7 +211,9 @@ function Chat({
     await perform(
       parsed.data,
       draft,
-      allowed.find((context) => context.kind === action)
+      draft === "draftTaskChange"
+        ? taskDraftScope
+        : allowed.find((context) => context.kind === action)
     );
   }
 
@@ -221,8 +241,8 @@ function Chat({
         sharedContext
       );
       if (action && !turn.signal.aborted) {
-        const text = action === "draftFilter" ? draftFilter(draft) : draftTitle(draft, action);
-        if (text) setProposal({ action, text });
+        const proposed = readProposal(action, draft);
+        if (proposed) setProposal(proposed);
         else setError(invalidDraft(action));
       }
     } catch (failure) {
@@ -251,13 +271,13 @@ function Chat({
           />
         </label>
         {allowed.map((context) => (
-          <ContextNotice key={context.kind} context={context} />
+          <ContextNotice key={context.kind} context={context} draft={context === taskDraftScope} />
         ))}
         {creations.length > 0 && (
           <p>Draft titles use your prompt. You can edit the proposal before creating anything.</p>
         )}
         {applyFilter && <p>Draft Filter sends your prompt and examples from the filter syntax.</p>}
-        {proposal && proposal.action !== "draftFilter" && (
+        {proposal && proposal.action !== "draftFilter" && proposal.action !== "draftTaskChange" && (
           <TitleDraft
             kind={proposal.action}
             title={proposal.text}
@@ -267,6 +287,15 @@ function Chat({
                 setError(
                   `The ${kind.toLowerCase()} form is unavailable. Try again from the current page.`
                 );
+            }}
+          />
+        )}
+        {proposal?.action === "draftTaskChange" && taskDraftScope && (
+          <TaskProposal
+            change={proposal.change}
+            onReview={() => {
+              if (reviewTaskChange?.(proposal.change)) close();
+              else setError("The task form changed. Try again from the current task.");
             }}
           />
         )}
@@ -325,6 +354,16 @@ function Chat({
               Draft Filter
             </button>
           )}
+          {taskDraftScope && (
+            <button
+              type="submit"
+              name="draftTaskChange"
+              className="control"
+              disabled={sending || !prompt.trim()}
+            >
+              Draft Changes With Task
+            </button>
+          )}
           {allowed.map((context) => (
             <button
               key={context.kind}
@@ -343,14 +382,62 @@ function Chat({
   );
 }
 
-function ContextNotice({ context }: { context: PlanningContext }) {
+function ContextNotice({ context, draft }: { context: PlanningContext; draft: boolean }) {
   const { label, data } = disclosures[context.kind];
   return (
     <p>
-      {label} also shares {context.title}’s {data} with this provider.
+      {draft ? `${label} and Draft Changes With Task also share` : `${label} also shares`}{" "}
+      {context.title}’s {data} with this provider.
       {context.kind === "view" && " Temporary filters stay in Milestones."}
     </p>
   );
+}
+
+function TaskProposal({ change, onReview }: { change: TaskChangeDraft; onReview: () => void }) {
+  return (
+    <section aria-label="Task Change Draft">
+      <dl className="detail-fields">
+        {change.status && (
+          <div>
+            <dt>Status</dt>
+            <dd>{taskStatus[change.status]}</dd>
+          </div>
+        )}
+        {change.priority && (
+          <div>
+            <dt>Priority</dt>
+            <dd>{taskPriority[change.priority]}</dd>
+          </div>
+        )}
+      </dl>
+      <button type="button" className="control" onClick={onReview}>
+        Review Task Changes
+      </button>
+    </section>
+  );
+}
+
+function draftAction(action: string | null | undefined, creations: DraftKind[], filter: boolean) {
+  if (action === "draftTaskChange" || (action === "draftFilter" && filter)) return action;
+  return creations.find((kind) => kind === action);
+}
+
+function taskDraftContext(
+  contexts: PlanningContext[],
+  { excluded, saving, error }: ReturnType<typeof useProjectPrivacy>,
+  review?: TaskChangeReview["apply"]
+) {
+  if (review && excluded === false && !saving && !error)
+    return contexts.find((context) => context.kind === "task");
+}
+
+function readProposal(action: DraftAction, response: string): Proposal | undefined {
+  if (action === "draftTaskChange") {
+    const change = draftTaskChange(response);
+    return change ? { action, change } : undefined;
+  }
+  const text = action === "draftFilter" ? draftFilter(response) : draftTitle(response, action);
+  return text ? { action, text } : undefined;
 }
 
 function TitleDraft({
@@ -373,10 +460,12 @@ function TitleDraft({
 }
 
 function draftInstruction(action: DraftAction) {
+  if (action === "draftTaskChange") return taskChangeInstruction;
   return action === "draftFilter" ? filterInstruction : titleInstruction(action);
 }
 
 function invalidDraft(action: DraftAction) {
+  if (action === "draftTaskChange") return "The assistant did not return a valid task change.";
   return action === "draftFilter"
     ? "The assistant did not return a valid query draft."
     : `The assistant did not return a valid ${action.toLowerCase()} title.`;

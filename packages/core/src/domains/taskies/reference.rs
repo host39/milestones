@@ -14,6 +14,7 @@ pub struct ReferencePush {
     pub data: Value,
     pub completion_for: Option<AppLink>,
     pub title_for: Option<AppLink>,
+    pub notes_for: Option<AppLink>,
     pub planning_for: Option<(AppLink, PlanningField)>,
     pub deletion_for: Option<AppLink>,
 }
@@ -41,15 +42,25 @@ impl ReferencePush {
         delta(links, parse_links(desired_links)?)
     }
     pub fn title(&self, current: &PullRecord) -> Option<String> {
+        let title = self.text(current, self.title_for.as_ref()?, "title")?;
+        (title.trim() == title).then_some(title)
+    }
+
+    pub fn notes(&self, current: &PullRecord) -> Option<String> {
         let Some(Fields::Task {
-            links,
-            title: original,
-            ..
+            notes: original, ..
         }) = &current.fields
         else {
             return None;
         };
-        let reference = self.title_for.as_ref()?;
+        let notes = self.text(current, self.notes_for.as_ref()?, "notes")?;
+        (representable_notes(original) && representable_notes(&notes)).then_some(notes)
+    }
+
+    fn text(&self, current: &PullRecord, reference: &AppLink, field: &str) -> Option<String> {
+        let Some(Fields::Task { links, .. }) = &current.fields else {
+            return None;
+        };
         if reference.app() != LinkApp::Taskies
             || !links.as_slice().contains(reference)
             || links
@@ -60,10 +71,13 @@ impl ReferencePush {
             return None;
         }
         let mut desired = self.data.as_object()?.clone();
-        let title = desired.remove("title")?.as_str()?.to_owned();
+        let value = desired.remove(field)?;
         let mut projected = current.data()?.as_object()?.clone();
-        projected.remove("title");
-        (desired == projected && title != *original && title.trim() == title).then_some(title)
+        let original = projected.remove(field)?;
+        if desired != projected || value == original {
+            return None;
+        }
+        value.as_str().map(str::to_owned)
     }
 
     pub fn deletion(&self, current: &PullRecord) -> Option<&AppLink> {
@@ -119,6 +133,10 @@ impl ReferencePush {
         desired.remove("updatedAt");
         (desired == projected).then_some(result)
     }
+}
+
+fn representable_notes(text: &str) -> bool {
+    !text.contains('\0') && text.encode_utf16().count() <= 10_000
 }
 
 fn parse_links(value: Value) -> Option<AppLinks> {

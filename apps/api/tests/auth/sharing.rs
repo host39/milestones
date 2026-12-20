@@ -137,6 +137,179 @@ async fn project_summary_access_is_scoped_to_an_active_grant(pool: DbPool) {
     not_shared(&reader, &shared).await;
 }
 
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn project_task_sharing_requires_explicit_owner_grant_and_stops_after_revocation(
+    pool: DbPool,
+) {
+    let (router, user, root) = sessions(pool).await;
+    let other = register(&router, "observer", None).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let reader = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let outsider = Client {
+        router: &router,
+        token: data(&other, "token"),
+    };
+    let reader_id = root["data"]["user"]["id"].as_str().expect("reader ID");
+    let project = owner
+        .write("POST", COLLECTION, None, json!({"title":"Launch"}))
+        .await;
+    assert_eq!(project.status, StatusCode::CREATED);
+    let project_url = project.headers[LOCATION].to_str().expect("project URL");
+    let tasks = format!("{project_url}/tasks");
+    let item = owner
+        .write(
+            "POST",
+            &tasks,
+            Some(FIRST),
+            json!({
+                "title":"Handoff",
+                "description":"Private task notes",
+                "priority":"high",
+                "start":"2026-03-25",
+                "end":"2026-03-30"
+            }),
+        )
+        .await;
+    assert_eq!(item.status, StatusCode::CREATED);
+    let task_url = item.headers[LOCATION].to_str().expect("task URL");
+    let leaf = owner
+        .write(
+            "POST",
+            &format!("{task_url}/subtasks"),
+            Some(FIRST),
+            json!({"title":"Private child"}),
+        )
+        .await;
+    assert_eq!(leaf.status, StatusCode::CREATED);
+    let project_tag = owner.get(project_url).await;
+    let deleted = owner
+        .write(
+            "POST",
+            &tasks,
+            project_tag.headers[ETAG].to_str().ok(),
+            json!({"title":"Deleted task"}),
+        )
+        .await;
+    assert_eq!(deleted.status, StatusCode::CREATED);
+    assert_eq!(
+        owner
+            .write(
+                "DELETE",
+                deleted.headers[LOCATION].to_str().expect("task URL"),
+                deleted.headers[ETAG].to_str().ok(),
+                Value::Null
+            )
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+
+    let shared = format!("/api/v1/shared-projects/{}", data(&project.body, "id"));
+    let task_page = format!("{shared}/tasks");
+    let readers = format!("{project_url}/readers");
+    let summary_grant = format!("{readers}/{reader_id}");
+    let task_grant = format!("{summary_grant}/tasks");
+    unauthorized(&read(&router, &task_page, None).await);
+    unauthorized(&read(&router, &readers, None).await);
+    not_shared(&reader, &task_page).await;
+    not_shared(&reader, &readers).await;
+    failure(
+        &outsider.write("PUT", &task_grant, None, Value::Null).await,
+        StatusCode::NOT_FOUND,
+        "ENTITY_NOT_FOUND",
+    );
+    assert_eq!(
+        owner
+            .write("PUT", &summary_grant, None, Value::Null)
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(reader.get(&shared).await.status, StatusCode::OK);
+    not_shared(&reader, &task_page).await;
+    let grants = owner.get(&readers).await;
+    assert_eq!(grants.headers[CACHE_CONTROL], "private, no-store");
+    assert_eq!(
+        grants.body,
+        json!({"items":[{"id":reader_id,"readTasks":false}],"total":1})
+    );
+
+    for grant in [&task_grant, &task_grant, &summary_grant] {
+        assert_eq!(
+            owner.write("PUT", grant, None, Value::Null).await.status,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let shared_tasks = reader.get(&task_page).await;
+    assert_eq!(shared_tasks.status, StatusCode::OK);
+    assert_eq!(shared_tasks.headers[CACHE_CONTROL], "private, no-store");
+    assert_eq!(
+        shared_tasks.body,
+        json!({
+            "items":[{
+                "id":data(&item.body, "id"), "title":"Handoff", "status":"todo", "priority":"high",
+                "start":"2026-03-25", "end":"2026-03-30"
+            }],
+            "total":1
+        })
+    );
+    assert_eq!(
+        reader
+            .get(&format!("{task_page}?limit=1&offset=1"))
+            .await
+            .body,
+        json!({"items":[],"total":1})
+    );
+    assert_eq!(
+        owner.get(&readers).await.body,
+        json!({"items":[{"id":reader_id,"readTasks":true}],"total":1})
+    );
+    not_shared(&outsider, &task_page).await;
+    not_shared(&reader, &readers).await;
+    hidden(&reader, task_url).await;
+
+    let current = owner.get(project_url).await;
+    let archived = owner
+        .write(
+            "PATCH",
+            project_url,
+            current.headers[ETAG].to_str().ok(),
+            json!({"archived":true}),
+        )
+        .await;
+    assert_eq!(archived.status, StatusCode::OK);
+    not_shared(&reader, &task_page).await;
+    assert_eq!(
+        owner
+            .write("DELETE", &summary_grant, None, Value::Null)
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    let restored = owner
+        .write(
+            "PATCH",
+            project_url,
+            archived.headers[ETAG].to_str().ok(),
+            json!({"archived":false}),
+        )
+        .await;
+    assert_eq!(restored.status, StatusCode::OK);
+    not_shared(&reader, &shared).await;
+    not_shared(&reader, &task_page).await;
+    assert_eq!(
+        owner.get(&readers).await.body,
+        json!({"items":[],"total":0})
+    );
+}
+
 async fn check_inactive_recipient(
     pool: &DbPool,
     owner: &Client<'_>,

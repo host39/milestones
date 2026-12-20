@@ -3096,6 +3096,74 @@ test("Android shares a task through its fixed command after explicit consent", a
   ]);
 });
 
+test("Android reviews proposed task changes in the normal details editor before saving", async ({
+  page,
+}) => {
+  const writes: object[] = [];
+  const sent: object[] = [];
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      case "plugin:reader|tasks":
+        return { items: [task], total: 1 };
+      case "plugin:reader|task":
+        return details();
+      case "plugin:reader|ai_provider":
+        return {
+          data: {
+            provider: "openai-compatible",
+            model: "model",
+            destination: "https://assistant.example.com/v1",
+          },
+        };
+      case "plugin:reader|ai_project_privacy":
+        expect(args).toEqual({ origin, owner, projectId: project.id });
+        return { data: { excluded: false } };
+      case "plugin:reader|ai_task_chat":
+        sent.push(args);
+        return {
+          frames: `event: text\ndata: ${JSON.stringify({ text: '{"status":"done"}' })}\n\nevent: done\ndata: {}\n\n`,
+        };
+      case "plugin:reader|patch":
+        writes.push(args);
+        return { ...details(), status: "done", revision: "9007199254740994" };
+      default:
+        return {};
+    }
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: /Lisbon/ }).click();
+  await page.getByRole("button", { name: /Edit Task Details for Book the train/ }).click();
+  const editor = page.getByRole("dialog", { name: "Task Details" });
+  await editor.getByRole("button", { name: "Ask AI" }).click();
+  const assistant = page.getByRole("dialog", { name: "Ask AI" });
+  await assistant.getByLabel("Prompt").fill("Mark this task done.");
+  await assistant.getByRole("button", { name: "Draft Changes With Task" }).click();
+  await expect(assistant.getByRole("region", { name: "Task Change Draft" })).toContainText("Done");
+  expect(sent).toEqual([
+    expect.objectContaining({
+      origin,
+      owner,
+      projectId: project.id,
+      taskId: task.id,
+      sendTaskData: true,
+    }),
+  ]);
+  expect(writes).toEqual([]);
+  await assistant.getByRole("button", { name: "Review Task Changes" }).click();
+  await expect(assistant).toHaveCount(0);
+  await expect(editor.getByRole("combobox", { name: "Status" })).toHaveValue("done");
+  await expect(editor.getByRole("combobox", { name: "Priority" })).toHaveValue("medium");
+  expect(writes).toEqual([]);
+  await editor.getByRole("button", { name: "Save Changes" }).click();
+  await expect(editor).toHaveCount(0);
+  expect(writes).toEqual([{ ...scope, revision: task.revision, patch: { status: "done" } }]);
+});
+
 test("Android shares a loaded saved view through its fixed command after explicit consent", async ({
   page,
 }) => {

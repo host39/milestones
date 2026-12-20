@@ -56,6 +56,7 @@ import type { ProjectAssistantPreference } from "@contracts/generated/ProjectAss
 import type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 import type { ProjectDto } from "@contracts/generated/ProjectDto";
 import type { ProjectProgressSampleDto } from "@contracts/generated/ProjectProgressSampleDto";
+import type { ProjectReaderDto } from "@contracts/generated/ProjectReaderDto";
 import type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
 import type { ProviderDto } from "@contracts/generated/ProviderDto";
 import type { ProviderGoalChatRequest } from "@contracts/generated/ProviderGoalChatRequest";
@@ -70,6 +71,7 @@ import type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 import type { RootResponse } from "@contracts/generated/RootResponse";
 import type { SearchHitDto } from "@contracts/generated/SearchHitDto";
 import type { SharedProjectDto } from "@contracts/generated/SharedProjectDto";
+import type { SharedTaskDto } from "@contracts/generated/SharedTaskDto";
 import type { TaskDto } from "@contracts/generated/TaskDto";
 import type { TaskValuesDto } from "@contracts/generated/TaskValuesDto";
 import type { UpdateIterationRequest } from "@contracts/generated/UpdateIterationRequest";
@@ -140,6 +142,7 @@ export type { ProjectAssistantPreference } from "@contracts/generated/ProjectAss
 export type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 export type { ProjectDto } from "@contracts/generated/ProjectDto";
 export type { ProjectProgressSampleDto } from "@contracts/generated/ProjectProgressSampleDto";
+export type { ProjectReaderDto } from "@contracts/generated/ProjectReaderDto";
 export type { ProjectStatusDto } from "@contracts/generated/ProjectStatusDto";
 export type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
 export type { ProviderDto } from "@contracts/generated/ProviderDto";
@@ -155,6 +158,7 @@ export type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 export type { RootResponse } from "@contracts/generated/RootResponse";
 export type { SearchHitDto } from "@contracts/generated/SearchHitDto";
 export type { SharedProjectDto } from "@contracts/generated/SharedProjectDto";
+export type { SharedTaskDto } from "@contracts/generated/SharedTaskDto";
 export type { SortDirectionDto } from "@contracts/generated/SortDirectionDto";
 export type { TableGroupingDto } from "@contracts/generated/TableGroupingDto";
 export type { TaskDto } from "@contracts/generated/TaskDto";
@@ -591,6 +595,11 @@ export const sharedProjectSchema = projectFields
   .extend({ id: record.id, status: projectState.status })
   .refine(orderedDates) satisfies z.ZodType<SharedProjectDto>;
 
+export const projectReaderSchema = z.strictObject({
+  id: record.id,
+  readTasks: z.boolean(),
+}) satisfies z.ZodType<ProjectReaderDto>;
+
 const printable = (limit: number) =>
   text.refine(
     (value) =>
@@ -737,6 +746,11 @@ export const taskSchema = taskFields
     status: taskStatus,
   })
   .refine(orderedDates) satisfies z.ZodType<TaskDto>;
+
+export const sharedTaskSchema = taskFields
+  .pick({ title: true, priority: true, start: true, end: true })
+  .extend({ id: record.id, status: taskStatus })
+  .refine(orderedDates) satisfies z.ZodType<SharedTaskDto>;
 
 const fieldOptionSchema = z.strictObject({
   id: record.id,

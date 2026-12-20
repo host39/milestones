@@ -2,8 +2,9 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::{
-    Activity, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts, ProjectFilter,
-    ProjectHeader, ProjectStatus, Schedule, ViewLayout, WeightedProgress,
+    Activity, DomainResult, Edit, PaginatedResult, PaginationOptions, Priority, ProjectCounts,
+    ProjectFilter, ProjectHeader, ProjectStatus, Schedule, TaskStatus, ViewLayout,
+    WeightedProgress,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -20,6 +21,19 @@ pub struct SharedProject {
     pub description: String,
     pub status: ProjectStatus,
     pub schedule: Schedule,
+}
+
+pub struct SharedTask {
+    pub id: Uuid,
+    pub title: String,
+    pub status: TaskStatus,
+    pub priority: Priority,
+    pub schedule: Schedule,
+}
+
+pub struct ProjectReader {
+    pub id: Uuid,
+    pub read_tasks: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -44,7 +58,25 @@ pub trait ProjectRepository: Send + Sync {
         reader: Uuid,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<SharedProject>>;
-    async fn grant_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()>;
+    async fn list_shared_tasks(
+        &self,
+        reader: Uuid,
+        project: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<SharedTask>>;
+    async fn list_readers(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<ProjectReader>>;
+    async fn grant_read(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        reader: Uuid,
+        read_tasks: bool,
+    ) -> DomainResult<()>;
     async fn revoke_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()>;
     async fn activity(
         &self,
