@@ -132,10 +132,11 @@ test("edits Table status in place and pastes a single supported priority", async
   });
   await page.goto(view);
   const status = "Edit Status for Book train";
-  const priority = button(page, "Edit Priority for Book train");
-  await button(page, status).press("Enter");
+  const priority = page.getByRole("button", { name: /Edit Priority for Book train$/ });
+  const statusCell = page.getByRole("button", { name: /Edit Status for Book train$/ });
+  await statusCell.press("Enter");
   await page.getByRole("combobox", { name: status }).selectOption("done");
-  await expect(button(page, status)).toHaveText("Done");
+  await expect(statusCell).toHaveText("Done");
   expect(writes).toEqual([{ status: "done" }]);
 
   const clipboard = await priority.evaluate((element) => {
