@@ -19,6 +19,7 @@ import app.tauri.plugin.JSObject;
 import app.tauri.plugin.Plugin;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
@@ -623,6 +624,42 @@ public final class ReaderPlugin extends Plugin {
         run(invoke, args -> page(args, Server.Route.TASKS));
     }
 
+    @Command
+    public void planning_progress(Invoke invoke) {
+        run(invoke, args -> page(args, Server.Route.PROGRESS));
+    }
+
+    @Command
+    public void open_tasks(Invoke invoke) {
+        run(invoke, args -> page(args, Server.Route.OPEN_TASKS));
+    }
+
+    @Command
+    public void selected_tasks(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session session = session(server, args);
+            JSONArray ids = args.getJSONArray("projects");
+            ArrayList<String> projects = new ArrayList<>();
+            for (int i = 0; i < ids.length(); i++) projects.add(ids.getString(i));
+            JSONObject page = new JSONObject(server.selectedTasks(session, projects, args.getInt("offset")));
+            return rows(page, Server.Route.SELECTED_TASKS, item -> {
+                if (!projects.contains(item.getString("projectId"))) throw new Server.Failure("RESPONSE");
+                return selectedTask(session, item);
+            });
+        });
+    }
+
+    @Command
+    public void search(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session session = session(server, args);
+            JSONObject page = new JSONObject(server.search(session, text(args, "term", 256), args.getInt("offset")));
+            return rows(page, Server.Route.SEARCH, item -> hit(session, item));
+        });
+    }
+
     private Session session(Server server, JSONObject args) throws Exception {
         Session session = store.read(server);
         if (session == null) throw new Server.Failure("DENIED");
@@ -631,24 +668,36 @@ public final class ReaderPlugin extends Plugin {
     }
 
     static JSObject row(Session session, JSONObject item, String project) throws Exception {
-        return row(session, item, project, false);
+        if (!project.equals(item.get("projectId")) || !JSONObject.NULL.equals(item.get("parentTaskId")))
+            throw new Server.Failure("RESPONSE");
+        return taskRow(session, item);
     }
 
-    private static JSObject row(Session session, JSONObject item, String project, boolean archived) throws Exception {
+    private static JSObject taskRow(Session session, JSONObject item) throws Exception {
+        return summary(session, item).put("revision", text(item, "revision", 19));
+    }
+
+    private static JSObject selectedTask(Session session, JSONObject item) throws Exception {
+        return taskRow(session, item)
+                .put("projectId", Server.record(text(item, "projectId", 36)))
+                .put("parentTaskId", nullable(session, item, "parentTaskId"));
+    }
+
+    private static JSObject summary(Session session, JSONObject item) throws Exception {
         JSObject row = new JSObject();
-        if (project != null) {
-            if (!project.equals(item.get("projectId")) || !JSONObject.NULL.equals(item.get("parentTaskId")))
-                throw new Server.Failure("RESPONSE");
-            row.put("revision", text(item, "revision", 19));
-        } else if (!Boolean.valueOf(archived).equals(item.get("archived"))) {
-            throw new Server.Failure("RESPONSE");
-        }
-        for (String key : new String[]{"id", "title", "status", "end"}) {
-            Object value = item.get(key);
-            if (value == JSONObject.NULL) row.put(key, JSONObject.NULL);
-            else row.put(key, session.display(text(item, key, 1024)));
-        }
+        for (String key : new String[]{"id", "title", "status", "end"}) row.put(key, nullable(session, item, key));
         return row;
+    }
+
+    private static Object nullable(Session session, JSONObject item, String key) throws Exception {
+        return item.get(key) == JSONObject.NULL ? JSONObject.NULL : session.display(text(item, key, 1024));
+    }
+
+    private static JSObject project(Session session, JSONObject item, boolean archived) throws Exception {
+        if (!Boolean.valueOf(archived).equals(item.get("archived"))) throw new Server.Failure("RESPONSE");
+        return summary(session, item).put("archived", archived)
+                .put("start", nullable(session, item, "start"))
+                .put("goalId", nullable(session, item, "goalId"));
     }
 
     private static JSObject goal(Session session, JSONObject item) throws Exception {
@@ -656,26 +705,69 @@ public final class ReaderPlugin extends Plugin {
                 .put("title", session.display(text(item, "title", 1024)));
     }
 
+    private static Object color(JSONObject item) throws Exception {
+        if (item.get("color") == JSONObject.NULL) return JSONObject.NULL;
+        JSONArray source = item.getJSONArray("color");
+        if (source.length() != 3) throw new Server.Failure("RESPONSE");
+        JSONArray color = new JSONArray();
+        for (int i = 0; i < 3; i++) color.put(count(source.get(i)));
+        return color;
+    }
+
+    private static Object count(Object value) throws Exception {
+        if (!(value instanceof Integer) || (int) value < 0) throw new Server.Failure("RESPONSE");
+        return value;
+    }
+
+    private static JSObject progress(Session session, JSONObject item) throws Exception {
+        JSONObject progress = item.getJSONObject("progress");
+        return new JSObject().put("id", session.display(text(item, "id", 36)))
+                .put("progress", new JSONObject().put("done", count(progress.get("done")))
+                        .put("total", count(progress.get("total"))))
+                .put("overdue", count(item.get("overdue")));
+    }
+
+    private static JSObject hit(Session session, JSONObject item) throws Exception {
+        String kind = text(item, "kind", 7);
+        if (!kind.matches("goal|project|task")) throw new Server.Failure("RESPONSE");
+        JSObject hit = goal(session, item).put("kind", kind).put("revision", text(item, "revision", 19));
+        return kind.equals("task") ? hit.put("projectId", Server.record(text(item, "projectId", 36))) : hit;
+    }
+
+    private interface Row {
+        JSObject read(JSONObject item) throws Exception;
+    }
+
+    private static JSObject rows(JSONObject page, Server.Route route, Row row) throws Exception {
+        JSONArray items = page.getJSONArray("items");
+        if (items.length() > Server.pageSize(route)) throw new Server.Failure("RESPONSE");
+        JSONArray rows = new JSONArray();
+        for (int i = 0; i < items.length(); i++) rows.put(row.read(items.getJSONObject(i)));
+        return new JSObject().put("items", rows).put("total", page.getInt("total"));
+    }
+
     private JSObject page(JSONObject args, Server.Route route) throws Exception {
         Server server = selected(args);
         Session session = session(server, args);
-        boolean tasks = route == Server.Route.TASKS;
-        String project = tasks ? text(args, "project", 36) : null;
-        String goal = route == Server.Route.PROJECTS && args.has("goal") ? text(args, "goal", 36) : null;
+        String project = route == Server.Route.TASKS ? text(args, "project", 36) : null;
         boolean archived = args.has("archived");
         if (archived && !Boolean.TRUE.equals(args.get("archived"))) throw new Server.Failure("INVALID");
-        JSONObject page = new JSONObject(server.page(route, session, project, args.getInt("offset"), goal, archived));
+        JSONObject page = new JSONObject(server.page(route, session, project, args.getInt("offset"), archived));
         session.check(server.origin, session.owner);
-        JSONArray items = page.getJSONArray("items");
-        if (items.length() > 20) throw new Server.Failure("RESPONSE");
-        JSONArray rows = new JSONArray();
-        for (int i = 0; i < items.length(); i++) {
-            JSONObject item = items.getJSONObject(i);
-            if (goal != null && !(goal.equals("unassigned") ? JSONObject.NULL.equals(item.get("goalId"))
-                    : goal.equals(item.get("goalId")))) throw new Server.Failure("RESPONSE");
-            rows.put(route == Server.Route.GOALS ? goal(session, item) : row(session, item, project, archived));
-        }
-        return new JSObject().put("items", rows).put("total", page.getInt("total"));
+        return rows(page, route, item -> {
+            switch (route) {
+                case GOALS:
+                    return goal(session, item).put("color", color(item));
+                case PROJECTS:
+                    return project(session, item, archived);
+                case PROGRESS:
+                    return progress(session, item);
+                case OPEN_TASKS:
+                    return selectedTask(session, item);
+                default:
+                    return row(session, item, project);
+            }
+        });
     }
 
     @Command
@@ -747,13 +839,13 @@ public final class ReaderPlugin extends Plugin {
             Object associated = data.get("goalId");
             if (!goalId.equals(associated) || !"open".equals(data.get("status"))
                     || !JSONObject.NULL.equals(data.get("end"))) throw new Server.Failure("RESPONSE");
-            return row(session, data, null).put("revision", revision).put("goalId", associated);
+            return summary(session, data).put("revision", revision).put("goalId", associated);
         });
     }
 
     @Command
-    public void tables(Invoke invoke) {
-        run(invoke, args -> tables(args).list());
+    public void views(Invoke invoke) {
+        run(invoke, args -> Views.list(tables(args), boards(args), roadmaps(args)));
     }
 
     @Command
@@ -802,18 +894,8 @@ public final class ReaderPlugin extends Plugin {
     }
 
     @Command
-    public void boards(Invoke invoke) {
-        run(invoke, args -> boards(args).list());
-    }
-
-    @Command
     public void board(Invoke invoke) {
         run(invoke, args -> boards(args).read(text(args, "view", 36)));
-    }
-
-    @Command
-    public void roadmaps(Invoke invoke) {
-        run(invoke, args -> roadmaps(args).list());
     }
 
     @Command
@@ -988,15 +1070,12 @@ public final class ReaderPlugin extends Plugin {
         String entry = text(args, "entry", 36);
         String revision = args.has("revision") ? text(args, "revision", 19) : null;
         JSONObject patch = args.has("patch") ? patch(args, entryFields) : null;
-        String scope = route == Server.Route.PROJECT && args.has("goal") ? text(args, "goal", 36) : null;
-        Object goal = scope == null || scope.equals("unassigned") ? JSONObject.NULL : Server.record(scope);
         if (paused || started != lifecycle) throw new Server.Failure("BUSY");
         Server.Reply reply = server.entry(route, session, entry, revision, patch == null ? null : patch.toString());
         session.check(server.origin, session.owner);
         JSONObject data = new JSONObject(reply.body).getJSONObject("data");
         if (!entry.equals(data.get("id"))) throw new Server.Failure("RESPONSE");
-        if (route == Server.Route.PROJECT && (!Boolean.FALSE.equals(data.get("archived"))
-                || (scope != null && !goal.equals(data.get("goalId")))))
+        if (route == Server.Route.PROJECT && !Boolean.FALSE.equals(data.get("archived")))
             throw new Server.Failure(revision == null ? "MISSING" : "RESPONSE");
         return detailResult(session, reply, data, entry, revision, patch, entryFields);
     }

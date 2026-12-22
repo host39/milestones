@@ -11,15 +11,20 @@ import {
   exportRequestSchema,
   goalSchema,
   iterationProgressSchema,
+  type ListResponse,
   listResponseSchema,
   moveTaskRequestSchema,
   patchGoalRequestSchema,
   patchProjectRequestSchema,
   patchTaskRequestSchema,
   projectProgressSampleSchema,
+  projectProgressSchema,
   projectSchema,
   roadmapDatesSchema,
+  type SearchHitDto,
+  searchHitSchema,
   taskSchema,
+  type ViewLayoutDto,
   viewAggregatesSchema,
   viewSchema,
   wipStatusSchema,
@@ -46,6 +51,7 @@ import {
 import { AuthError } from "@web/auth/api";
 import { messages } from "@web/auth/messages";
 import { openWorker } from "@web/auth/password";
+import { collect } from "@web/planning/data";
 import { z } from "zod";
 
 type Command =
@@ -55,6 +61,10 @@ type Command =
   | "finish"
   | "oidc_sign_in"
   | "goals"
+  | "planning_progress"
+  | "open_tasks"
+  | "selected_tasks"
+  | "search"
   | "projects"
   | "tasks"
   | "task"
@@ -64,17 +74,15 @@ type Command =
   | "create"
   | "create_goal"
   | "create_project"
-  | "tables"
+  | "views"
   | "table"
   | "table_aggregates"
   | "table_iteration_progress"
   | "project_progress"
   | "taskies_time_links"
   | "taskies_time_entries"
-  | "boards"
   | "board"
   | "move"
-  | "roadmaps"
   | "roadmap"
   | "dates"
   | "bind"
@@ -243,15 +251,22 @@ export async function signIn(origin: string, username: string, password: string)
   }
 }
 
-const goals = listResponseSchema(goalSchema.pick({ id: true, title: true }).strict());
+const goals = listResponseSchema(goalSchema.pick({ id: true, title: true, color: true }).strict());
 const fields = {
   id: projectSchema.shape.id,
   title: projectSchema.shape.title,
   end: projectSchema.shape.end,
 };
 const projects = listResponseSchema(
-  z.strictObject({ ...fields, status: projectSchema.shape.status })
+  z.strictObject({
+    ...fields,
+    status: projectSchema.shape.status,
+    start: projectSchema.shape.start,
+    goalId: projectSchema.shape.goalId,
+    archived: projectSchema.shape.archived,
+  })
 );
+const progressRows = listResponseSchema(projectProgressSchema);
 const task = z.strictObject({
   ...fields,
   status: taskSchema.shape.status,
@@ -271,13 +286,25 @@ export const detailFields = ["title", "description", "priority", "status"] as co
 export type DetailField = (typeof detailFields)[number];
 export type Draft = Pick<TaskDetails, DetailField>;
 const tasks = listResponseSchema(task);
+const plannedTask = task.extend({
+  projectId: taskSchema.shape.projectId,
+  parentTaskId: taskSchema.shape.parentTaskId,
+});
+const plannedTasks = listResponseSchema(plannedTask);
+export type PlannedTask = z.infer<typeof plannedTask>;
+const hits = listResponseSchema(searchHitSchema);
 
 const summary = z.strictObject({
   id: viewSchema.shape.id,
   projectId: viewSchema.shape.projectId,
   title: viewSchema.shape.title,
 });
-const views = z.strictObject({ items: z.array(summary).max(100) });
+const views = z.strictObject({
+  items: z.array(summary.extend({ layout: viewSchema.shape.layout })).max(100),
+  /** Saved views that only the web app can show. */
+  hidden: z.int().nonnegative(),
+});
+export type SavedViews = z.infer<typeof views>;
 const view = summary.extend({ revision: viewSchema.shape.revision });
 export const pageSize = 20;
 const table = z.strictObject({
@@ -370,7 +397,7 @@ export async function readProjectHistory({ origin, owner }: Account, projectId: 
 }
 
 type ViewScope = { origin: string; owner: string; project: string };
-export const viewLists = { table: "tables", board: "boards", roadmap: "roadmaps" } as const;
+export type Layout = ViewLayoutDto;
 const board = z.strictObject({
   view,
   items: z.array(task).max(100),
@@ -391,19 +418,18 @@ export type Acknowledgement = z.infer<typeof roadmapDatesSchema> & {
   id: string;
   viewRevision: string;
 };
-export type Layout = keyof typeof viewLists;
-
 function unique(items: { id: string }[]) {
   return new Set(items.map((row) => row.id)).size === items.length;
 }
 
-async function readView(args: ViewScope, layout: Layout, offset: number, selected?: string) {
-  if (!selected) {
-    const kind = viewLists[layout];
-    const { items } = views.parse(await invoke(`plugin:reader|${kind}`, args));
-    if (items.some((row) => row.projectId !== args.project) || !unique(items)) throw new Error();
-    return { kind, items, total: items.length } as const;
-  }
+export async function readViews({ origin, owner }: Account, project: string) {
+  const result = views.parse(await invoke("plugin:reader|views", { origin, owner, project }));
+  if (result.items.some((row) => row.projectId !== project) || !unique(result.items))
+    throw new Error();
+  return result;
+}
+
+async function readView(args: ViewScope, layout: Layout, offset: number, selected: string) {
   if (layout === "table") {
     const result = table.parse(
       await invoke("plugin:reader|table", { ...args, view: selected, offset })
@@ -435,9 +461,13 @@ async function readView(args: ViewScope, layout: Layout, offset: number, selecte
   return { kind: "board" as const, ...result, total: items.length };
 }
 
-function validPage(page: { items: { id: string }[]; total: number }, offset: number) {
+function validPage(
+  page: { items: { id: string }[]; total: number },
+  offset: number,
+  limit = pageSize
+) {
   return (
-    page.items.length === Math.max(0, Math.min(pageSize, page.total - offset)) && unique(page.items)
+    page.items.length === Math.max(0, Math.min(limit, page.total - offset)) && unique(page.items)
   );
 }
 
@@ -517,40 +547,106 @@ export async function saveDates(
   return { id: row.id, viewRevision: revision, ...result };
 }
 
+const directoryPageSize = 100;
+
+async function directoryPage<T extends { id: string }>(
+  schema: z.ZodType<ListResponse<T>>,
+  command: "goals" | "projects" | "planning_progress",
+  args: { origin: string; owner: string; offset: number; archived?: true }
+) {
+  const page = schema.parse(await invoke(`plugin:reader|${command}`, args));
+  if (!validPage(page, args.offset, directoryPageSize)) throw new Error();
+  return page;
+}
+
+export function readProjects({ origin, owner }: Account, archived: boolean, signal: AbortSignal) {
+  return collect(
+    ({ offset }) =>
+      directoryPage(projects, "projects", {
+        origin,
+        owner,
+        offset,
+        ...(archived && { archived }),
+      }),
+    signal
+  );
+}
+
+/** Every goal and active project. Progress only decorates them, so it may be missing. */
+export async function readDirectory(account: Account, signal: AbortSignal) {
+  const { origin, owner } = account;
+  const goalRows = await collect(
+    ({ offset }) => directoryPage(goals, "goals", { origin, owner, offset }),
+    signal
+  );
+  const projectRows = await readProjects(account, false, signal);
+  const progress = await collect(
+    ({ offset }) => directoryPage(progressRows, "planning_progress", { origin, owner, offset }),
+    signal
+  ).then(
+    (rows) => new Map(rows.map((row) => [row.id, row])),
+    (error: unknown) => {
+      if (needsSession(error)) throw error;
+      return undefined;
+    }
+  );
+  return { goals: goalRows, projects: projectRows, progress };
+}
+export type Directory = Awaited<ReturnType<typeof readDirectory>>;
+
+export async function readOpenTasks({ origin, owner }: Account, offset: number) {
+  const page = plannedTasks.parse(
+    await invoke("plugin:reader|open_tasks", { origin, owner, offset })
+  );
+  if (
+    !validPage(page, offset) ||
+    page.items.some(({ status, parentTaskId }) => status === "done" || parentTaskId !== null)
+  )
+    throw new Error();
+  return page;
+}
+
+export const searchPageSize = 15;
+
+export async function search(
+  { origin, owner }: Account,
+  term: string,
+  offset: number
+): Promise<ListResponse<SearchHitDto>> {
+  const page = hits.parse(await invoke("plugin:reader|search", { origin, owner, term, offset }));
+  if (!validPage(page, offset, searchPageSize)) throw new Error();
+  return page;
+}
+
 type Scope = {
   offset: number;
-  archived?: boolean;
   project?: string;
-  goal?: string;
-  goals?: boolean;
+  projects?: string[];
   layout?: Layout;
   view?: string;
 };
 
 export async function read(
-  { origin, owner }: Account,
-  { offset, project, goal, goals: directory, layout, view, archived }: Scope
+  account: Account,
+  { offset, project, projects, layout, view }: Scope,
+  signal: AbortSignal
 ) {
-  if (project && layout) return readView({ origin, owner, project }, layout, offset, view);
-  const args = { origin, owner, offset };
+  const { origin, owner } = account;
+  if (project && layout && view) return readView({ origin, owner, project }, layout, offset, view);
+  if (!project && !projects)
+    return { kind: "directory" as const, ...(await readDirectory(account, signal)) };
   const page = project
     ? {
         kind: "tasks" as const,
         project,
-        ...tasks.parse(await invoke("plugin:reader|tasks", { ...args, project })),
+        ...tasks.parse(await invoke("plugin:reader|tasks", { origin, owner, project, offset })),
       }
-    : directory
-      ? { kind: "goals" as const, ...goals.parse(await invoke("plugin:reader|goals", args)) }
-      : {
-          kind: "projects" as const,
-          ...projects.parse(
-            await invoke("plugin:reader|projects", {
-              ...args,
-              ...(goal && { goal }),
-              ...(archived && { archived }),
-            })
-          ),
-        };
+    : {
+        kind: "selection" as const,
+        ...plannedTasks.parse(
+          await invoke("plugin:reader|selected_tasks", { origin, owner, projects, offset })
+        ),
+      };
   if (!validPage(page, offset)) throw new Error();
   return page;
 }
@@ -576,7 +672,7 @@ export async function create(account: Account, target: Creation, title: string) 
       await invoke("plugin:reader|create_goal", { ...session, ...input })
     );
     if (result.title !== title) throw new Error();
-    return;
+    return result.id;
   }
   const { goalId } = target;
   const input = createProjectRequestSchema.parse({ title, ...(goalId && { goalId }) });
@@ -585,6 +681,7 @@ export async function create(account: Account, target: Creation, title: string) 
   );
   if (result.title !== title || result.end !== null || result.goalId !== (goalId ?? null))
     throw new Error();
+  return result.id;
 }
 
 async function createTask({ origin, owner }: Account, project: string, title: string) {
@@ -594,7 +691,7 @@ async function createTask({ origin, owner }: Account, project: string, title: st
   );
   if (created.title !== title || created.status !== "todo" || created.end !== null)
     throw new Error();
-  return created;
+  return created.id;
 }
 
 const timeLinks = z.strictObject({ links: z.array(taskiesTimeLinkSchema).max(32) });
@@ -631,9 +728,11 @@ export async function readTaskiesTimeEntries(
 }
 
 export type EditTarget =
-  | { kind: "Task"; project: string; initial: Task; tableRevision?: string }
+  | { kind: "Task"; project: string; initial: InitialTask; tableRevision?: string }
   | { kind: "Goal"; id: string }
-  | { kind: "Project"; id: string; goal?: string };
+  | { kind: "Project"; id: string };
+// A search result opens before the app has read the task's dates.
+type InitialTask = Pick<Task, "id" | "revision"> & Partial<Pick<Task, "end">>;
 
 const entryDetails = goalSchema
   .pick({ id: true, revision: true, title: true, description: true })
@@ -654,8 +753,7 @@ export async function editDetails(
   const { origin, owner } = account;
   const { id } = target;
   const project = target.kind === "Project";
-  const goal = project ? target.goal : undefined;
-  const args = { origin, owner, entry: id, ...(goal && { goal }) };
+  const args = { origin, owner, entry: id };
   if (changes && !current) throw new Error();
   const schema = project ? patchProjectRequestSchema : patchGoalRequestSchema;
   const patch = changes ? schema.parse(changes) : undefined;

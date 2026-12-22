@@ -24,5 +24,5 @@ The debug APK for arm64 devices is under `apps/apk/gen/android/app/build/outputs
 
 1. Use a test server the phone or emulator can reach over HTTPS through a certificate Android trusts. To set one up, follow the [PostgreSQL and HTTPS deployment steps](../../docs/deployment-container.md#run). Use that server’s browser UI to create the first administrator if needed.
 2. Install the debug APK on an arm64 phone or emulator. With a connected device, run `adb install <path-to-debug.apk>`.
-3. Open Milestones, enter the server’s HTTPS origin, and sign in. Open Goals and create a goal. Open that goal, create a project, then open the project and add a task.
+3. Open Milestones, enter the server’s HTTPS origin, and sign in. Tap **New** to create a goal. Open the goal and tap **New** to create a project, then open the project and tap **New** to add a task.
 4. Sign in to the same server with the same account in the browser, open the project, and confirm that the goal, project, and task are present.

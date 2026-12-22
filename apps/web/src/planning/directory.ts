@@ -1,4 +1,4 @@
-import type { ProjectProgressDto } from "@milestones/contracts";
+import type { ProjectProgressDto, SearchHitDto } from "@milestones/contracts";
 import { readProgress } from "@web/planning/data";
 import type { HomeDirectory } from "@web/planning/home-cache";
 import { planningProjectUrl } from "@web/planning/view-path";
@@ -50,5 +50,19 @@ export function treeItems({ goals, projects }: HomeDirectory, progress?: Progres
         detail: projectDetail(status, progress?.get(id)),
         completed: status === "completed",
       })),
+  };
+}
+
+/** Says where a search result belongs, as far as the loaded directory knows. */
+export function searchContext({ goals, projects }: HomeDirectory, progress?: ProgressMap) {
+  const goalTitles = new Map(goals.map(({ id, title }) => [id, title]));
+  const byId = new Map(projects.map((item) => [item.id, item]));
+  return (hit: SearchHitDto) => {
+    if (hit.kind === "goal") return;
+    if (hit.kind === "task") return byId.get(hit.projectId)?.title;
+    const project = byId.get(hit.id);
+    if (!project) return;
+    const detail = projectDetail(project.status, progress?.get(project.id));
+    return [goalTitles.get(project.goalId ?? ""), detail].filter(Boolean).join(" · ");
   };
 }

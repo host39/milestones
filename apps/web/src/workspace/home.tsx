@@ -113,12 +113,10 @@ export function RangeSelect<Value extends string>({
 export function HomeHeader({
   customize,
   add,
-  disabled,
   children,
 }: {
   customize: () => void;
-  add: () => void;
-  disabled?: boolean;
+  add: ReactNode;
   children?: ReactNode;
 }) {
   return (
@@ -138,11 +136,17 @@ export function HomeHeader({
         <button type="button" className="control" onClick={customize}>
           <Settings2 size={15} aria-hidden /> Customize Home
         </button>
-        <button type="button" className="primary" disabled={disabled} onClick={add}>
-          <Plus size={16} aria-hidden /> New
-        </button>
+        {add}
       </div>
     </header>
+  );
+}
+
+export function NewButton({ add, disabled }: { add: () => void; disabled?: boolean }) {
+  return (
+    <button type="button" className="primary" disabled={disabled} onClick={add}>
+      <Plus size={16} aria-hidden /> New
+    </button>
   );
 }
 
@@ -172,7 +176,7 @@ export function Home({ data, edit, open, add, customize }: Props) {
   );
   return (
     <>
-      <HomeHeader customize={customize} add={add} />
+      <HomeHeader customize={customize} add={<NewButton add={add} />} />
       <div
         className="home-sections"
         data-default={data.home.join(",") === "Goals,Tasks Due,Projects"}

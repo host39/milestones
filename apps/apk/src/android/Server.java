@@ -7,9 +7,11 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
 import java.util.GregorianCalendar;
+import java.util.List;
 import java.util.Locale;
 import java.util.TimeZone;
 import java.util.UUID;
@@ -38,6 +40,10 @@ final class Server {
         PROJECTS("/v1/projects", false, true),
         PROJECT("/v1/projects", false, true),
         PROJECT_PROGRESS("/v1/projects", false, true),
+        PROGRESS("/v1/planning/progress", false, true),
+        OPEN_TASKS("/v1/planning/open-tasks", false, true),
+        SELECTED_TASKS("/v1/planning/tasks", false, true),
+        SEARCH("/v1/search", false, true),
         CREATE("/v1/projects", true, true),
         CREATE_GOAL("/v1/goals", true, true),
         CREATE_PROJECT("/v1/projects", true, true),
@@ -107,22 +113,21 @@ final class Server {
     }
 
     URL url(Route route, String project, int offset) throws IOException {
-        return url(route, project, offset, null, false);
+        return url(route, project, offset, false);
     }
 
-    private URL url(Route route, String project, int offset, String goal, boolean archived) throws IOException {
+    private URL url(Route route, String project, int offset, boolean archived) throws IOException {
         if (patchRoute(route) || creation(route) || viewRoute(route)
                 || route == Route.TIME_LINKS || route == Route.IMPORTED_TIME
-                || ((goal != null || archived) && route != Route.PROJECTS)
-                || (goal != null && archived)) throw new Failure("INVALID");
+                || route == Route.SELECTED_TASKS || route == Route.SEARCH
+                || (archived && route != Route.PROJECTS)) throw new Failure("INVALID");
         String path = route.path;
         if (route == Route.TASKS) path = tasks(route, project);
         if (route == Route.PROJECT_PROGRESS) path += "/" + record(project) + "/progress-history";
         if (page(route)) {
             if (offset < 0) throw new Failure("PAGE");
-            path += "?limit=20&offset=" + offset;
+            path += "?limit=" + pageSize(route) + "&offset=" + offset;
             if (archived) path += "&archived=true";
-            if (goal != null) path += goal.equals("unassigned") ? "&unassigned=true" : "&goalId=" + id(goal);
         }
         return URI.create(origin + "/api" + path).toURL();
     }
@@ -136,13 +141,48 @@ final class Server {
     }
 
     private static boolean page(Route route) {
-        return route == Route.GOALS || route == Route.PROJECTS || route == Route.TASKS;
+        return directory(route) || route == Route.TASKS || route == Route.OPEN_TASKS;
     }
 
-    String page(Route route, Session session, String project, int offset, String goal, boolean archived)
+    private static boolean directory(Route route) {
+        return route == Route.GOALS || route == Route.PROJECTS || route == Route.PROGRESS;
+    }
+
+    // The app reads the whole goal and project directory, and one screen of tasks at a time.
+    static int pageSize(Route route) {
+        return directory(route) ? 100 : route == Route.SEARCH ? 15 : 20;
+    }
+
+    String page(Route route, Session session, String project, int offset, boolean archived)
             throws IOException {
         if (!page(route) || session == null) throw new Failure("INVALID");
-        return send(url(route, project, offset, goal, archived), route, session, null, null).body;
+        return send(url(route, project, offset, archived), route, session, null, null).body;
+    }
+
+    static final int SELECTION_LIMIT = 50;
+
+    String selectedTasks(Session session, List<String> projects, int offset) throws IOException {
+        if (projects.isEmpty() || projects.size() > SELECTION_LIMIT) throw new Failure("INVALID");
+        StringBuilder ids = new StringBuilder();
+        for (String project : projects) {
+            if (ids.length() > 0) ids.append(',');
+            ids.append(record(project));
+        }
+        return query(Route.SELECTED_TASKS, session, "projectIds=" + ids, offset);
+    }
+
+    String search(Session session, String term, int offset) throws IOException {
+        return query(Route.SEARCH, session, "q=" + URLEncoder.encode(term, "UTF-8"), offset);
+    }
+
+    private String query(Route route, Session session, String query, int offset) throws IOException {
+        if (session == null) throw new Failure("INVALID");
+        if (offset < 0) throw new Failure("PAGE");
+        URL target = URI.create(origin + "/api" + route.path + "?" + query
+                + "&limit=" + pageSize(route) + "&offset=" + offset).toURL();
+        String body = send(target, route, session, null, null).body;
+        session.check(origin, session.owner);
+        return body;
     }
 
     Reply project(Session session, String project) throws IOException {
@@ -518,12 +558,13 @@ final class Server {
             if (details && status == 404) throw new Failure("MISSING");
             if (condition != null && (status == 409 || status == 412)) throw new Failure("CONFLICT");
             if (route == Route.FINISH && status == 202) throw new Failure("MFA");
+            if (route == Route.SEARCH && status == 400) throw new Failure("QUERY");
             if (status == 429) throw new Failure("RATE");
             if (status != (created ? 201 : 200) || noContent) throw new Failure("RESPONSE");
-            if (route == Route.PROJECTS || route == Route.GOALS)
+            if (route == Route.PROJECTS || route == Route.GOALS || route == Route.OPEN_TASKS)
                 session.check(origin, http.getHeaderField("X-Milestones-Owner"));
             boolean ordered = route == Route.CARDS || route == Route.ROADMAP || route == Route.TABLE;
-            boolean large = page(route) || route == Route.GOAL || route == Route.PROJECT
+            boolean large = page(route) || route == Route.SELECTED_TASKS || route == Route.GOAL || route == Route.PROJECT
                     || route == Route.VIEWS || route == Route.IMPORTED_TIME || ordered;
             boolean smallView = route == Route.AGGREGATES || route == Route.ITERATION_PROGRESS;
             String header = ordered || route == Route.DATES || smallView ? "X-View-Revision" : "ETag";

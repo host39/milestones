@@ -8,6 +8,7 @@ import {
   type Schedule,
   saveDates,
 } from "@web/android/api";
+import { ViewTitle } from "@web/android/tasks";
 import { ConnectionStatus } from "@web/planning/connection";
 import { taskStatus } from "@web/planning/lists";
 import { Modal } from "@web/workspace/controls";
@@ -114,7 +115,7 @@ export function ProjectRoadmap({
 
   return (
     <>
-      <h2>{view.title}</h2>
+      <ViewTitle title={view.title} />
       <Roadmap
         tasks={items}
         allTasks={items}
@@ -192,12 +193,14 @@ export function RoadmapEditor({
   }
 
   return (
-    <Modal title="Roadmap Dates" variant="task-editor" close={close}>
+    <Modal title="Roadmap Dates" variant="date-sheet small-dialog" close={close}>
       <div className="dialog-form">
-        <h3 className="task-title">{latest?.title ?? row.title}</h3>
+        <h3>{latest?.title ?? row.title}</h3>
         {!online && <ConnectionStatus availability={{ status: "offline" }} />}
-        {field("start", "Start")}
-        {field("end", "Due")}
+        <div className="date-fields">
+          {field("start", "Start")}
+          {field("end", "Due")}
+        </div>
         {invalid && <p role="alert">Enter valid dates with Due on or after Start.</p>}
         {error && <p role="alert">{error}</p>}
         {status && <p role="status">{status}</p>}
@@ -211,7 +214,7 @@ export function RoadmapEditor({
             disabled={locked || invalid || !changed(latest, dates)}
             onClick={() => latest && current && save({ view: current.view, row: latest, dates })}
           >
-            {saving ? "Saving…" : review ? "Save Draft" : "Save Changes"}
+            {saving ? "Saving…" : review ? "Save Draft" : "Save Dates"}
           </button>
         </div>
       </div>

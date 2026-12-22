@@ -4,11 +4,10 @@ import {
   code,
   discardBackup,
   needsSession,
-  pageSize,
   prepareBackup,
   previewBackup,
   type Receipt,
-  read,
+  readProjects,
   restoreBackup,
   resumeBackup,
   saveBackup,
@@ -280,38 +279,31 @@ function Projects({
   resume: () => void;
 }) {
   const [archived, setArchived] = useState(false);
-  const [offset, setOffset] = useState(0);
-  const [page, setPage] = useState<{ items: { id: string; title: string }[]; total: number }>();
+  const [projects, setProjects] = useState<Awaited<ReturnType<typeof readProjects>>>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    let current = true;
-    read(account, { offset, archived })
-      .then((result) => {
-        if (current && result.kind === "projects") setPage(result);
+    const request = new AbortController();
+    readProjects(account, archived, request.signal)
+      .then((rows) => {
+        if (!request.signal.aborted) setProjects(rows);
       })
       .catch((error) => {
         if (needsSession(error)) recheck();
-        else if (current) setFailed(true);
+        else if (!request.signal.aborted) setFailed(true);
       });
-    return () => {
-      current = false;
-    };
-  }, [account, offset, archived, recheck]);
-  function go(next: number) {
-    setPage(undefined);
-    setOffset(next);
-  }
+    return () => request.abort();
+  }, [account, archived, recheck]);
   if (failed)
     return <p role="alert">Couldn’t load projects. Reopen Download Backup to try again.</p>;
   return (
     <>
-      {!page && <p role="status">Loading projects…</p>}
-      <div hidden={!page} className="backup-step">
+      {!projects && <p role="status">Loading projects…</p>}
+      <div hidden={!projects} className="backup-step">
         <Selection
-          projects={page?.items ?? []}
+          projects={projects ?? []}
           prepare={prepare}
           resume={resume}
-          pages={
+          filter={
             <>
               <label>
                 <input
@@ -319,33 +311,13 @@ function Projects({
                   checked={archived}
                   onChange={(event) => {
                     setArchived(event.target.checked);
-                    go(0);
+                    setProjects(undefined);
                   }}
                 />
                 Show Archived Projects
               </label>
-              {page && !page.items.length && (
+              {projects?.length === 0 && (
                 <p role="status">No {archived ? "archived" : "active"} projects here.</p>
-              )}
-              {(offset > 0 || (page && page.total > pageSize)) && (
-                <div className="form-actions">
-                  <button
-                    className="control"
-                    type="button"
-                    disabled={!offset}
-                    onClick={() => go(offset - pageSize)}
-                  >
-                    Previous
-                  </button>
-                  <button
-                    className="control"
-                    type="button"
-                    disabled={!page || offset + pageSize >= page.total}
-                    onClick={() => go(offset + pageSize)}
-                  >
-                    Next
-                  </button>
-                </div>
               )}
             </>
           }

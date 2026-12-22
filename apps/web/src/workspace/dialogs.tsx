@@ -281,10 +281,16 @@ export function Preferences({
   );
 }
 
-export function NewMenu({ add }: { add: (kind: "Task" | "Project" | "Goal") => void }) {
+export function NewMenu<Kind extends string>({
+  kinds,
+  add,
+}: {
+  kinds: readonly Kind[];
+  add: (kind: Kind) => void;
+}) {
   return (
     <section className="new-menu" aria-label="Create item">
-      {(["Task", "Project", "Goal"] as const).map((kind) => (
+      {kinds.map((kind) => (
         <button type="button" key={kind} onClick={() => add(kind)}>
           <Plus size={15} aria-hidden /> New {kind}
         </button>

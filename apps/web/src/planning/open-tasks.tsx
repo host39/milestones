@@ -1,9 +1,6 @@
 import type { ListResponse, ProjectDto, TaskDto } from "@milestones/contracts";
-import { listOpenTasks, OwnerMismatch } from "@web/api/planning";
-import { unauthorized } from "@web/planning/data";
 import type { HomeSettings } from "@web/planning/home-settings";
 import { taskStatus } from "@web/planning/lists";
-import type { TaskEdit } from "@web/planning/task-editor";
 import { planningProjectUrl } from "@web/planning/view-path";
 import { StatusPill } from "@web/workspace/controls";
 import { RangeSelect, within } from "@web/workspace/home";
@@ -13,25 +10,34 @@ import { type CSSProperties, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 const limit = 20;
-type Props = {
-  owner: string;
-  projects: ProjectDto[];
+export type OpenTask = Pick<TaskDto, "id" | "projectId" | "title" | "status" | "end">;
+type Projects = Pick<ProjectDto, "id" | "title" | "archived">[];
+export type OpenTaskAccess<Task extends OpenTask> = {
+  /** Keep this stable: a new function reads the page again. */
+  load: (
+    page: { offset: number; limit: number },
+    signal: AbortSignal
+  ) => Promise<ListResponse<Task>>;
+  /** Handles a session that ended, and says whether it did. */
+  ended: (error: unknown) => boolean;
+  disabled: boolean;
+  edit: (draft: { initial: Task }) => void;
+  finish: (task: Task) => void;
+};
+type Props<Task extends OpenTask> = OpenTaskAccess<Task> & {
+  projects: Projects;
   colors: ReadonlyMap<string, string | undefined>;
   range: HomeSettings["due"];
   setRange: (range: HomeSettings["due"]) => void;
-  disabled: boolean;
-  expire: () => void;
-  edit: (draft: TaskEdit) => void;
-  finish: (task: TaskDto) => void;
 };
 
-type Result = {
-  projects: ProjectDto[];
+type Result<Task> = {
+  projects: Projects;
   query: { offset: number; limit: number };
-  page?: ListResponse<TaskDto>;
+  page?: ListResponse<Task>;
 };
 
-function groupByDue(tasks: TaskDto[], range: Props["range"]) {
+function groupByDue<Task extends OpenTask>(tasks: Task[], range: HomeSettings["due"]) {
   const overdue = tasks.filter(({ end }) => end && end < today);
   const dated = tasks.filter(({ end }) => end && end >= today && within(end, range));
   const undated = range === "All Dates" ? tasks.filter(({ end }) => !end) : [];
@@ -42,30 +48,30 @@ function groupByDue(tasks: TaskDto[], range: Props["range"]) {
   ].filter((group) => group.tasks.length > 0);
 }
 
-export function OpenTasks({
-  owner,
+export function OpenTasks<Task extends OpenTask>({
+  load,
+  ended,
   projects,
   colors,
   range,
   setRange,
   disabled,
-  expire,
   edit,
   finish,
-}: Props) {
+}: Props<Task>) {
   const active = useMemo(
     () => new Map(projects.filter((item) => !item.archived).map((item) => [item.id, item.title])),
     [projects]
   );
   const [query, setQuery] = useState({ limit, offset: 0 });
-  const [result, setResult] = useState<Result>();
+  const [result, setResult] = useState<Result<Task>>();
   const { offset } = query;
 
   // A directory refresh also invalidates this page, including after edits and stream updates.
   useEffect(() => {
     if (disabled || !active.size) return;
     const request = new AbortController();
-    void listOpenTasks(owner, query, request.signal).then(
+    void load(query, request.signal).then(
       (page) => {
         if (request.signal.aborted) return;
         const last = Math.max(0, Math.ceil(page.total / limit) - 1) * limit;
@@ -74,13 +80,12 @@ export function OpenTasks({
         setResult({ projects, query, page: valid ? page : undefined });
       },
       (error: unknown) => {
-        if (request.signal.aborted) return;
-        if (unauthorized(error) || error instanceof OwnerMismatch) return expire();
+        if (request.signal.aborted || ended(error)) return;
         setResult({ projects, query });
       }
     );
     return () => request.abort();
-  }, [active, disabled, expire, offset, owner, projects, query]);
+  }, [active, disabled, ended, load, offset, projects, query]);
 
   const available = result?.projects === projects ? result : undefined;
   const current = available?.query === query ? available : undefined;
@@ -189,15 +194,15 @@ export function OpenTasks({
   );
 }
 
-function TaskRow({
+function TaskRow<Task extends OpenTask>({
   task,
   project,
   color,
   disabled,
   edit,
   finish,
-}: Pick<Props, "disabled" | "edit" | "finish"> & {
-  task: TaskDto;
+}: Pick<Props<Task>, "disabled" | "edit" | "finish"> & {
+  task: Task;
   project?: string;
   color?: string;
 }) {

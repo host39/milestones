@@ -384,15 +384,13 @@ test("searches the whole signed-in workspace and opens an exact task", async ({ 
   await expect(search.getByRole("alert")).toContainText("one to eight words");
   await input.fill("travel");
   await input.press("Enter");
-  await expect(search.getByRole("link", { name: `${goal.title} Goal` })).toHaveAttribute(
-    "href",
-    `#/goals/${goal.id}`
-  );
-  await expect(search.getByRole("link", { name: `${project.title} Project` })).toHaveAttribute(
-    "href",
-    `#/projects/${project.id}`
-  );
-  await search.getByRole("button", { name: `${title} Task` }).click();
+  await expect(
+    search.getByRole("region", { name: "Goals" }).getByRole("link", { name: goal.title })
+  ).toHaveAttribute("href", `#/goals/${goal.id}`);
+  await expect(
+    search.getByRole("region", { name: "Projects" }).getByRole("link", { name: project.title })
+  ).toHaveAttribute("href", `#/projects/${project.id}`);
+  await search.getByRole("region", { name: "Tasks" }).getByRole("button", { name: title }).click();
   await expect(search).toHaveCount(0);
   await expect(
     page.getByRole("dialog", { name: "Task Details" }).getByLabel("Task title")

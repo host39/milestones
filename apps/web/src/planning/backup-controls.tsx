@@ -3,19 +3,20 @@ import { type ReactNode, useState } from "react";
 
 export function Selection({
   projects,
-  pages,
+  filter,
   prepare,
   resume,
 }: {
   projects: { id: string; title: string; archived?: boolean }[];
-  pages?: ReactNode;
+  /** Set when `projects` is only the filtered part of the list, so ticks outside it stay. */
+  filter?: ReactNode;
   prepare: (selection: ExportRequest) => void;
   resume: () => void;
 }) {
   const [selected, setSelected] = useState(false);
   const [ids, setIds] = useState<string[]>([]);
   const available = new Set(projects.map((project) => project.id));
-  const checkedIds = pages ? ids : ids.filter((id) => available.has(id));
+  const checkedIds = filter ? ids : ids.filter((id) => available.has(id));
   const [attachments, setAttachments] = useState(true);
   return (
     <>
@@ -26,7 +27,7 @@ export function Selection({
           onChange={(event) => setSelected(event.target.value === "selected")}
         >
           <option value="all">Everything</option>
-          <option value="selected" disabled={!projects.length && !pages}>
+          <option value="selected" disabled={!projects.length && !filter}>
             Selected Projects
           </option>
         </select>
@@ -57,7 +58,7 @@ export function Selection({
           })}
         </fieldset>
       )}
-      {selected && pages}
+      {selected && filter}
       <label>
         <input
           type="checkbox"

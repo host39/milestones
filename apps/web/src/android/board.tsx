@@ -6,10 +6,11 @@ import {
   type SavedBoard,
   type Task,
 } from "@web/android/api";
+import { TaskFacts, ViewTitle } from "@web/android/tasks";
 import { taskStatus } from "@web/planning/lists";
 import { taskPlacement } from "@web/planning/task-order";
 import { Board } from "@web/workspace/board";
-import { formatDate, type Status } from "@web/workspace/model";
+import type { Status } from "@web/workspace/model";
 import { useLayoutEffect, useRef, useState } from "react";
 
 const lanes = {
@@ -78,9 +79,10 @@ type Props = {
   board: SavedBoard;
   busy: boolean;
   move: ReturnType<typeof useBoardMove>["move"];
+  add?: () => void;
 };
 
-export function StatusBoard({ board, busy, move }: Props) {
+export function StatusBoard({ board, busy, move, add }: Props) {
   const items = board.items.map((task) => ({
     ...task,
     status: taskStatus[task.status],
@@ -89,10 +91,13 @@ export function StatusBoard({ board, busy, move }: Props) {
   }));
   return (
     <>
-      <h2>{board.view.title}</h2>
+      <ViewTitle title={board.view.title} />
       <Board
         items={items}
         busy={busy}
+        addLabel="Add a Card"
+        canAdd={(lane) => lane === "Todo"}
+        add={add}
         laneLimit={(lane) => ({
           status: board.limits.find(
             ({ lane: limit }) => limit.kind === "status" && limit.status === lanes[lane]
@@ -104,7 +109,7 @@ export function StatusBoard({ board, busy, move }: Props) {
         card={({ task }, drag) => (
           <article className="task-card" {...drag}>
             <strong>{task.title}</strong>
-            {task.end && <small>{formatDate(task.end)}</small>}
+            <TaskFacts task={task} />
           </article>
         )}
       />

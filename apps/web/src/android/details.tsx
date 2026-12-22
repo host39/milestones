@@ -17,6 +17,8 @@ import { ConnectionStatus } from "@web/planning/connection";
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { TaskChoices } from "@web/planning/task-choices";
 import { Modal } from "@web/workspace/controls";
+import { formatDate } from "@web/workspace/model";
+import { SquareCheck } from "lucide-react";
 import {
   type FormEvent,
   useEffect,
@@ -61,6 +63,10 @@ function display(task: Editable, field: DetailField) {
   if (field === "status" && task.status) return taskStatus[task.status];
   if (field === "priority" && task.priority) return taskPriority[task.priority];
   return task[field] || "None";
+}
+
+function unfinished(task?: Editable) {
+  return task?.status !== undefined && task.status !== "done";
 }
 
 function validate(patch: Partial<EditDraft>) {
@@ -115,6 +121,42 @@ function EditChoices({
   return status && priority ? <TaskChoices draft={{ status, priority }} update={update} /> : null;
 }
 
+function DueDate({ target }: { target: EditTarget }) {
+  if (target.kind !== "Task" || !target.initial.end) return null;
+  return (
+    <dl className="detail-fields">
+      <div>
+        <dt>Due</dt>
+        <dd>{formatDate(target.initial.end)}</dd>
+      </div>
+    </dl>
+  );
+}
+
+function SaveButton({
+  action,
+  disabled,
+  markDone,
+}: {
+  action?: string;
+  disabled: boolean;
+  markDone?: () => void;
+}) {
+  if (markDone)
+    return (
+      <button type="button" className="primary" onClick={markDone}>
+        <SquareCheck size={16} aria-hidden /> Mark Done
+      </button>
+    );
+  return (
+    action && (
+      <button type="submit" className="primary" disabled={disabled}>
+        {action}
+      </button>
+    )
+  );
+}
+
 type Props = {
   account: Account;
   target: EditTarget;
@@ -150,6 +192,7 @@ export function DetailsEditor({ account, target, verified, network, sessionError
   const disabled = locked || (!refresh && changed.length === 0);
   const action = actionFor(state, reconnected, locked);
   const canReviewTaskChange = !readOnly && !changed.length;
+  const canMarkDone = canReviewTaskChange && state === "ready" && unfinished(task);
 
   function update<Field extends DetailField>(field: Field, value: EditDraft[Field]) {
     if (!draft) return;
@@ -212,8 +255,17 @@ export function DetailsEditor({ account, target, verified, network, sessionError
     setError("");
   }
 
-  async function submit() {
-    if (!canSend()) return;
+  function markDone() {
+    if (!canMarkDone || !draft || !canUseSession()) return;
+    setDraft({ ...draft, status: "done" });
+    void save({ status: "done" });
+  }
+
+  function submit() {
+    if (canSend()) return save(patch);
+  }
+
+  async function save(patch: Partial<EditDraft>) {
     const issue = refresh ? "" : validate(patch);
     if (issue) return setError(issue);
     begin();
@@ -245,7 +297,7 @@ export function DetailsEditor({ account, target, verified, network, sessionError
 
   if (!verified) return null;
   return (
-    <Modal title={`${target.kind} Details`} variant="task-editor" close={cancel}>
+    <Modal title={`${target.kind} Details`} variant="task-editor task-sheet" close={cancel}>
       <form className="dialog-form" onSubmit={onSubmit}>
         {!online && <ConnectionStatus availability={{ status: "offline" }} />}
         {opening && <p role="status">Loading…</p>}
@@ -257,14 +309,16 @@ export function DetailsEditor({ account, target, verified, network, sessionError
               value={draft.title}
               onChange={(event) => update("title", event.currentTarget.value)}
             />
-            <label htmlFor="entry-description">Description</label>
-            <textarea
-              id="entry-description"
-              rows={4}
-              value={draft.description}
-              onChange={(event) => update("description", event.currentTarget.value)}
-            />
             <EditChoices draft={draft} update={update} />
+            <DueDate target={target} />
+            <label className="task-description">
+              Description
+              <textarea
+                rows={4}
+                value={draft.description}
+                onChange={(event) => update("description", event.currentTarget.value)}
+              />
+            </label>
           </fieldset>
         )}
         {error && <p role="alert">{error}</p>}
@@ -273,11 +327,11 @@ export function DetailsEditor({ account, target, verified, network, sessionError
           <button type="button" className="control" disabled={busy} onClick={cancel}>
             Cancel
           </button>
-          {action && (
-            <button type="submit" className="primary" disabled={disabled}>
-              {action}
-            </button>
-          )}
+          <SaveButton
+            action={action}
+            disabled={disabled}
+            markDone={canMarkDone ? markDone : undefined}
+          />
         </div>
       </form>
       <TaskSupplements

@@ -1,5 +1,14 @@
 import type { GoalDto, ProjectDto, TaskDto, ViewDto } from "@milestones/contracts";
-import { patchProject, patchTask, taskSelectionLimit } from "@web/api/planning";
+import { ApiError } from "@web/api/errors";
+import {
+  getTask,
+  listOpenTasks,
+  OwnerMismatch,
+  patchProject,
+  patchTask,
+  searchPlanning,
+  taskSelectionLimit,
+} from "@web/api/planning";
 import { browserAssistant } from "@web/assistant/api";
 import { AssistantPanel, type CreationReview, useProvider } from "@web/assistant/panel";
 import { messages } from "@web/auth/messages";
@@ -13,14 +22,20 @@ import {
   planningAvailability,
 } from "@web/planning/connection";
 import { Create, type Kind, type TaskGroup } from "@web/planning/create";
-import { type ComparisonScope, type PlanningConnection, usePlanning } from "@web/planning/data";
-import { type ProgressMap, treeItems, useProgress } from "@web/planning/directory";
+import {
+  type ComparisonScope,
+  type PlanningConnection,
+  unauthorized,
+  usePlanning,
+} from "@web/planning/data";
+import { type ProgressMap, searchContext, treeItems, useProgress } from "@web/planning/directory";
 import { GoalHeader, GoalProjects } from "@web/planning/goal-page";
 import { HabitsProvider } from "@web/planning/habits-session";
 import { Home } from "@web/planning/home";
 import { type HomeDirectory, type HomeLease, readHome, saveHome } from "@web/planning/home-cache";
 import { type EditedItem, ItemEditor } from "@web/planning/item-editor";
 import { Goals } from "@web/planning/lists";
+import type { OpenTaskAccess } from "@web/planning/open-tasks";
 import { ProjectHeader } from "@web/planning/project-header";
 import type { ProjectMove } from "@web/planning/project-overview";
 import { ProjectViews } from "@web/planning/project-views";
@@ -33,6 +48,7 @@ import { type TaskEdit, TaskEditor } from "@web/planning/task-editor";
 import { TaskPermalink } from "@web/planning/task-permalink";
 import { planningProjectUrl } from "@web/planning/view-path";
 import { type AppearanceSettings, NewMenu, Shortcuts } from "@web/workspace/dialogs";
+import { NewButton } from "@web/workspace/home";
 import {
   AccountMenu,
   GoalPicker,
@@ -247,6 +263,18 @@ function Page({
     comparison,
     [editing, create, editingView, editingItem].some(Boolean),
     { owner: account.id, connection, getConnection, changes }
+  );
+  const loadOpenTasks = useCallback<OpenTaskAccess<TaskDto>["load"]>(
+    (page, signal) => listOpenTasks(account.id, page, signal),
+    [account.id]
+  );
+  const openTasksEnded = useCallback(
+    (error: unknown) => {
+      if (!unauthorized(error) && !(error instanceof OwnerMismatch)) return false;
+      expire();
+      return true;
+    },
+    [expire]
   );
   const availability = planningAvailability(connection.phase, reconnecting, recheckStream, refresh);
   const writeAccess = { availability, canWrite };
@@ -533,14 +561,19 @@ function Page({
           progress={progress}
           live={data?.projects}
           loaded={loaded}
-          owner={account.id}
+          load={loadOpenTasks}
+          ended={openTasksEnded}
           disabled={disabled}
           actions={actions()}
           status={planningStatus}
-          add={() => setDialog(dialog === "new" ? undefined : "new")}
+          add={
+            <NewButton
+              add={() => setDialog(dialog === "new" ? undefined : "new")}
+              disabled={disabled}
+            />
+          }
           edit={setEditing}
           finish={(task) => void finishTask(task)}
-          expire={expire}
         >
           <SharedProjectList key={account.id} owner={account.id} ready={verified} expire={expire} />
         </Home>
@@ -593,6 +626,7 @@ function Page({
         {main()}
         {dialog === "new" && (
           <NewMenu
+            kinds={["Task", "Project", "Goal"]}
             add={(kind) => {
               close();
               setCreate({ kind });
@@ -604,9 +638,17 @@ function Page({
       {dialog === "picker" && <GoalPicker {...tree} close={close} />}
       {dialog === "search" && verified && (
         <PlanningSearch
-          owner={account.id}
-          getConnection={getConnection}
+          find={(term, page, signal) => searchPlanning(term, page, account.id, signal)}
+          loadTask={({ id, projectId }, signal) =>
+            getTask({ id, projectId, parentTaskId: null }, signal, account.id)
+          }
           openTask={(initial) => setEditing({ initial })}
+          session={() => {
+            const current = getConnection();
+            return current.phase === "verified" ? current : undefined;
+          }}
+          failure={searchFailure}
+          context={searchContext(known, progress)}
           ask={provider ? askAssistant : undefined}
           expire={expire}
           close={close}
@@ -737,6 +779,12 @@ function pageTitle({
   if (comparison) return selectionTitle(comparison.selection);
   if (allGoals) return "Goals";
   return item?.title ?? "Home";
+}
+
+function searchFailure(error: unknown) {
+  const status = error instanceof ApiError ? error.status : 0;
+  if (unauthorized(error) || status === 412) return "ended";
+  if (status === 400) return "query";
 }
 
 const commandKeys: Record<string, "search" | "assistant"> = { k: "search", j: "assistant" };
