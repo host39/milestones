@@ -50,12 +50,15 @@ import type { IterationProgressDto } from "@contracts/generated/IterationProgres
 import type { IterationScheduleDto } from "@contracts/generated/IterationScheduleDto";
 import type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto";
 import type { LabelDto } from "@contracts/generated/LabelDto";
+import type { MarkNotificationRequest } from "@contracts/generated/MarkNotificationRequest";
 import type { McpActionDto } from "@contracts/generated/McpActionDto";
 import type { McpSettingsDto } from "@contracts/generated/McpSettingsDto";
 import type { MemberDto } from "@contracts/generated/MemberDto";
 import type { MemberRoleRequest } from "@contracts/generated/MemberRoleRequest";
 import type { MoveBoardTaskRequest } from "@contracts/generated/MoveBoardTaskRequest";
 import type { MoveTaskRequest } from "@contracts/generated/MoveTaskRequest";
+import type { NotificationDto } from "@contracts/generated/NotificationDto";
+import type { NotificationSettingsDto } from "@contracts/generated/NotificationSettingsDto";
 import type { NumberStatsDto } from "@contracts/generated/NumberStatsDto";
 import type { PatchAttachmentRequest } from "@contracts/generated/PatchAttachmentRequest";
 import type { PatchFieldRequest } from "@contracts/generated/PatchFieldRequest";
@@ -84,11 +87,13 @@ import type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
 import type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 import type { RootResponse } from "@contracts/generated/RootResponse";
 import type { SaveAssistantReply } from "@contracts/generated/SaveAssistantReply";
+import type { SaveStatusUpdateRequest } from "@contracts/generated/SaveStatusUpdateRequest";
 import type { SearchHitDto } from "@contracts/generated/SearchHitDto";
 import type { SetAssigneesRequest } from "@contracts/generated/SetAssigneesRequest";
 import type { SharedDto } from "@contracts/generated/SharedDto";
 import type { SharedGoalDto } from "@contracts/generated/SharedGoalDto";
 import type { SharedProjectDto } from "@contracts/generated/SharedProjectDto";
+import type { StatusUpdateDto } from "@contracts/generated/StatusUpdateDto";
 import type { TaskCommentDto } from "@contracts/generated/TaskCommentDto";
 import type { TaskDto } from "@contracts/generated/TaskDto";
 import type { TaskValuesDto } from "@contracts/generated/TaskValuesDto";
@@ -148,12 +153,15 @@ export type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto
 export type { LabelDto } from "@contracts/generated/LabelDto";
 export type { LinkAppDto } from "@contracts/generated/LinkAppDto";
 export type { ListResponse } from "@contracts/generated/ListResponse";
+export type { MarkNotificationRequest } from "@contracts/generated/MarkNotificationRequest";
 export type { McpActionDto } from "@contracts/generated/McpActionDto";
 export type { McpSettingsDto } from "@contracts/generated/McpSettingsDto";
 export type { MemberDto } from "@contracts/generated/MemberDto";
 export type { MemberRoleRequest } from "@contracts/generated/MemberRoleRequest";
 export type { MoveBoardTaskRequest } from "@contracts/generated/MoveBoardTaskRequest";
 export type { MoveTaskRequest } from "@contracts/generated/MoveTaskRequest";
+export type { NotificationDto } from "@contracts/generated/NotificationDto";
+export type { NotificationSettingsDto } from "@contracts/generated/NotificationSettingsDto";
 export type { NumberStatsDto } from "@contracts/generated/NumberStatsDto";
 export type { PatchAttachmentRequest } from "@contracts/generated/PatchAttachmentRequest";
 export type { PatchFieldRequest } from "@contracts/generated/PatchFieldRequest";
@@ -184,6 +192,7 @@ export type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
 export type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 export type { RoleDto } from "@contracts/generated/RoleDto";
 export type { RootResponse } from "@contracts/generated/RootResponse";
+export type { SaveStatusUpdateRequest } from "@contracts/generated/SaveStatusUpdateRequest";
 export type { SearchHitDto } from "@contracts/generated/SearchHitDto";
 export type { SetAssigneesRequest } from "@contracts/generated/SetAssigneesRequest";
 export type { SharedDto } from "@contracts/generated/SharedDto";
@@ -191,6 +200,7 @@ export type { SharedGoalDto } from "@contracts/generated/SharedGoalDto";
 export type { SharedKindDto } from "@contracts/generated/SharedKindDto";
 export type { SharedProjectDto } from "@contracts/generated/SharedProjectDto";
 export type { SortDirectionDto } from "@contracts/generated/SortDirectionDto";
+export type { StatusUpdateDto } from "@contracts/generated/StatusUpdateDto";
 export type { TableGroupingDto } from "@contracts/generated/TableGroupingDto";
 export type { TaskCommentDto } from "@contracts/generated/TaskCommentDto";
 export type { TaskDto } from "@contracts/generated/TaskDto";
@@ -889,6 +899,53 @@ export const taskCommentSchema = z.strictObject({
   body: commentBody,
   createdAt: z.iso.datetime(),
 }) satisfies z.ZodType<TaskCommentDto>;
+
+export const notificationSchema = z.strictObject({
+  id: record.id,
+  kind: z.enum(["assigned", "mentioned", "commented"]),
+  actor: z.string().nullable(),
+  projectId: record.id,
+  projectTitle: z.string(),
+  taskId: record.id,
+  taskTitle: z.string(),
+  read: z.boolean(),
+  createdAt: z.iso.datetime(),
+}) satisfies z.ZodType<NotificationDto>;
+
+export const markNotificationSchema = z.strictObject({
+  read: z.boolean(),
+}) satisfies z.ZodType<MarkNotificationRequest>;
+
+export const notificationSettingsSchema = z.strictObject({
+  assigned: z.boolean(),
+  mentioned: z.boolean(),
+  commented: z.boolean(),
+  mutedProjects: z.array(record.id),
+}) satisfies z.ZodType<NotificationSettingsDto>;
+
+const statusUpdateFields = {
+  state: z.enum(["onTrack", "atRisk", "offTrack", "complete"]),
+  note: z.string().refine((value) => Array.from(value.trim()).length <= 2000),
+  start: civilDate,
+  target: civilDate,
+};
+
+export const saveStatusUpdateSchema = z
+  .strictObject(statusUpdateFields)
+  .refine(({ start, target }) =>
+    orderedDates({ start, end: target })
+  ) satisfies z.ZodType<SaveStatusUpdateRequest>;
+
+export const statusUpdateSchema = z.strictObject({
+  id: record.id,
+  kind: z.enum(["goal", "project"]),
+  itemId: record.id,
+  authorId: z.uuid(),
+  authorName: z.string().nullable(),
+  ...statusUpdateFields,
+  createdAt: z.iso.datetime(),
+  editedAt: z.iso.datetime().nullable(),
+}) satisfies z.ZodType<StatusUpdateDto>;
 
 const fieldOptionSchema = z.strictObject({
   id: record.id,

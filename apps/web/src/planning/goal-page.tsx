@@ -4,6 +4,7 @@ import { colorValue, type ProgressMap } from "@web/planning/directory";
 import { LayoutTabs, useLayoutParam } from "@web/planning/layout-tabs";
 import { type GoalItem, type ProjectItem, projectStatus } from "@web/planning/lists";
 import { type ProjectMove, ProjectOverview } from "@web/planning/project-overview";
+import { LatestState } from "@web/planning/status-updates";
 import { GoalCounts } from "@web/workspace/home";
 import { Goal } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
@@ -43,6 +44,7 @@ export function GoalHeader({
             {sharedBy && <small>Shared by {sharedBy}</small>}
           </div>
         </div>
+        <LatestState id={goal.id} />
         <GoalCounts projects={active} />
         {children && <div className="header-actions">{children}</div>}
       </header>

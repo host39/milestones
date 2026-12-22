@@ -169,7 +169,7 @@ Use **Download Backup** from Settings to export the signed-in account or selecte
 | ZIP Entry | Contents |
 | --- | --- |
 | `manifest.json` | The `milestones-backup` format identifier, version, app version, creation time, project selection, record counts, and file sizes and SHA-256 checksums. The current format version is 1. |
-| `data.json` | Readable JSON with arrays of planning records. References between records use their IDs. |
+| `data.json` | Readable JSON with arrays of planning records. References between records use their IDs. Comments and status updates are not included. |
 | `attachments/` | Original file contents when included in the export. The manifest maps archive paths to attachment IDs, display names, media types, sizes, and checksums. |
 
 Use **Import Backup** in the destination account and preview the archive. **Merge Backup** adds records and stops if any record ID already exists.

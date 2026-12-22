@@ -22,6 +22,7 @@ mod jobs;
 mod labels;
 mod links;
 pub(crate) mod mcp;
+mod notifications;
 mod ordering;
 mod planning;
 mod progress;
@@ -29,6 +30,7 @@ mod projects;
 mod providers;
 mod search;
 mod sharing;
+mod status_updates;
 mod stream;
 mod taskies;
 mod tasks;
@@ -91,11 +93,13 @@ pub fn router(auth: &RsAuth, shutdown: watch::Sender<bool>) -> OpenApiRouter<App
                 .merge(changes)
                 .merge(comments::router())
                 .merge(dependencies::router())
+                .merge(notifications::router())
                 .merge(planning::router())
                 .merge(progress::router())
                 .merge(projects::router())
                 .merge(search::router())
                 .merge(sharing::router())
+                .merge(status_updates::router())
                 .merge(taskies::router())
                 .merge(tasks::router())
                 .merge(views::router())

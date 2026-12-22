@@ -35,6 +35,7 @@ import { GoalHeader, GoalProjects } from "@web/planning/goal-page";
 import { HabitsProvider } from "@web/planning/habits-session";
 import { Home } from "@web/planning/home";
 import { type HomeDirectory, type HomeLease, readHome, saveHome } from "@web/planning/home-cache";
+import { Inbox, useInboxCount } from "@web/planning/inbox";
 import { Invitations } from "@web/planning/invitations";
 import { type EditedItem, ItemEditor } from "@web/planning/item-editor";
 import { Goals } from "@web/planning/lists";
@@ -46,6 +47,7 @@ import { ProjectViews } from "@web/planning/project-views";
 import { PlanningSearch } from "@web/planning/search";
 import { type Account, Settings } from "@web/planning/settings";
 import { ShareAction } from "@web/planning/share";
+import { LatestUpdates, UpdatesAction, useLatestUpdates } from "@web/planning/status-updates";
 import { tableSliceFilter } from "@web/planning/table-slice";
 import { type TaskEdit, TaskEditor } from "@web/planning/task-editor";
 import { TaskPermalink } from "@web/planning/task-permalink";
@@ -56,6 +58,7 @@ import {
   AccountMenu,
   GoalPicker,
   goalUrl,
+  InboxButton,
   MobileNav,
   type Selection,
   Sidebar,
@@ -64,7 +67,7 @@ import { ArrowLeft, Pencil, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useState } from "react";
 import { Link, useLocation, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 
-type Dialog = "settings" | "help" | "picker" | "search" | "assistant" | "new";
+type Dialog = "inbox" | "settings" | "help" | "picker" | "search" | "assistant" | "new";
 
 type Props = {
   account: Account;
@@ -92,29 +95,34 @@ export default function Planning(props: Props) {
   const [directory, setDirectory] = useState<HomeDirectory>();
   const [expansion, setExpansion] = useState<Record<string, boolean>>({});
   const progress = useProgress(props.account.id, directory?.projects);
+  const updates = useLatestUpdates(props.account.id, directory);
+  const inbox = useInboxCount(props.account.id, directory);
   return (
     <HabitsProvider>
-      <Page
-        key={pathname}
-        {...props}
-        directory={directory}
-        setDirectory={setDirectory}
-        progress={progress}
-        expansion={expansion}
-        expand={(id, open) => setExpansion({ ...expansion, [id]: open })}
-        assistant={assistant}
-        lease={pathname === "/" ? props.lease : undefined}
-        changes={changes}
-        projectId={projectId}
-        viewId={viewRoute?.viewId}
-        goalId={goalId}
-        taskId={taskId}
-        home={pathname === "/"}
-        allGoals={pathname === "/goals"}
-        comparing={pathname === "/selection"}
-        appearance={appearance}
-        setAppearance={setAppearance}
-      />
+      <LatestUpdates value={updates}>
+        <Page
+          key={pathname}
+          {...props}
+          directory={directory}
+          setDirectory={setDirectory}
+          progress={progress}
+          inbox={inbox}
+          expansion={expansion}
+          expand={(id, open) => setExpansion({ ...expansion, [id]: open })}
+          assistant={assistant}
+          lease={pathname === "/" ? props.lease : undefined}
+          changes={changes}
+          projectId={projectId}
+          viewId={viewRoute?.viewId}
+          goalId={goalId}
+          taskId={taskId}
+          home={pathname === "/"}
+          allGoals={pathname === "/goals"}
+          comparing={pathname === "/selection"}
+          appearance={appearance}
+          setAppearance={setAppearance}
+        />
+      </LatestUpdates>
     </HabitsProvider>
   );
 }
@@ -184,6 +192,7 @@ function Page({
   directory,
   setDirectory,
   progress,
+  inbox,
   expansion,
   expand,
 }: Props & {
@@ -198,6 +207,7 @@ function Page({
   directory?: HomeDirectory;
   setDirectory: (directory?: HomeDirectory) => void;
   progress?: ProgressMap;
+  inbox: ReturnType<typeof useInboxCount>;
   expansion: Readonly<Record<string, boolean>>;
   expand: (id: string, open: boolean) => void;
   changes: ReturnType<typeof usePlanningChanges>;
@@ -317,6 +327,10 @@ function Page({
     signOut,
   };
   const close = () => setDialog(undefined);
+  const openInbox =
+    verified && inbox.count !== undefined
+      ? { count: inbox.count, open: () => setDialog("inbox") }
+      : undefined;
   const { recent, loaded } = useHome(lease, data);
   const known = data ?? directory ?? recent ?? { goals, projects };
   const tree = {
@@ -516,6 +530,17 @@ function Page({
           />
         )}
         {item && (
+          <UpdatesAction
+            item={{ kind: project ? "project" : "goal", id: item.id, title: item.title }}
+            role={role}
+            owner={account.id}
+            access={writeAccess}
+            disabled={disabled}
+            expire={expire}
+            changed={() => void refresh()}
+          />
+        )}
+        {item && (
           <ShareAction
             item={{ kind: project ? "project" : "goal", id: item.id, title: item.title }}
             role={role}
@@ -659,7 +684,13 @@ function Page({
       >
         Skip to Content
       </button>
-      <Sidebar {...tree} home={home} search={openSearch} account={<AccountMenu {...menu} />} />
+      <Sidebar
+        {...tree}
+        home={home}
+        search={openSearch}
+        inbox={openInbox}
+        account={<AccountMenu {...menu} />}
+      />
       <main id="workspace-content" className="content" tabIndex={-1}>
         <div className="mobile-header">
           {!home && (
@@ -672,6 +703,7 @@ function Page({
             </Link>
           )}
           <strong>{title}</strong>
+          {openInbox && <InboxButton {...openInbox} />}
           <AccountMenu {...menu} />
         </div>
         {main()}
@@ -686,6 +718,17 @@ function Page({
         )}
       </main>
       <MobileNav home={home} goals={() => setDialog("picker")} search={openSearch} />
+      {dialog === "inbox" && (
+        <Inbox
+          owner={account.id}
+          joined={() => void refresh()}
+          expire={expire}
+          close={() => {
+            close();
+            inbox.recount();
+          }}
+        />
+      )}
       {dialog === "picker" && <GoalPicker {...tree} close={close} />}
       {dialog === "search" && verified && (
         <PlanningSearch

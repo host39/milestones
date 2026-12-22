@@ -7,6 +7,7 @@ import {
   CircleHelp,
   Ellipsis,
   House,
+  Inbox,
   Layers,
   LogOut,
   Plus,
@@ -46,6 +47,8 @@ export type TreeProps = {
   addDisabled?: boolean;
   close?: () => void;
 };
+
+type InboxEntry = { count: number; open: () => void };
 
 const ungrouped = "ungrouped";
 
@@ -205,9 +208,15 @@ function TreeGroup({
 export function Sidebar({
   home,
   search,
+  inbox,
   account,
   ...tree
-}: Omit<TreeProps, "close"> & { home: boolean; search?: () => void; account: ReactNode }) {
+}: Omit<TreeProps, "close"> & {
+  home: boolean;
+  search?: () => void;
+  inbox?: InboxEntry;
+  account: ReactNode;
+}) {
   return (
     <aside className="sidebar">
       <Link to="/" className="wordmark">
@@ -226,10 +235,30 @@ export function Sidebar({
         <Link to="/" className={home ? "tree-link active" : "tree-link"}>
           <House size={15} aria-hidden /> Home
         </Link>
+        {inbox && (
+          <button type="button" className="tree-link" onClick={inbox.open}>
+            <Inbox size={15} aria-hidden /> Inbox
+            {inbox.count > 0 && <span className="count">{inbox.count}</span>}
+          </button>
+        )}
         <GoalTree {...tree} />
       </nav>
       {account}
     </aside>
+  );
+}
+
+export function InboxButton({ count, open }: InboxEntry) {
+  return (
+    <button
+      type="button"
+      className="icon-button"
+      aria-label={count ? `Inbox, ${count} waiting` : "Inbox"}
+      onClick={open}
+    >
+      <Inbox size={18} aria-hidden />
+      {count > 0 && <span className="count">{count}</span>}
+    </button>
   );
 }
 

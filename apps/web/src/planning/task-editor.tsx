@@ -22,6 +22,7 @@ import { ConnectionStatus, type PlanningWriteAccess } from "@web/planning/connec
 import { CustomFields } from "@web/planning/custom-fields";
 import { unauthorized, type usePlanning } from "@web/planning/data";
 import { taskPriority, taskStatus } from "@web/planning/lists";
+import { MentionField } from "@web/planning/mentions";
 import { AssigneePicker } from "@web/planning/people";
 import { Subtasks } from "@web/planning/subtasks";
 import { TaskActivity } from "@web/planning/task-activity";
@@ -538,6 +539,8 @@ function EditTask(props: Props) {
             draft={draft}
             locked={locked}
             dateOnly={Boolean(source)}
+            project={task.projectId}
+            owner={props.owner}
             update={update}
             updateDate={updateDate}
           />
@@ -779,6 +782,8 @@ function TaskFields({
   draft,
   locked,
   dateOnly,
+  project,
+  owner,
   update,
   updateDate,
 }: {
@@ -786,6 +791,8 @@ function TaskFields({
   draft: Draft;
   locked: boolean;
   dateOnly: boolean;
+  project: string;
+  owner: string;
   update: <Key extends Field>(field: Key, value: Draft[Key]) => void;
   updateDate: (field: "start" | "end", value: string | null) => void;
 }) {
@@ -827,14 +834,15 @@ function TaskFields({
               }}
             />
           </label>
-          <label className="task-description">
-            {labels.description}
-            <textarea
-              rows={4}
-              value={draft.description}
-              onChange={(event) => update("description", event.currentTarget.value)}
-            />
-          </label>
+          <MentionField
+            className="task-description"
+            label={labels.description}
+            value={draft.description}
+            change={(value) => update("description", value)}
+            rows={4}
+            project={project}
+            owner={owner}
+          />
         </>
       )}
     </fieldset>

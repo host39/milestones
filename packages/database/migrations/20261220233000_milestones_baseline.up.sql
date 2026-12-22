@@ -403,6 +403,55 @@ CREATE TABLE work_assignees (
 
 CREATE INDEX work_assignees_account_idx ON work_assignees (account_id, project_id);
 
+-- Without a row the account is told about everything.
+CREATE TABLE notification_settings (
+  account_id uuid    PRIMARY KEY REFERENCES auth.users (id) ON DELETE CASCADE,
+  assigned   boolean NOT NULL,
+  mentioned  boolean NOT NULL,
+  commented  boolean NOT NULL
+);
+
+CREATE TABLE muted_projects (
+  account_id uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  project_id uuid NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  PRIMARY KEY (account_id, project_id)
+);
+
+-- Shown only while the account is in project_access.
+CREATE TABLE notifications (
+  created_at bigint  NOT NULL,
+  id         uuid    PRIMARY KEY DEFAULT uuidv7(),
+  account_id uuid    NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  actor_id   uuid    NOT NULL,
+  owner_id   uuid    NOT NULL,
+  project_id uuid    NOT NULL,
+  work_id    uuid    NOT NULL REFERENCES work_items (id) ON DELETE CASCADE,
+  is_read    boolean NOT NULL DEFAULT false,
+  kind       text    NOT NULL CHECK (kind IN ('assigned', 'mentioned', 'commented')),
+  CHECK (account_id <> actor_id)
+);
+
+CREATE INDEX notifications_page_idx ON notifications (account_id, created_at DESC, id DESC);
+CREATE INDEX notifications_expiry_idx ON notifications (created_at);
+
+CREATE TABLE status_updates (
+  created_at  bigint NOT NULL,
+  edited_at   bigint,
+  start_date  date   CHECK (start_date BETWEEN DATE '0001-01-01' AND DATE '9999-12-31'),
+  target_date date   CHECK (target_date BETWEEN DATE '0001-01-01' AND DATE '9999-12-31'),
+  id          uuid   PRIMARY KEY,
+  owner_id    uuid   NOT NULL,
+  record_id   uuid   NOT NULL,
+  author_id   uuid   NOT NULL,
+  kind        text   NOT NULL CHECK (kind IN ('goal', 'project')),
+  state       text   NOT NULL CHECK (state IN ('on_track', 'at_risk', 'off_track', 'complete')),
+  note        text   NOT NULL CHECK (char_length(note) <= 2000),
+  CHECK (start_date <= target_date),
+  FOREIGN KEY (owner_id, record_id, kind) REFERENCES records (owner_id, id, kind) ON DELETE CASCADE
+);
+
+CREATE INDEX status_updates_page_idx ON status_updates (record_id, created_at DESC, id DESC);
+
 CREATE TABLE taskies_recurrence (
   version   bigint NOT NULL CHECK (version BETWEEN 1 AND 4294967295),
   owner_id  uuid   NOT NULL,
@@ -823,7 +872,8 @@ DO $$
 BEGIN
   IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'readonly') THEN
     REVOKE SELECT ON TABLE assistant_project_preferences, assistant_replies, mcp_actions, mcp_settings,
-      members, project_access, retired_attachments, task_comments, taskies_recurrence, taskies_time,
+      members, muted_projects, notification_settings, notifications, project_access,
+      retired_attachments, status_updates, task_comments, taskies_recurrence, taskies_time,
       work_assignees FROM readonly;
     IF has_table_privilege('readonly', 'public.labels', 'SELECT') THEN
       REVOKE SELECT ON TABLE labels FROM readonly;

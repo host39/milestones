@@ -5,8 +5,12 @@ import {
   inviteMemberSchema,
   memberRoleSchema,
   memberSchema,
+  notificationSchema,
+  notificationSettingsSchema,
+  saveStatusUpdateSchema,
   setAssigneesSchema,
   sharedSchema,
+  statusUpdateSchema,
 } from "@milestones/contracts";
 
 const id = "018d0000-0000-7000-8000-000000000001";
@@ -47,4 +51,46 @@ test("a task takes up to ten assignees", () => {
   assert.equal(setAssigneesSchema.safeParse({ accountIds: Array(10).fill(id) }).success, true);
   assert.equal(setAssigneesSchema.safeParse({ accountIds: Array(11).fill(id) }).success, false);
   assert.equal(setAssigneesSchema.safeParse({ accountIds: ["casey"] }).success, false);
+});
+
+test("notifications say who did what and where, and settings name muted projects", () => {
+  const notification = {
+    id,
+    kind: "mentioned",
+    actor: null,
+    projectId: id,
+    projectTitle: "Garden",
+    taskId: id,
+    taskTitle: "Water plants",
+    read: false,
+    createdAt: "2026-12-22T10:00:00Z",
+  };
+  assert.deepEqual(notificationSchema.parse(notification), notification);
+  assert.equal(notificationSchema.safeParse({ ...notification, kind: "liked" }).success, false);
+  const settings = { assigned: true, mentioned: true, commented: false, mutedProjects: [id] };
+  assert.deepEqual(notificationSettingsSchema.parse(settings), settings);
+  assert.equal(notificationSettingsSchema.safeParse({ assigned: true }).success, false);
+});
+
+test("status updates keep their dates in order and their note short", () => {
+  const fields = { state: "atRisk", note: "", start: "2026-12-01", target: "2026-12-24" };
+  assert.deepEqual(saveStatusUpdateSchema.parse(fields), fields);
+  for (const change of [
+    { state: "late" },
+    { note: "a".repeat(2001) },
+    { start: "2026-12-25" },
+    { target: "tomorrow" },
+  ])
+    assert.equal(saveStatusUpdateSchema.safeParse({ ...fields, ...change }).success, false);
+  const update = {
+    id,
+    kind: "goal",
+    itemId: id,
+    authorId: id,
+    authorName: "Robin",
+    ...fields,
+    createdAt: "2026-12-22T10:00:00Z",
+    editedAt: null,
+  };
+  assert.deepEqual(statusUpdateSchema.parse(update), update);
 });

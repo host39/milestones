@@ -4,6 +4,7 @@ use jiff::{Timestamp, civil::Date};
 use uuid::{Uuid, Variant, Version};
 
 use crate::domains::hierarchy::services::instant;
+use crate::shared::text::message;
 use crate::{
     Activity, AppLinks, CommentScope, DomainError, DomainResult, Edit, Estimate, LinkChange,
     PaginatedResult, PaginationOptions, PlanningScope, Priority, Progress, Record, Schedule,
@@ -316,23 +317,15 @@ impl WorkService {
         body: String,
         at: Timestamp,
     ) -> DomainResult<TaskComment> {
-        let body = body.replace("\r\n", "\n");
-        let body = body.trim();
-        if body.is_empty()
-            || body.chars().count() > 2000
-            || body
-                .chars()
-                .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
-        {
-            return Err(
-                DomainError::validation("Enter a comment of 1–2,000 characters.")
-                    .with_field("body"),
-            );
-        }
+        let body = message(&body)
+            .filter(|body| !body.is_empty())
+            .ok_or_else(|| {
+                DomainError::validation("Enter a comment of 1–2,000 characters.").with_field("body")
+            })?;
         let comment = TaskComment {
             id: Uuid::now_v7(),
             author,
-            body: body.to_owned(),
+            body,
             created_at: instant(at)?,
         };
         self.work.post_comment(scope, &comment).await?;

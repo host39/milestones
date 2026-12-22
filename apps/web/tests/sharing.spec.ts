@@ -3,8 +3,12 @@ import type {
   GoalDto,
   InvitationDto,
   MemberDto,
+  NotificationDto,
+  NotificationSettingsDto,
   RoleDto,
   SharedDto,
+  StatusUpdateDto,
+  TaskCommentDto,
   TaskDto,
 } from "@milestones/contracts";
 import { expect, type Page } from "@playwright/test";
@@ -378,4 +382,247 @@ test("Home shows only the tasks assigned to the account", async ({ page }) => {
   await expect(due.getByText(passport.title)).toBeVisible();
   await page.reload();
   await expect(due.getByRole("checkbox", { name: "Assigned to Me" })).toBeChecked();
+});
+
+test("the inbox lists what happened, keeps what is read and mutes a project", async ({ page }) => {
+  await sharedWithCasey(page, "editor");
+  const notification: NotificationDto = {
+    id: "01994860-38b2-7123-8316-78234be12250",
+    kind: "assigned",
+    actor: "Robin Diaz",
+    projectId: project.id,
+    projectTitle: project.title,
+    taskId: task.id,
+    taskTitle: task.title,
+    read: false,
+    createdAt: "2026-12-22T10:00:00Z",
+  };
+  let items: NotificationDto[] = [
+    notification,
+    { ...notification, id: "01994860-38b2-7123-8316-78234be12251", kind: "commented", actor: null },
+  ];
+  await page.route("**/web/api/v1/notifications?*", (route) => {
+    expect(route.request().headers()["x-milestones-owner"]).toBe(casey);
+    const unread = new URL(route.request().url()).searchParams.has("unread");
+    return route.fulfill(list(unread ? items.filter((item) => !item.read) : items));
+  });
+  await page.route("**/web/api/v1/notifications/*", (route) => {
+    const request = route.request();
+    const id = request.url().split("/").at(-1);
+    items = items.map((item) =>
+      id === "read"
+        ? { ...item, read: true }
+        : item.id === id
+          ? { ...item, ...request.postDataJSON() }
+          : item
+    );
+    return route.fulfill({ status: 204 });
+  });
+  let settings: NotificationSettingsDto = {
+    assigned: true,
+    mentioned: true,
+    commented: true,
+    mutedProjects: [],
+  };
+  await page.route("**/web/api/v1/notification-settings", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { data: settings } });
+    settings = route.request().postDataJSON();
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto(table);
+  await page.getByRole("button", { name: "Inbox 2" }).click();
+  const inbox = page.getByRole("dialog", { name: "Inbox" });
+  const rows = inbox.getByRole("list", { name: "Notifications" }).getByRole("listitem");
+  await expect(rows.nth(0)).toContainText(`Robin Diaz assigned you to ${task.title}`);
+  await expect(rows.nth(1)).toContainText(`Someone commented on ${task.title}`);
+  await rows
+    .nth(0)
+    .getByRole("button", { name: `Mark ${task.title} read` })
+    .click();
+  await expect(
+    rows.nth(0).getByRole("button", { name: `Mark ${task.title} unread` })
+  ).toBeEnabled();
+  await inbox.getByText("Tell Me When").click();
+  await inbox.getByLabel("Someone comments on my tasks").click();
+  await expect(inbox.getByLabel("Someone comments on my tasks")).not.toBeChecked();
+  expect(settings.commented).toBe(false);
+  const { violations } = await new AxeBuilder({ page }).include("dialog").analyze();
+  expect(violations).toEqual([]);
+  await inbox.getByRole("button", { name: "Close Inbox" }).click();
+  await expect(page.getByRole("button", { name: "Inbox 1" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Inbox 1" }).click();
+  await inbox.getByRole("button", { name: "Mark All Read" }).click();
+  await expect(inbox.getByRole("button", { name: "Mark All Read" })).toBeDisabled();
+  await rows.nth(0).getByRole("link", { name: task.title }).click();
+  await expect(page).toHaveURL(new RegExp(`#/tasks/${task.id}$`));
+
+  await page.goto(table);
+  await page.getByRole("button", { name: "People" }).click();
+  await page.getByLabel("Mute notifications from this project").click();
+  await expect.poll(() => settings.mutedProjects).toEqual([project.id]);
+});
+
+test("nobody who works alone sees an inbox", async ({ page }) => {
+  await setup(page, "table");
+  await page.goto(table);
+  await expect(page.getByRole("button", { name: task.title, exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Inbox/ })).toHaveCount(0);
+});
+
+test("typing @ suggests people, and a mention links to their work", async ({ page }) => {
+  await sharedWithCasey(page, "editor");
+  let comments: TaskCommentDto[] = [];
+  await page.route(`${projectPath}/tasks/${task.id}/comments*`, (route) => {
+    const request = route.request();
+    if (request.method() === "GET") return route.fulfill(list(comments));
+    const comment: TaskCommentDto = {
+      id: "01994860-38b2-7123-8316-78234be12260",
+      authorId: casey,
+      authorName: "Casey Chen",
+      body: request.postDataJSON().body,
+      createdAt: "2026-12-22T10:00:00Z",
+    };
+    comments = [comment];
+    return route.fulfill({ status: 201, json: { data: comment } });
+  });
+  await page.goto(table);
+  await page.getByRole("button", { name: task.title, exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Task Details" });
+  await editor.getByText("Comments", { exact: true }).click();
+  const field = editor.getByLabel("Comment", { exact: true });
+  await field.pressSequentially("Ask @r");
+  const suggestions = editor.getByRole("group", { name: "Mention" });
+  await suggestions.getByRole("button", { name: "Robin Diaz @robin" }).click();
+  await expect(field).toHaveValue("Ask @robin ");
+  await expect(field).toBeFocused();
+  await expect(suggestions).toHaveCount(0);
+  await field.pressSequentially("or mail me@robin");
+  await expect(suggestions).toHaveCount(0);
+  await editor.getByRole("button", { name: "Post Comment" }).click();
+  const thread = editor.getByRole("region", { name: "Task comments" });
+  await expect(thread.getByRole("listitem")).toContainText("Ask @robin or mail me@robin");
+  await expect(thread.getByRole("link")).toHaveCount(1);
+  await expect(thread.getByRole("link", { name: "@robin" })).toHaveAttribute(
+    "href",
+    `#/selection?projectIds=${project.id}&mode=tasks&layout=people&person=${robin}`
+  );
+});
+
+const update: StatusUpdateDto = {
+  id: "01994860-38b2-7123-8316-78234be12270",
+  kind: "project",
+  itemId: project.id,
+  authorId: robin,
+  authorName: "Robin Diaz",
+  state: "offTrack",
+  note: "Waiting for **the visa**",
+  start: null,
+  target: "2026-12-30",
+  createdAt: "2026-12-21T10:00:00Z",
+  editedAt: null,
+};
+
+async function statusUpdates(page: Page, initial: StatusUpdateDto[]) {
+  let items = initial;
+  await page.route("**/web/api/v1/status-updates", (route) =>
+    route.fulfill(list(items.slice(0, 1)))
+  );
+  await page.route(`${projectPath}/status-updates?*`, (route) => route.fulfill(list(items)));
+  await page.route(`${projectPath}/status-updates`, (route) => {
+    const data: StatusUpdateDto = {
+      ...update,
+      ...route.request().postDataJSON(),
+      id: "01994860-38b2-7123-8316-78234be12271",
+      authorId: casey,
+      authorName: "Casey Chen",
+    };
+    items = [data, ...items];
+    return route.fulfill({ status: 201, json: { data } });
+  });
+  await page.route(`${projectPath}/status-updates/*`, (route) => {
+    const request = route.request();
+    const id = request.url().split("/").at(-1);
+    items =
+      request.method() === "DELETE"
+        ? items.filter((item) => item.id !== id)
+        : items.map((item) =>
+            item.id === id
+              ? { ...item, ...request.postDataJSON(), editedAt: "2026-12-22T11:00:00Z" }
+              : item
+          );
+    return route.fulfill({ status: 204 });
+  });
+}
+
+test("an editor says how a project is going and changes only their own words", async ({ page }) => {
+  await sharedWithCasey(page, "editor");
+  await statusUpdates(page, [update]);
+  await page.goto(table);
+  const header = page.locator(".project-progress");
+  await expect(header).toContainText("Off Track");
+  await page.getByRole("button", { name: "Updates" }).click();
+  const dialog = page.getByRole("dialog", { name: "Status Updates" });
+  const rows = dialog.getByRole("list", { name: "Updates" }).locator(":scope > li");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.locator("strong", { hasText: "the visa" })).toBeVisible();
+  await expect(rows.getByText("Target 30 Dec")).toBeVisible();
+  await expect(rows.getByRole("button")).toHaveCount(0);
+
+  await dialog.getByRole("combobox", { name: "Status" }).selectOption("At Risk");
+  await dialog.getByLabel("Start").fill("2026-12-30");
+  await dialog.getByLabel("Target").fill("2026-12-29");
+  await expect(dialog.getByRole("button", { name: "Post Update" })).toBeDisabled();
+  await dialog.getByLabel("Start").fill("");
+  await dialog.getByLabel("Note").fill("Visa is here");
+  await dialog.getByRole("button", { name: "Post Update" }).click();
+  await expect(rows).toHaveCount(2);
+  await expect(dialog.getByLabel("Note")).toHaveValue("");
+
+  await rows.nth(0).getByRole("button", { name: "Edit Update" }).click();
+  await dialog.getByRole("combobox", { name: "Status" }).selectOption("On Track");
+  await dialog.getByRole("button", { name: "Save Update" }).click();
+  await expect(rows.nth(0)).toContainText("Edited");
+  await expect(dialog.getByRole("button", { name: "Post Update" })).toBeEnabled();
+  const { violations } = await new AxeBuilder({ page }).include("dialog").analyze();
+  expect(violations).toEqual([]);
+  await dialog.getByRole("button", { name: "Close Status Updates" }).click();
+  await expect(header).toContainText("On Track");
+  await expect(header).not.toContainText("Off Track");
+});
+
+test("a viewer reads status updates, and the owner can delete any of them", async ({ page }) => {
+  await sharedWithCasey(page, "viewer");
+  await statusUpdates(page, [update]);
+  await page.goto(table);
+  await page.getByRole("button", { name: "Updates" }).click();
+  const dialog = page.getByRole("dialog", { name: "Status Updates" });
+  await expect(dialog.getByText("Off Track")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /Update$/ })).toHaveCount(0);
+
+  await page.unroute("**/web/api/v1/shared");
+  await setup(page, "table");
+  await page.reload();
+  await page.getByRole("button", { name: "Updates" }).click();
+  await dialog.getByRole("button", { name: "Delete Update" }).click();
+  await expect(dialog.getByText("No updates yet")).toBeVisible();
+});
+
+test.describe("phone", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test("the buttons of a dialog stay in it", async ({ page }) => {
+    await setup(page, "table");
+    await statusUpdates(page, [update]);
+    await page.goto(table);
+    for (const [open, submit] of [
+      ["Share", "Invite"],
+      ["Updates", "Post Update"],
+    ]) {
+      await page.getByRole("button", { name: open, exact: true }).click();
+      const button = page.getByRole("dialog").getByRole("button", { name: submit });
+      await expect(button).toHaveCSS("position", "static");
+      await page.getByRole("button", { name: /^Close/ }).click();
+    }
+  });
 });
