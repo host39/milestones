@@ -4,6 +4,7 @@ import {
   Create,
   DateSheet,
   type Kind,
+  NewMenu,
   Palette,
   Preferences,
   Shortcuts,
@@ -20,12 +21,20 @@ import {
   updateProjectStatuses,
   type Workspace,
 } from "@web/workspace/model";
-import { goalUrl, projectUrl, Sidebar } from "@web/workspace/navigation";
+import {
+  AccountMenu,
+  GoalPicker,
+  goalUrl,
+  MobileNav,
+  projectUrl,
+  type Selection,
+  Sidebar,
+} from "@web/workspace/navigation";
 import { ProjectScreen } from "@web/workspace/project-screen";
 import { readWorkspace, saveWorkspace } from "@web/workspace/storage";
 import { TaskPanel } from "@web/workspace/task-panel";
 import { Empty } from "@web/workspace/views";
-import { ArrowLeft, House, Layers, Plus, Search, Settings2, X } from "lucide-react";
+import { ArrowLeft, Plus, Settings2, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
@@ -98,6 +107,7 @@ export function WorkspacePage() {
   const [dialog, setDialog] = useState<Dialog>();
   const [create, setCreate] = useState<Creation>();
   const [menu, setMenu] = useState(false);
+  const [expansion, setExpansion] = useState<Record<string, boolean>>({});
   const [dates, setDates] = useState<Task>();
   const location = useLocation();
   const navigate = useNavigate();
@@ -235,7 +245,7 @@ export function WorkspacePage() {
     setParams(next);
   }
 
-  function select(next: typeof selected) {
+  function select(next: Selection) {
     const query = new URLSearchParams();
     if (next.goals.length) query.set("goals", next.goals.join(","));
     if (next.projects.length) query.set("projects", next.projects.join(","));
@@ -377,15 +387,21 @@ export function WorkspacePage() {
     else navigate(project && goal ? goalUrl(goal.id) : "/");
   }
 
-  const sidebar = {
-    data,
-    goal,
-    project,
+  const tree = {
+    goals: data.goals,
+    projects: data.projects.map(({ id, title, goal, views }) => ({
+      id,
+      title,
+      goal,
+      to: projectUrl(id, views[0].id),
+    })),
+    goal: goal?.id,
+    project: project?.id,
     selected,
     select,
-    search: () => search(),
-    settings: () => setDialog("settings"),
-    help: () => setDialog("shortcuts"),
+    expansion,
+    expand: (id: string, open: boolean) => setExpansion({ ...expansion, [id]: open }),
+    add: () => add("Goal"),
   };
   return (
     <div className="workspace">
@@ -397,7 +413,18 @@ export function WorkspacePage() {
       >
         Skip to Content
       </button>
-      <Sidebar {...sidebar} />
+      <Sidebar
+        {...tree}
+        home={home}
+        search={search}
+        account={
+          <AccountMenu
+            name="Jane Doe"
+            settings={() => setDialog("settings")}
+            help={() => setDialog("shortcuts")}
+          />
+        }
+      />
       <main id="workspace-content" tabIndex={-1} className="content">
         <div className="mobile-header">
           <button
@@ -419,15 +446,7 @@ export function WorkspacePage() {
           </button>
         </div>
         {renderContent()}
-        {menu && (
-          <section className="new-menu" aria-label="Create item">
-            {(["Task", "Project", "Goal"] as const).map((entry) => (
-              <button type="button" key={entry} onClick={() => add(entry)}>
-                <Plus size={15} /> New {entry}
-              </button>
-            ))}
-          </section>
-        )}
+        {menu && <NewMenu add={add} />}
       </main>
       {task && !isTask && (
         <TaskPanel
@@ -439,18 +458,8 @@ export function WorkspacePage() {
           remove={() => removeTask(task)}
         />
       )}
-      <nav className="mobile-nav" aria-label="Mobile navigation">
-        <Link to="/" aria-current={home ? "page" : undefined}>
-          <House size={20} /> Home
-        </Link>
-        <button type="button" aria-pressed={!home} onClick={() => setDialog("picker")}>
-          <Layers size={20} /> Goals
-        </button>
-        <button type="button" onClick={() => search()}>
-          <Search size={20} /> Search
-        </button>
-      </nav>
-      {dialog === "picker" && <Sidebar {...sidebar} close={close} />}
+      <MobileNav home={home} goals={() => setDialog("picker")} search={search} />
+      {dialog === "picker" && <GoalPicker {...tree} close={close} />}
       {dialog === "search" && <Palette data={data} open={openTask} close={close} create={add} />}
       {dialog === "shortcuts" && <Shortcuts close={close} />}
       {(dialog === "settings" || dialog === "customize") && (

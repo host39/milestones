@@ -1,3 +1,4 @@
+import { InDisplay } from "@web/planning/display-menu";
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { useSearchParams } from "react-router-dom";
 
@@ -32,43 +33,47 @@ export function TableSlice({ disabled }: { disabled: boolean }) {
   }
 
   return (
-    <aside className="table-slice" aria-label="Table slices">
-      <label className="table-group-choice">
-        Slice By
-        <select
-          value={field ?? ""}
-          disabled={disabled}
-          onChange={(event) => choose(event.target.value)}
-        >
-          <option value="">None</option>
-          <option value="status">Status</option>
-          <option value="priority">Priority</option>
-        </select>
-      </label>
-      {field && (
-        <fieldset className="table-slice-values" disabled={disabled}>
-          <legend className="sr-only">Slice values</legend>
-          <button
-            type="button"
-            className="control"
-            aria-pressed={!selected}
-            onClick={() => choose(field)}
+    <>
+      <InDisplay>
+        <label>
+          Slice By
+          <select
+            value={field ?? ""}
+            disabled={disabled}
+            onChange={(event) => choose(event.target.value)}
           >
-            All
-          </button>
-          {fields[field].map(([value, name]) => (
+            <option value="">None</option>
+            <option value="status">Status</option>
+            <option value="priority">Priority</option>
+          </select>
+        </label>
+      </InDisplay>
+      {field && (
+        <aside className="table-slice" aria-label="Table slices">
+          <fieldset className="table-slice-values" disabled={disabled}>
+            <legend className="sr-only">Slice values</legend>
             <button
               type="button"
               className="control"
-              key={value}
-              aria-pressed={selected === value}
-              onClick={() => choose(`${field}:${value}`)}
+              aria-pressed={!selected}
+              onClick={() => choose(field)}
             >
-              {name}
+              All
             </button>
-          ))}
-        </fieldset>
+            {fields[field].map(([value, name]) => (
+              <button
+                type="button"
+                className="control"
+                key={value}
+                aria-pressed={selected === value}
+                onClick={() => choose(`${field}:${value}`)}
+              >
+                {name}
+              </button>
+            ))}
+          </fieldset>
+        </aside>
       )}
-    </aside>
+    </>
   );
 }

@@ -14,7 +14,7 @@ use url::Url;
 use url::form_urlencoded::Serializer;
 
 use crate::mcp::{MCP, message, rpc, tokens};
-use crate::{app_with_storage, config, data, post, read, register, request};
+use crate::{app_with_storage, config, data, post, read, register, request, send};
 
 const SITE: &str = "https://plans.example.org";
 const CALLBACK: &str = "https://client.example/callback?from=milestones";
@@ -226,4 +226,34 @@ async fn clients_connect_with_oauth(pool: DbPool) {
     }
     let listed = read(&app, "/api/auth/tokens", Some(session)).await;
     assert!(listed.body.to_string().contains("(MCP)"));
+
+    // The browser lists and revokes connections, and never receives a new secret.
+    let connections = async || {
+        let request = request("GET", "/web/api/auth/tokens")
+            .header("sec-fetch-site", "same-origin")
+            .header(COOKIE, &cookie);
+        send(&app, request.body(Body::empty()).unwrap()).await
+    };
+    let listed = connections().await;
+    assert_eq!(listed.status, StatusCode::OK);
+    let items = listed.body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    let change = async |method: &str, path: &str| {
+        let request = request(method, path)
+            .header("sec-fetch-site", "same-origin")
+            .header(ORIGIN, SITE)
+            .header("x-milestones-csrf", "1")
+            .header(COOKIE, &cookie);
+        send(&app, request.body(Body::empty()).unwrap())
+            .await
+            .status
+    };
+    let id = items[0]["id"].as_str().unwrap();
+    let path = format!("/web/api/auth/tokens/{id}");
+    assert_eq!(change("DELETE", &path).await, StatusCode::NO_CONTENT);
+    assert_eq!(connections().await.body["total"], 1);
+    assert_eq!(
+        change("POST", "/web/api/auth/tokens").await,
+        StatusCode::NOT_FOUND
+    );
 }

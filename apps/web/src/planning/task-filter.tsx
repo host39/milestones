@@ -1,12 +1,13 @@
 import type { ApiError } from "@web/api/errors";
 import { ListFilter } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 type Props = {
   query: string;
   error?: ApiError;
   disabled: boolean;
   apply: (query: string) => void;
+  children?: ReactNode;
 };
 
 const filterExamples = [
@@ -67,7 +68,7 @@ function selection(query: string, details: ApiError["details"]) {
   return [chars.slice(0, start).join("").length, chars.slice(0, end).join("").length] as const;
 }
 
-export function TaskFilter({ query, error, disabled, apply }: Props) {
+export function TaskFilter({ query, error, disabled, apply, children }: Props) {
   const [draft, setDraft] = useState(query);
   const [lastQuery, setLastQuery] = useState(query);
   const input = useRef<HTMLInputElement>(null);
@@ -131,6 +132,7 @@ export function TaskFilter({ query, error, disabled, apply }: Props) {
         >
           Clear
         </button>
+        {children}
       </form>
       {error && (
         <p id={hint} role="alert">

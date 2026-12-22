@@ -2,6 +2,7 @@
 // of truth: `make contracts` regenerates the types in `ts/generated/`, and each schema below must
 // satisfy its generated type, so drift fails `pnpm type-check`.
 
+import type { ActivityDto } from "@contracts/generated/ActivityDto";
 import type { AggregateGroupDto } from "@contracts/generated/AggregateGroupDto";
 import type { AppendIterationsRequest } from "@contracts/generated/AppendIterationsRequest";
 import type { AppLinkDto } from "@contracts/generated/AppLinkDto";
@@ -65,6 +66,7 @@ import type { ProgressDto } from "@contracts/generated/ProgressDto";
 import type { ProjectAssistantPreference } from "@contracts/generated/ProjectAssistantPreference";
 import type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 import type { ProjectDto } from "@contracts/generated/ProjectDto";
+import type { ProjectProgressDto } from "@contracts/generated/ProjectProgressDto";
 import type { ProjectProgressSampleDto } from "@contracts/generated/ProjectProgressSampleDto";
 import type { ProjectReaderDto } from "@contracts/generated/ProjectReaderDto";
 import type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
@@ -97,6 +99,7 @@ import type { WeightedProgressDto } from "@contracts/generated/WeightedProgressD
 import type { WipStatusDto } from "@contracts/generated/WipStatusDto";
 import { z } from "zod";
 
+export type { ActivityDto } from "@contracts/generated/ActivityDto";
 export type { AggregateGroupDto } from "@contracts/generated/AggregateGroupDto";
 export type { AppendIterationsRequest } from "@contracts/generated/AppendIterationsRequest";
 export type { AppLinkDto } from "@contracts/generated/AppLinkDto";
@@ -142,6 +145,8 @@ export type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto
 export type { LabelDto } from "@contracts/generated/LabelDto";
 export type { LinkAppDto } from "@contracts/generated/LinkAppDto";
 export type { ListResponse } from "@contracts/generated/ListResponse";
+export type { McpActionDto } from "@contracts/generated/McpActionDto";
+export type { McpSettingsDto } from "@contracts/generated/McpSettingsDto";
 export type { MoveBoardTaskRequest } from "@contracts/generated/MoveBoardTaskRequest";
 export type { MoveTaskRequest } from "@contracts/generated/MoveTaskRequest";
 export type { NumberStatsDto } from "@contracts/generated/NumberStatsDto";
@@ -159,6 +164,7 @@ export type { ProgressDto } from "@contracts/generated/ProgressDto";
 export type { ProjectAssistantPreference } from "@contracts/generated/ProjectAssistantPreference";
 export type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 export type { ProjectDto } from "@contracts/generated/ProjectDto";
+export type { ProjectProgressDto } from "@contracts/generated/ProjectProgressDto";
 export type { ProjectProgressSampleDto } from "@contracts/generated/ProjectProgressSampleDto";
 export type { ProjectReaderDto } from "@contracts/generated/ProjectReaderDto";
 export type { ProjectStatusDto } from "@contracts/generated/ProjectStatusDto";
@@ -389,6 +395,15 @@ export const mcpActionSchema = z.strictObject({
   outcome: z.enum(["started", "succeeded", "failed"]),
   occurredAt: record.createdAt,
 }) satisfies z.ZodType<McpActionDto>;
+
+export const activitySchema = z.strictObject({
+  revision: record.revision,
+  actorUserId: z.uuid(),
+  source: z.literal("taskies").optional(),
+  occurredAt: record.createdAt,
+  action: z.enum(["created", "updated", "deleted"]),
+  changedFields: z.array(z.string()),
+}) satisfies z.ZodType<ActivityDto>;
 
 const searchHit = presentation.pick({ title: true }).extend({
   id: record.id,
@@ -1071,6 +1086,12 @@ export const progressSchema = z
     total: count,
   })
   .refine(({ done, total }) => done <= total) satisfies z.ZodType<ProgressDto>;
+
+export const projectProgressSchema = z.strictObject({
+  id: z.uuidv7(),
+  progress: progressSchema,
+  overdue: count,
+}) satisfies z.ZodType<ProjectProgressDto>;
 
 export const projectProgressSampleSchema = z.strictObject({
   day: z.iso.date(),

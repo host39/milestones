@@ -1,5 +1,6 @@
 import type { PatchViewRequest, ProjectDto, ViewDto } from "@milestones/contracts";
 import { expect, type Page, test } from "@playwright/test";
+import { openDisplay } from "./fixtures/screen";
 import { projectViews, viewIds } from "./fixtures/views";
 
 const date = "2026-03-25T00:00:00Z";
@@ -145,6 +146,7 @@ test("opens the initial project layout at its saved view URL", async ({ page }) 
   const server = await setup(page);
   server.projectCreated = false;
   await page.goto("/");
+  await page.getByRole("button", { name: "New", exact: true }).click();
   await page.getByRole("button", { name: "New Project" }).click();
   const dialog = page.getByRole("dialog", { name: "New Project" });
   await dialog.getByLabel("Project Name").fill(project.title);
@@ -178,6 +180,7 @@ test("copies a saved view into a new tab and protects an unsaved draft", async (
     return route.fulfill({ status: 201, json: { data: copy }, headers: { ETag: '"1"' } });
   });
   await page.goto(viewUrl(source.id));
+  await openDisplay(page);
   await page.getByRole("button", { name: "Edit View" }).click();
   const editor = page.getByRole("dialog", { name: "Edit View" });
   const duplicate = editor.getByRole("button", { name: "Duplicate View" });
@@ -192,6 +195,7 @@ test("copies a saved view into a new tab and protects an unsaved draft", async (
   );
   const taskHeading = page.locator(".dashboard-labels .table-column-heading").getByText("Task");
   await expect(taskHeading).toHaveCSS("width", "430px");
+  await openDisplay(page);
   await page.getByRole("button", { name: "Resize Columns" }).click();
   await page.getByRole("slider", { name: "Resize Task column" }).press("ArrowRight");
   await page.getByRole("button", { name: "Save Widths" }).click();
@@ -201,6 +205,7 @@ test("copies a saved view into a new tab and protects an unsaved draft", async (
   await page.getByRole("link", { name: "Table", exact: true }).click();
   await expect(taskHeading).toHaveCSS("width", "430px");
   await page.getByRole("link", { name: "Table Copy", exact: true }).click();
+  await openDisplay(page);
   await page.getByRole("button", { name: "Edit View" }).click();
   await expect(editor.getByLabel("Default Task Filter")).toHaveValue("is:open");
   await expect(editor.getByLabel("Default Row Grouping")).toHaveValue("priority");
@@ -209,6 +214,7 @@ test("copies a saved view into a new tab and protects an unsaved draft", async (
   await expect(editor).toBeHidden();
   await expect(taskHeading).toHaveCSS("width", "446px");
 
+  await openDisplay(page);
   await page.getByRole("button", { name: "Edit View" }).click();
   await editor.getByLabel("Layout").selectOption("roadmap");
   await editor.getByRole("button", { name: "Save Changes" }).click();
@@ -238,6 +244,7 @@ test("moves a saved view within its tabs and keeps it selected", async ({ page }
   });
   const tabs = page.getByRole("navigation", { name: "Views" }).getByRole("link");
   await page.goto(viewUrl(table.id));
+  await openDisplay(page);
   await page.getByRole("button", { name: "Edit View" }).click();
   const editor = page.getByRole("dialog", { name: "Edit View" });
   await expect(editor.getByRole("button", { name: "Move Earlier" })).toBeDisabled();
@@ -263,6 +270,7 @@ test("creates, changes, discards and deletes saved views by ID", async ({ page }
   await expect(page.getByRole("group", { name: "Roadmap scale" })).toBeVisible();
 
   const edit = page.getByRole("dialog", { name: "Edit View" });
+  await openDisplay(page);
   await page.getByRole("button", { name: "Edit View" }).click();
   await edit.getByLabel("View Name").fill("Unsaved");
   await edit.getByRole("combobox", { name: "Sort By", exact: true }).selectOption("");
@@ -274,6 +282,7 @@ test("creates, changes, discards and deletes saved views by ID", async ({ page }
     "page"
   );
 
+  await openDisplay(page);
   await page.getByRole("button", { name: "Edit View" }).click();
   await expect(edit.getByRole("combobox", { name: "Sort By", exact: true })).toHaveValue("due");
   await edit.getByLabel("View Name").fill("Confirmed");
@@ -286,6 +295,7 @@ test("creates, changes, discards and deletes saved views by ID", async ({ page }
   await page.reload();
   await expect(page.getByRole("region", { name: "In Progress" })).toBeVisible();
 
+  await openDisplay(page);
   await page.getByRole("button", { name: "Edit View" }).click();
   await edit.getByRole("button", { name: "Delete View" }).click();
   await expect(edit.getByText("Delete “Confirmed” from this project?")).toBeVisible();
@@ -312,6 +322,7 @@ test("requires review on stale views and removes editing controls for archives",
   const server = await setup(page);
   server.views = server.views.slice(0, 1);
   await page.goto(viewUrl(viewIds.table));
+  await openDisplay(page);
   await page.getByRole("button", { name: "Edit View" }).click();
   const edit = page.getByRole("dialog", { name: "Edit View" });
   await expect(edit.getByRole("button", { name: "Delete View" })).toHaveCount(0);
@@ -357,6 +368,7 @@ test("wipes a rejected view draft and private tabs before rechecking the account
   const server = await setup(page);
   server.rejectWrites = true;
   await page.goto(viewUrl(viewIds.table));
+  await openDisplay(page);
   await page.getByRole("button", { name: "Edit View" }).click();
   const edit = page.getByRole("dialog", { name: "Edit View" });
   await edit.getByLabel("View Name").fill("Private draft");

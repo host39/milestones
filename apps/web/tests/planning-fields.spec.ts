@@ -2,6 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import type { FieldDto, FieldValueDto } from "@milestones/contracts";
 import { expect, type Page, type Route, test } from "@playwright/test";
 import { initialRevision, projectUrl, setup, task, viewsPath } from "./fixtures/order";
+import { openDisplay } from "./fixtures/screen";
 import { viewIds } from "./fixtures/views";
 
 const board = `${projectUrl}/${viewIds.board}`;
@@ -150,6 +151,7 @@ test("creates and edits a Number field with separate project and field revisions
     return route.fulfill({ json: { data: created }, headers: { ETag: tag(created.revision) } });
   });
   await page.goto(board);
+  await openDisplay(page);
   await button(page, "Project Fields").press("Enter");
   await label(page, "Field Name").fill("Mileage");
   await choice(page, "Field Type").selectOption("number");
@@ -308,6 +310,7 @@ test("adds and reorders options with stable IDs and rejects mixed field revision
     });
   });
   await page.goto(board);
+  await openDisplay(page);
   await button(page, "Project Fields").click();
   await choice(page, "Field").selectOption(stage.id);
   await button(page, "Options").click();
@@ -387,6 +390,7 @@ test("saves an iteration batch, edits one cycle and opts into a cadence without 
     return route.fulfill({ json: { data: { schedule } }, headers: headers() });
   });
   await page.goto(board);
+  await openDisplay(page);
   await button(page, "Project Fields").click();
   await choice(page, "Field").selectOption(cycle.id);
   await button(page, "Iterations").click();
@@ -435,6 +439,7 @@ test("an archived project keeps open field controls locked and dismissible", asy
     return route.fulfill({ status: 422 });
   });
   await page.goto(board);
+  await openDisplay(page);
   await button(page, "Project Fields").click();
   await choice(page, "Field").selectOption(rows[0].id);
   await label(page, "Field Name").fill("Other name");
@@ -513,6 +518,7 @@ test("requires a fresh live count and explicit keyboard confirmation before dele
   });
 
   await page.goto(board);
+  await openDisplay(page);
   await button(page, "Project Fields").press("Enter");
   const picker = choice(page, "Field");
   await picker.selectOption(target.id);
@@ -589,6 +595,7 @@ test.describe("phone field conversion", () => {
       })
     );
     await page.goto(board);
+    await openDisplay(page);
     await button(page, "Project Fields").tap();
     await choice(page, "Field").selectOption(target.id);
     const convert = button(page, "Convert to Single Select");
@@ -630,6 +637,7 @@ test("rejects malformed and mixed impact snapshots before confirmation", async (
     return route.fulfill({ status: 500 });
   });
   await page.goto(board);
+  await openDisplay(page);
   await button(page, "Project Fields").click();
   const picker = choice(page, "Field");
   await picker.selectOption(target.id);
@@ -684,6 +692,7 @@ test("discards an impact read after dismissal and a confirmation after going off
     return route.fulfill({ status: 500 });
   });
   await page.goto(board);
+  await openDisplay(page);
   await button(page, "Project Fields").click();
   await choice(page, "Field").selectOption(target.id);
   await button(page, "Delete Field").click();
@@ -692,6 +701,7 @@ test("discards an impact read after dismissal and a confirmation after going off
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   release();
+  await openDisplay(page);
   await button(page, "Project Fields").click();
   await choice(page, "Field").selectOption(target.id);
   await expect(button(page, "Confirm Deletion")).toHaveCount(0);
@@ -726,6 +736,7 @@ test("refreshes after uncertain conversion without trusting a mixed-scope respon
     });
   });
   await page.goto(board);
+  await openDisplay(page);
   await button(page, "Project Fields").click();
   await choice(page, "Field").selectOption(target.id);
   await button(page, "Convert to Single Select").click();
@@ -753,6 +764,7 @@ test("withholds unsupported conversion and closes the editor on denied impact", 
         })
   );
   await page.goto(board);
+  await openDisplay(page);
   await button(page, "Project Fields").click();
   await choice(page, "Field").selectOption(target.id);
   await button(page, "Convert to Single Select").click();
@@ -796,6 +808,7 @@ test("handles stale captured tasks and saved-view references without an implicit
     });
   });
   await page.goto(board);
+  await openDisplay(page);
   await button(page, "Project Fields").click();
   await choice(page, "Field").selectOption(target.id);
   await button(page, "Convert to Single Select").click();

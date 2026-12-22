@@ -92,19 +92,8 @@ function contextKey(contexts: PlanningContext[], viewId?: string, taskReview?: s
   ]);
 }
 
-export function Assistant({
-  access,
-  enabled,
-  project,
-  goal,
-  task,
-  view,
-  reviewCreation,
-  reviewFilter,
-  reviewTaskChange,
-}: {
+type AssistantContext = {
   access: AssistantAccess;
-  enabled: boolean;
   project?: AssistantProject;
   goal?: AssistantProject;
   task?: AssistantTask;
@@ -112,9 +101,11 @@ export function Assistant({
   reviewCreation?: CreationReview;
   reviewFilter?: FilterReview;
   reviewTaskChange?: TaskChangeReview;
-}) {
+};
+
+/** The provider someone set up, read again each time the panel closes. */
+export function useProvider(access: AssistantAccess, enabled: boolean, open: boolean) {
   const [provider, setProvider] = useState<ProviderDto | null>(null);
-  const [open, setOpen] = useState(false);
   useEffect(() => {
     if (!enabled || open) return;
     const abort = new AbortController();
@@ -128,36 +119,57 @@ export function Assistant({
     );
     return () => abort.abort();
   }, [access, enabled, open]);
+  return enabled ? provider : null;
+}
 
-  if (!provider || !enabled) return null;
-
-  const contexts = planningContexts(project, goal, task, view);
-
-  function applyQuery(query: string) {
-    if (!reviewFilter?.apply(reviewFilter.viewId, query)) return false;
-    setOpen(false);
-    return true;
-  }
+export function Assistant({ enabled, ...context }: AssistantContext & { enabled: boolean }) {
+  const [open, setOpen] = useState(false);
+  const provider = useProvider(context.access, enabled, open);
+  if (!provider) return null;
   return (
     <>
       <button type="button" className="control" onClick={() => setOpen(true)}>
         <Sparkles size={15} aria-hidden="true" /> Ask AI
       </button>
-      {open && (
-        <Chat
-          key={contextKey(contexts, reviewFilter?.viewId, reviewTaskChange?.identity)}
-          applyFilter={reviewFilter ? applyQuery : undefined}
-          provider={provider}
-          access={access}
-          contexts={contexts}
-          projectId={project?.id ?? task?.projectId}
-          canEditPrivacy={Boolean(project)}
-          reviewCreation={reviewCreation}
-          reviewTaskChange={reviewTaskChange?.apply}
-          close={() => setOpen(false)}
-        />
-      )}
+      {open && <AssistantPanel {...context} provider={provider} close={() => setOpen(false)} />}
     </>
+  );
+}
+
+export function AssistantPanel({
+  access,
+  provider,
+  project,
+  goal,
+  task,
+  view,
+  reviewCreation,
+  reviewFilter,
+  reviewTaskChange,
+  initialPrompt,
+  close,
+}: AssistantContext & { provider: ProviderDto; initialPrompt?: string; close: () => void }) {
+  const contexts = planningContexts(project, goal, task, view);
+
+  function applyQuery(query: string) {
+    if (!reviewFilter?.apply(reviewFilter.viewId, query)) return false;
+    close();
+    return true;
+  }
+  return (
+    <Chat
+      key={contextKey(contexts, reviewFilter?.viewId, reviewTaskChange?.identity)}
+      initialPrompt={initialPrompt}
+      applyFilter={reviewFilter ? applyQuery : undefined}
+      provider={provider}
+      access={access}
+      contexts={contexts}
+      projectId={project?.id ?? task?.projectId}
+      canEditPrivacy={Boolean(project)}
+      reviewCreation={reviewCreation}
+      reviewTaskChange={reviewTaskChange?.apply}
+      close={close}
+    />
   );
 }
 
@@ -171,6 +183,7 @@ function Chat({
   reviewCreation,
   reviewTaskChange,
   applyFilter,
+  initialPrompt = "",
 }: {
   provider: ProviderDto;
   access: AssistantAccess;
@@ -181,12 +194,13 @@ function Chat({
   reviewCreation?: CreationReview;
   reviewTaskChange?: TaskChangeReview["apply"];
   applyFilter?: (query: string) => boolean;
+  initialPrompt?: string;
 }) {
   const privacy = useProjectPrivacy(access, projectId);
   const allowed = privacy.excluded ? [] : contexts;
   const taskDraftScope = taskDraftContext(allowed, privacy, reviewTaskChange);
   const creations = draftKinds.filter((kind) => reviewCreation?.[kind]);
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(initialPrompt);
   const [response, setResponse] = useState("");
   const [completedReply, setCompletedReply] = useState<SaveAssistantReply>();
   const [error, setError] = useState("");

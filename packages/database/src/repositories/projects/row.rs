@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use milestones_core::{
     DomainError, DomainResult, Presentation, ProjectCounts, ProjectFields, ProjectHeader,
-    ProjectStatus, Record, Schedule,
+    ProjectProgress, ProjectStatus, Record, Schedule,
 };
 use uuid::Uuid;
 
@@ -86,6 +86,31 @@ impl TryFrom<ProjectRow> for ProjectHeader {
             archived: row.archived,
         };
         ProjectHeader::restore(record, row.goal_id, fields, status).map_err(invalid)
+    }
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct ProgressRow {
+    id: Uuid,
+    done: i64,
+    total: i64,
+    overdue: i64,
+}
+
+impl TryFrom<ProgressRow> for ProjectProgress {
+    type Error = DomainError;
+
+    fn try_from(row: ProgressRow) -> DomainResult<Self> {
+        let count = |value: i64| {
+            u64::try_from(value)
+                .map_err(|err| DomainError::internal("database.projects.count.invalid", err))
+        };
+        Ok(Self {
+            id: row.id,
+            done: count(row.done)?,
+            total: count(row.total)?,
+            overdue: count(row.overdue)?,
+        })
     }
 }
 

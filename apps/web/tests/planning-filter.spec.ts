@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { NumberStatsDto, ProjectDto, TaskDto, ViewDto } from "@milestones/contracts";
 import { expect, type Page, test } from "@playwright/test";
+import { openDisplay } from "./fixtures/screen";
 import { projectViews, viewIds } from "./fixtures/views";
 
 const date = "2026-03-25T00:00:00Z";
@@ -198,8 +199,10 @@ test("Table slices the saved filter with keyboard controls and reversible URL st
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(url("table"));
   await expect(button(page, task.title)).toBeVisible();
+  await openDisplay(page);
   await page.getByLabel("Summarize").selectOption("estimate");
   const field = page.getByRole("combobox", { name: "Slice By" });
+  await openDisplay(page);
   await field.press("ArrowDown");
   await expect(field).toHaveValue("status");
   const values = page.getByRole("group", { name: "Slice values" });
@@ -385,11 +388,14 @@ test("Table summary uses the full saved and explicitly cleared filter results", 
   expect(requests).toEqual([]);
   const summary = page.getByRole("table", { name: "Estimate summary" });
   await expect(summary).toHaveCount(0);
+  await openDisplay(page);
   await page.getByLabel("Summarize").selectOption("estimate");
   const overall = summary.getByRole("row", { name: /^Overall/ });
   await expect(overall.getByRole("cell")).toHaveText(["2", "2", "12", "6", "4", "8"]);
+  await openDisplay(page);
   await page.getByLabel("Group by").selectOption("status");
   await expect(summary.getByRole("row", { name: /^In Progress/ })).toBeVisible();
+  await openDisplay(page);
   await page.getByLabel("Chart").selectOption("tasks");
   const counts = page.getByRole("list", { name: "Task count by status" });
   await expect(counts.getByRole("listitem")).toHaveText("In Progress2");
@@ -397,6 +403,7 @@ test("Table summary uses the full saved and explicitly cleared filter results", 
   await expect.poll(() => appliedFilter(page)).toBe("");
   await expect(overall.getByRole("cell")).toHaveText(["3", "2", "12", "6", "4", "8"]);
   await expect(counts.getByRole("listitem")).toHaveText("In Progress3");
+  await openDisplay(page);
   await page.getByLabel("Chart").selectOption("sum");
   await expect(
     page.getByRole("list", { name: "Estimate sum by status" }).getByRole("listitem")
@@ -406,6 +413,7 @@ test("Table summary uses the full saved and explicitly cleared filter results", 
     "field=estimate&groupBy=status",
     "field=estimate&groupBy=status&filter=",
   ]);
+  await openDisplay(page);
   await page.getByLabel("Summarize").selectOption("");
   await expect(summary).toHaveCount(0);
   await expect(page.getByRole("list", { name: "Estimate sum by status" })).toHaveCount(0);
@@ -450,6 +458,7 @@ test("shares one filtered summary with status and priority rows and distinguishe
   });
 
   await page.goto(url("table"));
+  await openDisplay(page);
   await page.getByLabel("Summarize").selectOption("estimate");
   const table = page.getByRole("region", { name: "Task Table" });
   const sums = table.locator(".table-sum");
@@ -460,6 +469,7 @@ test("shares one filtered summary with status and priority rows and distinguishe
   await expect(sums).toHaveText(["Estimate Sum0", "Total Estimate0"]);
 
   try {
+    await openDisplay(page);
     await page.getByLabel("Group Rows By").selectOption("priority");
     await priorityStarted.promise;
     await expect(sums).toHaveCount(0);
@@ -505,6 +515,7 @@ test("Table summary discards a superseded request and clears private data on den
   await expect(button(page, task.title)).toBeVisible();
   const summary = page.getByRole("table", { name: "Estimate summary" });
   const overall = summary.getByRole("row", { name: /^Overall/ });
+  await openDisplay(page);
   await page.getByLabel("Summarize").selectOption("estimate");
   await started.promise;
   const aborted = page.waitForEvent("requestfailed", (request) => {
@@ -580,6 +591,7 @@ test("Table summary discovers live Number fields on demand and checks the view r
   expect(pages).toEqual([]);
   expect(reads).toEqual([]);
   const selector = page.getByLabel("Summarize");
+  await openDisplay(page);
   await selector.selectOption("number");
   const field = `number.${fields[1].id}`;
   await expect(selector.locator(`option[value="${field}"]`)).toHaveText("Cost");
@@ -602,6 +614,7 @@ test("Table summary discovers live Number fields on demand and checks the view r
     .locator(".table-sum[data-overall]");
   await expect(total).toHaveText("Total Cost12");
   expect(reads).toEqual([new URLSearchParams({ field, filter: query }).toString()]);
+  await openDisplay(page);
   await page.getByLabel("Group by").selectOption("priority");
   await expect(page.getByRole("alert")).toHaveText("Couldn’t load the summary.");
   await expect(summary).toHaveCount(0);
@@ -785,6 +798,7 @@ const defaultFilter = (page: Page) => editor(page).getByLabel("Default Task Filt
 test("saves and clears a default filter together with other view changes", async ({ page }) => {
   const server = await serve(page);
   await page.goto(url("table"));
+  await openDisplay(page);
   await button(page, "Edit View").click();
   await editor(page).getByLabel("View Name").fill("Trip Table");
   await defaultFilter(page).fill(query);
@@ -812,6 +826,7 @@ test("saves and clears a default filter together with other view changes", async
   await page.getByRole("link", { name: "Trip Table" }).click();
   await expect(input(page)).toHaveValue(query);
 
+  await openDisplay(page);
   await button(page, "Edit View").click();
   await defaultFilter(page).fill("");
   await editor(page).getByRole("button", { name: "Save Changes" }).click();
@@ -835,6 +850,7 @@ test("keeps an explicitly empty link and discards a default filter draft", async
   await expect(input(page)).toHaveValue("");
   await expect(button(page, "Check baggage")).toBeVisible();
 
+  await openDisplay(page);
   await button(page, "Edit View").click();
   await expect(defaultFilter(page)).toHaveValue(query);
   await defaultFilter(page).fill("");
@@ -844,6 +860,7 @@ test("keeps an explicitly empty link and discards a default filter draft", async
   expect(server.writes).toEqual([]);
   expect(server.views[0].filter).toBe(query);
 
+  await openDisplay(page);
   await button(page, "Edit View").click();
   await editor(page).getByLabel("View Name").fill("Unfiltered Preview");
   await editor(page).getByRole("button", { name: "Save Changes" }).click();
@@ -859,6 +876,7 @@ test("keeps an explicitly empty link and discards a default filter draft", async
 test("holds a stale filter draft for review and uses the new view revision", async ({ page }) => {
   const server = await serve(page);
   await page.goto(url("table", ""));
+  await openDisplay(page);
   await button(page, "Edit View").click();
   await defaultFilter(page).fill(query);
   server.views[0] = { ...server.views[0], title: "Another title", revision: "2" };
@@ -888,6 +906,7 @@ test("refreshes the current link after browser navigation during a view save", a
   await input(page).fill(query);
   await button(page, "Apply").click();
   await expect(button(page, task.title)).toBeVisible();
+  await openDisplay(page);
   await button(page, "Edit View").click();
   await editor(page).getByLabel("View Name").fill("A new title");
 
@@ -931,6 +950,7 @@ test("saves ordered sort levels and a default filter together and restores manua
   const server = await serve(page);
   const titles = page.locator("[data-task-row] .task-name");
   await page.goto(url("table"));
+  await openDisplay(page);
   await button(page, "Edit View").click();
   await editor(page)
     .getByRole("combobox", { name: "Sort By", exact: true })
@@ -957,6 +977,7 @@ test("saves ordered sort levels and a default filter together and restores manua
   await expect(titles).toHaveText([task.title, all[2].title, matching[0].title]);
   await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
 
+  await openDisplay(page);
   await button(page, "Edit View").click();
   const primary = editor(page).getByRole("combobox", { name: "Sort By", exact: true });
   await expect(primary).toHaveValue("priority");

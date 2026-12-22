@@ -12,7 +12,7 @@ import {
 import { goalUrl, projectUrl } from "@web/workspace/navigation";
 import { blocked } from "@web/workspace/views";
 import { Goal, Plus, Settings2 } from "lucide-react";
-import { type CSSProperties, useState } from "react";
+import { type CSSProperties, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
 export function GoalCounts({ projects }: { projects: Pick<Project, "status">[] }) {
@@ -78,12 +78,72 @@ type Props = {
   add: () => void;
   customize: () => void;
 };
-function within(date: string, range: Workspace["ranges"]["Tasks Due"]) {
+export function within(date: string, range: (typeof ranges)[number]) {
   if (range === "All Dates") return true;
   if (!date) return false;
   if (range === "This Month") return date <= `${today.slice(0, 7)}-31`;
   const end = new Date(Date.parse(today) + 6 * 86_400_000).toISOString().slice(0, 10);
   return date <= end;
+}
+
+export function RangeSelect<Value extends string>({
+  label,
+  value,
+  options,
+  change,
+}: {
+  label: string;
+  value: Value;
+  options: readonly Value[];
+  change: (value: Value) => void;
+}) {
+  return (
+    <select
+      aria-label={label}
+      value={value}
+      onChange={(event) => change(options[event.currentTarget.selectedIndex])}
+    >
+      {options.map((item) => (
+        <option key={item}>{item}</option>
+      ))}
+    </select>
+  );
+}
+
+export function HomeHeader({
+  customize,
+  add,
+  disabled,
+  children,
+}: {
+  customize: () => void;
+  add: () => void;
+  disabled?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <header className="page-header home-header">
+      <div>
+        <p className="eyebrow">
+          {new Intl.DateTimeFormat("en-GB", {
+            weekday: "long",
+            day: "numeric",
+            month: "long",
+          }).format(new Date())}
+        </p>
+        <h1>Home</h1>
+      </div>
+      <div className="header-actions">
+        {children}
+        <button type="button" className="control" onClick={customize}>
+          <Settings2 size={15} aria-hidden /> Customize Home
+        </button>
+        <button type="button" className="primary" disabled={disabled} onClick={add}>
+          <Plus size={16} aria-hidden /> New
+        </button>
+      </div>
+    </header>
+  );
 }
 
 export function Home({ data, edit, open, add, customize }: Props) {
@@ -103,43 +163,16 @@ export function Home({ data, edit, open, add, customize }: Props) {
         ))
   );
   const range = (section: "Tasks Due" | "Projects") => (
-    <select
-      aria-label={`${section} range`}
+    <RangeSelect
+      label={`${section} range`}
       value={data.ranges[section]}
-      onChange={(event) =>
-        edit({
-          ...data,
-          ranges: { ...data.ranges, [section]: ranges[event.currentTarget.selectedIndex] },
-        })
-      }
-    >
-      {ranges.map((item) => (
-        <option key={item}>{item}</option>
-      ))}
-    </select>
+      options={ranges}
+      change={(value) => edit({ ...data, ranges: { ...data.ranges, [section]: value } })}
+    />
   );
   return (
     <>
-      <header className="page-header home-header">
-        <div>
-          <p className="eyebrow">
-            {new Intl.DateTimeFormat("en-GB", {
-              weekday: "long",
-              day: "numeric",
-              month: "long",
-            }).format(new Date())}
-          </p>
-          <h1>Home</h1>
-        </div>
-        <div className="header-actions">
-          <button type="button" className="control" onClick={customize}>
-            <Settings2 size={15} /> Customize Home
-          </button>
-          <button type="button" className="primary" onClick={add}>
-            <Plus size={16} /> New
-          </button>
-        </div>
-      </header>
+      <HomeHeader customize={customize} add={add} />
       <div
         className="home-sections"
         data-default={data.home.join(",") === "Goals,Tasks Due,Projects"}

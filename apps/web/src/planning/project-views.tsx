@@ -5,6 +5,7 @@ import type { PlanningWriteAccess } from "@web/planning/connection";
 import type { TaskGroup } from "@web/planning/create";
 import { CustomFields } from "@web/planning/custom-fields";
 import type { BoardData, usePlanning, WipData } from "@web/planning/data";
+import { DisplayMenu, DisplaySlot } from "@web/planning/display-menu";
 import {
   type InlineAccess,
   InlineFieldEditor,
@@ -132,6 +133,7 @@ export function ProjectViews({
   expire,
 }: Props) {
   const navigate = useNavigate();
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
   const activeIndex = views.findIndex((item) => item.id === viewId);
   const view = views[activeIndex];
   const grouping = useTableGrouping(view?.tableGrouping);
@@ -184,7 +186,7 @@ export function ProjectViews({
   }
 
   return (
-    <>
+    <DisplaySlot.Provider value={slot}>
       <nav className="view-tabs" aria-label="Views">
         {views.map((item) => {
           const Icon = viewLayouts[item.layout].icon;
@@ -195,23 +197,36 @@ export function ProjectViews({
           );
         })}
         {!project.archived && (
-          <>
-            <button type="button" disabled={disabled} onClick={() => editView("new")}>
-              <Plus size={14} aria-hidden /> New View
-            </button>
-            {view && (
-              <button type="button" disabled={disabled} onClick={() => editView(view)}>
-                Edit View
-              </button>
-            )}
-            <button type="button" disabled={disabled} onClick={() => editView("fields")}>
-              Project Fields
-            </button>
-          </>
+          <button type="button" disabled={disabled} onClick={() => editView("new")}>
+            <Plus size={14} aria-hidden /> New View
+          </button>
         )}
       </nav>
       {view && (
-        <TaskFilter query={filter} error={filterError} apply={applyFilter} disabled={saving} />
+        <TaskFilter query={filter} error={filterError} apply={applyFilter} disabled={saving}>
+          <DisplayMenu slot={setSlot}>
+            {!project.archived && (
+              <>
+                <button
+                  type="button"
+                  className="control"
+                  disabled={disabled}
+                  onClick={() => editView(view)}
+                >
+                  Edit View
+                </button>
+                <button
+                  type="button"
+                  className="control"
+                  disabled={disabled}
+                  onClick={() => editView("fields")}
+                >
+                  Project Fields
+                </button>
+              </>
+            )}
+          </DisplayMenu>
+        </TaskFilter>
       )}
       {view?.layout === "table" ? (
         <ViewSummary
@@ -224,6 +239,10 @@ export function ProjectViews({
         >
           {(summary) => (
             <>
+              <div className="table-with-slice">
+                <TableSlice disabled={saving} />
+                <div className="table-with-slice-content">{renderLayout(summary)}</div>
+              </div>
               <ProjectHistory
                 key={project.id}
                 project={project.id}
@@ -238,10 +257,6 @@ export function ProjectViews({
                 ready={!disabled && tasks !== undefined && !filterError}
                 expire={expire}
               />
-              <div className="table-with-slice">
-                <TableSlice disabled={saving} />
-                <div className="table-with-slice-content">{renderLayout(summary)}</div>
-              </div>
             </>
           )}
         </ViewSummary>
@@ -275,7 +290,7 @@ export function ProjectViews({
           expire={expire}
         />
       )}
-    </>
+    </DisplaySlot.Provider>
   );
 }
 
@@ -384,7 +399,7 @@ function ProjectLayout(props: LayoutProps) {
   }
 
   function open({ row }: Row) {
-    if (!disabled && !archived) edit({ initial: row.task, dependencies: "section" });
+    if (!disabled && !archived) edit({ initial: row.task });
   }
 
   function predecessorAction(task: Row) {

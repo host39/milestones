@@ -24,6 +24,7 @@ import {
   listGoals,
   listIterations,
   listPlanningTasks,
+  listProjectProgress,
   listProjects,
   listProjectTaskDependencies,
   listRoadmapTasks,
@@ -91,7 +92,7 @@ export function wipLaneKey(lane: WipLaneDto) {
 }
 
 // Offset pagination can skip or repeat rows if another client changes the list.
-async function collect<T extends { id: string }>(read: ReadPage<T>, signal: AbortSignal) {
+export async function collect<T extends { id: string }>(read: ReadPage<T>, signal: AbortSignal) {
   const rows = new Map<string, T>();
   let total: number | undefined;
   do {
@@ -114,6 +115,11 @@ async function collect<T extends { id: string }>(read: ReadPage<T>, signal: Abor
 
 export function readDependencies(owner: string, signal: AbortSignal) {
   return collect((page, request) => listDependencies(page, owner, request), signal);
+}
+
+export async function readProgress(owner: string, signal: AbortSignal) {
+  const rows = await collect((page, request) => listProjectProgress(page, owner, request), signal);
+  return new Map(rows.map((row) => [row.id, row]));
 }
 
 export async function readSubtasks(parent: TaskDto, signal: AbortSignal, owner?: string) {
@@ -620,15 +626,12 @@ export function usePlanning(
     );
   }
 
+  function ready() {
+    return !pending.current && !writing.current && canWrite() && status === "ready";
+  }
+
   function canSaveChanges() {
-    return (
-      !pending.current &&
-      !writing.current &&
-      canWrite() &&
-      status === "ready" &&
-      data?.project?.archived === false &&
-      !data.filterError
-    );
+    return ready() && data?.project?.archived === false && !data.filterError;
   }
 
   async function write(
@@ -650,7 +653,17 @@ export function usePlanning(
     operation: (signal: AbortSignal) => Promise<unknown>,
     confirm?: (next: Awaited<ReturnType<typeof refresh>>) => boolean
   ) {
-    if (!canSaveChanges()) return;
+    if (canSaveChanges()) return commit(operation, confirm);
+  }
+
+  async function saveOutsideProject(operation: (signal: AbortSignal) => Promise<unknown>) {
+    if (ready()) return commit(operation);
+  }
+
+  async function commit(
+    operation: (signal: AbortSignal) => Promise<unknown>,
+    confirm?: (next: Awaited<ReturnType<typeof refresh>>) => boolean
+  ) {
     const request = new AbortController();
     const verified = getConnection();
     const failure = await write(request, operation);
@@ -844,6 +857,7 @@ export function usePlanning(
     disabled: status !== "ready" || reconnecting || connection.phase === "offline",
     refresh,
     expire,
+    saveOutsideProject,
     changeTask,
     changeTasks,
     changeFieldValue,

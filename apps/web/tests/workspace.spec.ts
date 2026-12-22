@@ -185,8 +185,7 @@ test("phone navigation opens the picker, board and task sheet", async ({ page })
   await page.goto("/");
   const nav = page.getByRole("navigation", { name: "Mobile navigation" });
   await nav.getByRole("button", { name: "Goals" }).click();
-  const picker = page.getByRole("complementary", { name: "Goals and projects" });
-  await picker.getByRole("button", { name: "Expand Homelab" }).click();
+  const picker = page.getByRole("dialog", { name: "Goals and Projects" });
   await picker.getByRole("link", { name: "Offsite Backups" }).click();
   await page.getByRole("link", { name: "Board", exact: true }).click();
   const column = page.getByRole("region", { name: "Todo", exact: true });
@@ -200,8 +199,7 @@ test("phone navigation opens the picker, board and task sheet", async ({ page })
 
 test("opens account actions from the sidebar menu without hover underlines", async ({ page }) => {
   await page.goto("/#/");
-  const sidebar = page.getByRole("complementary", { name: "Goals and projects" });
-  await expect(sidebar.getByText("Goals and Projects", { exact: true })).toHaveCount(0);
+  const sidebar = page.getByRole("complementary");
   const wordmark = sidebar.getByRole("link", { name: "Milestones", exact: true });
   await wordmark.hover();
   await expect(wordmark).toHaveCSS("text-decoration-line", "none");

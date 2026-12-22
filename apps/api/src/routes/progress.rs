@@ -1,7 +1,8 @@
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Query, State, rejection::QueryRejection};
 use milestones_contracts::{
-    DetailsResponse, ErrorResponse, ProgressDto, ProjectCountsDto, WeightedProgressDto,
+    DetailsResponse, ErrorResponse, ListResponse, ProgressDto, ProjectCountsDto,
+    ProjectProgressDto, WeightedProgressDto,
 };
 use milestones_core::{DomainError, WorkParent};
 use milestones_middleware::{Caller, HttpError};
@@ -9,19 +10,19 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
-use crate::routes::input::{ResourceId, TaskIds};
+use crate::routes::input::{Page, ResourceId, TaskIds};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(project_counts))
+        .routes(routes!(list_project_progress))
         .routes(routes!(project_progress))
         .routes(routes!(weighted_progress))
         .routes(routes!(task_progress))
 }
 
 // Counts share the list envelope's number representation. Never round them in JavaScript.
-fn count(value: usize) -> Result<u64, DomainError> {
-    let value = value as u64;
+fn count(value: u64) -> Result<u64, DomainError> {
     if value > 9_007_199_254_740_991 {
         return Err(DomainError::internal(
             "progress.count.overflow",
@@ -39,8 +40,8 @@ async fn progress(
     let progress = state.work.progress(caller.user_id, parent).await?;
     Ok(Json(DetailsResponse {
         data: ProgressDto {
-            done: count(progress.done)?,
-            total: count(progress.total)?,
+            done: count(progress.done as u64)?,
+            total: count(progress.total as u64)?,
         },
     }))
 }
@@ -67,10 +68,54 @@ async fn project_counts(
     let counts = state.projects.counts(caller.user_id, id).await?;
     Ok(Json(DetailsResponse {
         data: ProjectCountsDto {
-            open: count(counts.open)?,
-            in_progress: count(counts.in_progress)?,
-            completed: count(counts.completed)?,
+            open: count(counts.open as u64)?,
+            in_progress: count(counts.in_progress as u64)?,
+            completed: count(counts.completed as u64)?,
         },
+    }))
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/planning/progress", tag = "projects",
+    operation_id = "listProjectProgress",
+    security(("bearerAuth" = [])),
+    params(Page),
+    responses(
+        (status = 200, description = "Live top-level task counts for every unarchived project, in project ID order", body = ListResponse<ProjectProgressDto>),
+        (status = 400, description = "Invalid pagination", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn list_project_progress(
+    State(state): State<AppState>,
+    caller: Caller,
+    query: Result<Query<Page>, QueryRejection>,
+) -> Result<Json<ListResponse<ProjectProgressDto>>, HttpError> {
+    let Query(page) =
+        query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
+    let result = state
+        .projects
+        .list_progress(caller.user_id, page.options()?)
+        .await?;
+    let items = result
+        .items
+        .into_iter()
+        .map(|item| {
+            Ok(ProjectProgressDto {
+                id: item.id.to_string(),
+                progress: ProgressDto {
+                    done: count(item.done)?,
+                    total: count(item.total)?,
+                },
+                overdue: count(item.overdue)?,
+            })
+        })
+        .collect::<Result<_, DomainError>>()?;
+    Ok(Json(ListResponse {
+        items,
+        total: result.total,
     }))
 }
 
@@ -154,7 +199,7 @@ mod tests {
     #[test]
     fn counts_must_fit_javascript_integers() {
         let limit = 9_007_199_254_740_991;
-        assert_eq!(count(limit).expect("safe integer"), limit as u64);
+        assert_eq!(count(limit).expect("safe integer"), limit);
         assert!(count(limit + 1).is_err());
     }
 }

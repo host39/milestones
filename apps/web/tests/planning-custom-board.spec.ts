@@ -15,6 +15,7 @@ import {
   task,
   viewsPath,
 } from "./fixtures/order";
+import { openDisplay } from "./fixtures/screen";
 import { projectViews, viewIds } from "./fixtures/views";
 
 const field = "01994860-38b2-7123-8316-78234be12251";
@@ -216,6 +217,7 @@ test("selects single-select columns and moves cards with lane neighbors and revi
   await newView.getByLabel("Layout").selectOption("board");
   await expect(newView.getByLabel("Column Source")).toHaveCount(0);
   await newView.getByRole("button", { name: "Discard" }).click();
+  await openDisplay(page);
   await page.getByRole("button", { name: "Edit View" }).click();
   const source = page.getByLabel("Column Source");
   await expect(source.getByRole("option", { name: "Stage" })).toHaveCount(1);
@@ -297,6 +299,7 @@ test("selects single-select columns and moves cards with lane neighbors and revi
     },
   ]);
 
+  await openDisplay(page);
   await page.getByRole("button", { name: "Edit View" }).click();
   await source.selectOption("");
   await page.getByRole("button", { name: "Save Changes" }).click();
@@ -445,6 +448,7 @@ test("selects and moves between retained iteration lanes and No Value", async ({
   await expect(
     lane(page, "Todo").getByRole("button", { name: task.title, exact: true })
   ).toBeVisible();
+  await openDisplay(page);
   await page.getByRole("button", { name: "Edit View" }).click();
   await page.getByLabel("Column Source").selectOption({ label: "Cycle" });
   await page.getByRole("button", { name: "Save Changes" }).click();

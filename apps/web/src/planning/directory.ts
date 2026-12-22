@@ -1,0 +1,54 @@
+import type { ProjectProgressDto } from "@milestones/contracts";
+import { readProgress } from "@web/planning/data";
+import type { HomeDirectory } from "@web/planning/home-cache";
+import { planningProjectUrl } from "@web/planning/view-path";
+import { useEffect, useState } from "react";
+
+export type ProgressMap = ReadonlyMap<string, ProjectProgressDto>;
+
+export function colorValue(color?: [number, number, number] | null) {
+  return color ? `rgb(${color.join(",")})` : undefined;
+}
+
+/** Progress only decorates the lists, so a failed read leaves them without it. */
+export function useProgress(owner: string, projects: HomeDirectory["projects"] | undefined) {
+  const [progress, setProgress] = useState<ProgressMap>();
+  useEffect(() => {
+    if (!projects?.length) return;
+    const request = new AbortController();
+    void readProgress(owner, request.signal).then(
+      (rows) => {
+        if (!request.signal.aborted) setProgress(rows);
+      },
+      () => {
+        if (!request.signal.aborted) setProgress(undefined);
+      }
+    );
+    return () => request.abort();
+  }, [owner, projects]);
+  return progress;
+}
+
+function projectDetail(
+  status: HomeDirectory["projects"][number]["status"],
+  row?: ProjectProgressDto
+) {
+  if (status === "open") return "Icebox";
+  return row?.progress.total ? `${row.progress.done}/${row.progress.total}` : undefined;
+}
+
+export function treeItems({ goals, projects }: HomeDirectory, progress?: ProgressMap) {
+  return {
+    goals: goals.map(({ id, title, color }) => ({ id, title, color: colorValue(color) })),
+    projects: projects
+      .filter((item) => !item.archived)
+      .map(({ id, title, goalId, status }) => ({
+        id,
+        title,
+        goal: goalId,
+        to: planningProjectUrl(id),
+        detail: projectDetail(status, progress?.get(id)),
+        completed: status === "completed",
+      })),
+  };
+}

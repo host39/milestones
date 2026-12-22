@@ -10,9 +10,9 @@ mod sql;
 use async_trait::async_trait;
 use milestones_core::{
     Activity, DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts,
-    ProjectFilter, ProjectGrant, ProjectHeader, ProjectPredicate, ProjectProgressSample,
-    ProjectReader, ProjectRepository, ProjectScope, ProjectStatus, ProjectView, SharedProject,
-    SharedTask, VersionedSharedTask, ViewLayout, WeightedProgress,
+    ProjectFilter, ProjectGrant, ProjectHeader, ProjectPredicate, ProjectProgress,
+    ProjectProgressSample, ProjectReader, ProjectRepository, ProjectScope, ProjectStatus,
+    ProjectView, SharedProject, SharedTask, VersionedSharedTask, ViewLayout, WeightedProgress,
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
@@ -23,7 +23,7 @@ use crate::repositories::dependencies::DependencyCascade;
 use crate::repositories::filter::{association, clauses, date};
 use crate::repositories::labels::LabelCascade;
 use crate::repositories::owner::OwnerWrite;
-use crate::repositories::projects::row::{Counts, WeightedTotals};
+use crate::repositories::projects::row::{Counts, ProgressRow, WeightedTotals};
 pub(crate) use crate::repositories::projects::row::{ProjectRow, parse_status, status};
 use crate::repositories::record::{color, stale, validate_create, validate_save};
 use crate::repositories::search::SearchWriter;
@@ -374,6 +374,40 @@ impl ProjectRepository for PgProjectRepository {
                     error,
                 )
             })
+    }
+
+    async fn list_progress(
+        &self,
+        owner: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<ProjectProgress>> {
+        let failed = |err| DomainError::internal("database.projects.progress.failed", err);
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await
+            .map_err(failed)?;
+        let total: i64 = sqlx::query_scalar(sql::COUNT_ACTIVE)
+            .bind(owner)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(failed)?;
+        let rows = sqlx::query_as::<_, ProgressRow>(sql::LIST_PROGRESS)
+            .bind(owner)
+            .bind(i64::from(page.limit))
+            .bind(i64::from(page.offset))
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
+        Ok(PaginatedResult {
+            items: rows
+                .into_iter()
+                .map(ProjectProgress::try_from)
+                .collect::<DomainResult<_>>()?,
+            total: u64::try_from(total)
+                .map_err(|err| DomainError::internal("database.projects.count.invalid", err))?,
+        })
     }
 
     async fn progress_history(
