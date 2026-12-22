@@ -82,7 +82,8 @@ impl Toolbox<'_> {
         let page = page(input.limit, input.offset)?;
         let parent = parent(input.project_id, input.parent_task_id);
         let filter = TaskFilter::parse_at(input.filter.as_deref().unwrap_or(""), self.now)
-            .map_err(DomainError::from)?;
+            .map_err(DomainError::from)?
+            .seen_by(self.owner);
         let found = self
             .services
             .work
@@ -226,7 +227,7 @@ impl Toolbox<'_> {
         self.reach(project)?;
         let page = page(input.limit, input.offset)?;
         let today = Offset::UTC.to_datetime(self.now).date();
-        let filter = ViewFilter::parse(input.filter.as_deref(), today)?;
+        let filter = ViewFilter::parse(input.filter.as_deref(), today, self.owner)?;
         let (_, found) = self
             .services
             .views

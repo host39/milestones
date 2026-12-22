@@ -235,7 +235,9 @@ async fn assert_open_tasks(
             .await?;
         }
     }
-    let page = work.open_tasks(owner, PaginationOptions::default()).await?;
+    let page = work
+        .open_tasks(owner, false, PaginationOptions::default())
+        .await?;
     assert_eq!(page.total, 4);
     let titles: Vec<_> = page
         .items
@@ -246,7 +248,7 @@ async fn assert_open_tasks(
     assert_eq!(page.items[3].0, undated);
     for offset in [1, 4] {
         let slice = work
-            .open_tasks(owner, PaginationOptions { limit: 1, offset })
+            .open_tasks(owner, false, PaginationOptions { limit: 1, offset })
             .await?;
         assert_eq!(slice.total, 4);
         assert_eq!(slice.items.first(), page.items.get(offset as usize));

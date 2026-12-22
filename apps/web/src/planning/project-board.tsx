@@ -8,7 +8,7 @@ import {
   type InlineFields,
 } from "@web/planning/inline-fields";
 import { taskPriority, taskStatus } from "@web/planning/lists";
-import { Assignees, type MemberNames } from "@web/planning/people";
+import { Assignees, type MemberNames, peopleGroups } from "@web/planning/people";
 import { type OrderProps, taskPlacement, useTaskOrder } from "@web/planning/task-order";
 import { ViewFieldValue, type ViewValues } from "@web/planning/view-values";
 import { Board, LaneBoard } from "@web/workspace/board";
@@ -22,10 +22,17 @@ const statuses = {
   Done: "done",
 } satisfies Record<Status, TaskDto["status"]>;
 
-const priorityGroups = {
-  labels: Object.values(taskPriority).reverse(),
-  name: ({ task }: { task: TaskDto }) => taskPriority[task.priority],
-};
+function swimlanes({ boardSwimlane }: ViewDto, names: MemberNames) {
+  if (boardSwimlane === "none") return;
+  if (boardSwimlane === "priority")
+    return {
+      field: "Priority",
+      labels: Object.values(taskPriority).reverse(),
+      of: ({ task }: { task: TaskDto }) => [taskPriority[task.priority]],
+    };
+  const people = peopleGroups(names);
+  return { ...people, of: ({ task }: { task: TaskDto }) => people.of(task) };
+}
 
 type FieldProps = {
   inline: InlineFields;
@@ -95,7 +102,7 @@ function taskCard(
 
 export function ProjectBoard(props: OrderProps & { laneLimit: LaneLimit } & FieldProps) {
   const { view, tasks, archived, filtered } = props;
-  const groups = view.boardSwimlane === "priority" ? priorityGroups : undefined;
+  const groups = swimlanes(view, props.names);
   const { busy, move, notice } = useTaskOrder(props);
   const items = tasks.map((task) => ({
     id: task.id,
@@ -155,7 +162,7 @@ export function CustomColumnBoard(
     }
 ) {
   const { view, board, archived, disabled, filtered, refresh, moveColumn } = props;
-  const groups = view.boardSwimlane === "priority" ? priorityGroups : undefined;
+  const groups = swimlanes(view, props.names);
   const [failure, setFailure] = useState<{ board: BoardColumns; message: string }>();
   const issue = failure?.board === board ? failure.message : undefined;
   const busy = disabled || Boolean(issue);

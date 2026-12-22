@@ -91,6 +91,7 @@ pub(super) fn parse_swimlane(row: &Row) -> Option<BoardSwimlane> {
     match row["boardSwimlane"].as_str()? {
         "none" => Some(BoardSwimlane::None),
         "priority" if row["layout"] == "board" => Some(BoardSwimlane::Priority),
+        "assignee" if row["layout"] == "board" => Some(BoardSwimlane::Assignee),
         _ => None,
     }
 }

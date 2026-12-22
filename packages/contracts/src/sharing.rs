@@ -32,6 +32,8 @@ pub struct MemberDto {
     pub id: String,
     /// The display name, or what the owner typed while the invitation is open.
     pub name: String,
+    /// For `assignee:` filters. Null while the invitation is open.
+    pub username: Option<String>,
     pub role: RoleDto,
     /// False for an open invitation, which only the owner sees.
     pub joined: bool,

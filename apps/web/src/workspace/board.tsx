@@ -14,7 +14,12 @@ export type BoardLaneLimit = {
   edit?: () => void;
 };
 
-type Groups<T> = { labels: readonly string[]; name: (item: T) => string };
+/** An item is in every group that `of` names, and counts once in its column. */
+type Groups<T> = {
+  field: string;
+  labels: readonly string[];
+  of: (item: T) => readonly string[];
+};
 type Columns<T, Column extends string> = {
   columns: readonly Column[];
   columnOf: (item: T) => Column;
@@ -505,24 +510,25 @@ function SwimlaneBoard<T extends Card, Column extends string>({
   const rows = new Map(groups.labels.map((name) => [name, new Map<Column, T[]>()]));
   const counts = new Map<Column, number>();
   for (const item of items) {
-    const row = rows.get(groups.name(item));
-    if (!row) continue;
     const column = columnOf(item);
-    const cards = row.get(column);
-    if (cards) cards.push(item);
-    else row.set(column, [item]);
+    for (const name of groups.of(item)) {
+      const row = rows.get(name);
+      const cards = row?.get(column);
+      if (cards) cards.push(item);
+      else row?.set(column, [item]);
+    }
     counts.set(column, (counts.get(column) ?? 0) + 1);
   }
 
   return (
     <table
       className="swimlane-board"
-      aria-label="Board by Priority"
+      aria-label={`Board by ${groups.field}`}
       style={{ minWidth: `${columns.length * 12 + 6}rem` }}
     >
       <thead>
         <tr>
-          <th scope="col">Priority</th>
+          <th scope="col">{groups.field}</th>
           {columns.map((column) => {
             const name = label?.(column) ?? column;
             return (

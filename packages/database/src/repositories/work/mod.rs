@@ -123,6 +123,12 @@ impl PgWorkRepository {
         query.push(" AND NOT p.archived");
         let PlanningScope::Selected { projects, goals } = scope else {
             query.push(sql::OPEN_TASKS);
+            if matches!(scope, PlanningScope::Assigned) {
+                query
+                    .push(sql::PLANNING_ASSIGNED)
+                    .push_bind(account)
+                    .push(")");
+            }
             return query;
         };
         query.push(" AND (FALSE");
@@ -812,7 +818,9 @@ impl WorkRepository for PgWorkRepository {
             .await
             .map_err(error)?;
         let order = match scope {
-            PlanningScope::Open | PlanningScope::OwnOpen => sql::OPEN_ORDER,
+            PlanningScope::Open | PlanningScope::Assigned | PlanningScope::OwnOpen => {
+                sql::OPEN_ORDER
+            }
             PlanningScope::Selected { .. } => sql::PLANNING_ORDER,
         };
         let rows = Self::planning_query(Self::PLANNING_COLUMNS, account, scope)

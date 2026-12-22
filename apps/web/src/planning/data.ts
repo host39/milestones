@@ -71,7 +71,7 @@ type PlanningData = {
   goals: GoalDto[];
   projects: ProjectDto[];
   shared: SharedAccess;
-  /** Everyone in the project on screen. */
+  /** Everyone in the project or the compared tasks on screen. */
   members?: MemberDto[];
   selectedProjects?: ProjectDto[];
   tasks: TaskDto[];
@@ -233,7 +233,8 @@ async function load(
   }
   if (comparison) {
     const tasks = await compareTasks(comparison.selection, projects, signal);
-    return { ...directory, tasks, views: [], comparison, override, slice };
+    const members = await compareMembers(comparison.selection, directory, tasks, { owner, signal });
+    return { ...directory, tasks, members, views: [], comparison, override, slice };
   }
   const project = projects.find((item) => item.id === projectId);
   const [views, members] = project
@@ -306,6 +307,34 @@ async function compareTasks(
   )
     throw new PlanningDataError();
   return tasks;
+}
+
+async function compareMembers(
+  { goalIds, projectIds }: TaskSelection,
+  { goals, projects }: Pick<PlanningData, "goals" | "projects">,
+  tasks: TaskDto[],
+  access: { owner: string; signal: AbortSignal }
+) {
+  const known = new Set([...goals, ...projects].map(({ id }) => id));
+  const lists = await Promise.all([
+    ...goalIds.filter((id) => known.has(id)).map((id) => listMembers({ kind: "goal", id }, access)),
+    ...projectIds
+      .filter((id) => known.has(id))
+      .map((id) => listMembers({ kind: "project", id }, access)),
+  ]);
+  const members = new Map<string, MemberDto>();
+  function add(list: MemberDto[]) {
+    for (const member of list) if (member.joined) members.set(member.id, member);
+  }
+  lists.forEach(add);
+  // Someone in a project without its goal is only found through that project.
+  const read = new Set(projectIds);
+  for (const { projectId, assignees } of tasks) {
+    if (read.has(projectId) || assignees.every((id) => members.has(id))) continue;
+    read.add(projectId);
+    add(await listMembers({ kind: "project", id: projectId }, access));
+  }
+  return [...members.values()];
 }
 
 async function loadTasks(

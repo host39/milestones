@@ -59,6 +59,11 @@ impl<S: Send + Sync> FromRequestParts<S> for TokenCaller {
     }
 }
 
+pub struct Person {
+    pub name: String,
+    pub username: String,
+}
+
 /// Finds the other people of a shared goal or project.
 #[derive(Clone)]
 pub struct People(Arc<AuthService>);
@@ -81,6 +86,18 @@ impl People {
         &self,
         accounts: impl IntoIterator<Item = Uuid>,
     ) -> Result<BTreeMap<Uuid, String>, HttpError> {
+        let people = self.known(accounts).await?;
+        Ok(people
+            .into_iter()
+            .map(|(id, person)| (id, person.name))
+            .collect())
+    }
+
+    /// Accounts the caller may already see, without the deleted ones.
+    pub async fn known(
+        &self,
+        accounts: impl IntoIterator<Item = Uuid>,
+    ) -> Result<BTreeMap<Uuid, Person>, HttpError> {
         let mut ids: Vec<Uuid> = accounts.into_iter().collect();
         ids.sort_unstable();
         ids.dedup();
@@ -91,7 +108,13 @@ impl People {
         let users = self.0.users(&ids).await?;
         Ok(users
             .into_iter()
-            .map(|user| (user.id.as_uuid(), user.display_name.as_str().to_owned()))
+            .map(|user| {
+                let person = Person {
+                    name: user.display_name.as_str().to_owned(),
+                    username: user.username.as_str().to_owned(),
+                };
+                (user.id.as_uuid(), person)
+            })
             .collect())
     }
 }

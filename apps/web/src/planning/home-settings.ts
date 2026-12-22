@@ -11,6 +11,7 @@ const schema = z.strictObject({
     .length(sections.length)
     .refine((items) => new Set(items).size === sections.length),
   due: z.enum(ranges),
+  assigned: z.boolean(),
   projects: z.enum(projectScopes),
 });
 export type HomeSettings = z.infer<typeof schema>;
@@ -18,6 +19,7 @@ export type HomeSettings = z.infer<typeof schema>;
 const defaults: HomeSettings = {
   sections: [...sections],
   due: "This Week",
+  assigned: false,
   projects: "In Progress",
 };
 

@@ -64,22 +64,25 @@ async fn members(
     target: Shared,
 ) -> Result<Json<ListResponse<MemberDto>>, HttpError> {
     let members = state.sharing.members(caller.user_id, target).await?;
-    let names = state
+    let people = state
         .people
-        .names(members.iter().map(|member| member.account))
+        .known(members.iter().map(|member| member.account))
         .await?;
     let items = members
         .into_iter()
-        .map(|member| MemberDto {
+        .map(|member| (people.get(&member.account), member))
+        .map(|(person, member)| MemberDto {
             id: member.account.to_string(),
+            username: person
+                .filter(|_| member.invited_as.is_none())
+                .map(|person| person.username.clone()),
             role: role_dto(member.role),
             joined: member.invited_as.is_none(),
             inherited: member.inherited,
             you: member.account == caller.user_id,
             name: member.invited_as.unwrap_or_else(|| {
-                names
-                    .get(&member.account)
-                    .map_or(UNKNOWN, String::as_str)
+                person
+                    .map_or(UNKNOWN, |person| person.name.as_str())
                     .to_owned()
             }),
         })

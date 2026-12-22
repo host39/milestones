@@ -86,7 +86,7 @@ async fn get(
     let Query(query) =
         query.map_err(|_| DomainError::validation("Use a valid filter parameter."))?;
     let today = Offset::UTC.to_datetime(Timestamp::now()).date();
-    let filter = ViewFilter::parse(query.filter.as_deref(), today)?;
+    let filter = ViewFilter::parse(query.filter.as_deref(), today, access.actor)?;
     let (revision, rows) = state
         .views
         .wip_status(access.owner, ids.project_id, ids.view_id, filter)

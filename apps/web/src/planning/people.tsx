@@ -3,11 +3,55 @@ import { listMembers, setAssignees } from "@web/api/sharing";
 import { SectionStatus, useSection } from "@web/planning/task-section";
 import { initials } from "@web/workspace/controls";
 import { useCallback } from "react";
+import { Link } from "react-router-dom";
 
 export type MemberNames = ReadonlyMap<string, string>;
 
-export function memberNames(members: MemberDto[] | undefined): MemberNames {
-  return new Map(members?.map(({ id, name }) => [id, name]));
+/** Everyone who joined. People with the same name are told apart by their username. */
+export function memberNames(members: MemberDto[] = []): MemberNames {
+  const joined = members.filter((member) => member.joined);
+  const count = new Map<string, number>();
+  for (const { name } of joined) count.set(name, (count.get(name) ?? 0) + 1);
+  return new Map(
+    joined.map(({ id, name, username }) => [
+      id,
+      count.get(name) === 1 ? name : `${name} (${username})`,
+    ])
+  );
+}
+
+/** Everything about people stays hidden until someone else joined. */
+export function isShared(members: MemberDto[] = []) {
+  return members.filter((member) => member.joined).length > 1;
+}
+
+const nobody = "Unassigned";
+
+/** Stands for nobody where a person is chosen by account ID. */
+export const unassigned = "none";
+
+/** The filter clause that finds each person's tasks, with its name in menus. */
+export function peopleFilters(members: MemberDto[] = []) {
+  const names = memberNames(members);
+  const people = members.flatMap(({ id, username, you }) => {
+    const name = names.get(id);
+    if (you) return [["assignee:@me", "Me"] as const];
+    if (!name || !username) return [];
+    return [[`assignee:${/[\s,]/.test(username) ? `"${username}"` : username}`, name] as const];
+  });
+  return [...people, ["no:assignee", nobody] as const];
+}
+
+/** One group for each person and one for work nobody has. A task is in the group of everyone on it. */
+export function peopleGroups(names: MemberNames) {
+  return {
+    field: "Assignee",
+    labels: [...names.values(), nobody],
+    of(task: TaskDto) {
+      const people = task.assignees.flatMap((id) => names.get(id) ?? []);
+      return people.length ? people : [nobody];
+    },
+  };
 }
 
 /** Who works on a task, for its row or card. */
@@ -98,5 +142,32 @@ export function AssigneePicker({
         );
       })}
     </fieldset>
+  );
+}
+
+/** Opens who works on what in a goal or project. Hidden until someone else joined. */
+export function WorkloadLink({
+  item: { kind, id },
+  owner,
+  refreshed,
+  expire,
+}: {
+  item: { kind: "goal" | "project"; id: string };
+  owner: string;
+  /** Changes whenever the page reads the workspace again. */
+  refreshed: unknown;
+  expire: () => void;
+}) {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a refresh reads the people again
+  const read = useCallback(
+    (signal: AbortSignal) => listMembers({ kind, id }, { owner, signal }),
+    [kind, id, owner, refreshed]
+  );
+  const { data } = useSection(read, expire);
+  if (!data || data === "failed" || !isShared(data)) return null;
+  return (
+    <Link className="control" to={`/selection?${kind}Ids=${id}&mode=tasks&layout=people`}>
+      Workload
+    </Link>
   );
 }

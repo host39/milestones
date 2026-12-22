@@ -10,12 +10,13 @@ import { type CSSProperties, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 const limit = 20;
-export type OpenTask = Pick<TaskDto, "id" | "projectId" | "title" | "status" | "end">;
+export type OpenTask = Pick<TaskDto, "id" | "projectId" | "title" | "status" | "end"> &
+  Partial<Pick<TaskDto, "assignees">>;
 type Projects = Pick<ProjectDto, "id" | "title" | "archived">[];
 export type OpenTaskAccess<Task extends OpenTask> = {
   /** Keep this stable: a new function reads the page again. */
   load: (
-    page: { offset: number; limit: number },
+    page: { offset: number; limit: number; assigned: boolean },
     signal: AbortSignal
   ) => Promise<ListResponse<Task>>;
   /** Handles a session that ended, and says whether it did. */
@@ -31,6 +32,10 @@ type Props<Task extends OpenTask> = OpenTaskAccess<Task> & {
   colors: ReadonlyMap<string, string | undefined>;
   range: HomeSettings["due"];
   setRange: (range: HomeSettings["due"]) => void;
+  assigned: boolean;
+  setAssigned: (assigned: boolean) => void;
+  /** Whether others share something with this account. */
+  shared: boolean;
 };
 
 type Result<Task> = {
@@ -57,6 +62,9 @@ export function OpenTasks<Task extends OpenTask>({
   colors,
   range,
   setRange,
+  assigned,
+  setAssigned,
+  shared,
   disabled,
   readOnly,
   edit,
@@ -74,7 +82,7 @@ export function OpenTasks<Task extends OpenTask>({
   useEffect(() => {
     if (disabled || !active.size) return;
     const request = new AbortController();
-    void load(query, request.signal).then(
+    void load({ ...query, assigned }, request.signal).then(
       (page) => {
         if (request.signal.aborted) return;
         const last = Math.max(0, Math.ceil(page.total / limit) - 1) * limit;
@@ -87,7 +95,7 @@ export function OpenTasks<Task extends OpenTask>({
       }
     );
     return () => request.abort();
-  }, [active, disabled, ended, load, offset, projects, query]);
+  }, [active, assigned, disabled, ended, load, offset, projects, query]);
 
   const available = result?.projects === projects ? result : undefined;
   const current = available?.query === query ? available : undefined;
@@ -99,6 +107,9 @@ export function OpenTasks<Task extends OpenTask>({
     offset + limit < available.page.total &&
     last !== undefined &&
     within(last.end ?? "", range);
+
+  const withPeople =
+    shared || assigned || available?.page?.items.some((task) => task.assignees?.length);
 
   function rows() {
     if (active.size && !current)
@@ -184,6 +195,19 @@ export function OpenTasks<Task extends OpenTask>({
                 <ChevronRight size={16} />
               </button>
             </>
+          )}
+          {withPeople && (
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={assigned}
+                onChange={(event) => {
+                  setQuery({ limit, offset: 0 });
+                  setAssigned(event.currentTarget.checked);
+                }}
+              />
+              Assigned to Me
+            </label>
           )}
           <RangeSelect
             label="Tasks Due range"

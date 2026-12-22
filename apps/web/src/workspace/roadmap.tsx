@@ -139,25 +139,31 @@ function ProjectSummary({
 
 type RoadmapGrouping<T> = {
   field: string;
-  values: readonly string[];
-  label: (task: T) => string;
+  labels: readonly string[];
+  /** A task has a row in every group named here. */
+  of: (task: T) => readonly string[];
 };
 
 function timelineRows<T extends TimelineTask>(
   tasks: T[],
   grouping?: RoadmapGrouping<T>
-): Array<{ task: T; heading?: never } | { heading: string; task?: never }> {
-  if (!grouping) return tasks.map((task) => ({ task }));
+): Array<
+  { key: string; task: T; heading?: never } | { key?: never; heading: string; task?: never }
+> {
+  if (!grouping) return tasks.map((task) => ({ key: task.id, task }));
   const groups = new Map<string, T[]>();
   for (const task of tasks) {
-    const label = grouping.label(task);
-    const group = groups.get(label);
-    if (group) group.push(task);
-    else groups.set(label, [task]);
+    for (const label of grouping.of(task)) {
+      const group = groups.get(label);
+      if (group) group.push(task);
+      else groups.set(label, [task]);
+    }
   }
-  return grouping.values.flatMap((heading) => {
+  return grouping.labels.flatMap((heading) => {
     const items = groups.get(heading);
-    return items ? [{ heading }, ...items.map((task) => ({ task }))] : [];
+    return items
+      ? [{ heading }, ...items.map((task) => ({ key: `${heading}:${task.id}`, task }))]
+      : [];
   });
 }
 
@@ -541,7 +547,7 @@ export function Roadmap<T extends TimelineTask>({
               const dragging = preview?.id === task.id;
               const inRange = (end > 0 && start < 1) || dragging;
               return (
-                <div className="timeline-row" key={task.id}>
+                <div className="timeline-row" key={entry.key}>
                   {rowLabel(task)}
                   <div className="timeline-track">
                     {showToday && (

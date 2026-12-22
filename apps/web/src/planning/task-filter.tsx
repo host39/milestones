@@ -1,4 +1,6 @@
+import type { MemberDto } from "@milestones/contracts";
 import type { ApiError } from "@web/api/errors";
+import { isShared, peopleFilters } from "@web/planning/people";
 import { ListFilter } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
@@ -7,6 +9,7 @@ type Props = {
   error?: ApiError;
   disabled: boolean;
   apply: (query: string) => void;
+  members?: MemberDto[];
   children?: ReactNode;
 };
 
@@ -39,13 +42,16 @@ const filterExamples = [
   "no:due",
 ];
 
-function filterSuggestions(draft: string) {
+const peopleExamples = ["assignee:@me", "has:assignee", "no:assignee"];
+
+function filterSuggestions(draft: string, members?: MemberDto[]) {
   const token = /(?:^|\s)-?([a-z][\w:@<>=+.-]*)$/i.exec(draft);
   if (!token || (draft.match(/\\.|"/g)?.filter((entry) => entry === '"').length ?? 0) % 2)
     return [];
   const [, suffix] = token;
   const prefix = draft.slice(0, draft.length - suffix.length);
-  return filterExamples
+  const examples = isShared(members) ? [...filterExamples, ...peopleExamples] : filterExamples;
+  return examples
     .filter((example) => example.startsWith(suffix.toLowerCase()) && example !== suffix)
     .map((example) => prefix + example)
     .slice(0, 6);
@@ -68,7 +74,52 @@ function selection(query: string, details: ApiError["details"]) {
   return [chars.slice(0, start).join("").length, chars.slice(0, end).join("").length] as const;
 }
 
-export function TaskFilter({ query, error, disabled, apply, children }: Props) {
+const value = String.raw`\s*(?:"[^"]*"|[^\s",]+)\s*`;
+const clause = new RegExp(String.raw`-?[^\s:,"]+:${value}(?:,${value})*`, "g");
+
+/** Shows the tasks of one person by changing the assignee clause of the filter. */
+function PersonFilter({
+  query,
+  members,
+  disabled,
+  change,
+}: {
+  query: string;
+  members?: MemberDto[];
+  disabled: boolean;
+  change: (query: string) => void;
+}) {
+  const options = peopleFilters(members);
+  const clauses = (query.match(clause) ?? []).map((text) => text.trim());
+  const people = clauses.filter((text) => /^-?(?:assignee:|(?:has|no):assignee$)/i.test(text));
+  const current = people.join(" ");
+  const known = !current || options.some(([filter]) => filter === current);
+  return (
+    <select
+      className="control"
+      aria-label="Assignee"
+      value={current}
+      disabled={disabled}
+      onChange={(event) =>
+        change(
+          [...clauses.filter((text) => !people.includes(text)), event.currentTarget.value]
+            .join(" ")
+            .trim()
+        )
+      }
+    >
+      <option value="">Everyone</option>
+      {options.map(([filter, name]) => (
+        <option key={filter} value={filter}>
+          {name}
+        </option>
+      ))}
+      {!known && <option value={current}>{current}</option>}
+    </select>
+  );
+}
+
+export function TaskFilter({ query, error, disabled, apply, members, children }: Props) {
   const [draft, setDraft] = useState(query);
   const [lastQuery, setLastQuery] = useState(query);
   const input = useRef<HTMLInputElement>(null);
@@ -114,7 +165,7 @@ export function TaskFilter({ query, error, disabled, apply, children }: Props) {
           />
         </label>
         <datalist id={suggestions}>
-          {filterSuggestions(draft).map((value) => (
+          {filterSuggestions(draft, members).map((value) => (
             <option key={value} value={value} />
           ))}
         </datalist>
@@ -132,6 +183,17 @@ export function TaskFilter({ query, error, disabled, apply, children }: Props) {
         >
           Clear
         </button>
+        {isShared(members) && (
+          <PersonFilter
+            query={query}
+            members={members}
+            disabled={disabled}
+            change={(next) => {
+              setDraft(next);
+              apply(next);
+            }}
+          />
+        )}
         {children}
       </form>
       {error && (

@@ -80,7 +80,10 @@ impl Store {
                 self.owner,
                 project,
                 table,
-                ViewFilter::Saved(date(2028, 2, 29)),
+                ViewFilter::Saved {
+                    today: date(2028, 2, 29),
+                    account: Uuid::nil(),
+                },
                 PaginationOptions {
                     limit: 1,
                     offset: 1,
@@ -129,7 +132,7 @@ impl Store {
                 .await
                 .unwrap_err();
             assert_eq!(error.code(), "VALIDATION_ERROR");
-            let filter = ViewFilter::parse(Some(&query), date(2028, 2, 29))?;
+            let filter = ViewFilter::parse(Some(&query), date(2028, 2, 29), Uuid::nil())?;
             let error = self
                 .views
                 .tasks(

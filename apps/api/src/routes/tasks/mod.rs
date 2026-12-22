@@ -113,7 +113,7 @@ async fn list_items(
 ) -> Result<Json<ListResponse<TaskDto>>, HttpError> {
     let Query(filters) =
         query.map_err(|_| DomainError::validation("Enter valid task filters and pagination."))?;
-    let (filter, page) = filters.siblings()?;
+    let (filter, page) = filters.siblings(access.actor)?;
     let page = state
         .work
         .filtered(access.owner, parent, filter, page)

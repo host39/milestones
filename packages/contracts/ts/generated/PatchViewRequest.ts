@@ -10,7 +10,7 @@ import type { ViewLayoutDto } from "./ViewLayoutDto";
  * Moving away from Table clears tableColumns. Set visibleFieldIds separately for custom column visibility.
  * On a Board, select a single-select or iteration field with boardColumnFieldId.
  * Omit it to keep the selection or send null to use Status. Changing layout away from Board clears it.
- * Use boardSwimlane to group a Board by priority or select none. Leaving Board clears grouping.
+ * Use boardSwimlane to group a Board by priority or assignee, or select none. Leaving Board clears grouping.
  * On a Roadmap, select Date fields with roadmapStartFieldId and roadmapEndFieldId.
  * Omit either to keep it or send null to use its built-in date. Leaving Roadmap clears both.
  */

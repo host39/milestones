@@ -22,7 +22,13 @@ import {
 } from "@web/planning/inline-fields";
 import { HostedIterationInsights } from "@web/planning/iteration-insights";
 import { taskPriority, taskStatus } from "@web/planning/lists";
-import { Assignees, type MemberNames, memberNames } from "@web/planning/people";
+import {
+  Assignees,
+  isShared,
+  type MemberNames,
+  memberNames,
+  peopleGroups,
+} from "@web/planning/people";
 import { CustomColumnBoard, ProjectBoard } from "@web/planning/project-board";
 import { ProjectHistory } from "@web/planning/project-history";
 import { ProjectTable, useTableGrouping } from "@web/planning/project-table";
@@ -92,14 +98,18 @@ function timelineRow(row: RoadmapTaskDto, view: ViewDto, dependencies?: string[]
 
 type Row = ReturnType<typeof timelineRow>;
 
-const roadmapGrouping = [
-  { field: "Status", values: Object.values(taskStatus), label: (item: Row) => item.status },
-  {
-    field: "Priority",
-    values: Object.values(taskPriority).reverse(),
-    label: (item: Row) => taskPriority[item.row.task.priority],
-  },
-];
+function roadmapGrouping(names: MemberNames) {
+  const people = peopleGroups(names);
+  return [
+    { field: "Status", labels: Object.values(taskStatus), of: (item: Row) => [item.status] },
+    {
+      field: "Priority",
+      labels: Object.values(taskPriority).reverse(),
+      of: (item: Row) => [taskPriority[item.row.task.priority]],
+    },
+    ...(names.size > 1 ? [{ ...people, of: (item: Row) => people.of(item.row.task) }] : []),
+  ];
+}
 
 function rescheduledDates({ row, view, start, due }: Row) {
   const dates = { start: start || null, end: due || null };
@@ -220,7 +230,13 @@ export function ProjectViews({
         )}
       </nav>
       {view && (
-        <TaskFilter query={filter} error={filterError} apply={applyFilter} disabled={saving}>
+        <TaskFilter
+          query={filter}
+          error={filterError}
+          apply={applyFilter}
+          disabled={saving}
+          members={members}
+        >
           <DisplayMenu slot={setSlot}>
             {configurable && (
               <>
@@ -250,14 +266,14 @@ export function ProjectViews({
           key={view.id}
           view={view}
           filter={override}
-          rowGrouping={grouping.groupBy}
+          rowGrouping={grouping.groupBy === "assignee" ? undefined : grouping.groupBy}
           ready={!disabled && tasks !== undefined && !filterError}
           expire={expire}
         >
           {(summary) => (
             <>
               <div className="table-with-slice">
-                <TableSlice disabled={saving} />
+                <TableSlice disabled={saving} members={members} />
                 <div className="table-with-slice-content">{renderLayout(summary)}</div>
               </div>
               <ProjectHistory
@@ -297,6 +313,7 @@ export function ProjectViews({
         <ViewEditor
           project={project}
           initial={editingView === "new" ? undefined : editingView}
+          shared={isShared(members)}
           canDelete={views.length > 1}
           canMoveEarlier={activeIndex > 0}
           canMoveLater={activeIndex >= 0 && activeIndex < views.length - 1}
@@ -562,7 +579,7 @@ function ProjectLayout(props: LayoutProps) {
           printTitle={view.title}
           tasks={rows}
           allTasks={rows}
-          grouping={roadmapGrouping}
+          grouping={roadmapGrouping(names)}
           disabled={archived}
           busy={disabled}
           open={open}

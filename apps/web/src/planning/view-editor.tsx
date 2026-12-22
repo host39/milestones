@@ -26,6 +26,8 @@ import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "re
 type Props = {
   project: ProjectDto;
   initial?: ViewDto;
+  /** Someone else is in the project, so views can group by assignee. */
+  shared: boolean;
   canDelete: boolean;
   canMoveEarlier: boolean;
   canMoveLater: boolean;
@@ -74,6 +76,14 @@ type ViewDraft = Pick<
 const swimlanes = [
   ["none", "None"],
   ["priority", "Priority"],
+  ["assignee", "Assignee"],
+] as const;
+
+const rowGroupings = [
+  ["none", "None"],
+  ["status", "Status"],
+  ["priority", "Priority"],
+  ["assignee", "Assignee"],
 ] as const;
 
 function viewChanges(view: ViewDto | undefined, draft: ViewDraft, showBoardSettings: boolean) {
@@ -132,6 +142,7 @@ function reviewColumns(view: ViewDto | undefined, latest: ViewDto, draft?: strin
 function useViewEditor({
   project,
   initial,
+  shared,
   canDelete,
   close,
   saved,
@@ -338,6 +349,13 @@ function useViewEditor({
     });
   }
 
+  function offered<Value extends string>(
+    options: readonly (readonly [Value, string])[],
+    current: Value
+  ) {
+    return options.filter(([value]) => value !== "assignee" || value === current || shared);
+  }
+
   return {
     view,
     title,
@@ -347,6 +365,8 @@ function useViewEditor({
     showBoardSettings,
     boardSwimlane,
     setSwimlane,
+    swimlanes: offered(swimlanes, boardSwimlane),
+    rowGroupings: offered(rowGroupings, tableGrouping),
     columnField,
     setColumnField,
     tableGrouping,
@@ -487,15 +507,14 @@ function ViewForm({
             value={editor.tableGrouping}
             disabled={!editable}
             onChange={(event) => {
-              const value = event.currentTarget.value;
-              if (value === "none" || value === "status" || value === "priority") {
-                editor.setTableGrouping(value);
-              }
+              editor.setTableGrouping(editor.rowGroupings[event.currentTarget.selectedIndex][0]);
             }}
           >
-            <option value="none">None</option>
-            <option value="status">Status</option>
-            <option value="priority">Priority</option>
+            {editor.rowGroupings.map(([value, name]) => (
+              <option key={value} value={value}>
+                {name}
+              </option>
+            ))}
           </select>
         </label>
       )}
@@ -566,7 +585,8 @@ function ViewForm({
 }
 
 function BoardSettings({ editor }: { editor: Editor }) {
-  const { fields, columnField, setColumnField, boardSwimlane, setSwimlane, editable } = editor;
+  const { fields, columnField, setColumnField, boardSwimlane, setSwimlane, swimlanes, editable } =
+    editor;
   return (
     <>
       <BoardColumnField

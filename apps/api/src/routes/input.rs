@@ -66,6 +66,7 @@ pub struct Filters {
     /// Date fields use date.<field-uuid>:<=@today+7d with the same comparisons as start and due.
     /// Use has:date.<field-uuid> and no:date.<field-uuid> to test whether a Date field is set.
     /// Label names and project goal titles match exactly, including case.
+    /// Use assignee:<username> or assignee:@me for who works on a task, and no:assignee for nobody.
     /// Quote spaces and commas. Use has:label, no:label, has:goal or no:goal for presence.
     #[param(
         max_length = 2048,
@@ -83,17 +84,20 @@ impl Filters {
         .options()
     }
 
-    pub fn siblings(self) -> DomainResult<(TaskFilter, PaginationOptions)> {
+    pub fn siblings(self, account: Uuid) -> DomainResult<(TaskFilter, PaginationOptions)> {
         let page = self.page()?;
         let filter =
             TaskFilter::parse_at(self.filter.as_deref().unwrap_or_default(), Timestamp::now())?;
-        Ok((filter, page))
+        Ok((filter.seen_by(account), page))
     }
 
-    pub fn resolve(self) -> DomainResult<(ViewFilter, PaginationOptions)> {
+    pub fn resolve(self, account: Uuid) -> DomainResult<(ViewFilter, PaginationOptions)> {
         let page = self.page()?;
         let today = jiff::tz::Offset::UTC.to_datetime(Timestamp::now()).date();
-        Ok((ViewFilter::parse(self.filter.as_deref(), today)?, page))
+        Ok((
+            ViewFilter::parse(self.filter.as_deref(), today, account)?,
+            page,
+        ))
     }
 }
 

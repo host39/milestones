@@ -177,8 +177,14 @@ export async function listTasks(projectId: string, page: Page, signal?: AbortSig
   return decode(response, taskList);
 }
 
-export async function listOpenTasks(owner: string, page: Page, signal: AbortSignal) {
-  const response = await planningResponse(`/v1/planning/open-tasks?${pageQuery(page)}`, { signal });
+export async function listOpenTasks(
+  owner: string,
+  page: Page & { assigned: boolean },
+  signal: AbortSignal
+) {
+  const query = pageQuery(page);
+  if (page.assigned) query.set("assignedToMe", "true");
+  const response = await planningResponse(`/v1/planning/open-tasks?${query}`, { signal });
   const account = response.headers.get("X-Milestones-Owner");
   if (account === null) throw new PlanningDataError();
   if (account !== owner) throw new OwnerMismatch();

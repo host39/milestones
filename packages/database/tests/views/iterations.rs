@@ -85,24 +85,25 @@ async fn iteration_progress_uses_defined_cycles_and_the_full_saved_filter(
             PaginationOptions { limit: 1, offset },
         )
     };
-    let (revision, newest) = read(owner, ViewFilter::parse(None, today)?, 0).await?;
+    let (revision, newest) = read(owner, ViewFilter::parse(None, today, Uuid::nil())?, 0).await?;
     assert_eq!(revision, saved.record().revision());
     assert_eq!(newest.total, 2);
     assert_eq!(newest.items[0].iteration.id, empty);
     assert_eq!((newest.items[0].planned, newest.items[0].done), (0, 0));
-    let (_, saved_only) = read(owner, ViewFilter::parse(None, today)?, 1).await?;
+    let (_, saved_only) = read(owner, ViewFilter::parse(None, today, Uuid::nil())?, 1).await?;
     assert_eq!(saved_only.items[0].iteration.id, current);
     assert_eq!(
         (saved_only.items[0].planned, saved_only.items[0].done),
         (2, 1)
     );
-    let (_, override_all) = read(owner, ViewFilter::parse(Some(""), today)?, 1).await?;
+    let (_, override_all) =
+        read(owner, ViewFilter::parse(Some(""), today, Uuid::nil())?, 1).await?;
     assert_eq!(
         (override_all.items[0].planned, override_all.items[0].done),
         (3, 2)
     );
     assert!(
-        read(other, ViewFilter::parse(None, today)?, 0)
+        read(other, ViewFilter::parse(None, today, Uuid::nil())?, 0)
             .await
             .is_err()
     );

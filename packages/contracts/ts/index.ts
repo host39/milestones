@@ -571,8 +571,8 @@ function orderedDates({ start, end }: { start?: string | null; end?: string | nu
   return !start || !end || start <= end;
 }
 
-const boardSwimlane = z.enum(["none", "priority"]);
-const tableGrouping = z.enum(["none", "status", "priority"]);
+const boardSwimlane = z.enum(["none", "priority", "assignee"]);
+const tableGrouping = z.enum(["none", "status", "priority", "assignee"]);
 export const TABLE_COLUMN_MIN_WIDTH = 88;
 export const TABLE_COLUMN_MAX_WIDTH = 960;
 const tableColumnKey = z.union([
@@ -827,6 +827,7 @@ const role = z.enum(["viewer", "editor", "owner"]);
 export const memberSchema = z.strictObject({
   id: z.uuid(),
   name: z.string(),
+  username: z.string().nullable(),
   role,
   joined: z.boolean(),
   inherited: z.boolean(),

@@ -26,7 +26,15 @@ test("invitations name an account and never hand over ownership", () => {
 });
 
 test("people and invitations expose only their documented fields", () => {
-  const member = { id, name: "Robin", role: "viewer", joined: true, inherited: false, you: false };
+  const member = {
+    id,
+    name: "Robin",
+    username: "robin",
+    role: "viewer",
+    joined: true,
+    inherited: false,
+    you: false,
+  };
   assert.deepEqual(memberSchema.parse(member), member);
   assert.equal(memberSchema.safeParse({ ...member, email: "robin@example.com" }).success, false);
   const invitation = { id, kind: "goal", title: "Garden", owner: "Casey", role: "editor" };

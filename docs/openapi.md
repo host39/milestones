@@ -48,6 +48,8 @@ An owner shares a goal or a project with other accounts on the same server. Shar
 
 `PUT` on a task's or subtask's `/assignees` route replaces the people assigned to it, up to 10 of the project's members. A person who leaves or is removed loses the assignments in that project.
 
+Filters find the people on a task with `assignee:<username>`, `assignee:@me`, `has:assignee` and `no:assignee`. A saved view with `assignee:@me` shows each person their own tasks. A table can be grouped by `assignee` and a board can have a swimlane for each person. `GET /api/v1/planning/open-tasks?assignedToMe=true` lists the open tasks assigned to the caller, or with an open subtask that is.
+
 Home, planning selections and progress include the projects shared with the account. Search, the Assistant, MCP and backups cover only the account's own records. The Android app also lists only the account's own goals and projects; use the browser for shared ones.
 
 ## Attachment Uploads and Previews

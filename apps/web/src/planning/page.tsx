@@ -39,6 +39,7 @@ import { Invitations } from "@web/planning/invitations";
 import { type EditedItem, ItemEditor } from "@web/planning/item-editor";
 import { Goals } from "@web/planning/lists";
 import type { OpenTaskAccess } from "@web/planning/open-tasks";
+import { WorkloadLink } from "@web/planning/people";
 import { ProjectHeader } from "@web/planning/project-header";
 import type { ProjectMove } from "@web/planning/project-overview";
 import { ProjectViews } from "@web/planning/project-views";
@@ -291,7 +292,15 @@ function Page({
   const activeView = views.find((view) => view.id === viewId);
   const role = roleOf((project ?? goal)?.id ?? "");
   const addsTasks = canEdit(role) && !project?.archived;
-  const title = pageTitle({ taskId, comparison, allGoals, item: project ?? goal });
+  const compared = comparison && [
+    ...comparison.selection.goalIds,
+    ...comparison.selection.projectIds,
+  ];
+  const only =
+    compared?.length === 1
+      ? [...goals, ...projects].find(({ id }) => id === compared[0])
+      : undefined;
+  const title = pageTitle({ taskId, comparison, allGoals, item: project ?? goal ?? only });
   const verified = connection.phase === "verified";
   const provider = useProvider(assistant, verified, dialog === "assistant");
   function newTask() {
@@ -412,6 +421,7 @@ function Page({
           projects={projects}
           scope={comparison}
           tasks={activeComparison?.tasks}
+          members={activeComparison?.members}
           selectedProjects={activeComparison?.selectedProjects}
           owner={account.id}
           disabled={disabled}
@@ -496,6 +506,15 @@ function Page({
     return (
       <>
         <PlanningRefresh status={status} refresh={refresh} availability={availability} />
+        {item && (
+          <WorkloadLink
+            key={item.id}
+            item={{ kind: project ? "project" : "goal", id: item.id }}
+            owner={account.id}
+            refreshed={data}
+            expire={expire}
+          />
+        )}
         {item && (
           <ShareAction
             item={{ kind: project ? "project" : "goal", id: item.id, title: item.title }}
@@ -809,7 +828,7 @@ function pageTitle({
   item?: { title: string };
 }) {
   if (taskId) return "Task";
-  if (comparison) return selectionTitle(comparison.selection);
+  if (comparison) return item?.title ?? selectionTitle(comparison.selection);
   if (allGoals) return "Goals";
   return item?.title ?? "Home";
 }

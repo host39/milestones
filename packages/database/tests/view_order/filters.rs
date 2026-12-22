@@ -9,7 +9,7 @@ use crate::common::TestResult;
 use crate::{Plan, Store, movement};
 
 fn parse(query: &str) -> DomainResult<ViewFilter> {
-    ViewFilter::parse(Some(query), date(2028, 2, 29))
+    ViewFilter::parse(Some(query), date(2028, 2, 29), Uuid::nil())
 }
 
 fn setting(source: &str) -> ViewChange {
@@ -343,7 +343,10 @@ impl Store {
                 self.owner,
                 project,
                 table,
-                ViewFilter::Saved(date(2028, 3, 1)),
+                ViewFilter::Saved {
+                    today: date(2028, 3, 1),
+                    account: Uuid::nil(),
+                },
                 PaginationOptions {
                     limit: 1,
                     offset: 1,
