@@ -8,13 +8,13 @@ JAVAC ?= javac
 NATIVE := packages/native
 NATIVE_CHECK_PACKAGES := -p milestones-native -p milestones-dap -p milestones-apk
 
-desktop:
+desktop: wasm
 	pnpm --filter @milestones/web build
 	pnpm --filter @milestones/dap tauri build
 
 # `tauri android init` writes the Android Studio project to `apps/apk/gen/android` the first time;
 # apps/apk/stage.mjs adds the reader to its Java source set before each Tauri build.
-apk: test-reader
+apk: test-reader wasm
 	pnpm --filter @milestones/web build
 	test -d apps/apk/gen/android || pnpm --filter @milestones/apk tauri android init --ci
 	pnpm --filter @milestones/apk tauri android build --debug --apk --target aarch64
@@ -33,7 +33,7 @@ native-check:
 	cargo clippy --manifest-path $(NATIVE)/Cargo.toml $(NATIVE_CHECK_PACKAGES) --all-targets -- -D warnings
 	cargo test --manifest-path $(NATIVE)/Cargo.toml $(NATIVE_CHECK_PACKAGES)
 
-dev-desktop:
+dev-desktop: wasm
 	$(MAKE) --no-print-directory -j 2 dev-web desktop-window
 
 desktop-window:

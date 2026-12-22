@@ -154,6 +154,16 @@ kbd { font: inherit; font-size: 0.68rem; padding: 0.12rem 0.32rem; white-space: 
 .invitations li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.6rem 0.72rem; border: 1px solid var(--ms-line); border-radius: 10px; background: var(--ms-surface); }
 .invitations li + li { margin-top: 0.45rem; }
 .invitations p { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; font-size: 0.81rem; }
+.encryption-notices { margin-bottom: 1rem; padding: 0.6rem 0.72rem; border: 1px solid var(--ms-line); border-radius: 10px; background: var(--ms-surface); font-size: 0.81rem; }
+.encryption-notices li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.key-prompt { display: grid; gap: 0.6rem; flex: 1 1 100%; padding: 0.72rem; border: 1px solid var(--ms-line); border-radius: 10px; overflow-wrap: anywhere; }
+.key-codes { display: grid; gap: 0.5rem; }
+.key-codes dt { color: var(--ms-muted); font-size: 0.75rem; }
+.key-codes dd, .recovery-key { font-family: var(--ms-mono, ui-monospace, monospace); font-size: 0.95rem; overflow-wrap: anywhere; }
+.recovery-key { padding: 0.72rem; border-radius: 8px; background: var(--pill); user-select: all; }
+.key-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.dialog-section, .dialog-form fieldset { display: grid; gap: 0.7rem; }
+.bullet-list { display: grid; gap: 0.2rem; padding-left: 1.1rem; list-style: disc; }
 .assignees { display: inline-flex; flex: none; align-items: center; }
 .assignees .avatar { width: 1.25rem; height: 1.25rem; font-size: 0.55rem; border: 1px solid var(--ms-surface); }
 .assignees .avatar + .avatar { margin-inline-start: -0.1rem; }
@@ -506,6 +516,8 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .auth input, .auth button { min-height: 2.75rem; }
 .auth input { width: 100%; font-size: 1rem; font-weight: 400; border-color: var(--ms-muted); }
 .auth button { font-size: 0.9rem; }
+.auth .check-row { display: flex; font-weight: 400; }
+.auth .check-row input { width: auto; min-height: 0; }
 .auth small { margin-top: -0.6rem; }
 .auth [role="alert"] { color: var(--ms-at-risk); }
 .auth code { border-radius: 0.5rem; background: var(--pill); padding: 0.65rem; }

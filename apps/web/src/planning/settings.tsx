@@ -1,4 +1,6 @@
 import type { UserResponse } from "@rsauth/contracts";
+import { isEncrypted } from "@web/api/browser";
+import { EncryptionSettings } from "@web/encryption/settings";
 import { saveAppearance } from "@web/planning/appearance";
 import { Backup, type BackupAccess } from "@web/planning/backup";
 import { ConnectedApps } from "@web/planning/connected-apps";
@@ -49,9 +51,16 @@ export function Settings({
   backup: BackupAccess;
   close: () => void;
 }) {
-  const [screen, setScreen] = useState<"export" | "import" | "apps">();
+  const [screen, setScreen] = useState<"export" | "import" | "apps" | "encryption">();
   const verified = backup.connection.phase === "verified";
   const back = () => setScreen(undefined);
+  if (screen === "encryption")
+    return (
+      <EncryptionSettings
+        account={{ id: account.id, name: account.displayName, username: account.username }}
+        close={back}
+      />
+    );
   if (screen === "apps")
     return (
       <ConnectedApps
@@ -77,6 +86,11 @@ export function Settings({
         {verified && <AccountDetails account={account} />}
         <Appearance data={appearance} save={setAppearance} />
         {verified && (
+          <button type="button" className="control" onClick={() => setScreen("encryption")}>
+            Encryption
+          </button>
+        )}
+        {verified && !isEncrypted() && (
           <>
             <button type="button" className="control" onClick={() => setScreen("apps")}>
               Connected AI Apps

@@ -45,6 +45,7 @@ Logos, icons, colours and social images are in [`docs/brand`](docs/brand/README.
 - Node.js 22 (see `.nvmrc`) and pnpm 10
 - Docker (for the local Postgres database)
 - Make (optional, recommended)
+- The `wasm32-unknown-unknown` target and the `wasm-bindgen` CLI (`make tools` installs both once)
 - OpenSSL (for the local HTTPS web server)
 - Optional: [`watchexec`](https://github.com/watchexec/watchexec) (`cargo install --locked watchexec-cli`) to restart the API on change
 
@@ -53,6 +54,7 @@ Logos, icons, colours and social images are in [`docs/brand`](docs/brand/README.
 ## Quick Start
 
 ```bash
+make tools          # once: the Rust target and CLI for WebAssembly
 make setup          # install, create local env files, start Postgres, migrate + seed
 make dev            # Postgres, API on :3000 + web at https://localhost:4000
 ```
@@ -79,6 +81,8 @@ For Android, follow the [debug APK and device setup](./apps/apk/README.md) to ru
 | `make install` | Install pnpm and Cargo dependencies |
 | `make update` | Update dependencies within semver ranges |
 | `make update-latest` | Update pnpm dependencies to latest stable; bump Cargo versions in `Cargo.toml` by hand |
+| `make tools` | Install the Rust target and the CLI that build the web app’s WebAssembly |
+| `make wasm` | Build the engine of encrypted accounts for the web app, after a change to the Rust code it uses |
 | `make setup` | Install, create local env files, start DB, migrate, seed |
 | `make api-env` | Create the local API env file with fresh authentication secrets |
 | `make dev` | Start Postgres, then run API + web in parallel |
@@ -121,6 +125,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | `packages/planning` | `milestones-planning` | Planning routes over the core services, for the server and for a device with an encrypted account ([ADR-006](./docs/adr/006-end-to-end-encryption.md)) |
 | `packages/client` | `milestones-client` | An unlocked encrypted account: keys, synchronization, sharing, files, and turning encryption on and off ([ADR-006](./docs/adr/006-end-to-end-encryption.md)) |
 | `packages/device` | `milestones-device` | The records of an unlocked encrypted account in memory, behind the same ports as the database ([ADR-006](./docs/adr/006-end-to-end-encryption.md)) |
+| `packages/wasm` | `milestones-wasm` + `@milestones/wasm` | `packages/client` as WebAssembly, for the web app. `make wasm` builds it |
 | `packages/tools` | `milestones-tools` | MCP tools, resources and prompts on core services |
 | `packages/contracts` | `milestones-contracts` + `@milestones/contracts` | Shared DTOs: OpenAPI schemas, TypeScript bindings, Zod schemas |
 
@@ -148,6 +153,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 - **Migrations and seed**: [docs/adr/002-database-migrations-and-seed.md](./docs/adr/002-database-migrations-and-seed.md)
 - **Authentication**: [docs/adr/005-authentication-with-rsauth.md](./docs/adr/005-authentication-with-rsauth.md) (use rsauth, never hand-rolled auth)
 - **Environment variables**: [docs/env.md](./docs/env.md)
+- **End-to-end encryption**: [docs/encryption.md](./docs/encryption.md)
 - **OpenAPI / Swagger**: [docs/openapi.md](./docs/openapi.md)
 - **Deployment**: [homelab Docker Compose with PostgreSQL](./docs/deployment-container.md)
 - **Claude Code**: [CLAUDE.md](./CLAUDE.md)

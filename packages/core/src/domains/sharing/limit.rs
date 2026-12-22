@@ -3,18 +3,19 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
+use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
 use crate::{DomainError, DomainResult};
 
 pub const INVITE_LIMITED: &str = "INVITE_RATE_LIMITED";
 const LOOKUPS: u32 = 20;
-const WINDOW: Duration = Duration::from_secs(10 * 60);
+const WINDOW: SignedDuration = SignedDuration::from_mins(10);
 
 struct Window {
-    start: Instant,
+    // Browsers have no `std::time::Instant`, and this runs on the devices of encrypted accounts.
+    start: Timestamp,
     used: u32,
 }
 
@@ -24,7 +25,7 @@ pub struct InviteLimit(Mutex<HashMap<Uuid, Window>>);
 
 impl InviteLimit {
     /// Counts one lookup of `caller` at `now`, or refuses it.
-    pub fn count(&self, caller: Uuid, now: Instant) -> DomainResult<()> {
+    pub fn count(&self, caller: Uuid, now: Timestamp) -> DomainResult<()> {
         let mut windows = self
             .0
             .lock()
@@ -35,7 +36,7 @@ impl InviteLimit {
             used: 0,
         });
         if window.used == LOOKUPS {
-            let wait = WINDOW.saturating_sub(now.duration_since(window.start));
+            let wait = WINDOW - now.duration_since(window.start);
             return Err(DomainError::business_rule(
                 "You have invited many people in a short time. Try again in a few minutes.",
                 INVITE_LIMITED,
@@ -55,7 +56,7 @@ mod tests {
     fn refuses_a_caller_past_the_limit_until_the_window_ends() {
         let limit = InviteLimit::default();
         let (caller, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
-        let start = Instant::now();
+        let start = Timestamp::now();
         for _ in 0..LOOKUPS {
             limit.count(caller, start).expect("within the limit");
         }

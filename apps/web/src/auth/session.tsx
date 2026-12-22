@@ -3,6 +3,8 @@ import { messages } from "@web/auth/messages";
 import { SignIn } from "@web/auth/sign-in";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
+import { forget, lock } from "@web/encryption/client";
+import { Gate } from "@web/encryption/gate";
 import type { PlanningConnection } from "@web/planning/data";
 import { claimHome, type HomeLease, observeHomeEpoch, purgeHome } from "@web/planning/home-cache";
 import { LogOut } from "lucide-react";
@@ -50,6 +52,7 @@ export function Session() {
     setLease(next);
   }, []);
   const clearHome = useCallback(() => {
+    lock();
     changeLease();
     void purgeHome();
   }, [changeLease]);
@@ -191,12 +194,14 @@ export function Session() {
   }
 
   async function signOut() {
+    const owner = state.kind === "account" ? state.user.id : undefined;
     revision.current++;
     clearHome();
     setLeaving(true);
     setError(false);
     try {
       await logout();
+      if (owner) await forget(owner);
       changed("logout");
     } catch {
       await refresh();
@@ -209,17 +214,21 @@ export function Session() {
   if (state.kind === "account" && !state.user.pending && !state.user.disabled && !leaving) {
     const { id, displayName, username, email } = state.user;
     return (
-      <Planning
-        key={id}
-        account={{ id, displayName, username, email }}
-        connection={connection}
-        getConnection={getConnection}
-        signOut={signOut}
-        logoutFailed={error}
-        lease={lease?.owner === id ? lease : undefined}
-        recheck={recheck}
-        recheckStream={recheckStream}
-      />
+      <Gate key={id} account={{ id, name: displayName, username }} signOut={() => void signOut()}>
+        {(encrypted) => (
+          <Planning
+            key={String(encrypted)}
+            account={{ id, displayName, username, email }}
+            connection={connection}
+            getConnection={getConnection}
+            signOut={signOut}
+            logoutFailed={error}
+            lease={!encrypted && lease?.owner === id ? lease : undefined}
+            recheck={recheck}
+            recheckStream={recheckStream}
+          />
+        )}
+      </Gate>
     );
   }
 

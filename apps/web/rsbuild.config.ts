@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 import { defineConfig, type RsbuildConfig, type RsbuildPlugin } from "@rsbuild/core";
 import { pluginReact } from "@rsbuild/plugin-react";
 
@@ -56,6 +57,25 @@ function publicShell(): RsbuildPlugin {
   };
 }
 
+/** The server sends the module of encrypted accounts compressed, which saves most of its size. */
+function compressedModules(): RsbuildPlugin {
+  return {
+    name: "milestones-compressed-modules",
+    setup(api) {
+      api.processAssets(
+        { stage: "report", targets: ["web"] },
+        ({ assets, compilation, sources }) => {
+          for (const name of Object.keys(assets).filter((name) => name.endsWith(".wasm")))
+            compilation.emitAsset(
+              `${name}.gz`,
+              new sources.RawSource(gzipSync(assets[name].buffer(), { level: 9 }))
+            );
+        }
+      );
+    },
+  };
+}
+
 function httpsServer(): RsbuildConfig["server"] {
   const pem = readFileSync(path.join(import.meta.dirname, ".run/localhost.pem"));
   return {
@@ -76,7 +96,11 @@ function httpsServer(): RsbuildConfig["server"] {
 }
 
 export default defineConfig(({ command }) => ({
-  plugins: [pluginReact(), command === "build" && publicShell()],
+  plugins: [
+    pluginReact(),
+    command === "build" && publicShell(),
+    command === "build" && compressedModules(),
+  ],
   html: {
     title: "Milestones",
     template: "./src/index.html",

@@ -1,0 +1,207 @@
+import { isEncrypted } from "@web/api/browser";
+import { ApiError } from "@web/api/errors";
+import { call, type KeyCheck, type Problem } from "@web/encryption/client";
+import { explain } from "@web/encryption/ways";
+import { type SubmitEvent, useCallback, useEffect, useState } from "react";
+import { z } from "zod";
+
+const keyDetails = z.object({
+  key: z.object({
+    account: z.uuid(),
+    code: z.string(),
+    own: z.string(),
+    standing: z.enum(["new", "changed", "accepted", "verified"]),
+  }),
+});
+
+function keyOf(error: unknown): KeyCheck | undefined {
+  if (!(error instanceof ApiError) || !["KEY_NEW", "KEY_CHANGED"].includes(error.code ?? ""))
+    return;
+  return keyDetails.safeParse(error.details).data?.key;
+}
+
+/** Nothing to say about a key that `KeyPrompt` shows already. */
+export function explainKey(error: unknown) {
+  return keyOf(error) && "";
+}
+
+type Operation = (signal: AbortSignal) => Promise<unknown>;
+type Prompt = {
+  check: KeyCheck;
+  name: string;
+  accept: (verified: boolean) => void;
+  cancel: () => void;
+};
+
+/** Repeats a change of who can read something after the person accepted the other one's key. */
+export function useKeyCheck(change: (operation: Operation) => Promise<boolean>) {
+  const [pending, setPending] = useState<Prompt>();
+  async function run(name: string, operation: Operation, done?: () => void) {
+    setPending(undefined);
+    const saved = await change(async (signal) => {
+      try {
+        await operation(signal);
+      } catch (error) {
+        const check = keyOf(error);
+        if (check)
+          setPending({
+            check,
+            name,
+            accept: (verified) =>
+              void run(
+                name,
+                async (signal) => {
+                  await call("acceptKey", check.account, check.code, verified);
+                  await operation(signal);
+                },
+                done
+              ),
+            cancel: () => setPending(undefined),
+          });
+        throw error;
+      }
+    });
+    if (saved) done?.();
+    return saved;
+  }
+  return { pending, run };
+}
+
+export function KeyPrompt({ check, name, accept, cancel, busy }: Prompt & { busy: boolean }) {
+  function submit(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    accept(new FormData(event.currentTarget).has("verified"));
+  }
+  return (
+    <form className="key-prompt" onSubmit={submit}>
+      <strong dir="auto">Check the Key of {name}</strong>
+      <p>
+        {check.standing === "changed"
+          ? "This key is new. That happens when somebody replaces their key, and also when somebody else pretends to be them. Compare the codes before you go on."
+          : "Compare the codes in person or on a call. If they match, only the two of you can read what you share."}
+      </p>
+      <dl className="key-codes">
+        <div>
+          <dt>Their Code</dt>
+          <dd>{check.code}</dd>
+        </div>
+        <div>
+          <dt>Your Code</dt>
+          <dd>{check.own}</dd>
+        </div>
+      </dl>
+      <label className="check-row">
+        <input type="checkbox" name="verified" required={check.standing === "changed"} />
+        We Compared the Codes
+      </label>
+      <div className="key-actions">
+        <button type="submit" className="primary" disabled={busy}>
+          Accept Key
+        </button>
+        <button type="button" className="control" disabled={busy} onClick={cancel}>
+          Not Now
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function describe({ code, count, name, target }: Problem) {
+  const place = target ? `a shared ${target.kind}` : "your data";
+  switch (code) {
+    case "UNREADABLE":
+      return `${count === 1 ? "1 record" : `${count} records`} in ${place} can’t be opened with your key`;
+    case "CLOSED":
+      return `The key of ${place} from ${name} can’t be trusted, so it stays closed`;
+    case "KEY_MISSING":
+      return `${name} can’t open ${place} until they turn on encryption`;
+    case "KEY_NEW":
+      return `Sharing with ${name} waits until you check their key`;
+    case "KEY_CHANGED":
+      return `The key of ${name} changed. Check it to go on sharing with them`;
+    case "UNFINISHED":
+      return "A change to who can read something isn’t finished yet. Refresh to try again";
+  }
+}
+
+/** What needs the person's attention in an encrypted account. */
+export function EncryptionNotices({
+  refreshed,
+  changed,
+}: {
+  refreshed: unknown;
+  changed: () => void;
+}) {
+  const [problems, setProblems] = useState<Problem[]>([]);
+  const [open, setOpen] = useState<{ check: KeyCheck; name: string }>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const read = useCallback(async () => {
+    const found = isEncrypted() ? await call("problems").catch(() => []) : [];
+    // One person can wait in several places.
+    setProblems([...new Map(found.map((problem) => [describe(problem), problem])).values()]);
+  }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a refresh asks again
+  useEffect(() => void read(), [read, refreshed]);
+
+  async function attempt(work: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try {
+      await work();
+    } catch (failure) {
+      setError(explain(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function show(account: string, name: string) {
+    void attempt(async () => {
+      const check = await call("keyOf", account);
+      if (check) setOpen({ check, name });
+    });
+  }
+
+  if (!problems.length) return null;
+  return (
+    <section className="encryption-notices" aria-label="Encryption">
+      <ul>
+        {problems.map((problem) => {
+          const { account, code, name } = problem;
+          return (
+            <li key={describe(problem)}>
+              <p>{describe(problem)}</p>
+              {account && name && (code === "KEY_NEW" || code === "KEY_CHANGED") && (
+                <button
+                  type="button"
+                  className="control"
+                  disabled={busy}
+                  onClick={() => show(account, name)}
+                >
+                  Check Key
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {error && <p role="alert">{error}</p>}
+      {open && (
+        <KeyPrompt
+          {...open}
+          busy={busy}
+          cancel={() => setOpen(undefined)}
+          accept={(verified) =>
+            void attempt(async () => {
+              const { account, code } = open.check;
+              await call("acceptKey", account, code, verified);
+              setOpen(undefined);
+              await read();
+              changed();
+            })
+          }
+        />
+      )}
+    </section>
+  );
+}

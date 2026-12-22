@@ -265,9 +265,11 @@ impl State {
             Ok(group) => group,
             Err(Fault::Offline) => return Err(Fault::Offline),
             Err(Fault::Vault(error)) => {
-                let (target, owner) = (invitation.target, invitation.owner.id);
-                self.closed
-                    .push(Problem::closed(Some(target), owner, &error));
+                self.closed.push(Problem::closed(
+                    Some(invitation.target),
+                    &invitation.owner,
+                    &error,
+                ));
                 return Ok(None);
             }
             Err(_) => return Ok(None),
@@ -309,11 +311,8 @@ impl State {
             match opened {
                 Ok(group) => held.group = Some(group),
                 Err(Fault::Vault(error)) => {
-                    self.closed.push(Problem::closed(
-                        held.info.target,
-                        held.info.owner.id,
-                        &error,
-                    ));
+                    self.closed
+                        .push(Problem::closed(held.info.target, &held.info.owner, &error));
                 }
                 // The owner's device has yet to give this account the key.
                 Err(fault) if fault.is_missing() => {}

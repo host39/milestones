@@ -5,15 +5,19 @@ export type Command =
   | { kind: "finish"; response: string }
   | { kind: "rekey" };
 
-export type Reply = { kind: "message"; value: string } | { kind: "invalid" | "failed" };
+export type Reply =
+  { kind: "message"; value: string; exportKey?: string } | { kind: "invalid" | "failed" };
 
-// Each operation has a dedicated worker. Only protocol messages leave it, never export keys.
+// Each operation has a dedicated worker. Protocol messages leave it, and the export key of a
+// sign-in, which can unlock an encrypted account.
 let password: string;
+let exportKey: string | undefined;
 let finish: ((response: string) => string | undefined) | undefined;
 
 async function handle(command: Command) {
   await ready;
   if (command.kind === "finish") {
+    exportKey = undefined;
     const value = finish?.(command.response);
     finish = undefined;
     return value;
@@ -21,8 +25,11 @@ async function handle(command: Command) {
   if (command.kind !== "rekey") password = command.password;
   if (command.kind === "login") {
     const { clientLoginState, startLoginRequest } = client.startLogin({ password });
-    finish = (loginResponse) =>
-      client.finishLogin({ password, clientLoginState, loginResponse })?.finishLoginRequest;
+    finish = (loginResponse) => {
+      const result = client.finishLogin({ password, clientLoginState, loginResponse });
+      exportKey = result?.exportKey;
+      return result?.finishLoginRequest;
+    };
     return startLoginRequest;
   }
   const { clientRegistrationState, registrationRequest } = client.startRegistration({ password });
@@ -36,7 +43,7 @@ globalThis.addEventListener("message", async (event: MessageEvent<Command>) => {
   try {
     const value = await handle(event.data);
     globalThis.postMessage(
-      (value ? { kind: "message", value } : { kind: "invalid" }) satisfies Reply
+      (value ? { kind: "message", value, exportKey } : { kind: "invalid" }) satisfies Reply
     );
   } catch {
     globalThis.postMessage({ kind: "failed" } satisfies Reply);

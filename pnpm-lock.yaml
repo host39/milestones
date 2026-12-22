@@ -80,6 +80,9 @@ importers:
       '@milestones/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@milestones/wasm':
+        specifier: workspace:*
+        version: link:../../packages/wasm
       '@rsauth/contracts':
         specifier: github:atb00ker/rsauth#d78d451cf807796c44a1da7caabfcf9ea456835b&path:packages/contracts
         version: https://codeload.github.com/atb00ker/rsauth/tar.gz/d78d451cf807796c44a1da7caabfcf9ea456835b#path:packages/contracts(zod@4.6.7)
@@ -147,6 +150,15 @@ importers:
       zod:
         specifier: ^4.6.7
         version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+
+  packages/wasm:
     devDependencies:
       '@types/node':
         specifier: 'catalog:'

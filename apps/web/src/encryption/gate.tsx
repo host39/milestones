@@ -1,0 +1,270 @@
+import { onEncrypted } from "@web/api/browser";
+import { messages } from "@web/auth/messages";
+import { takeExportKey } from "@web/auth/password";
+import { PageTitle } from "@web/components/Layout/PageTitle";
+import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
+import {
+  type Account,
+  call,
+  forgetEpoch,
+  isSwitching,
+  isUnlocked,
+  readStatus,
+  readVault,
+  seenEpoch,
+  unlock,
+  type Vault,
+  whenSwitched,
+} from "@web/encryption/client";
+import { askSecurityKey, hasSecurityKeys } from "@web/encryption/security-key";
+import { explain, type TypedKind, typedSecret, WayField, wayNames } from "@web/encryption/ways";
+import { KeyRound, LogOut } from "lucide-react";
+import { type ReactNode, type SubmitEvent, useCallback, useEffect, useState } from "react";
+
+const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
+
+type State =
+  | { kind: "open"; encrypted: boolean }
+  | { kind: "asking" }
+  | { kind: "locked"; vault: Vault }
+  /** This browser saw the account encrypted, and the server says that it is not. */
+  | { kind: "off" }
+  | { kind: "failed"; message: string };
+
+type Props = {
+  account: Account;
+  signOut: () => void;
+  children: (encrypted: boolean) => ReactNode;
+};
+
+function start(account: Account): State {
+  if (isUnlocked(account.id)) return { kind: "open", encrypted: true };
+  if (seenEpoch(account.id)) return { kind: "asking" };
+  // The server refuses the first request of an encrypted account, see `onEncrypted`.
+  return { kind: "open", encrypted: false };
+}
+
+/** Opens the vault with what is at hand: the kept keys, or the password of this sign-in. */
+async function openAlone(account: Account, vault: Vault) {
+  const exportKey = takeExportKey(account.username);
+  try {
+    if (await unlock(account, vault)) return true;
+  } catch {
+    // The kept keys are of a key that was replaced.
+  }
+  if (!exportKey || !vault.slots.some(({ kind }) => kind === "password")) return false;
+  try {
+    return Boolean(await unlock(account, vault, { kind: "password", exportKey }));
+  } catch {
+    return false;
+  }
+}
+
+async function ask(account: Account): Promise<State> {
+  try {
+    const { encrypted } = await readStatus(account.id);
+    if (!encrypted)
+      return seenEpoch(account.id) ? { kind: "off" } : { kind: "open", encrypted: false };
+    const vault = await readVault();
+    if (!vault) throw new Error();
+    if (await openAlone(account, vault)) return { kind: "open", encrypted: true };
+    return { kind: "locked", vault };
+  } catch (error) {
+    return { kind: "failed", message: explain(error) };
+  }
+}
+
+/** Shows an encrypted account only while it is unlocked. */
+export function Gate({ account, signOut, children }: Props) {
+  const { id, name, username } = account;
+  const [state, setState] = useState(() => start(account));
+  const [round, setRound] = useState(0);
+  const again = useCallback(() => {
+    setState({ kind: "asking" });
+    setRound((round) => round + 1);
+  }, []);
+  const asking = state.kind === "asking";
+
+  useEffect(() => {
+    onEncrypted(() => {
+      if (!isSwitching()) again();
+    });
+    whenSwitched(() => {
+      if (isUnlocked(id)) setState({ kind: "open", encrypted: true });
+      else again();
+    });
+    return () => {
+      onEncrypted(undefined);
+      whenSwitched(undefined);
+    };
+  }, [again, id]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `round` asks again
+  useEffect(() => {
+    if (!asking) return;
+    let active = true;
+    void ask({ id, name, username }).then((next) => {
+      if (active) setState(next);
+    });
+    return () => {
+      active = false;
+    };
+  }, [asking, round, id, name, username]);
+
+  if (state.kind === "open") return children(state.encrypted);
+  if (state.kind === "asking") return <DefaultLoading label="Unlocking your data…" />;
+  return (
+    <main className="auth">
+      <div className="auth-panel">
+        <div className="wordmark">
+          <img src={logo} alt="" />
+          Milestones
+        </div>
+        {state.kind === "locked" && (
+          <Unlock
+            account={account}
+            vault={state.vault}
+            opened={() => setState({ kind: "open", encrypted: true })}
+          />
+        )}
+        {state.kind === "off" && (
+          <>
+            <PageTitle page="Encryption Is Off" />
+            <h1>Encryption Is Off</h1>
+            <p>
+              Your data was encrypted when you last used this browser, and the server now says that
+              it isn’t. Continue only if you turned encryption off yourself. Everything you add
+              after that can be read by the server.
+            </p>
+            <button
+              type="button"
+              className="control"
+              onClick={() => {
+                forgetEpoch(id);
+                setState({ kind: "open", encrypted: false });
+              }}
+            >
+              I Turned It Off
+            </button>
+          </>
+        )}
+        {state.kind === "failed" && (
+          <>
+            <PageTitle page="Unlock Your Data" />
+            <p role="alert">{state.message}</p>
+            <button type="button" className="control" onClick={again}>
+              {messages.retry}
+            </button>
+          </>
+        )}
+        <button type="button" className="text-button" onClick={signOut}>
+          <LogOut size={16} aria-hidden /> {messages.signOut}
+        </button>
+      </div>
+    </main>
+  );
+}
+
+const typedKinds: TypedKind[] = ["password", "passphrase", "recovery_key"];
+
+/** Asks for one of the vault's ways to unlock. */
+export function UnlockForm({
+  account,
+  vault,
+  opened,
+  children,
+}: {
+  account: Account;
+  vault: Vault;
+  opened: () => void | Promise<void>;
+  children?: ReactNode;
+}) {
+  const usable = (kind: string) => vault.slots.some((slot) => slot.kind === kind && !slot.stale);
+  const typed = typedKinds.filter(usable);
+  const [kind, setKind] = useState(typed[0] ?? "recovery_key");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function open(secret: () => ReturnType<typeof typedSecret>, stay: boolean) {
+    setBusy(true);
+    setError("");
+    try {
+      await unlock(account, vault, await secret());
+      if (stay) await call("stay", true);
+      await opened();
+    } catch (failure) {
+      setError(explain(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function submit(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const text = String(fields.get("secret"));
+    void open(() => typedSecret(account, kind, text), fields.has("stay"));
+  }
+
+  return (
+    <form method="post" onSubmit={submit}>
+      <fieldset disabled={busy}>
+        <WayField kind={kind} autoFocus />
+        {children}
+        {error && <p role="alert">{error}</p>}
+        <button type="submit" className="primary">
+          {busy ? "Unlocking…" : "Unlock"}
+        </button>
+        {usable("security_key") && hasSecurityKeys() && (
+          <button
+            type="button"
+            className="control"
+            onClick={(event) => {
+              const fields = new FormData(event.currentTarget.form ?? undefined);
+              void open(
+                async () => ({
+                  kind: "security_key",
+                  credential: await askSecurityKey(vault),
+                }),
+                fields.has("stay")
+              );
+            }}
+          >
+            <KeyRound size={16} aria-hidden /> Use a Security Key
+          </button>
+        )}
+        {typed
+          .filter((other) => other !== kind)
+          .map((other) => (
+            <button
+              key={other}
+              type="button"
+              className="text-button"
+              onClick={() => {
+                setKind(other);
+                setError("");
+              }}
+            >
+              Use Your {wayNames[other]}
+            </button>
+          ))}
+      </fieldset>
+    </form>
+  );
+}
+
+function Unlock(props: { account: Account; vault: Vault; opened: () => void }) {
+  return (
+    <>
+      <PageTitle page="Unlock Your Data" />
+      <h1>Unlock Your Data</h1>
+      <p>Your data is encrypted. The server can’t open it for you.</p>
+      <UnlockForm {...props}>
+        <label className="check-row">
+          <input type="checkbox" name="stay" />
+          Stay Unlocked in This Browser
+        </label>
+      </UnlockForm>
+    </>
+  );
+}

@@ -4,16 +4,33 @@
 #   docker build -f apps/api/Dockerfile -t milestones-api .
 # See docs/deployment-container.md.
 
+FROM rust:1.100.1-alpine@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0 AS wasm
+WORKDIR /app
+
+COPY .cargo/ .cargo/
+COPY Cargo.toml Cargo.lock ./
+RUN rustup target add wasm32-unknown-unknown \
+    && cargo install --locked wasm-bindgen-cli \
+        --version "$(sed -n 's/^wasm-bindgen = "=\(.*\)"/\1/p' Cargo.toml)"
+COPY apps/api/ apps/api/
+COPY packages/ packages/
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/app/target \
+    sh packages/wasm/scripts/build.sh
+
 FROM node:22.23.1-bookworm@sha256:5647be709086c696ff32edaaf1c70cd26d1da6ab2b39c32f3c7b4c4a31957e37 AS web
 WORKDIR /app
 
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
-COPY --parents apps/*/package.json packages/contracts/package.json ./
+COPY --parents apps/*/package.json packages/contracts/package.json packages/wasm/package.json ./
 RUN corepack enable \
     && pnpm --filter '@milestones/web...' install --frozen-lockfile --ignore-scripts
 
 COPY apps/web/ apps/web/
 COPY packages/contracts/ts/ packages/contracts/ts/
+COPY packages/wasm/ts/ packages/wasm/ts/
+COPY --from=wasm /app/packages/wasm/pkg/ packages/wasm/pkg/
 COPY docs/brand/ docs/brand/
 COPY tsconfig.json ./
 RUN umask 022 && PUBLIC_API_URL= pnpm --filter @milestones/web build

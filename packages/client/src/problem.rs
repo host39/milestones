@@ -1,4 +1,4 @@
-use milestones_contracts::sealed::{SpaceDto, SpaceTargetDto};
+use milestones_contracts::sealed::{PersonDto, SpaceDto, SpaceTargetDto};
 use rsauth::vault::VaultError;
 use uuid::Uuid;
 
@@ -13,6 +13,8 @@ pub struct Problem {
     pub code: &'static str,
     pub target: Option<SpaceTargetDto>,
     pub account: Option<Uuid>,
+    /// The name of the account.
+    pub name: Option<String>,
     pub count: usize,
 }
 
@@ -22,12 +24,17 @@ impl Problem {
             code: "UNREADABLE",
             target: space.target,
             account: None,
+            name: None,
             count,
         }
     }
 
-    pub(crate) fn closed(target: Option<SpaceTargetDto>, owner: Uuid, error: &VaultError) -> Self {
-        tracing::warn!(user_id = %owner, %error, "client.space.closed");
+    pub(crate) fn closed(
+        target: Option<SpaceTargetDto>,
+        owner: &PersonDto,
+        error: &VaultError,
+    ) -> Self {
+        tracing::warn!(user_id = %owner.id, %error, "client.space.closed");
         let code = match error {
             VaultError::Untrusted(_) => "KEY_NEW",
             VaultError::KeyChanged(_) => "KEY_CHANGED",
@@ -36,16 +43,18 @@ impl Problem {
         Self {
             code,
             target,
-            account: Some(owner),
+            account: Some(owner.id),
+            name: Some(owner.name.clone()),
             count: 1,
         }
     }
 
-    pub(crate) fn person(code: &'static str, target: SpaceTargetDto, account: Uuid) -> Self {
+    pub(crate) fn person(code: &'static str, target: SpaceTargetDto, person: &PersonDto) -> Self {
         Self {
             code,
             target: Some(target),
-            account: Some(account),
+            account: Some(person.id),
+            name: Some(person.name.clone()),
             count: 1,
         }
     }
@@ -55,6 +64,7 @@ impl Problem {
             code: "UNFINISHED",
             target: None,
             account: None,
+            name: None,
             count: 1,
         }
     }
