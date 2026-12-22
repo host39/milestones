@@ -41,6 +41,8 @@ Open the public origin and enter `AUTH_SETUP_TOKEN` from the private file when p
 
 `GET /health` checks the process. `GET /health/ready` also checks PostgreSQL and returns HTTP 503 during a database outage. See [Environment Variables](./env.md) for the host port, upload limit and account quota.
 
+The server closes a connection that has not sent its request headers within 10 seconds, holds at most 1,024 connections at once, and answers `408` when an ordinary API request takes longer than 30 seconds. Uploads, imports and model replies keep their own limits. Keep the proxy's timeouts at least as long.
+
 ## Browser Sign-In With Authelia
 
 Create the first Milestones administrator before enabling provider sign-in. Add these settings to the same Compose environment file and recreate the API container.
