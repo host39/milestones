@@ -29,13 +29,14 @@ use milestones_database::repositories::{
     PgSearchRepository, PgTaskiesPull, PgViewRepository, PgWorkRepository,
 };
 use milestones_middleware::{
-    BrowserAuth, CorsOptions, browser_only_forward, browser_session, cors, not_found, request_id,
-    request_logger,
+    BrowserAuth, Connections, CorsOptions, browser_only_forward, browser_session, cors, not_found,
+    request_id, request_logger,
 };
 use rsauth::RsAuth;
 use tokio::sync::watch;
 
 pub use crate::config::{AppConfig, AppState};
+use crate::routes::mcp::oauth;
 
 #[derive(Clone, Copy)]
 struct BrowserRequest;
@@ -164,7 +165,17 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         app = app.nest("/web", logged(web));
     }
     if auth.access_tokens().is_some() {
-        app = app.merge(logged(routes::mcp::router(&auth)));
+        let mut mcp = routes::mcp::router(&auth);
+        let web_origin = state.config.web_origin.clone();
+        if let Some(connections) = web_origin.and_then(|origin| Connections::new(origin, &auth)) {
+            let challenge = oauth::challenge(connections.origin());
+            mcp = mcp
+                .layer(map_response(move |response| {
+                    std::future::ready(oauth::with_challenge(&challenge, response))
+                }))
+                .merge(oauth::router(connections));
+        }
+        app = app.merge(logged(mcp));
     }
     app.with_state(state)
         .layer(map_response(transport_security))

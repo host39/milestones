@@ -1,0 +1,229 @@
+use axum::Router;
+use axum::body::Body;
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, LOCATION, ORIGIN,
+    WWW_AUTHENTICATE,
+};
+use axum::http::{HeaderMap, StatusCode};
+use http_body_util::BodyExt;
+use milestones_database::{DbPool, operations::migrate};
+use rsauth::ports::{RandomTokens, TokenIssuer};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+use url::Url;
+use url::form_urlencoded::Serializer;
+
+use crate::mcp::{MCP, message, rpc, tokens};
+use crate::{app_with_storage, config, data, post, read, register, request};
+
+const SITE: &str = "https://plans.example.org";
+const CALLBACK: &str = "https://client.example/callback?from=milestones";
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+
+type Fields<'a> = Vec<(&'a str, &'a str)>;
+
+struct Page {
+    status: StatusCode,
+    headers: HeaderMap,
+    text: String,
+}
+
+impl Page {
+    /// A value that the redirect hands to the client.
+    fn answer(&self, name: &str) -> Option<String> {
+        assert_eq!(self.status, StatusCode::SEE_OTHER, "{}", self.text);
+        let location = self.headers[LOCATION].to_str().unwrap();
+        assert!(location.starts_with(CALLBACK), "{location}");
+        let url = Url::parse(location).unwrap();
+        url.query_pairs()
+            .find_map(|(key, value)| (key == name).then(|| value.into_owned()))
+    }
+}
+
+fn encoded(fields: &[(&str, &str)]) -> String {
+    Serializer::new(String::new()).extend_pairs(fields).finish()
+}
+
+fn with<'a>(fields: &Fields<'a>, name: &'a str, value: &'a str) -> Fields<'a> {
+    let mut fields = fields.clone();
+    fields.retain(|(key, _)| *key != name);
+    fields.push((name, value));
+    fields
+}
+
+async fn page(
+    app: &Router,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: String,
+) -> Page {
+    let mut request =
+        request(method, path).header(CONTENT_TYPE, "application/x-www-form-urlencoded");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let request = request.body(Body::from(body)).unwrap();
+    let (parts, body) = app.clone().oneshot(request).await.unwrap().into_parts();
+    let bytes = body.collect().await.unwrap().to_bytes();
+    Page {
+        status: parts.status,
+        headers: parts.headers,
+        text: String::from_utf8(bytes.to_vec()).unwrap(),
+    }
+}
+
+async fn ask(app: &Router, cookie: &str, fields: &Fields<'_>) -> Page {
+    let path = format!("/oauth/authorize?{}", encoded(fields));
+    let headers = [(COOKIE.as_str(), cookie)];
+    page(app, "GET", &path, &headers, String::new()).await
+}
+
+async fn decide(app: &Router, cookie: &str, origin: &str, fields: &Fields<'_>) -> Page {
+    let headers = [(COOKIE.as_str(), cookie), (ORIGIN.as_str(), origin)];
+    page(app, "POST", "/oauth/authorize", &headers, encoded(fields)).await
+}
+
+async fn exchange(app: &Router, fields: &Fields<'_>) -> (StatusCode, Value) {
+    let reply = page(app, "POST", "/oauth/token", &[], encoded(fields)).await;
+    assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
+    (reply.status, serde_json::from_str(&reply.text).unwrap())
+}
+
+async fn token_count(app: &Router, session: &str) -> usize {
+    let listed = read(app, "/api/auth/tokens", Some(session)).await;
+    listed.body["items"].as_array().expect("tokens").len()
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn clients_connect_with_oauth(pool: DbPool) {
+    migrate::run(&pool).await.unwrap();
+    let setup = RandomTokens.issue().0;
+    let auth = tokens(&pool, setup.expose(), true).await;
+    let closed = app_with_storage(pool.clone(), &auth, None, config());
+    let missing = page(&closed, "GET", "/oauth/authorize", &[], String::new()).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+    let mut configuration = config();
+    configuration.web_origin = Some(SITE.parse().unwrap());
+    let app = app_with_storage(pool, &auth, None, configuration);
+    let root = register(&app, "root", Some(setup.expose())).await;
+    let session = data(&root, "token");
+    let cookie = format!("__Host-milestones={session}");
+
+    // A client finds everything from the refusal of its first request.
+    let list = || message("tools/list", json!({}));
+    let refused = rpc(&app, None, MCP, list(), &[]).await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    let metadata = "/.well-known/oauth-protected-resource/mcp";
+    let challenge = refused.headers[WWW_AUTHENTICATE].to_str().unwrap();
+    assert!(challenge.contains(&format!("resource_metadata=\"{SITE}{metadata}\"")));
+    let resource = read(&app, metadata, None).await;
+    assert_eq!(resource.body["resource"], format!("{SITE}/mcp"));
+    assert_eq!(resource.body["authorization_servers"], json!([SITE]));
+    let server = read(&app, "/.well-known/oauth-authorization-server", None).await;
+    assert_eq!(server.body["issuer"], SITE);
+    assert_eq!(
+        server.body["code_challenge_methods_supported"],
+        json!(["S256"])
+    );
+
+    let registration = json!({"client_name":"<b>Planner</b>", "redirect_uris":[CALLBACK]});
+    let client = post(&app, "/oauth/register", registration, StatusCode::CREATED).await;
+    let client_id = client["client_id"].as_str().unwrap();
+    let resource = format!("{SITE}/mcp");
+    let asked: Fields = vec![
+        ("client_id", client_id),
+        ("redirect_uri", CALLBACK),
+        ("response_type", "code"),
+        ("code_challenge", CHALLENGE),
+        ("code_challenge_method", "S256"),
+        ("state", "a&b"),
+        ("scope", "read write"),
+        ("resource", &resource),
+    ];
+
+    let anonymous = ask(&app, "other=1", &asked).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+    assert!(anonymous.text.contains("Sign in to Milestones"));
+    let consent = ask(&app, &cookie, &asked).await;
+    assert_eq!(consent.status, StatusCode::OK);
+    let policy = consent.headers[CONTENT_SECURITY_POLICY].to_str().unwrap();
+    assert!(policy.contains("default-src 'none'") && policy.contains("frame-ancestors 'none'"));
+    for text in ["&lt;b&gt;Planner", "client.example", "turns on AI access"] {
+        assert!(consent.text.contains(text), "{text}");
+    }
+    assert!(!consent.text.contains("<b>"));
+
+    // Only a known redirect may receive an answer, errors included.
+    for (name, value) in [
+        ("client_id", "mmc1.unknown"),
+        ("redirect_uri", "https://other.example/callback"),
+    ] {
+        let stopped = ask(&app, &cookie, &with(&asked, name, value)).await;
+        assert_eq!(stopped.status, StatusCode::BAD_REQUEST);
+        assert!(!stopped.headers.contains_key(LOCATION));
+    }
+    for (name, value, error) in [
+        ("response_type", "token", "unsupported_response_type"),
+        ("code_challenge_method", "plain", "invalid_request"),
+        ("resource", "https://other.example/mcp", "invalid_target"),
+    ] {
+        let stopped = ask(&app, &cookie, &with(&asked, name, value)).await;
+        assert_eq!(stopped.answer("error").as_deref(), Some(error));
+    }
+
+    let allowed = with(&with(&asked, "decision", "allow"), "write", "yes");
+    let forged = decide(&app, &cookie, "https://client.example", &allowed).await;
+    assert_eq!(forged.status, StatusCode::FORBIDDEN);
+    let denied = decide(&app, &cookie, SITE, &with(&allowed, "decision", "deny")).await;
+    assert_eq!(denied.answer("error").as_deref(), Some("access_denied"));
+    let signed_out = decide(&app, "other=1", SITE, &allowed).await;
+    assert_eq!(signed_out.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(token_count(&app, session).await, 0);
+    let settings = read(&app, "/api/v1/mcp/settings", Some(session)).await;
+    assert_eq!(settings.body["data"]["enabled"], false);
+
+    // A wrong exchange uses the code up and revokes the token behind it.
+    let approved = decide(&app, &cookie, SITE, &allowed).await;
+    let code = approved.answer("code").unwrap();
+    let redeem: Fields = vec![
+        ("grant_type", "authorization_code"),
+        ("code", &code),
+        ("client_id", client_id),
+        ("redirect_uri", CALLBACK),
+        ("code_verifier", VERIFIER),
+    ];
+    assert_eq!(token_count(&app, session).await, 1);
+    let wrong = "x".repeat(43);
+    for attempt in [with(&redeem, "code_verifier", &wrong), redeem.clone()] {
+        let (status, body) = exchange(&app, &attempt).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "invalid_grant");
+    }
+    assert_eq!(token_count(&app, session).await, 0);
+
+    // The person decides on write access, whatever the client asked for.
+    let read_only = with(&asked, "decision", "allow");
+    for (form, scope, writes) in [(&allowed, "read write", true), (&read_only, "read", false)] {
+        let approved = decide(&app, &cookie, SITE, form).await;
+        assert_eq!(approved.answer("state").as_deref(), Some("a&b"));
+        assert_eq!(approved.answer("iss").as_deref(), Some(SITE));
+        let code = approved.answer("code").unwrap();
+        let (status, body) = exchange(&app, &with(&redeem, "code", &code)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["scope"], scope);
+        assert_eq!(body["expires_in"], 30 * 24 * 60 * 60);
+        let access = body["access_token"].as_str().unwrap();
+        let listed = rpc(&app, Some(access), MCP, list(), &[]).await;
+        let tools = listed.body["result"]["tools"].as_array().unwrap();
+        assert_eq!(
+            tools.iter().any(|tool| tool["name"] == "create_task"),
+            writes
+        );
+    }
+    let listed = read(&app, "/api/auth/tokens", Some(session)).await;
+    assert!(listed.body.to_string().contains("(MCP)"));
+}

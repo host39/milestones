@@ -118,7 +118,7 @@ milestones.example.com {
             reverse_proxy milestones:3000
         }
 
-        @clients path /api/* /mcp /web/api/* /health /health/* /auth/android/callback
+        @clients path /api/* /mcp /.well-known/oauth-* /oauth/register /oauth/token /web/api/* /health /health/* /auth/android/callback
         handle @clients {
             reverse_proxy milestones:3000 {
                 flush_interval -1
@@ -135,7 +135,7 @@ milestones.example.com {
 }
 ```
 
-For Traefik or nginx, use the same route order. Strip the identity headers from every incoming request, then set the user and name only from the successful Authelia response on the exchange route. Preserve the request path and `Origin` header. Keep the native API and MCP paths, the Android callback, and the browser live-update stream outside the portal redirect. API and stream requests use Milestones credentials. Android and MCP clients use their own supported sign-in or tokens.
+For Traefik or nginx, use the same route order. Strip the identity headers from every incoming request, then set the user and name only from the successful Authelia response on the exchange route. Preserve the request path and `Origin` header. Keep the native API, MCP and OAuth client paths, the Android callback, and the browser live-update stream outside the portal redirect. API and stream requests use Milestones credentials. Android and MCP clients use their own supported sign-in or tokens. The consent page at `/oauth/authorize` stays behind the portal, because a person opens it in the browser.
 
 After Authelia signs you in, select **Sign In with Reverse Proxy** in Milestones. On first setup, review the displayed account and enter the server’s setup token to create the first administrator. Later new accounts wait for approval by default. RSAuth uses `Remote-User` and optional `Remote-Name`. Apply group restrictions in Authelia, and manage roles and approvals in Milestones. RSAuth does not use `Remote-Email` or `Remote-Groups`. A proxy identity creates its own account, so choose either OIDC or forward auth for the same people when you want a single identity.
 

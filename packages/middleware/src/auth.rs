@@ -1,6 +1,7 @@
 //! Application identity and errors at the rsauth boundary.
 
 pub mod browser;
+pub mod connect;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

@@ -5,9 +5,30 @@ Milestones serves its tools at `POST /mcp` over Streamable HTTP. An AI client ca
 ## Turn It On
 
 1. The operator sets `AUTH_ACCESS_TOKENS=true` on the API and restarts it. In a [Compose deployment](./deployment-container.md), set it in the private environment file and recreate the API container.
-2. The account owner turns MCP on with `PUT /api/v1/mcp/settings` from a signed-in session.
-3. The same owner creates a personal access token with `POST /api/auth/tokens`. This needs a recent sign-in, and the response shows the token once in `data.token`.
-4. In the client, add `https://<milestones-host>/mcp` as a Streamable HTTP server with the header `Authorization: Bearer <personal-access-token>`. Keep the token in the client's secret store.
+2. For sign-in from the client, the operator also sets `WEB_ORIGIN` to the HTTPS origin of the web app.
+3. The account owner connects a client in one of the two ways below.
+
+### Sign In From the Client
+
+Use this for clients that support OAuth, such as hosted connectors. Milestones must be reachable from the client.
+
+1. Sign in to Milestones in the browser. If you signed in a while ago, sign out and in again, because connecting an app needs a recent sign-in.
+2. In the client, add `https://<milestones-host>/mcp`. Leave the client ID and secret empty.
+3. The client opens a Milestones page that names the app and where the access goes. Choose whether it may change items, then allow it. This also turns MCP on for the account.
+
+```sh
+claude mcp add --transport http milestones https://<milestones-host>/mcp
+```
+
+The connection is a personal access token named after the client with `(MCP)` at the end. It lasts 30 days, or less if the server limits tokens to a shorter time, and then the client asks you to sign in again.
+
+### Use a Personal Access Token
+
+Use this for clients that accept a custom header.
+
+1. Turn MCP on with `PUT /api/v1/mcp/settings` from a signed-in session.
+2. Create a personal access token with `POST /api/auth/tokens`. This needs a recent sign-in, and the response shows the token once in `data.token`.
+3. In the client, add `https://<milestones-host>/mcp` as a Streamable HTTP server with the header `Authorization: Bearer <personal-access-token>`. Keep the token in the client's secret store.
 
 ```json
 {"enabled":true,"allowDestructive":false,"projectIds":null}
@@ -17,13 +38,9 @@ Milestones serves its tools at `POST /mcp` over Streamable HTTP. An AI client ca
 {"name":"Planner","scopes":["read","write"],"expiresInDays":30}
 ```
 
-For example, Claude Code connects with this command.
-
 ```sh
 claude mcp add --transport http milestones https://<milestones-host>/mcp --header "Authorization: Bearer <personal-access-token>"
 ```
-
-The client must accept a custom header. Hosted connector catalogs need OAuth, which is still open in [#16](https://github.com/host39/milestones/issues/16).
 
 ## What a Client Can Reach
 
@@ -63,3 +80,15 @@ Milestones records each change before it runs. `GET /api/v1/mcp/actions` lists t
 ## Protocol
 
 The server supports versions `2025-11-25`, `2025-06-18` and `2025-03-26`. It answers with JSON and uses neither a session ID nor a GET stream. A token can send 120 requests per minute to each API process, and then gets `429` with `Retry-After`. A request can hold up to 64 KiB. Requests from browser pages, which send an `Origin` header, are refused.
+
+Sign-in follows the MCP authorization specification.
+
+| Path | Purpose |
+| --- | --- |
+| `/.well-known/oauth-protected-resource/mcp` | Names the authorization server. A `401` from `/mcp` points here |
+| `/.well-known/oauth-authorization-server` | Lists the endpoints below |
+| `/oauth/register` | Registers a public client. The server stores nothing, because the client ID holds the registration |
+| `/oauth/authorize` | Shows the consent page for the web session of the browser |
+| `/oauth/token` | Exchanges a code for the access token. A code works once, within 60 seconds, and needs PKCE with S256 |
+
+Redirect addresses need HTTPS, or HTTP on a loopback address with any port. There are no refresh tokens. Codes live in the memory of one API process, so several processes need sticky routing for `/oauth/authorize` and `/oauth/token`.

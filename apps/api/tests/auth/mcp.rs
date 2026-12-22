@@ -1,7 +1,7 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::StatusCode;
-use axum::http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, WWW_AUTHENTICATE};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use milestones_database::repositories::PgMcpRepository;
@@ -16,11 +16,11 @@ use uuid::Uuid;
 use crate::resources::Client;
 use crate::{Reply, app_with_storage, config, data, read, register, request, send, unauthorized};
 
-const MCP: &str = "/mcp";
+pub(crate) const MCP: &str = "/mcp";
 const VERSION: &str = "2025-11-25";
 const ACCEPT_TYPES: &str = "application/json, text/event-stream";
 
-async fn rpc(
+pub(crate) async fn rpc(
     app: &Router,
     token: Option<&str>,
     path: &str,
@@ -39,7 +39,7 @@ async fn rpc(
     send(app, request.body(Body::from(message.to_string())).unwrap()).await
 }
 
-fn message(method: &str, params: Value) -> Value {
+pub(crate) fn message(method: &str, params: Value) -> Value {
     json!({"jsonrpc":"2.0", "id":"streamable-http-test", "method":method, "params":params})
 }
 
@@ -66,6 +66,13 @@ async fn token(client: &Client<'_>, scope: &str) -> (String, String) {
     assert_eq!(issued.status, StatusCode::CREATED);
     let id = issued.body["data"]["accessToken"]["id"].as_str().unwrap();
     (data(&issued.body, "token").to_string(), id.to_string())
+}
+
+fn sign_in_needed(reply: &Reply) {
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(reply.body["code"], "UNAUTHORIZED");
+    let challenge = reply.headers[WWW_AUTHENTICATE].to_str().unwrap();
+    assert!(challenge.starts_with("Bearer resource_metadata="));
 }
 
 async fn project(client: &Client<'_>, title: &str) -> Uuid {
@@ -169,7 +176,7 @@ async fn call(app: &Router, token: &str, name: &str, arguments: Value) -> Result
     }
 }
 
-async fn tokens(pool: &DbPool, setup: &str, enabled: bool) -> RsAuth {
+pub(crate) async fn tokens(pool: &DbPool, setup: &str, enabled: bool) -> RsAuth {
     let encryption_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
         .setup_token(setup)
@@ -237,8 +244,8 @@ async fn remote_mcp_requires_read_tokens_and_selected_projects(pool: DbPool) {
         StatusCode::OK
     );
 
-    unauthorized(&rpc(&app, None, MCP, hello(VERSION), &[]).await);
-    unauthorized(&rpc(&app, Some(session), MCP, hello(VERSION), &[]).await);
+    sign_in_needed(&rpc(&app, None, MCP, hello(VERSION), &[]).await);
+    sign_in_needed(&rpc(&app, Some(session), MCP, hello(VERSION), &[]).await);
     assert_eq!(
         rpc(&app, Some(&write_token), MCP, hello(VERSION), &[])
             .await
@@ -298,7 +305,7 @@ async fn remote_mcp_requires_read_tokens_and_selected_projects(pool: DbPool) {
         )
         .await;
     assert_eq!(revoke.status, StatusCode::NO_CONTENT);
-    unauthorized(&rpc(&app, Some(&read_token), MCP, hello(VERSION), &[]).await);
+    sign_in_needed(&rpc(&app, Some(&read_token), MCP, hello(VERSION), &[]).await);
 }
 
 #[sqlx::test(migrations = false)]
