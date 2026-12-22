@@ -15,13 +15,14 @@ use milestones_core::{
     BoardSource, ColumnLane, ColumnValue, DomainError, DomainResult, RoadmapEdit, TaskMove,
     ViewFilter, WorkParent,
 };
-use milestones_middleware::{Caller, HttpError, JsonBody, VIEW_REVISION_HEADER};
+use milestones_middleware::{HttpError, JsonBody, VIEW_REVISION_HEADER};
 use serde::Deserialize;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::config::AppState;
+use crate::routes::access::{CanEdit, CanView};
 use crate::routes::input::{
     Filters, IfMatch, Page, TaskId, ViewIds, calendar_date, record_id, selectors, task_revision,
 };
@@ -78,8 +79,8 @@ fn movement(task_id: Uuid, input: MoveTaskRequest) -> DomainResult<TaskMove> {
 )]
 async fn list(
     State(state): State<AppState>,
-    caller: Caller,
     ids: ViewIds,
+    CanView(access): CanView,
     query: Result<Query<Filters>, QueryRejection>,
 ) -> Result<impl IntoResponse, HttpError> {
     let Query(filters) =
@@ -87,7 +88,7 @@ async fn list(
     let (filter, page) = filters.resolve()?;
     let (revision, page) = state
         .views
-        .tasks(caller.user_id, ids.project_id, ids.view_id, filter, page)
+        .tasks(access.owner, ids.project_id, ids.view_id, filter, page)
         .await?;
     let parent = WorkParent::Project(ids.project_id);
     Ok((
@@ -131,8 +132,8 @@ struct ValueSelection {
 )]
 async fn field_values(
     State(state): State<AppState>,
-    caller: Caller,
     ids: ViewIds,
+    CanView(access): CanView,
     query: Result<Query<ValueSelection>, QueryRejection>,
 ) -> Result<impl IntoResponse, HttpError> {
     let Query(input) =
@@ -142,7 +143,7 @@ async fn field_values(
     let filter = ViewFilter::parse(input.filter.as_deref(), today)?;
     let (revision, values) = state
         .views
-        .field_values(caller.user_id, ids.project_id, ids.view_id, filter, &tasks)
+        .field_values(access.owner, ids.project_id, ids.view_id, filter, &tasks)
         .await?;
     let data = ViewValuesDto {
         board_field_revision: values.board_field_revision.map(|value| value.to_string()),
@@ -160,7 +161,7 @@ async fn field_values(
     Ok((
         [
             (VIEW_REVISION_HEADER, revision.to_string()),
-            (OWNER_HEADER, caller.user_id.to_string()),
+            (OWNER_HEADER, access.actor.to_string()),
         ],
         Json(DetailsResponse { data }),
     ))
@@ -186,8 +187,8 @@ async fn field_values(
 )]
 async fn list_board_tasks(
     State(state): State<AppState>,
-    caller: Caller,
     ids: ViewIds,
+    CanView(access): CanView,
     query: Result<Query<Filters>, QueryRejection>,
 ) -> Result<impl IntoResponse, HttpError> {
     let Query(filters) =
@@ -195,7 +196,7 @@ async fn list_board_tasks(
     let (filter, page) = filters.resolve()?;
     let (revision, board) = state
         .views
-        .board_tasks(caller.user_id, ids.project_id, ids.view_id, filter, page)
+        .board_tasks(access.owner, ids.project_id, ids.view_id, filter, page)
         .await?;
     let parent = WorkParent::Project(ids.project_id);
     Ok((
@@ -246,8 +247,8 @@ async fn list_board_tasks(
 )]
 async fn list_roadmap_tasks(
     State(state): State<AppState>,
-    caller: Caller,
     ids: ViewIds,
+    CanView(access): CanView,
     query: Result<Query<Filters>, QueryRejection>,
 ) -> Result<impl IntoResponse, HttpError> {
     let Query(filters) =
@@ -255,7 +256,7 @@ async fn list_roadmap_tasks(
     let (filter, page) = filters.resolve()?;
     let (revision, page) = state
         .views
-        .roadmap_tasks(caller.user_id, ids.project_id, ids.view_id, filter, page)
+        .roadmap_tasks(access.owner, ids.project_id, ids.view_id, filter, page)
         .await?;
     let parent = WorkParent::Project(ids.project_id);
     Ok((
@@ -302,13 +303,13 @@ async fn list_roadmap_tasks(
 )]
 async fn move_task(
     State(state): State<AppState>,
-    caller: Caller,
     ids: ViewIds,
+    CanEdit(access): CanEdit,
     TaskId(task_id): TaskId,
     condition: IfMatch,
     JsonBody(input): JsonBody<MoveTaskRequest>,
 ) -> Result<impl IntoResponse, HttpError> {
-    let edit = condition.edit(caller.user_id, ids.view_id);
+    let edit = condition.edit_in(access, ids.view_id);
     let view = state
         .views
         .move_task(ids.project_id, edit, movement(task_id, input)?)
@@ -344,13 +345,13 @@ async fn move_task(
 )]
 async fn move_column(
     State(state): State<AppState>,
-    caller: Caller,
     ids: ViewIds,
+    CanEdit(access): CanEdit,
     TaskId(task_id): TaskId,
     condition: IfMatch,
     JsonBody(input): JsonBody<MoveBoardTaskRequest>,
 ) -> Result<impl IntoResponse, HttpError> {
-    let edit = condition.edit(caller.user_id, ids.view_id);
+    let edit = condition.edit_in(access, ids.view_id);
     let lane = ColumnLane {
         field_id: record_id("fieldId", &input.field_id)?,
         field_revision: task_revision("fieldRevision", &input.field_revision)?,
@@ -410,13 +411,13 @@ async fn move_column(
 )]
 async fn set_dates(
     State(state): State<AppState>,
-    caller: Caller,
     ids: ViewIds,
+    CanEdit(access): CanEdit,
     TaskId(task_id): TaskId,
     condition: IfMatch,
     JsonBody(mut input): JsonBody<RoadmapDatesDto>,
 ) -> Result<impl IntoResponse, HttpError> {
-    let edit = condition.edit(caller.user_id, ids.view_id);
+    let edit = condition.edit_in(access, ids.view_id);
     let dates = RoadmapEdit {
         task_id,
         task_revision: task_revision("taskRevision", &input.task_revision)?,

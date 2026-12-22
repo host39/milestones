@@ -67,6 +67,7 @@ async fn exercise(
                 work_parent,
                 Edit {
                     owner: user,
+                    actor: user,
                     id: project.id(),
                     expected_revision: project.record().revision(),
                     at: Timestamp::UNIX_EPOCH,
@@ -131,6 +132,7 @@ async fn project_tasks(
                 parent,
                 Edit {
                     owner,
+                    actor: owner,
                     at,
                     id: project.id(),
                     expected_revision: project.record().revision() + index as i64,
@@ -220,6 +222,7 @@ async fn project_task_scope(
     dependencies
         .delete(Edit {
             owner,
+            actor: owner,
             id: removed.id(),
             expected_revision: removed.record().revision(),
             at,
@@ -243,6 +246,7 @@ async fn archive_project(
         .update(
             Edit {
                 owner,
+                actor: owner,
                 id: project,
                 expected_revision: current.record().revision(),
                 at: Timestamp::UNIX_EPOCH,
@@ -283,6 +287,7 @@ async fn work_to_project(
             parent,
             Edit {
                 owner,
+                actor: owner,
                 id: project.id(),
                 expected_revision: project.record().revision(),
                 at: Timestamp::UNIX_EPOCH,

@@ -16,12 +16,10 @@ pub use crate::domains::hierarchy::repositories::field_repository::FieldReposito
 pub use crate::domains::hierarchy::repositories::goal_repository::GoalRepository;
 pub use crate::domains::hierarchy::repositories::label_repository::LabelRepository;
 pub use crate::domains::hierarchy::repositories::project_repository::{
-    ProjectGrant, ProjectProgress, ProjectProgressSample, ProjectReader, ProjectRepository,
-    ProjectScope, SharedProject, SharedTask, VersionedSharedTask,
+    ProjectProgress, ProjectProgressSample, ProjectRepository, ProjectScope,
 };
 pub use crate::domains::hierarchy::repositories::search_repository::SearchRepository;
 pub use crate::domains::hierarchy::repositories::view_repository::ViewRepository;
 pub use crate::domains::hierarchy::repositories::work_repository::{
-    AssignmentScope, CommentAccess, CommentScope, PlanningScope, TaskAssignment, TaskComment,
-    WorkRepository,
+    CommentScope, PlanningScope, TaskComment, WorkRepository,
 };

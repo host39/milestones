@@ -142,11 +142,20 @@ kbd { font: inherit; font-size: 0.68rem; padding: 0.12rem 0.32rem; white-space: 
 .view-tabs a, .view-tabs button { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.5rem 0.66rem; white-space: nowrap; border-bottom: 2px solid transparent; font-size: 0.8rem; color: var(--ms-muted); }
 .view-tabs a[aria-current="page"], .view-tabs button[aria-pressed="true"] { border-bottom-color: var(--ms-accent); color: var(--ms-fg); font-weight: 600; }
 .filter-row { display: flex; gap: 0.45rem; margin-bottom: 0.72rem; align-items: center; }
-.sharing-readers ul { display: grid; gap: 0.45rem; margin-block: 0.45rem; }
-.sharing-readers li { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
-.sharing-readers li > span, .shared-tasks .project-card { display: grid; gap: 0.25rem; }
-.sharing-readers code { overflow-wrap: anywhere; }
-.shared-tasks { display: grid; gap: 0.45rem; }
+.people-list { display: grid; gap: 0.45rem; }
+.people-list li { display: flex; align-items: center; gap: 0.5rem; min-height: 2.2rem; }
+.people-list li > span { display: grid; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.people-list small, .assignee-picker small { color: var(--ms-muted); }
+.invite-form { display: flex; flex-wrap: wrap; align-items: end; gap: 0.5rem; }
+.invite-form label { flex: 1 1 12rem; }
+.invitations { margin-bottom: 1rem; }
+.invitations li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.6rem 0.72rem; border: 1px solid var(--ms-line); border-radius: 10px; background: var(--ms-surface); }
+.invitations li + li { margin-top: 0.45rem; }
+.invitations p { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; font-size: 0.81rem; }
+.assignees { display: inline-flex; flex: none; align-items: center; }
+.assignees .avatar { width: 1.25rem; height: 1.25rem; font-size: 0.55rem; border: 1px solid var(--ms-surface); }
+.assignees .avatar + .avatar { margin-inline-start: -0.1rem; }
+.task-editor .assignee-picker label { display: flex; align-items: center; gap: 0.45rem; }
 .task-thread, .comment-list { display: grid; gap: 0.65rem; }
 .comment-list li { border-block-end: 1px solid var(--ms-line); padding-block-end: 0.6rem; }
 .comment-list header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem; }

@@ -23,6 +23,7 @@ fn edit(goal: &Goal, microseconds: i64) -> Edit {
     Edit {
         id: goal.id(),
         owner: goal.record().owner(),
+        actor: goal.record().owner(),
         expected_revision: goal.record().revision(),
         at: at(microseconds),
     }

@@ -81,16 +81,15 @@ CREATE TABLE record_activity (
   fields          boolean NOT NULL DEFAULT FALSE,
   custom_fields   boolean NOT NULL DEFAULT FALSE,
   links           boolean NOT NULL DEFAULT FALSE,
+  assignees       boolean NOT NULL DEFAULT FALSE,
   kind        text NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask')),
   source      text,
-  CONSTRAINT record_activity_shared_actor
-    CHECK (user_id = owner_id OR (kind IN ('task', 'project') AND source IS NULL AND (status OR priority OR progress))),
   CONSTRAINT record_activity_check1 CHECK (title OR description OR icon OR color OR sort_order OR goal_link OR readme
          OR start_date OR end_date OR archived OR status OR progress OR views OR deleted
-         OR priority OR estimate OR tracked_minutes OR fields OR custom_fields OR links),
+         OR priority OR estimate OR tracked_minutes OR fields OR custom_fields OR links OR assignees),
   CONSTRAINT record_activity_check2 CHECK (NOT fields OR kind = 'project'),
   CONSTRAINT record_activity_check3 CHECK (NOT custom_fields OR kind = 'task'),
-  CONSTRAINT record_activity_check4 CHECK (NOT links OR kind IN ('task', 'subtask')),
+  CONSTRAINT record_activity_check4 CHECK (NOT (links OR assignees) OR kind IN ('task', 'subtask')),
   CONSTRAINT record_activity_check5 CHECK (source IS NULL OR (source = 'taskies' AND kind IN ('project', 'task', 'subtask'))),
   PRIMARY KEY (owner_id, record_id, revision),
   FOREIGN KEY (owner_id, record_id, kind) REFERENCES records (owner_id, id, kind)
@@ -142,19 +141,31 @@ CREATE TABLE projects (
 
 CREATE INDEX projects_goal_idx ON projects (owner_id, goal_id);
 
-CREATE TABLE project_readers (
-  owner_id    uuid    NOT NULL,
-  project_id  uuid    NOT NULL,
-  reader_id   uuid    NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
-  read_tasks  boolean NOT NULL DEFAULT false,
-  write_tasks boolean NOT NULL DEFAULT false,
-  CONSTRAINT project_writers_can_read CHECK (NOT write_tasks OR read_tasks),
-  PRIMARY KEY (owner_id, project_id, reader_id),
-  CHECK (owner_id <> reader_id),
-  FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id) ON DELETE CASCADE
+-- Who a goal or project is shared with. A member of a goal reaches all its projects.
+CREATE TABLE members (
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  accepted_at timestamptz,
+  id          uuid NOT NULL UNIQUE DEFAULT uuidv7(),
+  owner_id    uuid NOT NULL,
+  record_id   uuid NOT NULL,
+  account_id  uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  kind        text NOT NULL CHECK (kind IN ('goal', 'project')),
+  role        text NOT NULL CHECK (role IN ('editor', 'viewer')),
+  invited_as  text NOT NULL CHECK (char_length(invited_as) BETWEEN 1 AND 254),
+  PRIMARY KEY (record_id, account_id),
+  CHECK (owner_id <> account_id),
+  FOREIGN KEY (owner_id, record_id, kind) REFERENCES records (owner_id, id, kind) ON DELETE CASCADE
 );
 
-CREATE INDEX project_readers_recipient_idx ON project_readers (reader_id, project_id);
+CREATE INDEX members_account_idx ON members (account_id, record_id);
+
+-- Every account that may open a project. Someone in both the project and its goal has two rows.
+CREATE VIEW project_access AS
+SELECT owner_id, id AS project_id, owner_id AS account_id, 'owner'::text AS role FROM projects
+UNION ALL
+SELECT p.owner_id, p.id, m.account_id, m.role FROM projects p
+  JOIN members m ON m.owner_id = p.owner_id AND m.record_id IN (p.id, p.goal_id)
+  WHERE m.accepted_at IS NOT NULL;
 
 CREATE TABLE project_progress_samples (
   total      bigint NOT NULL CHECK (total BETWEEN 0 AND 9007199254740991),
@@ -378,20 +389,19 @@ CREATE TABLE task_comments (
 CREATE INDEX task_comments_thread_idx
     ON task_comments (owner_id, project_id, task_id, created_at DESC, id DESC);
 
-CREATE TABLE task_assignees (
-  owner_id    uuid NOT NULL,
-  project_id  uuid NOT NULL,
-  task_id     uuid NOT NULL,
-  assignee_id uuid NOT NULL,
-  task_kind   text NOT NULL DEFAULT 'task' CHECK (task_kind = 'task'),
-  PRIMARY KEY (owner_id, project_id, task_id),
-  FOREIGN KEY (owner_id, project_id, task_id, task_kind)
-    REFERENCES work_items (owner_id, project_id, id, kind) ON DELETE CASCADE,
-  FOREIGN KEY (owner_id, project_id, assignee_id)
-    REFERENCES project_readers (owner_id, project_id, reader_id) ON DELETE CASCADE
+-- An assignment counts only while the account is in project_access.
+CREATE TABLE work_assignees (
+  owner_id   uuid NOT NULL,
+  project_id uuid NOT NULL,
+  work_id    uuid NOT NULL,
+  account_id uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  kind       text NOT NULL CHECK (kind IN ('task', 'subtask')),
+  PRIMARY KEY (owner_id, work_id, account_id),
+  FOREIGN KEY (owner_id, project_id, work_id, kind)
+    REFERENCES work_items (owner_id, project_id, id, kind) ON DELETE CASCADE
 );
 
-CREATE INDEX task_assignees_grant_idx ON task_assignees (owner_id, project_id, assignee_id);
+CREATE INDEX work_assignees_account_idx ON work_assignees (account_id, project_id);
 
 CREATE TABLE taskies_recurrence (
   version   bigint NOT NULL CHECK (version BETWEEN 1 AND 4294967295),
@@ -813,9 +823,8 @@ DO $$
 BEGIN
   IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'readonly') THEN
     REVOKE SELECT ON TABLE assistant_project_preferences, assistant_replies, mcp_actions, mcp_settings,
-      retired_attachments, task_assignees, task_comments, taskies_recurrence, taskies_time FROM readonly;
-    REVOKE SELECT ON TABLE project_readers FROM readonly;
-    GRANT SELECT (project_id) ON TABLE project_readers TO readonly;
+      members, project_access, retired_attachments, task_comments, taskies_recurrence, taskies_time,
+      work_assignees FROM readonly;
     IF has_table_privilege('readonly', 'public.labels', 'SELECT') THEN
       REVOKE SELECT ON TABLE labels FROM readonly;
       GRANT SELECT (color, id, owner_id, project_id, kind, name, description) ON TABLE labels TO readonly;

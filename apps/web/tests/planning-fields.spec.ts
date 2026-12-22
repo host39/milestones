@@ -1,8 +1,9 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { FieldDto, FieldValueDto } from "@milestones/contracts";
-import { expect, type Page, type Route, test } from "@playwright/test";
+import { expect, type Page, type Route } from "@playwright/test";
 import { initialRevision, projectUrl, setup, task, viewsPath } from "./fixtures/order";
 import { openDisplay } from "./fixtures/screen";
+import { test } from "./fixtures/test";
 import { viewIds } from "./fixtures/views";
 
 const board = `${projectUrl}/${viewIds.board}`;

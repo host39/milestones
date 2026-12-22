@@ -1,5 +1,13 @@
-import type { ProjectDto, RoadmapTaskDto, TaskDto, ViewDto } from "@milestones/contracts";
+import type {
+  MemberDto,
+  ProjectDto,
+  RoadmapTaskDto,
+  RoleDto,
+  TaskDto,
+  ViewDto,
+} from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
+import { canEdit } from "@web/api/sharing";
 import { BoardLimits } from "@web/planning/board-limits";
 import type { PlanningWriteAccess } from "@web/planning/connection";
 import type { TaskGroup } from "@web/planning/create";
@@ -14,6 +22,7 @@ import {
 } from "@web/planning/inline-fields";
 import { HostedIterationInsights } from "@web/planning/iteration-insights";
 import { taskPriority, taskStatus } from "@web/planning/lists";
+import { Assignees, type MemberNames, memberNames } from "@web/planning/people";
 import { CustomColumnBoard, ProjectBoard } from "@web/planning/project-board";
 import { ProjectHistory } from "@web/planning/project-history";
 import { ProjectTable, useTableGrouping } from "@web/planning/project-table";
@@ -34,6 +43,8 @@ import { Navigate, NavLink, useNavigate } from "react-router-dom";
 type Props = {
   owner: string;
   project: ProjectDto;
+  role: RoleDto;
+  members?: MemberDto[];
   tasks?: TaskDto[];
   board?: BoardData;
   wip?: WipData;
@@ -102,6 +113,8 @@ function rescheduledDates({ row, view, start, due }: Row) {
 export function ProjectViews({
   owner,
   project,
+  role,
+  members,
   tasks,
   board,
   wip,
@@ -137,6 +150,7 @@ export function ProjectViews({
   const activeIndex = views.findIndex((item) => item.id === viewId);
   const view = views[activeIndex];
   const grouping = useTableGrouping(view?.tableGrouping);
+  const configurable = role === "owner" && !project.archived;
 
   if (!viewId && views[0])
     return <Navigate to={planningViewUrl(project.id, views[0].id)} replace />;
@@ -159,7 +173,10 @@ export function ProjectViews({
         changeTasks={changeTasks}
         changeFieldValue={changeFieldValue}
         view={view}
-        archived={project.archived}
+        archived={project.archived || !canEdit(role)}
+        readable={!project.archived}
+        configurable={configurable}
+        names={memberNames(members)}
         disabled={disabled}
         writeAccess={writeAccess}
         tasks={tasks}
@@ -196,7 +213,7 @@ export function ProjectViews({
             </NavLink>
           );
         })}
-        {!project.archived && (
+        {configurable && (
           <button type="button" disabled={disabled} onClick={() => editView("new")}>
             <Plus size={14} aria-hidden /> New View
           </button>
@@ -205,7 +222,7 @@ export function ProjectViews({
       {view && (
         <TaskFilter query={filter} error={filterError} apply={applyFilter} disabled={saving}>
           <DisplayMenu slot={setSlot}>
-            {!project.archived && (
+            {configurable && (
               <>
                 <button
                   type="button"
@@ -320,7 +337,13 @@ type LayoutProps = Pick<
 > & {
   tasks: TaskDto[];
   view: ViewDto;
+  /** Nothing here can change: the project is archived, or this account only views it. */
   archived: boolean;
+  /** Tasks open, if only to read them. */
+  readable: boolean;
+  /** Its owner changes the view, its limits and its widths. */
+  configurable: boolean;
+  names: MemberNames;
   filter: string;
   grouping: ReturnType<typeof useTableGrouping>;
   summary?: TableSummary;
@@ -332,6 +355,9 @@ function ProjectLayout(props: LayoutProps) {
     project,
     view,
     archived,
+    readable,
+    configurable,
+    names,
     disabled,
     writeAccess,
     tasks,
@@ -399,12 +425,34 @@ function ProjectLayout(props: LayoutProps) {
   }
 
   function open({ row }: Row) {
-    if (!disabled && !archived) edit({ initial: row.task });
+    if (!disabled && readable) edit({ initial: row.task });
+  }
+
+  function readLabel(item: Row) {
+    return (
+      <div className="timeline-task-label">
+        <button type="button" className="task-name" disabled={disabled} onClick={() => open(item)}>
+          {item.title}
+        </button>
+        <Assignees task={item.row.task} names={names} />
+      </div>
+    );
+  }
+
+  function rowAction(task: Row) {
+    const predecessors = predecessorAction(task);
+    if (!predecessors && !task.row.task.assignees.length) return null;
+    return (
+      <>
+        <Assignees task={task.row.task} names={names} />
+        {predecessors}
+      </>
+    );
   }
 
   function predecessorAction(task: Row) {
     const { row } = task;
-    if (archived || row.task.parentTaskId !== null) return null;
+    if (!configurable || row.task.parentTaskId !== null) return null;
     return (
       <button
         type="button"
@@ -518,7 +566,8 @@ function ProjectLayout(props: LayoutProps) {
           disabled={archived}
           busy={disabled}
           open={open}
-          rowAction={predecessorAction}
+          label={archived && readable ? readLabel : undefined}
+          rowAction={archived ? undefined : rowAction}
           predecessorTarget={predecessorTarget}
           scheduleAction={scheduleAction()}
           dates={openDates}
@@ -556,6 +605,9 @@ function ProjectLayout(props: LayoutProps) {
         inline={inline}
         projection={projection}
         archived={archived}
+        readable={readable}
+        configurable={configurable}
+        names={names}
         disabled={disabled}
         filtered={filtered}
         grouping={props.grouping}
@@ -573,6 +625,9 @@ function BoardLayout({
   saveLimits,
   filter,
   archived,
+  readable,
+  configurable,
+  names,
   disabled,
   writeAccess,
   edit,
@@ -591,6 +646,9 @@ function BoardLayout({
   | "saveLimits"
   | "filter"
   | "archived"
+  | "readable"
+  | "configurable"
+  | "names"
   | "disabled"
   | "writeAccess"
   | "edit"
@@ -612,7 +670,7 @@ function BoardLayout({
         view={view}
         wip={wip}
         saveLimits={saveLimits}
-        archived={archived}
+        archived={!configurable}
         disabled={disabled}
         availability={writeAccess.availability}
         refresh={refresh}
@@ -623,6 +681,8 @@ function BoardLayout({
               view={view}
               board={custom}
               archived={archived}
+              readable={readable}
+              names={names}
               disabled={disabled}
               edit={edit}
               moveColumn={moveColumn}
@@ -641,6 +701,8 @@ function BoardLayout({
               changeTask={changeTask}
               refresh={refresh}
               archived={archived}
+              readable={readable}
+              names={names}
               disabled={disabled}
               filtered={filtered}
               laneLimit={laneLimit}

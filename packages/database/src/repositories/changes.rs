@@ -54,7 +54,14 @@ impl ChangePage {
     }
 }
 
-const CURSOR: &str = "SELECT revision FROM owner_changes WHERE owner_id = $1";
+// Moves with every account whose goals or projects this one can open, and with its invitations.
+// Clients only compare it with the last value they saw.
+const CURSOR: &str = "SELECT (
+       (SELECT COALESCE(SUM(c.revision), 0) FROM owner_changes c
+        WHERE c.owner_id = $1 OR c.owner_id IN (
+          SELECT m.owner_id FROM members m WHERE m.account_id = $1 AND m.accepted_at IS NOT NULL))
+       + (SELECT COUNT(*) FROM members m WHERE m.account_id = $1 AND m.accepted_at IS NULL)
+     )::bigint";
 
 #[derive(Clone, Debug)]
 pub struct PgChangeRepository {
@@ -88,11 +95,10 @@ impl PgChangeRepository {
 #[async_trait]
 impl ChangeRepository for PgChangeRepository {
     async fn cursor(&self, owner: Uuid) -> DomainResult<i64> {
-        let revision = sqlx::query_scalar::<_, i64>(CURSOR)
+        sqlx::query_scalar(CURSOR)
             .bind(owner)
-            .fetch_optional(&self.pool)
+            .fetch_one(&self.pool)
             .await
-            .map_err(|err| DomainError::internal("database.changes.read.failed", err))?;
-        Ok(revision.unwrap_or(0))
+            .map_err(|err| DomainError::internal("database.changes.read.failed", err))
     }
 }

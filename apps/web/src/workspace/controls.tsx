@@ -19,6 +19,16 @@ export function StatusPill({ status, blocked }: { status: Status | "Icebox"; blo
   );
 }
 
+export function initials(name: string) {
+  return name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((word) => Array.from(word)[0])
+    .join("")
+    .toUpperCase();
+}
+
 export function Progress({ done, total }: { done: number; total: number }) {
   return (
     <span className="progress">

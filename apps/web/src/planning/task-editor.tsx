@@ -1,6 +1,7 @@
 import {
   type ProjectDto,
   type RoadmapTaskDto,
+  type RoleDto,
   type TaskDto,
   taskSchema,
   type ViewDto,
@@ -13,6 +14,7 @@ import {
   patchTask,
   setRoadmapTaskDates,
 } from "@web/api/planning";
+import { canEdit } from "@web/api/sharing";
 import type { AssistantAccess } from "@web/assistant/api";
 import type { TaskChangeDraft } from "@web/assistant/draft";
 import { Assistant } from "@web/assistant/panel";
@@ -20,10 +22,10 @@ import { ConnectionStatus, type PlanningWriteAccess } from "@web/planning/connec
 import { CustomFields } from "@web/planning/custom-fields";
 import { unauthorized, type usePlanning } from "@web/planning/data";
 import { taskPriority, taskStatus } from "@web/planning/lists";
+import { AssigneePicker } from "@web/planning/people";
 import { Subtasks } from "@web/planning/subtasks";
 import { TaskActivity } from "@web/planning/task-activity";
 import { TaskAppLinks } from "@web/planning/task-app-links";
-import { TaskAssignee } from "@web/planning/task-assignee";
 import { TaskChoices } from "@web/planning/task-choices";
 import { TaskComments } from "@web/planning/task-comments";
 import { TaskDependencies } from "@web/planning/task-dependencies";
@@ -50,6 +52,8 @@ type Props = TaskEdit & {
   expire: () => void;
   writeAccess: PlanningWriteAccess;
   project?: ProjectDto;
+  /** What this account may do in the project. */
+  role: RoleDto;
 };
 
 const fields = ["title", "description", "status", "priority", "start", "end", "estimate"] as const;
@@ -124,6 +128,7 @@ function useTaskEditor({
   expire,
   writeAccess,
   project,
+  role,
 }: Props) {
   const [issue] = useState(() => failure && saveFailure(failure.error));
   const [task, setTask] = useState(initial);
@@ -144,9 +149,16 @@ function useTaskEditor({
   const busy = ["saving", "refreshing"].includes(state);
   const { availability, canWrite } = writeAccess;
   const archived = project?.id !== task.projectId || project.archived;
+  const readOnly = !canEdit(role);
   const stale = state === "stale" || state === "parent-stale";
   const locked =
-    custom || archived || busy || Boolean(availability) || stale || state === "unavailable";
+    custom ||
+    archived ||
+    readOnly ||
+    busy ||
+    Boolean(availability) ||
+    stale ||
+    state === "unavailable";
   const values = { ...draft, title: draft.title.trim() };
   const current = { ...task, ...source?.dates };
   const changed = fields.filter((field) => values[field] !== current[field]);
@@ -201,7 +213,7 @@ function useTaskEditor({
   }
 
   async function openSubtask(child: TaskDto) {
-    if (!canChangeSubtasks()) return;
+    if (pending.current || (!readOnly && !canChangeSubtasks())) return;
     const request = new AbortController();
     pending.current = request;
     setState("refreshing");
@@ -421,6 +433,7 @@ function useTaskEditor({
     availability,
     stale,
     locked,
+    readOnly,
     busy,
     canSubmit,
     taskChangeReview,
@@ -466,7 +479,8 @@ export function TaskEditor(props: Props) {
 }
 
 function EditTask(props: Props) {
-  const { close, expire } = props;
+  const { close, expire, role } = props;
+  const owns = role === "owner";
   const {
     custom,
     setCustom,
@@ -481,6 +495,7 @@ function EditTask(props: Props) {
     availability,
     stale,
     locked,
+    readOnly,
     busy,
     canSubmit,
     taskChangeReview,
@@ -541,9 +556,9 @@ function EditTask(props: Props) {
           )}
           <div className="form-actions">
             <button ref={cancel} type="button" className="control" disabled={busy} onClick={back}>
-              Cancel
+              {readOnly ? "Close" : "Cancel"}
             </button>
-            {stale || state === "refreshing" ? (
+            {readOnly ? null : stale || state === "refreshing" ? (
               <button type="button" className="primary" disabled={busy} onClick={reload}>
                 {busy ? "Refreshing…" : "Refresh"}
               </button>
@@ -556,11 +571,11 @@ function EditTask(props: Props) {
         </form>
         <Assistant
           access={props.assistant}
-          enabled={!availability && !source}
+          enabled={!availability && !source && owns}
           task={task}
           reviewTaskChange={taskChangeReview}
         />
-        {!source && (
+        {!source && owns && (
           <TaskAppLinks
             key={JSON.stringify([props.owner, task.id])}
             task={task}
@@ -573,18 +588,20 @@ function EditTask(props: Props) {
             finish={finishLinkChange}
           />
         )}
+        {!source && !availability && (
+          <AssigneePicker
+            key={`${task.id}:assignees`}
+            task={task}
+            owner={props.owner}
+            locked={subtasksLocked}
+            expire={expire}
+            begin={beginLinkChange}
+            finish={finishLinkChange}
+          />
+        )}
         {!source && task.parentTaskId === null && (
           <>
-            <TaskAssignee
-              key={JSON.stringify([props.owner, task.projectId, task.id])}
-              owner={props.owner}
-              project={task.projectId}
-              task={task.id}
-              online={!availability}
-              canEdit={!locked && props.writeAccess.canWrite()}
-              expire={expire}
-            />
-            <OwnerComments
+            <CommentSection
               key={task.id}
               owner={props.owner}
               task={task}
@@ -592,20 +609,22 @@ function EditTask(props: Props) {
               canPost={!locked && props.writeAccess.canWrite()}
               expire={expire}
             />
-            <div className="field-entry">
-              <button
-                className="control"
-                type="button"
-                disabled={subtasksLocked}
-                onClick={() => setCustom(true)}
-              >
-                Custom Fields
-              </button>
-            </div>
+            {!readOnly && (
+              <div className="field-entry">
+                <button
+                  className="control"
+                  type="button"
+                  disabled={subtasksLocked}
+                  onClick={() => setCustom(true)}
+                >
+                  Custom Fields
+                </button>
+              </div>
+            )}
             <TaskDependencies
               key={task.id}
               task={task}
-              locked={subtasksLocked || changed.length > 0}
+              locked={!owns || subtasksLocked || changed.length > 0}
               access={props.writeAccess}
               expire={expire}
               refresh={props.refresh}
@@ -621,6 +640,7 @@ function EditTask(props: Props) {
                 online={!availability}
                 open={showSubtasks}
                 locked={subtasksLocked}
+                readOnly={readOnly}
                 expire={expire}
                 edit={openSubtask}
                 create={addSubtask}
@@ -636,6 +656,7 @@ function EditTask(props: Props) {
             online={!availability}
             locked={locked}
             canDelete={!subtasksLocked}
+            readOnly={readOnly}
             changed={() => void props.refresh()}
             remove={() => void remove()}
             expire={expire}
@@ -666,6 +687,7 @@ function TaskExtras({
   online,
   locked,
   canDelete,
+  readOnly,
   changed,
   remove,
   expire,
@@ -675,6 +697,7 @@ function TaskExtras({
   online: boolean;
   locked: boolean;
   canDelete: boolean;
+  readOnly: boolean;
   changed: () => void;
   remove: () => void;
   expire: () => void;
@@ -693,7 +716,7 @@ function TaskExtras({
       <TaskSection title="Activity" online={online}>
         <TaskActivity task={task} owner={owner} expire={expire} />
       </TaskSection>
-      <div className="form-actions task-delete">
+      <div className="form-actions task-delete" hidden={readOnly}>
         {confirming ? (
           <>
             <button type="button" className="control" onClick={() => setConfirming(false)}>
@@ -718,7 +741,7 @@ function TaskExtras({
   );
 }
 
-function OwnerComments({
+function CommentSection({
   owner,
   task,
   online,

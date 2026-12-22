@@ -56,7 +56,7 @@ To see the signed-in screens during development, start the API with `WEB_ORIGIN=
 | Goal | Project counts and its projects as a board, table or roadmap. Edit Goal changes or deletes it |
 | Project | Progress, dates and health, then its saved views. The Display menu holds grouping, slicing, summary, columns, Edit View and Project Fields |
 | Selection | The projects of the ticked goals, or the tasks of everything ticked |
-| Task panel | Fields, description and estimate, then assignee, comments, custom fields, dependencies, subtasks, labels, files and activity |
+| Task panel | Fields, description and estimate, then assignees, comments, custom fields, dependencies, subtasks, labels, files and activity |
 | Search | Goals, projects and tasks. Its Ask AI tab continues in the right panel, and shows only when a provider is set up |
 | Settings | Appearance, account, backups and [Connected AI Apps](./mcp.md) |
 

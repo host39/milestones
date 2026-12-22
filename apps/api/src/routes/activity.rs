@@ -4,11 +4,12 @@ use milestones_contracts::{
     ActivityActionDto, ActivityDto, ActivitySourceDto, ErrorResponse, ListResponse,
 };
 use milestones_core::{Activity, ActivityAction, ActivitySource, DomainError, PaginatedResult};
-use milestones_middleware::{Caller, HttpError};
+use milestones_middleware::HttpError;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
+use crate::routes::access::CanViewHistory;
 use crate::routes::input::{Page, ResourceId, SubtaskIds, TaskIds};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -64,15 +65,15 @@ fn response(page: PaginatedResult<Activity>) -> Json<ListResponse<ActivityDto>> 
 )]
 async fn goals(
     State(state): State<AppState>,
-    caller: Caller,
     ResourceId(id): ResourceId,
+    CanViewHistory(access): CanViewHistory,
     query: Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<ListResponse<ActivityDto>>, HttpError> {
     let Query(page) =
         query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
     let page = state
         .goals
-        .activity(caller.user_id, id, page.options()?)
+        .activity(access.owner, id, page.options()?)
         .await?;
     Ok(response(page))
 }
@@ -93,15 +94,15 @@ async fn goals(
 )]
 async fn projects(
     State(state): State<AppState>,
-    caller: Caller,
     ResourceId(id): ResourceId,
+    CanViewHistory(access): CanViewHistory,
     query: Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<ListResponse<ActivityDto>>, HttpError> {
     let Query(page) =
         query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
     let page = state
         .projects
-        .activity(caller.user_id, id, page.options()?)
+        .activity(access.owner, id, page.options()?)
         .await?;
     Ok(response(page))
 }
@@ -122,15 +123,15 @@ async fn projects(
 )]
 async fn tasks(
     State(state): State<AppState>,
-    caller: Caller,
     ids: TaskIds,
+    CanViewHistory(access): CanViewHistory,
     query: Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<ListResponse<ActivityDto>>, HttpError> {
     let Query(page) =
         query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
     let page = state
         .work
-        .activity(caller.user_id, ids.scope(), page.options()?)
+        .activity(access.owner, ids.scope(), page.options()?)
         .await?;
     Ok(response(page))
 }
@@ -151,15 +152,15 @@ async fn tasks(
 )]
 async fn subtasks(
     State(state): State<AppState>,
-    caller: Caller,
     ids: SubtaskIds,
+    CanViewHistory(access): CanViewHistory,
     query: Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<ListResponse<ActivityDto>>, HttpError> {
     let Query(page) =
         query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
     let page = state
         .work
-        .activity(caller.user_id, ids.scope(), page.options()?)
+        .activity(access.owner, ids.scope(), page.options()?)
         .await?;
     Ok(response(page))
 }

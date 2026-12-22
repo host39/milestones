@@ -38,7 +38,7 @@ struct Selection {
         Page
     ),
     responses(
-        (status = 200, description = "Live tasks and subtasks in unarchived selected projects. Unknown or inaccessible IDs contribute no items.", body = ListResponse<TaskDto>),
+        (status = 200, description = "Live tasks and subtasks in unarchived selected projects, shared ones included. Unknown or inaccessible IDs contribute no items.", body = ListResponse<TaskDto>),
         (status = 400, description = "Invalid selectors or pagination", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
         (status = 403, description = "Account pending approval", body = ErrorResponse),
@@ -72,7 +72,7 @@ async fn list(
     security(("bearerAuth" = [])),
     params(Page),
     responses(
-        (status = 200, description = "Open top-level tasks in active projects, earliest due first, undated last. Ties use project ID, task order and ID.", body = ListResponse<TaskDto>,
+        (status = 200, description = "Open top-level tasks in active projects, shared ones included, earliest due first, undated last. Ties use project ID, task order and ID.", body = ListResponse<TaskDto>,
             headers(("X-Milestones-Owner" = String, description = "Authenticated account UUID for this page"))),
         (status = 400, description = "Invalid pagination", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),

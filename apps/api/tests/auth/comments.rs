@@ -5,46 +5,40 @@ use serde_json::{Value, json};
 
 use crate::projects::COLLECTION;
 use crate::resources::{Client, FIRST, failure, sessions};
+use crate::sharing::{account, join};
 use crate::{data, read, register, unauthorized};
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn task_comments_obey_owned_read_write_and_revoked_project_access(pool: DbPool) {
+async fn task_comments_follow_the_role_in_the_project(pool: DbPool) {
     let (router, user, root) = sessions(pool).await;
     let other = register(&router, "reviewer", None).await;
-    let owner = Client {
+    let client = |session| Client {
         router: &router,
-        token: data(&user, "token"),
+        token: data(session, "token"),
     };
-    let writer = Client {
-        router: &router,
-        token: data(&root, "token"),
-    };
-    let reader = Client {
-        router: &router,
-        token: data(&other, "token"),
-    };
-    let owner_id = user["data"]["user"]["id"].as_str().expect("owner ID");
-    let writer_id = root["data"]["user"]["id"].as_str().expect("writer ID");
-    let reader_id = other["data"]["user"]["id"].as_str().expect("reader ID");
+    let (owner, writer, reader) = (client(&user), client(&root), client(&other));
     let (project_id, project_url, task_id) = task(&owner, "Launch").await;
     let (_, _, unrelated_task) = task(&owner, "Internal").await;
-    let own = format!("{project_url}/tasks/{task_id}/comments");
-    let shared = format!("/api/v1/shared-projects/{project_id}/tasks/{task_id}/comments");
-    let misplaced = format!("/api/v1/shared-projects/{project_id}/tasks/{unrelated_task}/comments");
-    let reader_grant = format!("{project_url}/readers/{reader_id}");
-    let writer_grant = format!("{project_url}/readers/{writer_id}");
-    let signed_out = read(&router, &shared, None).await;
+    let comments = format!("{project_url}/tasks/{task_id}/comments");
+    let misplaced = format!("/api/v1/projects/{project_id}/tasks/{unrelated_task}/comments");
+    let signed_out = read(&router, &comments, None).await;
     unauthorized(&signed_out);
     assert_eq!(signed_out.headers[CACHE_CONTROL], "private, no-store");
-    assert_eq!(owner.get(&own).await.body, json!({"items":[],"total":0}));
-    missing(&reader, &shared).await;
+    assert_eq!(
+        owner.get(&comments).await.body,
+        json!({"items":[],"total":0})
+    );
+    missing(&reader, &comments).await;
+    assert_denied_post(&reader, &comments, StatusCode::NOT_FOUND).await;
 
     let plain = "<script>alert(1)</script>\nHandoff notes.";
-    let posted = owner.write("POST", &own, None, json!({"body":plain})).await;
+    let posted = owner
+        .write("POST", &comments, None, json!({"body":plain}))
+        .await;
     assert_eq!(posted.status, StatusCode::CREATED);
     assert_eq!(posted.headers[CACHE_CONTROL], "private, no-store");
-    assert_eq!(posted.body["data"]["authorId"], owner_id);
+    assert_eq!(posted.body["data"]["authorId"], account(&user));
     assert_eq!(posted.body["data"]["body"], plain);
     assert_eq!(
         posted.body["data"]["authorName"],
@@ -54,83 +48,42 @@ async fn task_comments_obey_owned_read_write_and_revoked_project_access(pool: Db
         json!({"body":" \r\n\t "}),
         json!({"body":"wrong\u{7}control"}),
         json!({"body":"x".repeat(2001)}),
-        json!({"body":"Impersonation", "authorId":writer_id}),
+        json!({"body":"Impersonation", "authorId":account(&root)}),
     ] {
         assert_eq!(
-            owner.write("POST", &own, None, bad).await.status,
+            owner.write("POST", &comments, None, bad).await.status,
             StatusCode::BAD_REQUEST
         );
     }
 
+    join(&owner, &reader, &project_url, "reviewer", "viewer").await;
     assert_eq!(
-        owner
-            .write("PUT", &reader_grant, None, Value::Null)
-            .await
-            .status,
-        StatusCode::NO_CONTENT
-    );
-    missing(&reader, &shared).await;
-    assert_eq!(
-        owner
-            .write("PUT", &format!("{reader_grant}/tasks"), None, Value::Null)
-            .await
-            .status,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        reader.get(&shared).await.body,
+        reader.get(&comments).await.body,
         json!({"items":[posted.body["data"]],"total":1})
     );
-    missing(&reader, &own).await;
-    assert_denied_post(&reader, &shared).await;
+    assert_denied_post(&reader, &comments, StatusCode::FORBIDDEN).await;
     missing(&reader, &misplaced).await;
 
-    assert_eq!(
-        owner
-            .write("PUT", &format!("{writer_grant}/write"), None, Value::Null)
-            .await
-            .status,
-        StatusCode::NO_CONTENT
-    );
-    missing(&writer, &misplaced).await;
-    assert_denied_post(&writer, &misplaced).await;
-    assert_denied_post(&writer, &own).await;
+    join(&owner, &writer, &project_url, "root", "editor").await;
+    assert_denied_post(&writer, &misplaced, StatusCode::NOT_FOUND).await;
     let reply = writer
-        .write("POST", &shared, None, json!({"body":"Ready for review."}))
+        .write("POST", &comments, None, json!({"body":"Ready for review."}))
         .await;
     assert_eq!(reply.status, StatusCode::CREATED);
-    assert_eq!(reply.body["data"]["authorId"], writer_id);
-    let page = reader.get(&format!("{shared}?limit=1")).await;
-    assert_eq!(page.status, StatusCode::OK);
-    assert_eq!(page.headers[CACHE_CONTROL], "private, no-store");
+    assert_eq!(reply.body["data"]["authorId"], account(&root));
+    let page = reader.get(&format!("{comments}?limit=1")).await;
     assert_eq!(page.body, json!({"items":[reply.body["data"]],"total":2}));
-    assert_eq!(
-        reader.get(&format!("{shared}?limit=1&offset=1")).await.body,
-        json!({"items":[posted.body["data"]],"total":2})
-    );
 
+    // A comment stays with its author's name after they leave.
+    let member = format!("{project_url}/members/{}", account(&root));
+    let left = writer.write("DELETE", &member, None, Value::Null).await;
+    assert_eq!(left.status, StatusCode::NO_CONTENT);
+    missing(&writer, &comments).await;
+    assert_denied_post(&writer, &comments, StatusCode::NOT_FOUND).await;
     assert_eq!(
-        owner
-            .write("DELETE", &writer_grant, None, Value::Null)
-            .await
-            .status,
-        StatusCode::NO_CONTENT
+        reader.get(&comments).await.body["items"][0],
+        reply.body["data"]
     );
-    missing(&writer, &shared).await;
-    assert_denied_post(&writer, &shared).await;
-    assert_eq!(
-        reader.get(&shared).await.body["items"][0]["authorId"],
-        writer_id
-    );
-    assert_eq!(
-        owner
-            .write("DELETE", &reader_grant, None, Value::Null)
-            .await
-            .status,
-        StatusCode::NO_CONTENT
-    );
-    missing(&reader, &shared).await;
-    assert_eq!(owner.get(&own).await.body["total"], 2);
 }
 
 pub(crate) async fn task(owner: &Client<'_>, title: &str) -> (String, String, String) {
@@ -163,12 +116,9 @@ async fn missing(client: &Client<'_>, path: &str) {
     );
 }
 
-async fn assert_denied_post(client: &Client<'_>, path: &str) {
-    failure(
-        &client
-            .write("POST", path, None, json!({"body":"Do not save"}))
-            .await,
-        StatusCode::NOT_FOUND,
-        "ENTITY_NOT_FOUND",
-    );
+async fn assert_denied_post(client: &Client<'_>, path: &str, status: StatusCode) {
+    let reply = client
+        .write("POST", path, None, json!({"body":"Do not save"}))
+        .await;
+    assert_eq!(reply.status, status);
 }

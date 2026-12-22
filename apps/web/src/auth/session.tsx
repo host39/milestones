@@ -7,10 +7,8 @@ import { claimHome, type HomeLease, observeHomeEpoch, purgeHome } from "@web/pla
 import { LogOut } from "lucide-react";
 import { lazy, useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { useMatch } from "react-router-dom";
 
 const Planning = lazy(() => import("@web/planning/page"));
-const SharedProject = lazy(() => import("@web/planning/shared-project"));
 
 const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
 type Verified = NonNullable<Awaited<ReturnType<typeof current>>>;
@@ -39,7 +37,6 @@ function failedSession(
 }
 
 export function Session() {
-  const shared = useMatch("/shared-projects/:projectId")?.params.projectId;
   const [state, setState] = useState<State>({ kind: "loading" });
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState(false);
@@ -210,18 +207,6 @@ export function Session() {
 
   if (state.kind === "account" && !state.user.pending && !state.user.disabled && !leaving) {
     const { id, displayName, username, email } = state.user;
-    if (shared)
-      return (
-        <SharedProject
-          key={`${id}:${shared}`}
-          id={shared}
-          owner={id}
-          connection={connection}
-          recheck={recheck}
-          signOut={signOut}
-          logoutFailed={error}
-        />
-      );
     return (
       <Planning
         key={id}

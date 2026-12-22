@@ -85,6 +85,7 @@ pub struct WorkHeader {
     record: Record,
     fields: WorkFields,
     status: TaskStatus,
+    assignees: Vec<Uuid>,
 }
 
 impl WorkHeader {
@@ -104,7 +105,18 @@ impl WorkHeader {
             record,
             fields,
             status,
+            assignees: Vec::new(),
         })
+    }
+
+    pub fn with_assignees(mut self, assignees: Vec<Uuid>) -> Self {
+        self.assignees = assignees;
+        self
+    }
+
+    /// Replaces who works on the item. Expects distinct accounts in ascending order.
+    pub fn assign(&mut self, edit: Edit, assignees: Vec<Uuid>) -> DomainResult<()> {
+        self.record.replace(edit, &mut self.assignees, assignees)
     }
 
     pub fn update(
@@ -113,7 +125,8 @@ impl WorkHeader {
         fields: WorkFields,
         status: TaskStatus,
     ) -> DomainResult<()> {
-        let mut next = Self::restore(self.record, fields, status)?;
+        let mut next =
+            Self::restore(self.record, fields, status)?.with_assignees(self.assignees.clone());
         next.record = self.record.checked(edit, *self != next)?;
         *self = next;
         Ok(())
@@ -134,6 +147,10 @@ impl WorkHeader {
     }
     pub fn status(&self) -> TaskStatus {
         self.status
+    }
+    /// The accounts working on the item, in ascending order.
+    pub fn assignees(&self) -> &[Uuid] {
+        &self.assignees
     }
 
     fn named(record: Record, name: &str) -> DomainResult<Self> {

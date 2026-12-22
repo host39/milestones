@@ -16,6 +16,7 @@ use utoipa_axum::routes;
 
 use crate::config::AppState;
 use crate::routes::OWNER_HEADER;
+use crate::routes::access::CanView;
 use crate::routes::input::{IfMatch, Page, ResourceId};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -24,7 +25,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(get, patch, delete))
 }
 
-fn dto(goal: &Goal) -> GoalDto {
+pub(super) fn dto(goal: &Goal) -> GoalDto {
     let record = goal.record();
     let fields = goal.presentation();
     GoalDto {
@@ -161,10 +162,10 @@ async fn create(
 )]
 async fn get(
     State(state): State<AppState>,
-    caller: Caller,
     ResourceId(id): ResourceId,
+    CanView(access): CanView,
 ) -> Result<impl IntoResponse, HttpError> {
-    let goal = state.goals.get(caller.user_id, id).await?;
+    let goal = state.goals.get(access.owner, id).await?;
     Ok(details(&goal))
 }
 

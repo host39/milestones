@@ -144,7 +144,7 @@ export function LaneBoard<T extends Card, Column extends string>({
   }
 
   useBoardTouch(board, Boolean(move && !busy && !groups), {
-    begin: (id) => items.find((item) => item.id === id),
+    begin: (id) => items.find((item) => item.id === id && movable(item)),
     preview(item, point) {
       setMoveMenu(undefined);
       setPreview({ item, point, target: dropTarget(item, point) });
@@ -184,8 +184,12 @@ export function LaneBoard<T extends Card, Column extends string>({
     clear: () => setPreview(undefined),
   });
 
+  function movable(item: T) {
+    return Boolean(move && columns.some((column) => canMove?.(item, column) !== false));
+  }
+
   function dragHandlers(item: T, allowTouch = true) {
-    if (!move) return {};
+    if (!movable(item)) return {};
     const handlers = drag(item, allowTouch);
     return busy ? { ...handlers, onPointerDown: undefined } : handlers;
   }
@@ -289,7 +293,7 @@ export function LaneBoard<T extends Card, Column extends string>({
                     data-before={highlighted && preview?.target?.before === item.id}
                   >
                     {card(item, dragHandlers(item, false))}
-                    {move && (
+                    {movable(item) && (
                       <button
                         type="button"
                         className="icon-button board-grip"

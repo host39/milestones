@@ -1,128 +1,113 @@
-use milestones_core::{
-    AssignmentScope, DomainError, DomainResult, PaginatedResult, PaginationOptions, TaskAssignment,
-    WorkParent,
-};
+use milestones_core::{DomainError, DomainResult, Edit, WorkHeader, WorkParent};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::repositories::work::PgWorkRepository;
+use crate::repositories::activity::activity_error;
+use crate::repositories::record::{stale, validate_save};
+use crate::repositories::work::{PgWorkRepository, WorkRow, kind, sql};
 
 fn failed(error: sqlx::Error) -> DomainError {
-    DomainError::internal("database.task.assignee.failed", error)
+    DomainError::internal("database.work.assignees.failed", error)
 }
 
-async fn require_member(
+async fn require_access(
     tx: &mut Transaction<'_, Postgres>,
-    scope: AssignmentScope,
-    assignee: Uuid,
+    owner: Uuid,
+    project: Uuid,
+    assignees: &[Uuid],
 ) -> DomainResult<()> {
-    sqlx::query_scalar::<_, Uuid>(
-        "SELECT reader_id FROM project_readers
-         WHERE owner_id = $1 AND project_id = $2 AND reader_id = $3 AND read_tasks",
+    let known = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(DISTINCT account_id) FROM project_access
+         WHERE owner_id = $1 AND project_id = $2 AND account_id = ANY($3)",
     )
-    .bind(scope.owner)
-    .bind(scope.project)
-    .bind(assignee)
-    .fetch_optional(&mut **tx)
+    .bind(owner)
+    .bind(project)
+    .bind(assignees)
+    .fetch_one(&mut **tx)
     .await
-    .map_err(failed)?
-    .ok_or_else(|| DomainError::not_found("Assignee", assignee.to_string()))?;
+    .map_err(failed)?;
+    if usize::try_from(known).ok() != Some(assignees.len()) {
+        return Err(
+            DomainError::validation("Assign only people in the project.").with_field("accountIds"),
+        );
+    }
     Ok(())
 }
 
 impl PgWorkRepository {
-    pub(super) async fn assignment_page(
+    pub(super) async fn replace_assignees(
         &self,
-        scope: AssignmentScope,
-        page: PaginationOptions,
-    ) -> DomainResult<TaskAssignment> {
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        parent: WorkParent,
+        edit: Edit,
+        assignees: &[Uuid],
+    ) -> DomainResult<WorkHeader> {
+        let project = parent.project_id();
+        let (mut tx, _) = self.begin(edit.owner, parent).await?;
+        let row = sqlx::query_as::<_, WorkRow>(Self::GET)
+            .bind(edit.owner)
+            .bind(project)
+            .bind(parent.task_id())
+            .bind(edit.id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| DomainError::not_found("Work item", edit.id.to_string()))?;
+        let mut item = WorkHeader::try_from(row)?;
+        require_access(&mut tx, edit.owner, project, assignees).await?;
+        item.assign(edit, assignees.to_vec())?;
+        let record = item.record();
+        if record.revision() == edit.expected_revision {
+            return Ok(item);
+        }
+        validate_save(edit, record, "work item")?;
+        let saved = sqlx::query(sql::SAVE_RECORD)
+            .bind(edit.at.as_microsecond())
+            .bind(None::<i64>)
+            .bind(edit.owner)
+            .bind(edit.id)
+            .bind(kind(parent))
+            .bind(edit.expected_revision)
+            .bind(record.created_at().as_microsecond())
+            .execute(&mut *tx)
             .await
             .map_err(failed)?;
-        Self::require_live_top_level_task(&mut tx, scope.owner, scope.project, scope.task, true)
-            .await?;
-        let assignee = sqlx::query_scalar::<_, Uuid>(
-            "SELECT a.assignee_id FROM task_assignees a
-             JOIN project_readers g ON g.owner_id = a.owner_id AND g.project_id = a.project_id
-               AND g.reader_id = a.assignee_id AND g.read_tasks
-             WHERE a.owner_id = $1 AND a.project_id = $2 AND a.task_id = $3",
+        if saved.rows_affected() != 1 {
+            return Err(stale());
+        }
+        sqlx::query(
+            "DELETE FROM work_assignees
+             WHERE owner_id = $1 AND work_id = $2 AND account_id <> ALL($3)",
         )
-        .bind(scope.owner)
-        .bind(scope.project)
-        .bind(scope.task)
-        .fetch_optional(&mut *tx)
+        .bind(edit.owner)
+        .bind(edit.id)
+        .bind(assignees)
+        .execute(&mut *tx)
         .await
         .map_err(failed)?;
-        let total = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM project_readers WHERE owner_id = $1 AND project_id = $2 AND read_tasks",
+        sqlx::query(
+            "INSERT INTO work_assignees (owner_id, project_id, work_id, kind, account_id)
+             SELECT $1, $2, $3, $4, account FROM unnest($5::uuid[]) AS account
+             ON CONFLICT DO NOTHING",
         )
-        .bind(scope.owner).bind(scope.project).fetch_one(&mut *tx).await.map_err(failed)?;
-        let items = sqlx::query_scalar::<_, Uuid>(
-            "SELECT reader_id FROM project_readers WHERE owner_id = $1 AND project_id = $2 AND read_tasks
-             ORDER BY reader_id LIMIT $3 OFFSET $4",
-        )
-        .bind(scope.owner).bind(scope.project).bind(i64::from(page.limit)).bind(i64::from(page.offset))
-        .fetch_all(&mut *tx).await.map_err(failed)?;
-        tx.commit().await.map_err(failed)?;
-        Ok(TaskAssignment {
-            assignee,
-            candidates: PaginatedResult {
-                items,
-                total: u64::try_from(total).map_err(|error| {
-                    DomainError::internal("database.task.assignee.count", error)
-                })?,
-            },
-        })
-    }
-
-    pub(super) async fn check_assignee(
-        &self,
-        scope: AssignmentScope,
-        assignee: Uuid,
-    ) -> DomainResult<()> {
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .bind(edit.owner)
+        .bind(project)
+        .bind(edit.id)
+        .bind(kind(parent))
+        .bind(assignees)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        sqlx::query(sql::ASSIGNED)
+            .bind(edit.owner)
+            .bind(edit.id)
+            .bind(kind(parent))
+            .bind(edit.actor)
+            .bind(record.revision())
+            .bind(edit.at.as_microsecond())
+            .execute(&mut *tx)
             .await
-            .map_err(failed)?;
-        Self::require_live_top_level_task(&mut tx, scope.owner, scope.project, scope.task, false)
-            .await?;
-        require_member(&mut tx, scope, assignee).await?;
-        tx.commit().await.map_err(failed)
-    }
-
-    pub(super) async fn update_assignee(
-        &self,
-        scope: AssignmentScope,
-        assignee: Option<Uuid>,
-    ) -> DomainResult<()> {
-        // Hold the same project record lock as archiving and revoking a grant.
-        let (mut tx, _) = self
-            .begin(scope.owner, WorkParent::Project(scope.project))
-            .await?;
-        Self::require_live_top_level_task(&mut tx, scope.owner, scope.project, scope.task, false)
-            .await?;
-        let result = if let Some(assignee) = assignee {
-            require_member(&mut tx, scope, assignee).await?;
-            sqlx::query(
-                "INSERT INTO task_assignees (owner_id, project_id, task_id, assignee_id) VALUES ($1, $2, $3, $4)
-                 ON CONFLICT (owner_id, project_id, task_id) DO UPDATE SET assignee_id = EXCLUDED.assignee_id
-                 WHERE task_assignees.assignee_id IS DISTINCT FROM EXCLUDED.assignee_id",
-            )
-            .bind(scope.owner).bind(scope.project).bind(scope.task).bind(assignee)
-            .execute(&mut *tx).await
-        } else {
-            sqlx::query(
-                "DELETE FROM task_assignees WHERE owner_id = $1 AND project_id = $2 AND task_id = $3",
-            )
-            .bind(scope.owner).bind(scope.project).bind(scope.task)
-            .execute(&mut *tx).await
-        }.map_err(failed)?;
-        if result.rows_affected() != 0 {
-            Self::advance_owner_cursor(&mut tx, scope.owner).await?;
-        }
-        tx.commit().await.map_err(failed)
+            .map_err(activity_error)?;
+        tx.commit().await.map_err(failed)?;
+        Ok(item)
     }
 }

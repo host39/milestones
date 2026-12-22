@@ -4,7 +4,7 @@ import type {
   MoveBoardTaskRequest,
   PatchViewRequest,
 } from "@milestones/contracts";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import {
   center,
   companion,
@@ -16,6 +16,7 @@ import {
   viewsPath,
 } from "./fixtures/order";
 import { openDisplay } from "./fixtures/screen";
+import { test } from "./fixtures/test";
 import { projectViews, viewIds } from "./fixtures/views";
 
 const field = "01994860-38b2-7123-8316-78234be12251";

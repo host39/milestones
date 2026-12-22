@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { TaskDto } from "@milestones/contracts";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import {
   center,
   companion,
@@ -12,6 +12,7 @@ import {
   viewsPath,
 } from "./fixtures/order";
 import { openDisplay } from "./fixtures/screen";
+import { test } from "./fixtures/test";
 import { viewIds } from "./fixtures/views";
 
 const url = `${projectUrl}/${viewIds.table}`;

@@ -4,15 +4,13 @@
 
 mod history;
 mod row;
-pub(super) mod sharing;
 mod sql;
 
 use async_trait::async_trait;
 use milestones_core::{
     Activity, DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts,
-    ProjectFilter, ProjectGrant, ProjectHeader, ProjectPredicate, ProjectProgress,
-    ProjectProgressSample, ProjectReader, ProjectRepository, ProjectScope, ProjectStatus,
-    ProjectView, SharedProject, SharedTask, VersionedSharedTask, ViewLayout, WeightedProgress,
+    ProjectFilter, ProjectHeader, ProjectPredicate, ProjectProgress, ProjectProgressSample,
+    ProjectRepository, ProjectScope, ProjectStatus, ProjectView, ViewLayout, WeightedProgress,
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
@@ -158,6 +156,7 @@ impl PgProjectRepository {
             .bind(edit.id)
             .bind(None::<Uuid>)
             .bind(edit.at.as_microsecond())
+            .bind(edit.actor)
             .execute(&mut **tx)
             .await
             .map_err(activity_error)?;
@@ -223,59 +222,6 @@ impl ProjectRepository for PgProjectRepository {
             .await
             .map_err(|err| DomainError::internal("database.projects.get.failed", err))?;
         row.map(ProjectHeader::try_from).transpose()
-    }
-
-    async fn shared(&self, reader: Uuid, id: Uuid) -> DomainResult<Option<SharedProject>> {
-        self.share_summary(reader, id).await
-    }
-
-    async fn list_shared(
-        &self,
-        reader: Uuid,
-        page: PaginationOptions,
-    ) -> DomainResult<PaginatedResult<SharedProject>> {
-        self.list_shares(reader, page).await
-    }
-
-    async fn list_shared_tasks(
-        &self,
-        reader: Uuid,
-        project: Uuid,
-        page: PaginationOptions,
-    ) -> DomainResult<(PaginatedResult<SharedTask>, bool)> {
-        self.shared_tasks(reader, project, page).await
-    }
-
-    async fn shared_task_for_editing(
-        &self,
-        actor: Uuid,
-        project: Uuid,
-        task: Uuid,
-    ) -> DomainResult<VersionedSharedTask> {
-        self.shared_editable_task(actor, project, task).await
-    }
-
-    async fn list_readers(
-        &self,
-        owner: Uuid,
-        project: Uuid,
-        page: PaginationOptions,
-    ) -> DomainResult<PaginatedResult<ProjectReader>> {
-        self.project_readers(owner, project, page).await
-    }
-
-    async fn grant_read(
-        &self,
-        owner: Uuid,
-        project: Uuid,
-        reader: Uuid,
-        grant: ProjectGrant,
-    ) -> DomainResult<()> {
-        self.grant_reader(owner, project, reader, grant).await
-    }
-
-    async fn revoke_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()> {
-        self.revoke_reader(owner, project, reader).await
     }
 
     async fn activity(
@@ -378,7 +324,7 @@ impl ProjectRepository for PgProjectRepository {
 
     async fn list_progress(
         &self,
-        owner: Uuid,
+        account: Uuid,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<ProjectProgress>> {
         let failed = |err| DomainError::internal("database.projects.progress.failed", err);
@@ -388,12 +334,12 @@ impl ProjectRepository for PgProjectRepository {
             .await
             .map_err(failed)?;
         let total: i64 = sqlx::query_scalar(sql::COUNT_ACTIVE)
-            .bind(owner)
+            .bind(account)
             .fetch_one(&mut *tx)
             .await
             .map_err(failed)?;
         let rows = sqlx::query_as::<_, ProgressRow>(sql::LIST_PROGRESS)
-            .bind(owner)
+            .bind(account)
             .bind(i64::from(page.limit))
             .bind(i64::from(page.offset))
             .fetch_all(&mut *tx)

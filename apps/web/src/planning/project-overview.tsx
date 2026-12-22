@@ -1,5 +1,6 @@
 import type { ProjectDto, ViewLayoutDto } from "@milestones/contracts";
 import { ProjectComparisonRoadmap } from "@web/planning/comparison-roadmap";
+import type { SharedAccess } from "@web/planning/data";
 import type { ProgressMap } from "@web/planning/directory";
 import {
   type GoalItem,
@@ -23,6 +24,7 @@ type Props = {
   /** Names each project's goal, and groups the roadmap by goal. */
   groupByGoal: boolean;
   progress?: ProgressMap;
+  shared?: SharedAccess;
   move?: ProjectMove;
   add?: () => void;
   owner: string;
@@ -42,6 +44,7 @@ export function ProjectOverview({
   layout,
   groupByGoal,
   progress,
+  shared,
   move,
   add,
   ...access
@@ -49,7 +52,7 @@ export function ProjectOverview({
   const goalOf = (project: ProjectDto) =>
     groupByGoal && project.goalId ? goals.get(project.goalId) : undefined;
   if (layout === "table")
-    return <ProjectTable projects={projects} goalOf={goalOf} progress={progress} />;
+    return <ProjectTable projects={projects} goalOf={goalOf} progress={progress} shared={shared} />;
 
   const active = projects.filter((project) => !project.archived);
   if (layout === "roadmap")
@@ -62,6 +65,7 @@ export function ProjectOverview({
         projects={active}
         titles={new Map([...goals].map(([id, { title }]) => [id, title]))}
         group={groupByGoal}
+        shared={shared}
         {...access}
       />
     );
@@ -80,7 +84,9 @@ export function ProjectOverview({
       label={(status) => (status === "Todo" ? "Icebox" : status)}
       addLabel="Add Project"
       canAdd={(status) => status === "Todo"}
-      canMove={({ status }, target) => status !== "Done" && target !== "Done"}
+      canMove={({ id, status }, target) =>
+        status !== "Done" && target !== "Done" && !shared?.has(id)
+      }
       add={add}
       move={
         move &&
@@ -90,7 +96,12 @@ export function ProjectOverview({
         })
       }
       card={({ project }) => (
-        <ProjectCard project={project} goal={goalOf(project)} progress={progress} />
+        <ProjectCard
+          project={project}
+          goal={goalOf(project)}
+          progress={progress}
+          sharedBy={shared?.get(project.id)?.owner}
+        />
       )}
     />
   );
@@ -100,7 +111,8 @@ function ProjectTable({
   projects,
   goalOf,
   progress,
-}: Pick<Props, "projects" | "progress"> & {
+  shared,
+}: Pick<Props, "projects" | "progress" | "shared"> & {
   goalOf: (project: ProjectDto) => GoalItem | undefined;
 }) {
   if (!projects.length) return <p className="empty">No projects yet</p>;
@@ -147,6 +159,7 @@ function ProjectTable({
             project={project}
             goal={goalOf(project)}
             progress={progress}
+            sharedBy={shared?.get(project.id)?.owner}
             showStatus
           />
         ))}

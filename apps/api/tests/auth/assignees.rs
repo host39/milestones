@@ -1,158 +1,121 @@
 use axum::http::StatusCode;
+use axum::http::header::ETAG;
 use milestones_database::DbPool;
 use serde_json::{Value, json};
 
 use crate::comments::task;
-use crate::resources::{Client, failure, sessions};
+use crate::resources::{Client, FIRST, failure, sessions};
+use crate::sharing::{account, join};
 use crate::{data, register};
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn owner_assigns_active_task_members_and_revocation_clears_the_assignment(pool: DbPool) {
+async fn tasks_and_subtasks_are_assigned_to_people_in_the_project(pool: DbPool) {
     let (router, user, root) = sessions(pool).await;
     let other = register(&router, "reviewer", None).await;
-    let owner = Client {
+    let client = |session| Client {
         router: &router,
-        token: data(&user, "token"),
+        token: data(session, "token"),
     };
-    let writer = Client {
-        router: &router,
-        token: data(&root, "token"),
+    let (owner, editor, viewer) = (client(&user), client(&root), client(&other));
+    let (_, project, task_id) = task(&owner, "Launch").await;
+    let url = format!("{project}/tasks/{task_id}");
+    let assignees = format!("{url}/assignees");
+    let people = |sessions: &[&Value]| {
+        let mut ids: Vec<&str> = sessions.iter().map(|session| account(session)).collect();
+        ids.sort_unstable();
+        json!(ids)
     };
-    let reader = Client {
-        router: &router,
-        token: data(&other, "token"),
-    };
-    let member = other["data"]["user"]["id"].as_str().expect("member ID");
-    let writer_id = root["data"]["user"]["id"].as_str().expect("writer ID");
-    let name = &other["data"]["user"]["displayName"];
-    let (project_id, project_url, task_id) = task(&owner, "Launch").await;
-    let (_, other_project_url, other_task) = task(&owner, "Internal").await;
-    let assignment = format!("{project_url}/tasks/{task_id}/assignee");
-    let misplaced = format!("{project_url}/tasks/{other_task}/assignee");
-    let grant = format!("{project_url}/readers/{member}");
-    let other_grant = format!("{other_project_url}/readers/{member}/tasks");
-    let shared = format!("/api/v1/shared-projects/{project_id}/tasks");
-    let shared_names = format!("{shared}?includeAssignees=true");
-    let body = json!({ "assigneeId": member });
-    let missing = StatusCode::NOT_FOUND;
-    let no_content = StatusCode::NO_CONTENT;
+    let body = |sessions: &[&Value]| json!({"accountIds": people(sessions)});
 
-    assert_eq!(
+    // Nobody outside the project, nor someone with an open invitation.
+    let refused = |reply| failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+    refused(
         owner
-            .write("PUT", &other_grant, None, Value::Null)
-            .await
-            .status,
-        no_content
+            .write("PUT", &assignees, Some(FIRST), body(&[&root]))
+            .await,
     );
-    assert_eq!(
-        owner.write("PUT", &grant, None, Value::Null).await.status,
-        no_content
+    join(&owner, &editor, &project, "root", "editor").await;
+    let invited = json!({"account":"reviewer","role":"viewer"});
+    owner
+        .write("POST", &format!("{project}/members"), None, invited)
+        .await;
+    refused(
+        owner
+            .write("PUT", &assignees, Some(FIRST), body(&[&other]))
+            .await,
     );
-    assert_eq!(
-        owner.get(&assignment).await.body["data"]["candidates"],
-        json!({ "items": [], "total": 0 })
-    );
-    failure(
-        &owner.write("PUT", &assignment, None, body.clone()).await,
-        missing,
-        "ENTITY_NOT_FOUND",
-    );
-    failure(
-        &reader.get(&shared_names).await,
-        missing,
-        "ENTITY_NOT_FOUND",
-    );
+    let accept = viewer.get("/api/v1/invitations").await.body["items"][0]["id"]
+        .as_str()
+        .map(|id| format!("/api/v1/invitations/{id}/accept"))
+        .expect("invitation");
+    viewer.write("POST", &accept, None, Value::Null).await;
 
-    assert_eq!(
-        owner
-            .write("PUT", &format!("{grant}/tasks"), None, Value::Null)
-            .await
-            .status,
-        no_content
+    // Editors assign anyone in the project, the owner and viewers included.
+    failure(
+        &viewer
+            .write("PUT", &assignees, Some(FIRST), body(&[&other]))
+            .await,
+        StatusCode::FORBIDDEN,
+        "FORBIDDEN",
     );
-    let writer_grant = format!("{project_url}/readers/{writer_id}/write");
-    assert_eq!(
-        owner
-            .write("PUT", &writer_grant, None, Value::Null)
-            .await
-            .status,
-        no_content
+    let everyone = [&user, &root, &other];
+    let assigned = editor
+        .write("PUT", &assignees, Some(FIRST), body(&everyone))
+        .await;
+    assert_eq!(assigned.status, StatusCode::OK, "{}", assigned.body);
+    assert_eq!(assigned.headers[ETAG], "\"2\"");
+    assert_eq!(assigned.body["data"]["assignees"], people(&everyone));
+    failure(
+        &editor
+            .write("PUT", &assignees, Some(FIRST), body(&[]))
+            .await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
     );
+    let same = editor
+        .write("PUT", &assignees, Some("\"2\""), body(&everyone))
+        .await;
+    assert_eq!(same.headers[ETAG], "\"2\"");
+    let activity = owner.get(&format!("{url}/activity")).await.body;
+    assert_eq!(activity["items"][1]["changedFields"], json!(["assignees"]));
+    assert_eq!(activity["items"][1]["actorUserId"], account(&root));
 
-    failure(
-        &writer.write("PUT", &assignment, None, body.clone()).await,
-        missing,
-        "ENTITY_NOT_FOUND",
-    );
-    failure(
-        &writer.write("DELETE", &assignment, None, Value::Null).await,
-        missing,
-        "ENTITY_NOT_FOUND",
-    );
-    failure(&reader.get(&assignment).await, missing, "ENTITY_NOT_FOUND");
-    failure(
-        &owner.write("PUT", &misplaced, None, body.clone()).await,
-        missing,
-        "ENTITY_NOT_FOUND",
-    );
+    // Every list of tasks shows them, and other edits keep them.
+    let listed = viewer.get(&format!("{project}/tasks")).await.body;
+    assert_eq!(listed["items"][0], assigned.body["data"]);
+    let views = owner.get(&format!("{project}/views")).await.body;
+    let view = views["items"][0]["id"].as_str().expect("view");
+    let listed = viewer
+        .get(&format!("{project}/views/{view}/tasks"))
+        .await
+        .body;
+    assert_eq!(listed["items"][0]["assignees"], people(&everyone));
+    let renamed = editor
+        .write("PATCH", &url, Some("\"2\""), json!({"title":"Ship"}))
+        .await;
+    assert_eq!(renamed.body["data"]["assignees"], people(&everyone));
 
-    let baseline = reader.get(&shared).await.body;
-    assert_eq!(
-        owner
-            .write("PUT", &assignment, None, body.clone())
-            .await
-            .status,
-        no_content
-    );
-    let assigned = owner.get(&assignment).await;
-    assert_eq!(assigned.status, StatusCode::OK);
-    let expected = json!({ "id": member, "displayName": name });
-    assert_eq!(assigned.body["data"]["assignee"], expected);
-    assert!(
-        assigned.body["data"]["candidates"]["items"]
-            .as_array()
-            .expect("eligible members")
-            .contains(&expected)
-    );
-    assert_eq!(reader.get(&shared).await.body, baseline);
-    let visible = writer.get(&shared_names).await;
-    assert_eq!(visible.status, StatusCode::OK);
-    assert_eq!(&visible.body["items"][0]["assigneeName"], name);
-    assert!(visible.body["items"][0].get("assigneeId").is_none());
+    let step = editor
+        .write(
+            "POST",
+            &format!("{url}/subtasks"),
+            Some("\"3\""),
+            json!({"title":"Pack"}),
+        )
+        .await;
+    let step = format!("{url}/subtasks/{}/assignees", data(&step.body, "id"));
+    let assigned = editor
+        .write("PUT", &step, Some(FIRST), body(&[&other]))
+        .await;
+    assert_eq!(assigned.body["data"]["assignees"], people(&[&other]));
 
-    assert_eq!(
-        owner
-            .write("DELETE", &assignment, None, Value::Null)
-            .await
-            .status,
-        no_content
-    );
-    assert_eq!(writer.get(&shared_names).await.body, baseline);
-    assert_eq!(
-        owner
-            .write("PUT", &assignment, None, body.clone())
-            .await
-            .status,
-        no_content
-    );
-    assert_eq!(
-        owner
-            .write("DELETE", &grant, None, Value::Null)
-            .await
-            .status,
-        no_content
-    );
-    assert!(owner.get(&assignment).await.body["data"]["assignee"].is_null());
-    assert_eq!(writer.get(&shared_names).await.body, baseline);
-    failure(
-        &reader.get(&shared_names).await,
-        missing,
-        "ENTITY_NOT_FOUND",
-    );
-    failure(
-        &owner.write("PUT", &assignment, None, body).await,
-        missing,
-        "ENTITY_NOT_FOUND",
-    );
+    // Someone removed is no longer assigned, also after a new invitation.
+    let member = format!("{project}/members/{}", account(&other));
+    owner.write("DELETE", &member, None, Value::Null).await;
+    let left = owner.get(&url).await.body;
+    assert_eq!(left["data"]["assignees"], people(&[&user, &root]));
+    join(&owner, &viewer, &project, "reviewer", "viewer").await;
+    let left = owner.get(&url).await.body;
+    assert_eq!(left["data"]["assignees"], people(&[&user, &root]));
 }

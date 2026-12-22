@@ -1,7 +1,8 @@
 import type { AppLinkDto } from "@milestones/contracts";
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { client, ready, server } from "@serenity-kit/opaque";
 import { projectUrl, setup, task, viewsPath } from "./fixtures/order";
+import { test } from "./fixtures/test";
 import { viewIds } from "./fixtures/views";
 
 const apiOrigin = "https://habits.example.com";

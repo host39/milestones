@@ -20,6 +20,7 @@ const task = {
   start: null,
   end: "2028-02-29",
   status: "todo",
+  assignees: ["018d0000-0000-7000-8000-000000000003"],
   revision: "9223372036854775807",
   createdAt: "2025-01-01T00:00:00Z",
   updatedAt: "2025-01-01T00:00:00Z",
@@ -34,6 +35,8 @@ test("tasks require scope, planning fields and a lossless revision", () => {
     { trackedMinutes: undefined },
     { revision: 1 },
     { status: "completed" },
+    { assignees: undefined },
+    { assignees: ["casey"] },
     { ownerId: "x" },
   ]) {
     assert.equal(taskSchema.safeParse({ ...task, ...change }).success, false);

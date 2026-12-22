@@ -1,4 +1,5 @@
 import type { GoalDto, ProjectDto } from "@milestones/contracts";
+import type { SharedAccess } from "@web/planning/data";
 import { colorValue, type ProgressMap } from "@web/planning/directory";
 import { LayoutTabs, useLayoutParam } from "@web/planning/layout-tabs";
 import { type GoalItem, type ProjectItem, projectStatus } from "@web/planning/lists";
@@ -11,10 +12,13 @@ import { Link } from "react-router-dom";
 export function GoalHeader({
   goal,
   projects,
+  sharedBy,
   children,
 }: {
   goal: GoalItem;
   projects: ProjectItem[];
+  /** The owner, when someone else shares it. */
+  sharedBy?: string;
   children?: ReactNode;
 }) {
   const active = projects
@@ -36,6 +40,7 @@ export function GoalHeader({
           <div>
             <h1>{goal.title}</h1>
             {goal.description && <p>{goal.description}</p>}
+            {sharedBy && <small>Shared by {sharedBy}</small>}
           </div>
         </div>
         <GoalCounts projects={active} />
@@ -53,8 +58,9 @@ export function GoalProjects({
   goal: GoalDto;
   projects: ProjectDto[];
   progress?: ProgressMap;
+  shared?: SharedAccess;
   move: ProjectMove;
-  add: () => void;
+  add?: () => void;
   owner: string;
   disabled: boolean;
   canWrite: () => boolean;

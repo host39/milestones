@@ -9,9 +9,8 @@ use std::sync::Arc;
 use axum::extract::FromRequestParts;
 use axum::http::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use axum::http::request::Parts;
-use milestones_core::{DomainError, DomainResult};
 pub use rsauth::HttpError as AuthRejection;
-use rsauth::{AuthError, AuthService, AuthUser, RsAuth, Scope, User, UserId, bearer};
+use rsauth::{AuthError, AuthService, AuthUser, RsAuth, Scope, UserId, bearer};
 use uuid::Uuid;
 
 use crate::error_handler::HttpError;
@@ -60,62 +59,40 @@ impl<S: Send + Sync> FromRequestParts<S> for TokenCaller {
     }
 }
 
-/// Resolve an already selected account ID, without exposing account details.
+/// Finds the other people of a shared goal or project.
 #[derive(Clone)]
-pub struct ShareRecipients(Arc<AuthService>);
+pub struct People(Arc<AuthService>);
 
-impl ShareRecipients {
+impl People {
     pub fn new(auth: &RsAuth) -> Self {
         Self(Arc::clone(auth.service()))
     }
 
-    pub async fn require_active(&self, id: Uuid) -> DomainResult<()> {
-        let account = self
-            .0
-            .user(UserId::from(id))
-            .await
-            .map_err(|error| DomainError::internal("auth.share.recipient.failed", error))?;
-        if !account.is_some_and(|user| !user.is_disabled() && !user.is_pending()) {
-            return Err(DomainError::not_found("Account", id.to_string()));
-        }
-        Ok(())
+    /// The active account with this username or verified email address.
+    pub async fn find(&self, handle: &str) -> Result<Option<Uuid>, HttpError> {
+        let account = self.0.find_user(handle).await?;
+        Ok(account
+            .filter(|user| !user.is_disabled() && !user.is_pending())
+            .map(|user| user.id.as_uuid()))
     }
 
-    /// Resolve the caller or authors from an already authorized comment page.
-    pub async fn comment_author_names(
+    /// Display names of accounts the caller may already see. A deleted account has none.
+    pub async fn names(
         &self,
-        authors: &[Uuid],
-    ) -> DomainResult<BTreeMap<Uuid, String>> {
-        let users = self.known_users(authors).await?;
+        accounts: impl IntoIterator<Item = Uuid>,
+    ) -> Result<BTreeMap<Uuid, String>, HttpError> {
+        let mut ids: Vec<Uuid> = accounts.into_iter().collect();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let ids: Vec<UserId> = ids.into_iter().map(UserId::from).collect();
+        let users = self.0.users(&ids).await?;
         Ok(users
             .into_iter()
             .map(|user| (user.id.as_uuid(), user.display_name.as_str().to_owned()))
             .collect())
-    }
-
-    /// Resolve people identified by the caller's authorized member or assignment data.
-    pub async fn active_member_names(
-        &self,
-        members: &[Uuid],
-    ) -> DomainResult<BTreeMap<Uuid, String>> {
-        Ok(self
-            .known_users(members)
-            .await?
-            .into_iter()
-            .filter(|user| !user.is_disabled() && !user.is_pending())
-            .map(|user| (user.id.as_uuid(), user.display_name.as_str().to_owned()))
-            .collect())
-    }
-
-    async fn known_users(&self, ids: &[Uuid]) -> DomainResult<Vec<User>> {
-        let ids = ids.iter().copied().map(UserId::from).collect::<Vec<_>>();
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        self.0
-            .users(&ids)
-            .await
-            .map_err(|error| DomainError::internal("auth.project.accounts.failed", error))
     }
 }
 

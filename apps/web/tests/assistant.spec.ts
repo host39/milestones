@@ -1,7 +1,8 @@
-import { expect, type Route, test } from "@playwright/test";
+import { expect, type Route } from "@playwright/test";
 import { draftTitle } from "@web/assistant/draft";
 import { project, projectUrl, setup, task } from "./fixtures/order";
 import { openAssistant } from "./fixtures/screen";
+import { test } from "./fixtures/test";
 import { viewIds } from "./fixtures/views";
 
 const provider = {

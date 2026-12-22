@@ -424,7 +424,7 @@ fn merge_rows() -> Value {
             "description":true,"icon":false,"color":false,"sortOrder":false,"goalLink":false,
             "readme":false,"startDate":false,"endDate":false,"archived":false,"status":false,
             "progress":false,"views":false,"deleted":false,"priority":false,"estimate":false,
-            "trackedMinutes":false,"fields":false,"customFields":false,"links":false})
+            "trackedMinutes":false,"fields":false,"customFields":false,"links":false,"assignees":false})
     };
     rows["activity"] = json!([event(1, "project"), event(2, "task")]);
     rows

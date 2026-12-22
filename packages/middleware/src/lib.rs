@@ -19,7 +19,7 @@ pub use crate::auth::browser::{
     BrowserAuth, WebOrigin, browser_only_forward, browser_session, forward_auth_path,
 };
 pub use crate::auth::connect::{Connection, Connections, WebSession, random_code};
-pub use crate::auth::{Caller, ShareRecipients, StreamSession, StreamVerifier, TokenCaller};
+pub use crate::auth::{Caller, People, StreamSession, StreamVerifier, TokenCaller};
 pub use crate::cors::{CorsOptions, VIEW_REVISION_HEADER, cors, origin};
 pub use crate::deadline::{REQUEST_TIMEOUT, deadline};
 pub use crate::error_handler::{HttpError, not_found};

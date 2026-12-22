@@ -1,0 +1,28 @@
+meta {
+  name: 22-02 Anonymous Invitations
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/api/v1/invitations
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-invitations
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-invitations
+}
+
+docs {
+  **Endpoint:** GET /api/v1/invitations
+
+  **This test verifies:** The route needs a signed-in account.
+}

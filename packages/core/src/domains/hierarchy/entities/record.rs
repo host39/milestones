@@ -3,10 +3,12 @@ use uuid::{Uuid, Variant, Version};
 
 use crate::{DomainError, DomainResult};
 
-/// A precondition on one row. The owner scopes the data independently of the audit actor.
+/// A precondition on one row. The owner scopes the data; the actor is who made the edit, which
+/// differs when someone edits a project shared with them.
 #[derive(Clone, Copy, Debug)]
 pub struct Edit {
     pub owner: Uuid,
+    pub actor: Uuid,
     pub id: Uuid,
     pub expected_revision: i64,
     pub at: Timestamp,
@@ -198,6 +200,7 @@ impl Record {
         Edit {
             id: self.id,
             owner: self.owner,
+            actor: self.owner,
             expected_revision: self.revision,
             at: self.updated_at,
         }

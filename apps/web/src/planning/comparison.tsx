@@ -7,7 +7,7 @@ import {
   type ViewLayoutDto,
 } from "@milestones/contracts";
 import { type TaskSelection, taskSelectionLimit } from "@web/api/planning";
-import type { ComparisonScope } from "@web/planning/data";
+import type { ComparisonScope, SharedAccess } from "@web/planning/data";
 import type { ProgressMap } from "@web/planning/directory";
 import { LayoutTabs, useLayoutParam } from "@web/planning/layout-tabs";
 import { taskStatus } from "@web/planning/lists";
@@ -54,6 +54,7 @@ type Props = {
   tasks?: TaskDto[];
   selectedProjects?: ProjectDto[];
   progress?: ProgressMap;
+  shared?: SharedAccess;
   move: ProjectMove;
   owner: string;
   disabled: boolean;

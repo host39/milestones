@@ -259,9 +259,34 @@ async fn mounts_public_and_guarded_provider_routes() {
     )
     .await;
     let token = data(&registered, "token");
+    backups::disabled(&router, token).await;
+    let probe = read(&router, PROBE, Some(token)).await;
+    assert_eq!(probe.status, StatusCode::OK);
+    assert_eq!(probe.body, registered["data"]["user"]["id"]);
+    stream::identity(&auth, &fakes, token).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn rejects_malformed_requests(pool: DbPool) {
+    let (router, _, root) = resources::sessions(pool.clone()).await;
+    // Access comes first, so the malformed requests name projects the caller owns.
+    for id in 1..=3 {
+        sqlx::query(
+            "WITH record AS (
+               INSERT INTO records (id, owner_id, kind, created_at, updated_at)
+               VALUES ($1::uuid, $2::uuid, 'project', 0, 0) RETURNING id, owner_id)
+             INSERT INTO projects (id, owner_id, title) SELECT id, owner_id, 'Beds' FROM record",
+        )
+        .bind(format!("018d0000-0000-7000-8000-00000000000{id}"))
+        .bind(sharing::account(&root))
+        .execute(&pool)
+        .await
+        .expect("project");
+    }
+    let token = data(&root, "token");
     assignments::invalid(&router, token).await;
     attachments::disabled(&router, token).await;
-    backups::disabled(&router, token).await;
     dependencies::invalid(&router, token).await;
     fields::invalid(&router, token).await;
     goals::invalid(&router, token).await;
@@ -273,10 +298,6 @@ async fn mounts_public_and_guarded_provider_routes() {
     tasks::invalid(&router, token).await;
     views::invalid(&router, token).await;
     subtasks::invalid(&router, token).await;
-    let probe = read(&router, PROBE, Some(token)).await;
-    assert_eq!(probe.status, StatusCode::OK);
-    assert_eq!(probe.body, registered["data"]["user"]["id"]);
-    stream::identity(&auth, &fakes, token).await;
 }
 
 async fn guarded_routes(router: &Router, openapi: &Value) {

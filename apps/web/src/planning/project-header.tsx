@@ -24,11 +24,14 @@ export function ProjectHeader({
   project,
   goal,
   progress,
+  sharedBy,
   children,
 }: {
   project: HeaderProject;
   goal?: GoalItem;
   progress?: ProgressMap;
+  /** The owner, when someone else shares it. */
+  sharedBy?: string;
   children?: ReactNode;
 }) {
   const dates = dateRange(project);
@@ -53,6 +56,7 @@ export function ProjectHeader({
           <div>
             <h1>{project.title}</h1>
             {project.description && <p>{project.description}</p>}
+            {sharedBy && <small>Shared by {sharedBy}</small>}
           </div>
         </div>
         <div className="project-progress">

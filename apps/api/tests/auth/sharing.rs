@@ -1,585 +1,518 @@
+use axum::Router;
 use axum::http::StatusCode;
-use axum::http::header::{CACHE_CONTROL, ETAG, LOCATION};
+use axum::http::header::{ETAG, LOCATION};
 use milestones_database::DbPool;
 use serde_json::{Value, json};
 
 use crate::projects::COLLECTION;
-use crate::resources::{Client, FIRST, failure, hidden, sessions};
-use crate::{data, read, register, unauthorized};
+use crate::resources::{Client, FIRST, failure, sessions};
+use crate::{Reply, data, read, register, unauthorized};
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn project_summary_access_is_scoped_to_an_active_grant(pool: DbPool) {
-    let (router, user, root) = sessions(pool.clone()).await;
-    let other = register(&router, "observer", None).await;
-    let owner = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
-    let reader = Client {
-        router: &router,
-        token: data(&root, "token"),
-    };
-    let outsider = Client {
-        router: &router,
-        token: data(&other, "token"),
-    };
-    let reader_id = root["data"]["user"]["id"].as_str().expect("reader ID");
-    let other_id = other["data"]["user"]["id"].as_str().expect("outsider ID");
-    let created = owner
-        .write(
-            "POST",
-            COLLECTION,
-            None,
-            json!({"title":"Launch","description":"Public update","readme":"Private notes"}),
-        )
-        .await;
-    assert_eq!(created.status, StatusCode::CREATED);
-    let project = created.headers[LOCATION].to_str().expect("project URL");
-    let id = data(&created.body, "id");
-    let grant = format!("{project}/readers/{reader_id}");
-    let other_grant = format!("{project}/readers/{other_id}");
-    let shared = format!("/api/v1/shared-projects/{id}");
-    let shared_list = "/api/v1/shared-projects";
+const GOALS: &str = "/api/v1/goals";
+const INVITATIONS: &str = "/api/v1/invitations";
+const SHARED: &str = "/api/v1/shared";
+const MISSING: &str = "018d0000-0000-7000-8000-000000000001";
 
-    let signed_out = read(&router, &shared, None).await;
-    unauthorized(&signed_out);
-    assert_eq!(signed_out.headers[CACHE_CONTROL], "private, no-store");
-    unauthorized(&read(&router, shared_list, None).await);
-    assert_eq!(
-        reader.get(shared_list).await.body,
-        json!({"items":[],"total":0})
-    );
-    not_shared(&reader, &shared).await;
-    failure(
-        &outsider.write("PUT", &grant, None, Value::Null).await,
-        StatusCode::NOT_FOUND,
-        "ENTITY_NOT_FOUND",
-    );
-    for _ in 0..2 {
-        assert_eq!(
-            owner.write("PUT", &grant, None, Value::Null).await.status,
-            StatusCode::NO_CONTENT,
-        );
-    }
-    let summary = reader.get(&shared).await;
-    assert_eq!(summary.status, StatusCode::OK);
-    assert_eq!(summary.headers[CACHE_CONTROL], "private, no-store");
-    assert_eq!(
-        summary.body["data"],
-        json!({"id":id,"title":"Launch","description":"Public update","status":"open","start":null,"end":null}),
-    );
-    let listed = reader.get(shared_list).await;
-    assert_eq!(listed.status, StatusCode::OK);
-    assert_eq!(listed.headers[CACHE_CONTROL], "private, no-store");
-    assert_eq!(
-        listed.body,
-        json!({"items":[summary.body["data"]],"total":1})
-    );
-    let next = reader.get(&format!("{shared_list}?limit=1&offset=1")).await;
-    assert_eq!(next.body, json!({"items":[],"total":1}));
-    assert_eq!(
-        outsider.get(shared_list).await.body,
-        json!({"items":[],"total":0})
-    );
-    not_shared(&outsider, &shared).await;
-    hidden(&reader, project).await;
+pub fn account(session: &Value) -> &str {
+    session["data"]["user"]["id"].as_str().expect("account ID")
+}
 
-    check_inactive_recipient(&pool, &owner, &reader, other_id, &other_grant).await;
-    let archived = owner
-        .write("PATCH", project, Some(FIRST), json!({"archived":true}))
-        .await;
-    assert_eq!(archived.status, StatusCode::OK);
-    not_shared(&reader, &shared).await;
-    assert_eq!(
-        reader.get(shared_list).await.body,
-        json!({"items":[],"total":0})
-    );
-    for _ in 0..2 {
-        assert_eq!(
-            owner
-                .write("DELETE", &grant, None, Value::Null)
-                .await
-                .status,
-            StatusCode::NO_CONTENT,
-        );
-    }
-    let restored = owner
-        .write(
-            "PATCH",
-            project,
-            archived.headers[ETAG].to_str().ok(),
-            json!({"archived":false}),
-        )
-        .await;
-    assert_eq!(restored.status, StatusCode::OK);
-    not_shared(&reader, &shared).await;
-    assert_eq!(
-        reader.get(shared_list).await.body,
-        json!({"items":[],"total":0})
-    );
-    assert_eq!(
-        owner.write("PUT", &grant, None, Value::Null).await.status,
-        StatusCode::NO_CONTENT,
-    );
-    assert_eq!(
-        owner
-            .write(
-                "DELETE",
-                project,
-                restored.headers[ETAG].to_str().ok(),
-                Value::Null
-            )
-            .await
-            .status,
-        StatusCode::NO_CONTENT,
-    );
-    not_shared(&reader, &shared).await;
+/// Invites `username` to a goal or project and accepts for them.
+pub async fn join(owner: &Client<'_>, member: &Client<'_>, url: &str, username: &str, role: &str) {
+    done(&invite(owner, url, username, role).await);
+    let id = invitation(member).await;
+    done(&accept(member, &id).await);
+}
+
+async fn invite(owner: &Client<'_>, url: &str, username: &str, role: &str) -> Reply {
+    let body = json!({"account":username,"role":role});
+    owner
+        .write("POST", &format!("{url}/members"), None, body)
+        .await
+}
+
+async fn invitation(member: &Client<'_>) -> String {
+    let open = member.get(INVITATIONS).await.body;
+    let id = open["items"][0]["id"].as_str().expect("open invitation");
+    // The web app accepts only version 7 identifiers.
+    assert_eq!(id.as_bytes()[14], b'7', "{id}");
+    id.to_owned()
+}
+
+async fn accept(member: &Client<'_>, id: &str) -> Reply {
+    let path = format!("{INVITATIONS}/{id}/accept");
+    member.write("POST", &path, None, Value::Null).await
+}
+
+#[track_caller]
+fn done(reply: &Reply) {
+    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+}
+
+#[track_caller]
+fn missing(reply: &Reply) {
+    failure(reply, StatusCode::NOT_FOUND, "ENTITY_NOT_FOUND");
+}
+
+#[track_caller]
+fn forbidden(reply: &Reply) {
+    failure(reply, StatusCode::FORBIDDEN, "FORBIDDEN");
+}
+
+async fn create(
+    client: &Client<'_>,
+    path: &str,
+    tag: Option<&str>,
+    body: Value,
+) -> (String, String) {
+    let reply = client.write("POST", path, tag, body).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{path} {}", reply.body);
+    let url = reply.headers[LOCATION].to_str().expect("URL").to_owned();
+    (data(&reply.body, "id").to_owned(), url)
+}
+
+async fn tag(client: &Client<'_>, path: &str) -> String {
+    let reply = client.get(path).await;
+    reply.headers[ETAG].to_str().expect("ETag").to_owned()
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn project_task_sharing_requires_explicit_owner_grant_and_stops_after_revocation(
-    pool: DbPool,
-) {
+async fn an_invitation_gives_access_once_accepted_and_until_removed(pool: DbPool) {
     let (router, user, root) = sessions(pool).await;
     let other = register(&router, "observer", None).await;
-    let owner = Client {
+    let client = |session| Client {
         router: &router,
-        token: data(&user, "token"),
+        token: data(session, "token"),
     };
-    let reader = Client {
-        router: &router,
-        token: data(&root, "token"),
-    };
-    let outsider = Client {
-        router: &router,
-        token: data(&other, "token"),
-    };
-    let reader_id = root["data"]["user"]["id"].as_str().expect("reader ID");
-    let project = owner
-        .write("POST", COLLECTION, None, json!({"title":"Launch"}))
-        .await;
-    assert_eq!(project.status, StatusCode::CREATED);
-    let project_url = project.headers[LOCATION].to_str().expect("project URL");
-    let tasks = format!("{project_url}/tasks");
-    let item = owner
-        .write(
-            "POST",
-            &tasks,
-            Some(FIRST),
-            json!({
-                "title":"Handoff",
-                "description":"Private task notes",
-                "priority":"high",
-                "start":"2026-03-25",
-                "end":"2026-03-30"
-            }),
-        )
-        .await;
-    assert_eq!(item.status, StatusCode::CREATED);
-    let task_url = item.headers[LOCATION].to_str().expect("task URL");
-    let leaf = owner
-        .write(
-            "POST",
-            &format!("{task_url}/subtasks"),
-            Some(FIRST),
-            json!({"title":"Private child"}),
-        )
-        .await;
-    assert_eq!(leaf.status, StatusCode::CREATED);
-    let project_tag = owner.get(project_url).await;
-    let deleted = owner
-        .write(
-            "POST",
-            &tasks,
-            project_tag.headers[ETAG].to_str().ok(),
-            json!({"title":"Deleted task"}),
-        )
-        .await;
-    assert_eq!(deleted.status, StatusCode::CREATED);
-    assert_eq!(
-        owner
-            .write(
-                "DELETE",
-                deleted.headers[LOCATION].to_str().expect("task URL"),
-                deleted.headers[ETAG].to_str().ok(),
-                Value::Null
-            )
-            .await
-            .status,
-        StatusCode::NO_CONTENT
-    );
-
-    let shared = format!("/api/v1/shared-projects/{}", data(&project.body, "id"));
-    let task_page = format!("{shared}/tasks");
-    let readers = format!("{project_url}/readers");
-    let summary_grant = format!("{readers}/{reader_id}");
-    let task_grant = format!("{summary_grant}/tasks");
-    unauthorized(&read(&router, &task_page, None).await);
-    unauthorized(&read(&router, &readers, None).await);
-    not_shared(&reader, &task_page).await;
-    not_shared(&reader, &readers).await;
-    failure(
-        &outsider.write("PUT", &task_grant, None, Value::Null).await,
-        StatusCode::NOT_FOUND,
-        "ENTITY_NOT_FOUND",
-    );
-    assert_eq!(
-        owner
-            .write("PUT", &summary_grant, None, Value::Null)
-            .await
-            .status,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(reader.get(&shared).await.status, StatusCode::OK);
-    not_shared(&reader, &task_page).await;
-    let grants = owner.get(&readers).await;
-    assert_eq!(grants.headers[CACHE_CONTROL], "private, no-store");
-    assert_eq!(
-        grants.body,
-        json!({"items":[{"id":reader_id,"readTasks":false,"writeTasks":false}],"total":1})
-    );
-
-    for grant in [&task_grant, &task_grant, &summary_grant] {
-        assert_eq!(
-            owner.write("PUT", grant, None, Value::Null).await.status,
-            StatusCode::NO_CONTENT
-        );
+    let (owner, member, outsider) = (client(&user), client(&root), client(&other));
+    let (id, project) = create(&owner, COLLECTION, None, json!({"title":"Launch"})).await;
+    let members = format!("{project}/members");
+    for path in [members.as_str(), INVITATIONS, SHARED] {
+        unauthorized(&read(&router, path, None).await);
     }
-    let shared_tasks = reader.get(&task_page).await;
-    assert_eq!(shared_tasks.status, StatusCode::OK);
-    assert_eq!(shared_tasks.headers[CACHE_CONTROL], "private, no-store");
-    assert_eq!(
-        shared_tasks.body,
-        json!({
-            "items":[{
-                "id":data(&item.body, "id"), "title":"Handoff", "status":"todo", "priority":"high",
-                "start":"2026-03-25", "end":"2026-03-30"
-            }],
-            "total":1
-        })
-    );
-    assert_eq!(
-        reader
-            .get(&format!("{task_page}?limit=1&offset=1"))
-            .await
-            .body,
-        json!({"items":[],"total":1})
-    );
-    assert_eq!(
-        owner.get(&readers).await.body,
-        json!({"items":[{"id":reader_id,"readTasks":true,"writeTasks":false}],"total":1})
-    );
-    not_shared(&outsider, &task_page).await;
-    not_shared(&reader, &readers).await;
-    hidden(&reader, task_url).await;
 
-    let current = owner.get(project_url).await;
+    // Only the owner invites, and nobody else learns that the project exists.
+    missing(&invite(&outsider, &project, "root", "viewer").await);
+    missing(&outsider.get(&members).await);
+    failure(
+        &invite(&owner, &project, "nobody", "viewer").await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "ACCOUNT_NOT_FOUND",
+    );
+    for (name, role) in [("gardener", "viewer"), ("root", "owner"), ("root", "admin")] {
+        let reply = invite(&owner, &project, name, role).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{name} {role}");
+    }
+    done(&invite(&owner, &project, "root", "viewer").await);
+    failure(
+        &invite(&owner, &project, "root", "editor").await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "ALREADY_MEMBER",
+    );
+
+    // An open invitation shows its title and owner, and opens nothing.
+    let open = member.get(INVITATIONS).await.body;
+    let invited = json!({
+        "id": open["items"][0]["id"], "kind": "project", "title": "Launch",
+        "owner": user["data"]["user"]["displayName"], "role": "viewer",
+    });
+    assert_eq!(open, json!({"items":[invited],"total":1}));
+    missing(&member.get(&project).await);
+    missing(&member.get(&members).await);
+    let nothing = json!({"goals":[],"projects":[]});
+    assert_eq!(member.get(SHARED).await.body["data"], nothing);
+    let listed = owner.get(&members).await.body;
+    assert_eq!(listed["total"], 2);
+    assert_eq!(listed["items"][0]["role"], "owner");
+    assert_eq!(listed["items"][0]["you"], true);
+    assert_eq!(listed["items"][1]["name"], "root");
+    assert_eq!(listed["items"][1]["joined"], false);
+
+    // Someone else's invitation cannot be accepted or declined.
+    let invitation = invitation(&member).await;
+    missing(&accept(&outsider, &invitation).await);
+    let decline = format!("{INVITATIONS}/{invitation}");
+    missing(&outsider.write("DELETE", &decline, None, Value::Null).await);
+    done(&member.write("DELETE", &decline, None, Value::Null).await);
+    missing(&accept(&member, &invitation).await);
+
+    let before = member.get("/api/v1/changes").await.body;
+    join(&owner, &member, &project, "root", "viewer").await;
+    assert_ne!(member.get("/api/v1/changes").await.body, before);
+    let shared = member.get(SHARED).await.body;
+    assert_eq!(shared["data"]["projects"][0]["project"]["id"], id.as_str());
+    assert_eq!(shared["data"]["projects"][0]["role"], "viewer");
+    assert_eq!(outsider.get(SHARED).await.body["data"], nothing);
+    // The owner's own lists stay the owner's.
+    assert_eq!(member.get(COLLECTION).await.body["total"], 0);
+
+    // A member sees who joined, not who is invited, and manages only their own membership.
+    done(&invite(&owner, &project, "observer", "viewer").await);
+    assert_eq!(owner.get(&members).await.body["total"], 3);
+    assert_eq!(member.get(&members).await.body["total"], 2);
+    let of = |session| format!("{members}/{}", account(session));
+    let role = json!({"role":"editor"});
+    forbidden(&invite(&member, &project, "observer", "viewer").await);
+    forbidden(&member.write("PATCH", &of(&root), None, role.clone()).await);
+    forbidden(&member.write("DELETE", &of(&other), None, Value::Null).await);
+    failure(
+        &owner.write("DELETE", &of(&user), None, Value::Null).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "OWNER_STAYS",
+    );
+
+    // The owner's changes reach the member's cursor.
+    let before = member.get("/api/v1/changes").await.body;
+    done(&owner.write("PATCH", &of(&root), None, role).await);
+    assert_ne!(member.get("/api/v1/changes").await.body, before);
+    let shared = member.get(SHARED).await.body;
+    assert_eq!(shared["data"]["projects"][0]["role"], "editor");
+
+    // Leaving, and being removed.
+    done(&member.write("DELETE", &of(&root), None, Value::Null).await);
+    missing(&member.get(&project).await);
+    join(&owner, &member, &project, "root", "viewer").await;
+    done(&owner.write("DELETE", &of(&root), None, Value::Null).await);
+    missing(&member.get(&project).await);
+    missing(&owner.write("DELETE", &of(&root), None, Value::Null).await);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_goal_shares_all_its_projects_with_the_higher_role(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let client = |session| Client {
+        router: &router,
+        token: data(session, "token"),
+    };
+    let (owner, member) = (client(&user), client(&root));
+    let (goal_id, goal) = create(&owner, GOALS, None, json!({"title":"Garden"})).await;
+    let (_, inside) = create(
+        &owner,
+        COLLECTION,
+        None,
+        json!({"title":"Beds","goalId":goal_id}),
+    )
+    .await;
+    let (_, outside) = create(&owner, COLLECTION, None, json!({"title":"Private"})).await;
+    join(&owner, &member, &goal, "root", "viewer").await;
+    assert_eq!(member.get(&goal).await.status, StatusCode::OK);
+    assert_eq!(member.get(&inside).await.status, StatusCode::OK);
+    missing(&member.get(&outside).await);
+
+    // A later project comes along, and leaves with its goal.
+    let (_, later) = create(
+        &owner,
+        COLLECTION,
+        None,
+        json!({"title":"Paths","goalId":goal_id}),
+    )
+    .await;
+    assert_eq!(member.get(&later).await.status, StatusCode::OK);
+    let shared = member.get(SHARED).await.body;
+    assert_eq!(shared["data"]["goals"].as_array().map(Vec::len), Some(1));
+    assert_eq!(shared["data"]["projects"].as_array().map(Vec::len), Some(2));
+    let detached = owner
+        .write("PATCH", &later, Some(FIRST), json!({"goalId":null}))
+        .await;
+    assert_eq!(detached.status, StatusCode::OK);
+    missing(&member.get(&later).await);
+
+    // A project's own invitation raises the role, and never lowers it.
+    let people = member.get(&format!("{inside}/members")).await.body;
+    assert_eq!(people["items"][1]["inherited"], true);
+    let tasks = format!("{inside}/tasks");
+    let task = json!({"title":"Dig"});
+    forbidden(
+        &member
+            .write("POST", &tasks, Some(FIRST), task.clone())
+            .await,
+    );
+    join(&owner, &member, &inside, "root", "editor").await;
+    create(&member, &tasks, Some(FIRST), task).await;
+    let people = member.get(&format!("{inside}/members")).await.body;
+    assert_eq!(people["total"], 2);
+    assert_eq!(people["items"][1]["role"], "editor");
+    assert_eq!(people["items"][1]["inherited"], false);
+
+    // An archived project stays reachable, a deleted goal does not.
     let archived = owner
         .write(
             "PATCH",
-            project_url,
-            current.headers[ETAG].to_str().ok(),
+            &inside,
+            Some(&tag(&owner, &inside).await),
             json!({"archived":true}),
         )
         .await;
     assert_eq!(archived.status, StatusCode::OK);
-    not_shared(&reader, &task_page).await;
-    assert_eq!(
-        owner
-            .write("DELETE", &summary_grant, None, Value::Null)
-            .await
-            .status,
-        StatusCode::NO_CONTENT
-    );
-    let restored = owner
+    assert_eq!(member.get(&inside).await.status, StatusCode::OK);
+    let removed = owner
         .write(
-            "PATCH",
-            project_url,
-            archived.headers[ETAG].to_str().ok(),
-            json!({"archived":false}),
+            "DELETE",
+            &goal,
+            Some(&tag(&owner, &goal).await),
+            Value::Null,
         )
         .await;
-    assert_eq!(restored.status, StatusCode::OK);
-    not_shared(&reader, &shared).await;
-    not_shared(&reader, &task_page).await;
-    assert_eq!(
-        owner.get(&readers).await.body,
-        json!({"items":[],"total":0})
+    done(&removed);
+    missing(&member.get(&goal).await);
+}
+
+/// Routes a shared goal or project keeps to its owner, by the end of the path.
+fn owner_only(path: &str) -> bool {
+    path.starts_with("/api/v1/ai/")
+        || ["/impact", "/links", "/links/unlink"]
+            .iter()
+            .any(|end| path.ends_with(end))
+}
+
+fn fill(template: &str, ids: &[(&str, &str)]) -> String {
+    let mut path = template.to_owned();
+    for (name, id) in ids {
+        path = path.replace(&format!("{{{name}}}"), id);
+    }
+    path.replace("{direction}", "later")
+}
+
+/// Every documented route under a goal or project, so a new one cannot miss its check.
+async fn routes(router: &Router) -> Vec<(String, String)> {
+    let openapi = read(router, "/doc", None).await.body;
+    let paths = openapi["paths"].as_object().expect("paths");
+    paths
+        .iter()
+        .filter(|(path, _)| path.contains("{projectId}") || path.contains("{goalId}"))
+        .flat_map(|(path, methods)| {
+            let methods = methods.as_object().expect("methods").keys();
+            methods.map(move |method| (method.to_uppercase(), path.clone()))
+        })
+        .collect()
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn every_route_of_a_project_checks_the_role(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let other = register(&router, "observer", None).await;
+    let client = |session| Client {
+        router: &router,
+        token: data(session, "token"),
+    };
+    let (owner, viewer, outsider) = (client(&user), client(&root), client(&other));
+    let (goal_id, goal) = create(&owner, GOALS, None, json!({"title":"Garden"})).await;
+    let (project_id, project) = create(
+        &owner,
+        COLLECTION,
+        None,
+        json!({"title":"Beds","goalId":goal_id}),
+    )
+    .await;
+    let current = tag(&owner, &project).await;
+    let field = json!({"title":"Cost","type":"number"});
+    let (field_id, _) = create(&owner, &format!("{project}/fields"), Some(&current), field).await;
+    let current = tag(&owner, &project).await;
+    let title = json!({"title":"Dig"});
+    let (task_id, task) = create(
+        &owner,
+        &format!("{project}/tasks"),
+        Some(&current),
+        title.clone(),
+    )
+    .await;
+    let (subtask_id, _) = create(&owner, &format!("{task}/subtasks"), Some(FIRST), title).await;
+    let views = owner.get(&format!("{project}/views")).await.body;
+    let view_id = views["items"][0]["id"].as_str().expect("first view");
+    join(&owner, &viewer, &goal, "root", "viewer").await;
+
+    let ids = [
+        ("projectId", project_id.as_str()),
+        ("goalId", &goal_id),
+        ("taskId", &task_id),
+        ("subtaskId", &subtask_id),
+        ("viewId", view_id),
+        ("fieldId", &field_id),
+        ("accountId", account(&other)),
+        ("iterationId", MISSING),
+        ("assignmentId", MISSING),
+        ("attachmentId", MISSING),
+    ];
+    let cursor = owner.get("/api/v1/changes").await.body;
+    let routes = routes(&router).await;
+    assert!(routes.len() > 60, "found {}", routes.len());
+    for (method, template) in &routes {
+        let path = fill(template, &ids);
+        assert!(!path.contains('{'), "unknown parameter in {path}");
+        if method == "GET" {
+            let expected = owner.get(&path).await;
+            let seen = viewer.get(&path).await;
+            if owner_only(template) {
+                assert_ne!(seen.status, StatusCode::OK, "{path}");
+            } else {
+                assert_eq!(seen.status, expected.status, "{path}");
+                if expected.status == StatusCode::OK && !template.ends_with("/members") {
+                    assert_eq!(seen.body, expected.body, "{path}");
+                }
+            }
+            let hidden = outsider.get(&path).await;
+            assert_eq!(hidden.status, StatusCode::NOT_FOUND, "{path}");
+            continue;
+        }
+        for client in [&viewer, &outsider] {
+            let revision = tag(&owner, &project).await;
+            let headers = [("X-Field-Revision", "1")];
+            let reply = client
+                .write_with(method, &path, Some(&revision), &headers, json!({}))
+                .await;
+            assert!(reply.status.is_client_error(), "{method} {path}");
+        }
+    }
+    assert_eq!(owner.get("/api/v1/changes").await.body, cursor);
+
+    // The permalink of a task follows the same rule.
+    let link = format!("/api/v1/tasks/{subtask_id}");
+    assert_eq!(viewer.get(&link).await.status, StatusCode::OK);
+    missing(&outsider.get(&link).await);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn an_editor_changes_tasks_but_not_the_project(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let client = |session| Client {
+        router: &router,
+        token: data(session, "token"),
+    };
+    let (owner, editor) = (client(&user), client(&root));
+    let (project_id, project) = create(&owner, COLLECTION, None, json!({"title":"Beds"})).await;
+    join(&owner, &editor, &project, "root", "editor").await;
+    let title = json!({"title":"Dig"});
+    let (id, task) = create(
+        &editor,
+        &format!("{project}/tasks"),
+        Some(FIRST),
+        title.clone(),
+    )
+    .await;
+    let (_, subtask) = create(&editor, &format!("{task}/subtasks"), Some(FIRST), title).await;
+
+    // The change is the editor's, in the owner's project.
+    let status = json!({"status":"done"});
+    let patched = editor
+        .write("PATCH", &subtask, Some(FIRST), status.clone())
+        .await;
+    assert_eq!(patched.status, StatusCode::OK);
+    let batch = json!({"items":[{"id":id,"revision":"3"}],"priority":"high"});
+    let batched = editor
+        .write("PATCH", &format!("{project}/tasks"), None, batch)
+        .await;
+    assert_eq!(batched.status, StatusCode::OK, "{}", batched.body);
+    let done_task = editor.write("PATCH", &task, Some("\"4\""), status).await;
+    assert_eq!(done_task.status, StatusCode::OK);
+    assert_eq!(owner.get(&task).await.body, done_task.body);
+    for path in [&project, &task, &subtask] {
+        let events = owner.get(&format!("{path}/activity")).await.body;
+        let last = events["items"].as_array().and_then(|items| items.last());
+        assert_eq!(
+            last.expect("event")["actorUserId"],
+            account(&root),
+            "{path}"
+        );
+    }
+
+    // The project itself, its set-up and its people stay the owner's.
+    let current = tag(&owner, &project).await;
+    let current = Some(current.as_str());
+    missing(
+        &editor
+            .write("PATCH", &project, current, json!({"title":"Mine"}))
+            .await,
+    );
+    missing(&editor.write("DELETE", &project, current, Value::Null).await);
+    let field = json!({"title":"Cost","type":"number"});
+    missing(
+        &editor
+            .write("POST", &format!("{project}/fields"), current, field)
+            .await,
+    );
+    let view = json!({"title":"Mine","layout":"table"});
+    missing(
+        &editor
+            .write("POST", &format!("{project}/views"), current, view)
+            .await,
+    );
+    forbidden(&invite(&editor, &project, "gardener", "viewer").await);
+    let own = json!({"title":"Beds","goalId":MISSING});
+    let created = editor.write("POST", COLLECTION, None, own).await;
+    assert!(created.status.is_client_error());
+
+    let deleted = editor
+        .write("DELETE", &task, Some("\"5\""), Value::Null)
+        .await;
+    done(&deleted);
+    missing(&owner.get(&task).await);
+
+    // An editor turned viewer can only look.
+    let member = format!("{project}/members/{}", account(&root));
+    done(
+        &owner
+            .write("PATCH", &member, None, json!({"role":"viewer"}))
+            .await,
+    );
+    let tasks = format!("/api/v1/projects/{project_id}/tasks");
+    assert_eq!(editor.get(&tasks).await.status, StatusCode::OK);
+    forbidden(
+        &editor
+            .write("POST", &tasks, current, json!({"title":"No"}))
+            .await,
     );
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn project_writer_can_patch_shared_task_with_revision_and_actor_attribution(pool: DbPool) {
+async fn shared_work_appears_in_the_member_s_planning(pool: DbPool) {
     let (router, user, root) = sessions(pool).await;
-    let other = register(&router, "observer", None).await;
-    let owner = Client {
+    let client = |session| Client {
         router: &router,
-        token: data(&user, "token"),
+        token: data(session, "token"),
     };
-    let writer = Client {
-        router: &router,
-        token: data(&root, "token"),
-    };
-    let outsider = Client {
-        router: &router,
-        token: data(&other, "token"),
-    };
-    let writer_id = root["data"]["user"]["id"].as_str().expect("writer ID");
-    let owner_id = user["data"]["user"]["id"].as_str().expect("owner ID");
-    let project = owner
-        .write("POST", COLLECTION, None, json!({"title":"Release"}))
-        .await;
-    assert_eq!(project.status, StatusCode::CREATED);
-    let project_url = project.headers[LOCATION].to_str().expect("project URL");
-    let task = owner
-        .write(
-            "POST",
-            &format!("{project_url}/tasks"),
-            Some(FIRST),
-            json!({
-                "title":"Handoff",
-                "description":"Unshared details"
-            }),
-        )
-        .await;
-    assert_eq!(task.status, StatusCode::CREATED);
-    let private = task.headers[LOCATION].to_str().expect("task URL");
-    let project_id = data(&project.body, "id");
-    let task_id = data(&task.body, "id");
-    let shared_tasks = format!("/api/v1/shared-projects/{project_id}/tasks");
-    let shared = format!("{shared_tasks}/{task_id}");
-    let grants = format!("{project_url}/readers/{writer_id}");
-    let grant_write = format!("{grants}/write");
-    let changes = json!({"status":"done","priority":"high"});
-    unauthorized(&read(&router, &shared, None).await);
-    failure(
-        &writer
-            .write("PATCH", &shared, Some(FIRST), changes.clone())
-            .await,
-        StatusCode::NOT_FOUND,
-        "ENTITY_NOT_FOUND",
-    );
-    failure(
-        &writer.write("PUT", &grant_write, None, Value::Null).await,
-        StatusCode::NOT_FOUND,
-        "ENTITY_NOT_FOUND",
-    );
-
-    assert_eq!(
-        owner
-            .write("PUT", &format!("{grants}/tasks"), None, Value::Null)
-            .await
-            .status,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        writer.get(&shared_tasks).await.headers["x-milestones-shared-write"],
-        "0"
-    );
-    not_shared(&writer, &shared).await;
-    failure(
-        &writer
-            .write("PATCH", &shared, Some(FIRST), changes.clone())
-            .await,
-        StatusCode::NOT_FOUND,
-        "ENTITY_NOT_FOUND",
-    );
-    assert_eq!(
-        owner
-            .write("PUT", &grant_write, None, Value::Null)
-            .await
-            .status,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        writer.get(&shared_tasks).await.headers["x-milestones-shared-write"],
-        "1"
-    );
-    assert_eq!(
-        owner.get(&format!("{project_url}/readers")).await.body,
-        json!({"items":[{"id": writer_id, "readTasks":true, "writeTasks":true}],"total":1})
-    );
-    not_shared(&outsider, &shared).await;
-    failure(
-        &outsider
-            .write("PATCH", &shared, Some(FIRST), changes.clone())
-            .await,
-        StatusCode::NOT_FOUND,
-        "ENTITY_NOT_FOUND",
-    );
-    failure(
-        &writer
-            .write("PATCH", private, Some(FIRST), changes.clone())
-            .await,
-        StatusCode::NOT_FOUND,
-        "ENTITY_NOT_FOUND",
-    );
-    let another = owner
-        .write("POST", COLLECTION, None, json!({"title":"Other project"}))
-        .await;
-    assert_eq!(another.status, StatusCode::CREATED);
-    let another_url = another.headers[LOCATION].to_str().expect("project URL");
-    let unrelated = owner
-        .write(
-            "POST",
-            &format!("{another_url}/tasks"),
-            Some(FIRST),
-            json!({"title":"Other task"}),
-        )
-        .await;
-    assert_eq!(unrelated.status, StatusCode::CREATED);
-    let wrong_scope = format!("{shared_tasks}/{}", data(&unrelated.body, "id"));
-    not_shared(&writer, &wrong_scope).await;
-    failure(
-        &writer
-            .write("PATCH", &wrong_scope, Some(FIRST), changes.clone())
-            .await,
-        StatusCode::NOT_FOUND,
-        "ENTITY_NOT_FOUND",
-    );
-
-    let reply = writer.get(&shared).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.headers[ETAG], FIRST);
-    assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
-    assert_eq!(
-        reply.body["data"],
-        json!({
-            "id":task_id,"title":"Handoff","status":"todo","priority":"medium","start":null,"end":null
-        })
-    );
-    assert_eq!(
-        writer
-            .write("PATCH", &shared, None, changes.clone())
-            .await
-            .status,
-        StatusCode::PRECONDITION_REQUIRED
-    );
-    assert_eq!(
-        writer
-            .write("PATCH", &shared, Some(FIRST), json!({"title":"Unallowed"}))
-            .await
-            .status,
-        StatusCode::BAD_REQUEST
-    );
-    failure(
-        &writer
-            .write("PATCH", &shared, Some("\"9\""), changes.clone())
-            .await,
-        StatusCode::PRECONDITION_FAILED,
-        "STALE_REVISION",
-    );
-
-    let updated = writer
-        .write("PATCH", &shared, Some(FIRST), changes.clone())
-        .await;
-    assert_eq!(updated.status, StatusCode::OK);
-    assert_eq!(updated.headers[ETAG], "\"2\"");
-    assert_eq!(
-        updated.body["data"],
-        json!({
-            "id":task_id,"title":"Handoff","status":"done","priority":"high","start":null,"end":null
-        })
-    );
-    let unchanged = writer
-        .write("PATCH", &shared, Some("\"2\""), changes.clone())
-        .await;
-    assert_eq!(unchanged.status, StatusCode::OK);
-    assert_eq!(unchanged.headers[ETAG], "\"2\"");
-    for (activity, field) in [
-        (format!("{private}/activity"), "priority"),
-        (format!("{project_url}/activity"), "progress"),
-    ] {
-        let history = owner.get(&activity).await;
-        assert_eq!(history.status, StatusCode::OK);
-        let items = history.body["items"].as_array().expect("activity items");
-        assert_eq!(items[0]["actorUserId"], owner_id);
-        assert_eq!(
-            items
-                .iter()
-                .filter(|item| item["actorUserId"] == writer_id)
-                .count(),
-            1
-        );
-        let last = items.last().expect("activity event");
-        assert_eq!(last["actorUserId"], writer_id);
-        assert!(
-            last["changedFields"]
-                .as_array()
-                .expect("changed fields")
-                .contains(&json!(field))
-        );
+    let (owner, member) = (client(&user), client(&root));
+    let (goal_id, goal) = create(&owner, GOALS, None, json!({"title":"Garden"})).await;
+    let project = json!({"title":"Beds","goalId":goal_id});
+    let (project_id, project) = create(&owner, COLLECTION, None, project).await;
+    let tasks = format!("{project}/tasks");
+    let (task_id, _) = create(&owner, &tasks, Some(FIRST), json!({"title":"Dig"})).await;
+    let paths = [
+        "/api/v1/planning/open-tasks".to_owned(),
+        "/api/v1/planning/progress".to_owned(),
+        format!("/api/v1/planning/tasks?projectIds={project_id}"),
+        format!("/api/v1/planning/tasks?goalIds={goal_id}"),
+    ];
+    for path in &paths {
+        assert_eq!(member.get(path).await.body["total"], 0, "{path}");
     }
-    let task = owner.get(private).await;
-    assert_eq!(task.body["data"]["description"], "Unshared details");
-    assert_eq!(task.body["data"]["status"], "done");
-    assert_eq!(task.body["data"]["title"], "Handoff");
-    assert_eq!(
-        owner
-            .write("DELETE", &grants, None, Value::Null)
-            .await
-            .status,
-        StatusCode::NO_CONTENT
-    );
-    not_shared(&writer, &shared).await;
-    failure(
-        &writer
-            .write("PATCH", &shared, Some("\"2\""), json!({"status":"todo"}))
+    join(&owner, &member, &goal, "root", "viewer").await;
+    for path in &paths {
+        let seen = member.get(path).await.body;
+        assert_eq!(seen, owner.get(path).await.body, "{path}");
+        let id = if path.ends_with("progress") {
+            &project_id
+        } else {
+            &task_id
+        };
+        assert_eq!(seen["items"][0]["id"], id.as_str(), "{path}");
+        assert_eq!(seen["total"], 1, "{path}");
+    }
+    done(
+        &owner
+            .write(
+                "DELETE",
+                &format!("{goal}/members/{}", account(&root)),
+                None,
+                Value::Null,
+            )
             .await,
-        StatusCode::NOT_FOUND,
-        "ENTITY_NOT_FOUND",
     );
-    assert_eq!(owner.get(private).await.headers[ETAG], "\"2\"");
-}
-
-async fn check_inactive_recipient(
-    pool: &DbPool,
-    owner: &Client<'_>,
-    admin: &Client<'_>,
-    account: &str,
-    grant: &str,
-) {
-    // The test account is already registered. Mark it pending to exercise an
-    // identity-provider enrolment before approval without an external issuer.
-    sqlx::query("UPDATE auth.users SET pending_since = now() WHERE id = $1::text::uuid")
-        .bind(account)
-        .execute(pool)
-        .await
-        .expect("pending account fixture");
-    failure(
-        &owner.write("PUT", grant, None, Value::Null).await,
-        StatusCode::NOT_FOUND,
-        "ENTITY_NOT_FOUND",
-    );
-    let account_path = format!("/api/admin/users/{account}");
-    assert_eq!(
-        admin
-            .write("POST", &format!("{account_path}/approve"), None, json!({}))
-            .await
-            .status,
-        StatusCode::OK,
-    );
-    assert_eq!(
-        admin
-            .write("PATCH", &account_path, None, json!({"disabled":true}))
-            .await
-            .status,
-        StatusCode::OK,
-    );
-    failure(
-        &owner.write("PUT", grant, None, Value::Null).await,
-        StatusCode::NOT_FOUND,
-        "ENTITY_NOT_FOUND",
-    );
-}
-
-async fn not_shared(client: &Client<'_>, path: &str) {
-    failure(
-        &client.get(path).await,
-        StatusCode::NOT_FOUND,
-        "ENTITY_NOT_FOUND",
-    );
+    for path in &paths {
+        assert_eq!(member.get(path).await.body["total"], 0, "{path}");
+    }
 }

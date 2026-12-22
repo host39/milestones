@@ -27,6 +27,7 @@ fn at(micros: i64) -> Timestamp {
 fn edit(record: &Record, micros: i64) -> Edit {
     Edit {
         owner: record.owner(),
+        actor: record.owner(),
         id: record.id(),
         expected_revision: record.revision(),
         at: at(micros),

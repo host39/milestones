@@ -19,6 +19,7 @@ use utoipa_axum::routes;
 
 use crate::config::AppState;
 use crate::routes::OWNER_HEADER;
+use crate::routes::access::CanView;
 use crate::routes::input::{IfMatch, Page, ProjectId, ResourceId};
 use crate::routes::projects::input::{changes, fields, scope};
 use crate::routes::views::layout;
@@ -30,7 +31,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(progress_history))
 }
 
-fn dto(project: &ProjectHeader) -> ProjectDto {
+pub(super) fn dto(project: &ProjectHeader) -> ProjectDto {
     let record = project.record();
     let fields = project.fields();
     ProjectDto {
@@ -214,10 +215,10 @@ async fn create(
 )]
 async fn get(
     State(state): State<AppState>,
-    caller: Caller,
     ResourceId(id): ResourceId,
+    CanView(access): CanView,
 ) -> Result<impl IntoResponse, HttpError> {
-    let project = state.projects.get(caller.user_id, id).await?;
+    let project = state.projects.get(access.owner, id).await?;
     Ok(details(&project))
 }
 
@@ -305,12 +306,12 @@ async fn delete(
 )]
 async fn progress_history(
     State(state): State<AppState>,
-    caller: Caller,
     ProjectId(project): ProjectId,
+    CanView(access): CanView,
 ) -> Result<impl IntoResponse, HttpError> {
     let data = state
         .projects
-        .progress_history(caller.user_id, project)
+        .progress_history(access.owner, project)
         .await?
         .into_iter()
         .map(|sample| ProjectProgressSampleDto {

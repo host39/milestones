@@ -130,7 +130,7 @@ pub(crate) const MEMBERSHIP_ACTIVITY: &str =
 pub(crate) const VALUE_ACTIVITY: &str =
     "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at,
         start_date, end_date, custom_fields)
-     VALUES ($1, $2, 'task', $1, $3, $4, $5, $6, $7)";
+     VALUES ($1, $2, 'task', $8, $3, $4, $5, $6, $7)";
 
 pub(crate) const BOARD_OPTIONS: &str = "SELECT id, name, color, description, FALSE AS in_use
      FROM project_field_options WHERE owner_id = $1 AND project_id = $2 AND field_id = $3

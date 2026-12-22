@@ -13,6 +13,7 @@ use milestones_middleware::{Caller, HttpError, JsonBody};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::config::AppState;
+use crate::routes::access::CanView;
 use crate::routes::input::{FieldIds, IfMatch, IterationIds, Page, calendar_date};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -52,20 +53,15 @@ pub(super) fn dto(item: Iteration) -> IterationDto {
 )]
 async fn list(
     State(state): State<AppState>,
-    caller: Caller,
     ids: FieldIds,
+    CanView(access): CanView,
     query: Result<Query<Page>, QueryRejection>,
 ) -> Result<impl IntoResponse, HttpError> {
     let Query(page) =
         query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
     let (revision, result) = state
         .fields
-        .iterations(
-            caller.user_id,
-            ids.project_id,
-            ids.field_id,
-            page.options()?,
-        )
+        .iterations(access.owner, ids.project_id, ids.field_id, page.options()?)
         .await?;
     Ok((
         [(ETAG, format!("\"{revision}\""))],
@@ -209,12 +205,12 @@ fn settings(revision: i64, schedule: Option<IterationSchedule>) -> impl IntoResp
 )]
 async fn schedule(
     State(state): State<AppState>,
-    caller: Caller,
     ids: FieldIds,
+    CanView(access): CanView,
 ) -> Result<impl IntoResponse, HttpError> {
     let (revision, schedule) = state
         .fields
-        .iteration_schedule(caller.user_id, ids.project_id, ids.field_id)
+        .iteration_schedule(access.owner, ids.project_id, ids.field_id)
         .await?;
     Ok(settings(revision, schedule))
 }

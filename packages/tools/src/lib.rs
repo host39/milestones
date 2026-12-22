@@ -291,6 +291,7 @@ impl Toolbox<'_> {
     fn edit(&self, id: Uuid, revision: i64) -> Edit {
         Edit {
             owner: self.owner,
+            actor: self.owner,
             id,
             expected_revision: revision,
             at: self.now,

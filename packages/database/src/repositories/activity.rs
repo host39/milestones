@@ -22,7 +22,7 @@ const ACTIVITY: &str = "SELECT revision,
     revision = (SELECT revision_base+1 FROM records WHERE owner_id=$1 AND id=$2) AS created,
     occurred_at, user_id, source, title, description, icon,
     color, sort_order, goal_link, readme, start_date, end_date, archived, status, progress, views, deleted,
-    priority, estimate, tracked_minutes, fields, custom_fields, links
+    priority, estimate, tracked_minutes, fields, custom_fields, links, assignees
     FROM record_activity WHERE owner_id = $1 AND record_id = $2 AND kind = $3
     ORDER BY revision LIMIT $4 OFFSET $5";
 
@@ -31,7 +31,7 @@ const ACTIVITY: &str = "SELECT revision,
 // A NULL parent selects the entire project. A task ID selects its direct children.
 pub(crate) const CASCADE: &str =
     "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, deleted)
-     SELECT r.owner_id, r.id, r.kind, $1, r.revision + 1, $4, TRUE
+     SELECT r.owner_id, r.id, r.kind, $5, r.revision + 1, $4, TRUE
      FROM records r JOIN work_items w USING (owner_id, id, kind)
      WHERE r.owner_id = $1 AND w.project_id = $2 AND (w.parent_id = $3 OR $3 IS NULL)
        AND r.deleted_at IS NULL AND r.updated_at <= $4 AND r.revision < 9223372036854775807";
@@ -63,6 +63,7 @@ struct ActivityRow {
     fields: bool,
     custom_fields: bool,
     links: bool,
+    assignees: bool,
     priority: bool,
     estimate: bool,
     tracked_minutes: bool,
@@ -97,6 +98,7 @@ impl TryFrom<ActivityRow> for Activity {
             (row.fields, "fields"),
             (row.custom_fields, "customFields"),
             (row.links, "links"),
+            (row.assignees, "assignees"),
             (row.priority, "priority"),
             (row.estimate, "estimate"),
             (row.tracked_minutes, "trackedMinutes"),

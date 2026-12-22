@@ -1,6 +1,6 @@
 import { messages } from "@web/auth/messages";
 import { useInstall } from "@web/pwa/controls";
-import { Modal } from "@web/workspace/controls";
+import { initials, Modal } from "@web/workspace/controls";
 import {
   ChevronDown,
   ChevronRight,
@@ -299,13 +299,6 @@ export function AccountMenu({
   signOut?: () => void;
 }) {
   const install = useInstall();
-  const initials = name
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((word) => Array.from(word)[0])
-    .join("")
-    .toUpperCase();
   const accountMenuId = useId();
   const accountMenu = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -319,7 +312,7 @@ export function AccountMenu({
   return (
     <div className="sidebar-footer">
       <span className="avatar" aria-hidden="true">
-        {initials}
+        {initials(name)}
       </span>
       <span className="truncate">{name}</span>
       <button

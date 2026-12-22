@@ -10,15 +10,19 @@ use milestones_contracts::{
     CreateTaskRequest, DetailsResponse, ErrorResponse, ListResponse, PatchTaskRequest,
     PatchTasksRequest, PriorityDto, TaskDto, TaskStatusDto,
 };
-use milestones_core::{DomainError, Estimate, Priority, TaskStatus, WorkHeader, WorkParent};
+use milestones_core::{
+    Access, DomainError, Estimate, Priority, Role, TaskStatus, WorkHeader, WorkParent,
+};
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
+use uuid::Uuid;
 
 use crate::config::AppState;
+use crate::routes::access::{CanEdit, CanView};
 use crate::routes::input::{Filters, IfMatch, Page, ProjectId, ResourceId, TaskIds};
+pub(crate) use crate::routes::tasks::input::status;
 use crate::routes::tasks::input::{changes, fields};
-pub(crate) use crate::routes::tasks::input::{priority, status};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -65,13 +69,14 @@ pub(crate) fn dto(parent: WorkParent, item: &WorkHeader) -> TaskDto {
         start: details.schedule.start().map(|date| date.to_string()),
         end: details.schedule.end().map(|date| date.to_string()),
         status: status_dto(item.status()),
+        assignees: item.assignees().iter().map(Uuid::to_string).collect(),
         revision: record.revision().to_string(),
         created_at: record.created_at().to_string(),
         updated_at: record.updated_at().to_string(),
     }
 }
 
-fn details(parent: WorkParent, item: &WorkHeader) -> impl IntoResponse + use<> {
+pub(super) fn details(parent: WorkParent, item: &WorkHeader) -> impl IntoResponse + use<> {
     let data = dto(parent, item);
     let etag = format!("\"{}\"", data.revision);
     ([(ETAG, etag)], Json(DetailsResponse { data }))
@@ -93,16 +98,16 @@ fn details(parent: WorkParent, item: &WorkHeader) -> impl IntoResponse + use<> {
 )]
 async fn list(
     State(state): State<AppState>,
-    caller: Caller,
     ResourceId(project_id): ResourceId,
+    CanView(access): CanView,
     query: Result<Query<Filters>, QueryRejection>,
 ) -> Result<Json<ListResponse<TaskDto>>, HttpError> {
-    list_items(state, caller, WorkParent::Project(project_id), query).await
+    list_items(state, access, WorkParent::Project(project_id), query).await
 }
 
 async fn list_items(
     state: AppState,
-    caller: Caller,
+    access: Access,
     parent: WorkParent,
     query: Result<Query<Filters>, QueryRejection>,
 ) -> Result<Json<ListResponse<TaskDto>>, HttpError> {
@@ -111,7 +116,7 @@ async fn list_items(
     let (filter, page) = filters.siblings()?;
     let page = state
         .work
-        .filtered(caller.user_id, parent, filter, page)
+        .filtered(access.owner, parent, filter, page)
         .await?;
     Ok(Json(ListResponse {
         items: page.items.iter().map(|item| dto(parent, item)).collect(),
@@ -146,14 +151,14 @@ async fn list_items(
 )]
 async fn create(
     State(state): State<AppState>,
-    caller: Caller,
     ResourceId(project_id): ResourceId,
+    CanEdit(access): CanEdit,
     condition: IfMatch,
     JsonBody(input): JsonBody<CreateTaskRequest>,
 ) -> Result<impl IntoResponse, HttpError> {
     create_item(
         state,
-        caller,
+        access,
         WorkParent::Project(project_id),
         condition,
         input,
@@ -163,12 +168,12 @@ async fn create(
 
 async fn create_item(
     state: AppState,
-    caller: Caller,
+    access: Access,
     parent: WorkParent,
     condition: IfMatch,
     input: CreateTaskRequest,
 ) -> Result<impl IntoResponse, HttpError> {
-    let edit = condition.edit(caller.user_id, parent.id());
+    let edit = condition.edit_in(access, parent.id());
     let initial_status = input.status.map(status).unwrap_or(TaskStatus::Todo);
     let task = state
         .work
@@ -210,11 +215,11 @@ async fn create_item(
 )]
 async fn get(
     State(state): State<AppState>,
-    caller: Caller,
     ids: TaskIds,
+    CanView(access): CanView,
 ) -> Result<impl IntoResponse, HttpError> {
     let parent = WorkParent::Project(ids.project_id);
-    let task = state.work.get(caller.user_id, parent, ids.task_id).await?;
+    let task = state.work.get(access.owner, parent, ids.task_id).await?;
     Ok(details(parent, &task))
 }
 
@@ -237,7 +242,11 @@ async fn lookup(
     caller: Caller,
     ResourceId(id): ResourceId,
 ) -> Result<impl IntoResponse, HttpError> {
-    let (parent, task) = state.work.lookup(caller.user_id, id).await?;
+    let access = state
+        .sharing
+        .work_access(caller.user_id, id, Role::Viewer)
+        .await?;
+    let (parent, task) = state.work.lookup(access.owner, id).await?;
     Ok(details(parent, &task))
 }
 
@@ -267,13 +276,13 @@ async fn lookup(
 )]
 async fn patch(
     State(state): State<AppState>,
-    caller: Caller,
     ids: TaskIds,
+    CanEdit(access): CanEdit,
     condition: IfMatch,
     JsonBody(input): JsonBody<PatchTaskRequest>,
 ) -> Result<impl IntoResponse, HttpError> {
     let parent = WorkParent::Project(ids.project_id);
-    let edit = condition.edit(caller.user_id, ids.task_id);
+    let edit = condition.edit_in(access, ids.task_id);
     let task = state.work.update(parent, edit, changes(input)?).await?;
     Ok(details(parent, &task))
 }
@@ -301,11 +310,11 @@ async fn patch(
 )]
 async fn delete(
     State(state): State<AppState>,
-    caller: Caller,
     ids: TaskIds,
+    CanEdit(access): CanEdit,
     condition: IfMatch,
 ) -> Result<StatusCode, HttpError> {
-    let edit = condition.edit(caller.user_id, ids.task_id);
+    let edit = condition.edit_in(access, ids.task_id);
     state
         .work
         .delete(WorkParent::Project(ids.project_id), edit)
@@ -334,11 +343,11 @@ async fn delete(
 )]
 async fn patch_tasks(
     State(state): State<AppState>,
-    caller: Caller,
     ProjectId(project_id): ProjectId,
+    CanEdit(access): CanEdit,
     JsonBody(request): JsonBody<PatchTasksRequest>,
 ) -> Result<Json<ListResponse<TaskDto>>, HttpError> {
-    let batch = input::batch(caller.user_id, request)?;
+    let batch = input::batch(access, request)?;
     let items = state.work.patch_tasks(project_id, batch).await?;
     let parent = WorkParent::Project(project_id);
     Ok(Json(ListResponse {

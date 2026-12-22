@@ -32,6 +32,7 @@ export const task: TaskDto = {
   id: "01994860-38b2-7123-8316-78234be12233",
   projectId: project.id,
   parentTaskId: null,
+  assignees: [],
   title: "Book train",
   description: "",
   status: "todo",

@@ -29,19 +29,26 @@ For list filters, spaces join clauses with AND, commas join values within a fiel
 
 Send the item's strong quoted `ETag` as `If-Match` for updates and deletions, including assignment removal and attachment rename or deletion. Creating a task requires its project's current `ETag`. Creating a subtask requires its parent task's current `ETag`. Missing, malformed and stale preconditions return `428`, `400` and `412` respectively. Read the parent again after changing its child membership or progress to get its current revision.
 
-## Shared Projects
+## Sharing
 
-Owners can invite an active account on the same server using the account ID from Settings. The Share dialog lists current grants and lets the owner revoke them. Recipients can open the private link or find the project in **Shared With Me**.
+An owner shares a goal or a project with other accounts on the same server. Sharing a goal covers every project in it, also the projects added later. Tasks and subtasks follow their project and are never shared one by one.
 
-Existing summary grants continue to share the project title, description, status and dates. The owner can also grant read access to top-level task titles, status, priority and dates. Subtasks, task details, attachments, views and field values remain owner-only.
+| Role | Can |
+| --- | --- |
+| `owner` | Do everything: invite, remove and change roles, edit or delete the goal or project, its views, fields and dependencies |
+| `editor` | Create, edit, complete, assign and delete tasks and subtasks, add comments, labels and files |
+| `viewer` | Read everything the editors read |
 
-Owners list grants at `GET /api/v1/projects/{projectId}/readers` and opt into task access with `PUT /api/v1/projects/{projectId}/readers/{readerId}/tasks`. Recipients read that task list at `GET /api/v1/shared-projects/{projectId}/tasks`.
+- `GET /api/v1/goals/{goalId}/members` and `GET /api/v1/projects/{projectId}/members` list the owner and everyone who joined. Only the owner also sees the open invitations.
+- `POST` on the same path invites an account by username or by its verified email address. An unknown account answers `422` with `ACCOUNT_NOT_FOUND`. A goal or project holds up to 50 people.
+- `PATCH .../members/{accountId}` changes a role and `DELETE` removes a person. Members can only delete their own membership.
+- `GET /api/v1/invitations` lists the invitations waiting for the signed-in account. An invitation gives no access until it is accepted.
+- `GET /api/v1/shared` lists the goals and projects shared with the account, with the owner and the role.
+- Without access, every route answers `404`, as if the goal or project did not exist.
 
-Owners can grant task status and priority edits with `PUT /api/v1/projects/{projectId}/readers/{readerId}/write`. Writers use `GET /api/v1/shared-projects/{projectId}/tasks/{taskId}` to read the current `ETag`, then send it as `If-Match` on a `PATCH` to that route. Activity records the signed-in writer. Revoking the grant removes both read and write access.
+`PUT` on a task's or subtask's `/assignees` route replaces the people assigned to it, up to 10 of the project's members. A person who leaves or is removed loses the assignments in that project.
 
-Top-level tasks have a paginated `/comments` collection on the owned and shared task routes. Owners and writers can post plain text. Recipients with task access can read the thread. Comments stay in the live workspace. Replacing a workspace removes its current threads along with its tasks.
-
-Owners manage one assignee per top-level task through `GET`, `PUT` and `DELETE` on its `/assignee` route. Eligible assignees are active accounts with task access to the project. Revoking a grant clears that member’s assignments. Recipients can request a display name for each assigned task with `includeAssignees=true` on the shared task list. Assignments stay in the live workspace.
+Home, planning selections and progress include the projects shared with the account. Search, the Assistant, MCP and backups cover only the account's own records. The Android app also lists only the account's own goals and projects; use the browser for shared ones.
 
 ## Attachment Uploads and Previews
 

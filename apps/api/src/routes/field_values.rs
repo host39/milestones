@@ -6,10 +6,11 @@ use axum::{
 };
 use milestones_contracts::{DetailsResponse, ErrorResponse, FieldValueDto};
 use milestones_core::FieldValue;
-use milestones_middleware::{Caller, HttpError, JsonBody};
+use milestones_middleware::{HttpError, JsonBody};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::config::AppState;
+use crate::routes::access::{CanEdit, CanView};
 use crate::routes::input::{FieldRevision, IfMatch, ValueIds, calendar_date, record_id};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -56,12 +57,12 @@ fn details(revision: i64, value: Option<FieldValue>) -> impl IntoResponse + use<
 )]
 async fn get(
     State(state): State<AppState>,
-    caller: Caller,
     ids: ValueIds,
+    CanView(access): CanView,
 ) -> Result<impl IntoResponse, HttpError> {
     let (revision, value) = state
         .fields
-        .value(caller.user_id, ids.project_id, ids.task_id, ids.field_id)
+        .value(access.owner, ids.project_id, ids.task_id, ids.field_id)
         .await?;
     Ok(details(revision, value))
 }
@@ -94,13 +95,13 @@ async fn get(
 )]
 async fn put(
     State(state): State<AppState>,
-    caller: Caller,
     ids: ValueIds,
+    CanEdit(access): CanEdit,
     condition: IfMatch,
     FieldRevision(field_revision): FieldRevision,
     JsonBody(input): JsonBody<FieldValueDto>,
 ) -> Result<impl IntoResponse, HttpError> {
-    let edit = condition.edit(caller.user_id, ids.task_id);
+    let edit = condition.edit_in(access, ids.task_id);
     let value = match input {
         FieldValueDto::Iteration { value } => FieldValue::Iteration(record_id("value", &value)?),
         FieldValueDto::SingleSelect { value } => {
@@ -148,12 +149,12 @@ async fn put(
 )]
 async fn clear(
     State(state): State<AppState>,
-    caller: Caller,
     ids: ValueIds,
+    CanEdit(access): CanEdit,
     condition: IfMatch,
     FieldRevision(field_revision): FieldRevision,
 ) -> Result<impl IntoResponse, HttpError> {
-    let edit = condition.edit(caller.user_id, ids.task_id);
+    let edit = condition.edit_in(access, ids.task_id);
     let revision = state
         .fields
         .set_value(ids.project_id, ids.field_id, field_revision, edit, None)

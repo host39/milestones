@@ -4,13 +4,16 @@ use uuid::Uuid;
 
 use crate::{
     Activity, AppLinks, DomainResult, Edit, LinkChange, PaginatedResult, PaginationOptions,
-    Progress, SharedTaskChange, SharedTaskEdit, TaskBatch, TaskFilter, VersionedSharedTask,
-    WorkHeader, WorkParent, WorkScope,
+    Progress, TaskBatch, TaskFilter, WorkHeader, WorkParent, WorkScope,
 };
 
 #[derive(Clone, Copy, Debug)]
 pub enum PlanningScope<'a> {
+    /// Open tasks in every project the account can reach.
     Open,
+    /// Open tasks in the account's own projects.
+    OwnOpen,
+    /// Every task in the selected projects the account can reach.
     Selected {
         projects: &'a [Uuid],
         goals: &'a [Uuid],
@@ -18,17 +21,10 @@ pub enum PlanningScope<'a> {
 }
 
 #[derive(Clone, Copy)]
-pub enum CommentAccess {
-    Owner,
-    Shared,
-}
-
-#[derive(Clone, Copy)]
 pub struct CommentScope {
-    pub actor: Uuid,
+    pub owner: Uuid,
     pub project: Uuid,
     pub task: Uuid,
-    pub access: CommentAccess,
 }
 
 pub struct TaskComment {
@@ -36,18 +32,6 @@ pub struct TaskComment {
     pub author: Uuid,
     pub body: String,
     pub created_at: Timestamp,
-}
-
-#[derive(Clone, Copy)]
-pub struct AssignmentScope {
-    pub owner: Uuid,
-    pub project: Uuid,
-    pub task: Uuid,
-}
-
-pub struct TaskAssignment {
-    pub assignee: Option<Uuid>,
-    pub candidates: PaginatedResult<Uuid>,
 }
 
 /// Reads and writes are bound to one owner and one sibling set. A transaction locks
@@ -90,33 +74,24 @@ pub trait WorkRepository: Send + Sync {
     ) -> DomainResult<PaginatedResult<WorkHeader>>;
     async fn planning_tasks(
         &self,
-        owner: Uuid,
+        account: Uuid,
         scope: PlanningScope<'_>,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<(WorkParent, WorkHeader)>>;
     async fn progress(&self, owner: Uuid, parent: WorkParent) -> DomainResult<Progress>;
     async fn patch_tasks(&self, project: Uuid, batch: TaskBatch) -> DomainResult<Vec<WorkHeader>>;
     async fn save(&self, parent: WorkParent, edit: Edit, item: &WorkHeader) -> DomainResult<()>;
-    async fn update_shared_task(
-        &self,
-        edit: SharedTaskEdit,
-        change: SharedTaskChange,
-    ) -> DomainResult<VersionedSharedTask>;
     async fn list_comments(
         &self,
         scope: CommentScope,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<TaskComment>>;
     async fn post_comment(&self, scope: CommentScope, comment: &TaskComment) -> DomainResult<()>;
-    async fn task_assignment(
+    /// Replaces who works on a task or subtask. Everyone must have access to the project.
+    async fn assign(
         &self,
-        scope: AssignmentScope,
-        page: PaginationOptions,
-    ) -> DomainResult<TaskAssignment>;
-    async fn require_assignee(&self, scope: AssignmentScope, assignee: Uuid) -> DomainResult<()>;
-    async fn set_assignee(
-        &self,
-        scope: AssignmentScope,
-        assignee: Option<Uuid>,
-    ) -> DomainResult<()>;
+        parent: WorkParent,
+        edit: Edit,
+        assignees: &[Uuid],
+    ) -> DomainResult<WorkHeader>;
 }

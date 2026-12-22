@@ -67,6 +67,7 @@ impl PgFieldRepository {
             };
             let edit = Edit {
                 owner: row.owner_id,
+                actor: row.owner_id,
                 id: row.id,
                 expected_revision: row.revision,
                 at: Timestamp::from_microsecond(row.now_micros).map_err(invalid)?,

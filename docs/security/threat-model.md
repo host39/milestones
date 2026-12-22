@@ -6,7 +6,7 @@ Use the [security policy](../../SECURITY.md) to report concerns privately. Updat
 
 ## Assets and Actors
 
-- **Users** own goals, projects, tasks, attachments, history, settings and backups. Future collaborators should see only the projects shared with them. Treat anonymous callers and other accounts as untrusted.
+- **Users** own goals, projects, tasks, attachments, history, settings and backups. Collaborators see only the goals and projects shared with them. Treat anonymous callers and other accounts as untrusted.
 - **Operators** control the host, network, database, storage, logs and recovery copies. They protect service availability, credentials and encryption keys. The API processes readable project data, so users must trust the server operator.
 - **Delegated clients** include Taskies devices, MCP clients and the assistant. Each may act only within a user's grant. External identity providers, Habits and AI providers have separate operators and data policies.
 - **Maintainers and CI** build and distribute software. Protect source integrity, release credentials and artifacts from untrusted contributions and dependencies.

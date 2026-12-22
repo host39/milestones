@@ -1,5 +1,5 @@
 import { ApiError } from "@web/api/errors";
-import { needsShareSession } from "@web/api/sharing";
+import { sessionEnded } from "@web/api/sharing";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
 export function TaskSection({
@@ -38,7 +38,7 @@ export function useSection<Data>(
         if (!signal.aborted) setData(next);
       } catch (failure) {
         if (signal.aborted) return;
-        if (needsShareSession(failure)) expire();
+        if (sessionEnded(failure)) expire();
         else setData("failed");
       }
     },
@@ -47,11 +47,9 @@ export function useSection<Data>(
   useEffect(() => {
     const request = new AbortController();
     void load(request.signal);
-    return () => {
-      request.abort();
-      pending.current?.abort();
-    };
+    return () => request.abort();
   }, [load]);
+  useEffect(() => () => pending.current?.abort(), []);
 
   async function change(operation: (signal: AbortSignal) => Promise<unknown>) {
     if (pending.current) return false;
@@ -66,7 +64,7 @@ export function useSection<Data>(
       saved = !signal.aborted;
     } catch (failure) {
       if (!signal.aborted) {
-        if (needsShareSession(failure)) expire();
+        if (sessionEnded(failure)) expire();
         else setError(explain(failure) ?? changeError(failure));
       }
     }

@@ -17,6 +17,7 @@ use utoipa_axum::routes;
 use uuid::fmt::Hyphenated;
 
 use crate::config::AppState;
+use crate::routes::access::CanView;
 use crate::routes::input::{IfMatch, Page, ProjectId, ResourceId};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -138,15 +139,15 @@ async fn list(
 )]
 async fn list_project_tasks(
     State(state): State<AppState>,
-    caller: Caller,
     ProjectId(project_id): ProjectId,
+    CanView(access): CanView,
     query: Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<ListResponse<DependencyDto>>, HttpError> {
     let Query(page) =
         query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
     let page = state
         .dependencies
-        .project_task_dependencies(caller.user_id, project_id, page.options()?)
+        .project_task_dependencies(access.owner, project_id, page.options()?)
         .await?;
     Ok(Json(ListResponse {
         items: page.items.iter().map(dto).collect(),

@@ -4,7 +4,6 @@ import {
   createProjectRequestSchema,
   patchProjectRequestSchema,
   projectSchema,
-  sharedProjectSchema,
 } from "@milestones/contracts";
 
 const project = {
@@ -35,17 +34,6 @@ test("project responses require all fields and a decimal revision", () => {
   ]) {
     assert.equal(projectSchema.safeParse({ ...project, ...change }).success, false);
   }
-});
-
-test("shared summaries expose only the approved project fields", () => {
-  const { id, title, description, status, start, end } = project;
-  const summary = { id, title, description, status, start, end };
-  assert.deepEqual(sharedProjectSchema.parse(summary), summary);
-  assert.equal(
-    sharedProjectSchema.safeParse({ ...summary, readme: project.readme }).success,
-    false
-  );
-  assert.equal(sharedProjectSchema.safeParse({ ...summary, end: "2028-02-28" }).success, false);
 });
 
 test("new projects require a title and start with server-defined state", () => {

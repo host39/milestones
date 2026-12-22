@@ -8,12 +8,13 @@ use milestones_contracts::{
 use milestones_core::{
     AggregateBy, AggregateField, AggregateGroup, DomainError, DomainResult, NumberStats, ViewFilter,
 };
-use milestones_middleware::{Caller, HttpError, VIEW_REVISION_HEADER};
+use milestones_middleware::{HttpError, VIEW_REVISION_HEADER};
 use serde::Deserialize;
 use utoipa::IntoParams;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::config::AppState;
+use crate::routes::access::CanView;
 use crate::routes::input::{ViewIds, record_id};
 use crate::routes::tasks;
 
@@ -105,8 +106,8 @@ fn group((key, values): (AggregateGroup, NumberStats)) -> AggregateGroupDto {
 )]
 async fn get(
     State(state): State<AppState>,
-    caller: Caller,
     ids: ViewIds,
+    CanView(access): CanView,
     query: Result<Query<AggregateQuery>, QueryRejection>,
 ) -> Result<impl IntoResponse, HttpError> {
     let Query(query) = query.map_err(|_| {
@@ -118,7 +119,7 @@ async fn get(
     let (revision, results) = state
         .views
         .aggregates(
-            caller.user_id,
+            access.owner,
             ids.project_id,
             ids.view_id,
             filter,

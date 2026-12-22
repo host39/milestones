@@ -10,12 +10,13 @@ type Props = {
   online: boolean;
   open: boolean;
   locked: boolean;
+  readOnly?: boolean;
   expire: () => void;
   edit: (task: TaskDto) => void;
   create: (title: string) => Promise<boolean>;
 };
 
-export function Subtasks({ parent, online, open, locked, expire, edit, create }: Props) {
+export function Subtasks({ parent, online, open, locked, readOnly, expire, edit, create }: Props) {
   const { rows, retry } = useSubtaskRows({ parent, online, open, expire });
   const [title, setTitle] = useState("");
   const [invalid, setInvalid] = useState(false);
@@ -36,11 +37,11 @@ export function Subtasks({ parent, online, open, locked, expire, edit, create }:
       <SubtaskRows
         rows={rows}
         online={online}
-        disabled={disabled || Boolean(title)}
+        disabled={(disabled && !readOnly) || Boolean(title)}
         edit={edit}
         retry={retry}
       />
-      <form onSubmit={submit}>
+      <form onSubmit={submit} hidden={readOnly}>
         <label>
           Subtask Title
           <input

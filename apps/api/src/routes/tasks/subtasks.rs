@@ -5,11 +5,12 @@ use axum::response::IntoResponse;
 use milestones_contracts::{
     CreateTaskRequest, DetailsResponse, ErrorResponse, ListResponse, PatchTaskRequest, TaskDto,
 };
-use milestones_middleware::{Caller, HttpError, JsonBody};
+use milestones_middleware::{HttpError, JsonBody};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
+use crate::routes::access::{CanEdit, CanView};
 use crate::routes::input::{Filters, IfMatch, Page, SubtaskIds, TaskIds};
 use crate::routes::tasks::input::changes;
 use crate::routes::tasks::{create_item, details, list_items};
@@ -36,11 +37,11 @@ pub fn router() -> OpenApiRouter<AppState> {
 )]
 async fn list(
     State(state): State<AppState>,
-    caller: Caller,
     ids: TaskIds,
+    CanView(access): CanView,
     query: Result<Query<Filters>, QueryRejection>,
 ) -> Result<Json<ListResponse<TaskDto>>, HttpError> {
-    list_items(state, caller, ids.into_parent(), query).await
+    list_items(state, access, ids.into_parent(), query).await
 }
 
 /// Create a subtask in Todo.
@@ -71,12 +72,12 @@ async fn list(
 )]
 async fn create(
     State(state): State<AppState>,
-    caller: Caller,
     ids: TaskIds,
+    CanEdit(access): CanEdit,
     condition: IfMatch,
     JsonBody(input): JsonBody<CreateTaskRequest>,
 ) -> Result<impl IntoResponse, HttpError> {
-    create_item(state, caller, ids.into_parent(), condition, input).await
+    create_item(state, access, ids.into_parent(), condition, input).await
 }
 
 #[utoipa::path(
@@ -97,12 +98,12 @@ async fn create(
 )]
 async fn get(
     State(state): State<AppState>,
-    caller: Caller,
     ids: SubtaskIds,
+    CanView(access): CanView,
 ) -> Result<impl IntoResponse, HttpError> {
     let task = state
         .work
-        .get(caller.user_id, ids.parent, ids.subtask_id)
+        .get(access.owner, ids.parent, ids.subtask_id)
         .await?;
     Ok(details(ids.parent, &task))
 }
@@ -134,12 +135,12 @@ async fn get(
 )]
 async fn patch(
     State(state): State<AppState>,
-    caller: Caller,
     ids: SubtaskIds,
+    CanEdit(access): CanEdit,
     condition: IfMatch,
     JsonBody(input): JsonBody<PatchTaskRequest>,
 ) -> Result<impl IntoResponse, HttpError> {
-    let edit = condition.edit(caller.user_id, ids.subtask_id);
+    let edit = condition.edit_in(access, ids.subtask_id);
     let task = state.work.update(ids.parent, edit, changes(input)?).await?;
     Ok(details(ids.parent, &task))
 }
@@ -168,11 +169,11 @@ async fn patch(
 )]
 async fn delete(
     State(state): State<AppState>,
-    caller: Caller,
     ids: SubtaskIds,
+    CanEdit(access): CanEdit,
     condition: IfMatch,
 ) -> Result<StatusCode, HttpError> {
-    let edit = condition.edit(caller.user_id, ids.subtask_id);
+    let edit = condition.edit_in(access, ids.subtask_id);
     state.work.delete(ids.parent, edit).await?;
     Ok(StatusCode::NO_CONTENT)
 }

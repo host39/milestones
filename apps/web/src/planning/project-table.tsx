@@ -10,6 +10,7 @@ import {
   type InlineFields,
 } from "@web/planning/inline-fields";
 import { taskPriority, taskStatus } from "@web/planning/lists";
+import { Assignees, type MemberNames } from "@web/planning/people";
 import { SubtaskRows, useSubtaskRows } from "@web/planning/subtasks";
 import { tableColumns, useTableWidths } from "@web/planning/table-column-widths";
 import { TableTaskChoice } from "@web/planning/table-task-choice";
@@ -80,6 +81,9 @@ function renderCells(
 
 type Props = Omit<OrderProps, "refresh"> &
   BulkAccess & {
+    readable: boolean;
+    configurable: boolean;
+    names: MemberNames;
     inline: InlineFields;
     projection: ViewValues;
     owner: string;
@@ -130,11 +134,12 @@ export function ProjectTable(props: Props) {
     saveWidths: props.saveWidths,
     refresh: props.refresh,
     writeAccess: props.writeAccess,
-    archived,
+    archived: !props.configurable,
     disabled: disabled || selecting || locked,
   });
   const tracks = columns.map(widths.width);
   const editable = !archived && !selecting;
+  const readable = props.readable && !selecting;
   const movable = editable && !filtered && !groupBy && view.sort.length === 0 && tasks.length > 1;
   const moving = movable && !busy;
   const target = moving ? preview?.target : undefined;
@@ -203,7 +208,7 @@ export function ProjectTable(props: Props) {
           </label>
         )}
         {rowGrip(task, index)}
-        {!editable ? (
+        {!readable ? (
           <strong>{task.title}</strong>
         ) : (
           <button
@@ -216,6 +221,7 @@ export function ProjectTable(props: Props) {
             {task.title}
           </button>
         )}
+        <Assignees task={task} names={props.names} />
         {moving && menu === task.id && <RowMoves index={index} total={tasks.length} step={step} />}
         <InlineFieldButton task={task} editor={inline} disabled={busy} hidden={!editable} />
         {disclosure}
@@ -269,7 +275,7 @@ export function ProjectTable(props: Props) {
   }
 
   function renderRow(task: TaskDto, index: number) {
-    const showSubtasks = editable && expanded === task.id;
+    const showSubtasks = readable && expanded === task.id;
     const subtaskId = `table-subtasks-${task.id}`;
     const disclosure = (
       <button
@@ -285,7 +291,7 @@ export function ProjectTable(props: Props) {
     );
     return (
       <Fragment key={task.id}>
-        {renderTask(task, index, editable && disclosure)}
+        {renderTask(task, index, readable && disclosure)}
         {showSubtasks && <TableSubtasks id={subtaskId} parent={task} props={props} />}
       </Fragment>
     );
@@ -395,7 +401,7 @@ function TableTaskFooter({ addTask, editable, disabled }: TaskCreation) {
 }
 
 function TableSubtasks({ id, parent, props }: { id: string; parent: TaskDto; props: Props }) {
-  const { owner, expire, writeAccess, archived, disabled, edit } = props;
+  const { owner, expire, writeAccess, readable, disabled, edit } = props;
   const online = !writeAccess.availability;
   const { rows, retry } = useSubtaskRows({ parent, online, open: true, expire, owner });
   return (
@@ -404,7 +410,7 @@ function TableSubtasks({ id, parent, props }: { id: string; parent: TaskDto; pro
         rows={rows}
         retry={retry}
         online={online}
-        disabled={archived || disabled}
+        disabled={!readable || disabled}
         edit={(task) => {
           if (writeAccess.canWrite()) edit({ initial: task });
         }}

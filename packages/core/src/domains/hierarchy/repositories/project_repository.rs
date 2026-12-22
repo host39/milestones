@@ -2,9 +2,8 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::{
-    Activity, DomainResult, Edit, PaginatedResult, PaginationOptions, Priority, ProjectCounts,
-    ProjectFilter, ProjectHeader, ProjectStatus, Schedule, TaskStatus, ViewLayout,
-    WeightedProgress, WorkHeader,
+    Activity, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts, ProjectFilter,
+    ProjectHeader, ViewLayout, WeightedProgress,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -13,58 +12,6 @@ pub enum ProjectScope {
     Unassigned,
     Goal(Uuid),
     Goals(Vec<Uuid>),
-}
-
-pub struct SharedProject {
-    pub id: Uuid,
-    pub title: String,
-    pub description: String,
-    pub status: ProjectStatus,
-    pub schedule: Schedule,
-}
-
-pub struct SharedTask {
-    pub id: Uuid,
-    pub title: String,
-    pub status: TaskStatus,
-    pub priority: Priority,
-    pub schedule: Schedule,
-    pub assignee: Option<Uuid>,
-}
-
-pub struct VersionedSharedTask {
-    pub task: SharedTask,
-    pub revision: i64,
-}
-
-impl From<&WorkHeader> for VersionedSharedTask {
-    fn from(item: &WorkHeader) -> Self {
-        let fields = item.fields();
-        Self {
-            task: SharedTask {
-                id: item.id(),
-                title: fields.title.clone(),
-                status: item.status(),
-                priority: fields.details.priority,
-                schedule: fields.details.schedule,
-                assignee: None,
-            },
-            revision: item.record().revision(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ProjectGrant {
-    Summary,
-    ReadTasks,
-    WriteTasks,
-}
-
-pub struct ProjectReader {
-    pub id: Uuid,
-    pub read_tasks: bool,
-    pub write_tasks: bool,
 }
 
 /// Counts live top-level tasks. Overdue tasks are open and due before today in UTC.
@@ -92,38 +39,6 @@ pub trait ProjectRepository: Send + Sync {
         first: ViewLayout,
     ) -> DomainResult<()>;
     async fn get(&self, owner: Uuid, id: Uuid) -> DomainResult<Option<ProjectHeader>>;
-    async fn shared(&self, reader: Uuid, id: Uuid) -> DomainResult<Option<SharedProject>>;
-    async fn list_shared(
-        &self,
-        reader: Uuid,
-        page: PaginationOptions,
-    ) -> DomainResult<PaginatedResult<SharedProject>>;
-    async fn list_shared_tasks(
-        &self,
-        reader: Uuid,
-        project: Uuid,
-        page: PaginationOptions,
-    ) -> DomainResult<(PaginatedResult<SharedTask>, bool)>;
-    async fn shared_task_for_editing(
-        &self,
-        actor: Uuid,
-        project: Uuid,
-        task: Uuid,
-    ) -> DomainResult<VersionedSharedTask>;
-    async fn list_readers(
-        &self,
-        owner: Uuid,
-        project: Uuid,
-        page: PaginationOptions,
-    ) -> DomainResult<PaginatedResult<ProjectReader>>;
-    async fn grant_read(
-        &self,
-        owner: Uuid,
-        project: Uuid,
-        reader: Uuid,
-        grant: ProjectGrant,
-    ) -> DomainResult<()>;
-    async fn revoke_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()>;
     async fn activity(
         &self,
         owner: Uuid,
@@ -154,10 +69,10 @@ pub trait ProjectRepository: Send + Sync {
         excluded: bool,
     ) -> DomainResult<Option<bool>>;
 
-    /// Lists every live unarchived project in ID order, including empty projects.
+    /// Lists every live unarchived project the account can reach in ID order, including empty projects.
     async fn list_progress(
         &self,
-        owner: Uuid,
+        account: Uuid,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<ProjectProgress>>;
 
