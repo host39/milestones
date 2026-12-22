@@ -1,10 +1,11 @@
+use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
 use url::Url;
 
 use crate::{DomainError, DomainResult, Edit, Record};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum LinkApp {
     Taskies,
     Habits,
@@ -35,7 +36,7 @@ impl LinkApp {
 }
 
 /// A reference identifies a record. It grants no access to the peer.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AppLink {
     app: LinkApp,
     server: String,
@@ -87,7 +88,7 @@ fn valid_server(server: &str) -> bool {
         && url.as_str().trim_end_matches('/') == server
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AppLinks(Vec<AppLink>);
 
 #[derive(Clone, Debug)]

@@ -1,9 +1,10 @@
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::domains::hierarchy::entities::{title, validate_presentation, validate_text};
 use crate::{DomainResult, Edit, Presentation, Project, ProjectStatus, Record};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Goal {
     record: Record,
     title: String,

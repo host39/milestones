@@ -3,6 +3,7 @@
 //! Supply the owner's complete graph. The persistence layer must serialize validation and
 //! writes in one transaction so concurrent additions cannot jointly introduce a cycle.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use jiff::civil::Date;
@@ -47,7 +48,7 @@ impl DependencyScope {
 }
 
 /// The item identity retained by an edge after validation.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum DependencyId {
     Project(Uuid),
     Task(Uuid),
@@ -66,7 +67,7 @@ impl DependencyTarget<'_> {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Dependency {
     record: Record,
     blocker: DependencyId,

@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{DomainError, DomainResult, TaskStatus};
@@ -5,7 +6,7 @@ use crate::{DomainError, DomainResult, TaskStatus};
 pub const MAX_WIP_COLUMNS: usize = 100;
 pub const MAX_WIP_ITEMS: u32 = 100_000;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum WipLane {
     Status(TaskStatus),
     SingleSelect(Uuid),
@@ -42,7 +43,7 @@ impl WipLane {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WipLimit {
     pub lane: WipLane,
     pub max_items: u32,

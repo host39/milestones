@@ -16,6 +16,7 @@ license = "PolyForm-Noncommercial-1.0.0"
 milestones-contracts = { path = "packages/contracts" }
 milestones-core = { path = "packages/core" }
 milestones-database = { path = "packages/database" }
+milestones-device = { path = "packages/device" }
 milestones-logger = { path = "packages/logger" }
 milestones-middleware = { path = "packages/middleware", default-features = false }
 milestones-planning = { path = "packages/planning" }

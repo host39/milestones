@@ -12,7 +12,8 @@ pub use crate::domains::hierarchy::entities::{
     ProjectFields, ProjectHeader, ProjectStatus, ProjectView, Record, RoadmapEdit, RoadmapTask,
     Schedule, Subtask, TableGrouping, Task, TaskDetails, TaskMove, TaskPositions, TaskStatus,
     TaskValues, ViewChange, ViewLayout, ViewPatch, ViewValues, WeightedProgress, WipLane, WipLimit,
-    WorkFields, WorkHeader, WorkParent,
+    WorkFields, WorkHeader, WorkParent, cell_number, cell_text, stale, validate_create,
+    validate_save,
 };
 
 mod aggregates;
@@ -31,7 +32,7 @@ pub use crate::domains::hierarchy::sort::{
 };
 
 pub use crate::domains::hierarchy::aggregates::{
-    AggregateBy, AggregateField, AggregateGroup, NumberStats, ViewAggregates,
+    AggregateBy, AggregateField, AggregateGroup, NumberStats, NumberSum, ViewAggregates,
 };
 pub use crate::domains::hierarchy::dependencies::{
     Dependency, DependencyId, DependencyScheduleWarning, DependencyScope, DependencyTarget,

@@ -25,6 +25,7 @@ Dependencies point inward: adapters depend on the domain, never the reverse. See
 | `packages/contracts` (`milestones-contracts` + `@milestones/contracts`) | Request/response DTOs, OpenAPI schemas, TS bindings, Zod schemas | database, apps, `axum`, `sqlx` |
 | `packages/middleware` (`milestones-middleware`) | CORS, auth guard, error handler, request id, request logger, `JsonBody` | database, `sqlx` |
 | `packages/planning` (`milestones-planning`) | The planning routes over core services, shared by the server and a device with an encrypted account ([ADR-006](../../../docs/adr/006-end-to-end-encryption.md)) | database, `rsauth`, `sqlx`, `tokio`, apps |
+| `packages/device` (`milestones-device`) | The core ports over records in memory, for an unlocked encrypted account | database, `rsauth`, `sqlx`, `tokio`, apps |
 | `packages/logger` (`milestones-logger`) | tracing subscriber setup | database, `sqlx` |
 | `apps/api` (`milestones-api`) | Composition root, server-only OpenAPI routes, entrypoints | (may use every crate above) |
 | `apps/web` (`@milestones/web`) | API clients, pages, components | Server internals. Use HTTP and `@milestones/contracts` for product DTOs. See [ADR-005](../../../docs/adr/005-authentication-with-rsauth.md) for provider DTOs. |

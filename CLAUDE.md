@@ -11,7 +11,7 @@ Start with the [DotMCP development working agreement](https://github.com/atb00ke
 | Area | Local guidance |
 | --- | --- |
 | Layers and dependencies | [Architecture](.claude/skills/architecture/SKILL.md), [ADR-001](docs/adr/001-domain-driven-design.md) and [boundary checks](boundaries.config.mjs) |
-| Domain features | [Add a domain](.claude/skills/add-domain/SKILL.md) in `packages/core`, implement ports in `packages/database`, add routes in `packages/planning` and wire services in `apps/api` |
+| Domain features | [Add a domain](.claude/skills/add-domain/SKILL.md) in `packages/core`, implement ports in `packages/database` and, for encrypted accounts, `packages/device`, add routes in `packages/planning` and wire services in `apps/api` |
 | Tauri apps and MCP tools | [Native workspace](packages/native/README.md), [MCP](docs/mcp.md) and `packages/tools` |
 | HTTP and shared types | [API response patterns](.claude/skills/api-response-patterns/SKILL.md), [contract generation](docs/adr/004-contracts-and-type-sharing.md) and [Bruno tests](.claude/skills/bruno-tests/SKILL.md) |
 | Authentication | [RSAuth integration](.claude/rules/rsauth.md) in `packages/middleware` and [ADR-005](docs/adr/005-authentication-with-rsauth.md) |
@@ -32,7 +32,7 @@ Select checks using [DotMCP's verification guidance](https://github.com/atb00ker
 | Rust | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `bash scripts/lint-rust-imports.sh`, `cargo test --workspace`, `pnpm boundaries`, `pnpm check:egress` |
 | Web | `pnpm check:all`, `pnpm type-check`, `pnpm test`, `pnpm --filter @milestones/web build`, `pnpm --filter @milestones/web exec playwright test`, `pnpm check:egress` |
 | Contracts | `make contracts` regenerates `packages/contracts/ts/generated/`. Review new files, update the Zod validators and check API and web consumers. |
-| Database or API behavior | `bash scripts/with-env.sh apps/api/.env.local cargo test --workspace -- --ignored` runs PostgreSQL tests. `bash scripts/test-bruno.sh` runs API tests and can start the server. Verify that both use isolated fixtures first. |
+| Database or API behavior | `bash scripts/with-env.sh apps/api/.env.local cargo test --workspace -- --ignored` runs PostgreSQL tests. `bash scripts/with-env.sh apps/api/.env.local bash scripts/test-device.sh` runs the planning tests on `packages/device`. `bash scripts/test-bruno.sh` runs API tests and can start the server. Verify that both use isolated fixtures first. |
 | Tauri apps | `make native-check` (needs WebKitGTK); `make desktop` / `make apk` build the packages |
 | Integrated workspace or dependency changes | `make check` formats files, runs lint, type checks, tests and boundaries. CI regenerates TypeScript bindings to check for drift. After a dependency change, `make audit` checks advisories, licenses and sources against [`deny.toml`](deny.toml); the Security workflow runs it too. |
 

@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::domains::hierarchy::entities::validate_text;
@@ -5,7 +6,7 @@ use crate::{
     AppLinks, DomainError, DomainResult, Edit, LinkApp, Project, Record, Subtask, Task, WorkParent,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum LabelScope {
     Shared,
     Project(Uuid),
@@ -32,14 +33,14 @@ impl LabelScope {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LabelFields {
     pub name: String,
     pub color: [u8; 3],
     pub description: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Label {
     record: Record,
     scope: LabelScope,
@@ -162,7 +163,7 @@ pub fn validate_label_links(links: &AppLinks) -> DomainResult<()> {
 
 /// An assignment has its own version and identity. Reapplying a removed label
 /// creates a new assignment and retains the previous tombstone for sync.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LabelAssignment {
     record: Record,
     scope: WorkScope,
@@ -199,7 +200,7 @@ impl LabelAssignment {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum AttachmentTarget {
     Goal(Uuid),
     Task(Uuid),
@@ -207,7 +208,7 @@ pub enum AttachmentTarget {
 }
 
 /// The complete owner-relative path to one task or leaf subtask.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WorkScope {
     pub parent: WorkParent,
     pub item_id: Uuid,
@@ -237,7 +238,7 @@ impl AttachmentScope {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AttachmentFields {
     pub file_name: String,
     pub media_type: String,
@@ -245,7 +246,7 @@ pub struct AttachmentFields {
 }
 
 /// A logical attachment and its current immutable file. Only the logical ID is portable.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Attachment {
     record: Record,
     file_id: Uuid,

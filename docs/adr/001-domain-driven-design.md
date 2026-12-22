@@ -27,6 +27,7 @@ flowchart TB
     DB["packages/database - sqlx repositories"]
     MW["packages/middleware"]
     Plan["packages/planning - planning routes"]
+    Device["packages/device - records on a device"]
     Log["packages/logger"]
   end
 
@@ -39,6 +40,8 @@ flowchart TB
   Plan --> Core
   Plan --> Contracts
   Plan --> MW
+  Device --> Core
+  Device --> Plan
   API --> Log
   MW --> Core
   MW --> Contracts
@@ -52,6 +55,7 @@ flowchart TB
 - **`packages/contracts`**: transport DTOs shared by the API (serialization, OpenAPI) and the web app (generated TypeScript types plus Zod schemas). See [ADR-004](./004-contracts-and-type-sharing.md).
 - **`packages/middleware`, `packages/logger`**: cross-cutting adapters that depend on core's ports and types.
 - **`packages/planning`**: the planning routes, mapping requests to services. They run on the server and on a device with an encrypted account ([ADR-006](./006-end-to-end-encryption.md)).
+- **`packages/device`**: the same repository traits over records in memory, for a device that unlocked an encrypted account. `scripts/test-device.sh` runs the API's planning tests on it, so both give the same answers.
 - **`apps/api`**: HTTP adapter. The composition root wires dependencies; routes map requests to services; middleware translates domain errors to HTTP responses.
 - **`apps/web`**: UI adapter. Talks to the API over HTTP and reuses the contract schemas.
 

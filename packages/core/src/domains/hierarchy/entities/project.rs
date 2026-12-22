@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::domains::hierarchy::entities::{title, validate_presentation, validate_text};
@@ -6,7 +7,7 @@ use crate::{
     TaskDetails, TaskStatus,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum ProjectStatus {
     Open,
     InProgress,
@@ -73,7 +74,7 @@ impl WeightedProgress {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ProjectFields {
     pub title: String,
     pub presentation: Presentation,
@@ -83,7 +84,7 @@ pub struct ProjectFields {
 }
 
 /// A persisted project can be edited without claiming its tasks have been loaded.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ProjectHeader {
     record: Record,
     goal_id: Option<Uuid>,

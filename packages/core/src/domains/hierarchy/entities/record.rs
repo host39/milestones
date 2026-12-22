@@ -1,4 +1,5 @@
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 use uuid::{Uuid, Variant, Version};
 
 use crate::{DomainError, DomainResult};
@@ -15,7 +16,7 @@ pub struct Edit {
 }
 
 /// Local record identity and lifecycle. Peer sync sequences belong to external links.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Record {
     id: Uuid,
     owner: Uuid,
@@ -129,10 +130,7 @@ impl Record {
     pub(crate) fn checked(self, edit: Edit, changed: bool) -> DomainResult<Self> {
         self.require_live(edit.owner)?;
         if self.id != edit.id || self.revision != edit.expected_revision {
-            return Err(DomainError::business_rule(
-                "The record has changed. Reload it before editing.",
-                "STALE_REVISION",
-            ));
+            return Err(stale());
         }
         if edit.at < self.updated_at {
             return Err(DomainError::validation(
@@ -188,6 +186,59 @@ impl Record {
         };
         Ok(())
     }
+}
+
+fn validate_precision(at: Timestamp) -> DomainResult<()> {
+    if at.as_nanosecond() % 1_000 != 0 {
+        return Err(DomainError::validation(
+            "Use microsecond precision for stored timestamps.",
+        ));
+    }
+    Ok(())
+}
+
+/// What a store checks before it adds a record.
+pub fn validate_create(owner: Uuid, record: &Record, entity: &str) -> DomainResult<()> {
+    if owner != record.owner() {
+        return Err(DomainError::forbidden(format!(
+            "The {entity} belongs to another account."
+        )));
+    }
+    if record.is_deleted() || record.revision() != 1 || record.created_at() != record.updated_at() {
+        return Err(DomainError::validation(format!(
+            "A new {entity} must start at revision one and be active."
+        )));
+    }
+    validate_precision(record.created_at())
+}
+
+/// What a store checks before it replaces a record by its next revision.
+pub fn validate_save(edit: Edit, record: &Record, entity: &str) -> DomainResult<()> {
+    if edit.owner != record.owner() {
+        return Err(DomainError::forbidden(format!(
+            "The {entity} belongs to another account."
+        )));
+    }
+    if edit.id != record.id()
+        || edit.expected_revision < 1
+        || edit.expected_revision.checked_add(1) != Some(record.revision())
+        || edit.at != record.updated_at()
+    {
+        return Err(DomainError::business_rule(
+            format!("The {entity} does not match the requested edit."),
+            "STALE_REVISION",
+        ));
+    }
+    validate_precision(record.created_at())?;
+    validate_precision(record.updated_at())
+}
+
+/// The record in the store is not the one the edit started from.
+pub fn stale() -> DomainError {
+    DomainError::business_rule(
+        "The record has changed. Reload it before editing.",
+        "STALE_REVISION",
+    )
 }
 
 #[cfg(test)]

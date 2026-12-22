@@ -46,7 +46,7 @@ impl From<DomainError> for HttpError {
 
 impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
-        let (status, mut body, domain) = match self {
+        let (status, body, domain) = match self {
             Self::Domain(error) => (status_code(&error), format_error(&error), Some(error)),
             Self::Status {
                 status,
@@ -60,9 +60,10 @@ impl IntoResponse for HttpError {
             }
         };
         #[cfg(feature = "server")]
-        {
-            body.request_id = request_id::current();
-        }
+        let body = ErrorResponse {
+            request_id: request_id::current(),
+            ..body
+        };
         log(domain.as_ref(), status, &body);
         (status, Json(body)).into_response()
     }

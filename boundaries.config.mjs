@@ -80,6 +80,14 @@ export default {
       to: ["milestones-api", "milestones-database", "hyper", "rsauth", "sqlx", "tokio"],
     },
     {
+      name: "device-no-server",
+      severity: "error",
+      comment:
+        "packages/device keeps an unlocked account in memory: no database, authentication provider, runtime or app",
+      from: "milestones-device",
+      to: ["milestones-api", "milestones-database", "hyper", "rsauth", "sqlx", "tokio"],
+    },
+    {
       name: "logger-no-database",
       severity: "error",
       comment: "packages/logger must not depend on packages/database",

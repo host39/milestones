@@ -1,9 +1,10 @@
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::domains::hierarchy::entities::{title, validate_text};
 use crate::{DomainError, DomainResult, Edit, Record, TaskDetails};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub enum TaskStatus {
     Todo,
     InProgress,
@@ -34,7 +35,7 @@ impl TaskStatus {
 }
 
 /// Siblings under a project are tasks. Siblings under a task are leaf subtasks.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum WorkParent {
     Project(Uuid),
     Task { project_id: Uuid, task_id: Uuid },
@@ -73,14 +74,14 @@ impl WorkParent {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct WorkFields {
     pub title: String,
     pub details: TaskDetails,
     pub order: u32,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct WorkHeader {
     record: Record,
     fields: WorkFields,

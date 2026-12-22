@@ -1,10 +1,11 @@
 use jiff::civil::Date;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::domains::hierarchy::entities::{title, validate_text};
 use crate::{DomainError, DomainResult, Edit, MAX_CONVERSION_VALUES, Record};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum FieldType {
     Text,
     Number,
@@ -13,13 +14,30 @@ pub enum FieldType {
     Iteration,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum FieldValue {
     Text(String),
     Number(f64),
     Date(Date),
     SingleSelect(Uuid),
     Iteration(Uuid),
+}
+
+/// A text value as a view shows it: at most 160 characters.
+pub fn cell_text(text: &str) -> String {
+    match text.char_indices().nth(160) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
+/// A number as a view shows it, with an exponent when it is very small or large.
+pub fn cell_number(number: f64) -> String {
+    if number != 0.0 && !(1e-6..1e21).contains(&number.abs()) {
+        format!("{number:e}")
+    } else {
+        number.to_string()
+    }
 }
 
 impl FieldValue {
@@ -94,7 +112,7 @@ pub struct FieldImpact {
     pub conversion_tasks: Option<Vec<(Uuid, i64)>>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ProjectField {
     record: Record,
     project_id: Uuid,
@@ -241,6 +259,11 @@ impl ProjectField {
                 Ok(())
             }
         }
+    }
+
+    /// Goes away with its project. Any other deletion goes through `apply`.
+    pub fn delete(&mut self, edit: Edit) -> DomainResult<()> {
+        self.record.delete(edit, std::iter::empty())
     }
 
     pub(super) fn convert_text(&mut self, edit: Edit) -> DomainResult<()> {
