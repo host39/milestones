@@ -7,10 +7,10 @@ use rsauth::vault::{Header, PublicKey};
 use uuid::Uuid;
 
 use crate::fault::Fault;
-use crate::keys::{Circle, Ring, VAULT};
+use crate::keys::{Circle, Ring, Seen, VAULT};
 use crate::problem::Problem;
 use crate::server::{Api, Server};
-use crate::sync::{Held, Opened};
+use crate::sync::{Held, Opened, Resent};
 
 /// What an unlocked device knows besides the records themselves.
 pub(crate) struct State {
@@ -19,17 +19,27 @@ pub(crate) struct State {
     pub username: String,
     pub ring: Ring,
     pub epoch: i64,
+    /// See [`Seen::settled`].
+    pub settled: Option<String>,
     pub circle: Circle,
     /// Keys of other people that the server gave out since the start.
     pub keys: HashMap<Uuid, PublicKey>,
     pub spaces: HashMap<Uuid, Held>,
     /// Shared spaces whose records are on their way back to the account.
     pub ending: HashSet<Uuid>,
+    /// Whom the person let into which space here. The server can say that others are in it too.
+    pub invited: HashSet<(Uuid, Uuid)>,
+    /// Who is in which space without having been let in, as far as this device knows.
+    pub strangers: HashSet<(Uuid, Uuid)>,
     pub invitations: Vec<Invitation>,
     /// Authors who left what they wrote in, and `None` for those who are gone.
     pub authors: HashMap<Uuid, Option<Person>>,
     pub inviters: HashMap<Uuid, PersonDto>,
     pub unapplied: Vec<Opened>,
+    /// What the server lost and this device still has.
+    pub resent: Vec<Resent>,
+    /// The server served something older than what it had before.
+    pub went_back: bool,
     /// Keys that were looked for and not found.
     pub unknown: HashSet<(Uuid, String)>,
     /// The server may have something that the store lacks: pull before the next change.
@@ -48,20 +58,33 @@ impl State {
             username: String::new(),
             ring,
             epoch,
+            settled: None,
             circle,
             keys: HashMap::new(),
             spaces: HashMap::new(),
             ending: HashSet::new(),
+            invited: HashSet::new(),
+            strangers: HashSet::new(),
             invitations: Vec::new(),
             authors: HashMap::new(),
             inviters: HashMap::new(),
             unapplied: Vec::new(),
+            resent: Vec::new(),
+            went_back: false,
             unknown: HashSet::new(),
             behind: true,
             stale: false,
             closed: Vec::new(),
             waiting: Vec::new(),
         }
+    }
+
+    pub fn seen(&self) -> Result<Seen, Fault> {
+        Ok(Seen {
+            epoch: self.epoch,
+            sharing: Some(self.circle.seen()?),
+            settled: self.settled.clone(),
+        })
     }
 
     /// Remembers that the server may have more or other records than this device thinks.
@@ -89,7 +112,8 @@ impl State {
     pub async fn refresh_keys<S: Server>(&mut self, api: &Api<'_, S>) -> Result<(), Fault> {
         if self.stale {
             self.require_current_key(api).await?;
-            self.circle = Circle::open(api, &self.ring, self.account).await?;
+            let seen = self.circle.seen()?;
+            self.circle = Circle::open(api, &self.ring, self.account, Some(&seen)).await?;
             self.unknown.clear();
         }
         Ok(())

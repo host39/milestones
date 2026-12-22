@@ -22,7 +22,7 @@ use crate::problem::Problem;
 use crate::random;
 use crate::server::{Api, Call, Payload, Server};
 use crate::state::State;
-use crate::sync::{Held, SEALED, shared};
+use crate::sync::{Held, SEALED, read_title, shared};
 
 /// A change to who is in something.
 pub(crate) enum Action {
@@ -109,7 +109,44 @@ impl State {
     fn space_of(&self, target: Shared) -> Option<&Held> {
         self.spaces
             .values()
+            .filter(|held| !self.ending.contains(&held.info.id))
             .find(|held| held.info.target.map(shared) == Some(target))
+    }
+
+    /// Notes that the person wants an account in the shared goal or project `target`.
+    pub fn admit(&mut self, target: Uuid, account: Uuid) -> Result<(), Fault> {
+        let is_target = |held: &&Held| held.info.target.is_some_and(|space| space.id == target);
+        let held = self.owned().find(is_target);
+        let space = held.map(|held| held.info.id);
+        let space = space.ok_or_else(|| DomainError::not_found("Member", account.to_string()))?;
+        self.invited.insert((space, account));
+        Ok(())
+    }
+
+    /// Whether the owner let an account into a space. Only devices of the owner sign who has the
+    /// key, so the group knows, and the server could name anybody.
+    fn is_let_in(&self, held: &Held, account: Uuid) -> bool {
+        let group = held.group.as_ref();
+        group.is_some_and(|group| group.header().member(&account.to_string()).is_some())
+            || self.invited.contains(&(held.info.id, account))
+    }
+
+    /// Whether the server names people whom this device did not see being let in, for the first
+    /// time since the last synchronization.
+    fn meets_strangers(&mut self) -> bool {
+        let strangers: Vec<(Uuid, Uuid)> = self
+            .owned()
+            .flat_map(|held| {
+                let direct = held.info.members.iter().filter(|member| !member.inherited);
+                direct
+                    .map(|member| member.person.id)
+                    .filter(|account| !self.is_let_in(held, *account))
+                    .map(|account| (held.info.id, account))
+            })
+            .collect();
+        let known = self.strangers.len();
+        self.strangers.extend(strangers);
+        self.strangers.len() > known
     }
 
     /// Does what the owner of shared things has to do after any change: every shared goal and
@@ -130,7 +167,7 @@ impl State {
         let invites = |held: &Held| held.info.members.iter().any(|member| !member.inherited);
         let goals: HashSet<Uuid> = self
             .owned()
-            .filter(|held| invites(held))
+            .filter(|held| invites(held) && !self.ending.contains(&held.info.id))
             .filter_map(|held| match held.info.target.map(shared)? {
                 Shared::Goal(id) => live.contains_key(&Shared::Goal(id)).then_some(id),
                 Shared::Project(_) => None,
@@ -156,6 +193,10 @@ impl State {
                 continue;
             };
             let target = shared(space);
+            if self.ending.contains(&held.info.id) {
+                ended.push(held.info.id);
+                continue;
+            }
             let Some(goal) = live.get(&target) else {
                 ended.push(held.info.id);
                 continue;
@@ -195,9 +236,16 @@ impl State {
         }
 
         self.waiting.clear();
+        // Nobody else gets a key before everything is where it belongs.
+        self.push(api, store).await?;
         let owned: Vec<Uuid> = self.owned().map(|held| held.info.id).collect();
+        if self.meets_strangers() {
+            // Another device of the owner may have let them in.
+            self.stale = true;
+            return Ok(true);
+        }
         for id in owned {
-            self.seat(api, id).await?;
+            self.seat(api, store, id).await?;
         }
         self.circle.save(api, &self.ring).await?;
         store.unassign_departed(self.account, Timestamp::now())?;
@@ -249,23 +297,40 @@ impl State {
 
     /// The people who should have the key of a space. Whoever is invited has it already, so that
     /// the invitation can say what it is about; the server gives them nothing else.
-    async fn seats<S: Server>(&mut self, api: &Api<'_, S>, id: Uuid) -> Result<Vec<Seat>, Fault> {
+    async fn seats<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+        id: Uuid,
+    ) -> Result<Vec<Seat>, Fault> {
         let mut seats = vec![self.own_seat()];
         let Some((target, people)) = self.spaces.get(&id).and_then(|held| {
             let target = held.info.target?;
             let goal = target
                 .goal_id
                 .and_then(|goal| self.space_of(Shared::Goal(goal)));
-            let members = [Some(held), goal].into_iter().flatten();
-            let people: BTreeMap<Uuid, PersonDto> = members
+            let spaces: Vec<&Held> = [Some(held), goal].into_iter().flatten().collect();
+            let people: BTreeMap<Uuid, (PersonDto, bool)> = spaces
+                .iter()
                 .flat_map(|held| &held.info.members)
-                .map(|member| (member.person.id, member.person.clone()))
+                .map(|member| {
+                    let account = member.person.id;
+                    let is_let_in = spaces.iter().any(|held| self.is_let_in(held, account));
+                    (account, (member.person.clone(), is_let_in))
+                })
                 .collect();
             Some((target, people))
         }) else {
             return Ok(seats);
         };
-        for (account, person) in people {
+        for (account, (person, is_let_in)) in people {
+            if !is_let_in {
+                self.waiting.push(Problem {
+                    title: title(store, target)?,
+                    ..Problem::person("MEMBER_NEW", target, &person)
+                });
+                continue;
+            }
             if !self.keys.contains_key(&account)
                 && let Some((key, _)) = self.circle.check(api, account).await?
             {
@@ -293,8 +358,13 @@ impl State {
     }
 
     /// Gives the key to exactly the people in a space.
-    async fn seat<S: Server>(&mut self, api: &Api<'_, S>, id: Uuid) -> Result<(), Fault> {
-        let mut seats = self.seats(api, id).await?;
+    async fn seat<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+        id: Uuid,
+    ) -> Result<(), Fault> {
+        let mut seats = self.seats(api, store, id).await?;
         // Somebody who left and came back is taken out first, and gets the new key.
         for _ in 0..2 {
             let Some(group) = self.spaces.get(&id).and_then(|held| held.group.as_ref()) else {
@@ -466,6 +536,7 @@ impl State {
                 id
             }
         };
+        self.invited.insert((space, account));
         let request = InviteToSpaceRequest {
             account_id: account,
             role: input.role,
@@ -491,6 +562,9 @@ impl State {
             ));
         }
         let path = self.member_path(target, account)?;
+        if let Some(space) = self.space_of(target).map(|held| held.info.id) {
+            self.invited.remove(&(space, account));
+        }
         api.act("DELETE", path).await?;
         if account != self.account {
             return Ok(());
@@ -534,6 +608,18 @@ impl State {
         }
         Ok(())
     }
+}
+
+/// What the owner calls a goal or project of their own.
+fn title(store: &Store, target: SpaceTargetDto) -> Result<Option<String>, Fault> {
+    let kind = match target.kind {
+        SharedKindDto::Goal => "goal",
+        SharedKindDto::Project => "project",
+    };
+    let Some(row) = store.content(kind, target.id)? else {
+        return Ok(None);
+    };
+    Ok(read_title(&row.bytes))
 }
 
 /// Whether the group has other people or keys than `seats`.

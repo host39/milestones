@@ -36,6 +36,27 @@ impl KeyCheck {
     }
 }
 
+/// What a device remembers between starts, so that the server cannot serve an older state of the
+/// account. Nothing in it is secret.
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Seen {
+    /// The highest epoch of the vault.
+    pub epoch: i64,
+    pub sharing: Option<SeenSharing>,
+    /// The key that all records of the account are sealed with. The ones it replaced then open
+    /// nothing any more.
+    pub settled: Option<String>,
+}
+
+/// The highest revision of the trust, and the sharing key it is of. Turning encryption off and on
+/// starts over with another one.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct SeenSharing {
+    key: String,
+    revision: i64,
+}
+
 /// The current key of the vault and the ones it replaced.
 pub(crate) struct Ring {
     pub current: Keys,
@@ -68,6 +89,12 @@ impl Ring {
         self.past.insert(old.kid().to_string(), old);
     }
 
+    /// Everything is sealed with the current key. Whoever has a replaced one, such as the finder of
+    /// a lost device, cannot make records that this device believes.
+    pub fn retire(&mut self) {
+        self.past.clear();
+    }
+
     pub fn key(&self, kid: &str) -> Result<&Keys, VaultError> {
         if self.current.kid().to_string() == kid {
             return Ok(&self.current);
@@ -91,11 +118,12 @@ struct Revision {
 
 impl Circle {
     /// Makes the sharing key the first time, and moves it under the current key after a
-    /// replacement.
+    /// replacement. `seen` is what this device knows of it.
     pub async fn open<S: Server>(
         api: &Api<'_, S>,
         ring: &Ring,
         account: Uuid,
+        seen: Option<&SeenSharing>,
     ) -> Result<Self, Fault> {
         let name = account.to_string();
         let Some(stored) = api.find::<Sharing>(SHARING.to_owned()).await? else {
@@ -108,7 +136,10 @@ impl Circle {
             circle.store(api, ring).await?;
             return Ok(circle);
         };
-        let (identity, trust) = stored.open(ring.key(&stored.kid)?, &name, 0)?;
+        let key = stored.public_key.fingerprint(&name)?;
+        let seen = seen.filter(|seen| seen.key == key);
+        let seen = seen.map_or(0, |seen| seen.revision);
+        let (identity, trust) = stored.open(ring.key(&stored.kid)?, &name, seen)?;
         let mut circle = Self {
             identity,
             saved: trust.clone(),
@@ -132,6 +163,16 @@ impl Circle {
         self.revision = revision;
         self.saved = self.trust.clone();
         Ok(())
+    }
+
+    pub fn seen(&self) -> Result<SeenSharing, VaultError> {
+        Ok(SeenSharing {
+            key: self
+                .identity
+                .public()
+                .fingerprint(self.identity.account())?,
+            revision: self.revision,
+        })
     }
 
     /// After a conflict, [`Circle::open`] again and repeat what changed the trust.

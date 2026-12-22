@@ -16,7 +16,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::fault::Fault;
-use crate::keys::{Circle, KeyCheck, VAULT, unlock};
+use crate::keys::{Circle, KeyCheck, Seen, VAULT, unlock};
 use crate::problem::Problem;
 use crate::server::{Api, Call, Payload, Reply, Server};
 use crate::share::Action;
@@ -46,15 +46,20 @@ pub struct Engine<S> {
 }
 
 impl<S: Server> Engine<S> {
-    /// Opens the vault of the account with `keys` and reads its records. `seen` is the highest
-    /// [`Engine::epoch`] that this device knows.
+    /// Opens the vault of the account with `keys` and reads its records. `seen` is the last
+    /// [`Engine::seen`] of this device.
     ///
     /// When turning encryption on was interrupted, [`Engine::is_encrypted`] answers `false`:
     /// continue with [`Engine::enable`] or [`Engine::disable`].
-    pub async fn open(server: S, me: Me, keys: Keys, seen: Option<i64>) -> Result<Self, Fault> {
+    pub async fn open(server: S, me: Me, keys: Keys, seen: Option<Seen>) -> Result<Self, Fault> {
         let api = Api(&server);
-        let (ring, header) = unlock(&api, keys, seen).await?;
-        let circle = Circle::open(&api, &ring, me.id).await?;
+        let seen = seen.unwrap_or_default();
+        let (mut ring, header) = unlock(&api, keys, Some(seen.epoch)).await?;
+        let settled = seen.settled.filter(|kid| *kid == header.kid);
+        if settled.is_some() {
+            ring.retire();
+        }
+        let circle = Circle::open(&api, &ring, me.id, seen.sharing.as_ref()).await?;
         let store = Store::default();
         let services = planning(&store, People::new(Arc::new(store.clone())));
         let (router, _) = milestones_planning::router()
@@ -63,6 +68,7 @@ impl<S: Server> Engine<S> {
         // As much as the server takes in one planning request.
         let router = router.layer(DefaultBodyLimit::max(64 * 1024));
         let mut state = State::new(me.id, ring, header.epoch, circle);
+        state.settled = settled;
         state.name = me.name;
         state.username = me.username;
         let engine = Self {
@@ -96,10 +102,9 @@ impl<S: Server> Engine<S> {
         Ok(answer.encrypted)
     }
 
-    /// The epoch of the vault. Keep the highest one and pass it to the next [`Engine::open`], so
-    /// that the server cannot serve an old vault.
-    pub async fn epoch(&self) -> i64 {
-        self.lock().await.epoch
+    /// Keep this after every synchronization and pass it to the next [`Engine::open`].
+    pub async fn seen(&self) -> Result<Seen, Fault> {
+        self.lock().await.seen()
     }
 
     /// Reads the records and does what a device does once a day.
@@ -116,6 +121,7 @@ impl<S: Server> Engine<S> {
     /// Reads what other devices and people changed.
     pub async fn sync(&self) -> Result<(), Fault> {
         let mut state = self.lock().await;
+        state.strangers.clear();
         self.update(&mut state).await
     }
 
@@ -140,6 +146,7 @@ impl<S: Server> Engine<S> {
         let api = self.api();
         state.refresh_keys(&api).await?;
         state.pull(&api, &self.store).await?;
+        state.send_again(&api, &self.store).await?;
         state.settle(&api, &self.store).await
     }
 
@@ -291,6 +298,7 @@ impl<S: Server> Engine<S> {
             .unreadable()
             .map(|(space, count)| Problem::unreadable(space, count));
         unreadable
+            .chain(state.went_back.then(Problem::went_back))
             .chain(state.closed.iter().cloned())
             .chain(state.waiting.iter().cloned())
             .collect()
@@ -310,6 +318,23 @@ impl<S: Server> Engine<S> {
         state
             .accept_key(&self.api(), account, code, verified)
             .await?;
+        self.update(&mut state).await
+    }
+
+    /// Lets someone into the shared goal or project `target`, after the person saw the `code` of
+    /// their key. Answers a `MEMBER_NEW` problem.
+    pub async fn admit(
+        &self,
+        target: Uuid,
+        account: Uuid,
+        code: &str,
+        verified: bool,
+    ) -> Result<(), Fault> {
+        let mut state = self.lock().await;
+        state
+            .accept_key(&self.api(), account, code, verified)
+            .await?;
+        state.admit(target, account)?;
         self.update(&mut state).await
     }
 

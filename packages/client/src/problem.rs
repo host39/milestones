@@ -8,13 +8,17 @@ use uuid::Uuid;
 pub struct Problem {
     /// `UNREADABLE`: records that do not open. `CLOSED`: a shared goal or project whose key cannot
     /// be trusted. `KEY_NEW`, `KEY_CHANGED` and `KEY_MISSING`: an account that waits for the shared
-    /// key until its own key is accepted, or until it turns on encryption. `UNFINISHED`: a change
-    /// of who can read something, which the next synchronization repeats.
+    /// key until its own key is accepted, or until it turns on encryption. `MEMBER_NEW`: the server
+    /// says that an account is in something, and no device of the owner let it in. `UNFINISHED`: a
+    /// change of who can read something, which the next synchronization repeats. `WENT_BACK`: the
+    /// server served older records than before.
     pub code: &'static str,
     pub target: Option<SpaceTargetDto>,
     pub account: Option<Uuid>,
     /// The name of the account.
     pub name: Option<String>,
+    /// The title of the goal or project that somebody wants to be in.
+    pub title: Option<String>,
     pub count: usize,
 }
 
@@ -25,6 +29,7 @@ impl Problem {
             target: space.target,
             account: None,
             name: None,
+            title: None,
             count,
         }
     }
@@ -45,6 +50,7 @@ impl Problem {
             target,
             account: Some(owner.id),
             name: Some(owner.name.clone()),
+            title: None,
             count: 1,
         }
     }
@@ -55,16 +61,26 @@ impl Problem {
             target: Some(target),
             account: Some(person.id),
             name: Some(person.name.clone()),
+            title: None,
             count: 1,
         }
     }
 
     pub(crate) fn unfinished() -> Self {
+        Self::plain("UNFINISHED")
+    }
+
+    pub(crate) fn went_back() -> Self {
+        Self::plain("WENT_BACK")
+    }
+
+    fn plain(code: &'static str) -> Self {
         Self {
-            code: "UNFINISHED",
+            code,
             target: None,
             account: None,
             name: None,
+            title: None,
             count: 1,
         }
     }

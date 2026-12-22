@@ -252,7 +252,7 @@ function Continue({ account, vault }: { account: Account; vault: Vault }) {
         onClick={() =>
           run(async () => {
             await purgeHome();
-            await continueTurningOn(account.id);
+            await continueTurningOn(account);
           })
         }
       >
@@ -262,7 +262,7 @@ function Continue({ account, vault }: { account: Account; vault: Vault }) {
         type="button"
         className="control"
         disabled={busy}
-        onClick={() => run(() => turnOff(account.id))}
+        onClick={() => run(() => turnOff(account))}
       >
         Leave Encryption Off
       </button>
@@ -300,7 +300,7 @@ function Manage({
           action="Replace Key"
           working="Replacing your key… Keep this page open."
           save={async (ways) => {
-            await replaceKey(account.id, ways);
+            await replaceKey(account, ways);
             back();
             await reload();
           }}
@@ -320,7 +320,7 @@ function Manage({
           type="button"
           className="primary"
           disabled={busy}
-          onClick={() => run(() => turnOff(account.id))}
+          onClick={() => run(() => turnOff(account))}
         >
           Turn Off Encryption
         </button>

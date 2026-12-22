@@ -1,6 +1,7 @@
 import { authRoutes, oidcSessionRequestSchema, setupStatusBodySchema } from "@rsauth/contracts";
 import { request, sessionBody } from "@web/auth/api";
 import { oidcCallback } from "@web/auth/oidc-paths";
+import { rememberName } from "@web/encryption/client";
 import * as oauth from "oauth4webapi";
 import { z } from "zod";
 
@@ -122,5 +123,6 @@ export async function finishOidc() {
   const session = await request(authRoutes.oidcSession, body);
   if (session.status !== 200) throw new Error("OIDC sign-in failed.");
   sessionBody.parse(await session.json());
+  rememberName();
   location.replace("/");
 }
