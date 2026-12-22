@@ -3,7 +3,7 @@ name: Self-host API image
 on:
   pull_request:
     paths:
-      - compose.self-host.postgres.yml
+      - deploy/compose.yml
       - apps/api/Dockerfile
       - apps/api/src/bin/server/setup.rs
       - .dockerignore
@@ -11,7 +11,7 @@ on:
   push:
     branches: [main]
     paths:
-      - compose.self-host.postgres.yml
+      - deploy/compose.yml
       - apps/api/Dockerfile
       - apps/api/src/bin/server/setup.rs
       - .dockerignore
@@ -37,8 +37,8 @@ jobs:
           AUTH_OPAQUE_SETUP: ci-fake-opaque-setup
           AUTH_SETUP_TOKEN: ci-fake-setup-token
         run: |
-          docker compose --env-file /dev/null -f compose.self-host.postgres.yml config --quiet
-          docker compose --env-file /dev/null -f compose.self-host.postgres.yml build api
+          docker compose --env-file /dev/null -f deploy/compose.yml config --quiet
+          docker compose --env-file /dev/null -f deploy/compose.yml build api
 
       - name: Check the server entry point and default user
         run: |
@@ -61,7 +61,7 @@ jobs:
 
           compose() {
             docker compose --env-file "$config/.env" \
-              --project-name "$project" -f compose.self-host.postgres.yml "$@"
+              --project-name "$project" -f deploy/compose.yml "$@"
           }
           trap 'compose down --volumes --timeout 10; rm -f "$config/.env" && rmdir "$config"' EXIT
 

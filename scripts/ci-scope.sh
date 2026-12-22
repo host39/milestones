@@ -27,7 +27,7 @@ classify() (
       apps/web/*) web=true ;;
       apps/api/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*)
         rust=true ;;
-      rustfmt.toml|compose.self-host.postgres.yml|packages/tools/src/*|packages/tools/tests/*) rust=true ;;
+      rustfmt.toml|deploy/compose.yml|packages/tools/src/*|packages/tools/tests/*) rust=true ;;
       packages/contracts/*) rust=true web=true ;;
       *) return 1 ;;
     esac
