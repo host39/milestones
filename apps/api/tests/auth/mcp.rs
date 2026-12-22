@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 use axum::http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
+use milestones_database::repositories::PgMcpRepository;
 use milestones_database::{DbPool, operations::migrate};
 use rsauth::opaque::generate_setup;
 use rsauth::ports::{RandomTokens, TokenIssuer};
@@ -125,8 +126,12 @@ async fn tools_over_http(app: Router, token: &str, project: Uuid) {
     let listed: Value =
         serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 6);
-    assert!(!tools.iter().any(|tool| tool["name"] == "get_goal"));
+    assert!(!tools.is_empty());
+    assert!(
+        tools
+            .iter()
+            .all(|tool| tool["annotations"]["readOnlyHint"] == true)
+    );
 
     let call = message(
         "tools/call",
@@ -139,59 +144,99 @@ async fn tools_over_http(app: Router, token: &str, project: Uuid) {
     assert_eq!(answer["result"]["isError"], false);
     let result: Value =
         serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(result["title"], "Allowlisted");
+    assert_eq!(result["title"], "Selected");
     server.abort();
     streaming.abort();
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn remote_mcp_requires_read_tokens_and_owned_allowlisted_projects(pool: DbPool) {
-    let setup = RandomTokens.issue().0;
+async fn settings(client: &Client<'_>, input: Value) -> Reply {
+    client
+        .write("PUT", "/api/v1/mcp/settings", None, input)
+        .await
+}
+
+/// The parsed result of a tool call, or its error text.
+async fn call(app: &Router, token: &str, name: &str, arguments: Value) -> Result<Value, String> {
+    let message = message("tools/call", json!({"name":name, "arguments":arguments}));
+    let reply = rpc(app, Some(token), MCP, message, &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let result = &reply.body["result"];
+    let text = result["content"][0]["text"].as_str().unwrap();
+    if result["isError"] == true {
+        Err(text.to_owned())
+    } else {
+        Ok(serde_json::from_str(text).unwrap())
+    }
+}
+
+async fn tokens(pool: &DbPool, setup: &str, enabled: bool) -> RsAuth {
     let encryption_key = RandomTokens.issue().0;
-    let auth_config = AuthConfig::builder()
-        .setup_token(setup.expose())
+    let config = AuthConfig::builder()
+        .setup_token(setup)
         .opaque_setup(generate_setup())
         .encryption(EncryptionConfig::new(encryption_key.expose()).unwrap())
         .registration(Signups::Open)
-        .access_tokens(true)
+        .access_tokens(enabled)
         .build()
         .unwrap();
-    migrate::run(&pool).await.unwrap();
-    let auth = RsAuth::builder()
+    RsAuth::builder()
         .pool(pool.clone())
-        .config(auth_config)
+        .config(config)
         .build()
         .await
-        .unwrap();
-    let unconfigured = app_with_storage(pool.clone(), &auth, None, config());
-    let root = register(&unconfigured, "root", Some(setup.expose())).await;
-    let user = register(&unconfigured, "gardener", None).await;
+        .unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn remote_mcp_requires_read_tokens_and_selected_projects(pool: DbPool) {
+    migrate::run(&pool).await.unwrap();
+    let setup = RandomTokens.issue().0;
+    let disabled = tokens(&pool, setup.expose(), false).await;
+    let without_tokens = app_with_storage(pool.clone(), &disabled, None, config());
+    let hello_reply = rpc(&without_tokens, None, MCP, hello(VERSION), &[]).await;
+    assert_eq!(hello_reply.status, StatusCode::NOT_FOUND);
+
+    let auth = tokens(&pool, setup.expose(), true).await;
+    let mut configuration = config();
+    configuration.web_origin = Some("https://browser.example.org".parse().unwrap());
+    let app = app_with_storage(pool, &auth, None, configuration);
+    let root = register(&app, "root", Some(setup.expose())).await;
+    let user = register(&app, "gardener", None).await;
     let session = data(&root, "token");
     let root = Client {
-        router: &unconfigured,
+        router: &app,
         token: session,
     };
     let user = Client {
-        router: &unconfigured,
+        router: &app,
         token: data(&user, "token"),
     };
-    let allowlisted = project(&root, "Allowlisted").await;
-    let outside = project(&root, "Outside allowlist").await;
+    let selected = project(&root, "Selected").await;
+    let outside = project(&root, "Outside selection").await;
     let foreign = project(&user, "Foreign project").await;
     let (read_token, token_id) = token(&root, "read").await;
     let (write_token, _) = token(&root, "write").await;
 
+    let list = message("tools/list", json!({}));
+    let off = rpc(&app, Some(&read_token), MCP, list, &[]).await;
+    assert_eq!(off.status, StatusCode::OK);
+    assert_eq!(off.body["error"]["code"], -32001);
+    let choice = |ids: Value| json!({"enabled":true, "allowDestructive":false, "projectIds":ids});
+    for ids in [
+        json!([selected, foreign]),
+        json!([selected, selected]),
+        json!([]),
+        json!(["x"]),
+    ] {
+        let refused = settings(&root, choice(ids)).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    }
     assert_eq!(
-        rpc(&unconfigured, Some(&read_token), MCP, hello(VERSION), &[])
-            .await
-            .status,
-        StatusCode::NOT_FOUND
+        settings(&root, choice(json!([selected]))).await.status,
+        StatusCode::OK
     );
-    let mut configuration = config();
-    configuration.mcp_projects = vec![allowlisted, foreign];
-    configuration.web_origin = Some("https://browser.example.org".parse().unwrap());
-    let app = app_with_storage(pool, &auth, None, configuration);
+
     unauthorized(&rpc(&app, None, MCP, hello(VERSION), &[]).await);
     unauthorized(&rpc(&app, Some(session), MCP, hello(VERSION), &[]).await);
     assert_eq!(
@@ -200,41 +245,29 @@ async fn remote_mcp_requires_read_tokens_and_owned_allowlisted_projects(pool: Db
             .status,
         StatusCode::FORBIDDEN
     );
-    unauthorized(&read(&app, "/api/auth/me", Some(&read_token)).await);
+    for path in [
+        "/api/auth/me",
+        "/api/v1/mcp/settings",
+        "/api/v1/mcp/actions",
+    ] {
+        unauthorized(&read(&app, path, Some(&read_token)).await);
+    }
     let browser = [
         ("Origin", "https://browser.example.org"),
         ("X-Milestones-CSRF", "1"),
     ];
-    assert_eq!(
-        rpc(
-            &app,
-            Some(&read_token),
-            "/web/mcp",
-            hello(VERSION),
-            &browser
-        )
-        .await
-        .status,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        rpc(&app, Some(&read_token), MCP, hello(VERSION), &browser)
-            .await
-            .status,
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        rpc(
-            &app,
-            Some(&read_token),
+    for (path, headers, status) in [
+        ("/web/mcp", &browser[..], StatusCode::NOT_FOUND),
+        (MCP, &browser[..], StatusCode::FORBIDDEN),
+        (
             MCP,
-            hello(VERSION),
-            &[("MCP-Protocol-Version", "2010-01-01")]
-        )
-        .await
-        .status,
-        StatusCode::BAD_REQUEST
-    );
+            &[("MCP-Protocol-Version", "2010-01-01")][..],
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let reply = rpc(&app, Some(&read_token), path, hello(VERSION), headers).await;
+        assert_eq!(reply.status, status);
+    }
     assert_eq!(
         read(&app, MCP, Some(&read_token)).await.status,
         StatusCode::METHOD_NOT_ALLOWED
@@ -246,26 +279,15 @@ async fn remote_mcp_requires_read_tokens_and_owned_allowlisted_projects(pool: Db
         "2025-03-26"
     );
 
-    tools_over_http(app.clone(), &read_token, allowlisted).await;
+    tools_over_http(app.clone(), &read_token, selected).await;
     for (name, args) in [
         ("get_project", json!({"projectId":outside})),
         ("get_project", json!({"projectId":foreign})),
-        ("get_goal", json!({"goalId":allowlisted})),
-        ("list_tasks", json!({"projectId":allowlisted, "limit":51})),
-        ("delete_task", json!({"projectId":allowlisted})),
+        ("list_tasks", json!({"projectId":selected, "limit":51})),
+        ("create_task", json!({"projectId":selected, "title":"No"})),
     ] {
-        let reply = rpc(
-            &app,
-            Some(&read_token),
-            MCP,
-            message("tools/call", json!({"name":name, "arguments":args})),
-            &[],
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(reply.body["result"]["isError"], true, "{name}");
-        let content = reply.body["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(!content.contains("Outside allowlist") && !content.contains("Foreign project"));
+        let error = call(&app, &read_token, name, args).await.unwrap_err();
+        assert!(!error.contains("Outside selection") && !error.contains("Foreign project"));
     }
     let revoke = root
         .write(
@@ -277,4 +299,144 @@ async fn remote_mcp_requires_read_tokens_and_owned_allowlisted_projects(pool: Db
         .await;
     assert_eq!(revoke.status, StatusCode::NO_CONTENT);
     unauthorized(&rpc(&app, Some(&read_token), MCP, hello(VERSION), &[]).await);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn mcp_changes_follow_the_settings_and_are_recorded(pool: DbPool) {
+    migrate::run(&pool).await.unwrap();
+    let setup = RandomTokens.issue().0;
+    let auth = tokens(&pool, setup.expose(), true).await;
+    let app = app_with_storage(pool.clone(), &auth, None, config());
+    let root = register(&app, "root", Some(setup.expose())).await;
+    let user = register(&app, "gardener", None).await;
+    let session = data(&root, "token");
+    let root = Client {
+        router: &app,
+        token: session,
+    };
+    let defaults = read(&app, "/api/v1/mcp/settings", Some(session)).await;
+    assert_eq!(
+        defaults.body["data"],
+        json!({"enabled":false, "allowDestructive":false, "projectIds":null})
+    );
+    let access = |destructive: bool| json!({"enabled":true, "allowDestructive":destructive, "projectIds":null});
+    let missing = settings(&root, json!({"enabled":true, "allowDestructive":false})).await;
+    assert_eq!(missing.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        settings(&root, access(false)).await.body["data"],
+        access(false)
+    );
+    let issued = root
+        .write(
+            "POST",
+            "/api/auth/tokens",
+            None,
+            json!({"name":"Planner", "scopes":["read", "write"], "expiresInDays":1}),
+        )
+        .await;
+    let token = data(&issued.body, "token");
+    let token_id = &issued.body["data"]["accessToken"]["id"];
+
+    let project = call(&app, token, "create_project", json!({"title":"Launch"}))
+        .await
+        .unwrap();
+    let id = &project["id"];
+    let edit = json!({"projectId":id, "revision":project["revision"]});
+    assert_eq!(
+        call(&app, token, "delete_project", edit.clone())
+            .await
+            .unwrap_err(),
+        "Unknown tool."
+    );
+    settings(&root, access(true)).await;
+    let stale = json!({"projectId":id, "revision":99});
+    call(&app, token, "delete_project", stale)
+        .await
+        .unwrap_err();
+    call(&app, token, "delete_project", edit).await.unwrap();
+
+    let log = read(&app, "/api/v1/mcp/actions?limit=10", Some(session)).await;
+    assert_eq!(log.body["total"], 3);
+    let entries: Vec<_> = log.body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            assert_eq!(&entry["tokenId"], token_id);
+            assert_eq!(&entry["recordId"], id);
+            (
+                entry["tool"].as_str().unwrap(),
+                entry["outcome"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            ("delete_project", "succeeded"),
+            ("delete_project", "failed"),
+            ("create_project", "succeeded")
+        ]
+    );
+    let other = read(&app, "/api/v1/mcp/actions", Some(data(&user, "token"))).await;
+    assert_eq!(other.body["total"], 0);
+
+    // Projects kept out of the Assistant stay out of MCP.
+    let private = self::project(&root, "Private").await;
+    root.write(
+        "PUT",
+        &format!("/api/v1/ai/projects/{private}/privacy"),
+        None,
+        json!({"excluded":true}),
+    )
+    .await;
+    call(&app, token, "get_project", json!({"projectId":private}))
+        .await
+        .unwrap_err();
+
+    for (method, params, key) in [
+        ("prompts/list", json!({}), "prompts"),
+        ("resources/list", json!({}), "resources"),
+        ("resources/templates/list", json!({}), "resourceTemplates"),
+        (
+            "resources/read",
+            json!({"uri":"milestones://projects"}),
+            "contents",
+        ),
+        (
+            "prompts/get",
+            json!({"name":"weekly_status_report"}),
+            "messages",
+        ),
+    ] {
+        let reply = rpc(&app, Some(token), MCP, message(method, params), &[]).await;
+        assert!(reply.body["result"][key].is_array(), "{method}");
+    }
+    let unknown = message("resources/read", json!({"uri":"milestones://secrets"}));
+    let unknown = rpc(&app, Some(token), MCP, unknown, &[]).await;
+    assert_eq!(unknown.body["error"]["code"], -32002);
+
+    let logs = PgMcpRepository::new(pool.clone());
+    assert_eq!(logs.purge(1).await.unwrap(), 0);
+    sqlx::query("UPDATE mcp_actions SET occurred_at = occurred_at - interval '2 days'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(logs.purge(1).await.unwrap(), 3);
+
+    let mut limited = None;
+    for _ in 0..130 {
+        let reply = rpc(&app, Some(token), MCP, message("ping", json!({})), &[]).await;
+        if reply.status == StatusCode::TOO_MANY_REQUESTS {
+            limited = Some(reply);
+            break;
+        }
+    }
+    assert!(
+        limited
+            .expect("rate limit")
+            .headers
+            .contains_key("retry-after")
+    );
 }

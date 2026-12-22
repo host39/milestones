@@ -25,6 +25,7 @@ name = "init_env"
 test = true
 
 [dependencies]
+async-trait = { workspace = true }
 age = { version = "=0.13.0", default-features = false }
 dotenvy = "0.15.7"
 axum = { workspace = true }

@@ -1,0 +1,135 @@
+//! An account's MCP settings and its log of changes made over MCP.
+
+use axum::Json;
+use axum::extract::{Query, State, rejection::QueryRejection};
+use axum::middleware::from_fn;
+use milestones_contracts::{
+    DetailsResponse, ErrorResponse, ListResponse, McpActionDto, McpOutcomeDto, McpSettingsDto,
+};
+use milestones_core::DomainError;
+use milestones_core::domains::mcp::{McpAction, McpOutcome, McpSettings};
+use milestones_middleware::{Caller, HttpError, JsonBody};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use crate::config::AppState;
+use crate::routes::check_expected_owner;
+use crate::routes::input::{Page, record_id};
+
+pub fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(get, put))
+        .routes(routes!(actions))
+        .route_layer(from_fn(check_expected_owner))
+}
+
+fn dto(settings: McpSettings) -> McpSettingsDto {
+    McpSettingsDto {
+        enabled: settings.enabled,
+        allow_destructive: settings.allow_destructive,
+        project_ids: settings
+            .projects
+            .map(|ids| ids.iter().map(ToString::to_string).collect()),
+    }
+}
+
+fn action(action: McpAction) -> McpActionDto {
+    McpActionDto {
+        id: action.id.to_string(),
+        token_id: action.token_id.to_string(),
+        record_id: action.record_id.map(|id| id.to_string()),
+        tool: action.tool,
+        outcome: match action.outcome {
+            McpOutcome::Started => McpOutcomeDto::Started,
+            McpOutcome::Succeeded => McpOutcomeDto::Succeeded,
+            McpOutcome::Failed => McpOutcomeDto::Failed,
+        },
+        occurred_at: action.occurred_at.to_string(),
+    }
+}
+
+/// Read what AI clients can reach. MCP is off until the account turns it on.
+#[utoipa::path(
+    get, path = "/api/v1/mcp/settings", tag = "mcp", operation_id = "getMcpSettings",
+    security(("bearerAuth" = [])),
+    responses(
+        (status = 200, description = "The account's MCP settings", body = DetailsResponse<McpSettingsDto>),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn get(
+    State(state): State<AppState>,
+    caller: Caller,
+) -> Result<Json<DetailsResponse<McpSettingsDto>>, HttpError> {
+    let settings = state.mcp.access.settings(caller.user_id).await?;
+    Ok(Json(DetailsResponse {
+        data: dto(settings),
+    }))
+}
+
+/// Replace the settings. Connected clients follow them from their next request.
+#[utoipa::path(
+    put, path = "/api/v1/mcp/settings", tag = "mcp", operation_id = "setMcpSettings",
+    security(("bearerAuth" = [])), request_body = McpSettingsDto,
+    responses(
+        (status = 200, description = "The saved MCP settings", body = DetailsResponse<McpSettingsDto>),
+        (status = 400, description = "Invalid settings or unavailable projects", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
+        (status = 413, description = "Request too large", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn put(
+    State(state): State<AppState>,
+    caller: Caller,
+    JsonBody(input): JsonBody<McpSettingsDto>,
+) -> Result<Json<DetailsResponse<McpSettingsDto>>, HttpError> {
+    let projects = input
+        .project_ids
+        .map(|ids| {
+            ids.iter()
+                .take(McpSettings::MAX_PROJECTS + 1)
+                .map(|id| record_id("projectIds", id))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    let settings = McpSettings::new(input.enabled, input.allow_destructive, projects)?;
+    let access = &state.mcp.access;
+    access.save_settings(caller.user_id, &settings).await?;
+    Ok(Json(DetailsResponse {
+        data: dto(settings),
+    }))
+}
+
+/// List the changes that AI clients made or tried to make, newest first.
+#[utoipa::path(
+    get, path = "/api/v1/mcp/actions", tag = "mcp", operation_id = "listMcpActions",
+    security(("bearerAuth" = [])), params(Page),
+    responses(
+        (status = 200, description = "Changes made over MCP", body = ListResponse<McpActionDto>),
+        (status = 400, description = "Invalid pagination", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn actions(
+    State(state): State<AppState>,
+    caller: Caller,
+    page: Result<Query<Page>, QueryRejection>,
+) -> Result<Json<ListResponse<McpActionDto>>, HttpError> {
+    let Query(page) = page.map_err(|_| DomainError::validation("Use a valid limit and offset."))?;
+    let access = &state.mcp.access;
+    let found = access.actions(caller.user_id, page.options()?).await?;
+    Ok(Json(ListResponse {
+        total: found.total,
+        items: found.items.into_iter().map(action).collect(),
+    }))
+}

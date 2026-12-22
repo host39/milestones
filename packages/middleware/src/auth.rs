@@ -10,7 +10,7 @@ use axum::http::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use axum::http::request::Parts;
 use milestones_core::{DomainError, DomainResult};
 pub use rsauth::HttpError as AuthRejection;
-use rsauth::{AuthError, AuthService, AuthUser, RsAuth, User, UserId, bearer};
+use rsauth::{AuthError, AuthService, AuthUser, RsAuth, Scope, User, UserId, bearer};
 use uuid::Uuid;
 
 use crate::error_handler::HttpError;
@@ -30,6 +30,31 @@ impl<S: Send + Sync> FromRequestParts<S> for Caller {
             .map_err(HttpError::Auth)?;
         Ok(Self {
             user_id: user.user_id.as_uuid(),
+        })
+    }
+}
+
+/// A caller that presented a personal access token.
+#[derive(Clone, Copy, Debug)]
+pub struct TokenCaller {
+    pub user_id: Uuid,
+    pub token_id: Uuid,
+    pub writable: bool,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for TokenCaller {
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let user = AuthUser::from_request_parts(parts, state)
+            .await
+            .map_err(HttpError::Auth)?;
+        let principal = user.principal();
+        let access = principal.access.as_ref().ok_or(AuthError::Unauthorized)?;
+        Ok(Self {
+            user_id: principal.user_id.as_uuid(),
+            token_id: access.token_id.as_uuid(),
+            writable: principal.has_scope(Scope::Write),
         })
     }
 }

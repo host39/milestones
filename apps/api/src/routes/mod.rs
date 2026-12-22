@@ -76,6 +76,7 @@ pub fn router(auth: &RsAuth, shutdown: watch::Sender<bool>) -> OpenApiRouter<App
                 .merge(field_values::router())
                 .merge(labels::router())
                 .merge(links::router())
+                .merge(mcp::settings::router())
                 .merge(assignments::router())
                 .merge(attachments::router())
                 .merge(backups::router())

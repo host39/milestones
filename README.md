@@ -124,6 +124,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | `packages/database` | `milestones-database` | Postgres pool, env, migrations, seed, sqlx repositories |
 | `packages/middleware` | `milestones-middleware` | CORS, auth guard (real authentication: rsauth, [ADR-005](./docs/adr/005-authentication-with-rsauth.md)), error handler, request id, request logger |
 | `packages/logger` | `milestones-logger` | tracing subscriber (readable locally, JSON elsewhere) |
+| `packages/tools` | `milestones-tools` | MCP tools, resources and prompts on core services |
 | `packages/contracts` | `milestones-contracts` + `@milestones/contracts` | Shared DTOs: OpenAPI schemas, TypeScript bindings, Zod schemas |
 
 ---
