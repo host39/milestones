@@ -9,6 +9,7 @@ use crate::tasks::{FOURTH, SECOND, THIRD, create_item, project};
 use crate::{data, goals, projects, read, unauthorized};
 
 const WEIGHTED: &str = "/api/v1/projects/{projectId}/weighted-progress";
+const LIST: &str = "/api/v1/planning/progress";
 const PATHS: [&str; 5] = [
     "/api/v1/goals/{goalId}/project-counts",
     "/api/v1/projects/{projectId}/progress",
@@ -199,6 +200,72 @@ async fn scopes_live_progress_to_owner_and_parent(pool: DbPool) {
         &format!("{}/progress", task.replace(&garden, &wrong)),
     )
     .await;
+}
+
+async fn progress_page(client: &Client<'_>, query: &str) -> Value {
+    let reply = client.get(&format!("{LIST}{query}")).await;
+    assert_eq!(reply.status, StatusCode::OK, "{query}");
+    assert_eq!(reply.headers[CACHE_CONTROL], "private, no-store");
+    reply.body
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn lists_progress_for_active_projects(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let other = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    unauthorized(&read(&router, LIST, None).await);
+    assert_eq!(
+        progress_page(&owner, "").await,
+        json!({"items":[],"total":0})
+    );
+
+    let garden = project(&owner).await;
+    let empty = project(&owner).await;
+    let archived = project(&owner).await;
+    patch(&owner, &archived, FIRST, json!({"archived":true})).await;
+    let tasks = format!("{garden}/tasks");
+    let late = json!({"title":"Late","end":"2020-01-01"});
+    create_item(&owner, &tasks, FIRST, late.clone()).await;
+    let revision = owner.get(&garden).await.headers[ETAG].clone();
+    let (finished, _) = create_item(&owner, &tasks, revision.to_str().expect("tag"), late).await;
+    patch(&owner, &finished, FIRST, json!({"status":"done"})).await;
+    let revision = owner.get(&garden).await.headers[ETAG].clone();
+    create_item(
+        &owner,
+        &tasks,
+        revision.to_str().expect("tag"),
+        json!({"title":"Later","end":"9000-01-01"}),
+    )
+    .await;
+
+    let id = |path: &str| path.rsplit('/').next().expect("project ID").to_owned();
+    let first = json!({"id":id(&garden),"progress":{"done":1,"total":3},"overdue":1});
+    let second = json!({"id":id(&empty),"progress":{"done":0,"total":0},"overdue":0});
+    assert_eq!(
+        progress_page(&owner, "").await,
+        json!({"items":[first,second],"total":2})
+    );
+    assert_eq!(
+        progress_page(&owner, "?limit=1&offset=1").await,
+        json!({"items":[second],"total":2})
+    );
+    assert_eq!(
+        progress_page(&other, "").await,
+        json!({"items":[],"total":0})
+    );
+    failure(
+        &owner.get(&format!("{LIST}?limit=0")).await,
+        StatusCode::BAD_REQUEST,
+        "VALIDATION_ERROR",
+    );
 }
 
 #[sqlx::test(migrations = false)]

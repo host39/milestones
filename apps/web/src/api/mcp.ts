@@ -1,0 +1,53 @@
+import {
+  detailsResponseSchema,
+  listResponseSchema,
+  type McpSettingsDto,
+  mcpActionSchema,
+  mcpSettingsSchema,
+} from "@milestones/contracts";
+import { accessTokenListBodySchema, authRoutes } from "@rsauth/contracts";
+import { ApiError } from "@web/api/errors";
+import { decode, planningResponse } from "@web/api/planning";
+
+const path = "/v1/mcp/settings";
+const settingsDetails = detailsResponseSchema(mcpSettingsSchema);
+const actionList = listResponseSchema(mcpActionSchema);
+
+export async function readMcpSettings(owner: string, signal: AbortSignal) {
+  return (await decode(await planningResponse(path, { owner, signal }), settingsDetails)).data;
+}
+
+export async function saveMcpSettings(
+  owner: string,
+  settings: McpSettingsDto,
+  signal: AbortSignal
+) {
+  const body = mcpSettingsSchema.parse(settings);
+  const response = await planningResponse(path, { method: "PUT", owner, body, signal });
+  return (await decode(response, settingsDetails)).data;
+}
+
+export async function listMcpActions(
+  owner: string,
+  page: { limit: number; offset: number },
+  signal: AbortSignal
+) {
+  const query = new URLSearchParams({ limit: String(page.limit), offset: String(page.offset) });
+  const response = await planningResponse(`/v1/mcp/actions?${query}`, { owner, signal });
+  return decode(response, actionList);
+}
+
+/** Undefined while the server does not offer access tokens. */
+export async function listAccessTokens(owner: string, signal: AbortSignal) {
+  try {
+    const response = await planningResponse(authRoutes.accessTokens, { owner, signal });
+    return (await decode(response, accessTokenListBodySchema)).items;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return;
+    throw error;
+  }
+}
+
+export async function revokeAccessToken(owner: string, id: string, signal: AbortSignal) {
+  await planningResponse(authRoutes.accessToken(id), { method: "DELETE", owner, signal });
+}

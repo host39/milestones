@@ -10,6 +10,7 @@ import type {
   TaskDto,
 } from "@milestones/contracts";
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { openDisplay } from "./fixtures/screen";
 import { projectViews, viewIds } from "./fixtures/views";
 
 const date = "2026-03-25T00:00:00Z";
@@ -182,18 +183,15 @@ test("shows the active project counts and overdue deadlines on a goal", async ({
     route.fulfill(list(route.request().url().includes("archived=true") ? [archived] : [late, done]))
   );
   await page.goto(`/#/goals/${goal.id}`);
-  const counts = page.getByRole("list", { name: "Project Status Counts" });
-  await expect(counts.getByRole("listitem")).toHaveText(["0 Todo", "1 In Progress", "1 Done"]);
-  const projects = page.locator(".project-list");
-  const lateLink = projects.getByRole("link", { name: /Lisbon/ });
-  const doneLink = projects.getByRole("link", { name: /Porto/ });
+  await expect(page.locator(".goal-counts")).toHaveText("0Open1In Progress1Completed");
+  const board = page.locator(".board");
+  const lateLink = board.getByRole("link", { name: /Lisbon/ });
+  const doneLink = board.getByRole("link", { name: /Porto/ });
   await expect(lateLink).toContainText("Overdue");
   await expect(lateLink.locator("time")).toHaveAttribute("datetime", late.end);
   await expect(doneLink.locator("time")).toHaveAttribute("datetime", done.end);
   await expect(doneLink).not.toContainText("Overdue");
-  await expect(projects.getByRole("link", { name: /Archived Tour/ }).locator("time")).toHaveCount(
-    0
-  );
+  await expect(page.getByRole("main").getByText(archived.title)).toHaveCount(0);
 });
 
 test("adds a task from the Table footer and refreshes the saved view", async ({ page }) => {
@@ -899,7 +897,9 @@ test("creates linked items, reopens the project on reload and signs out on a pho
   await page.goto("/");
   await expect(page.getByText("No goals yet")).toBeVisible();
   await expect(page.getByText("Jane Doe")).toHaveCount(0);
-  await create(page, "Goal", goal.title);
+  await button(page, "Add Goal").click();
+  await page.getByLabel("Goal Name").fill(goal.title);
+  await button(page, "Create Goal").click();
   await expect(page.getByRole("heading", { name: goal.title })).toBeVisible();
   await create(page, "Project", project.title);
   await expect(page.getByRole("heading", { name: project.title })).toBeVisible();
@@ -909,8 +909,10 @@ test("creates linked items, reopens the project on reload and signs out on a pho
   await expect(page.getByText(task.title)).toBeVisible();
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
   await page.setViewportSize({ width: 390, height: 844 });
-  await button(page, "Open goals and projects").click();
-  await page.getByRole("link", { name: "Home" }).click();
+  await page
+    .getByRole("navigation", { name: "Mobile navigation" })
+    .getByRole("link", { name: "Home" })
+    .click();
   await expect(page.getByRole("link", { name: /^Visit Portugal/ })).toBeVisible();
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
   const menu = button(page, "Casey Chen menu");
@@ -986,6 +988,7 @@ test("keeps unassigned projects visible, pages through tasks and never replays a
     return route.fulfill({ status: 412 });
   });
   await page.goto("/");
+  await page.getByLabel("Project status").selectOption("All");
   await page
     .getByRole("main")
     .getByRole("link", { name: /Lisbon/ })
@@ -1080,11 +1083,10 @@ test("compares selected goal and project tasks with keyboard disclosure in signe
     return route.fulfill({ json: { items: items.slice(offset, offset + 1), total: items.length } });
   });
   await page.goto("/#/");
-  await page.getByRole("link", { name: "Compare work" }).click();
-  await expect(page.getByRole("heading", { name: "Compare work" })).toBeVisible();
+  await button(page, `Expand ${secondGoal.title}`).click();
   expect(union).toEqual([]);
-  await selectComparisonItem(page, goal.title, "goalIds", goal.id);
-  await selectComparisonItem(page, /Madrid/, "projectIds", second.id);
+  await selectComparisonItem(page, `Select goal ${goal.title}`, "goalIds", goal.id);
+  await selectComparisonItem(page, `Select project ${second.title}`, "projectIds", second.id);
   const table = page.getByRole("table", { name: "Selected tasks" });
   await expect(table.getByText(other.title)).toBeVisible();
   expect(union.filter((request) => request.project === second.id)).toEqual(
@@ -1110,7 +1112,7 @@ test("compares selected goal and project tasks with keyboard disclosure in signe
   await expect(page).toHaveURL(/goalIds=.*projectIds=.*layout=roadmap/);
   await page.reload();
   await expect(button(page, "Roadmap")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("checkbox", { name: /Madrid/ })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: "Select project Madrid" })).toBeChecked();
   await expect(page.locator(".timeline-bar")).toHaveCount(2);
   await expect(page.locator(".timeline").getByText(other.title)).toBeVisible();
   expect((await new AxeBuilder({ page }).include(".task-comparison").analyze()).violations).toEqual(
@@ -1207,12 +1209,11 @@ test("compares active projects from two goals on a Board and a Roadmap", async (
     const rows = [active, empty].filter((item) => goals.split(",").includes(item.goalId ?? ""));
     return route.fulfill({ json: { items: rows.slice(offset, offset + 1), total: rows.length } });
   });
-  await page.goto("/#/selection?layout=roadmap");
-  await button(page, "Projects").click();
-  await expect(page).toHaveURL(/layout=roadmap&mode=projects/);
+  await page.goto("/#/selection");
+  await expect(page.getByText("Tick goals or projects to see them together")).toBeVisible();
   expect(requests).toEqual([]);
-  await selectComparisonItem(page, goal.title, "goalIds", goal.id);
-  await selectComparisonItem(page, secondGoal.title, "goalIds", secondGoal.id);
+  await selectComparisonItem(page, `Select goal ${goal.title}`, "goalIds", goal.id);
+  await selectComparisonItem(page, `Select goal ${secondGoal.title}`, "goalIds", secondGoal.id);
   const icebox = page.getByRole("region", { name: "Icebox" });
   const inProgress = page.getByRole("region", { name: "In Progress" });
   await expect(icebox.getByRole("link", { name: "Empty project Home" })).toHaveAttribute(
@@ -1221,7 +1222,6 @@ test("compares active projects from two goals on a Board and a Roadmap", async (
   );
   await expect(inProgress.getByRole("link", { name: `Lisbon ${goal.title}` })).toBeVisible();
   await expect(page.locator(".board").getByText(archive.title)).toHaveCount(0);
-  await expect(page.locator(".board").getByRole("button", { name: /^Move/ })).toHaveCount(0);
   const goals = `${goal.id},${secondGoal.id}`;
   expect(requests.filter((request) => request.goals === goals)).toEqual(
     [0, 1].map((offset) => ({ goals, offset }))
@@ -1239,13 +1239,6 @@ test("compares active projects from two goals on a Board and a Roadmap", async (
   const schedule = page.getByRole("table", { name: "Roadmap Schedule" });
   await expect(schedule.getByRole("columnheader", { name: "Project" })).toBeVisible();
   await expect(schedule.getByRole("link", { name: empty.title })).toBeVisible();
-  const groupByGoal = page.getByLabel("Group by Goal");
-  await groupByGoal.click();
-  await expect(groupByGoal).not.toBeChecked();
-  await expect(timeline.getByText(goal.title, { exact: true })).toHaveCount(0);
-  await page.reload();
-  await expect(button(page, "Roadmap")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByLabel("Group by Goal")).not.toBeChecked();
   await page.getByText("Project Dependencies", { exact: true }).click();
   await page.getByRole("combobox", { name: "Predecessor", exact: true }).selectOption(active.id);
   await page.getByRole("combobox", { name: "Dependent", exact: true }).selectOption(empty.id);
@@ -1259,8 +1252,10 @@ test("compares active projects from two goals on a Board and a Roadmap", async (
   expect(linked).toBe(false);
   expect(taskRequests).toBe(0);
   await button(page, "Tasks").click();
-  await expect(button(page, "Roadmap")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("checkbox", { name: secondGoal.title, exact: true })).toBeChecked();
+  await expect(button(page, "Tasks")).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    page.getByRole("checkbox", { name: `Select goal ${secondGoal.title}` })
+  ).toBeChecked();
 });
 
 test("archives are read-only and a new account never inherits the old project", async ({
@@ -1272,7 +1267,11 @@ test("archives are read-only and a new account never inherits the old project", 
     )
   );
   await page.goto("/");
-  await page.getByRole("link", { name: /Lisbon Archived/ }).click();
+  await page.getByLabel("Project status").selectOption("Archived");
+  await page
+    .getByRole("main")
+    .getByRole("link", { name: /Lisbon/ })
+    .click();
   await expect(page.getByRole("heading", { name: project.title })).toBeVisible();
   await expect(button(page, "New Task")).toHaveCount(0);
   const next = { ...user, id: "01994860-38b2-7123-8316-78234be12236", displayName: "Robin Li" };
@@ -1296,9 +1295,9 @@ test("Home pages open tasks across projects and moves back after completing the 
     goalId: null,
     title: "Garden",
   };
-  const rows: TaskDto[] = Array.from({ length: 8 }, (_, index) => ({
+  const rows: TaskDto[] = Array.from({ length: 20 }, (_, index) => ({
     ...task,
-    id: `01994860-38b2-7123-8316-78234be1224${index}`,
+    id: `01994860-38b2-7123-8316-78234be122${index + 40}`,
     projectId: other.id,
     title: `Plant ${index}`,
     status: "inProgress",
@@ -1311,12 +1310,12 @@ test("Home pages open tasks across projects and moves back after completing the 
   );
   await page.route(openTasks, (route) => {
     const params = new URL(route.request().url()).searchParams;
-    expect(params.get("limit")).toBe("8");
+    expect(params.get("limit")).toBe("20");
     const offset = Number(params.get("offset"));
     offsets.push(offset);
     return route.fulfill({
       headers: owner,
-      json: { items: rows.slice(offset, offset + 8), total: rows.length },
+      json: { items: rows.slice(offset, offset + 20), total: rows.length },
     });
   });
   await page.route(taskPath, (route) => {
@@ -1326,7 +1325,8 @@ test("Home pages open tasks across projects and moves back after completing the 
     return route.fulfill({ json: { data: { ...task, status: "done", revision: "13" } } });
   });
   await page.goto("/");
-  const section = page.getByRole("region", { name: "Open Tasks" });
+  await page.getByLabel("Tasks Due range").selectOption("All Dates");
+  const section = page.getByRole("region", { name: "Tasks Due" });
   await expect(button(page, "Plant 0")).toBeVisible();
   await expect(section.getByRole("link", { name: "Garden" }).first()).toHaveAttribute(
     "href",
@@ -1337,12 +1337,12 @@ test("Home pages open tasks across projects and moves back after completing the 
   await page.setViewportSize({ width: 390, height: 844 });
   await button(page, "Next tasks").press("Enter");
   await button(page, task.title).press("Enter");
-  await page.getByRole("combobox", { name: "Status" }).selectOption("done");
+  await page.getByRole("combobox", { name: "Status", exact: true }).selectOption("done");
   await button(page, "Save Changes").click();
   await expect(button(page, "Plant 0")).toBeVisible();
   await expect(button(page, "Next tasks")).toHaveCount(0);
   await expect(button(page, task.title)).toHaveCount(0);
-  expect(offsets).toEqual([0, 8, 8, 0]);
+  expect(offsets).toEqual([0, 0, 20, 20, 0]);
   await section.getByRole("link", { name: "Garden" }).first().click();
   await expect(page).toHaveURL(new RegExp(`#/projects/${other.id}`));
   await expect(section).toHaveCount(0);
@@ -1369,6 +1369,7 @@ test("Home refreshes a moved task by ID and keeps the draft for explicit review"
     );
   });
   await page.goto("/");
+  await page.getByLabel("Tasks Due range").selectOption("All Dates");
   await button(page, task.title).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Task title").fill("Draft title");
@@ -1390,12 +1391,12 @@ test("Home isolates a task list failure but expires a foreign owner response", a
   });
   try {
     await page.goto("/");
-    await expect(button(page, "New Goal")).toBeEnabled();
-    await expect(page.getByText("Loading open tasks…")).toBeVisible();
+    await expect(button(page, "Add Goal")).toBeEnabled();
+    await expect(page.getByText("Loading tasks…")).toBeVisible();
   } finally {
     release.resolve();
   }
-  await expect(page.getByText("Couldn’t load open tasks.", { exact: false })).toBeVisible();
+  await expect(page.getByText("Couldn’t load tasks.", { exact: false })).toBeVisible();
   await page.route("**/web/api/auth/me", (route) => route.fulfill({ status: 403 }));
   await page.route(openTasks, (route) =>
     route.fulfill({ headers: { "X-Milestones-Owner": goal.id }, ...list([task]) })
@@ -1416,6 +1417,7 @@ test("Home keeps an offline draft locked if the project is archived on reconnect
     return route.fulfill({ status: 412 });
   });
   await page.goto("/");
+  await page.getByLabel("Tasks Due range").selectOption("All Dates");
   await button(page, task.title).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Task title").fill("Unsaved");
@@ -1988,6 +1990,7 @@ test("draws visible project dependencies and warns using effective Roadmap dates
   expect(png.readUInt32BE(20)).toBeGreaterThan(100);
 
   const group = page.getByRole("combobox", { name: "Group Roadmap By" });
+  await openDisplay(page);
   await group.selectOption("Status");
   await expect(page.locator(".timeline-group-heading h3")).toHaveText(["Todo", "Done"]);
   const sourceBar = page.locator(`[data-timeline-task="${blocker.id}"]`);
@@ -2005,8 +2008,10 @@ test("draws visible project dependencies and warns using effective Roadmap dates
   if (!sourceBounds || !targetBounds) throw new Error("Missing Roadmap bars");
   expect(Math.abs(sourceY - (sourceBounds.y + sourceBounds.height / 2))).toBeLessThan(1);
   expect(Math.abs(targetY - (targetBounds.y + targetBounds.height / 2))).toBeLessThan(1);
+  await openDisplay(page);
   await group.selectOption("Priority");
   await expect(page.locator(".timeline-group-heading")).toHaveCount(1);
+  await openDisplay(page);
   await group.selectOption("");
   await expect(page.locator(".timeline-group-heading")).toHaveCount(0);
 

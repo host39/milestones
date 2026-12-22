@@ -2,6 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import type { PatchViewRequest, ViewDto } from "@milestones/contracts";
 import { expect, type Page, test } from "@playwright/test";
 import { companion, initialRevision, projectUrl, setup, task, viewsPath } from "./fixtures/order";
+import { openDisplay } from "./fixtures/screen";
 import { projectViews, viewIds } from "./fixtures/views";
 
 const path = `${viewsPath}/${viewIds.board}`;
@@ -63,6 +64,7 @@ const row = (page: Page, priority: string) =>
     .filter({ has: page.getByRole("rowheader", { name: priority }) });
 
 async function editView(page: Page) {
+  await openDisplay(page);
   await page.getByRole("button", { name: "Edit View" }).click();
   return page.getByRole("dialog", { name: "Edit View" });
 }

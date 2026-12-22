@@ -7,9 +7,9 @@ use crate::domains::hierarchy::services::instant;
 use crate::{
     Activity, DomainError, DomainResult, Edit, Goal, GoalService, PaginatedResult,
     PaginationOptions, Presentation, ProjectCounts, ProjectFields, ProjectFilter, ProjectGrant,
-    ProjectHeader, ProjectProgressSample, ProjectReader, ProjectRepository, ProjectScope,
-    ProjectStatus, Record, Schedule, SharedProject, SharedTask, VersionedSharedTask, ViewLayout,
-    WeightedProgress,
+    ProjectHeader, ProjectProgress, ProjectProgressSample, ProjectReader, ProjectRepository,
+    ProjectScope, ProjectStatus, Record, Schedule, SharedProject, SharedTask, VersionedSharedTask,
+    ViewLayout, WeightedProgress,
 };
 
 /// An omitted field is retained. Explicitly clear a link, color or date with Some(None).
@@ -225,6 +225,14 @@ impl ProjectService {
             .set_assistant_excluded(owner, project, excluded)
             .await?
             .ok_or_else(|| DomainError::not_found("Project", project.to_string()))
+    }
+
+    pub async fn list_progress(
+        &self,
+        owner: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<ProjectProgress>> {
+        self.projects.list_progress(owner, page).await
     }
 
     /// Returns None when the project has no live top-level tasks with positive estimates.

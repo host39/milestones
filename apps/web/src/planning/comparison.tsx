@@ -1,5 +1,4 @@
 import {
-  createViewRequestSchema,
   type GoalDto,
   goalSchema,
   type ProjectDto,
@@ -8,10 +7,11 @@ import {
   type ViewLayoutDto,
 } from "@milestones/contracts";
 import { type TaskSelection, taskSelectionLimit } from "@web/api/planning";
-import { ProjectComparisonRoadmap } from "@web/planning/comparison-roadmap";
 import type { ComparisonScope } from "@web/planning/data";
-import { projectStatus, taskStatus } from "@web/planning/lists";
-import { viewLayouts } from "@web/planning/view-layout";
+import type { ProgressMap } from "@web/planning/directory";
+import { LayoutTabs, useLayoutParam } from "@web/planning/layout-tabs";
+import { taskStatus } from "@web/planning/lists";
+import { type ProjectMove, ProjectOverview } from "@web/planning/project-overview";
 import { planningProjectUrl } from "@web/planning/view-path";
 import { Board } from "@web/workspace/board";
 import { StatusPill } from "@web/workspace/controls";
@@ -19,7 +19,7 @@ import { formatDate } from "@web/workspace/model";
 import { Roadmap } from "@web/workspace/roadmap";
 import { ChevronDown } from "lucide-react";
 import { useState } from "react";
-import { Link, type SetURLSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 export function readTaskSelection(goals: string | null, projects: string | null): TaskSelection {
   const ids = (query: string | null, valid: (id: string) => boolean) => [
@@ -36,14 +36,25 @@ export function readTaskSelection(goals: string | null, projects: string | null)
   return { goalIds, projectIds };
 }
 
+export function selectionTitle({ goalIds, projectIds }: TaskSelection) {
+  const parts = [
+    [goalIds.length, "Goal"],
+    [projectIds.length, "Project"],
+  ] as const;
+  const names = parts.flatMap(([count, name]) =>
+    count ? [`${count} ${name}${count === 1 ? "" : "s"}`] : []
+  );
+  return names.join(" and ") || "Selection";
+}
+
 type Props = {
   goals: GoalDto[];
   projects: ProjectDto[];
   scope: ComparisonScope;
   tasks?: TaskDto[];
   selectedProjects?: ProjectDto[];
-  search: URLSearchParams;
-  setSearch: SetURLSearchParams;
+  progress?: ProgressMap;
+  move: ProjectMove;
   owner: string;
   disabled: boolean;
   canWrite: () => boolean;
@@ -53,81 +64,44 @@ type Props = {
 export function Comparison({
   goals,
   projects,
-  scope,
+  scope: { mode, selection },
   tasks,
   selectedProjects,
-  search,
-  setSearch,
-  ...access
+  ...overview
 }: Props) {
-  const { mode, selection } = scope;
+  const [search, setSearch] = useSearchParams();
   const showingTasks = mode === "tasks";
-  const active = projects.filter((project) => !project.archived);
-  const titles = new Map(goals.map((goal) => [goal.id, goal.title]));
+  const layout = useLayoutParam(showingTasks ? "table" : "board");
   const count = selection.goalIds.length + selection.projectIds.length;
-  const layout =
-    createViewRequestSchema.shape.layout.safeParse(search.get("layout")).data ?? "table";
-  const projectRoadmap = search.get("projectLayout") === "roadmap";
-  const groupProjects = search.get("projectGroup") !== "none";
+  if (!count) return <p className="empty">Tick goals or projects to see them together</p>;
 
-  function setOption(key: string, value: string) {
+  function show(value: ComparisonScope["mode"]) {
     const next = new URLSearchParams(search);
-    next.set(key, value);
+    next.set("mode", value);
+    next.delete("layout");
     setSearch(next);
-  }
-
-  function change(field: keyof TaskSelection, id: string, checked: boolean) {
-    const ids = checked
-      ? [...selection[field], id]
-      : selection[field].filter((value) => value !== id);
-    const next = new URLSearchParams(search);
-    if (ids.length) next.set(field, ids.join(","));
-    else next.delete(field);
-    setSearch(next);
-  }
-
-  function clear() {
-    const next = new URLSearchParams(search);
-    next.delete("goalIds");
-    next.delete("projectIds");
-    setSearch(next);
-  }
-
-  function checkbox(field: keyof TaskSelection, item: { id: string; title: string }) {
-    const checked = selection[field].includes(item.id);
-    return (
-      <label key={item.id}>
-        <input
-          type="checkbox"
-          checked={checked}
-          disabled={!checked && count >= taskSelectionLimit}
-          onChange={(event) => change(field, item.id, event.target.checked)}
-        />
-        {item.title}
-      </label>
-    );
   }
 
   function result() {
     if (!showingTasks)
       return (
-        <ProjectComparison
-          goalIds={selection.goalIds}
-          projects={selectedProjects}
-          titles={titles}
-          roadmap={projectRoadmap}
-          group={groupProjects}
-          {...access}
-        />
+        selectedProjects && (
+          <ProjectOverview
+            {...overview}
+            projects={selectedProjects}
+            goals={new Map(goals.map((goal) => [goal.id, goal]))}
+            layout={layout}
+            groupByGoal
+          />
+        )
       );
-    if (!count) return <p className="empty">Choose goals or projects to compare their tasks.</p>;
     if (!tasks) return null;
-    if (!tasks.length) return <p className="empty">No tasks in this selection.</p>;
+    if (!tasks.length) return <p className="empty">No tasks in this selection</p>;
     return (
       <TaskComparison
         key={`${selection.goalIds}|${selection.projectIds}`}
         tasks={tasks}
-        projects={active}
+        projects={projects}
         layout={layout}
       />
     );
@@ -135,154 +109,29 @@ export function Comparison({
 
   return (
     <section className="task-comparison" aria-label="Work comparison">
-      <fieldset className="view-tabs">
-        <legend className="sr-only">Compare</legend>
-        <button
-          type="button"
-          aria-pressed={showingTasks}
-          onClick={() => setOption("mode", "tasks")}
-        >
-          Tasks
-        </button>
-        <button
-          type="button"
-          aria-pressed={!showingTasks}
-          onClick={() => setOption("mode", "projects")}
-        >
-          Projects
-        </button>
-      </fieldset>
-      <div className="comparison-scope">
-        <fieldset>
-          <legend>Goals</legend>
-          {goals.map((goal) => checkbox("goalIds", goal))}
-          {!goals.length && <small>No goals</small>}
-        </fieldset>
-        {showingTasks && (
-          <fieldset>
-            <legend>Projects</legend>
-            {active.map((project) =>
-              checkbox("projectIds", {
-                id: project.id,
-                title:
-                  project.goalId && titles.has(project.goalId)
-                    ? `${project.title} · ${titles.get(project.goalId)}`
-                    : project.title,
-              })
-            )}
-            {!active.length && <small>No active projects</small>}
+      <div className="comparison-tabs">
+        <LayoutTabs
+          label={showingTasks ? "Task layout" : "Project layout"}
+          layout={layout}
+          order={["board", "table", "roadmap"]}
+        />
+        {!selection.projectIds.length && (
+          <fieldset className="view-tabs">
+            <legend className="sr-only">Compare</legend>
+            <button type="button" aria-pressed={!showingTasks} onClick={() => show("projects")}>
+              Projects
+            </button>
+            <button type="button" aria-pressed={showingTasks} onClick={() => show("tasks")}>
+              Tasks
+            </button>
           </fieldset>
         )}
       </div>
-      {count > 0 && (
-        <button type="button" className="control" onClick={clear}>
-          Clear selection
-        </button>
-      )}
       {count === taskSelectionLimit && (
-        <p role="status">Selection limit reached ({taskSelectionLimit}).</p>
-      )}
-      {showingTasks && (
-        <fieldset className="view-tabs">
-          <legend className="sr-only">Task layout</legend>
-          {Object.entries(viewLayouts).map(([key, { label, icon: Icon }]) => (
-            <button
-              type="button"
-              key={key}
-              aria-pressed={layout === key}
-              onClick={() => setOption("layout", key)}
-            >
-              <Icon size={14} aria-hidden /> {label}
-            </button>
-          ))}
-        </fieldset>
-      )}
-      {!showingTasks && (
-        <>
-          <fieldset className="view-tabs">
-            <legend className="sr-only">Project layout</legend>
-            <button
-              type="button"
-              aria-pressed={!projectRoadmap}
-              onClick={() => setOption("projectLayout", "board")}
-            >
-              Board
-            </button>
-            <button
-              type="button"
-              aria-pressed={projectRoadmap}
-              onClick={() => setOption("projectLayout", "roadmap")}
-            >
-              Roadmap
-            </button>
-          </fieldset>
-          {projectRoadmap && (
-            <label>
-              <input
-                type="checkbox"
-                checked={groupProjects}
-                onChange={(event) =>
-                  setOption("projectGroup", event.target.checked ? "goal" : "none")
-                }
-              />
-              Group by Goal
-            </label>
-          )}
-        </>
+        <p role="status">Selection limit reached ({taskSelectionLimit})</p>
       )}
       {result()}
     </section>
-  );
-}
-
-function ProjectComparison({
-  goalIds,
-  projects,
-  titles,
-  roadmap,
-  group,
-  ...access
-}: {
-  goalIds: string[];
-  projects?: ProjectDto[];
-  titles: ReadonlyMap<string, string>;
-  roadmap: boolean;
-  group: boolean;
-} & Pick<Props, "owner" | "disabled" | "canWrite" | "expire">) {
-  if (!goalIds.length) return <p className="empty">Choose goals to compare their projects.</p>;
-  if (!projects) return null;
-  if (!projects.length) return <p className="empty">No active projects in this selection.</p>;
-  const rows = projects.map((project) => ({
-    id: project.id,
-    title: project.title,
-    status: projectStatus[project.status],
-    project,
-  }));
-  if (roadmap) {
-    return (
-      <ProjectComparisonRoadmap
-        key={projects
-          .map(({ id }) => id)
-          .sort()
-          .join(",")}
-        projects={projects}
-        titles={titles}
-        group={group}
-        {...access}
-      />
-    );
-  }
-  return (
-    <Board
-      items={rows}
-      label={(status) => (status === "Todo" ? "Icebox" : status)}
-      card={({ project }) => (
-        <Link className="project-card" to={planningProjectUrl(project.id)}>
-          <strong>{project.title}</strong>
-          <small>{project.goalId && titles.get(project.goalId)}</small>
-        </Link>
-      )}
-    />
   );
 }
 

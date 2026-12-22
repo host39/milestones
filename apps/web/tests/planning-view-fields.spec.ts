@@ -2,6 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import type { FieldDto, PatchViewRequest, ViewDto, ViewValuesDto } from "@milestones/contracts";
 import { expect, type Page, test } from "@playwright/test";
 import { center, initialRevision, projectUrl, setup, task, viewsPath } from "./fixtures/order";
+import { openDisplay } from "./fixtures/screen";
 import { projectViews, viewIds } from "./fixtures/views";
 
 const owner = "01994860-38b2-7123-8316-78234be12230";
@@ -133,6 +134,7 @@ async function fixture(page: Page, layout: "table" | "board" = "table", custom =
 }
 
 async function editor(page: Page) {
+  await openDisplay(page);
   await page.getByRole("button", { name: "Edit View", exact: true }).click();
   return page.getByRole("dialog", { name: "Edit View" });
 }
@@ -392,6 +394,7 @@ test("previews, discards, saves and resets aligned Table column widths", async (
   const { state, url } = await fixture(page);
   state.view = { ...state.view, visibleFieldIds: [team.id], tableColumnWidths: { status: 172 } };
   await page.goto(url);
+  await openDisplay(page);
   await resizeColumns(page).click();
   const title = tableHeading(page, "Task");
   const titleCell = page.locator("[data-task-row] > .task-cell");
@@ -432,6 +435,7 @@ test("previews, discards, saves and resets aligned Table column widths", async (
   await expect(titleCell).toHaveCSS("width", `${titleStart + 80}px`);
   await expect(teamCell).toHaveCSS("width", "104px");
 
+  await openDisplay(page);
   await resizeColumns(page).click();
   await page.getByRole("button", { name: "Reset Widths" }).click();
   await saveWidths(page).click();
@@ -444,6 +448,7 @@ test("previews, discards, saves and resets aligned Table column widths", async (
 test("reloads newer widths after a stale Table edit without overwriting them", async ({ page }) => {
   const { state, url } = await fixture(page);
   await page.goto(url);
+  await openDisplay(page);
   await resizeColumns(page).click();
   await resizeGrip(page, "Priority").press("ArrowRight");
   state.view = { ...state.view, revision: "2", tableColumnWidths: { status: 230 } };
@@ -472,6 +477,7 @@ test("keeps compact rows on narrow screens and scrolls the resizing grid locally
   await page.goto(url);
   await expect(page.getByText("No tasks yet", { exact: true })).toBeVisible();
   await expect(tableHeading(page, "Task")).toBeHidden();
+  await openDisplay(page);
   await resizeColumns(page).click();
   await expect(tableHeading(page, "Task")).toHaveCSS("width", "460px");
   const grip = resizeGrip(page, "Task");
@@ -497,6 +503,7 @@ test("keeps compact rows on narrow screens and scrolls the resizing grid locally
   expect(dimensions.localOverflow).toBeGreaterThan(960);
   expect(dimensions.pageOverflow).toBe(0);
   await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await openDisplay(page);
   await resizeColumns(page).click();
   await expect(tableHeading(page, "Task")).toBeHidden();
 });

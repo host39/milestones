@@ -44,9 +44,9 @@ pub use crate::domains::hierarchy::filter::{
 pub use crate::domains::hierarchy::repositories::{
     AssignmentScope, AttachmentRepository, ChangeRepository, CommentAccess, CommentScope,
     DependencyRepository, FieldRepository, GoalRepository, LabelRepository, PlanningScope,
-    ProjectGrant, ProjectProgressSample, ProjectReader, ProjectRepository, ProjectScope,
-    SearchRepository, SharedProject, SharedTask, TaskAssignment, TaskComment, VersionedSharedTask,
-    ViewRepository, WorkRepository,
+    ProjectGrant, ProjectProgress, ProjectProgressSample, ProjectReader, ProjectRepository,
+    ProjectScope, SearchRepository, SharedProject, SharedTask, TaskAssignment, TaskComment,
+    VersionedSharedTask, ViewRepository, WorkRepository,
 };
 pub use crate::domains::hierarchy::resources::{
     Attachment, AttachmentFields, AttachmentScope, AttachmentTarget, Label, LabelAssignment,

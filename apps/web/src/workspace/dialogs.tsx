@@ -265,40 +265,11 @@ export function Preferences({
   save: (data: Workspace) => void;
   customize: boolean;
 }) {
-  function move(index: number, offset: number) {
-    const next = [...data.home];
-    const other = index + offset;
-    [next[index], next[other]] = [next[other], next[index]];
-    save({ ...data, home: next });
-  }
-
   return (
     <Modal title={customize ? "Customize Home" : "Settings"} close={close} variant="small-dialog">
       <div className="dialog-form">
         {customize ? (
-          data.home.map((section, index) => (
-            <div className="custom-section" key={section}>
-              <strong>{section}</strong>
-              <button
-                type="button"
-                className="icon-button"
-                disabled={index === 0}
-                aria-label={`Move ${section} up`}
-                onClick={() => move(index, -1)}
-              >
-                <ArrowUp size={15} />
-              </button>
-              <button
-                type="button"
-                className="icon-button"
-                disabled={index === data.home.length - 1}
-                aria-label={`Move ${section} down`}
-                onClick={() => move(index, 1)}
-              >
-                <ArrowDown size={15} />
-              </button>
-            </div>
-          ))
+          <HomeOrder sections={data.home} save={(home) => save({ ...data, home })} />
         ) : (
           <Appearance data={data} save={save} />
         )}
@@ -308,6 +279,56 @@ export function Preferences({
       </div>
     </Modal>
   );
+}
+
+export function NewMenu({ add }: { add: (kind: "Task" | "Project" | "Goal") => void }) {
+  return (
+    <section className="new-menu" aria-label="Create item">
+      {(["Task", "Project", "Goal"] as const).map((kind) => (
+        <button type="button" key={kind} onClick={() => add(kind)}>
+          <Plus size={15} aria-hidden /> New {kind}
+        </button>
+      ))}
+    </section>
+  );
+}
+
+export function HomeOrder<Section extends string>({
+  sections,
+  save,
+}: {
+  sections: Section[];
+  save: (sections: Section[]) => void;
+}) {
+  function move(index: number, offset: number) {
+    const next = [...sections];
+    const other = index + offset;
+    [next[index], next[other]] = [next[other], next[index]];
+    save(next);
+  }
+  return sections.map((section, index) => (
+    <div className="custom-section" key={section}>
+      <strong>{section}</strong>
+      <button
+        type="button"
+        className="icon-button"
+        disabled={index === 0}
+        aria-label={`Move ${section} up`}
+        onClick={() => move(index, -1)}
+      >
+        <ArrowUp size={15} />
+      </button>
+      <button
+        type="button"
+        className="icon-button"
+        disabled={index === sections.length - 1}
+        aria-label={`Move ${section} down`}
+        onClick={() => move(index, 1)}
+      >
+        <ArrowDown size={15} />
+      </button>
+    </div>
+  ));
 }
 
 export function DateSheet({

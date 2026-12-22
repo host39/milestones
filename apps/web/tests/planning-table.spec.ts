@@ -11,6 +11,7 @@ import {
   task,
   viewsPath,
 } from "./fixtures/order";
+import { openDisplay } from "./fixtures/screen";
 import { viewIds } from "./fixtures/views";
 
 const url = `${projectUrl}/${viewIds.table}`;
@@ -76,6 +77,7 @@ test("groups Table rows by status or priority and keeps the choice in the view U
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(url);
   const group = page.getByLabel("Group Rows By");
+  await openDisplay(page);
   await group.selectOption("status");
   await expect(page).toHaveURL(/\?group=status$/);
   await expect(titles(page)).toHaveText([task.title, companion.title, finished.title]);
@@ -90,12 +92,14 @@ test("groups Table rows by status or priority and keeps the choice in the view U
   await page.getByRole("button", { name: "Cancel Selection", exact: true }).click();
   await expect(done).toHaveAttribute("aria-expanded", "false");
 
+  await openDisplay(page);
   await group.selectOption("priority");
   await expect(page.getByRole("button", { name: "Medium 3 tasks", exact: true })).toBeVisible();
   await page.reload();
   await expect(group).toHaveValue("priority");
   await expect(titles(page)).toHaveText([task.title, companion.title, finished.title]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+  await openDisplay(page);
   await group.selectOption("");
   await expect(grip(page)).toBeVisible();
   expect(server.writes).toEqual([]);
@@ -110,11 +114,13 @@ test("uses the saved Table grouping on a fresh visit and allows a URL override",
   const group = page.getByLabel("Group Rows By");
   await expect(group).toHaveValue("status");
   await expect(page.getByRole("button", { name: "Done 1 task", exact: true })).toBeVisible();
+  await openDisplay(page);
   await group.selectOption("");
   await expect(page).toHaveURL(/\?group=none$/);
   await expect(grip(page)).toBeVisible();
   await page.reload();
   await expect(group).toHaveValue("");
+  await openDisplay(page);
   await group.selectOption("status");
   await expect(page).not.toHaveURL(/group=/);
   await expect(grip(page)).toHaveCount(0);

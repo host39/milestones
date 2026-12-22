@@ -3,6 +3,7 @@ import type { AggregateGrouping } from "@web/api/planning";
 import { formatSummaryNumber } from "@web/planning/aggregate-display";
 import type { TaskGroup } from "@web/planning/create";
 import type { usePlanning } from "@web/planning/data";
+import { InDisplay } from "@web/planning/display-menu";
 import {
   InlineFieldButton,
   InlineFieldEditor,
@@ -303,8 +304,9 @@ export function ProjectTable(props: Props) {
   return (
     <>
       {notice}
-      <TableTools tasks={tasks} selection={selection} cancelMove={cancelMove}>
-        <label className="table-group-choice">
+      <TableTools tasks={tasks} selection={selection} cancelMove={cancelMove} />
+      <InDisplay>
+        <label>
           Group Rows By
           <select
             value={groupBy ?? ""}
@@ -320,7 +322,7 @@ export function ProjectTable(props: Props) {
           </select>
         </label>
         {widths.toggle}
-      </TableTools>
+      </InDisplay>
       {widths.actions}
       <section
         className="dashboard-tasks project-table"
@@ -522,12 +524,10 @@ function TableTools({
   tasks,
   selection,
   cancelMove,
-  children,
 }: {
   tasks: TaskDto[];
   selection: ReturnType<typeof useTaskSelection>;
   cancelMove: () => void;
-  children: ReactNode;
 }) {
   const selecting = selection.active;
   return (
@@ -538,7 +538,6 @@ function TableTools({
           done={tasks.filter((item) => item.status === "done").length}
           total={tasks.length}
         />
-        {children}
         {selection.visible && (
           <button
             type="button"

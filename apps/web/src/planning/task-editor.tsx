@@ -6,7 +6,13 @@ import {
   type ViewDto,
 } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
-import { createSubtask, getTask, patchTask, setRoadmapTaskDates } from "@web/api/planning";
+import {
+  createSubtask,
+  deleteTask,
+  getTask,
+  patchTask,
+  setRoadmapTaskDates,
+} from "@web/api/planning";
 import type { AssistantAccess } from "@web/assistant/api";
 import type { TaskChangeDraft } from "@web/assistant/draft";
 import { Assistant } from "@web/assistant/panel";
@@ -15,18 +21,22 @@ import { CustomFields } from "@web/planning/custom-fields";
 import { unauthorized, type usePlanning } from "@web/planning/data";
 import { taskPriority, taskStatus } from "@web/planning/lists";
 import { Subtasks } from "@web/planning/subtasks";
+import { TaskActivity } from "@web/planning/task-activity";
 import { TaskAppLinks } from "@web/planning/task-app-links";
 import { TaskAssignee } from "@web/planning/task-assignee";
 import { TaskChoices } from "@web/planning/task-choices";
 import { TaskComments } from "@web/planning/task-comments";
 import { TaskDependencies } from "@web/planning/task-dependencies";
+import { TaskFiles } from "@web/planning/task-files";
+import { TaskLabels } from "@web/planning/task-labels";
+import { TaskSection } from "@web/planning/task-section";
 import { Modal } from "@web/workspace/controls";
 import { type FormEvent, type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export type TaskEdit = {
   initial: TaskDto;
   roadmap?: { view: ViewDto; dates: Pick<RoadmapTaskDto, "start" | "end"> };
-  dependencies?: "section" | "dialog";
+  dependencies?: "dialog";
   predecessorId?: string;
   failure?: { changes: Partial<Draft>; error: unknown };
 };
@@ -42,7 +52,7 @@ type Props = TaskEdit & {
   project?: ProjectDto;
 };
 
-const fields = ["title", "status", "priority", "start", "end"] as const;
+const fields = ["title", "description", "status", "priority", "start", "end", "estimate"] as const;
 type Field = (typeof fields)[number];
 type Draft = Pick<TaskDto, Field>;
 const labels = {
@@ -51,6 +61,8 @@ const labels = {
   priority: "Priority",
   start: "Start",
   end: "Due",
+  description: "Description",
+  estimate: "Estimate",
 };
 type State =
   "ready" | "saving" | "stale" | "parent-stale" | "refreshing" | "review" | "unavailable";
@@ -58,10 +70,10 @@ type State =
 function display(task: TaskDto, field: Field) {
   if (field === "status") return taskStatus[task.status];
   if (field === "priority") return taskPriority[task.priority];
-  return task[field] ?? "None";
+  return String(task[field] ?? "") || "None";
 }
 
-function validate({ title, start, end }: Draft) {
+function validate({ title, description, estimate, start, end }: Draft) {
   if (!taskSchema.shape.title.safeParse(title).success)
     return "Enter a title between 1 and 160 characters.";
   if (
@@ -69,6 +81,10 @@ function validate({ title, start, end }: Draft) {
     !taskSchema.shape.end.safeParse(end).success
   )
     return "Enter a valid date.";
+  if (!taskSchema.shape.estimate.safeParse(estimate).success)
+    return "Enter an estimate between 0 and 100,000.";
+  if (!taskSchema.shape.description.safeParse(description).success)
+    return "Shorten the description or remove its hidden characters.";
   if (start && end && start > end) return "Due date must be on or after the start date.";
   return "";
 }
@@ -316,6 +332,22 @@ function useTaskEditor({
     setError(failure.message);
   }
 
+  async function remove() {
+    if (locked || pending.current || !canWrite()) return;
+    const request = new AbortController();
+    pending.current = request;
+    setState("saving");
+    setError("");
+    try {
+      await deleteTask(task, request.signal);
+      await finish(request.signal);
+    } catch (error) {
+      if (!request.signal.aborted) failed(error);
+    } finally {
+      pending.current = null;
+    }
+  }
+
   function beginLinkChange(request: AbortController) {
     if (!canChangeSubtasks()) return false;
     pending.current = request;
@@ -403,6 +435,7 @@ function useTaskEditor({
     beginLinkChange,
     finishLinkChange,
     reload,
+    remove,
     submit,
   };
 }
@@ -462,6 +495,7 @@ function EditTask(props: Props) {
     beginLinkChange,
     finishLinkChange,
     reload,
+    remove,
     submit,
   } = useTaskEditor(props);
   const activeTask = useRef(task.id);
@@ -568,16 +602,14 @@ function EditTask(props: Props) {
                 Custom Fields
               </button>
             </div>
-            {props.dependencies === "section" && (
-              <TaskDependencies
-                key={task.id}
-                task={task}
-                locked={subtasksLocked || changed.length > 0}
-                access={props.writeAccess}
-                expire={expire}
-                refresh={props.refresh}
-              />
-            )}
+            <TaskDependencies
+              key={task.id}
+              task={task}
+              locked={subtasksLocked || changed.length > 0}
+              access={props.writeAccess}
+              expire={expire}
+              refresh={props.refresh}
+            />
             <details
               className="dialog-form"
               open={showSubtasks}
@@ -596,6 +628,19 @@ function EditTask(props: Props) {
             </details>
           </>
         )}
+        {!source && (
+          <TaskExtras
+            key={`${task.id}:extras`}
+            task={task}
+            owner={props.owner}
+            online={!availability}
+            locked={locked}
+            canDelete={!subtasksLocked}
+            changed={() => void props.refresh()}
+            remove={() => void remove()}
+            expire={expire}
+          />
+        )}
       </Modal>
       {custom && props.project && (
         <CustomFields
@@ -611,6 +656,64 @@ function EditTask(props: Props) {
           }}
         />
       )}
+    </>
+  );
+}
+
+function TaskExtras({
+  task,
+  owner,
+  online,
+  locked,
+  canDelete,
+  changed,
+  remove,
+  expire,
+}: {
+  task: TaskDto;
+  owner: string;
+  online: boolean;
+  locked: boolean;
+  canDelete: boolean;
+  changed: () => void;
+  remove: () => void;
+  expire: () => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const kind = task.parentTaskId === null ? "Task" : "Subtask";
+  const shared = { task, owner, locked, expire };
+  return (
+    <>
+      <TaskSection title="Labels" online={online}>
+        <TaskLabels {...shared} changed={changed} />
+      </TaskSection>
+      <TaskSection title="Files" online={online}>
+        <TaskFiles {...shared} />
+      </TaskSection>
+      <TaskSection title="Activity" online={online}>
+        <TaskActivity task={task} owner={owner} expire={expire} />
+      </TaskSection>
+      <div className="form-actions task-delete">
+        {confirming ? (
+          <>
+            <button type="button" className="control" onClick={() => setConfirming(false)}>
+              Keep {kind}
+            </button>
+            <button type="button" className="danger" disabled={!canDelete} onClick={remove}>
+              Confirm Delete
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="text-button danger-text"
+            disabled={!canDelete}
+            onClick={() => setConfirming(true)}
+          >
+            Delete {kind}
+          </button>
+        )}
+      </div>
     </>
   );
 }
@@ -685,6 +788,32 @@ function TaskFields({
           />
         </label>
       ))}
+      {!dateOnly && (
+        <>
+          <label>
+            {labels.estimate}
+            <input
+              type="number"
+              min={0}
+              max={100_000}
+              step="any"
+              value={draft.estimate ?? ""}
+              onChange={(event) => {
+                const value = event.currentTarget.valueAsNumber;
+                update("estimate", Number.isNaN(value) ? null : value);
+              }}
+            />
+          </label>
+          <label className="task-description">
+            {labels.description}
+            <textarea
+              rows={4}
+              value={draft.description}
+              onChange={(event) => update("description", event.currentTarget.value)}
+            />
+          </label>
+        </>
+      )}
     </fieldset>
   );
 }

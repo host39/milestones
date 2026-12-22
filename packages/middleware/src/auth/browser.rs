@@ -168,7 +168,15 @@ impl Endpoint {
         if *method == Method::POST && path == FORWARD_SETUP {
             return Some(Self::Forward);
         }
-        match path.strip_prefix("/api/auth/")? {
+        let auth = path.strip_prefix("/api/auth/")?;
+        // Settings lists and revokes access tokens. Creating one would show scripts its secret.
+        let token = auth
+            .strip_prefix("tokens/")
+            .is_some_and(|id| !id.contains('/'));
+        if (*method == Method::GET && auth == "tokens") || (*method == Method::DELETE && token) {
+            return Some(Self::Forward);
+        }
+        match auth {
             "opaque/login/finish" => Some(Self::Login),
             // RSAuth mounts this route only for an enabled issuer. Its sole success is a
             // 200 SignInResponse. In particular the first-admin setup route stays private.

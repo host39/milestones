@@ -61,7 +61,8 @@ pub use crate::label::{
 pub use crate::link::{AppLinkDto, LinkAppDto};
 pub use crate::mcp::{McpActionDto, McpOutcomeDto, McpSettingsDto};
 pub use crate::progress::{
-    ProgressDto, ProjectCountsDto, ProjectProgressSampleDto, WeightedProgressDto,
+    ProgressDto, ProjectCountsDto, ProjectProgressDto, ProjectProgressSampleDto,
+    WeightedProgressDto,
 };
 pub use crate::project::{
     CreateProjectRequest, PatchProjectRequest, ProjectDto, ProjectReaderDto, ProjectStatusDto,

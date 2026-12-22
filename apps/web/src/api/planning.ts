@@ -14,6 +14,7 @@ import {
   dependencySchema,
   detailsResponseSchema,
   fieldSchema,
+  type GoalDto,
   goalSchema,
   iterationProgressSchema,
   iterationSchema,
@@ -22,12 +23,18 @@ import {
   type MoveTaskRequest,
   moveBoardTaskRequestSchema,
   moveTaskRequestSchema,
+  type PatchGoalRequest,
+  type PatchProjectRequest,
   type PatchTaskRequest,
   type PatchViewRequest,
+  type ProjectDto,
+  patchGoalRequestSchema,
+  patchProjectRequestSchema,
   patchTaskRequestSchema,
   patchTasksRequestSchema,
   patchViewRequestSchema,
   projectProgressSampleSchema,
+  projectProgressSchema,
   projectSchema,
   type ReplaceWipLimitsRequest,
   type RoadmapDatesDto,
@@ -77,6 +84,7 @@ const goalList = listResponseSchema(goalSchema);
 const projectList = listResponseSchema(projectSchema);
 const projectDependencyList = listResponseSchema(dependencySchema);
 const taskList = listResponseSchema(taskSchema);
+const progressList = listResponseSchema(projectProgressSchema);
 const roadmapList = listResponseSchema(roadmapTaskSchema);
 const iterationList = listResponseSchema(iterationSchema);
 const fieldList = listResponseSchema(fieldSchema);
@@ -185,6 +193,14 @@ export async function listOpenTasks(owner: string, page: Page, signal: AbortSign
   )
     throw new PlanningDataError();
   return result;
+}
+
+export async function listProjectProgress(page: Page, owner: string, signal: AbortSignal) {
+  const response = await planningResponse(`/v1/planning/progress?${pageQuery(page)}`, {
+    owner,
+    signal,
+  });
+  return decode(response, progressList);
 }
 
 export async function listPlanningTasks(
@@ -554,6 +570,50 @@ export async function createProject(input: CreateProjectRequest, signal?: AbortS
   return (await decode(response, projectDetails)).data;
 }
 
+export function revisionTag({ revision }: { revision: string }) {
+  return `"${taskSchema.shape.revision.parse(revision)}"`;
+}
+
+export async function patchGoal(goal: GoalDto, input: PatchGoalRequest, signal: AbortSignal) {
+  const response = await planningResponse(`${goals}/${goalSchema.shape.id.parse(goal.id)}`, {
+    method: "PATCH",
+    body: patchGoalRequestSchema.parse(input),
+    ifMatch: revisionTag(goal),
+    signal,
+  });
+  return (await decode(response, goalDetails)).data;
+}
+
+export async function deleteGoal(goal: GoalDto, signal: AbortSignal) {
+  await planningResponse(`${goals}/${goalSchema.shape.id.parse(goal.id)}`, {
+    method: "DELETE",
+    ifMatch: revisionTag(goal),
+    signal,
+  });
+}
+
+export async function patchProject(
+  project: Pick<ProjectDto, "id" | "revision">,
+  input: PatchProjectRequest,
+  signal?: AbortSignal
+) {
+  const response = await planningResponse(projectPath(project.id), {
+    method: "PATCH",
+    body: patchProjectRequestSchema.parse(input),
+    ifMatch: revisionTag(project),
+    signal,
+  });
+  return (await decode(response, projectDetails)).data;
+}
+
+export async function deleteProject(project: ProjectDto, signal: AbortSignal) {
+  await planningResponse(projectPath(project.id), {
+    method: "DELETE",
+    ifMatch: revisionTag(project),
+    signal,
+  });
+}
+
 export async function createTask(
   projectId: string,
   input: CreateTaskRequest,
@@ -726,8 +786,10 @@ function subtaskPath(parent: TaskScope) {
   return `${taskPath(parent)}/subtasks`;
 }
 
-export function taskETag(task: Pick<TaskDto, "revision">) {
-  return `"${taskSchema.shape.revision.parse(task.revision)}"`;
+export const taskETag = revisionTag;
+
+export async function deleteTask(task: TaskScope & Pick<TaskDto, "revision">, signal: AbortSignal) {
+  await planningResponse(taskPath(task), { method: "DELETE", ifMatch: taskETag(task), signal });
 }
 
 async function readTask(response: Response, scope: Omit<TaskScope, "id">, id?: string) {

@@ -26,8 +26,8 @@ The connection is a personal access token named after the client with `(MCP)` at
 
 Use this for clients that accept a custom header.
 
-1. Turn MCP on with `PUT /api/v1/mcp/settings` from a signed-in session.
-2. Create a personal access token with `POST /api/auth/tokens`. This needs a recent sign-in, and the response shows the token once in `data.token`.
+1. In the web app, open Settings, then Connected AI Apps, and turn on Let AI Apps Connect. The same setting is `PUT /api/v1/mcp/settings`.
+2. Create a personal access token with `POST /api/auth/tokens`. The web app cannot do this, because its scripts never receive a token. It needs a recent sign-in, and the response shows the token once in `data.token`.
 3. In the client, add `https://<milestones-host>/mcp` as a Streamable HTTP server with the header `Authorization: Bearer <personal-access-token>`. Keep the token in the client's secret store.
 
 ```json
@@ -51,7 +51,7 @@ claude mcp add --transport http milestones https://<milestones-host>/mcp --heade
 | `projectIds` | Limits the connection to 1 to 100 projects. Null selects every project, including later ones |
 | `allowDestructive` | Adds the tools that delete records or change many tasks at once |
 
-Projects that are kept out of the Assistant stay out of MCP too. Goals, new projects and shared labels need access to every project. Changed settings apply from the next request. To disconnect one client, revoke its token with `DELETE /api/auth/tokens/{id}`. To disconnect all of them, turn MCP off.
+Projects that are kept out of the Assistant stay out of MCP too. Goals, new projects and shared labels need access to every project. Changed settings apply from the next request. Connected AI Apps in Settings changes all of this, except the scopes of a token. To disconnect one client, select Disconnect there or revoke its token with `DELETE /api/auth/tokens/{id}`. To disconnect all of them, turn MCP off.
 
 `tools/list` returns only the tools the connection may use, with a schema for each one. Changes need the `revision` that the client last read, so a client cannot overwrite an edit it has not seen.
 
@@ -75,7 +75,7 @@ The tools do not read or upload file contents, move tasks between projects, cont
 
 ## Changes Are Logged
 
-Milestones records each change before it runs. `GET /api/v1/mcp/actions` lists the tool, the token, the record and the outcome, newest first. A change that stays `started` was interrupted, so check the record. Entries are deleted after `AUDIT_RETENTION_DAYS`.
+Milestones records each change before it runs. Connected AI Apps shows them under Recent Changes, and `GET /api/v1/mcp/actions` lists the tool, the token, the record and the outcome, newest first. A change that stays `started` was interrupted, so check the record. Entries are deleted after `AUDIT_RETENTION_DAYS`.
 
 ## Protocol
 

@@ -1,13 +1,12 @@
-import type { GoalDto, ProjectDto, ViewDto } from "@milestones/contracts";
-import type { UserResponse } from "@rsauth/contracts";
+import type { GoalDto, ProjectDto, TaskDto, ViewDto } from "@milestones/contracts";
+import { patchProject, patchTask, taskSelectionLimit } from "@web/api/planning";
 import { browserAssistant } from "@web/assistant/api";
-import { Assistant, type CreationReview } from "@web/assistant/panel";
+import { AssistantPanel, type CreationReview, useProvider } from "@web/assistant/panel";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
-import { readAppearance, saveAppearance, useAppearance } from "@web/planning/appearance";
-import { Backup, type BackupAccess } from "@web/planning/backup";
+import { readAppearance, useAppearance } from "@web/planning/appearance";
 import { usePlanningChanges } from "@web/planning/changes";
-import { Comparison, readTaskSelection } from "@web/planning/comparison";
+import { Comparison, readTaskSelection, selectionTitle } from "@web/planning/comparison";
 import {
   ConnectionStatus,
   type PlanningAvailability,
@@ -15,29 +14,41 @@ import {
 } from "@web/planning/connection";
 import { Create, type Kind, type TaskGroup } from "@web/planning/create";
 import { type ComparisonScope, type PlanningConnection, usePlanning } from "@web/planning/data";
+import { type ProgressMap, treeItems, useProgress } from "@web/planning/directory";
+import { GoalHeader, GoalProjects } from "@web/planning/goal-page";
 import { HabitsProvider } from "@web/planning/habits-session";
+import { Home } from "@web/planning/home";
 import { type HomeDirectory, type HomeLease, readHome, saveHome } from "@web/planning/home-cache";
-import { Goals, Projects, Tree } from "@web/planning/lists";
-import { OpenTasks } from "@web/planning/open-tasks";
+import { type EditedItem, ItemEditor } from "@web/planning/item-editor";
+import { Goals } from "@web/planning/lists";
+import { ProjectHeader } from "@web/planning/project-header";
+import type { ProjectMove } from "@web/planning/project-overview";
 import { ProjectViews } from "@web/planning/project-views";
 import { PlanningSearch } from "@web/planning/search";
+import { type Account, Settings } from "@web/planning/settings";
 import { ProjectShareAction } from "@web/planning/share-project";
 import { SharedProjectList } from "@web/planning/shared-project-list";
 import { tableSliceFilter } from "@web/planning/table-slice";
 import { type TaskEdit, TaskEditor } from "@web/planning/task-editor";
 import { TaskPermalink } from "@web/planning/task-permalink";
 import { planningProjectUrl } from "@web/planning/view-path";
-import { Modal } from "@web/workspace/controls";
-import { Appearance, type AppearanceSettings, Shortcuts } from "@web/workspace/dialogs";
-import { AccountMenu, goalUrl } from "@web/workspace/navigation";
-import { Layers, Plus, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { type AppearanceSettings, NewMenu, Shortcuts } from "@web/workspace/dialogs";
+import {
+  AccountMenu,
+  GoalPicker,
+  goalUrl,
+  MobileNav,
+  type Selection,
+  Sidebar,
+} from "@web/workspace/navigation";
+import { ArrowLeft, Pencil, Plus, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useState } from "react";
 import { Link, useLocation, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 
-const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
+type Dialog = "settings" | "help" | "picker" | "search" | "assistant" | "new";
 
 type Props = {
-  account: Pick<UserResponse, "id" | "displayName" | "username" | "email">;
+  account: Account;
   lease?: HomeLease;
   logoutFailed: boolean;
   signOut: () => void;
@@ -58,11 +69,20 @@ export default function Planning(props: Props) {
   const taskId = useMatch("/tasks/:taskId")?.params.taskId;
   const [appearance, setAppearance] = useState(readAppearance);
   useAppearance(appearance);
+  // The page remounts on every address, so what its sidebar shows lives here.
+  const [directory, setDirectory] = useState<HomeDirectory>();
+  const [expansion, setExpansion] = useState<Record<string, boolean>>({});
+  const progress = useProgress(props.account.id, directory?.projects);
   return (
     <HabitsProvider>
       <Page
         key={pathname}
         {...props}
+        directory={directory}
+        setDirectory={setDirectory}
+        progress={progress}
+        expansion={expansion}
+        expand={(id, open) => setExpansion({ ...expansion, [id]: open })}
         assistant={assistant}
         lease={pathname === "/" ? props.lease : undefined}
         changes={changes}
@@ -71,6 +91,7 @@ export default function Planning(props: Props) {
         goalId={goalId}
         taskId={taskId}
         home={pathname === "/"}
+        allGoals={pathname === "/goals"}
         comparing={pathname === "/selection"}
         appearance={appearance}
         setAppearance={setAppearance}
@@ -98,88 +119,6 @@ function useHome(lease: HomeLease | undefined, data: ReturnType<typeof usePlanni
   }, [lease, data]);
   const directory = !data && recent?.lease === lease ? recent?.directory : undefined;
   return { recent: directory, loaded: Boolean(data || directory) };
-}
-
-function AccountDetails({ account }: Pick<Props, "account">) {
-  return (
-    <section>
-      <h3>Account</h3>
-      <dl className="detail-fields account-fields">
-        <div>
-          <dt>Display Name</dt>
-          <dd>{account.displayName}</dd>
-        </div>
-        <div>
-          <dt>Username</dt>
-          <dd>{account.username}</dd>
-        </div>
-        <div>
-          <dt>Account ID</dt>
-          <dd>{account.id}</dd>
-        </div>
-        {account.email && (
-          <div>
-            <dt>Verified Email</dt>
-            <dd>{account.email}</dd>
-          </div>
-        )}
-      </dl>
-    </section>
-  );
-}
-
-function Settings({
-  account,
-  appearance,
-  setAppearance,
-  backup,
-  close,
-}: Pick<Props, "account"> & {
-  appearance: AppearanceSettings;
-  setAppearance: (settings: AppearanceSettings) => void;
-  backup: BackupAccess;
-  close: () => void;
-}) {
-  const [mode, setMode] = useState<"export" | "import">();
-  const verified = backup.connection.phase === "verified";
-  if (mode)
-    return (
-      <Backup
-        {...backup}
-        owner={account.id}
-        username={account.username}
-        mode={mode}
-        close={() => setMode(undefined)}
-      />
-    );
-  return (
-    <Modal title="Settings" variant="small-dialog" close={close}>
-      <div className="dialog-form">
-        {verified && <AccountDetails account={account} />}
-        <Appearance data={appearance} save={setAppearance} />
-        {verified && (
-          <>
-            <button type="button" className="control" onClick={() => setMode("export")}>
-              Download Backup
-            </button>
-            <button type="button" className="control" onClick={() => setMode("import")}>
-              Import Backup
-            </button>
-          </>
-        )}
-        <button
-          type="button"
-          className="primary"
-          onClick={() => {
-            saveAppearance(appearance);
-            close();
-          }}
-        >
-          Done
-        </button>
-      </div>
-    </Modal>
-  );
 }
 
 function creationReviews(
@@ -219,9 +158,15 @@ function Page({
   goalId,
   taskId,
   home,
+  allGoals,
   comparing,
   appearance,
   setAppearance,
+  directory,
+  setDirectory,
+  progress,
+  expansion,
+  expand,
 }: Props & {
   assistant: ReturnType<typeof browserAssistant>;
   projectId?: string;
@@ -229,7 +174,13 @@ function Page({
   goalId?: string;
   taskId?: string;
   home: boolean;
+  allGoals: boolean;
   comparing: boolean;
+  directory?: HomeDirectory;
+  setDirectory: (directory?: HomeDirectory) => void;
+  progress?: ProgressMap;
+  expansion: Readonly<Record<string, boolean>>;
+  expand: (id: string, open: boolean) => void;
   changes: ReturnType<typeof usePlanningChanges>;
   appearance: AppearanceSettings;
   setAppearance: (settings: AppearanceSettings) => void;
@@ -239,20 +190,19 @@ function Page({
   const goalIds = search.get("goalIds");
   const projectIds = search.get("projectIds");
   const mode = search.get("mode");
-  const comparison = useMemo<ComparisonScope | undefined>(
-    () =>
-      comparing
-        ? {
-            mode: mode === "projects" ? "projects" : "tasks",
-            selection: readTaskSelection(goalIds, projectIds),
-          }
-        : undefined,
-    [comparing, goalIds, projectIds, mode]
-  );
+  const comparison = useMemo<ComparisonScope | undefined>(() => {
+    if (!comparing) return;
+    const selection = readTaskSelection(goalIds, projectIds);
+    const tasks = mode === "tasks" || selection.projectIds.length > 0;
+    return { mode: tasks ? "tasks" : "projects", selection };
+  }, [comparing, goalIds, projectIds, mode]);
   const override = viewId ? search.get("filter")?.trim() : undefined;
   const slice = viewId ? tableSliceFilter(search.get("slice")) : undefined;
   const [editing, setEditing] = useState<TaskEdit>();
-  const [dialog, setDialog] = useState<"settings" | "help" | "picker" | "search">();
+  const [dialog, setDialog] = useState<Dialog>();
+  const [prompt, setPrompt] = useState("");
+  const [editingItem, setEditingItem] = useState<EditedItem>();
+  const [notice, setNotice] = useState("");
   const [create, setCreate] = useState<{
     kind: Kind;
     initialTitle?: string;
@@ -263,8 +213,10 @@ function Page({
     setEditing(undefined);
     setCreate(undefined);
     setEditingView(undefined);
+    setEditingItem(undefined);
+    setDirectory(undefined);
     recheck();
-  }, [recheck]);
+  }, [recheck, setDirectory]);
   const {
     data,
     currentData,
@@ -276,6 +228,7 @@ function Page({
     disabled,
     refresh,
     expire,
+    saveOutsideProject,
     changeTask,
     changeTasks,
     changeFieldValue,
@@ -292,7 +245,7 @@ function Page({
     slice,
     recheckAccount,
     comparison,
-    [editing, create, editingView].some(Boolean),
+    [editing, create, editingView, editingItem].some(Boolean),
     { owner: account.id, connection, getConnection, changes }
   );
   const availability = planningAvailability(connection.phase, reconnecting, recheckStream, refresh);
@@ -303,13 +256,16 @@ function Page({
   }, [status, editingView, project]);
   const goal = goals.find((item) => item.id === (goalId ?? project?.goalId));
   const activeView = views.find((view) => view.id === viewId);
-  const title = taskId
-    ? "Task"
-    : comparing
-      ? "Compare work"
-      : (project?.title ?? goal?.title ?? "Home");
-  const searchAvailable = connection.phase === "verified";
-  useShortcuts(setDialog, searchAvailable);
+  const title = pageTitle({ taskId, comparison, allGoals, item: project ?? goal });
+  const verified = connection.phase === "verified";
+  const provider = useProvider(assistant, verified, dialog === "assistant");
+  function newTask() {
+    if (!create && !project?.archived && canWrite()) setCreate({ kind: "Task" });
+  }
+  useShortcuts(setDialog, newTask, verified, Boolean(provider));
+  useEffect(() => {
+    if (data) setDirectory({ goals: data.goals, projects: data.projects });
+  }, [data, setDirectory]);
   const menu = {
     name: account.displayName,
     settings: () => setDialog("settings"),
@@ -318,7 +274,50 @@ function Page({
   };
   const close = () => setDialog(undefined);
   const { recent, loaded } = useHome(lease, data);
-  const tree = { goals, projects, goal, project, comparing, ...recent };
+  const known = data ?? directory ?? recent ?? { goals, projects };
+  const tree = {
+    ...treeItems(known, progress),
+    goal: goalId ?? project?.goalId ?? undefined,
+    project: projectId,
+    selected: {
+      goals: comparison?.selection.goalIds ?? [],
+      projects: comparison?.selection.projectIds ?? [],
+    },
+    select,
+    selectionLimit: taskSelectionLimit,
+    expansion,
+    expand,
+    add: () => setCreate({ kind: "Goal" }),
+    addDisabled: disabled,
+  };
+  const openSearch = verified ? () => setDialog("search") : undefined;
+
+  function select({ goals, projects }: Selection) {
+    if (!goals.length && !projects.length) return navigate("/");
+    const next = new URLSearchParams(comparing ? search : undefined);
+    next.delete("goalIds");
+    next.delete("projectIds");
+    if (goals.length) next.set("goalIds", goals.join(","));
+    if (projects.length) next.set("projectIds", projects.join(","));
+    navigate(`/selection?${next}`);
+  }
+
+  const moveProject: ProjectMove = async (item, status) => {
+    setNotice("");
+    const failure = await saveOutsideProject((signal) => patchProject(item, { status }, signal));
+    if (failure) setNotice(`Couldn’t move ${item.title}. Refresh and try again.`);
+  };
+
+  async function finishTask(task: TaskDto) {
+    const changes = { status: "done" } as const;
+    const failure = await saveOutsideProject((signal) => patchTask(task, changes, signal));
+    if (failure) setEditing({ initial: task, failure: { changes, error: failure.error } });
+  }
+
+  function askAssistant(text: string) {
+    setPrompt(text);
+    setDialog("assistant");
+  }
 
   function applyFilter(query: string) {
     const next = new URLSearchParams(search);
@@ -383,8 +382,8 @@ function Page({
           disabled={disabled}
           canWrite={canWrite}
           expire={expire}
-          search={search}
-          setSearch={setSearch}
+          progress={progress}
+          move={moveProject}
         />
       );
     }
@@ -436,40 +435,131 @@ function Page({
           expire={expire}
         />
       );
+    if (goal)
+      return (
+        <GoalProjects
+          goal={goal}
+          projects={projects}
+          progress={progress}
+          move={moveProject}
+          add={() => setCreate({ kind: "Project" })}
+          owner={account.id}
+          disabled={disabled}
+          canWrite={canWrite}
+          expire={expire}
+        />
+      );
+    if (allGoals) return <Goals goals={known.goals} projects={known.projects} />;
+  }
+
+  function actions() {
     return (
       <>
-        {!goal && (
-          <section>
-            <header className="section-heading">
-              <h2>Goals</h2>
-              {add("Goal")}
-            </header>
-            <Goals {...tree} />
-          </section>
-        )}
-        {home && data && (
-          <OpenTasks
+        <PlanningRefresh status={status} refresh={refresh} availability={availability} />
+        <ProjectShareAction
+          project={project}
+          owner={account.id}
+          access={writeAccess}
+          disabled={disabled}
+          expire={expire}
+        />
+      </>
+    );
+  }
+
+  function editButton(item: EditedItem) {
+    return (
+      <button
+        type="button"
+        className="icon-button"
+        aria-label={`Edit ${item.kind}`}
+        title={`Edit ${item.kind}`}
+        disabled={disabled}
+        onClick={() => setEditingItem(item)}
+      >
+        <Pencil size={15} aria-hidden />
+      </button>
+    );
+  }
+
+  function header() {
+    if (project)
+      return (
+        <ProjectHeader project={project} goal={goal} progress={progress}>
+          {actions()}
+          {editButton({ kind: "Project", item: project })}
+          {!project.archived && add("Task")}
+        </ProjectHeader>
+      );
+    if (goal)
+      return (
+        <GoalHeader goal={goal} projects={projects}>
+          {actions()}
+          {editButton({ kind: "Goal", item: goal })}
+          {add("Project")}
+        </GoalHeader>
+      );
+    return (
+      <header className="page-header project-header">
+        <h1>{title}</h1>
+        <div className="header-actions">
+          {actions()}
+          {allGoals && add("Goal")}
+        </div>
+      </header>
+    );
+  }
+
+  const planningStatus = (
+    <>
+      {logoutFailed && <p role="alert">{messages.logoutFailed}</p>}
+      {notice && <p role="alert">{notice}</p>}
+      <PlanningStatus
+        status={status}
+        loaded={loaded}
+        cached={Boolean(recent)}
+        refresh={refresh}
+        availability={availability}
+      />
+    </>
+  );
+
+  function main() {
+    if (home)
+      return (
+        <Home
+          goals={known.goals}
+          projects={known.projects}
+          progress={progress}
+          live={data?.projects}
+          loaded={loaded}
+          owner={account.id}
+          disabled={disabled}
+          actions={actions()}
+          status={planningStatus}
+          add={() => setDialog(dialog === "new" ? undefined : "new")}
+          edit={setEditing}
+          finish={(task) => void finishTask(task)}
+          expire={expire}
+        >
+          <SharedProjectList key={account.id} owner={account.id} ready={verified} expire={expire} />
+        </Home>
+      );
+    return (
+      <>
+        {header()}
+        {planningStatus}
+        {taskId ? (
+          <TaskPermalink
+            taskId={taskId}
             owner={account.id}
-            projects={projects}
-            disabled={disabled}
-            expire={expire}
-            edit={setEditing}
-          />
-        )}
-        <section>
-          <header className="section-heading">
-            <h2>Projects</h2>
-            {add("Project")}
-          </header>
-          <Projects {...tree} />
-        </section>
-        {home && (
-          <SharedProjectList
-            key={account.id}
-            owner={account.id}
-            ready={connection.phase === "verified"}
+            connection={connection}
+            getConnection={getConnection}
+            open={setEditing}
             expire={expire}
           />
+        ) : (
+          loaded && content()
         )}
       </>
     );
@@ -485,106 +575,71 @@ function Page({
       >
         Skip to Content
       </button>
-      <aside className="sidebar">
-        <Link to="/" className="wordmark">
-          <img alt="" src={logo} />
-          Milestones
-        </Link>
-        <Tree {...tree} />
-        <AccountMenu {...menu} />
-      </aside>
+      <Sidebar {...tree} home={home} search={openSearch} account={<AccountMenu {...menu} />} />
       <main id="workspace-content" className="content" tabIndex={-1}>
         <div className="mobile-header">
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="Open goals and projects"
-            onClick={() => setDialog("picker")}
-          >
-            <Layers size={18} />
-          </button>
+          {!home && (
+            <Link
+              className="icon-button"
+              aria-label="Back"
+              to={project?.goalId ? goalUrl(project.goalId) : "/"}
+            >
+              <ArrowLeft size={18} aria-hidden />
+            </Link>
+          )}
+          <strong>{title}</strong>
           <AccountMenu {...menu} />
         </div>
-        <header className="page-header">
-          <div>
-            {project && goal && (
-              <p className="eyebrow">
-                <Link to={goalUrl(goal.id)}>{goal.title}</Link>
-              </p>
-            )}
-            <h1>{title}</h1>
-            {project?.archived && <span className="status">Archived</span>}
-          </div>
-          <div className="header-actions">
-            <PlanningSearch
-              owner={account.id}
-              getConnection={getConnection}
-              available={searchAvailable}
-              open={dialog === "search"}
-              activate={() => setDialog("search")}
-              openTask={(initial) => setEditing({ initial })}
-              expire={expire}
-              close={close}
-            />
-            <PlanningRefresh status={status} refresh={refresh} availability={availability} />
-            <Assistant
-              key={account.id}
-              access={assistant}
-              reviewCreation={creationReviews(
-                {
-                  home,
-                  goal,
-                  project,
-                  blocked: [disabled, create, editing].some(Boolean),
-                },
-                reviewCreation
-              )}
-              reviewFilter={filterReview()}
-              enabled={connection.phase === "verified"}
-              project={project}
-              goal={goal}
-              view={activeView}
-            />
-            <ProjectShareAction
-              project={project}
-              owner={account.id}
-              access={writeAccess}
-              disabled={disabled}
-              expire={expire}
-            />
-            {project && !project.archived && add("Task")}
-          </div>
-        </header>
-        {logoutFailed && <p role="alert">{messages.logoutFailed}</p>}
-        <PlanningStatus
-          status={status}
-          loaded={loaded}
-          cached={Boolean(recent)}
-          refresh={refresh}
-          availability={availability}
-        />
-        {taskId ? (
-          <TaskPermalink
-            taskId={taskId}
-            owner={account.id}
-            connection={connection}
-            getConnection={getConnection}
-            open={setEditing}
-            expire={expire}
+        {main()}
+        {dialog === "new" && (
+          <NewMenu
+            add={(kind) => {
+              close();
+              setCreate({ kind });
+            }}
           />
-        ) : (
-          loaded && content()
         )}
       </main>
-      {dialog === "picker" && (
-        <Modal title="Goals and Projects" variant="palette" close={close}>
-          <Tree {...tree} close={close} />
-        </Modal>
+      <MobileNav home={home} goals={() => setDialog("picker")} search={openSearch} />
+      {dialog === "picker" && <GoalPicker {...tree} close={close} />}
+      {dialog === "search" && verified && (
+        <PlanningSearch
+          owner={account.id}
+          getConnection={getConnection}
+          openTask={(initial) => setEditing({ initial })}
+          ask={provider ? askAssistant : undefined}
+          expire={expire}
+          close={close}
+        />
+      )}
+      {dialog === "assistant" && provider && (
+        <AssistantPanel
+          key={account.id}
+          provider={provider}
+          access={assistant}
+          initialPrompt={prompt}
+          reviewCreation={creationReviews(
+            {
+              home: home || allGoals,
+              goal,
+              project,
+              blocked: [disabled, create, editing, editingItem].some(Boolean),
+            },
+            reviewCreation
+          )}
+          reviewFilter={filterReview()}
+          project={project}
+          goal={goal}
+          view={activeView}
+          close={close}
+        />
       )}
       {dialog === "help" && (
         <Shortcuts
           entries={[
             ["Search", "Ctrl / ⌘ K"],
+            ...(provider ? [["Ask AI", "Ctrl / ⌘ J"]] : []),
+            ["New Task", "N"],
             ["Home", "H"],
             ["Keyboard Shortcuts", "Shift ?"],
             ["Move a Table Row", "↑ / ↓ on the grip"],
@@ -627,12 +682,28 @@ function Page({
           expire={expire}
         />
       )}
+      {editingItem && (
+        <ItemEditor
+          key={editingItem.item.id}
+          {...editingItem}
+          goals={goals}
+          writeAccess={writeAccess}
+          close={() => setEditingItem(undefined)}
+          expire={expire}
+          saved={(path) => {
+            setEditingItem(undefined);
+            if (path) navigate(path);
+            else void refresh();
+          }}
+        />
+      )}
       {create && (
         <Create
           {...create}
           writeAccess={writeAccess}
           goals={goals}
           goal={goal}
+          projects={projects}
           project={project}
           close={() => setCreate(undefined)}
           expire={expire}
@@ -651,39 +722,70 @@ function Page({
   );
 }
 
+function pageTitle({
+  taskId,
+  comparison,
+  allGoals,
+  item,
+}: {
+  taskId?: string;
+  comparison?: ComparisonScope;
+  allGoals: boolean;
+  item?: { title: string };
+}) {
+  if (taskId) return "Task";
+  if (comparison) return selectionTitle(comparison.selection);
+  if (allGoals) return "Goals";
+  return item?.title ?? "Home";
+}
+
+const commandKeys: Record<string, "search" | "assistant"> = { k: "search", j: "assistant" };
+const pageKeys: Record<string, "help" | "home" | "task"> = { "?": "help", h: "home", n: "task" };
+
 function planningShortcut(event: KeyboardEvent) {
   if (event.altKey || document.querySelector("dialog[open]")) return;
   const key = event.key.toLowerCase();
-  if (event.ctrlKey || event.metaKey) return key === "k" && !event.shiftKey ? "search" : undefined;
+  if (event.ctrlKey || event.metaKey) return event.shiftKey ? undefined : commandKeys[key];
   if (
     event.target instanceof HTMLElement &&
     event.target.closest("input, textarea, select, [contenteditable]")
   )
     return;
-  if (key === "?") return "help";
-  if (key === "h") return "home";
+  return pageKeys[key];
 }
 
-function useShortcuts(setDialog: (dialog: "help" | "search") => void, searchAvailable: boolean) {
+function useShortcuts(
+  setDialog: (dialog: Dialog) => void,
+  newTask: () => void,
+  searchAvailable: boolean,
+  assistantAvailable: boolean
+) {
   const navigate = useNavigate();
-  useLayoutEffect(() => {
-    function shortcut(event: KeyboardEvent) {
-      switch (planningShortcut(event)) {
-        case "search":
-          if (!searchAvailable) return;
-          event.preventDefault();
-          setDialog("search");
-          break;
-        case "help":
-          setDialog("help");
-          break;
-        case "home":
-          navigate("/");
-      }
+  const run = useEffectEvent((event: KeyboardEvent) => {
+    const action = planningShortcut(event);
+    switch (action) {
+      case "search":
+      case "assistant":
+        if (!(action === "search" ? searchAvailable : assistantAvailable)) return;
+        event.preventDefault();
+        setDialog(action);
+        break;
+      case "help":
+        setDialog("help");
+        break;
+      case "task":
+        event.preventDefault();
+        newTask();
+        break;
+      case "home":
+        navigate("/");
     }
+  });
+  useLayoutEffect(() => {
+    const shortcut = (event: KeyboardEvent) => run(event);
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [setDialog, navigate, searchAvailable]);
+  }, []);
 }
 
 function PlanningRefresh({

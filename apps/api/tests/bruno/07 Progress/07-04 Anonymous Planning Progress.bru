@@ -1,0 +1,29 @@
+meta {
+  name: 07-04 Anonymous Planning Progress
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{baseUrl}}/api/v1/planning/progress?limit=100&offset=0
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-planning-progress
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-planning-progress
+}
+
+docs {
+  **Endpoint:** GET /api/v1/planning/progress
+
+  **This test verifies:** Only authenticated callers can read the progress of their projects. The response cannot be cached.
+}

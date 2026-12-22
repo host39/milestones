@@ -2,6 +2,7 @@ import type { FieldDto, NumberStatsDto, ViewAggregatesDto, ViewDto } from "@mile
 import { type AggregateField, type AggregateGrouping, getViewAggregates } from "@web/api/planning";
 import { AggregateDisplay, type ChartMetric } from "@web/planning/aggregate-display";
 import { readNumberFields, unauthorized } from "@web/planning/data";
+import { InDisplay } from "@web/planning/display-menu";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 
 type Props = {
@@ -84,77 +85,79 @@ export function ViewSummary({ view, filter, rowGrouping, ready, expire, children
 
   return (
     <>
-      <div className="view-summary">
-        <div className="view-summary-controls">
+      <InDisplay>
+        <label>
+          Summarize
+          <select
+            value={choice}
+            onChange={(event) => {
+              const value = event.target.value;
+              setChoice(value);
+              if (!value) {
+                setFields(undefined);
+                setGroup("rows");
+                setMetric(undefined);
+              }
+            }}
+          >
+            <option value="">Off</option>
+            <option value="estimate">Estimate</option>
+            {(!fields || fields === "failed" || choice === "number") && (
+              <option value="number">Number field</option>
+            )}
+            {numbers.map(({ id, title }) => (
+              <option key={id} value={`number.${id}`}>
+                {title}
+              </option>
+            ))}
+          </select>
+        </label>
+        {field && (
           <label>
-            Summarize
+            Group by
             <select
-              value={choice}
-              onChange={(event) => {
-                const value = event.target.value;
-                setChoice(value);
-                if (!value) {
-                  setFields(undefined);
-                  setGroup("rows");
-                  setMetric(undefined);
-                }
-              }}
+              value={group}
+              onChange={(event) => setGroup(groupOptions[event.currentTarget.selectedIndex][0])}
             >
-              <option value="">Off</option>
-              <option value="estimate">Estimate</option>
-              {(!fields || fields === "failed" || choice === "number") && (
-                <option value="number">Number field</option>
-              )}
-              {numbers.map(({ id, title }) => (
-                <option key={id} value={`number.${id}`}>
-                  {title}
+              {groupOptions.map(([value, name]) => (
+                <option value={value} key={value}>
+                  {name}
                 </option>
               ))}
             </select>
           </label>
-          {field && (
-            <label>
-              Group by
-              <select
-                value={group}
-                onChange={(event) => setGroup(groupOptions[event.currentTarget.selectedIndex][0])}
-              >
-                {groupOptions.map(([value, name]) => (
-                  <option value={value} key={value}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {field && groupBy && (
-            <label>
-              Chart
-              <select
-                value={metric ?? ""}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setMetric(value === "tasks" || value === "sum" ? value : undefined);
-                }}
-              >
-                <option value="">Off</option>
-                <option value="tasks">Task Count</option>
-                <option value="sum">Sum</option>
-              </select>
-            </label>
+        )}
+        {field && groupBy && (
+          <label>
+            Chart
+            <select
+              value={metric ?? ""}
+              onChange={(event) => {
+                const value = event.target.value;
+                setMetric(value === "tasks" || value === "sum" ? value : undefined);
+              }}
+            >
+              <option value="">Off</option>
+              <option value="tasks">Task Count</option>
+              <option value="sum">Sum</option>
+            </select>
+          </label>
+        )}
+      </InDisplay>
+      {choice !== "" && (
+        <div className="view-summary">
+          {choice === "number" && <NumberFieldStatus fields={fields} />}
+          {field && ready && (
+            <SummaryResults
+              result={result}
+              field={field}
+              title={title}
+              groupBy={groupBy}
+              metric={metric}
+            />
           )}
         </div>
-        {choice === "number" && <NumberFieldStatus fields={fields} />}
-        {field && ready && (
-          <SummaryResults
-            result={result}
-            field={field}
-            title={title}
-            groupBy={groupBy}
-            metric={metric}
-          />
-        )}
-      </div>
+      )}
       {children(summary)}
     </>
   );

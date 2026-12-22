@@ -89,6 +89,22 @@ pub(crate) const WEIGHTED_PROGRESS: &str = concat!(
     "AND p.id = $2)"
 );
 
+pub(crate) const LIST_PROGRESS: &str = "SELECT p.id,
+        COUNT(w.id) FILTER (WHERE w.status = 'done') AS done, COUNT(w.id) AS total,
+        COUNT(w.id) FILTER (WHERE w.status <> 'done'
+          AND w.due_date < (statement_timestamp() AT TIME ZONE 'UTC')::date) AS overdue
+     FROM projects p JOIN records r USING (owner_id, id, kind)
+     LEFT JOIN (
+       SELECT w.id, w.owner_id, w.project_id, w.status, w.due_date
+       FROM work_items w JOIN records wr USING (owner_id, id, kind)
+       WHERE w.owner_id = $1 AND w.parent_id IS NULL AND wr.deleted_at IS NULL
+     ) w ON w.owner_id = p.owner_id AND w.project_id = p.id
+     WHERE p.owner_id = $1 AND r.deleted_at IS NULL AND NOT p.archived
+     GROUP BY p.id ORDER BY p.id LIMIT $2 OFFSET $3";
+
+pub(crate) const COUNT_ACTIVE: &str =
+    concat!("SELECT COUNT(*)", project_filter!(), "AND NOT p.archived");
+
 pub(crate) const CREATED: &str = "INSERT INTO record_activity
     (record_id, owner_id, kind, user_id, revision, occurred_at, goal_link, title, description,
      readme, icon, color, archived, status, start_date, end_date)

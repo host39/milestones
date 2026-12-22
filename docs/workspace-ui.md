@@ -1,6 +1,6 @@
 # Workspace UI
 
-The browser, desktop, and Android builds render the same React workspace. Tauri 2 loads the locally bundled Rsbuild output. Hash routes identify goals, project views, tasks, and combinations of selected goals and projects. A link resolves against the workspace available on that device.
+The browser, desktop, and Android builds share one React codebase. Tauri 2 loads the locally bundled Rsbuild output. Hash routes identify goals, project views, tasks, and combinations of selected goals and projects. A link resolves against the workspace available on that device.
 
 ## Design System
 
@@ -33,18 +33,30 @@ pnpm --filter @milestones/web exec playwright install chromium
 pnpm --filter @milestones/web exec playwright test
 ```
 
-The suite exercises creation, view switching, inline edits, undo, keyboard search, multi-project selection, date editing, and the mobile picker and sheet. It runs axe on the main screens.
+The suite exercises creation, view switching, inline edits, undo, keyboard search, multi-project selection, date editing, the mobile picker and sheet, and the signed-in screens against mocked API answers. It runs axe on the main screens.
 
-## Roadmap
+## Two Data Sources
 
-- [x] Import and verify the Rust and Tauri 2 scaffold.
-- [x] Build the workspace screens and local editing flows from issue #7.
-- [ ] Connect the workspace to the API and implement shared persistence, auth, and sync.
-- [ ] Connect Ask AI to a configured provider with an explicit approval step for edits.
-- [ ] Move image attachments to the upload service and wire the remaining server-backed workflows.
+| Screens | Data | Code |
+| --- | --- | --- |
+| Signed in, in the browser or as an installed app | The API, through the web session | `apps/web/src/planning/` |
+| Sample workspace, in `make dev-web` and the desktop build | Browser or WebView storage | `apps/web/src/workspace/` |
 
-The initial frontend persists its sample workspace in browser or WebView storage. Attachments are limited to small local images. The web policy and Tauri CSP keep the interface, icons, and fonts local. Ask AI exposes its search tab and panel with a disconnected state pending provider work.
+Both use the same sidebar, goal picker, Home sections, cards, board and dialogs from `apps/web/src/workspace/`. The web policy and Tauri CSP keep the interface, icons and fonts local.
 
-## How to Resume
+To see the signed-in screens during development, start the API with `WEB_ORIGIN=https://localhost:4000` and run `make dev-web-https`.
 
-Use `make dev-web` or `make dev-desktop` to open the sample workspace. Start the API work from the roadmap in [issue #2](https://github.com/host39/milestones/issues/2) and keep the workspace screens aligned with the UI guide when wiring real data.
+## Signed-In Screens
+
+| Screen | What It Holds |
+| --- | --- |
+| Sidebar | Search, Home and the tree of goals and projects. Ticking goals or projects shows them together |
+| Home | Goals, Tasks Due and Projects. Each section keeps its own range, and Customize Home changes the order |
+| Goal | Project counts and its projects as a board, table or roadmap. Edit Goal changes or deletes it |
+| Project | Progress, dates and health, then its saved views. The Display menu holds grouping, slicing, summary, columns, Edit View and Project Fields |
+| Selection | The projects of the ticked goals, or the tasks of everything ticked |
+| Task panel | Fields, description and estimate, then assignee, comments, custom fields, dependencies, subtasks, labels, files and activity |
+| Search | Goals, projects and tasks. Its Ask AI tab continues in the right panel, and shows only when a provider is set up |
+| Settings | Appearance, account, backups and [Connected AI Apps](./mcp.md) |
+
+The browser stores the Home choices and the appearance on the device.

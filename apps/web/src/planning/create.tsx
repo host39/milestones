@@ -31,6 +31,7 @@ type Props = {
   taskGroup?: TaskGroup;
   goals: GoalDto[];
   goal?: GoalDto;
+  projects: ProjectDto[];
   project?: ProjectDto;
   close: () => void;
   saved: (path?: string) => void;
@@ -55,6 +56,7 @@ export function Create({
   taskGroup,
   goals,
   goal,
+  projects,
   project,
   close,
   saved,
@@ -81,8 +83,7 @@ export function Create({
       const created = await createProject({ title, goalId, initialLayout }, signal);
       return planningProjectUrl(created.id);
     }
-    if (!project) throw new Error("Missing project");
-    await createTask(project.id, { title, ...taskGroup }, signal);
+    await createTask(project?.id ?? String(form.get("project")), { title, ...taskGroup }, signal);
   }
 
   function failed(error: unknown) {
@@ -129,6 +130,21 @@ export function Create({
           {kind} Name
           <input name="title" defaultValue={initialTitle} required disabled={disabled} />
         </label>
+        {kind === "Task" && !project && (
+          <label>
+            Project
+            <select name="project" defaultValue="" required disabled={disabled}>
+              <option value="">Choose a Project</option>
+              {projects
+                .filter((item) => !item.archived)
+                .map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.title}
+                  </option>
+                ))}
+            </select>
+          </label>
+        )}
         {kind === "Task" && taskGroup && <TaskGroupField group={taskGroup} />}
         {kind === "Project" && goals.length > 0 && (
           <label>

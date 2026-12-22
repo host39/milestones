@@ -32,7 +32,7 @@ const project = {
   id: "01994860-38b2-7123-8316-78234be12232",
   goalId: goal.id,
   title: "Lisbon",
-  status: "open",
+  status: "inProgress",
   archived: false,
   readme: "Private readme",
   start: null,
@@ -51,7 +51,7 @@ const task: TaskDto = {
   priority: "medium",
   description: "",
   start: null,
-  end: null,
+  end: "2026-03-26",
   estimate: null,
   trackedMinutes: null,
 };
@@ -97,7 +97,7 @@ test.beforeEach(async ({ page }) => {
 
 async function revealPlanning(page: Page) {
   const fallback = page.getByRole("img", { name: "Illustration of the application loading" });
-  await expect(fallback.or(button(page, "New Project"))).toBeVisible();
+  await expect(fallback.or(button(page, "New"))).toBeVisible();
   // React throttles Suspense reveals for 300 ms after the fallback appears.
   await page.clock.runFor(300);
 }
@@ -108,7 +108,7 @@ async function warm(page: Page) {
   await page.clock.pauseAt(new Date(Date.now() + 60_000));
   await Promise.all([page.waitForRequest(me), page.goto("/")]);
   await revealPlanning(page);
-  await expect(button(page, "New Project")).toBeEnabled();
+  await expect(button(page, "New")).toBeEnabled();
   await expect.poll(() => snapshot(page)).toContain(project.title);
   await page.clock.resume();
 }
@@ -122,13 +122,19 @@ test("shows only a verified recent directory until the complete home refresh rep
   });
   await warm(page);
   await expect(button(page, task.title)).toBeVisible();
-  await button(page, "New Goal").click();
+  await button(page, "Add Goal").click();
   await page.getByLabel("Goal Name").fill("Private draft");
   const raw = await snapshot(page);
   expect(JSON.parse(raw ?? "").directory).toEqual({
     goals: [{ id: goal.id, title: goal.title, color: null }],
     projects: [
-      { id: project.id, title: project.title, goalId: goal.id, status: "open", archived: false },
+      {
+        id: project.id,
+        title: project.title,
+        goalId: goal.id,
+        status: "inProgress",
+        archived: false,
+      },
     ],
   });
   expect(raw).not.toMatch(/Private|Casey/);
@@ -163,14 +169,14 @@ test("shows only a verified recent directory until the complete home refresh rep
     await expect(page.locator("main").getByText(project.title)).toBeVisible();
     await expect(page.getByText("Private notes")).toHaveCount(0);
     await expect(button(page, task.title)).toHaveCount(0);
-    await expect(button(page, "New Project")).toBeDisabled();
-    await expect(button(page, "New Goal")).toBeDisabled();
+    await expect(button(page, "New")).toBeDisabled();
+    await expect(button(page, "Add Goal")).toBeDisabled();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     load.resolve();
     await expect(page.locator(".project-card").getByText("Porto")).toBeVisible();
     await expect(page.getByText(project.title)).toHaveCount(0);
     await expect(page.getByText("Private notes")).toBeVisible();
-    await expect(button(page, "New Project")).toBeEnabled();
+    await expect(button(page, "New")).toBeEnabled();
     await expect.poll(() => snapshot(page)).toContain("Porto");
     await page.clock.resume();
     expect(reads).toBe(2);
@@ -280,7 +286,7 @@ test("delayed identity cannot reclaim the directory after another tab changes ac
     stale.resolve();
     await response;
     directory.resolve();
-    await expect(button(page, "New Goal")).toBeEnabled();
+    await expect(button(page, "Add Goal")).toBeEnabled();
     await expect.poll(() => snapshot(page)).toContain(other);
     await expect(page.getByText(project.title)).toHaveCount(0);
     expect(await snapshot(page)).not.toContain(user.id);
@@ -302,7 +308,7 @@ for (const mode of ["denied", "blocked"]) {
       });
     }, mode);
     await page.goto("/");
-    await expect(button(page, "New Project")).toBeEnabled();
+    await expect(button(page, "New")).toBeEnabled();
     await expect(page.locator(".project-card").getByText(project.title)).toBeVisible();
   });
 }

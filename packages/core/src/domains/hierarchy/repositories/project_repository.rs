@@ -67,6 +67,15 @@ pub struct ProjectReader {
     pub write_tasks: bool,
 }
 
+/// Counts live top-level tasks. Overdue tasks are open and due before today in UTC.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProjectProgress {
+    pub id: Uuid,
+    pub done: u64,
+    pub total: u64,
+    pub overdue: u64,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProjectProgressSample {
     pub day: String,
@@ -144,6 +153,13 @@ pub trait ProjectRepository: Send + Sync {
         project: Uuid,
         excluded: bool,
     ) -> DomainResult<Option<bool>>;
+
+    /// Lists every live unarchived project in ID order, including empty projects.
+    async fn list_progress(
+        &self,
+        owner: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<ProjectProgress>>;
 
     /// Returns None for a missing project and an empty list when it has no observations.
     async fn progress_history(

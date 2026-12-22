@@ -5,7 +5,7 @@ import { type PlanningConnection, unauthorized } from "@web/planning/data";
 import { planningProjectUrl } from "@web/planning/view-path";
 import { Modal } from "@web/workspace/controls";
 import { goalUrl } from "@web/workspace/navigation";
-import { Search } from "lucide-react";
+import { Search, Sparkles } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -19,34 +19,13 @@ type Props = {
   owner: string;
   getConnection: () => PlanningConnection;
   openTask: (task: TaskDto) => void;
+  /** Absent while no AI provider is set up. */
+  ask?: (prompt: string) => void;
   close: () => void;
   expire: () => void;
 };
 
-export function PlanningSearch({
-  available,
-  open,
-  activate,
-  ...props
-}: Props & { available: boolean; open: boolean; activate: () => void }) {
-  return (
-    <>
-      <button
-        type="button"
-        className="icon-button"
-        aria-label="Search"
-        title="Search"
-        disabled={!available}
-        onClick={activate}
-      >
-        <Search size={18} aria-hidden />
-      </button>
-      {open && available && <SearchDialog {...props} />}
-    </>
-  );
-}
-
-function SearchDialog({ owner, getConnection, openTask, close, expire }: Props) {
+export function PlanningSearch({ owner, getConnection, openTask, ask, close, expire }: Props) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Results>();
   const [pending, setPending] = useState<Action>();
@@ -116,8 +95,35 @@ function SearchDialog({ owner, getConnection, openTask, close, expire }: Props) 
     );
   }
 
+  useEffect(() => {
+    if (!ask) return;
+    function shortcut(event: KeyboardEvent) {
+      if (event.key.toLowerCase() !== "j" || !(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      ask?.(query.trim());
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [ask, query]);
+
   return (
     <Modal title="Search" variant="palette" close={close}>
+      {ask && (
+        <fieldset className="segmented palette-tabs">
+          <legend className="sr-only">Search or ask</legend>
+          <button type="button" aria-pressed="true" onClick={() => input.current?.focus()}>
+            <Search size={14} aria-hidden /> Search
+          </button>
+          <button
+            type="button"
+            aria-keyshortcuts="Control+J"
+            aria-pressed="false"
+            onClick={() => ask(query.trim())}
+          >
+            <Sparkles size={14} aria-hidden /> Ask AI <kbd aria-hidden>Ctrl J</kbd>
+          </button>
+        </fieldset>
+      )}
       <form
         className="palette-input"
         onSubmit={(event) => {
