@@ -76,9 +76,7 @@ impl People {
     /// The active account with this username or verified email address.
     pub async fn find(&self, handle: &str) -> Result<Option<Uuid>, HttpError> {
         let account = self.0.find_user(handle).await?;
-        Ok(account
-            .filter(|user| !user.is_disabled() && !user.is_pending())
-            .map(|user| user.id.as_uuid()))
+        Ok(account.map(|user| user.id.as_uuid()))
     }
 
     /// Display names of accounts the caller may already see. A deleted account has none.

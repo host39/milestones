@@ -30,8 +30,9 @@ use milestones_database::repositories::{
     PgStatusUpdateRepository, PgTaskiesPull, PgViewRepository, PgWorkRepository,
 };
 use milestones_middleware::{
-    BrowserAuth, Connections, CorsOptions, People, browser_only_forward, browser_session, cors,
-    not_found, request_id, request_logger, security_headers,
+    BrowserAuth, Connections, CorsOptions, People, browser_only_forward, browser_session,
+    catch_panics, cors, method_not_allowed, not_found, request_id, request_logger,
+    security_headers,
 };
 use rsauth::RsAuth;
 use tokio::sync::watch;
@@ -153,6 +154,8 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     #[cfg(not(feature = "docs"))]
     drop(openapi);
 
+    let router = router.method_not_allowed_fallback(method_not_allowed);
+
     // Share the provider, rate limits and guarded handlers. Only native routes use CORS.
     let web = state.config.web_origin.clone().map(|origin| {
         router
@@ -200,6 +203,7 @@ pub async fn transport_security(mut response: Response) -> Response {
 
 fn logged(router: Router<AppState>) -> Router<AppState> {
     router
+        .layer(catch_panics())
         .layer(from_fn(request_logger))
         .layer(from_fn(request_id))
 }

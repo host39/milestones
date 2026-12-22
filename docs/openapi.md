@@ -40,7 +40,7 @@ An owner shares a goal or a project with other accounts on the same server. Shar
 | `viewer` | Read everything the editors read |
 
 - `GET /api/v1/goals/{goalId}/members` and `GET /api/v1/projects/{projectId}/members` list the owner and everyone who joined. Only the owner also sees the open invitations.
-- `POST` on the same path invites an account by username or by its verified email address. An unknown account answers `422` with `ACCOUNT_NOT_FOUND`. A goal or project holds up to 50 people.
+- `POST` on the same path invites an account by username or by its verified email address. An unknown account answers `422` with `ACCOUNT_NOT_FOUND`. An account can send 20 invitations in 10 minutes (`429`, `INVITE_RATE_LIMITED`), so nobody can try out usernames. A goal or project holds up to 50 people.
 - `PATCH .../members/{accountId}` changes a role and `DELETE` removes a person. Members can only delete their own membership.
 - `GET /api/v1/invitations` lists the invitations waiting for the signed-in account. An invitation gives no access until it is accepted.
 - `GET /api/v1/shared` lists the goals and projects shared with the account, with the owner and the role.

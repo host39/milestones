@@ -4,11 +4,15 @@
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use uuid::Uuid;
 
+use crate::domains::sharing::limit::InviteLimit;
 use crate::{DomainError, DomainResult};
+
+pub mod limit;
 
 /// Most people a goal or project can be shared with, open invitations included.
 pub const MAX_MEMBERS: usize = 50;
@@ -176,11 +180,15 @@ pub trait ShareRepository: Send + Sync {
 
 pub struct SharingService {
     shares: Arc<dyn ShareRepository>,
+    lookups: InviteLimit,
 }
 
 impl SharingService {
     pub fn new(shares: Arc<dyn ShareRepository>) -> Self {
-        Self { shares }
+        Self {
+            shares,
+            lookups: InviteLimit::default(),
+        }
     }
 
     /// The one decision about a goal or project. Without access it does not exist, and a role that
@@ -235,8 +243,13 @@ impl SharingService {
     }
 
     /// Checks that the caller may invite people. Call it before looking an account up, so only an
-    /// owner learns whether an account exists.
+    /// owner learns whether an account exists, and only a few times.
     pub async fn check_invite(&self, caller: Uuid, target: Shared) -> DomainResult<()> {
+        self.may_invite(caller, target).await?;
+        self.lookups.count(caller, Instant::now())
+    }
+
+    async fn may_invite(&self, caller: Uuid, target: Shared) -> DomainResult<()> {
         self.access(caller, target, Role::Owner).await.map(drop)
     }
 
@@ -246,7 +259,7 @@ impl SharingService {
         target: Shared,
         member: NewMember,
     ) -> DomainResult<()> {
-        self.check_invite(caller, target).await?;
+        self.may_invite(caller, target).await?;
         grantable(member.role)?;
         let length = member.invited_as.chars().count();
         if length == 0 || length > MAX_INVITED_AS {

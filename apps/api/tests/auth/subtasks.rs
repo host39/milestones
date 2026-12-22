@@ -85,12 +85,12 @@ async fn scope(owner: &Client<'_>, other: &Client<'_>, task: &str, sibling: &str
             StatusCode::NOT_FOUND,
             "ENTITY_NOT_FOUND",
         );
-        assert_eq!(
-            owner
+        failure(
+            &owner
                 .write("DELETE", &permalink, Some(FIRST), Value::Null)
-                .await
-                .status,
+                .await,
             StatusCode::METHOD_NOT_ALLOWED,
+            "METHOD_NOT_ALLOWED",
         );
     }
     unavailable(other, &format!("{task}/subtasks")).await;

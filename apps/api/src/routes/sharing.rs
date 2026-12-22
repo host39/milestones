@@ -180,7 +180,8 @@ macro_rules! member_routes {
                 (status = 403, description = "The caller is not the owner", body = ErrorResponse),
                 (status = 404, description = "Not found, or the caller is not in it", body = ErrorResponse),
                 (status = 412, description = "Signed-in account changed", body = ErrorResponse),
-                (status = 422, description = "ACCOUNT_NOT_FOUND, ALREADY_MEMBER or TOO_MANY_MEMBERS", body = ErrorResponse)
+                (status = 422, description = "ACCOUNT_NOT_FOUND, ALREADY_MEMBER or TOO_MANY_MEMBERS", body = ErrorResponse),
+                (status = 429, description = "INVITE_RATE_LIMITED: too many invitations in a short time", body = ErrorResponse)
             )
         )]
         async fn $invite(
