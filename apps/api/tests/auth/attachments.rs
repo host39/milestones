@@ -314,7 +314,7 @@ async fn interrupted_promotion(
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn stores_scoped_files_and_reconciles_deletions(pool: DbPool) {
     let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
-    migrate::run(&pool).await.expect("migrated");
+    migrate::prepare(&pool, true).await.expect("migrated");
     let storage = Arc::new(
         LocalAttachments::open(&root, pool.clone())
             .await
@@ -449,7 +449,7 @@ async fn stores_scoped_files_and_reconciles_deletions(pool: DbPool) {
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn refuses_a_different_database_and_retains_unknown_published_files(pool: DbPool) {
     let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
-    migrate::run(&pool).await.expect("first baseline");
+    migrate::prepare(&pool, true).await.expect("first baseline");
     let storage = LocalAttachments::open(&root, pool.clone())
         .await
         .expect("bind first installation");
@@ -466,7 +466,9 @@ async fn refuses_a_different_database_and_retains_unknown_published_files(pool: 
         .undo(&pool, 0)
         .await
         .expect("undo test baseline");
-    migrate::run(&pool).await.expect("second baseline");
+    migrate::prepare(&pool, true)
+        .await
+        .expect("second baseline");
     assert!(storage.reconcile().await.is_err());
     drop(storage);
     assert!(LocalAttachments::open(&root, pool).await.is_err());

@@ -152,7 +152,9 @@ async fn replica(pool: &DbPool, config: &AuthConfig, fakes: &Fakes) -> Router {
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn postgres_shares_subject_and_single_use_exchange_across_replicas(pool: DbPool) {
     const PATH: &str = "/api/auth/oidc/session";
-    migrate::run(&pool).await.expect("migrate database");
+    migrate::prepare(&pool, true)
+        .await
+        .expect("migrate database");
     let setup = RandomTokens.issue().0;
     let key = RandomTokens.issue().0;
     let config = AuthConfig::builder()

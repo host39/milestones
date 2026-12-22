@@ -321,7 +321,7 @@ mod tests {
     async fn failed_unlinks_do_not_block_later_retirements(
         pool: sqlx::PgPool,
     ) -> Result<(), BoxError> {
-        milestones_database::operations::migrate::run(&pool).await?;
+        milestones_database::operations::migrate::prepare(&pool, true).await?;
         let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
         let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
         let exporter = Exporter::new(storage, pool.clone());

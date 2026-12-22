@@ -25,7 +25,7 @@ async fn reclaim(jobs: &PgJobRepository) -> Result<JobClaim, BoxError> {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn retry_and_schedule_survive_restart(pool: PgPool) -> Result<(), BoxError> {
-    migrate::run(&pool).await?;
+    migrate::prepare(&pool, true).await?;
     let jobs = PgJobRepository::new(pool.clone());
     jobs.register(JOB).await?;
     for (count, delay) in [(1, 60), (2, 120)] {
@@ -62,7 +62,7 @@ async fn spacing(pool: &PgPool) -> sqlx::Result<i32> {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn concurrent_workers_cancel_and_fence(pool: PgPool) -> Result<(), BoxError> {
-    migrate::run(&pool).await?;
+    migrate::prepare(&pool, true).await?;
     let jobs = PgJobRepository::new(pool.clone());
     jobs.register(JOB).await?;
     let (a, b) = tokio::try_join!(jobs.claim(JOB), jobs.claim(JOB))?;

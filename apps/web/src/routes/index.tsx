@@ -3,6 +3,7 @@ import { androidOidcCallback, oidcCallback, oidcStart } from "@web/auth/oidc-pat
 import { Session } from "@web/auth/session";
 import { UpdateNotice } from "@web/pwa/update-notice";
 import NotFoundPage from "@web/routes/not-found/page";
+import path from "@web/routes/path";
 import { lazy } from "react";
 import { Route, Routes } from "react-router-dom";
 
@@ -17,10 +18,10 @@ export function AppRouter() {
   // A connected Linux app loads the trusted HTTPS deployment and uses its same-origin session.
   const hosted = globalThis.location?.protocol === "https:";
   const native = (globalThis as { isTauri?: boolean }).isTauri === true;
-  const path = globalThis.location?.pathname;
-  if (!native && path === androidOidcCallback) return <AndroidOidcCallback />;
-  if (!native && (path === oidcStart || path === oidcCallback)) {
-    return <OidcPage callback={path === oidcCallback} />;
+  const current = globalThis.location?.pathname;
+  if (!native && current === androidOidcCallback) return <AndroidOidcCallback />;
+  if (!native && (current === oidcStart || current === oidcCallback)) {
+    return <OidcPage callback={current === oidcCallback} />;
   }
   if (hosted || !native) {
     return (
@@ -34,13 +35,13 @@ export function AppRouter() {
   if ("__TAURI__" in globalThis) return <Android />;
   return (
     <Routes>
-      <Route path="/" element={<WorkspacePage />} />
+      <Route path={path.home} element={<WorkspacePage />} />
       <Route path="/goals" element={<WorkspacePage />} />
       <Route path="/goals/:goalId" element={<WorkspacePage />} />
       <Route path="/projects/:projectId/:viewId" element={<WorkspacePage />} />
       <Route path="/tasks/:taskId" element={<WorkspacePage />} />
       <Route path="/selection" element={<WorkspacePage />} />
-      <Route path="*" element={<NotFoundPage />} />
+      <Route path={path.notFound} element={<NotFoundPage />} />
     </Routes>
   );
 }

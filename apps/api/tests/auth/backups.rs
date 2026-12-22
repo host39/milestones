@@ -310,7 +310,7 @@ fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> {
-    migrate::run(&pool).await?;
+    migrate::prepare(&pool, true).await?;
     let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
     let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
     let (router, user, admin) = crate::resources::sessions_with_config(
@@ -589,7 +589,7 @@ async fn retire(
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn one_database_rejects_a_second_writable_root(pool: DbPool) -> Result<(), BoxError> {
-    migrate::run(&pool).await?;
+    migrate::prepare(&pool, true).await?;
     let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
     let other = std::env::temp_dir().join(Uuid::now_v7().to_string());
     let original = LocalAttachments::open(&root, pool.clone()).await?;
@@ -892,7 +892,7 @@ async fn disappearing_project(
 async fn selected_archive_survives_reclaim_and_omits_attachment_data(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    migrate::run(&pool).await?;
+    migrate::prepare(&pool, true).await?;
     let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
     let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
     let (router, user, admin) =

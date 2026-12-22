@@ -734,7 +734,7 @@ async fn check_attachment_rollback(
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn only_full_backups_restore_goal_files(pool: DbPool) -> Result<(), BoxError> {
-    migrate::run(&pool).await?;
+    migrate::prepare(&pool, true).await?;
     let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
     let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
     let (router, user, admin) =
@@ -793,7 +793,7 @@ async fn only_full_backups_restore_goal_files(pool: DbPool) -> Result<(), BoxErr
 async fn merge_preserves_records_relations_history_and_search(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    migrate::run(&pool).await?;
+    migrate::prepare(&pool, true).await?;
     let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
     let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
     let (router, user, admin) =
@@ -1081,7 +1081,7 @@ fn assert_reexported_roadmap(rows: &Value) {
 async fn files_follow_only_committed_keys_on_download_export_and_delete(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    migrate::run(&pool).await?;
+    migrate::prepare(&pool, true).await?;
     let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
     let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
     let (router, user, admin) =
@@ -1180,7 +1180,7 @@ async fn files_follow_only_committed_keys_on_download_export_and_delete(
 async fn uploads_and_both_merge_formats_share_the_live_owner_quota(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    migrate::run(&pool).await?;
+    migrate::prepare(&pool, true).await?;
     let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
     let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
     let mut config = crate::config();

@@ -11,7 +11,7 @@ use uuid::Uuid;
 pub type TestResult = Result<(), BoxError>;
 
 pub async fn administrator(pool: &PgPool) -> Result<(RsAuth, Principal), BoxError> {
-    migrate::run(pool).await?;
+    migrate::prepare(pool, true).await?;
     let setup = RandomTokens.issue().0;
     let encryption_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()

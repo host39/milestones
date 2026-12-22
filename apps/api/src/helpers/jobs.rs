@@ -166,7 +166,7 @@ mod tests {
     #[sqlx::test(migrations = false)]
     #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
     async fn server_runs_purge_then_stops(pool: DbPool) -> Result<(), BoxError> {
-        migrate::run(&pool).await?;
+        migrate::prepare(&pool, true).await?;
         let auth = RsAuth::builder()
             .ports(Fakes::new().ports())
             .config(

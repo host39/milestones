@@ -5,8 +5,8 @@ use axum::http::{HeaderMap, StatusCode};
 use jiff::{Timestamp, civil::Date};
 use milestones_contracts::TaskTargetDto;
 use milestones_core::{
-    DEFAULT_PAGE_OFFSET, DEFAULT_PAGE_SIZE, DomainError, DomainResult, Edit, PaginationOptions,
-    TaskFilter, ViewFilter, WorkParent, WorkScope,
+    DEFAULT_PAGE_SIZE, DomainError, DomainResult, Edit, PaginationOptions, TaskFilter, ViewFilter,
+    WorkParent, WorkScope,
 };
 use milestones_middleware::HttpError;
 use serde::Deserialize;
@@ -20,7 +20,7 @@ pub struct Page {
     #[param(default = json!(DEFAULT_PAGE_SIZE), minimum = 1, maximum = 100)]
     pub limit: Option<u32>,
     #[param(
-        default = json!(DEFAULT_PAGE_OFFSET),
+        default = json!(0),
         format = Int64,
         minimum = 0,
         maximum = 4_294_967_295u32

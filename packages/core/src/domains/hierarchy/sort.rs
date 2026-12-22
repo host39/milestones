@@ -1,6 +1,6 @@
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-use crate::{DomainError, DomainResult, SortOptions};
+use crate::{DomainError, DomainResult};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TaskSortField {
@@ -11,7 +11,18 @@ pub enum TaskSortField {
     Due,
 }
 
-pub type TaskSort = SortOptions<TaskSortField>;
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SortDirection {
+    #[default]
+    Asc,
+    Desc,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TaskSort {
+    pub field: TaskSortField,
+    pub direction: SortDirection,
+}
 
 /// The empty list restores the view's manual ranks.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

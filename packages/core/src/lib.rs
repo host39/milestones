@@ -30,20 +30,19 @@ pub use crate::domains::hierarchy::{
     ProjectProgressSample, ProjectReader, ProjectRepository, ProjectScope, ProjectService,
     ProjectStatus, ProjectView, Record, RoadmapEdit, RoadmapTask, Schedule, SearchHit, SearchQuery,
     SearchRepository, SearchService, SearchTarget, SharedProject, SharedTask, SharedTaskChange,
-    SharedTaskEdit, Subtask, TableGrouping, Task, TaskAssignment, TaskBatch, TaskComment,
-    TaskComparison, TaskDateField, TaskDateTest, TaskDetails, TaskFilter, TaskFilterClause,
-    TaskFilterError, TaskFilterPredicate, TaskIteration, TaskMove, TaskNameTest, TaskPositions,
-    TaskSort, TaskSortField, TaskStatus, TaskValues, VersionedSharedTask, ViewAggregates,
-    ViewChange, ViewFilter, ViewLayout, ViewPatch, ViewRepository, ViewService, ViewSort,
-    ViewValues, WeightedProgress, WipLane, WipLimit, WorkFields, WorkHeader, WorkParent, WorkPatch,
-    WorkRepository, WorkScope, WorkService, search_words, title_key, validate_label_links,
+    SharedTaskEdit, SortDirection, Subtask, TableGrouping, Task, TaskAssignment, TaskBatch,
+    TaskComment, TaskComparison, TaskDateField, TaskDateTest, TaskDetails, TaskFilter,
+    TaskFilterClause, TaskFilterError, TaskFilterPredicate, TaskIteration, TaskMove, TaskNameTest,
+    TaskPositions, TaskSort, TaskSortField, TaskStatus, TaskValues, VersionedSharedTask,
+    ViewAggregates, ViewChange, ViewFilter, ViewLayout, ViewPatch, ViewRepository, ViewService,
+    ViewSort, ViewValues, WeightedProgress, WipLane, WipLimit, WorkFields, WorkHeader, WorkParent,
+    WorkPatch, WorkRepository, WorkScope, WorkService, search_words, title_key,
+    validate_label_links,
 };
 // Ports (interfaces implemented by adapters in other crates)
 pub use crate::domains::hierarchy::ChangeRepository;
 pub use crate::ports::logger::LogLevel;
 // Shared errors and types
-pub use crate::shared::constants::{DEFAULT_PAGE_OFFSET, DEFAULT_PAGE_SIZE};
+pub use crate::shared::constants::DEFAULT_PAGE_SIZE;
 pub use crate::shared::errors::{BoxError, Context, DomainError, DomainResult};
-pub use crate::shared::types::{
-    Environment, PaginatedResult, PaginationOptions, SortDirection, SortOptions,
-};
+pub use crate::shared::types::{Environment, PaginatedResult, PaginationOptions};

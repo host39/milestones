@@ -15,7 +15,7 @@ fn options(allow_localhost: bool, allowed: &[&str]) -> CorsOptions {
         allow_localhost,
         allowed_origins: allowed
             .iter()
-            .map(|entry| entry.parse().expect("valid CORS rule"))
+            .map(|entry| origin(entry).expect("valid CORS rule"))
             .collect(),
     }
 }
@@ -41,17 +41,17 @@ fn rejects_noncanonical_and_ambiguous_rules() {
         "example.org:8443",
         ".127.0.0.1",
     ] {
-        assert!(entry.parse::<CorsOrigin>().is_err(), "{entry}");
+        assert_eq!(origin(entry), None, "{entry}");
     }
 }
 
 #[test]
 fn matches_canonical_origins_without_widening_exact_rules() {
     let rules = options(false, &["https://app.example.org:8443", "https://[::1]"]);
-    for origin in ["https://app.example.org:8443", "https://[::1]"] {
-        assert!(is_allowed(origin, &rules));
+    for value in ["https://app.example.org:8443", "https://[::1]"] {
+        assert!(is_allowed(value, &rules));
     }
-    for origin in [
+    for value in [
         "https://sibling.example.org:8443",
         "https://app.example.org",
         "https://app.example.org:8444",
@@ -64,15 +64,15 @@ fn matches_canonical_origins_without_widening_exact_rules() {
         "https://user@app.example.org:8443",
         "null",
     ] {
-        assert!(!is_allowed(origin, &rules), "{origin}");
+        assert!(!is_allowed(value, &rules), "{value}");
     }
 }
 
 #[test]
 fn permits_only_local_http_and_explicit_native_origins() {
-    for origin in ["http://localhost:4000", "http://127.0.0.1:8443"] {
-        assert!(is_allowed(origin, &options(true, &[])));
-        assert!(!is_allowed(origin, &options(false, &[])));
+    for value in ["http://localhost:4000", "http://127.0.0.1:8443"] {
+        assert!(is_allowed(value, &options(true, &[])));
+        assert!(!is_allowed(value, &options(false, &[])));
     }
     let rules = options(
         false,
@@ -82,14 +82,14 @@ fn permits_only_local_http_and_explicit_native_origins() {
             "http://tauri.localhost",
         ],
     );
-    for origin in [
+    for value in [
         "https://api.example.com",
         "tauri://localhost",
         "http://tauri.localhost",
     ] {
-        assert!(is_allowed(origin, &rules));
+        assert!(is_allowed(value, &rules));
     }
-    for origin in [
+    for value in [
         "https://example.org",
         "https://app.example.org",
         "http://api.example.com:8443",
@@ -100,7 +100,7 @@ fn permits_only_local_http_and_explicit_native_origins() {
         "https://api.example.com/path",
         "https://local@api.example.com",
     ] {
-        assert!(!is_allowed(origin, &rules), "{origin}");
+        assert!(!is_allowed(value, &rules), "{value}");
     }
 }
 

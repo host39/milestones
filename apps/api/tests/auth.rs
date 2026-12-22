@@ -347,7 +347,9 @@ async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
         .build()
         .await;
     assert!(matches!(unmigrated, Err(BuildError::SchemaOutdated { .. })));
-    migrate::run(&pool).await.expect("migrate database");
+    migrate::prepare(&pool, true)
+        .await
+        .expect("migrate database");
     let auth = RsAuth::builder()
         .pool(pool.clone())
         .config(config)

@@ -12,11 +12,6 @@ pub fn create_pool(config: &DbConfig) -> DbPool {
     pool_options(config).connect_lazy_with(connect_options(config))
 }
 
-/// Closes every connection and waits for in-flight queries.
-pub async fn close(pool: &DbPool) {
-    pool.close().await;
-}
-
 /// `true` when the database answers `SELECT 1` in time.
 pub async fn ping(pool: &DbPool) -> bool {
     let query = sqlx::query("SELECT 1").execute(pool);

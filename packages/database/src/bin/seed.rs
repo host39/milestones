@@ -73,8 +73,8 @@ async fn run(env: &Env, folder: &str) -> Result<(), BoxError> {
             return Ok(());
         }
 
-        let applied = seed::apply(&pool, &paths).await?;
-        tracing::info!(folder, files = applied.len(), "database.seed.completed");
+        seed::apply(&pool, &paths).await?;
+        tracing::info!(folder, files = paths.len(), "database.seed.completed");
         Ok::<(), BoxError>(())
     }
     .await;

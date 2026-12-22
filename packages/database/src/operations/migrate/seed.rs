@@ -67,8 +67,8 @@ pub async fn populated(pool: &DbPool, query: &str) -> Result<bool, SeedError> {
         .map_err(SeedError::SkipQuery)
 }
 
-/// Applies each file in order and returns the paths applied.
-pub async fn apply(pool: &DbPool, paths: &[PathBuf]) -> Result<Vec<PathBuf>, SeedError> {
+/// Applies each file in order.
+pub async fn apply(pool: &DbPool, paths: &[PathBuf]) -> Result<(), SeedError> {
     for path in paths {
         let sql = std::fs::read_to_string(path).map_err(|source| SeedError::Read {
             path: path.clone(),
@@ -83,7 +83,7 @@ pub async fn apply(pool: &DbPool, paths: &[PathBuf]) -> Result<Vec<PathBuf>, See
             })?;
         tracing::info!(path = %path.display(), "database.seed.applied");
     }
-    Ok(paths.to_vec())
+    Ok(())
 }
 
 #[cfg(test)]
