@@ -24,6 +24,7 @@ pub mod job;
 pub mod label;
 pub mod link;
 pub mod mcp;
+pub mod notification;
 pub mod object;
 pub mod progress;
 pub mod project;
@@ -31,6 +32,7 @@ pub mod project_field;
 pub mod provider;
 pub mod search;
 pub mod sharing;
+pub mod status_update;
 pub mod task;
 pub mod view;
 
@@ -59,6 +61,9 @@ pub use crate::label::{
 };
 pub use crate::link::{AppLinkDto, LinkAppDto};
 pub use crate::mcp::{McpActionDto, McpOutcomeDto, McpSettingsDto};
+pub use crate::notification::{
+    MarkNotificationRequest, NotificationDto, NotificationKindDto, NotificationSettingsDto,
+};
 pub use crate::progress::{
     ProgressDto, ProjectCountsDto, ProjectProgressDto, ProjectProgressSampleDto,
     WeightedProgressDto,
@@ -80,6 +85,7 @@ pub use crate::sharing::{
     InvitationDto, InviteMemberRequest, MemberDto, MemberRoleRequest, RoleDto, SetAssigneesRequest,
     SharedDto, SharedGoalDto, SharedKindDto, SharedProjectDto,
 };
+pub use crate::status_update::{SaveStatusUpdateRequest, StatusUpdateDto, UpdateStateDto};
 pub use crate::task::{
     CreateTaskRequest, PatchTaskRequest, PatchTasksRequest, PriorityDto, TaskDto, TaskStatusDto,
     TaskTargetDto,

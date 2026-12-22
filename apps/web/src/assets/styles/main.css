@@ -74,6 +74,7 @@ kbd { font: inherit; font-size: 0.68rem; padding: 0.12rem 0.32rem; white-space: 
 .tree-more { color: var(--ms-muted); font-size: 0.75rem; }
 .sidebar-nav { flex: 1; min-height: 0; overflow-y: auto; }
 .sidebar-nav > .tree-link { margin-bottom: 0.45rem; }
+.tree-link .count { margin-inline-start: auto; }
 .goal-picker { width: min(28rem, calc(100vw - 2rem)); }
 .goal-picker .tree { padding: 0.6rem; }
 .picker-actions { position: sticky; bottom: 0; display: flex; justify-content: flex-end; gap: 0.5rem; padding: 0.7rem 0.88rem; background: var(--ms-surface); border-top: 1px solid var(--ms-line); }
@@ -158,7 +159,7 @@ kbd { font: inherit; font-size: 0.68rem; padding: 0.12rem 0.32rem; white-space: 
 .assignees .avatar + .avatar { margin-inline-start: -0.1rem; }
 .task-editor .assignee-picker label { display: flex; align-items: center; gap: 0.45rem; }
 .task-thread, .comment-list { display: grid; gap: 0.65rem; }
-.comment-list li { border-block-end: 1px solid var(--ms-line); padding-block-end: 0.6rem; }
+.comment-list > li { border-block-end: 1px solid var(--ms-line); padding-block-end: 0.6rem; }
 .comment-list header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem; }
 .comment-list time { font-size: 0.75rem; color: var(--ms-muted); }
 .comment-list p { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -184,6 +185,21 @@ kbd { font: inherit; font-size: 0.68rem; padding: 0.12rem 0.32rem; white-space: 
 .saved-table-group { border: 1px solid var(--ms-line); background: var(--ms-surface); border-radius: 8px; overflow: hidden; }
 .table-group summary { display: flex; align-items: center; gap: 0.38rem; font-size: 0.79rem; padding: 0.53rem 0.65rem; background: var(--ms-canvas); list-style: none; }
 .table-group:not([open]) summary svg { transform: rotate(-90deg); }
+.inbox-list { display: grid; gap: 0.65rem; }
+.inbox-list li { display: flex; align-items: center; gap: 0.5rem; border-block-end: 1px solid var(--ms-line); padding-block-end: 0.6rem; }
+.inbox-list li > span { display: grid; flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 0.81rem; }
+.inbox-list a, .comment-list a { color: var(--ms-accent); text-decoration: underline; }
+.inbox-list small { color: var(--ms-muted); }
+.inbox-list [data-unread="true"] a { font-weight: 650; }
+.mention-field { display: grid; gap: 0.3rem; }
+.mention-options { display: flex; flex-wrap: wrap; gap: 0.35rem; border: 0; padding: 0; }
+.update-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr)); gap: 0.6rem; }
+.update-form :is(input, select) { width: 100%; }
+.update-form :is(.update-text, .form-actions, p) { grid-column: 1 / -1; }
+.update-actions { margin-inline-start: auto; }
+.update-note { overflow-wrap: anywhere; font-size: 0.81rem; }
+.update-note :is(ul, ol) { padding-inline-start: 1.2rem; list-style: revert; }
+.update-note > * + * { margin-top: 0.4rem; }
 .count { font-size: 0.68rem; color: var(--muted-on-tint); padding: 0.1rem 0.35rem; background: var(--pill); border-radius: 999px; }
 .table-scroll { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; text-align: left; font-size: 0.79rem; }
@@ -375,7 +391,7 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
   .home-header h1, .project-header h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .home-header .control { font-size: 0.7rem; padding-inline: 0.32rem; }
   .home-header .control svg { display: none; }
-  .home-header .primary, .project-header :is(.primary, .header-actions .primary) { position: fixed; bottom: calc(4.78rem + var(--safe-bottom)); right: 0.85rem; z-index: 6; border-radius: 13px; box-shadow: var(--shadow); }
+  :is(.home-header, .project-header) .primary:not(dialog *) { position: fixed; bottom: calc(4.78rem + var(--safe-bottom)); right: 0.85rem; z-index: 6; border-radius: 13px; box-shadow: var(--shadow); }
   .new-menu { position: fixed; top: auto; bottom: calc(8rem + var(--safe-bottom)); right: 0.85rem; z-index: 7; }
   .mobile-nav { position: fixed; z-index: 7; bottom: 0; left: 0; right: 0; background: var(--ms-surface); border-top: 1px solid var(--ms-line); padding-bottom: var(--safe-bottom); display: grid; grid-template-columns: repeat(3, 1fr); }
   .mobile-nav :is(a, button) { display: grid; gap: 0.15rem; justify-items: center; align-content: center; font-size: 0.68rem; min-height: 3.8rem; }

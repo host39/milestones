@@ -38,7 +38,7 @@ export function GoalCards({
   data,
 }: {
   data: {
-    goals: { id: string; title: string; description: string; color?: string }[];
+    goals: { id: string; title: string; description: string; color?: string; state?: ReactNode }[];
     projects: Pick<Project, "status" | "goal">[];
   };
 }) {
@@ -62,6 +62,7 @@ export function GoalCards({
               <Goal size={17} />
             </span>
             <strong>{goal.title}</strong>
+            {goal.state}
           </span>
           <small>{goal.description}</small>
           <GoalCounts projects={groups.get(goal.id) ?? []} />

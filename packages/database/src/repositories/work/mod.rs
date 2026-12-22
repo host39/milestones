@@ -27,6 +27,7 @@ use crate::repositories::activity::{ActivityReader, CASCADE, activity_error};
 use crate::repositories::attachments::AttachmentCascade;
 use crate::repositories::dependencies::DependencyCascade;
 use crate::repositories::labels::LabelCascade;
+use crate::repositories::notifications::Notice;
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::{HeaderRow, stale, validate_create, validate_save};
 use crate::repositories::search::SearchWriter;
@@ -56,6 +57,16 @@ fn kind(parent: WorkParent) -> &'static str {
     match parent {
         WorkParent::Project(_) => "task",
         WorkParent::Task { .. } => "subtask",
+    }
+}
+
+fn notice(parent: WorkParent, edit: Edit, item: &WorkHeader) -> Notice {
+    Notice {
+        actor: edit.actor,
+        owner: edit.owner,
+        project: parent.project_id(),
+        work: item.id(),
+        at: edit.at,
     }
 }
 
@@ -265,6 +276,9 @@ impl PgWorkRepository {
             .map_err(activity_error)?;
         Self::advance(tx, parent, next, parent_edit.actor, source).await?;
         tx.index_work(parent, item).await?;
+        notice(parent, parent_edit, item)
+            .mention(tx, &item.fields().details.description, "")
+            .await?;
         Ok(())
     }
 
@@ -399,6 +413,20 @@ impl PgWorkRepository {
         .await
         .map_err(write_error)?
         .ok_or_else(|| DomainError::not_found("Work item", edit.id.to_string()))?;
+        let description = &item.fields().details.description;
+        if !record.is_deleted() && description.contains('@') {
+            let previous = sqlx::query_scalar::<_, String>(
+                "SELECT description FROM work_items WHERE owner_id = $1 AND id = $2",
+            )
+            .bind(edit.owner)
+            .bind(edit.id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(write_error)?;
+            notice(parent, edit, item)
+                .mention(tx, description, &previous)
+                .await?;
+        }
         Self::write_item(tx, parent, edit, item, source).await?;
         if record.is_deleted() || parse_status(&previous)?.changes_progress(item.status()) {
             let next = parent.advance(parent_row.record()?, edit)?;

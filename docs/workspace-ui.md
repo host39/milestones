@@ -51,8 +51,9 @@ To see the signed-in screens during development, start the API with `WEB_ORIGIN=
 
 | Screen | What It Holds |
 | --- | --- |
-| Sidebar | Search, Home and the tree of goals and projects. Ticking goals or projects shows them together |
+| Sidebar | Search, Home, Inbox and the tree of goals and projects. Ticking goals or projects shows them together |
 | Home | Goals, Tasks Due and Projects. Each section keeps its own range, and Customize Home changes the order. Assigned to Me narrows Tasks Due in a shared workspace |
+| Inbox | Invitations, assignments, mentions and comments, each read or unread, and which kinds to hear about. Shows once there is something to tell |
 | Goal | Project counts and its projects as a board, table or roadmap. Edit Goal changes or deletes it |
 | Project | Progress, dates and health, then its saved views. The Display menu holds grouping, slicing, summary, columns, Edit View and Project Fields |
 | Selection | The projects of the ticked goals, or the tasks of everything ticked. Shared tasks can be narrowed to one person, and People shows what each person works on |
@@ -60,7 +61,9 @@ To see the signed-in screens during development, start the API with `WEB_ORIGIN=
 | Search | Goals, projects and tasks. Its Ask AI tab continues in the right panel, and shows only when a provider is set up |
 | Settings | Appearance, account, backups and [Connected AI Apps](./mcp.md) |
 
-A shared goal or project links to its People layout as Workload. Planned Work spreads each estimate evenly over the days a task has left and over the people on it. Overdue work counts for this week, and the estimate of a task stands for its subtasks too. Nothing about people shows until someone joined.
+A shared goal or project links to its People layout as Workload. Planned Work spreads each estimate evenly over the days a task has left and over the people on it. Overdue work counts for this week, and the estimate of a task stands for its subtasks too. Nothing about people shows until someone joined. Then typing `@` in a comment or description suggests people, and a mention in a comment links to that person's work. Mute a project in its People dialog.
+
+Updates on a goal or project holds its status updates. The state of the newest one replaces the health computed from the dates in the header, cards and tables.
 
 The browser stores the Home choices and the appearance on the device.
 

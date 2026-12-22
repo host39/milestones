@@ -8,6 +8,8 @@ import {
   type SharedItem,
 } from "@web/api/sharing";
 import { ConnectionStatus, type PlanningWriteAccess } from "@web/planning/connection";
+import { MuteProject } from "@web/planning/inbox";
+import { isShared } from "@web/planning/people";
 import { SectionStatus, useSection } from "@web/planning/task-section";
 import { Modal } from "@web/workspace/controls";
 import { UserMinus, Users } from "lucide-react";
@@ -133,6 +135,9 @@ function People({ item, role, owner, access, expire, left }: Props) {
           ? "Everyone here sees every project in this goal, with its tasks, files and comments."
           : "Everyone here sees the project with its tasks, files and comments."}
       </p>
+      {kind === "project" && isShared(data) && (
+        <MuteProject project={id} owner={owner} expire={expire} />
+      )}
       {!owns && you && !you.inherited && (
         <button
           type="button"

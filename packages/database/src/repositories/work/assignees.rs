@@ -1,8 +1,9 @@
-use milestones_core::{DomainError, DomainResult, Edit, WorkHeader, WorkParent};
+use milestones_core::{DomainError, DomainResult, Edit, NotificationKind, WorkHeader, WorkParent};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::activity::activity_error;
+use crate::repositories::notifications::Notice;
 use crate::repositories::record::{stale, validate_save};
 use crate::repositories::work::{PgWorkRepository, WorkRow, kind, sql};
 
@@ -54,6 +55,11 @@ impl PgWorkRepository {
             .ok_or_else(|| DomainError::not_found("Work item", edit.id.to_string()))?;
         let mut item = WorkHeader::try_from(row)?;
         require_access(&mut tx, edit.owner, project, assignees).await?;
+        let added: Vec<Uuid> = assignees
+            .iter()
+            .copied()
+            .filter(|account| !item.assignees().contains(account))
+            .collect();
         item.assign(edit, assignees.to_vec())?;
         let record = item.record();
         if record.revision() == edit.expected_revision {
@@ -107,6 +113,15 @@ impl PgWorkRepository {
             .execute(&mut *tx)
             .await
             .map_err(activity_error)?;
+        Notice {
+            actor: edit.actor,
+            owner: edit.owner,
+            project,
+            work: edit.id,
+            at: edit.at,
+        }
+        .tell(&mut tx, NotificationKind::Assigned, &added)
+        .await?;
         tx.commit().await.map_err(failed)?;
         Ok(item)
     }

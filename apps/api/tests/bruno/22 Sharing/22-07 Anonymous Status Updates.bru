@@ -1,0 +1,28 @@
+meta {
+  name: 22-07 Anonymous Status Updates
+  type: http
+  seq: 8
+}
+
+get {
+  url: {{baseUrl}}/api/v1/status-updates
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-status-updates
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-status-updates
+}
+
+docs {
+  **Endpoint:** GET /api/v1/status-updates
+
+  **This test verifies:** The route needs a signed-in account.
+}

@@ -38,9 +38,15 @@ pub use crate::domains::hierarchy::{
     WorkPatch, WorkRepository, WorkScope, WorkService, search_words, title_key,
     validate_label_links,
 };
+pub use crate::domains::notifications::{
+    Notification, NotificationKind, NotificationRepository, NotificationSettings,
+};
 pub use crate::domains::sharing::{
     Access, Invitation, MAX_INVITED_AS, MAX_MEMBERS, Member, NewMember, Role, ShareRepository,
     Shared, SharedItem, SharingService,
+};
+pub use crate::domains::status_updates::{
+    StatusUpdate, StatusUpdateFields, StatusUpdateRepository, StatusUpdateService, UpdateState,
 };
 // Ports (interfaces implemented by adapters in other crates)
 pub use crate::domains::hierarchy::ChangeRepository;
@@ -48,4 +54,5 @@ pub use crate::ports::logger::LogLevel;
 // Shared errors and types
 pub use crate::shared::constants::DEFAULT_PAGE_SIZE;
 pub use crate::shared::errors::{BoxError, Context, DomainError, DomainResult};
+pub use crate::shared::text::mentions;
 pub use crate::shared::types::{Environment, PaginatedResult, PaginationOptions};
