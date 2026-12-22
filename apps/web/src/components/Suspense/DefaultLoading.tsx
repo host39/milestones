@@ -1,33 +1,30 @@
-import loadingIllustration from "@web/assets/images/loading.svg";
-import { CenteredPage } from "@web/components/Layout/CenteredPage";
-import type { FC } from "react";
 import "@web/components/Suspense/loading.css";
 
-export const DefaultLoading: FC = () => {
+const MILESTONES = [12, 44, 76, 108];
+
+/** A plan moves along its line and reaches one milestone after the other. */
+export function DefaultLoading({ label = "Opening Milestones" }: { label?: string }) {
   return (
-    <CenteredPage innerClassName="flex flex-col items-center">
-      <img
-        src={loadingIllustration}
-        alt="Illustration of the application loading"
-        className="mx-auto mb-6 h-96 w-auto"
-      />
-      <div className="flex items-center gap-2 text-sm font-medium uppercase tracking-[0.2em] text-slate-400">
-        <span className="flex items-center gap-1">
-          <span>Loading</span>
-          <span
-            className="block h-2 w-2 rounded-full bg-blue-500 animate-dotFlash"
-            style={{ animationDelay: "0s" }}
-          />
-          <span
-            className="block h-2 w-2 rounded-full bg-blue-500 animate-dotFlash"
-            style={{ animationDelay: "0.2s" }}
-          />
-          <span
-            className="block h-2 w-2 rounded-full bg-blue-500 animate-dotFlash"
-            style={{ animationDelay: "0.4s" }}
-          />
-        </span>
-      </div>
-    </CenteredPage>
+    <div role="status" className="app-loading">
+      <svg aria-hidden="true" className="app-loading-art" viewBox="0 0 120 80">
+        <path className="art-track" d="M12 40H108" />
+        <path className="art-draw" pathLength={1} d="M12 40H108" />
+        {MILESTONES.map((x, index) => (
+          <g key={x} transform={`translate(${x} 40) rotate(45)`}>
+            <rect className="art-panel" x={-7} y={-7} width={14} height={14} rx={3} />
+            <rect
+              className="art-accent art-on"
+              x={-8}
+              y={-8}
+              width={16}
+              height={16}
+              rx={3}
+              style={{ animationDelay: `${index * 0.48}s` }}
+            />
+          </g>
+        ))}
+      </svg>
+      {label}
+    </div>
   );
-};
+}

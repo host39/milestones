@@ -10,7 +10,6 @@ Use these keywords with `pnpm exec undraw-cli list "<keyword>" --json`. Pick the
 | Server / 5xx error | `server down`, `server error` | `server-down.svg` | No |
 | Network / load failure | `connection lost`, `no signal`, `offline` | `connection-lost.svg` | No |
 | Generic warning / app error | `warning`, `alert`, `something went wrong` | `generic-error.svg` | Yes |
-| Loading / in progress | `loading`, `progress` | `loading.svg` | Yes |
 | Empty list / no data | `empty`, `void`, `no data`, `nothing here` | `empty.svg` | No |
 | No items of a type | feature-specific (e.g. `credit card`) | `<feature>-empty.svg` | No |
 | All done / no jobs | `completed`, `tasks done`, `checklist` | `completed-tasks.svg` | No |
@@ -32,7 +31,7 @@ When a scenario-specific file already exists, **reuse it** across pages rather t
 
 ### Default Accent
 
-apps/web default: `#3b82f6` (Tailwind `blue-500`, used by `Button` and `DefaultLoading`).
+apps/web default: `#3b82f6` (Tailwind `blue-500`, used by `Button`).
 
 ### What to Replace
 
@@ -101,7 +100,6 @@ Example: `https://undraw.oswaldlabs.com/3b82f6/page-not-found.svg`
 | Generic error | `apps/web/src/components/Error/ErrorView.tsx` |
 | Error boundary | `apps/web/src/components/Error/ErrorBoundary.tsx` |
 | Global 404 | `apps/web/src/routes/not-found/page.tsx` |
-| Loading | `apps/web/src/components/Suspense/DefaultLoading.tsx` |
 | Type declarations | `apps/web/src/env.d.ts` (`*.svg` → URL string) |
 
 Import pattern:
@@ -119,7 +117,6 @@ Walk these files when running Mode B (repo scope):
 - [ ] `apps/web/src/routes/not-found/page.tsx`: `page-not-found.svg`
 - [ ] `apps/web/src/components/Error/ErrorView.tsx`: `generic-error.svg`
 - [ ] `apps/web/src/components/Error/ErrorBoundary.tsx`: delegates to `ErrorView`
-- [ ] `apps/web/src/components/Suspense/DefaultLoading.tsx`: `loading.svg`
 
 ### Routes to Check for Gaps
 
@@ -143,4 +140,3 @@ Recolor any matches. Also spot-check that existing files use `#3b82f6` (or the r
 | --- | --- |
 | `page-not-found.svg` | `routes/not-found/page.tsx` |
 | `generic-error.svg` | `components/Error/ErrorView.tsx` |
-| `loading.svg` | `components/Suspense/DefaultLoading.tsx` |

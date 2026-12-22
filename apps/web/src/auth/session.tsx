@@ -2,6 +2,7 @@ import { AuthError, current, logout } from "@web/auth/api";
 import { messages } from "@web/auth/messages";
 import { SignIn } from "@web/auth/sign-in";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
 import type { PlanningConnection } from "@web/planning/data";
 import { claimHome, type HomeLease, observeHomeEpoch, purgeHome } from "@web/planning/home-cache";
 import { LogOut } from "lucide-react";
@@ -222,6 +223,8 @@ export function Session() {
     );
   }
 
+  if (state.kind === "loading" || leaving) return <DefaultLoading label={messages.checking} />;
+
   return (
     <main className="auth">
       <div className="auth-panel">
@@ -229,7 +232,6 @@ export function Session() {
           <img src={logo} alt="" />
           Milestones
         </div>
-        {(state.kind === "loading" || leaving) && <p role="status">{messages.checking}</p>}
         {state.kind === "error" && (
           <>
             <p role="alert">{state.message}</p>
@@ -248,7 +250,7 @@ export function Session() {
         {state.kind === "guest" && (
           <SignIn setup={state.setup} onSignedIn={() => changed("login")} />
         )}
-        {state.kind === "account" && !leaving && (
+        {state.kind === "account" && (
           <>
             <PageTitle page={messages.account} />
             <div>

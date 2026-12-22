@@ -23,7 +23,7 @@ Source illustrations from [unDraw](https://undraw.co/illustrations), apply brand
 | Layout shell | `apps/web/src/components/Layout/CenteredPage.tsx` |
 | Import alias | `@web/assets/images/<name>.svg` |
 | File naming | kebab-case, scenario-based (`page-not-found.svg`) |
-| Default brand accent | `#3b82f6` (Tailwind `blue-500`, matches `Button` and loading dots) |
+| Default brand accent | `#3b82f6` (Tailwind `blue-500`, matches `Button`) |
 | Rendering | `<img src={importedUrl}>`: colors must be baked into the SVG |
 
 Do not use SVGR, `currentColor`, or runtime CSS to theme illustrations.
@@ -72,7 +72,7 @@ Use the fixed paths in the table above. No project detection needed.
 Priority order:
 
 1. Grep existing SVGs in `apps/web/src/assets/images/` for the repeated accent `fill` (default: `#3b82f6`)
-2. Check `Button` variant classes (`bg-blue-500`) and `DefaultLoading` dot color
+2. Check `Button` variant classes (`bg-blue-500`)
 3. Verify contrast on the target background and follow the project’s approved palette.
 
 For a material choice outside the approved palette, use the owner’s decision card.
@@ -102,7 +102,7 @@ If the user provides a mirror (e.g. `https://undraw.oswaldlabs.com/{hex}/{name}.
 
 ### Step 5: Wire Up
 
-Follow existing patterns in `NotFoundPage`, `ErrorView`, and `DefaultLoading`:
+Follow existing patterns in `NotFoundPage` and `ErrorView`:
 
 ```typescript
 import pageNotFoundIllustration from "@web/assets/images/page-not-found.svg";
@@ -123,7 +123,7 @@ Common wiring patterns:
 - Global 404: `apps/web/src/routes/not-found/page.tsx`
 - Generic error: `apps/web/src/components/Error/ErrorView.tsx` (hardcoded illustration today; add optional prop if needed)
 - Error boundary: `apps/web/src/components/Error/ErrorBoundary.tsx` → `ErrorView`
-- Loading: `apps/web/src/components/Suspense/DefaultLoading.tsx`
+- Loading: no illustration. `DefaultLoading.tsx` draws its own animation
 
 ### Step 6: Recolor Existing SVGs
 
