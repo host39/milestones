@@ -424,7 +424,8 @@ fn merge_rows() -> Value {
             "description":true,"icon":false,"color":false,"sortOrder":false,"goalLink":false,
             "readme":false,"startDate":false,"endDate":false,"archived":false,"status":false,
             "progress":false,"views":false,"deleted":false,"priority":false,"estimate":false,
-            "trackedMinutes":false,"fields":false,"customFields":false,"links":false,"assignees":false})
+            "trackedMinutes":false,"fields":false,"customFields":false,"links":false,"assignees":false,
+            "project":false})
     };
     rows["activity"] = json!([event(1, "project"), event(2, "task")]);
     rows
@@ -768,7 +769,7 @@ fn deleted_task_preserves_terminal_history_without_joining_live_work() {
 }
 
 #[test]
-fn merge_rejects_work_predating_its_immediate_parent() {
+fn merge_rejects_a_subtask_that_is_older_than_its_task() {
     let owner = Uuid::now_v7();
     let check = |rows: &Value| {
         merge::plan(Cursor::new(package(rows, |_| {}, None)), owner, |_, _| {
@@ -786,15 +787,14 @@ fn merge_rejects_work_predating_its_immediate_parent() {
     rows["activity"].as_array_mut().unwrap().push(event);
     assert!(check(&rows).is_ok());
 
-    // Move only the parent and its matching history. In the second case
-    // the subtask still satisfies the project's creation time.
+    // A task can come from an older project, a subtask always came after its task.
     let later = "2024-02-02T00:00:00Z";
-    for (collection, event) in [("projects", 0usize), ("tasks", 1)] {
+    for (collection, event, moved) in [("projects", 0usize, true), ("tasks", 1, false)] {
         let mut invalid = rows.clone();
         invalid[collection][0]["createdAt"] = json!(later);
         invalid[collection][0]["updatedAt"] = json!(later);
         invalid["activity"][event]["occurredAt"] = json!(later);
-        assert!(matches!(check(&invalid), Err(PreviewError::Data)));
+        assert_eq!(check(&invalid).is_ok(), moved, "{collection}");
     }
 }
 

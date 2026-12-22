@@ -24,7 +24,7 @@ pub(crate) struct PlainRecord {
 }
 
 /// Columns of `record_activity` and the names a history uses.
-const ACTIVITY: [(&str, &str); 21] = [
+const ACTIVITY: [(&str, &str); 22] = [
     ("title", "title"),
     ("description", "description"),
     ("icon", "icon"),
@@ -46,6 +46,7 @@ const ACTIVITY: [(&str, &str); 21] = [
     ("custom_fields", "customFields"),
     ("links", "links"),
     ("assignees", "assignees"),
+    ("project", "projectId"),
 ];
 
 /// Tells whether anything changed between reading the records and replacing them.

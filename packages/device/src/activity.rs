@@ -9,7 +9,7 @@ use crate::store::{Data, page};
 const DELETED: &str = "deletedAt";
 
 /// Every field a history can name, in the order it lists them.
-const FIELDS: [&str; 21] = [
+const FIELDS: [&str; 22] = [
     "title",
     "description",
     "icon",
@@ -27,6 +27,7 @@ const FIELDS: [&str; 21] = [
     "customFields",
     "links",
     "assignees",
+    "projectId",
     "priority",
     "estimate",
     "trackedMinutes",

@@ -195,6 +195,20 @@ arguments! {
         end: Option<Date>,
     }
 
+    CopyProject {
+        /// The project to copy.
+        project_id: Uuid,
+        /// Title of the new project.
+        title: String,
+        goal_id: Option<Uuid>,
+        #[schemars(with = "Option<String>")]
+        start: Option<Date>,
+        #[schemars(with = "Option<String>")]
+        end: Option<Date>,
+        /// Copy the tasks and subtasks too. At most 500.
+        include_tasks: Option<bool>,
+    }
+
     UpdateProject {
         project_id: Uuid,
         /// The revision last read. The call fails when the project has changed since.
@@ -235,6 +249,14 @@ arguments! {
         end: Option<Date>,
         /// Points.
         estimate: Option<f64>,
+    }
+
+    MoveTask {
+        task_id: Uuid,
+        /// The revision last read. The call fails when the task has changed since.
+        revision: i64,
+        /// The project to move the task to.
+        project_id: Uuid,
     }
 
     UpdateTask {

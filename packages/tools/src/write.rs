@@ -1,7 +1,7 @@
 use milestones_core::{
     BackupProjects, DependencyScope, DomainError, Estimate, FieldType, FieldValue, GoalPatch,
-    LabelFields, LabelScope, NewView, Presentation, ProjectFields, ProjectPatch, Schedule,
-    TaskBatch, TaskDetails, TaskStatus, ViewChange, WorkFields, WorkPatch,
+    LabelFields, LabelScope, NewView, Presentation, ProjectCopy, ProjectFields, ProjectPatch,
+    Schedule, TaskBatch, TaskDetails, TaskStatus, ViewChange, WorkFields, WorkParent, WorkPatch,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -75,6 +75,20 @@ impl Toolbox<'_> {
         let project = projects
             .create(self.owner, None, self.now, input.goal_id, fields)
             .await?;
+        Ok(record::project_details(&project))
+    }
+
+    pub(crate) async fn copy_project(&self, input: args::CopyProject) -> CallResult {
+        self.every_project()?;
+        self.reach(input.project_id)?;
+        let copy = ProjectCopy {
+            source: input.project_id,
+            title: input.title,
+            goal_id: input.goal_id,
+            schedule: Schedule::new(input.start, input.end)?,
+            tasks: input.include_tasks.unwrap_or(false),
+        };
+        let project = self.services.copies.copy(self.owner, copy).await?;
         Ok(record::project_details(&project))
     }
 
@@ -157,6 +171,23 @@ impl Toolbox<'_> {
         let edit = self.edit(input.task_id, input.revision);
         let task = self.services.work.update(scope.parent, edit, patch).await?;
         Ok(record::task_details(scope.parent, &task))
+    }
+
+    pub(crate) async fn move_task(&self, input: args::MoveTask) -> CallResult {
+        let (scope, _) = self.task(input.task_id).await?;
+        self.reach(input.project_id)?;
+        let WorkParent::Project(source) = scope.parent else {
+            return Err(CallError::Arguments(
+                "a subtask moves with its task, so name the task".into(),
+            ));
+        };
+        let edit = self.edit(input.task_id, input.revision);
+        let work = &self.services.work;
+        let task = work.relocate(source, input.project_id, edit).await?;
+        Ok(record::task_details(
+            WorkParent::Project(input.project_id),
+            &task,
+        ))
     }
 
     pub(crate) async fn add_comment(&self, input: args::AddComment) -> CallResult {

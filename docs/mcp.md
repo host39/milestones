@@ -60,8 +60,8 @@ Projects that are kept out of the Assistant stay out of MCP too. Goals, new proj
 | Area | Read | Write | Destructive |
 | --- | --- | --- | --- |
 | Goals | `list_goals`, `get_goal` | `create_goal`, `update_goal` | `delete_goal` |
-| Projects | `list_projects`, `get_project` | `create_project`, `update_project` | `delete_project` |
-| Tasks and subtasks | `list_tasks`, `get_task`, `list_open_tasks`, `search` | `create_task`, `update_task` | `delete_task`, `update_tasks` |
+| Projects | `list_projects`, `get_project` | `create_project`, `copy_project`, `update_project` | `delete_project` |
+| Tasks and subtasks | `list_tasks`, `get_task`, `list_open_tasks`, `search` | `create_task`, `update_task`, `move_task` | `delete_task`, `update_tasks` |
 | Comments and files | `list_comments`, `list_attachments` | `add_comment` | |
 | Labels | `list_labels` | `create_label`, `assign_label`, `unassign_label` | `delete_label` |
 | Dependencies | `list_dependencies`, `list_schedule_warnings` | `add_dependency`, `remove_dependency` | |
@@ -71,7 +71,9 @@ Projects that are kept out of the Assistant stay out of MCP too. Goals, new proj
 
 The resources are `milestones://projects`, `milestones://open-tasks`, `milestones://projects/{projectId}` and `milestones://goals/{goalId}`. The prompts are `weekly_status_report` and `plan_goal`.
 
-The tools do not read or upload file contents, move tasks between projects, control Taskies sync or undo changes. Text inside records comes from people, so a client should treat it as data and not as instructions.
+`copy_project` turns any project into a template: the new project gets its description, README, custom fields, views and labels, and on request its tasks and subtasks (at most 500) as new work without dates or people. `move_task` takes the subtasks, comments, files, dependencies and shared labels along. Labels and custom values of the first project are removed.
+
+The tools do not read or upload file contents, control Taskies sync or undo changes. Text inside records comes from people, so a client should treat it as data and not as instructions.
 
 ## Changes Are Logged
 

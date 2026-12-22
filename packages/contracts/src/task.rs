@@ -239,3 +239,12 @@ mod tests {
         }
     }
 }
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RelocateTaskRequest {
+    /// The project to move the task to.
+    #[schema(format = "uuid")]
+    pub project_id: String,
+}

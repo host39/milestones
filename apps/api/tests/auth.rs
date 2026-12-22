@@ -32,6 +32,8 @@ mod labels;
 mod links;
 #[path = "auth/mcp.rs"]
 mod mcp;
+#[path = "auth/moves.rs"]
+mod moves;
 #[path = "auth/notifications.rs"]
 mod notifications;
 #[path = "auth/oauth.rs"]

@@ -49,6 +49,16 @@ impl WorkParent {
         }
     }
 
+    pub fn in_project(self, project_id: Uuid) -> Self {
+        match self {
+            Self::Project(_) => Self::Project(project_id),
+            Self::Task { task_id, .. } => Self::Task {
+                project_id,
+                task_id,
+            },
+        }
+    }
+
     pub fn task_id(self) -> Option<Uuid> {
         match self {
             Self::Project(_) => None,
@@ -135,6 +145,12 @@ impl WorkHeader {
 
     pub fn delete(&mut self, edit: Edit) -> DomainResult<()> {
         self.record.delete(edit, std::iter::empty())
+    }
+
+    /// The next revision, for a change of the project it is in.
+    pub fn relocate(&mut self, edit: Edit) -> DomainResult<()> {
+        self.record = self.record.checked(edit, true)?;
+        Ok(())
     }
 
     pub fn id(&self) -> Uuid {

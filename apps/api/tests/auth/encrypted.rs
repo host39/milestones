@@ -529,6 +529,29 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
         .expect("one shared project");
     let old = sealed_under(&pool, &space).await;
 
+    // A task that moves out of the shared project is gone for the member, with its file, and one
+    // that moves in is there.
+    let taken = format!("{tasks}/{}", data(&task, "id"));
+    let kept = format!("{PROJECTS}/{outside}/tasks/{}", data(&task, "id"));
+    let revision = |task: &Value| data(task, "revision").to_owned();
+    let current = revision(&get(&owner, &taken).await);
+    let to = json!({"projectId":outside});
+    ask(&owner, "POST", &format!("{taken}/move"), &current, to).await;
+    member.sync().await.expect("sync");
+    assert_eq!(member.problems().await, []);
+    assert_eq!(titles(&member, &tasks).await, ["Water"]);
+    assert!(member.download(&file).await.is_err());
+    let kept_file = file.replace(&taken, &kept);
+    let bytes = owner.download(&kept_file).await.expect("file").bytes;
+    assert_eq!(bytes, b"North");
+    let current = revision(&get(&owner, &kept).await);
+    let back = json!({"projectId":inside});
+    ask(&owner, "POST", &format!("{kept}/move"), &current, back).await;
+    member.sync().await.expect("sync");
+    assert_eq!(member.problems().await, []);
+    assert_eq!(titles(&member, &tasks).await, ["Dig", "Water"]);
+    assert_eq!(member.download(&file).await.expect("file").bytes, b"North");
+
     // Whoever leaves reads nothing more, and what is written next has another key.
     let leave = format!("{members}/{them}");
     ask(&member, "DELETE", &leave, "", Value::Null).await;

@@ -16,10 +16,10 @@ use async_trait::async_trait;
 use jiff::Timestamp;
 use milestones_core::domains::mcp::McpGrant;
 use milestones_core::{
-    AttachmentService, BackupProjects, DEFAULT_PAGE_SIZE, DependencyId, DependencyService,
-    DomainError, DomainResult, Edit, FieldService, GoalService, LabelScope, LabelService,
-    PaginationOptions, ProjectService, SearchService, ViewService, WorkHeader, WorkScope,
-    WorkService,
+    AttachmentService, BackupProjects, CopyService, DEFAULT_PAGE_SIZE, DependencyId,
+    DependencyService, DomainError, DomainResult, Edit, FieldService, GoalService, LabelScope,
+    LabelService, PaginationOptions, ProjectService, SearchService, ViewService, WorkHeader,
+    WorkScope, WorkService,
 };
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
@@ -118,9 +118,11 @@ tools! {
     Write create_goal(args::CreateGoal): "Create a goal. Needs access to every project.";
     Write update_goal(args::UpdateGoal): "Change a goal. Needs access to every project.";
     Write create_project(args::CreateProject): "Create a project. Needs access to every project.";
+    Write copy_project(args::CopyProject): "Create a project like an existing one, with its description, README, fields, views and labels, and optionally its tasks as new work. Needs access to every project.";
     Write update_project(args::UpdateProject): "Change a project's details, status or goal, or archive and restore it.";
     Write create_task(args::CreateTask): "Create a task, or a subtask when parentTaskId is given.";
     Write update_task(args::UpdateTask): "Change a task or subtask, including its status, priority and dates.";
+    Write move_task(args::MoveTask): "Move a task with its subtasks to another project. Labels and custom field values of the first project are removed.";
     Write add_comment(args::AddComment): "Comment on a task as the account owner.";
     Write set_field_value(args::SetFieldValue): "Set or clear a task's value for one custom field.";
     Write create_label(args::CreateLabel): "Create a label for one project, or a shared one when projectId is omitted.";
@@ -191,6 +193,7 @@ pub trait Backups: Send + Sync {
 
 pub struct Services {
     pub projects: Arc<ProjectService>,
+    pub copies: Arc<CopyService>,
     pub goals: Arc<GoalService>,
     pub work: Arc<WorkService>,
     pub dependencies: Arc<DependencyService>,

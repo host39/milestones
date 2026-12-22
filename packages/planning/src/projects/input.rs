@@ -1,7 +1,9 @@
-use milestones_contracts::{CreateProjectRequest, PatchProjectRequest, ProjectStatusDto};
+use milestones_contracts::{
+    CopyProjectRequest, CreateProjectRequest, PatchProjectRequest, ProjectStatusDto,
+};
 use milestones_core::{
-    DomainError, DomainResult, Presentation, ProjectFields, ProjectPatch, ProjectScope,
-    ProjectStatus, Schedule,
+    DomainError, DomainResult, Presentation, ProjectCopy, ProjectFields, ProjectPatch,
+    ProjectScope, ProjectStatus, Schedule,
 };
 use uuid::{Uuid, fmt::Hyphenated};
 
@@ -54,6 +56,16 @@ pub fn fields(input: CreateProjectRequest) -> DomainResult<(Option<Uuid>, Projec
         archived: false,
     };
     Ok((link(input.goal_id)?, fields))
+}
+
+pub fn copied(source: Uuid, input: CopyProjectRequest) -> DomainResult<ProjectCopy> {
+    Ok(ProjectCopy {
+        source,
+        title: input.title,
+        goal_id: link(input.goal_id)?,
+        schedule: Schedule::new(date("start", input.start)?, date("end", input.end)?)?,
+        tasks: input.include_tasks,
+    })
 }
 
 pub fn changes(input: PatchProjectRequest) -> DomainResult<ProjectPatch> {

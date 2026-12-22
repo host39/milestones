@@ -3,6 +3,7 @@ use jiff::Timestamp;
 use crate::{DomainError, DomainResult};
 
 mod attachment_service;
+mod copy_service;
 mod dependency_service;
 mod field_service;
 mod goal_service;
@@ -13,6 +14,9 @@ mod view_service;
 mod work_service;
 
 pub use crate::domains::hierarchy::services::attachment_service::AttachmentService;
+pub use crate::domains::hierarchy::services::copy_service::{
+    CopyService, MAX_COPIED_TASKS, ProjectCopy,
+};
 pub use crate::domains::hierarchy::services::dependency_service::DependencyService;
 pub use crate::domains::hierarchy::services::field_service::FieldService;
 pub use crate::domains::hierarchy::services::goal_service::{GoalPatch, GoalService};
@@ -21,7 +25,7 @@ pub use crate::domains::hierarchy::services::project_service::{ProjectPatch, Pro
 pub use crate::domains::hierarchy::services::search_service::SearchService;
 pub use crate::domains::hierarchy::services::view_service::ViewService;
 pub use crate::domains::hierarchy::services::work_service::{
-    MAX_ASSIGNEES, TaskBatch, WorkPatch, WorkService,
+    MAX_ASSIGNEES, TaskBatch, WorkPatch, WorkService, require_active,
 };
 
 /// Keep returned entities and subsequent reads identical at the stores' microsecond precision.

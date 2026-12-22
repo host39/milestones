@@ -82,14 +82,15 @@ CREATE TABLE record_activity (
   custom_fields   boolean NOT NULL DEFAULT FALSE,
   links           boolean NOT NULL DEFAULT FALSE,
   assignees       boolean NOT NULL DEFAULT FALSE,
+  project         boolean NOT NULL DEFAULT FALSE,
   kind        text NOT NULL CHECK (kind IN ('goal', 'project', 'task', 'subtask')),
   source      text,
   CONSTRAINT record_activity_check1 CHECK (title OR description OR icon OR color OR sort_order OR goal_link OR readme
          OR start_date OR end_date OR archived OR status OR progress OR views OR deleted
-         OR priority OR estimate OR tracked_minutes OR fields OR custom_fields OR links OR assignees),
+         OR priority OR estimate OR tracked_minutes OR fields OR custom_fields OR links OR assignees OR project),
   CONSTRAINT record_activity_check2 CHECK (NOT fields OR kind = 'project'),
   CONSTRAINT record_activity_check3 CHECK (NOT custom_fields OR kind = 'task'),
-  CONSTRAINT record_activity_check4 CHECK (NOT (links OR assignees) OR kind IN ('task', 'subtask')),
+  CONSTRAINT record_activity_check4 CHECK (NOT (links OR assignees OR project) OR kind IN ('task', 'subtask')),
   CONSTRAINT record_activity_check5 CHECK (source IS NULL OR (source = 'taskies' AND kind IN ('project', 'task', 'subtask'))),
   PRIMARY KEY (owner_id, record_id, revision),
   FOREIGN KEY (owner_id, record_id, kind) REFERENCES records (owner_id, id, kind)
@@ -330,6 +331,7 @@ CREATE TABLE board_wip_limits (
 );
 
 -- Only a task in this project can be a parent. A subtask can never be the parent of a row.
+-- A task that moves to another project takes its subtasks and what hangs on them along.
 CREATE TABLE work_items (
   estimate_points double precision CHECK (estimate_points BETWEEN 0 AND 100000),
   tracked_minutes bigint CHECK (tracked_minutes BETWEEN 0 AND 4294967295),
@@ -353,7 +355,7 @@ CREATE TABLE work_items (
   FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
   FOREIGN KEY (owner_id, project_id) REFERENCES projects (owner_id, id),
   FOREIGN KEY (owner_id, project_id, parent_id, parent_kind)
-    REFERENCES work_items (owner_id, project_id, id, kind)
+    REFERENCES work_items (owner_id, project_id, id, kind) ON UPDATE CASCADE
 );
 
 CREATE INDEX work_items_parent_idx ON work_items (owner_id, project_id, parent_id);
@@ -370,7 +372,7 @@ CREATE TABLE work_links (
   remote_id  text    NOT NULL CHECK (char_length(remote_id) BETWEEN 1 AND 200),
   PRIMARY KEY (owner_id, work_id, position),
   FOREIGN KEY (owner_id, project_id, work_id, kind)
-    REFERENCES work_items (owner_id, project_id, id, kind)
+    REFERENCES work_items (owner_id, project_id, id, kind) ON UPDATE CASCADE
 );
 
 CREATE TABLE task_comments (
@@ -383,7 +385,7 @@ CREATE TABLE task_comments (
   task_kind  text   NOT NULL DEFAULT 'task' CHECK (task_kind = 'task'),
   body       text   NOT NULL CHECK (char_length(body) BETWEEN 1 AND 2000),
   FOREIGN KEY (owner_id, project_id, task_id, task_kind)
-    REFERENCES work_items (owner_id, project_id, id, kind) ON DELETE CASCADE
+    REFERENCES work_items (owner_id, project_id, id, kind) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE INDEX task_comments_thread_idx
@@ -398,7 +400,7 @@ CREATE TABLE work_assignees (
   kind       text NOT NULL CHECK (kind IN ('task', 'subtask')),
   PRIMARY KEY (owner_id, work_id, account_id),
   FOREIGN KEY (owner_id, project_id, work_id, kind)
-    REFERENCES work_items (owner_id, project_id, id, kind) ON DELETE CASCADE
+    REFERENCES work_items (owner_id, project_id, id, kind) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE INDEX work_assignees_account_idx ON work_assignees (account_id, project_id);
@@ -570,7 +572,7 @@ CREATE TABLE attachments (
   FOREIGN KEY (owner_id, goal_id) REFERENCES goals (owner_id, id),
   FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
   FOREIGN KEY (owner_id, project_id, work_id, work_kind)
-    REFERENCES work_items (owner_id, project_id, id, kind)
+    REFERENCES work_items (owner_id, project_id, id, kind) ON UPDATE CASCADE
 );
 
 CREATE INDEX attachments_goal_idx ON attachments (owner_id, goal_id, id) WHERE goal_id IS NOT NULL;
@@ -612,7 +614,7 @@ CREATE TABLE label_assignments (
   FOREIGN KEY (owner_id, id, kind) REFERENCES records (owner_id, id, kind),
   FOREIGN KEY (owner_id, label_id) REFERENCES labels (owner_id, id),
   FOREIGN KEY (owner_id, project_id, work_id, work_kind)
-    REFERENCES work_items (owner_id, project_id, id, kind)
+    REFERENCES work_items (owner_id, project_id, id, kind) ON UPDATE CASCADE
 );
 
 CREATE UNIQUE INDEX label_assignments_live_idx ON label_assignments (owner_id, work_id, label_id) WHERE active;

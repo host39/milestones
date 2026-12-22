@@ -7,6 +7,7 @@ mod comments;
 mod create_peer;
 mod links;
 mod recurrence;
+mod relocate;
 mod row;
 mod sql;
 mod time;
@@ -949,6 +950,10 @@ impl WorkRepository for PgWorkRepository {
         let (mut tx, row) = self.begin(edit.owner, parent).await?;
         Self::save_locked(&mut tx, parent, &row, edit, item, None).await?;
         tx.commit().await.map_err(write_error)
+    }
+
+    async fn relocate(&self, source: Uuid, target: Uuid, edit: Edit) -> DomainResult<WorkHeader> {
+        self.move_to_project(source, target, edit).await
     }
 
     async fn list_comments(

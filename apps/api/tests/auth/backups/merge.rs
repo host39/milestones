@@ -788,6 +788,57 @@ async fn only_full_backups_restore_goal_files(pool: DbPool) -> Result<(), BoxErr
     Ok(())
 }
 
+/// The task is older than the project it is in now.
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_moved_and_assigned_task_is_restored_with_its_history(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::prepare(&pool, true).await?;
+    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
+    let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
+    let (router, user, admin) =
+        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+    let client = |session| Client {
+        router: &router,
+        token: data(session, "token"),
+    };
+    let (source, destination) = (client(&user), client(&admin));
+    let first = crate::tasks::project(&source).await;
+    let tasks = format!("{first}/tasks");
+    let (task, _) = create_item(&source, &tasks, FIRST, json!({"title":"Plant"})).await;
+    let people = json!({"accountIds":[user["data"]["user"]["id"]]});
+    let file = upload(&source, &format!("{task}/attachments"), "bed.png", IMAGE).await;
+    assert_eq!(file.status, StatusCode::CREATED);
+    let assignees = format!("{task}/assignees");
+    let reply = source.write("PUT", &assignees, Some(FIRST), people).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let second = crate::tasks::project(&source).await;
+    let target = json!({"projectId":project_id(&second)});
+    let action = format!("{task}/move");
+    let reply = source.write("POST", &action, Some(SECOND), target).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+
+    let archive = export(&pool, &storage, &source, json!({})).await?;
+    let (bytes, rows) = independent(&archive, |_| {})?;
+    let reply = merge(&destination, &bytes).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let moved = &rows["tasks"][0];
+    let restored = format!(
+        "/api/v1/projects/{}/tasks/{}/activity",
+        moved["projectId"].as_str().expect("project ID"),
+        moved["id"].as_str().expect("task ID")
+    );
+    let activity = destination.get(&restored).await.body;
+    let changed = |index: usize| &activity["items"][index]["changedFields"];
+    assert_eq!(
+        [changed(1), changed(2)],
+        [&json!(["assignees"]), &json!(["projectId"])]
+    );
+    tokio::fs::remove_dir_all(root).await?;
+    Ok(())
+}
+
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn merge_preserves_records_relations_history_and_search(

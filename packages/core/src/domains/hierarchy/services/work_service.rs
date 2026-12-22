@@ -123,13 +123,7 @@ impl TaskBatch {
 
     pub fn require_project(&self, project: Record, archived: bool) -> DomainResult<()> {
         project.require_live(self.owner)?;
-        if archived {
-            return Err(DomainError::business_rule(
-                "Restore this project before editing tasks.",
-                "PROJECT_ARCHIVED",
-            ));
-        }
-        Ok(())
+        require_active(archived)
     }
 
     pub fn apply(&self, edit: Edit, item: &mut WorkHeader) -> DomainResult<()> {
@@ -140,6 +134,17 @@ impl TaskBatch {
         }
         .apply(edit, item)
     }
+}
+
+/// Tasks of an archived project cannot be changed together or moved.
+pub fn require_active(archived: bool) -> DomainResult<()> {
+    if archived {
+        return Err(DomainError::business_rule(
+            "Restore this project before editing tasks.",
+            "PROJECT_ARCHIVED",
+        ));
+    }
+    Ok(())
 }
 
 pub struct WorkService {
@@ -300,6 +305,22 @@ impl WorkService {
         batch: TaskBatch,
     ) -> DomainResult<Vec<WorkHeader>> {
         self.work.patch_tasks(project, batch).await
+    }
+
+    /// Moves a task, with everything in it, to another project of the same owner.
+    pub async fn relocate(
+        &self,
+        source: Uuid,
+        target: Uuid,
+        edit: Edit,
+    ) -> DomainResult<WorkHeader> {
+        if source == target {
+            return Err(
+                DomainError::validation("The task is already in this project.")
+                    .with_field("projectId"),
+            );
+        }
+        self.work.relocate(source, target, normalized(edit)?).await
     }
 
     pub async fn list_comments(

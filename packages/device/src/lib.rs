@@ -30,8 +30,8 @@ mod work;
 use std::sync::Arc;
 
 use milestones_core::{
-    AttachmentService, DependencyService, FieldService, GoalService, LabelService, ProjectService,
-    SearchService, SharingService, StatusUpdateService, ViewService, WorkService,
+    AttachmentService, CopyService, DependencyService, FieldService, GoalService, LabelService,
+    ProjectService, SearchService, SharingService, StatusUpdateService, ViewService, WorkService,
 };
 use milestones_middleware::People;
 use milestones_planning::Planning;
@@ -44,6 +44,18 @@ pub use crate::store::{Change, Store};
 pub fn planning(store: &Store, people: People) -> Planning {
     let store = Arc::new(store.clone());
     let goals = Arc::new(GoalService::new(store.clone()));
+    let projects = Arc::new(ProjectService::new(store.clone(), goals.clone()));
+    let fields = Arc::new(FieldService::new(store.clone()));
+    let views = Arc::new(ViewService::new(store.clone()));
+    let labels = Arc::new(LabelService::new(store.clone()));
+    let work = Arc::new(WorkService::new(store.clone()));
+    let copies = Arc::new(CopyService {
+        projects: projects.clone(),
+        fields: fields.clone(),
+        views: views.clone(),
+        labels: labels.clone(),
+        work: work.clone(),
+    });
     Planning {
         assistant_replies: store.clone(),
         attachments: Some(Attachments {
@@ -51,18 +63,19 @@ pub fn planning(store: &Store, people: People) -> Planning {
             files: Arc::new(ServerRemoves),
         }),
         changes: store.clone(),
+        copies,
         dependencies: Arc::new(DependencyService::new(store.clone())),
-        fields: Arc::new(FieldService::new(store.clone())),
-        goals: goals.clone(),
-        labels: Arc::new(LabelService::new(store.clone())),
+        fields,
+        goals,
+        labels,
         notifications: Arc::new(NoNotifications),
         people,
-        projects: Arc::new(ProjectService::new(store.clone(), goals)),
+        projects,
         search: Arc::new(SearchService::new(store.clone())),
         sharing: Arc::new(SharingService::new(store.clone())),
-        status_updates: Arc::new(StatusUpdateService::new(store.clone())),
+        status_updates: Arc::new(StatusUpdateService::new(store)),
         taskies: Arc::new(NoTaskies),
-        views: Arc::new(ViewService::new(store.clone())),
-        work: Arc::new(WorkService::new(store)),
+        views,
+        work,
     }
 }

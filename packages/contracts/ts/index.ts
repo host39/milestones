@@ -13,12 +13,14 @@ import type { BackupPasswordRequest } from "@contracts/generated/BackupPasswordR
 import type { BackupPreviewDto } from "@contracts/generated/BackupPreviewDto";
 
 export type { AssistantReplyDto } from "@contracts/generated/AssistantReplyDto";
+export type { RelocateTaskRequest } from "@contracts/generated/RelocateTaskRequest";
 export type { SaveAssistantReply } from "@contracts/generated/SaveAssistantReply";
 
 import type { AssistantReplyDto } from "@contracts/generated/AssistantReplyDto";
 import type { BoardTaskDto } from "@contracts/generated/BoardTaskDto";
 import type { BoardTasksDto } from "@contracts/generated/BoardTasksDto";
 import type { ConvertFieldRequest } from "@contracts/generated/ConvertFieldRequest";
+import type { CopyProjectRequest } from "@contracts/generated/CopyProjectRequest";
 import type { CreateFieldRequest } from "@contracts/generated/CreateFieldRequest";
 import type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 import type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
@@ -82,6 +84,7 @@ import type { ProviderProjectChatRequest } from "@contracts/generated/ProviderPr
 import type { ProviderTaskChatRequest } from "@contracts/generated/ProviderTaskChatRequest";
 import type { ProviderViewChatRequest } from "@contracts/generated/ProviderViewChatRequest";
 import type { ReadyResponse } from "@contracts/generated/ReadyResponse";
+import type { RelocateTaskRequest } from "@contracts/generated/RelocateTaskRequest";
 import type { ReplaceFieldOptionsRequest } from "@contracts/generated/ReplaceFieldOptionsRequest";
 import type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLimitsRequest";
 import type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
@@ -119,6 +122,7 @@ export type { BoardSwimlaneDto } from "@contracts/generated/BoardSwimlaneDto";
 export type { BoardTaskDto } from "@contracts/generated/BoardTaskDto";
 export type { BoardTasksDto } from "@contracts/generated/BoardTasksDto";
 export type { ConvertFieldRequest } from "@contracts/generated/ConvertFieldRequest";
+export type { CopyProjectRequest } from "@contracts/generated/CopyProjectRequest";
 export type { CreateFieldRequest } from "@contracts/generated/CreateFieldRequest";
 export type { CreateGoalRequest } from "@contracts/generated/CreateGoalRequest";
 export type { CreateLabelRequest } from "@contracts/generated/CreateLabelRequest";
@@ -765,6 +769,14 @@ export const createProjectRequestSchema = projectFields
   })
   .refine(orderedDates) satisfies z.ZodType<CreateProjectRequest>;
 
+export const copyProjectRequestSchema = projectFields
+  .pick({ title: true })
+  .extend({
+    ...projectFields.pick({ goalId: true, start: true, end: true }).partial().shape,
+    includeTasks: z.boolean(),
+  })
+  .refine(orderedDates) satisfies z.ZodType<CopyProjectRequest>;
+
 export const patchProjectRequestSchema = projectFields
   .extend(projectState)
   .partial()
@@ -889,6 +901,10 @@ export const assigneeLimit = 10;
 export const setAssigneesSchema = z.strictObject({
   accountIds: assignees.max(assigneeLimit),
 }) satisfies z.ZodType<SetAssigneesRequest>;
+
+export const relocateTaskRequestSchema = z.strictObject({
+  projectId: z.uuid(),
+}) satisfies z.ZodType<RelocateTaskRequest>;
 
 const commentBody = z.string().refine((value) => {
   const length = Array.from(value.trim()).length;

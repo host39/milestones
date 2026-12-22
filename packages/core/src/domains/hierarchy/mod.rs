@@ -52,7 +52,7 @@ pub use crate::domains::hierarchy::resources::{
     LabelFields, LabelScope, WorkScope, validate_label_links,
 };
 pub use crate::domains::hierarchy::services::{
-    AttachmentService, DependencyService, FieldService, GoalPatch, GoalService, LabelPatch,
-    LabelService, MAX_ASSIGNEES, ProjectPatch, ProjectService, SearchService, TaskBatch,
-    ViewService, WorkPatch, WorkService,
+    AttachmentService, CopyService, DependencyService, FieldService, GoalPatch, GoalService,
+    LabelPatch, LabelService, MAX_ASSIGNEES, MAX_COPIED_TASKS, ProjectCopy, ProjectPatch,
+    ProjectService, SearchService, TaskBatch, ViewService, WorkPatch, WorkService, require_active,
 };
