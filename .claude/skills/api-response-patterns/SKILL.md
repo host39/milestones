@@ -62,11 +62,11 @@ Status mapping lives in [`packages/middleware/src/error_handler.rs`](../../../pa
 
 | `DomainError` | Status | Body |
 | --- | --- | --- |
-| `Validation` | 400 | `error`, `code: VALIDATION_ERROR`, `field` |
+| `Validation` | 400 | `error`, `code: VALIDATION_ERROR`, `field`, `details` |
 | `Domain` | 400 | `error`, `code`, `details` |
-| `Forbidden` | 403 | `error` |
+| `Forbidden` | 403 | `error`, `code: FORBIDDEN`, `details` |
 | `EntityNotFound` | 404 | `error`, `code: ENTITY_NOT_FOUND`, `details.entityName`, `details.entityId` |
-| `BusinessRule` | 422 | `error`, `code` (the rule code), `details` |
+| `BusinessRule` | 422 (412 for `STALE_REVISION`) | `error`, `code` (the rule code), `details` |
 | `Internal` | 500 | `error: "An unexpected error occurred"`, `code: INTERNAL_ERROR` |
 
 Transport rejections: unknown route `404 NOT_FOUND`, missing token `401 UNAUTHORIZED`, malformed JSON `400 VALIDATION_ERROR`, oversized body `413 PAYLOAD_TOO_LARGE`, wrong content type `415 UNSUPPORTED_MEDIA_TYPE`. Every error body carries `requestId` when the request id middleware ran.

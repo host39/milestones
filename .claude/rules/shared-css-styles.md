@@ -25,7 +25,7 @@ If the same class list appears in **two or more** files, add a utility class to 
 ## When Inline Classes Are Fine
 
 - One-off layout or page-specific styling
-- Component-local maps such as `VARIANT_CLASS_MAP` in `Button.tsx`, used only inside that component
+- Component-local maps such as `VARIANT_CLASSES` in `Button.tsx`, used only inside that component
 - Dynamic class composition (`isHealthy ? "..." : "..."`) inside a single component
 
 Keep utility names short and semantic (`card-panel`, not `homePageHealthCardContainerClass`).

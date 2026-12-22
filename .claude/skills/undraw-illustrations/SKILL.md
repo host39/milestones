@@ -37,7 +37,7 @@ Use when the skill is attached while building a specific feature.
 1. List UI surfaces in the feature that need art: 404, load error, empty state, loading, under-construction, success
 2. Check `apps/web/src/assets/images/` for a reusable file before downloading
 3. For gaps: search unDraw, download, save with correct filename, wire import + `<img>` (or extend `ErrorView` with an optional `illustration` prop)
-4. Confirm every status/empty/error branch in the feature has an illustration before finishing
+4. Verify the requested states, asset paths and accessible text in the affected view.
 
 ### Mode B: Repo Scope
 
@@ -47,13 +47,13 @@ Use when auditing the entire apps/web package.
 2. Grep routes for error/404/empty UI that is text-only and would benefit from art
 3. Audit all SVGs in `apps/web/src/assets/images/`: recolor any using `#6c63ff` or a stale brand hex
 4. Add missing illustrations and wire them up
-5. End with the mandatory report (below)
+5. Summarize the changes and any unresolved asset or design decisions.
 
 For the full audit checklist, see [reference.md](reference.md).
 
 ## Workflow
 
-```
+```text
 Task progress:
 - [ ] 1. Apply apps/web illustration conventions
 - [ ] 2. Resolve brand accent color
@@ -73,9 +73,9 @@ Priority order:
 
 1. Grep existing SVGs in `apps/web/src/assets/images/` for the repeated accent `fill` (default: `#3b82f6`)
 2. Check `Button` variant classes (`bg-blue-500`) and `DefaultLoading` dot color
-3. If ambiguous, or the illustration sits on a tinted background, **ask the user** which hex to use
+3. Verify contrast on the target background and follow the project’s approved palette.
 
-Brand color is not always the site primary: it may be a contrasting accent that looks good on the illustration's container. When unsure, ask.
+For a material choice outside the approved palette, use the owner’s decision card.
 
 ### Step 3: Pick the Right Illustration
 
@@ -128,29 +128,6 @@ Common wiring patterns:
 ### Step 6: Recolor Existing SVGs
 
 Grep `apps/web/src/assets/images/` for `#6c63ff` or wrong accent hex. Replace accent fills only: preserve structural colors (`#3f3d56`, `#2f2e41`, skin tones, `#f2f2f2` backgrounds). See [reference.md](reference.md).
-
-## Mandatory Report Template
-
-Every run ends with:
-
-```markdown
-## Illustration pass complete
-
-**Scope:** [feature area | full repo]
-**Brand accent:** [#hex and how it was determined]
-
-### Added
-- [filename.svg → component/page] or "None"
-
-### Recolored
-- [filename.svg: old → new hex] or "None"
-
-### Reused (no download)
-- [existing file → where used] or "None"
-
-### Skipped / needs user input
-- [page + reason] or "None"
-```
 
 ## Additional Resources
 

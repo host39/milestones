@@ -8,11 +8,8 @@ paths:
   - "**/*password*"
 ---
 
-# Authentication Comes From rsauth
+# RSAuth Integration
 
-When a project needs sign-in, sessions, roles, or account administration, use [rsauth](https://github.com/atb00ker/rsauth) as [ADR-005](../../docs/adr/005-authentication-with-rsauth.md) says, following rsauth's [integration guide](https://github.com/atb00ker/rsauth/blob/main/docs/integration.md).
+For account features, follow [DotMCP security](https://github.com/atb00ker/dotmcp/blob/main/development/rules/SECURITY.md) and the [RSAuth integration guide](https://github.com/atb00ker/rsauth/blob/main/docs/integration.md).
 
-- Do not write password hashing, session tokens, sign-in providers, lockout, or role checks from scratch.
-- Mount rsauth's router and guard; keep every other use of rsauth in one adapter module in `packages/middleware`, and keep it out of core.
-- Reference `auth.users (id)` instead of adding a user table.
-- A method rsauth lacks belongs in rsauth, not in the project.
+[ADR-005](../../docs/adr/005-authentication-with-rsauth.md) describes the integration boundary: RSAuth's guard and `Actor`, with the `Caller` adapter in `packages/middleware/src/auth.rs`. Mount the provider router and guard in the API. Keep provider types behind the adapter in `packages/middleware`, outside `packages/core`. Reference `auth.users (id)` for account relationships.

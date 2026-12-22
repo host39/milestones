@@ -10,7 +10,7 @@
 [![Rust](https://img.shields.io/badge/Rust-2024-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![PostgreSQL](https://img.shields.io/badge/database-PostgreSQL-336791?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
-[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-lightgrey)](./LICENSE.md)
+[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-lightgrey)](./LICENSE)
 
 </div>
 
@@ -91,14 +91,8 @@ For Android, follow the [debug APK and device setup](./apps/apk/README.md) to ru
 | `make contracts` | Regenerate TypeScript bindings from the Rust contracts |
 | `pnpm db:stop` / `pnpm db:reset` | Stop or reset the Postgres container |
 | `make test` | Rust and TypeScript unit tests |
-| `make test-db` | Tests that need Postgres |
-| `make test-bruno` | Bruno API tests |
-| `make lint` | rustfmt, Clippy, Rust import paths, Biome, markdownlint |
-| `make format` | Auto-fix lint and format |
-| `make type-check` | `cargo check` + TypeScript across the workspace |
-| `make boundaries` | Enforce crate dependency rules |
-| `make check` | format + lint + type-check + test + boundaries |
-| `make ci` | Same checks without writes, plus contract drift |
+| `make audit` | Dependency advisories, licenses, and sources (needs `cargo-deny` and the network) |
+| `make check` | Format, lint, type-check, test, and check dependency boundaries |
 | `make build` | Release binaries + production web bundle |
 | `make desktop` | Linux desktop app (`.deb`, AppImage) into `packages/native/target/release/bundle/` (needs WebKitGTK) |
 | `make apk` | Android debug APK (needs the Android SDK, the NDK in `NDK_HOME`, and Java 21) |
@@ -153,7 +147,6 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 - **Environment variables**: [docs/env.md](./docs/env.md)
 - **OpenAPI / Swagger**: [docs/openapi.md](./docs/openapi.md)
 - **Deployment**: [homelab Docker Compose with PostgreSQL](./docs/deployment-container.md)
-- **Shared conventions** (what flows from this template to other repos, and how): [docs/template/README.md](https://github.com/atb00ker/template-rust-init/blob/main/docs/template/README.md)
 - **Claude Code**: [CLAUDE.md](./CLAUDE.md)
   - **Rules** (auto-applied by path): `.claude/rules/*.md`
   - **Skills**: [Project skills](.claude/skills/) and the [shared development guide](https://github.com/atb00ker/dotmcp/blob/main/development/CLAUDE.md)
@@ -163,4 +156,4 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 
 ## License
 
-[PolyForm Noncommercial 1.0.0 and the RustInit required notice](./LICENSE.md).
+[PolyForm Noncommercial 1.0.0 and the RustInit required notice](./LICENSE).

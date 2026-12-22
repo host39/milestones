@@ -3,7 +3,7 @@
  * Checks crate dependency boundaries declared in boundaries.config.mjs against
  * `cargo metadata`. Exits non-zero when an "error" rule is violated.
  *
- * Usage: node scripts/boundaries.mjs   (or `make boundaries`)
+ * Usage: node scripts/boundaries.mjs   (or `pnpm boundaries`)
  */
 
 import { execFileSync } from "node:child_process";

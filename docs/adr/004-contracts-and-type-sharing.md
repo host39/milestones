@@ -12,7 +12,7 @@ In the TypeScript starter, one Zod schema per payload serves both the API (valid
 
 - **Rust DTOs are the source of truth.** `packages/contracts` holds request and response structs with `serde` (camelCase on the wire) and `utoipa::ToSchema` (OpenAPI).
 - **TypeScript types are generated.** `make contracts` runs the contract crate's tests, which export ts-rs bindings to `packages/contracts/ts/generated/`. ts-rs is a dev-dependency, so release builds never compile it. The generated files are committed.
-- **Zod schemas are checked against the generated types.** `packages/contracts/ts/index.ts` defines each schema with `satisfies z.ZodType<GeneratedType>`, so a mismatch fails `make type-check`.
+- **Zod schemas are checked against the generated types.** `packages/contracts/ts/index.ts` defines each schema with `satisfies z.ZodType<GeneratedType>`, so a mismatch fails `pnpm type-check`.
 - **CI rejects stale bindings**: it regenerates them and fails on any diff or untracked file.
 - The web app imports only `@milestones/contracts`; core never depends on contracts. API handlers map entities to DTOs.
 

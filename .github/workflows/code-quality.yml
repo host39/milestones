@@ -19,85 +19,120 @@ jobs:
   scope:
     name: CI scope
     runs-on: ubuntu-slim
-    timeout-minutes: 5
+    timeout-minutes: 3
     outputs:
-      skip_web: ${{ steps.scope.outputs.skip_web }}
-      skip_rust: ${{ steps.scope.outputs.skip_rust }}
-      check_markdown: ${{ steps.scope.outputs.check_markdown }}
+      rust: ${{ steps.scope.outputs.rust }}
+      web: ${{ steps.scope.outputs.web }}
+      markdown: ${{ steps.scope.outputs.markdown }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Determine check scope
+      - name: Select checks
         id: scope
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        # Manual runs and unclassified changes run every check.
-        run: bash scripts/ci-skip-web.sh "$EVENT" "$BASE" >> "$GITHUB_OUTPUT"
+        run: |
+          bash scripts/test-ci-scope.sh
+          bash scripts/ci-scope.sh "$EVENT" "$BASE" >> "$GITHUB_OUTPUT"
 
-      - name: Test CI scope
-        run: bash scripts/test-ci-skip-web.sh
-
-  # Keep docs-only runs on the slim runner. Chromium uses two workers on the web runner.
+  # Cheap checks on the smallest runner (1 vCPU, no Docker, no Rust), so they fail fast.
+  # Always runs: the third-party egress check reads Rust and web sources alike.
   lint:
     name: Lint and web
     needs: scope
     if: ${{ !cancelled() }}
-    runs-on: ${{ needs.scope.outputs.skip_web == 'true' && 'ubuntu-slim' || 'ubuntu-latest' }}
-    timeout-minutes: 15
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
     steps:
+      - name: Require a successful scope check
+        if: needs.scope.result != 'success'
+        run: exit 1
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Setup pnpm
-        if: needs.scope.outputs.skip_web != 'true' || needs.scope.outputs.check_markdown != 'false'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: ${{ (needs.scope.outputs.skip_web != 'true' || needs.scope.outputs.check_markdown != 'false') && 'pnpm' || '' }}
+          cache: pnpm
 
       - name: Check for third-party egress
         run: node scripts/check-egress.mjs
 
       - name: Install dependencies
-        if: needs.scope.outputs.skip_web != 'true'
-        run: pnpm install --frozen-lockfile
-
-      - name: Install Markdown tooling
-        if: needs.scope.outputs.skip_web == 'true' && needs.scope.outputs.check_markdown != 'false'
-        run: pnpm --filter milestones install --frozen-lockfile
+        if: needs.scope.outputs.web == 'true' || needs.scope.outputs.markdown == 'true'
+        env:
+          WEB: ${{ needs.scope.outputs.web }}
+        run: |
+          if [ "$WEB" = true ]; then
+            pnpm install --frozen-lockfile
+          else
+            pnpm --filter milestones install --frozen-lockfile
+          fi
 
       - name: Run Biome
-        if: needs.scope.outputs.skip_web != 'true'
+        if: needs.scope.outputs.web == 'true'
         run: pnpm biome ci .
 
       - name: Run markdownlint
-        if: needs.scope.outputs.check_markdown != 'false'
+        if: needs.scope.outputs.markdown == 'true'
         run: pnpm check:markdown
 
       - name: Type check
-        if: needs.scope.outputs.skip_web != 'true'
+        if: needs.scope.outputs.web == 'true'
         run: pnpm type-check
 
       - name: Run TypeScript tests
-        if: needs.scope.outputs.skip_web != 'true'
+        if: needs.scope.outputs.web == 'true'
         run: pnpm test
 
       - name: Build web
-        if: needs.scope.outputs.skip_web != 'true'
+        if: needs.scope.outputs.web == 'true'
+        run: pnpm --filter @milestones/web build
+
+  # Chromium uses two workers on this runner.
+  browser:
+    name: Browser flows
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.web == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Require a successful scope check
+        if: needs.scope.result != 'success'
+        run: exit 1
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build web
         run: pnpm --filter @milestones/web build
 
       - name: Install Chromium
-        if: needs.scope.outputs.skip_web != 'true'
         run: |
           # Ubuntu mirrors can briefly serve mismatched package indexes during a sync.
           for delay in 15 45; do
@@ -110,14 +145,13 @@ jobs:
           exec pnpm --filter @milestones/web exec playwright install --with-deps --no-shell chromium
 
       - name: Check frontend flows and accessibility
-        if: needs.scope.outputs.skip_web != 'true'
         run: pnpm --filter @milestones/web exec playwright test
 
   # Everything that needs Rust or Postgres.
   rust:
     name: Rust and Postgres
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.skip_rust != 'true' }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.rust == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -136,13 +170,18 @@ jobs:
           --health-interval 2s
           --health-retries 10
     steps:
+      - name: Require a successful scope check
+        if: needs.scope.result != 'success'
+        run: exit 1
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # rustup ships with the runner, so no third-party action sets up Rust.
       - name: Setup Rust
-        run: rustup toolchain install stable --profile minimal --component clippy --component rustfmt
+        run: rustup toolchain install stable --profile minimal --no-self-update --component clippy,rustfmt
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -172,22 +211,27 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+          cargo clippy -p milestones-api --all-targets --no-default-features --locked -- -D warnings
 
       - name: Check Rust import paths
         run: bash scripts/lint-rust-imports.sh
 
       - name: Enforce dependency boundaries
-        run: make boundaries
+        run: pnpm boundaries
 
       - name: Run unit tests
         run: cargo test --workspace --all-features --locked
+
+      - name: Check for third-party egress
+        run: node scripts/check-egress.mjs
 
       - name: Run database tests
         env:
           # sqlx creates a separate test database on the job's disposable Postgres service.
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-        run: make test-db
+        run: bash scripts/with-env.sh apps/api/.env.local cargo test --workspace -- --ignored
 
       - name: Check contract bindings are current
         run: |
@@ -195,9 +239,10 @@ jobs:
           git diff --exit-code -- packages/contracts/ts/generated
           test -z "$(git ls-files --others --exclude-standard -- packages/contracts/ts/generated)"
 
-      # Cargo builds the server binary for the API integration tests. The
-      # self-host image workflow builds and smoke-tests the production binary.
+      - name: Build API
+        run: cargo build --release --locked -p milestones-api -p milestones-database
+
       - name: Run Bruno smoke tests
         env:
-          BRUNO_API_EXECUTABLE: target/debug/server
-        run: make test-bruno
+          BRUNO_API_EXECUTABLE: target/release/server
+        run: bash scripts/test-bruno.sh

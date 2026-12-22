@@ -42,14 +42,14 @@ import { CenteredPage } from "@web/components/Layout/CenteredPage";
 
 **Report entry:**
 
-```
+```text
 ### Reused (no download)
 - page-not-found.svg → not-found/page.tsx (existing asset)
 ```
 
 Or if a new file was needed:
 
-```
+```text
 ### Added
 - page-not-found.svg → FeatureNotFoundPage
 ```
@@ -97,7 +97,7 @@ import { CenteredPage } from "@web/components/Layout/CenteredPage";
 
 If a shared `empty.svg` is sufficient, skip the download:
 
-```
+```text
 ### Reused (no download)
 - empty.svg → InvestmentsPage (shared empty-state asset)
 ```
@@ -125,7 +125,7 @@ mv /tmp/warning.svg apps/web/src/assets/images/generic-error.svg
 
 **Report entry:**
 
-```
+```text
 ### Recolored
 - generic-error.svg: #6c63ff → #3b82f6
 ```
@@ -136,9 +136,7 @@ mv /tmp/warning.svg apps/web/src/assets/images/generic-error.svg
 
 **Scenario:** New illustration for a page with a dark-themed container, not the default white/slate layout.
 
-**Action:** Do not assume `#3b82f6`. Ask the user:
-
-> The illustration will sit on a `bg-slate-900` container. Should I use the default brand accent `#3b82f6`, or a contrasting color for better visibility?
+Verify the approved palette on `bg-slate-900`. If a new accent needs a decision, offer the default brand accent and a contrasting option in a decision card.
 
 **If user picks `#f59e0b` (amber):**
 
@@ -149,7 +147,7 @@ mv /tmp/warning.svg apps/web/src/assets/images/maintenance.svg
 
 **Report entry:**
 
-```
+```text
 **Brand accent:** #f59e0b (user chose contrasting amber for dark container)
 
 ### Added

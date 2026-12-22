@@ -22,14 +22,14 @@ One version covers the whole repository. Change all of these together, in one co
 | `CHANGELOG.md` | Rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and add a fresh empty `## [Unreleased]` above it; update the compare links at the bottom if the file has them |
 | `README.md`, `docs/`, `deploy/` | Any place that names the current version, such as an example image tag |
 
-Projects created from this template add their own rows (desktop or mobile app manifests, crates outside the workspace, release scripts) when they add those files. Do not change versions inside released changelog entries, migrations, or examples that only illustrate a procedure.
+The Tauri apps add `packages/native/Cargo.toml`, `packages/native/Cargo.lock` and each app's `tauri.conf.json`. Do not change versions inside released changelog entries, migrations, or examples that only illustrate a procedure.
 
-When the target is `1.0.0`, turn the migration hook back on in the same commit: add a `PreToolUse` entry for `.claude/hooks/deny-migration-edits.py` to `.claude/settings.json` (matcher `Write|Edit|MultiEdit|NotebookEdit|Bash`, command `python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/deny-migration-edits.py`), drop the "Before 1.0" section of the `migrations` rule.
+At `1.0.0`, enable the migration hook in the same change. Add a `PreToolUse` entry in `.claude/settings.json` matching `Write|Edit|MultiEdit|NotebookEdit|Bash`, with the command `python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/deny-migration-edits.py`. Update the [SQLx migration rule](../../rules/migrations.md) to reflect the active hook and immutable migration history. Verify the hook allows new migrations and rejects edits to committed ones.
 
 ## Steps
 
 1. Confirm the target version is the one the owner named, and that the repository is on the branch the owner wants released.
 2. Edit the files in the table. Make sure the release's upgrade notes say what an operator or user must do (migrations, new or changed environment variables, changed defaults, whether it may be skipped).
 3. Run `cargo check --workspace` (refreshes `Cargo.lock`), then `make check`.
-4. Commit as `chore(release): vX.Y.Z` and follow [DotMCP shipping](https://github.com/atb00ker/dotmcp/blob/main/development/skills/ship-change/SKILL.md).
-5. When the owner explicitly authorizes a tag, tag the verified merged commit `vX.Y.Z`.
+4. Commit as `chore(release): vX.Y.Z` and use the [DotMCP shipping workflow](https://github.com/atb00ker/dotmcp/blob/main/development/skills/ship-change/SKILL.md).
+5. Only when the owner has authorized a tag, use the verified commit on the default branch after the PR lands. Check whether the tag exists before creating or pushing it.

@@ -1,6 +1,43 @@
-while read -r local_ref local_oid remote_ref remote_oid; do
-  if [ "$local_ref" = '(delete)' ] && [ "$remote_ref" = 'refs/heads/main' ]; then
-    printf '%s\n' 'Refusing to delete the remote main branch.' >&2
-    exit 1
-  fi
+#!/bin/sh
+
+remote=${1:-}
+
+while IFS=' ' read -r local_ref _local_oid remote_ref _remote_oid; do
+    case "$local_ref" in
+        '(delete)') ;;
+        *) continue ;;
+    esac
+
+    case "$remote_ref" in
+        refs/heads/main)
+            printf 'Refusing to delete protected branch main.\n' >&2
+            exit 1
+            ;;
+        refs/heads/*) branch=${remote_ref#refs/heads/} ;;
+        *) continue ;;
+    esac
+
+    configured=$(git config --get "remote.$remote.rulebookDefaultBranch" 2>/dev/null) || configured=
+    if [ -n "$configured" ] && ! git check-ref-format "refs/heads/$configured"; then
+        printf 'Invalid default branch configured for %s.\n' "$remote" >&2
+        exit 1
+    fi
+
+    tracking_ref=$(git symbolic-ref --quiet "refs/remotes/$remote/HEAD" 2>/dev/null) || tracking_ref=
+    case "$tracking_ref" in
+        "refs/remotes/$remote/"*) observed=${tracking_ref#"refs/remotes/$remote/"} ;;
+        *) observed= ;;
+    esac
+
+    if [ -z "$configured$observed" ]; then
+        printf 'Refusing branch deletion because the default branch for %s is unknown.\n' "$remote" >&2
+        exit 1
+    fi
+
+    if [ "$branch" = "$configured" ] || [ "$branch" = "$observed" ]; then
+        printf 'Refusing to delete protected branch %s.\n' "$branch" >&2
+        exit 1
+    fi
 done
+
+exit 0
