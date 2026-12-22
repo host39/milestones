@@ -4,4 +4,4 @@ Routine upgrades wait seven full days after publication. Dependabot enforces the
 
 A verified Critical advisory affecting Milestones can skip the delay. Link the official advisory in the PR and update to the smallest fixed version. For a pnpm update, use a temporary `minimumReleaseAgeExclude` entry and remove it before merging. Dependabot applies security updates without the routine cooldown.
 
-Run `make check` and `make audit` before merging a dependency change. The scheduled security audit is tracked in [#209](https://github.com/host39/milestones/issues/209). [DotMCP dependency updates skill](https://github.com/atb00ker/dotmcp/blob/main/development/skills/dependency-updates/SKILL.md)
+Run `make check` and `make audit` before merging a dependency change. The [Security workflow](../.github/workflows/security.yml) runs the same audit on every pull request and each week. An accepted advisory in [`deny.toml`](../deny.toml) needs a reason and a review date. [DotMCP dependency updates skill](https://github.com/atb00ker/dotmcp/blob/main/development/skills/dependency-updates/SKILL.md)
