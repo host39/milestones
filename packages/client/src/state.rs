@@ -1,0 +1,97 @@
+use std::collections::{HashMap, HashSet};
+
+use milestones_contracts::sealed::PersonDto;
+use milestones_core::Invitation;
+use milestones_middleware::Person;
+use rsauth::vault::{Header, PublicKey};
+use uuid::Uuid;
+
+use crate::fault::Fault;
+use crate::keys::{Circle, Ring, VAULT};
+use crate::problem::Problem;
+use crate::server::{Api, Server};
+use crate::sync::{Held, Opened};
+
+/// What an unlocked device knows besides the records themselves.
+pub(crate) struct State {
+    pub account: Uuid,
+    pub name: String,
+    pub username: String,
+    pub ring: Ring,
+    pub epoch: i64,
+    pub circle: Circle,
+    /// Keys of other people that the server gave out since the start.
+    pub keys: HashMap<Uuid, PublicKey>,
+    pub spaces: HashMap<Uuid, Held>,
+    /// Shared spaces whose records are on their way back to the account.
+    pub ending: HashSet<Uuid>,
+    pub invitations: Vec<Invitation>,
+    /// Authors who left what they wrote in, and `None` for those who are gone.
+    pub authors: HashMap<Uuid, Option<Person>>,
+    pub inviters: HashMap<Uuid, PersonDto>,
+    pub unapplied: Vec<Opened>,
+    /// Keys that were looked for and not found.
+    pub unknown: HashSet<(Uuid, String)>,
+    /// The server may have something that the store lacks: pull before the next change.
+    pub behind: bool,
+    /// Another device changed keys: read the groups and the trust again.
+    pub stale: bool,
+    pub closed: Vec<Problem>,
+    pub waiting: Vec<Problem>,
+}
+
+impl State {
+    pub fn new(account: Uuid, ring: Ring, epoch: i64, circle: Circle) -> Self {
+        Self {
+            account,
+            name: String::new(),
+            username: String::new(),
+            ring,
+            epoch,
+            circle,
+            keys: HashMap::new(),
+            spaces: HashMap::new(),
+            ending: HashSet::new(),
+            invitations: Vec::new(),
+            authors: HashMap::new(),
+            inviters: HashMap::new(),
+            unapplied: Vec::new(),
+            unknown: HashSet::new(),
+            behind: true,
+            stale: false,
+            closed: Vec::new(),
+            waiting: Vec::new(),
+        }
+    }
+
+    /// Remembers that the server may have more or other records than this device thinks.
+    pub fn distrust(&mut self, fault: &Fault) {
+        self.behind = true;
+        self.stale |= fault.is_behind();
+        self.distrust_sent();
+    }
+
+    /// Fails when another device replaced the key: this one has to be unlocked again.
+    pub async fn require_current_key<S: Server>(&mut self, api: &Api<'_, S>) -> Result<(), Fault> {
+        let header: Header = api.get(VAULT).await?;
+        if header.kid != self.ring.current.kid().to_string() {
+            return Err(Fault::rule(
+                "Your key was replaced on another device. Unlock your data again.",
+                "ENCRYPTION_LOCKED",
+            ));
+        }
+        self.ring.current.verify(&header, Some(self.epoch))?;
+        self.epoch = header.epoch;
+        Ok(())
+    }
+
+    /// Reads the keys again that another device may have changed.
+    pub async fn refresh_keys<S: Server>(&mut self, api: &Api<'_, S>) -> Result<(), Fault> {
+        if self.stale {
+            self.require_current_key(api).await?;
+            self.circle = Circle::open(api, &self.ring, self.account).await?;
+            self.unknown.clear();
+        }
+        Ok(())
+    }
+}

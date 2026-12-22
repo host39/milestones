@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use jiff::ToSpan;
+use milestones_core::Shared;
 use milestones_core::{
     Activity, DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions, ProjectCounts,
     ProjectFilter, ProjectHeader, ProjectPredicate, ProjectProgress, ProjectProgressSample,
@@ -62,7 +63,10 @@ impl Data {
         let mut projects: BTreeMap<Uuid, ProjectProgress> = self
             .projects
             .values()
-            .filter(|row| is_live(row.record(), account) && !row.header.fields().archived)
+            .filter(|row| {
+                !row.header.fields().archived
+                    && self.role(account, Shared::Project(row.id())).is_some()
+            })
             .map(|row| {
                 let id = row.id();
                 let empty = ProjectProgress {

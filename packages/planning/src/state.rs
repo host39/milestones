@@ -8,9 +8,13 @@ use milestones_core::{
 };
 use milestones_middleware::People;
 
+use crate::attachments::Attachments;
+
 /// The services behind the planning routes.
 #[derive(Clone)]
 pub struct Planning {
+    /// `None` on a server without storage.
+    pub attachments: Option<Attachments>,
     pub changes: Arc<dyn ChangeRepository>,
     pub dependencies: Arc<DependencyService>,
     pub fields: Arc<FieldService>,

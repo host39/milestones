@@ -14,11 +14,13 @@ use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use milestones_core::{
     Attachment, AttachmentFields, AttachmentScope, AttachmentService, DomainError, DomainResult,
 };
 use milestones_database::DbPool;
 use milestones_database::repositories::{AttachmentState, PgAttachmentRepository};
+use milestones_planning::attachments::Files;
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 use uuid::{Uuid, Variant, Version};
@@ -86,6 +88,22 @@ fn root_marker(directory: &std::fs::File) -> io::Result<Uuid> {
         return Err(ErrorKind::InvalidData.into());
     }
     Ok(Uuid::from_bytes(bytes))
+}
+
+#[async_trait]
+impl Files for LocalAttachments {
+    async fn remove(&self, owner: Uuid, file: Uuid) {
+        let directory = self.directory.clone();
+        if blocking(move || {
+            directory::remove(&directory, &format!("{owner}.{file}.pending"))?;
+            directory::remove(&directory, &format!("{owner}.{file}"))
+        })
+        .await
+        .is_err()
+        {
+            tracing::warn!("api.attachments.remove.failed");
+        }
+    }
 }
 
 impl LocalAttachments {
@@ -187,19 +205,6 @@ impl LocalAttachments {
             Ok(File::from_std(file))
         })
         .await
-    }
-
-    pub(crate) async fn remove(&self, owner: Uuid, file_id: Uuid) {
-        let directory = self.directory.clone();
-        if blocking(move || {
-            directory::remove(&directory, &format!("{owner}.{file_id}.pending"))?;
-            directory::remove(&directory, &format!("{owner}.{file_id}"))
-        })
-        .await
-        .is_err()
-        {
-            tracing::warn!("api.attachments.remove.failed");
-        }
     }
 
     pub async fn reconcile(&self) -> DomainResult<()> {

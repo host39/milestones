@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
+use milestones_core::Shared;
 use milestones_core::{
     Activity, AppLinks, CommentScope, DomainError, DomainResult, Edit, LinkChange, PaginatedResult,
     PaginationOptions, PlanningScope, Progress, ProjectHeader, Record, TaskBatch, TaskComment,
@@ -169,10 +170,10 @@ impl Data {
     /// Live tasks, and their live subtasks, with the project and the task they are in.
     fn planned(&self, owner: Uuid) -> impl Iterator<Item = (&WorkRow, &WorkRow)> {
         self.work.values().filter_map(move |row| {
-            if !is_live(row.record(), owner) {
+            if !row.is_live() {
                 return None;
             }
-            self.live_project(owner, row.parent.project_id())?;
+            self.role(owner, Shared::Project(row.parent.project_id()))?;
             let root = match row.parent.task_id() {
                 None => row,
                 Some(task) => self.work.get(task).filter(|task| task.is_live())?,
@@ -213,7 +214,7 @@ impl Data {
                 };
                 projects.contains(&project)
                     || header.goal_id().is_some_and(|goal| {
-                        goals.contains(&goal) && self.live_goal(account, goal).is_some()
+                        goals.contains(&goal) && self.role(account, Shared::Goal(goal)).is_some()
                     })
             })
             .collect();
@@ -514,7 +515,9 @@ impl WorkRepository for Store {
                 .ok_or_else(|| not_found(edit.id))?
                 .item
                 .clone();
-            if assignees.iter().any(|account| *account != edit.owner) {
+            let project = Shared::Project(parent.project_id());
+            let outside = |account: &Uuid| !data.is_in(*account, edit.owner, project);
+            if assignees.iter().any(outside) {
                 return Err(
                     DomainError::validation("Assign only people in the project.")
                         .with_field("accountIds"),

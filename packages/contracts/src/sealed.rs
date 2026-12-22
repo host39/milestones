@@ -37,6 +37,8 @@ pub struct SpaceMemberDto {
     pub role: RoleDto,
     /// False for an open invitation, which only the owner sees.
     pub joined: bool,
+    /// In the shared goal of this project.
+    pub inherited: bool,
 }
 
 /// The goal or project that a space shares.
@@ -147,6 +149,14 @@ pub struct InviteToSpaceRequest {
     pub role: RoleDto,
     /// What the owner typed.
     pub invited_as: String,
+}
+
+/// Authors of comments and changes who are not in the goal or project any more.
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NamesRequest {
+    /// At most 1000.
+    pub accounts: Vec<Uuid>,
 }
 
 /// The ID of an account or of an uploaded file.

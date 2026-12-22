@@ -29,12 +29,12 @@ const SEALED: &str = "/api/v1/sealed";
 const SECRET: &str = "Rhubarb";
 
 /// An account and the keys that its device holds.
-struct Device<'a> {
-    client: Client<'a>,
+pub struct Device<'a> {
+    pub client: Client<'a>,
     account: String,
     keys: Keys,
-    identity: Identity,
-    trust: Trust,
+    pub identity: Identity,
+    pub trust: Trust,
 }
 
 #[track_caller]
@@ -49,7 +49,7 @@ fn conflict(reply: &Reply, code: &str) {
 
 impl<'a> Device<'a> {
     /// Creates the vault and the sharing key. The records are still plaintext.
-    async fn new(router: &'a Router, session: &'a Value) -> Self {
+    pub async fn new(router: &'a Router, session: &'a Value) -> Self {
         let account = account(session).to_owned();
         let client = Client {
             router,
@@ -124,7 +124,7 @@ impl<'a> Device<'a> {
             .await
     }
 
-    async fn turn_on(&self) {
+    pub async fn turn_on(&self) {
         let body = self.first(&self.plain().await).await;
         done(&self.enable(body).await);
     }
@@ -140,7 +140,7 @@ impl<'a> Device<'a> {
         data(&reply.body, "id").to_owned()
     }
 
-    async fn records(&self, space: &str) -> Vec<Value> {
+    pub async fn records(&self, space: &str) -> Vec<Value> {
         let mut records = Vec::new();
         loop {
             let after = records
@@ -157,7 +157,7 @@ impl<'a> Device<'a> {
         }
     }
 
-    async fn save(&self, changes: Value) -> Reply {
+    pub async fn save(&self, changes: Value) -> Reply {
         let body = json!({ "changes": changes });
         self.client
             .write("POST", &format!("{SEALED}/changes"), None, body)
@@ -265,7 +265,14 @@ fn text(value: &Value) -> &str {
 }
 
 /// The space and the version are part of the ID, so a record does not open as another copy.
-fn seal(keys: &Keys, space: &str, kind: &str, id: &str, version: i64, content: &Value) -> Value {
+pub fn seal(
+    keys: &Keys,
+    space: &str,
+    kind: &str,
+    id: &str,
+    version: i64,
+    content: &Value,
+) -> Value {
     let id = format!("{space}/{id}/{version}");
     let envelope = keys
         .seal_value(&mut OsRandom, LABEL, kind, &id, content)
@@ -273,7 +280,7 @@ fn seal(keys: &Keys, space: &str, kind: &str, id: &str, version: i64, content: &
     json!(envelope)
 }
 
-fn open(keys: &Keys, space: &str, record: &Value) -> Option<Value> {
+pub fn open(keys: &Keys, space: &str, record: &Value) -> Option<Value> {
     let envelope: Envelope = serde_json::from_value(record["content"].clone()).expect("envelope");
     let id = format!("{space}/{}/{}", text(&record["id"]), record["version"]);
     keys.open_value(LABEL, text(&record["kind"]), &id, &envelope)
@@ -361,10 +368,10 @@ async fn set_value(client: &Client<'_>, task: &str, field: &(String, String), va
     assert!(reply.status.is_success(), "{path} {}", reply.body);
 }
 
-struct Content {
+pub struct Content {
     project: String,
     /// Paths that must answer the same before and after.
-    paths: Vec<String>,
+    pub paths: Vec<String>,
 }
 
 /// A field of every type with a value on the task, and the first option.
@@ -442,7 +449,7 @@ async fn fill_news(client: &Client<'_>, targets: [&str; 2], parents: [&str; 3]) 
 }
 
 /// Something of every kind.
-async fn fill(client: &Client<'_>) -> Content {
+pub async fn fill(client: &Client<'_>) -> Content {
     let goal =
         json!({"title":"Rhubarb goal","description":"Rhubarb why","icon":"R","color":[1,2,3]});
     let (goal_id, goal) = create(client, "/api/v1/goals", goal).await;
@@ -530,7 +537,7 @@ async fn fill(client: &Client<'_>) -> Content {
     }
 }
 
-async fn answers(client: &Client<'_>, content: &Content) -> Vec<Value> {
+pub async fn answers(client: &Client<'_>, content: &Content) -> Vec<Value> {
     let mut answers = Vec::new();
     for path in &content.paths {
         let reply = client.get(path).await;
@@ -541,7 +548,7 @@ async fn answers(client: &Client<'_>, content: &Content) -> Vec<Value> {
 }
 
 /// Every table that has the text somewhere.
-async fn tables_with(pool: &DbPool, needle: &str) -> Vec<String> {
+pub async fn tables_with(pool: &DbPool, needle: &str) -> Vec<String> {
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT format('%I.%I', schemaname, tablename) FROM pg_tables
          WHERE schemaname IN ('public', 'auth') ORDER BY 1",
@@ -565,7 +572,7 @@ async fn tables_with(pool: &DbPool, needle: &str) -> Vec<String> {
     found
 }
 
-async fn storage(pool: &DbPool) -> (PathBuf, Arc<LocalAttachments>) {
+pub async fn storage(pool: &DbPool) -> (PathBuf, Arc<LocalAttachments>) {
     migrate::prepare(pool, true).await.expect("migrate");
     let folder = std::env::temp_dir().join(format!("milestones-sealed-{}", Uuid::now_v7()));
     let storage = LocalAttachments::open(&folder, pool.clone())
@@ -574,14 +581,14 @@ async fn storage(pool: &DbPool) -> (PathBuf, Arc<LocalAttachments>) {
     (folder, Arc::new(storage))
 }
 
-fn files(folder: &Path) -> Vec<Vec<u8>> {
+pub fn files(folder: &Path) -> Vec<Vec<u8>> {
     std::fs::read_dir(folder)
         .expect("folder")
         .map(|entry| std::fs::read(entry.expect("entry").path()).expect("file"))
         .collect()
 }
 
-fn has(bytes: &[u8], needle: &str) -> bool {
+pub fn has(bytes: &[u8], needle: &str) -> bool {
     bytes
         .windows(needle.len())
         .any(|part| part == needle.as_bytes())
@@ -614,7 +621,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
             routes += 1;
         }
     }
-    assert_eq!(routes, 19);
+    assert_eq!(routes, 20);
 }
 
 #[sqlx::test(migrations = false)]

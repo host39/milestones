@@ -8,6 +8,7 @@ use milestones_core::{
     AppLink, ChangeRepository, DomainResult, Notification, NotificationRepository,
     NotificationSettings, PaginatedResult, PaginationOptions,
 };
+use milestones_planning::attachments::Files;
 use uuid::Uuid;
 
 use crate::store::Store;
@@ -99,4 +100,12 @@ impl TaskiesDetails for NoTaskies {
     ) -> DomainResult<Vec<(String, String, RecurrenceSummary)>> {
         Ok(Vec::new())
     }
+}
+
+/// The server removes a file once no record names it.
+pub(crate) struct ServerRemoves;
+
+#[async_trait]
+impl Files for ServerRemoves {
+    async fn remove(&self, _owner: Uuid, _file: Uuid) {}
 }

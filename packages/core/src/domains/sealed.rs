@@ -164,6 +164,8 @@ pub struct SpaceMember {
     pub role: Role,
     /// What the owner typed, while the invitation is open.
     pub invited_as: Option<String>,
+    /// In the shared goal of this project.
+    pub inherited: bool,
 }
 
 /// An open invitation. The record has the title, for a device that has the key.
@@ -492,7 +494,8 @@ impl SealedService {
         if space.scope == SpaceScope::Account {
             return Err(missing(space.id));
         }
-        if self.repository.members(&[space.id]).await?.len() >= MAX_MEMBERS {
+        let people = self.repository.members(&[space.id]).await?;
+        if people.iter().filter(|member| !member.inherited).count() >= MAX_MEMBERS {
             return Err(DomainError::business_rule(
                 format!("You can share this with at most {MAX_MEMBERS} people."),
                 "TOO_MANY_MEMBERS",

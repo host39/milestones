@@ -12,15 +12,15 @@ use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::StatusCode;
 use axum::middleware::from_fn;
 use milestones_contracts::sealed::{
-    EnvelopeDto, FindPersonRequest, IdDto, InviteToSpaceRequest, PersonDto, SaveSealedRequest,
-    SaveSpaceRequest, SealedChangeDto, SealedRecordDto, SpaceDto, SpaceInvitationDto,
-    SpaceMemberDto, SpaceTargetDto, SpacesDto,
+    EnvelopeDto, FindPersonRequest, IdDto, InviteToSpaceRequest, NamesRequest, PersonDto,
+    SaveSealedRequest, SaveSpaceRequest, SealedChangeDto, SealedRecordDto, SpaceDto,
+    SpaceInvitationDto, SpaceMemberDto, SpaceTargetDto, SpacesDto,
 };
 use milestones_contracts::{
     DetailsResponse, EncryptionDto, ErrorResponse, ListResponse, MemberRoleRequest, SharedKindDto,
 };
 use milestones_core::domains::sealed::{
-    RecordKind, Sealed, SealedChange, SealedRecord, SpaceScope,
+    MAX_CHANGES, RecordKind, Sealed, SealedChange, SealedRecord, SpaceScope,
 };
 use milestones_core::{DomainError, DomainResult, NewMember};
 use milestones_middleware::{Caller, HttpError, JsonBody, Person, deadline};
@@ -48,6 +48,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(spaces))
         .routes(routes!(save_space, delete_space))
         .routes(routes!(find_person))
+        .routes(routes!(names))
         .routes(routes!(invite))
         .routes(routes!(set_role, remove_member))
         .routes(routes!(accept, decline))
@@ -221,6 +222,7 @@ async fn spaces(
         space.members.push(SpaceMemberDto {
             role: role_dto(member.role),
             joined,
+            inherited: member.inherited,
             person: match member.invited_as {
                 None => person(&people, member.account),
                 Some(name) => PersonDto {
@@ -432,6 +434,39 @@ async fn find_person(
             )
         })?;
     Ok(details(IdDto { id }))
+}
+
+/// The names of accounts whose IDs the caller found in records it decrypted. The server cannot
+/// check that, but whoever has such an ID shared something with that account.
+#[utoipa::path(
+    post, path = "/api/v1/sealed/names", tag = "encryption", operation_id = "listNames",
+    security(("bearerAuth" = [])),
+    request_body = NamesRequest,
+    responses(
+        (status = 200, description = "Without the accounts that are gone", body = ListResponse<PersonDto>),
+        (status = 400, description = "Too many accounts", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 409, description = "ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse)
+    )
+)]
+async fn names(
+    State(state): State<AppState>,
+    caller: Caller,
+    JsonBody(input): JsonBody<NamesRequest>,
+) -> Result<Json<ListResponse<PersonDto>>, HttpError> {
+    let service = &state.encryption.service;
+    service.require_encrypted(caller.user_id).await?;
+    if input.accounts.len() > MAX_CHANGES {
+        let error = DomainError::validation(format!("Send at most {MAX_CHANGES} accounts."));
+        return Err(error.with_field("accounts").into());
+    }
+    let people = state.planning.people.known(input.accounts).await?;
+    let items: Vec<PersonDto> = people.keys().map(|id| person(&people, *id)).collect();
+    Ok(Json(ListResponse {
+        total: items.len() as u64,
+        items,
+    }))
 }
 
 /// Invites an account, which gets access once it accepts.

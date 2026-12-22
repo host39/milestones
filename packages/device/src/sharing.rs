@@ -1,49 +1,104 @@
-//! An encrypted account opens its own goals and projects only: a record is readable with the key
-//! of its account, which nobody else has.
+//! Who is in a shared goal or project, as the server told this device. Changing it takes keys and
+//! the server, which is what `milestones-client` does: these repositories only answer.
 
 use async_trait::async_trait;
 use milestones_core::{
-    DomainError, DomainResult, Invitation, Member, NewMember, Role, ShareRepository, Shared,
-    SharedItem,
+    DomainError, DomainResult, Invitation, Member, NewMember, Record, Role, ShareRepository,
+    Shared, SharedItem,
 };
 use uuid::Uuid;
 
+use crate::spaces::Space;
 use crate::store::{Data, Store};
 
 fn unavailable<T>() -> DomainResult<T> {
     Err(DomainError::business_rule(
-        "An encrypted account cannot share goals and projects yet.",
+        "Unlock your data on a device that is online to change who is in it.",
         "SHARING_UNAVAILABLE",
     ))
 }
 
 impl Data {
-    /// What the account may do with a live goal or project.
+    fn target_record(&self, target: Shared) -> Option<&Record> {
+        match target {
+            Shared::Goal(id) => self.goals.get(id).map(|row| row.record()),
+            Shared::Project(id) => self.projects.get(id).map(|row| row.record()),
+        }
+        .filter(|record| !record.is_deleted())
+    }
+
+    pub fn space_of(&self, target: Shared) -> Option<&Space> {
+        let mut spaces = self.spaces.iter();
+        spaces.find(|space| space.target == Some(target))
+    }
+
+    /// The owner of a live goal or project, and what the account may do with it.
+    pub fn access(&self, account: Uuid, target: Shared) -> Option<(Uuid, Role)> {
+        let owner = self.target_record(target)?.owner();
+        if owner == account {
+            return Some((owner, Role::Owner));
+        }
+        let space = self.space_of(target)?;
+        (space.account == account && space.owner == owner).then_some((owner, space.role))
+    }
+
     pub fn role(&self, account: Uuid, target: Shared) -> Option<Role> {
-        let live = match target {
-            Shared::Goal(id) => self.live_goal(account, id).is_some(),
-            Shared::Project(id) => self.live_project(account, id).is_some(),
-        };
-        live.then_some(Role::Owner)
+        self.access(account, target).map(|(_, role)| role)
+    }
+
+    /// Everyone besides the owner. A project also lists the people of its goal, once each and with
+    /// their highest role.
+    pub fn people_in(&self, target: Shared) -> Vec<Member> {
+        let mut people: Vec<Member> = Vec::new();
+        for member in self
+            .space_of(target)
+            .into_iter()
+            .flat_map(|space| &space.members)
+        {
+            let joined = member.invited_as.is_none();
+            let known = people.iter_mut().find(|known| {
+                known.account == member.account && known.invited_as.is_none() == joined
+            });
+            match known {
+                Some(known) if known.role < member.role => *known = member.clone(),
+                Some(_) => {}
+                None => people.push(member.clone()),
+            }
+        }
+        people
     }
 }
 
 #[async_trait]
 impl ShareRepository for Store {
     async fn role(&self, account: Uuid, target: Shared) -> DomainResult<Option<(Uuid, Role)>> {
-        Ok(self.read(|data| data.role(account, target).map(|role| (account, role))))
+        Ok(self.read(|data| data.access(account, target)))
     }
 
     async fn project_of(&self, work: Uuid) -> DomainResult<Option<Uuid>> {
         Ok(self.read(|data| data.work.get(work).map(|row| row.parent.project_id())))
     }
 
-    async fn shared(&self, _account: Uuid) -> DomainResult<Vec<SharedItem>> {
-        Ok(Vec::new())
+    async fn shared(&self, account: Uuid) -> DomainResult<Vec<SharedItem>> {
+        Ok(self.read(|data| {
+            data.spaces
+                .iter()
+                .filter(|space| space.owner != account)
+                .filter_map(|space| {
+                    let target = space.target?;
+                    let (owner, role) = data.access(account, target)?;
+                    Some(SharedItem {
+                        target,
+                        owner,
+                        role,
+                    })
+                })
+                .collect()
+        }))
     }
 
-    async fn members(&self, _owner: Uuid, _target: Shared) -> DomainResult<Vec<Member>> {
-        Ok(Vec::new())
+    async fn members(&self, _owner: Uuid, target: Shared) -> DomainResult<Vec<Member>> {
+        Ok(self.read(|data| data.people_in(target)))
     }
 
     async fn invite(
@@ -62,22 +117,22 @@ impl ShareRepository for Store {
         _account: Uuid,
         _role: Role,
     ) -> DomainResult<bool> {
-        Ok(false)
+        unavailable()
     }
 
     async fn remove(&self, _owner: Uuid, _target: Shared, _account: Uuid) -> DomainResult<bool> {
-        Ok(false)
+        unavailable()
     }
 
     async fn invitations(&self, _account: Uuid) -> DomainResult<Vec<Invitation>> {
-        Ok(Vec::new())
+        Ok(self.read(|data| data.invitations.clone()))
     }
 
     async fn accept(&self, _account: Uuid, _invitation: Uuid) -> DomainResult<bool> {
-        Ok(false)
+        unavailable()
     }
 
     async fn decline(&self, _account: Uuid, _invitation: Uuid) -> DomainResult<bool> {
-        Ok(false)
+        unavailable()
     }
 }

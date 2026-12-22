@@ -61,7 +61,7 @@ impl FromStr for Role {
 }
 
 /// What can be shared. A member of a goal is a member of all its projects.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum Shared {
     Goal(Uuid),
     Project(Uuid),

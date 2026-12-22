@@ -1,0 +1,180 @@
+//! Attachments. Each file has a key of its own, which is in the sealed record together with its
+//! name.
+
+use axum::response::IntoResponse;
+use jiff::Timestamp;
+use milestones_core::{
+    Attachment, AttachmentFields, AttachmentRepository, AttachmentScope, DomainError, Record, Role,
+    Shared, WorkParent, WorkScope,
+};
+use milestones_planning::attachments::{created, validate_name};
+use rsauth::vault::Keys;
+use uuid::Uuid;
+
+use crate::engine::Engine;
+use crate::fault::Fault;
+use crate::random;
+use crate::server::{Reply, Server};
+use crate::sync::{SEALED, shared};
+
+const FILE: &str = "milestones/file/v1";
+
+/// A decrypted file.
+#[derive(Clone, Debug)]
+pub struct Download {
+    pub file_name: String,
+    pub media_type: String,
+    pub bytes: Vec<u8>,
+}
+
+/// The key of the file, and the file sealed with it.
+pub(crate) fn seal_file(attachment: Uuid, bytes: &[u8]) -> Result<(String, Vec<u8>), Fault> {
+    let keys = Keys::generate(&mut random);
+    let sealed = keys.seal_file(&mut random, FILE, &attachment.to_string(), bytes)?;
+    Ok((keys.export().to_string(), sealed))
+}
+
+pub(crate) fn open_file(key: &str, attachment: Uuid, sealed: &[u8]) -> Result<Vec<u8>, Fault> {
+    let bytes = Keys::import(key)?.open_file(FILE, &attachment.to_string(), sealed)?;
+    Ok(bytes.to_vec())
+}
+
+/// Reads `/api/v1/…/attachments` and `/api/v1/…/attachments/{id}`.
+fn read_path(path: &str) -> Result<(Shared, AttachmentScope, Option<Uuid>), Fault> {
+    let missing = || Fault::from(DomainError::not_found("Attachment", path.to_owned()));
+    let id = |text: &str| text.parse::<Uuid>().map_err(|_| missing());
+    let path = path.split('?').next().unwrap_or_default();
+    let parts: Vec<&str> = path
+        .strip_prefix("/api/v1/")
+        .ok_or_else(missing)?
+        .split('/')
+        .collect();
+    let end = parts
+        .iter()
+        .position(|part| *part == "attachments")
+        .ok_or_else(missing)?;
+    let (target, scope) = match parts[..end] {
+        ["goals", goal] => {
+            let goal = id(goal)?;
+            (Shared::Goal(goal), AttachmentScope::Goal(goal))
+        }
+        ["projects", project, "tasks", task] => {
+            let project = id(project)?;
+            let work = WorkScope {
+                parent: WorkParent::Project(project),
+                item_id: id(task)?,
+            };
+            (Shared::Project(project), AttachmentScope::Work(work))
+        }
+        ["projects", project, "tasks", task, "subtasks", subtask] => {
+            let project_id = id(project)?;
+            let work = WorkScope {
+                parent: WorkParent::Task {
+                    project_id,
+                    task_id: id(task)?,
+                },
+                item_id: id(subtask)?,
+            };
+            (Shared::Project(project_id), AttachmentScope::Work(work))
+        }
+        _ => return Err(missing()),
+    };
+    let item = match parts[end + 1..] {
+        [] => None,
+        [item] => Some(id(item)?),
+        _ => return Err(missing()),
+    };
+    Ok((target, scope, item))
+}
+
+impl<S: Server> Engine<S> {
+    /// Encrypts and attaches a file. `path` is the route of the list, and the answer is the one of
+    /// the ordinary upload.
+    pub async fn upload(&self, path: &str, name: &str, media_type: &str, bytes: &[u8]) -> Reply {
+        match self.attach(path, name, media_type, bytes).await {
+            Ok(reply) => reply,
+            Err(fault) => fault.into_reply().await,
+        }
+    }
+
+    async fn attach(
+        &self,
+        path: &str,
+        name: &str,
+        media_type: &str,
+        bytes: &[u8],
+    ) -> Result<Reply, Fault> {
+        let (target, scope, _) = read_path(path)?;
+        if validate_name(name).is_err() {
+            return Err(DomainError::validation("Enter a file name without a path.")
+                .with_field("fileName")
+                .into());
+        }
+        let access = self
+            .services
+            .sharing
+            .access(self.account(), target, Role::Editor)
+            .await?;
+        let mut state = self.lock().await;
+        let id = Uuid::now_v7();
+        let (key, sealed) = seal_file(id, bytes)?;
+        let space = state
+            .spaces
+            .values()
+            .find(|held| held.info.target.map(shared) == Some(target))
+            .map_or(self.account(), |held| held.info.id);
+        let file = self
+            .api()
+            .upload(format!("{SEALED}/spaces/{space}/files"), sealed)
+            .await?;
+        let fields = AttachmentFields {
+            file_name: name.to_owned(),
+            media_type: media_type.to_owned(),
+            byte_size: bytes.len() as u64,
+        };
+        let item = self
+            .commit(&mut state, async || {
+                let now = Timestamp::now();
+                let at = Timestamp::from_microsecond(now.as_microsecond()).unwrap_or(now);
+                let record = Record::new(access.owner, Some(id), at)?;
+                let item =
+                    Attachment::restore_stored(record, scope.target(), fields.clone(), file)?;
+                self.store.add_file_key(file, key.clone());
+                self.store.create(access.owner, scope, &item).await?;
+                Ok(item)
+            })
+            .await?;
+        Ok(Reply::read(created(scope, &item).into_response()).await)
+    }
+
+    /// Downloads and decrypts the file behind the route of an attachment.
+    pub async fn download(&self, path: &str) -> Result<Download, Fault> {
+        let (target, scope, id) = read_path(path)?;
+        let id = id.ok_or_else(|| DomainError::not_found("Attachment", path.to_owned()))?;
+        let access = self
+            .services
+            .sharing
+            .access(self.account(), target, Role::Viewer)
+            .await?;
+        let item = AttachmentRepository::get(&self.store, access.owner, scope, id)
+            .await?
+            .ok_or_else(|| DomainError::not_found("Attachment", id.to_string()))?;
+        Ok(Download {
+            file_name: item.file_name().to_owned(),
+            media_type: item.media_type().to_owned(),
+            bytes: self.read_file(id, item.file_id()).await?,
+        })
+    }
+
+    pub(crate) async fn read_file(&self, attachment: Uuid, file: Uuid) -> Result<Vec<u8>, Fault> {
+        let key = self
+            .store
+            .file_key(file)
+            .ok_or_else(|| DomainError::not_found("File", file.to_string()))?;
+        let sealed = self
+            .api()
+            .download(format!("{SEALED}/files/{file}"))
+            .await?;
+        open_file(&key, attachment, &sealed)
+    }
+}
