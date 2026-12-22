@@ -79,14 +79,14 @@ undraw download <id> --color "#3b82f6"
 
 ### Manual Fallback
 
-1. Browse https://undraw.co/illustrations
+1. Browse [unDraw](https://undraw.co/illustrations)
 2. Download SVG
 3. Replace all `#6c63ff` with brand hex in a text editor
 4. Save to `apps/web/src/assets/images/<scenario>.svg`
 
 ### Mirror CDN (if User Provides)
 
-```
+```text
 https://undraw.oswaldlabs.com/<hex-without-hash>/<illustration-name>.svg
 ```
 

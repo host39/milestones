@@ -1,0 +1,54 @@
+#!/bin/sh
+
+if [ "$#" -ne 1 ]; then
+    printf 'Usage: %s <local-branch>\n' "$0" >&2
+    exit 2
+fi
+
+branch=$1
+case "$branch" in
+    ''|-*|refs/heads/*)
+        printf 'Provide a local branch by its short name.\n' >&2
+        exit 2
+        ;;
+    main)
+        printf 'Refusing to delete protected branch main.\n' >&2
+        exit 1
+        ;;
+esac
+
+branch_ref=refs/heads/$branch
+if ! git check-ref-format "$branch_ref"; then
+    printf 'Invalid local branch name %s.\n' "$branch" >&2
+    exit 2
+fi
+
+configured=$(git config --get remote.origin.rulebookDefaultBranch 2>/dev/null) || configured=
+if [ -n "$configured" ] && ! git check-ref-format "refs/heads/$configured"; then
+    printf 'Invalid default branch configured for origin.\n' >&2
+    exit 1
+fi
+
+tracking_ref=$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) || tracking_ref=
+case "$tracking_ref" in
+    refs/remotes/origin/*) observed=${tracking_ref#refs/remotes/origin/} ;;
+    *) observed= ;;
+esac
+
+default_branch=${configured:-$observed}
+if [ -z "$default_branch" ]; then
+    printf 'Refusing branch deletion because the default branch for origin is unknown.\n' >&2
+    exit 1
+fi
+
+if [ "$branch" = "$configured" ] || [ "$branch" = "$observed" ]; then
+    printf 'Refusing to delete protected branch %s.\n' "$branch" >&2
+    exit 1
+fi
+
+if ! git merge-base --is-ancestor "$branch_ref" "refs/heads/$default_branch"; then
+    printf 'Cannot verify that %s is merged into local branch %s.\n' "$branch" "$default_branch" >&2
+    exit 1
+fi
+
+git branch -d -- "$branch"

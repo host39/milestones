@@ -1,6 +1,6 @@
 // Zod schemas for the API contracts. The Rust structs in `packages/contracts/src/` are the source
 // of truth: `make contracts` regenerates the types in `ts/generated/`, and each schema below must
-// satisfy its generated type, so drift fails `make type-check`.
+// satisfy its generated type, so drift fails `pnpm type-check`.
 
 import type { AggregateGroupDto } from "@contracts/generated/AggregateGroupDto";
 import type { AppendIterationsRequest } from "@contracts/generated/AppendIterationsRequest";

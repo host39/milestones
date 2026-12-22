@@ -121,7 +121,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires Postgres: run `make test-db`"]
+    #[ignore = "requires Postgres; see the local checks in CLAUDE.md"]
     async fn ready_returns_healthy_when_the_database_is_reachable() {
         let db = DbConfig::parse(&Env::load()).expect("DB_* variables are set");
         let response = get(

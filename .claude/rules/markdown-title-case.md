@@ -20,11 +20,11 @@ Use **title case** for all Markdown headings (`#` through `######`). Browser tab
 ```markdown
 <!-- BAD -->
 ## Package map
-### Server vs lambda
+### Database schema
 ## Further reading
 
 <!-- GOOD -->
 ## Package Map
-### Server vs Lambda
+### Database Schema
 ## Further Reading
 ```

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Runs the Bruno collection against the API. Starts the API with `apps/api/.env.local` when it is
 # not already listening, and stops it afterwards.
-# Set BRUNO_API_EXECUTABLE to a prebuilt server path (absolute or relative to the repository root).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -21,18 +20,11 @@ cleanup() {
 trap cleanup EXIT
 
 if ! curl -sf "$BASE_URL/health" >/dev/null; then
-  if [[ -v BRUNO_API_EXECUTABLE ]]; then
-    server=$BRUNO_API_EXECUTABLE
-    if [[ ! -f $server || ! -x $server ]]; then
-      printf 'scripts.test-bruno.invalid-api-executable BRUNO_API_EXECUTABLE=%q\n' "$server" >&2
-      exit 1
-    fi
-    [[ $server == /* ]] || server="$ROOT/$server"
-  else
+  if [[ -z "${BRUNO_API_EXECUTABLE:-}" ]]; then
     cargo build -q -p milestones-api --bin server
-    server=target/debug/server
+    BRUNO_API_EXECUTABLE="${CARGO_TARGET_DIR:-target}/debug/server"
   fi
-  bash scripts/with-env.sh apps/api/.env.local "$server" >"$RUN_DIR/api.log" 2>&1 &
+  bash scripts/with-env.sh apps/api/.env.local "$BRUNO_API_EXECUTABLE" >"$RUN_DIR/api.log" 2>&1 &
   api_pid=$!
 
   for _ in $(seq 1 50); do

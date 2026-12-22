@@ -6,7 +6,7 @@ argument-hint: "<DomainName>"
 
 # Add Domain
 
-End-to-end workflow for a new business domain: `$ARGUMENTS` (for example `Widget`; ask if empty). Follow the clean/DDD layering in [docs/adr/001-domain-driven-design.md](../../../docs/adr/001-domain-driven-design.md).
+Use the steps that apply to the requested domain and delivery phase. Follow the [layering decision](../../../docs/adr/001-domain-driven-design.md) for `$ARGUMENTS` (for example `Widget`).
 
 ## Task Progress
 
@@ -15,12 +15,12 @@ End-to-end workflow for a new business domain: `$ARGUMENTS` (for example `Widget
 - [ ] 2. Repository trait (port) in packages/core
 - [ ] 3. Service in packages/core
 - [ ] 4. Domain mod.rs barrel + re-export from core lib.rs
-- [ ] 5. Migration (scaffold + SQL), then stop for developer review
+- [ ] 5. Schema and isolated migration check if persistence changes
 - [ ] 6. sqlx repository in packages/database
 - [ ] 7. Contract DTOs in packages/contracts (Rust + Zod), make contracts
 - [ ] 8. API route with OpenAPI, wired in the composition root
-- [ ] 9. Web API client + page
-- [ ] 10. Colocated tests, Bruno folder; make check
+- [ ] 9. Web API client and page if in scope
+- [ ] 10. Colocated tests, Bruno coverage and applicable checks
 ```
 
 ## Steps
@@ -45,7 +45,7 @@ pub trait WidgetRepository: Send + Sync {
 }
 ```
 
-Method names follow the `code-quality` rule: the trait already says `Widget`, so `get`, `list`, `save`, `delete`, not `get_widget`. Add `uuid` / `chrono` to core's `Cargo.toml` as workspace dependencies when the entity needs them.
+Use the trait context for method names such as `get`, `list`, `save` and `delete`. Add `uuid` or `chrono` as workspace dependencies in core when needed.
 
 ### 3. Service
 
@@ -60,9 +60,9 @@ Method names follow the `code-quality` rule: the trait already says `Widget`, so
 
 ### 5. Migration
 
-Run `make migrations name=create_<name>s`, then write the SQL in the new **uncommitted** `.up.sql` / `.down.sql` files. Follow the `postgres-column-alignment` and `migrations` rules. Register the table in `packages/database/src/operations/describe/mod.rs` (`SCHEMA_TABLES`) so readonly grants include it.
+Follow the [SQLx migration rule](../../rules/migrations.md) for the schema, rollback and readonly registry. For a new table, the scaffold command is `make migrations name=create_<name>s`.
 
-**Stop here** and ask the developer to review the SQL and run `make migrate`. Never apply migrations yourself.
+Review the SQL and exercise the change on a disposable database. Continue implementing against the reviewed schema. Leave configured database changes under developer control.
 
 ### 6. Repository Implementation
 
@@ -95,25 +95,25 @@ Core must **not** depend on contracts; map between entity and DTO in the API.
 - Annotate each handler with `#[utoipa::path(...)]` using contract types for `body`, register with `OpenApiRouter::new().routes(routes!(list, create))`, and merge it in `apps/api/src/routes/mod.rs`.
 - Read bodies with `milestones_middleware::JsonBody<T>` (not `axum::Json`) so malformed JSON gets the shared `400` body.
 - Return `Result<Json<DetailsResponse<WidgetDto>>, HttpError>`; `?` converts `DomainError`. Deletes return `StatusCode::NO_CONTENT`.
-- Authenticated callers: read `Extension<UserId>`. Public routes must be added to `PUBLIC_PATHS` in `packages/middleware/src/auth.rs`.
+- Authenticated callers: extract `milestones_middleware::Caller` and mount the router inside the guarded group in `apps/api/src/routes/mod.rs`. Follow the [RSAuth integration boundary](../../rules/rsauth.md).
 - Wire the service in the composition root: add a field to `AppState` (`apps/api/src/config/state.rs`) built in `create_app` / `ApiContext::create` from `SqlxWidgetRepository::new(db.clone())`. Handlers never construct repositories.
 
-### 9. Web
+### 9. Web When in Scope
 
 - Add the path to `apps/web/src/api/endpoints.ts`.
 - `apps/web/src/api/routes/<name>s.ts`: `fetchWidgets()` etc. via `apiFetch` + the contract schema.
-- `apps/web/src/routes/<name>s/page.tsx` (default export) with `<PageTitle page="Widgets" />`; add a path constant in `apps/web/src/routes/path.tsx` and an entry in `apps/web/src/routes/index.tsx`.
-- Status, empty, and error states: reuse `ErrorView` / `CenteredPage`; `/undraw-illustrations` for new art.
+- `apps/web/src/routes/<name>s/page.tsx` (default export) with `<PageTitle page="Widgets" />`; add a path constant in `apps/web/src/routes/path.ts` and a `<Route>` in `apps/web/src/routes/index.tsx`.
+- Status, empty, and error states: reuse `CenteredPage` and `ErrorView` (give it props when a page needs its own text); `/undraw-illustrations` for new art.
 
-The web app only talks to the API over HTTP and only imports `@milestones/contracts`.
+Use HTTP for API calls. Import product DTOs through `@milestones/contracts`. [ADR-005](../../../docs/adr/005-authentication-with-rsauth.md) covers provider contracts.
 
 ### 10. Tests and Verification
 
 - Core: `#[cfg(test)] mod tests` at the bottom of each entity and service file, using in-memory fakes of the repository trait (put shared fakes behind a `testing` module in core).
 - API: colocated tests with `crate::helpers::testing::{app_with, get, send}` and `tower::ServiceExt::oneshot`.
-- Database: tests that need Postgres are `#[ignore = "requires Postgres: run \`make test-db\`"]`.
+- Database: tests that need Postgres are `#[ignore = "requires Postgres; see the local checks in CLAUDE.md"]`.
 - Bruno: a new numbered folder under `apps/api/tests/bruno/` (`/bruno-tests`).
-- Run `make check` yourself; run `make test-db` and `make test-bruno` when the developer has applied the migration and Postgres is up. Say so if you could not run them.
+- Use the [local check matrix](../../../CLAUDE.md#local-checks). Verify database changes and Bruno requests against isolated fixtures.
 
 ## Reference: Health Flow (No Domain Layer)
 
@@ -129,4 +129,4 @@ The web app only talks to the API over HTTP and only imports `@milestones/contra
 - Layer boundaries: `/architecture`, [boundaries.config.mjs](../../../boundaries.config.mjs)
 - Response envelopes: `/api-response-patterns`
 - Error messages and log keys: `/dotted-error-messages`
-- Rules: `import-paths`, `rust-imports`, `migrations`, `postgres-column-alignment`, `document-titles`. Follow the shared quality and compatibility guidance linked from [CLAUDE.md](../../../CLAUDE.md).
+- Local rules cover import paths, migrations, column alignment and document titles. See the [workspace guide](../../../CLAUDE.md).

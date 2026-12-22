@@ -49,7 +49,7 @@ With sqlx there is no schema DSL to generate migrations from: the migration SQL 
 
 ### Neutral
 
-- Tests that need Postgres are marked `#[ignore]` and run with `make test-db`.
+- Tests that need Postgres are marked `#[ignore]` and run with `bash scripts/with-env.sh apps/api/.env.local cargo test --workspace -- --ignored`.
 
 ## Alternatives Considered
 

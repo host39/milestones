@@ -1,4 +1,4 @@
-// Dependency boundaries between workspace crates, checked by `make boundaries`
+// Dependency boundaries between workspace crates, checked by `pnpm boundaries`
 // (scripts/boundaries.mjs). Cargo already limits a crate to what its Cargo.toml lists; these
 // rules stop the wrong entries from being added there.
 //
