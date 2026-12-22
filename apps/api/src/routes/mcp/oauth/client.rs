@@ -138,24 +138,27 @@ mod tests {
 
     #[test]
     fn client_ids_hold_only_valid_registrations() {
-        let redirects = ["https://client.example/callback", "http://127.0.0.1/done"];
+        let redirects = [
+            "https://client.example.com/callback",
+            "http://127.0.0.1/done",
+        ];
         let client = Client::register(registration(&redirects)).expect("valid registration");
         assert_eq!(client.name, "Planner");
         assert_eq!(Client::parse(&client.id()), Some(client));
 
         let forged = Client {
             name: "Planner".into(),
-            redirects: vec!["http://client.example/callback".into()],
+            redirects: vec!["http://client.example.com/callback".into()],
         };
         assert_eq!(Client::parse(&forged.id()), None);
         for id in ["", "mmc1.", "mmc1.e30", "other"] {
             assert_eq!(Client::parse(id), None);
         }
         for uri in [
-            "http://client.example/callback",
+            "http://client.example.com/callback",
             "javascript:alert(1)",
-            "https://user@client.example/callback",
-            "https://client.example/callback#part",
+            "https://:secret@client.example.com/callback",
+            "https://client.example.com/callback#part",
             "com.example.app:/callback",
         ] {
             assert!(Client::register(registration(&[uri])).is_err(), "{uri}");
@@ -165,15 +168,18 @@ mod tests {
 
     #[test]
     fn redirects_match_exactly_except_for_a_loopback_port() {
-        let redirects = ["https://client.example/callback", "http://127.0.0.1/done"];
+        let redirects = [
+            "https://client.example.com/callback",
+            "http://127.0.0.1/done",
+        ];
         let client = Client::register(registration(&redirects)).expect("valid registration");
         for uri in [redirects[0], redirects[1], "http://127.0.0.1:53111/done"] {
             assert!(client.redirect(uri).is_some(), "{uri}");
         }
         for uri in [
-            "https://client.example/other",
-            "https://client.example:8443/callback",
-            "https://client.example/callback?next=1",
+            "https://client.example.com/other",
+            "https://client.example.com:8443/callback",
+            "https://client.example.com/callback?next=1",
             "http://127.0.0.1:53111/other",
             "http://localhost:53111/done",
             "https://127.0.0.1/done",
