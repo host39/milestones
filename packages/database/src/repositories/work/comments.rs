@@ -1,10 +1,11 @@
 use jiff::Timestamp;
 use milestones_core::{
-    CommentScope, DomainError, DomainResult, PaginatedResult, PaginationOptions, TaskComment,
-    WorkParent,
+    CommentScope, DomainError, DomainResult, NotificationKind, PaginatedResult, PaginationOptions,
+    TaskComment, WorkParent,
 };
 use uuid::Uuid;
 
+use crate::repositories::notifications::Notice;
 use crate::repositories::work::PgWorkRepository;
 
 fn failed(error: sqlx::Error) -> DomainError {
@@ -80,6 +81,27 @@ impl PgWorkRepository {
         .bind(comment.id).bind(scope.owner).bind(scope.project).bind(scope.task).bind(comment.author)
         .bind(&comment.body).bind(comment.created_at.as_microsecond())
         .execute(&mut *tx).await.map_err(failed)?;
+        let notice = Notice {
+            actor: comment.author,
+            owner: scope.owner,
+            project: scope.project,
+            work: scope.task,
+            at: comment.created_at,
+        };
+        let mentioned = notice.mention(&mut tx, &comment.body, "").await?;
+        let assigned: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT account_id FROM work_assignees
+             WHERE owner_id = $1 AND work_id = $2 AND account_id <> ALL($3)",
+        )
+        .bind(scope.owner)
+        .bind(scope.task)
+        .bind(mentioned)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(failed)?;
+        notice
+            .tell(&mut tx, NotificationKind::Commented, &assigned)
+            .await?;
         Self::advance_owner_cursor(&mut tx, scope.owner).await?;
         tx.commit().await.map_err(failed)
     }

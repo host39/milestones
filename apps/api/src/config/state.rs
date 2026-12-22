@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use milestones_core::domains::taskies::TaskiesRepository;
 use milestones_core::{
-    ChangeRepository, DependencyService, FieldService, GoalService, LabelService, ProjectService,
-    SearchService, SharingService, ViewService, WorkService,
+    ChangeRepository, DependencyService, FieldService, GoalService, LabelService,
+    NotificationRepository, ProjectService, SearchService, SharingService, StatusUpdateService,
+    ViewService, WorkService,
 };
 use milestones_database::DbPool;
 use milestones_database::repositories::{PgAuditRepository, PgJobRepository};
@@ -27,10 +28,12 @@ pub struct AppState {
     pub(crate) provider_slots: Arc<tokio::sync::Semaphore>,
     pub labels: Arc<LabelService>,
     pub(crate) mcp: Arc<crate::routes::mcp::Mcp>,
+    pub notifications: Arc<dyn NotificationRepository>,
     pub people: People,
     pub projects: Arc<ProjectService>,
     pub search: Arc<SearchService>,
     pub sharing: Arc<SharingService>,
+    pub status_updates: Arc<StatusUpdateService>,
     pub(crate) taskies: Arc<dyn TaskiesRepository>,
     pub views: Arc<ViewService>,
     pub work: Arc<WorkService>,

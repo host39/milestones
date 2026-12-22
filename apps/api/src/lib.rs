@@ -20,13 +20,14 @@ use axum::{Extension, Router};
 use milestones_core::domains::mcp::McpService;
 use milestones_core::{
     DependencyService, FieldService, GoalService, LabelService, ProjectService, SearchService,
-    SharingService, ViewService, WorkService,
+    SharingService, StatusUpdateService, ViewService, WorkService,
 };
 use milestones_database::DbPool;
 use milestones_database::repositories::{
     PgAuditRepository, PgChangeRepository, PgDependencyRepository, PgFieldRepository,
-    PgGoalRepository, PgJobRepository, PgLabelRepository, PgMcpRepository, PgProjectRepository,
-    PgSearchRepository, PgShareRepository, PgTaskiesPull, PgViewRepository, PgWorkRepository,
+    PgGoalRepository, PgJobRepository, PgLabelRepository, PgMcpRepository,
+    PgNotificationRepository, PgProjectRepository, PgSearchRepository, PgShareRepository,
+    PgStatusUpdateRepository, PgTaskiesPull, PgViewRepository, PgWorkRepository,
 };
 use milestones_middleware::{
     BrowserAuth, Connections, CorsOptions, People, browser_only_forward, browser_session, cors,
@@ -121,12 +122,16 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         goals,
         labels,
         mcp,
+        notifications: Arc::new(PgNotificationRepository::new(db.clone())),
         people: People::new(&auth),
         projects,
         search,
         sharing: Arc::new(SharingService::new(Arc::new(PgShareRepository::new(
             db.clone(),
         )))),
+        status_updates: Arc::new(StatusUpdateService::new(Arc::new(
+            PgStatusUpdateRepository::new(db.clone()),
+        ))),
         taskies: Arc::new(PgTaskiesPull::new(db.clone())),
         views,
         work,

@@ -1,6 +1,7 @@
 import { ApiError } from "@web/api/errors";
 import { sessionEnded } from "@web/api/sharing";
 import { type CommentScope, listTaskComments, postTaskComment } from "@web/api/task-comments";
+import { MentionField, MentionText } from "@web/planning/mentions";
 import { Pagination, pageSize } from "@web/planning/pagination";
 import { useEffect, useRef, useState } from "react";
 
@@ -118,7 +119,9 @@ export function TaskComments({
                 </strong>
                 <time dateTime={item.createdAt}>{when.format(new Date(item.createdAt))}</time>
               </header>
-              <p dir="auto">{item.body}</p>
+              <p dir="auto">
+                <MentionText text={item.body} project={project} owner={owner} />
+              </p>
             </li>
           ))}
         </ul>
@@ -147,16 +150,16 @@ export function TaskComments({
             void submit();
           }}
         >
-          <label>
-            Comment
-            <textarea
-              required
-              value={body}
-              rows={3}
-              disabled={busy}
-              onChange={(event) => setBody(event.target.value)}
-            />
-          </label>
+          <MentionField
+            label="Comment"
+            value={body}
+            change={setBody}
+            rows={3}
+            project={project}
+            owner={owner}
+            disabled={busy}
+            required
+          />
           <button type="submit" className="primary" disabled={busy || !length || length > 2000}>
             Post Comment
           </button>

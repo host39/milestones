@@ -28,6 +28,8 @@ mod labels;
 mod links;
 #[path = "auth/mcp.rs"]
 mod mcp;
+#[path = "auth/notifications.rs"]
+mod notifications;
 #[path = "auth/oauth.rs"]
 mod oauth;
 #[path = "auth/ordering.rs"]
@@ -44,6 +46,8 @@ mod resources;
 mod search;
 #[path = "auth/sharing.rs"]
 mod sharing;
+#[path = "auth/status_updates.rs"]
+mod status_updates;
 #[path = "auth/stream.rs"]
 mod stream;
 #[path = "auth/subtasks.rs"]

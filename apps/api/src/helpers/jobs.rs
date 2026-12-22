@@ -5,7 +5,8 @@ use milestones_core::BoxError;
 use milestones_core::domains::jobs::{Job, JobFailure};
 use milestones_database::DbPool;
 use milestones_database::repositories::{
-    PgAuditRepository, PgFieldRepository, PgJobRepository, PgMcpRepository, PgProjectRepository,
+    PgAuditRepository, PgFieldRepository, PgJobRepository, PgMcpRepository,
+    PgNotificationRepository, PgProjectRepository,
 };
 use rsauth::AuthService;
 use tokio::sync::watch;
@@ -21,6 +22,7 @@ struct Maintenance {
     audit: PgAuditRepository,
     fields: PgFieldRepository,
     mcp: PgMcpRepository,
+    notifications: PgNotificationRepository,
     projects: PgProjectRepository,
     audit_retention_days: u16,
 }
@@ -38,6 +40,7 @@ impl Runner {
             audit: PgAuditRepository::new(db.clone()),
             fields: PgFieldRepository::new(db.clone()),
             mcp: PgMcpRepository::new(db.clone()),
+            notifications: PgNotificationRepository::new(db.clone()),
             projects: PgProjectRepository::new(db.clone()),
             audit_retention_days,
         };
@@ -129,6 +132,7 @@ async fn run(
             Job::PurgeAudit => tokio::try_join!(
                 maintenance.audit.purge(maintenance.audit_retention_days),
                 maintenance.mcp.purge(maintenance.audit_retention_days),
+                maintenance.notifications.purge(),
             )
             .map(|_| ())
             .map_err(|_| JobFailure::Handler),

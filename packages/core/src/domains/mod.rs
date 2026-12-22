@@ -4,5 +4,7 @@ pub mod backups;
 pub mod hierarchy;
 pub mod jobs;
 pub mod mcp;
+pub mod notifications;
 pub mod sharing;
+pub mod status_updates;
 pub mod taskies;

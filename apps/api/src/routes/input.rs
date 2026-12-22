@@ -410,6 +410,18 @@ impl<S: Send + Sync> FromRequestParts<S> for AccountId {
     }
 }
 
+/// A status update of a goal or project.
+pub struct UpdateId(pub Uuid);
+
+impl<S: Send + Sync> FromRequestParts<S> for UpdateId {
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
+        let params = path_params(parts, state).await?;
+        Ok(Self(named_id(&params, "updateId")?))
+    }
+}
+
 pub struct TaskId(pub Uuid);
 
 impl<S: Send + Sync> FromRequestParts<S> for TaskId {

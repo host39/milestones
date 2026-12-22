@@ -36,7 +36,7 @@ An owner shares a goal or a project with other accounts on the same server. Shar
 | Role | Can |
 | --- | --- |
 | `owner` | Do everything: invite, remove and change roles, edit or delete the goal or project, its views, fields and dependencies |
-| `editor` | Create, edit, complete, assign and delete tasks and subtasks, add comments, labels and files |
+| `editor` | Create, edit, complete, assign and delete tasks and subtasks, add comments, labels, files and status updates |
 | `viewer` | Read everything the editors read |
 
 - `GET /api/v1/goals/{goalId}/members` and `GET /api/v1/projects/{projectId}/members` list the owner and everyone who joined. Only the owner also sees the open invitations.
@@ -50,7 +50,27 @@ An owner shares a goal or a project with other accounts on the same server. Shar
 
 Filters find the people on a task with `assignee:<username>`, `assignee:@me`, `has:assignee` and `no:assignee`. A saved view with `assignee:@me` shows each person their own tasks. A table can be grouped by `assignee` and a board can have a swimlane for each person. `GET /api/v1/planning/open-tasks?assignedToMe=true` lists the open tasks assigned to the caller, or with an open subtask that is.
 
-Home, planning selections and progress include the projects shared with the account. Search, the Assistant, MCP and backups cover only the account's own records. The Android app also lists only the account's own goals and projects; use the browser for shared ones.
+### Notifications
+
+The server tells an account when someone else assigns it to a task, mentions it in a comment or description, or comments on a task assigned to it. A mention is `@` followed by the username. A person only hears about projects they can open and never about their own work. An invitation is not a notification and stays at `/invitations` until it is answered.
+
+- `GET /api/v1/notifications` lists them, newest first. Add `unread=true` for the unread ones. Those of deleted tasks and of projects the account can no longer open are left out.
+- `PATCH /api/v1/notifications/{notificationId}` marks one read or unread, and `POST /api/v1/notifications/read` marks all of them read.
+- `GET` and `PUT /api/v1/notification-settings` turn each kind on or off and list the muted projects. The settings apply to what happens next.
+
+Notifications are deleted after 90 days.
+
+### Status Updates
+
+A status update says how a goal or project is going: `onTrack`, `atRisk`, `offTrack` or `complete`, with an optional Markdown note of up to 2,000 characters and optional start and target dates. They also work for goals and projects nobody shares.
+
+- `GET` and `POST /api/v1/goals/{goalId}/status-updates` and `/api/v1/projects/{projectId}/status-updates` list and add them. The owner and editors add, and everyone reads.
+- `PUT` and `DELETE .../status-updates/{updateId}` change and remove one. Only its author and the owner can.
+- `GET /api/v1/status-updates` lists the newest update of every goal and project the account can open.
+
+### What Covers Shared Projects
+
+Home, planning selections and progress include the projects shared with the account. Search, the Assistant, MCP and backups cover only the account's own records. Comments, notifications and status updates are not in an account export. The Android app also lists only the account's own goals and projects; use the browser for shared ones.
 
 ## Attachment Uploads and Previews
 

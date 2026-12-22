@@ -1,12 +1,13 @@
 import type { ProjectDto } from "@milestones/contracts";
 import { colorValue, type ProgressMap } from "@web/planning/directory";
 import type { HomeDirectory } from "@web/planning/home-cache";
+import { LatestState, LatestUpdates, UpdateState } from "@web/planning/status-updates";
 import { planningProjectUrl } from "@web/planning/view-path";
 import { Progress, StatusPill } from "@web/workspace/controls";
 import { GoalCards } from "@web/workspace/home";
 import { today } from "@web/workspace/model";
 import { ProjectDeadline } from "@web/workspace/project-deadline";
-import type { CSSProperties } from "react";
+import { type CSSProperties, useContext } from "react";
 import { Link } from "react-router-dom";
 
 export const projectStatus = {
@@ -33,6 +34,7 @@ export function Goals({ goals, projects }: { goals: GoalItem[]; projects: Projec
       title,
       description: description ?? "",
       color: colorValue(color),
+      state: <LatestState id={id} />,
     })),
     projects: projects.flatMap(({ goalId, status, archived }) =>
       goalId && !archived ? [{ goal: goalId, status: projectStatus[status] }] : []
@@ -48,6 +50,7 @@ export function ProjectState({ project }: { project: ProjectItem }) {
   );
 }
 
+/** What someone said last about the project, or else what its dates say. */
 export function ProjectHealth({
   project,
   progress,
@@ -55,7 +58,9 @@ export function ProjectHealth({
   project: ProjectItem;
   progress?: ProgressMap;
 }) {
+  const update = useContext(LatestUpdates).get(project.id);
   const row = progress?.get(project.id);
+  if (update && !project.archived) return <UpdateState state={update.state} />;
   if (!row || project.archived || project.status !== "inProgress") return null;
   return row.overdue || (project.end && project.end < today) ? (
     <small className="risk">At Risk</small>

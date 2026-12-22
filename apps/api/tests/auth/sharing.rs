@@ -336,6 +336,7 @@ async fn every_route_of_a_project_checks_the_role(pool: DbPool) {
         ("iterationId", MISSING),
         ("assignmentId", MISSING),
         ("attachmentId", MISSING),
+        ("updateId", MISSING),
     ];
     let cursor = owner.get("/api/v1/changes").await.body;
     let routes = routes(&router).await;
