@@ -1,6 +1,7 @@
 //! Sharing goals and projects between accounts. The records stay in the owner's account; this
 //! domain decides who else may open them and what they may do.
 
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -60,7 +61,7 @@ impl FromStr for Role {
 }
 
 /// What can be shared. A member of a goal is a member of all its projects.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Shared {
     Goal(Uuid),
     Project(Uuid),

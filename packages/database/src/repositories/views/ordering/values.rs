@@ -1,7 +1,8 @@
 //! Only live tasks matching the effective filter may contribute cells. Resolve
 //! metadata and values in the same snapshot, including a hidden Board source.
 use milestones_core::{
-    DomainError, DomainResult, ProjectField, TaskValues, ViewFilter, ViewValues,
+    DomainError, DomainResult, Iteration, ProjectField, TaskValues, ViewFilter, ViewValues,
+    cell_number, cell_text,
 };
 use sqlx::{Postgres, QueryBuilder};
 use uuid::Uuid;
@@ -46,25 +47,18 @@ struct Cell {
 
 impl Cell {
     fn display(self) -> Option<String> {
-        if let Some(mut text) = self.text_value {
-            if let Some((index, _)) = text.char_indices().nth(160) {
-                text.truncate(index);
-                text.push('…');
-            }
-            return Some(text);
-        }
-        self.number_value
-            .map(|n| {
-                if n != 0.0 && !(1e-6..1e21).contains(&n.abs()) {
-                    format!("{n:e}")
-                } else {
-                    n.to_string()
-                }
-            })
+        self.text_value
+            .as_deref()
+            .map(cell_text)
+            .or_else(|| self.number_value.map(cell_number))
             .or(self.date_value)
             .or(self.option_name)
-            .or(self.iteration_name)
-            .or_else(|| self.ordinal.map(|n| format!("Iteration {n}")))
+            .or_else(|| {
+                Some(Iteration::label(
+                    self.iteration_name.as_deref(),
+                    self.ordinal?,
+                ))
+            })
     }
 }
 

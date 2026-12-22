@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
@@ -6,7 +7,7 @@ use uuid::{Uuid, Variant, Version};
 use crate::domains::hierarchy::entities::{MAX_TITLE_LENGTH, title, validate_text};
 use crate::{DomainError, DomainResult, Edit, ProjectHeader, Record, TaskFilter, ViewSort};
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum ViewLayout {
     #[default]
     Table,
@@ -65,7 +66,7 @@ impl ViewLayout {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum BoardSwimlane {
     #[default]
     None,
@@ -73,7 +74,7 @@ pub enum BoardSwimlane {
     Assignee,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum TableGrouping {
     #[default]
     None,
@@ -139,7 +140,7 @@ impl ViewChange {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ProjectView {
     record: Record,
     project_id: Uuid,
@@ -576,6 +577,11 @@ impl ProjectView {
             ));
         }
         Ok(())
+    }
+
+    /// Goes away with its project. Any other deletion goes through `apply`.
+    pub fn delete(&mut self, edit: Edit) -> DomainResult<()> {
+        self.record.delete(edit, std::iter::empty())
     }
 
     pub fn check_revision(&self, edit: Edit) -> DomainResult<()> {

@@ -26,7 +26,7 @@ classify() (
         [[ "$path" != packages/contracts/* ]] || web=true ;;
       apps/web/*) web=true ;;
       apps/api/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*|\
-      packages/planning/*)
+      packages/planning/*|packages/device/*|scripts/test-device.sh)
         rust=true ;;
       rustfmt.toml|deploy/compose.yml|packages/tools/src/*|packages/tools/tests/*) rust=true ;;
       packages/contracts/*) rust=true web=true ;;

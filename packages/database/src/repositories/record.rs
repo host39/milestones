@@ -1,5 +1,6 @@
 use jiff::Timestamp;
-use milestones_core::{DomainError, DomainResult, Edit, Presentation, Record};
+use milestones_core::{DomainError, DomainResult, Presentation, Record};
+pub(crate) use milestones_core::{stale, validate_create, validate_save};
 use uuid::Uuid;
 
 #[derive(sqlx::FromRow)]
@@ -48,54 +49,4 @@ pub(crate) fn color(fields: &Presentation) -> Option<i32> {
     fields
         .color
         .map(|[red, green, blue]| i32::from_be_bytes([0, red, green, blue]))
-}
-
-fn validate_precision(at: Timestamp) -> DomainResult<()> {
-    if at.as_nanosecond() % 1_000 != 0 {
-        return Err(DomainError::validation(
-            "Use microsecond precision for stored timestamps.",
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_create(owner: Uuid, record: &Record, entity: &str) -> DomainResult<()> {
-    if owner != record.owner() {
-        return Err(DomainError::forbidden(format!(
-            "The {entity} belongs to another account."
-        )));
-    }
-    if record.is_deleted() || record.revision() != 1 || record.created_at() != record.updated_at() {
-        return Err(DomainError::validation(format!(
-            "A new {entity} must start at revision one and be active."
-        )));
-    }
-    validate_precision(record.created_at())
-}
-
-pub(crate) fn validate_save(edit: Edit, record: &Record, entity: &str) -> DomainResult<()> {
-    if edit.owner != record.owner() {
-        return Err(DomainError::forbidden(format!(
-            "The {entity} belongs to another account."
-        )));
-    }
-    if edit.id != record.id()
-        || edit.expected_revision < 1
-        || edit.expected_revision.checked_add(1) != Some(record.revision())
-        || edit.at != record.updated_at()
-    {
-        return Err(DomainError::business_rule(
-            format!("The {entity} does not match the requested edit."),
-            "STALE_REVISION",
-        ));
-    }
-    validate_precision(record.created_at())?;
-    validate_precision(record.updated_at())
-}
-
-pub(crate) fn stale() -> DomainError {
-    DomainError::business_rule(
-        "The record has changed. Reload it before editing.",
-        "STALE_REVISION",
-    )
 }

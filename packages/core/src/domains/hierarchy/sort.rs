@@ -1,8 +1,9 @@
+use serde::{Deserialize, Serialize};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use crate::{DomainError, DomainResult};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum TaskSortField {
     Title,
     Status,
@@ -11,21 +12,21 @@ pub enum TaskSortField {
     Due,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum SortDirection {
     #[default]
     Asc,
     Desc,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TaskSort {
     pub field: TaskSortField,
     pub direction: SortDirection,
 }
 
 /// The empty list restores the view's manual ranks.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ViewSort(Vec<TaskSort>);
 
 impl ViewSort {

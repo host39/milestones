@@ -1777,6 +1777,7 @@ dependencies = [
  "milestones-contracts",
  "milestones-core",
  "milestones-database",
+ "milestones-device",
  "milestones-logger",
  "milestones-middleware",
  "milestones-planning",
@@ -1845,6 +1846,24 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "milestones-device"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "http-body-util",
+ "jiff 1.1.1",
+ "milestones-core",
+ "milestones-middleware",
+ "milestones-planning",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
  "uuid",
 ]
 

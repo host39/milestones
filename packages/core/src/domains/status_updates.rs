@@ -1,5 +1,6 @@
 //! What the owner and editors say about how a goal or project is going.
 
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -13,7 +14,7 @@ use crate::{
     Access, DomainError, DomainResult, PaginatedResult, PaginationOptions, Role, Schedule, Shared,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum UpdateState {
     OnTrack,
     AtRisk,
@@ -52,7 +53,7 @@ impl FromStr for UpdateState {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct StatusUpdateFields {
     pub state: UpdateState,
     /// Markdown, or empty.
@@ -61,7 +62,7 @@ pub struct StatusUpdateFields {
     pub schedule: Schedule,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct StatusUpdate {
     pub id: Uuid,
     pub target: Shared,

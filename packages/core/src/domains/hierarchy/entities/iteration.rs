@@ -1,9 +1,10 @@
 use crate::{DomainError, DomainResult, Edit, FieldType, ProjectField, Record};
 use jiff::{Span, civil::Date, tz::Offset};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Inclusive calendar dates. No instant, clock or time zone participates in the schedule.
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Iteration {
     pub id: Uuid,
     pub ordinal: i32,
@@ -23,6 +24,11 @@ pub struct IterationProgress {
 }
 
 impl Iteration {
+    /// Its name, or its number while it has none.
+    pub fn label(name: Option<&str>, ordinal: i32) -> String {
+        name.map_or_else(|| format!("Iteration {ordinal}"), str::to_owned)
+    }
+
     /// Check an already persisted calendar in ordinal order. Restoring a
     /// calendar must not regenerate its IDs, dates or optional display names.
     pub fn follows(&self, previous: Option<&Self>) -> bool {
@@ -96,7 +102,7 @@ fn validate_duration(days: i32) -> DomainResult<()> {
 
 /// Opt-in continuation of a saved calendar. Dates are inclusive and UTC
 /// determines today's civil date on the server.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct IterationSchedule {
     duration_days: i32,
     break_days: i32,

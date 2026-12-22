@@ -1,0 +1,535 @@
+use std::collections::BTreeSet;
+
+use async_trait::async_trait;
+use milestones_core::{
+    Activity, AppLinks, CommentScope, DomainError, DomainResult, Edit, LinkChange, PaginatedResult,
+    PaginationOptions, PlanningScope, Progress, ProjectHeader, Record, TaskBatch, TaskComment,
+    TaskFilter, TaskStatus, WorkHeader, WorkParent, WorkRepository, WorkScope, stale,
+    validate_create, validate_save,
+};
+use uuid::Uuid;
+
+use crate::rows::{Comment, WorkRow};
+use crate::store::{Data, Store, changed, is_live, page, require_current};
+
+fn missing(parent: WorkParent) -> DomainError {
+    DomainError::not_found("Parent", parent.id().to_string())
+}
+
+fn not_found(id: Uuid) -> DomainError {
+    DomainError::not_found("Work item", id.to_string())
+}
+
+fn kind(parent: WorkParent) -> &'static str {
+    match parent {
+        WorkParent::Project(_) => "task",
+        WorkParent::Task { .. } => "subtask",
+    }
+}
+
+fn count<'a>(rows: impl Iterator<Item = &'a WorkRow>) -> Progress {
+    let mut progress = Progress::default();
+    for row in rows {
+        progress.total += 1;
+        progress.done += usize::from(row.item.status() == TaskStatus::Done);
+    }
+    progress
+}
+
+fn changes(old: &WorkHeader, new: &WorkHeader) -> Vec<&'static str> {
+    let (before, after) = (&old.fields().details, &new.fields().details);
+    changed([
+        (old.fields().title != new.fields().title, "title"),
+        (before.description != after.description, "description"),
+        (old.status() != new.status(), "status"),
+        (before.priority != after.priority, "priority"),
+        (before.estimate != after.estimate, "estimate"),
+        (
+            before.tracked_minutes != after.tracked_minutes,
+            "trackedMinutes",
+        ),
+        (old.fields().order != new.fields().order, "order"),
+        (before.schedule.start() != after.schedule.start(), "start"),
+        (before.schedule.end() != after.schedule.end(), "end"),
+    ])
+}
+
+impl Data {
+    /// The parent of new or changed work, or that it is missing.
+    fn parent(&self, owner: Uuid, parent: WorkParent) -> DomainResult<&Record> {
+        let project = self
+            .live_project(owner, parent.project_id())
+            .ok_or_else(|| missing(parent))?;
+        match parent {
+            WorkParent::Project(_) => Ok(project.record()),
+            WorkParent::Task {
+                project_id,
+                task_id,
+            } => self
+                .work_in(owner, WorkParent::Project(project_id), task_id)
+                .map(WorkRow::record)
+                .ok_or_else(|| missing(parent)),
+        }
+    }
+
+    /// Live siblings, in ID order.
+    fn siblings(&self, owner: Uuid, parent: WorkParent) -> impl Iterator<Item = &WorkRow> {
+        self.work
+            .values()
+            .filter(move |row| row.parent == parent && is_live(row.record(), owner))
+    }
+
+    fn work_in(&self, owner: Uuid, parent: WorkParent, id: Uuid) -> Option<&WorkRow> {
+        self.work
+            .get(id)
+            .filter(|row| row.parent == parent && is_live(row.record(), owner))
+    }
+
+    /// Live work with a live path to its project.
+    pub fn live_work(&self, owner: Uuid, scope: WorkScope) -> Option<&WorkRow> {
+        self.parent(owner, scope.parent).ok()?;
+        self.work_in(owner, scope.parent, scope.item_id)
+    }
+
+    /// Moves the parent of work that was added, removed or finished to its next revision.
+    pub fn advance_parent(&mut self, parent: WorkParent, edit: Edit) -> DomainResult<()> {
+        let record = parent.advance(*self.parent(edit.owner, parent)?, edit)?;
+        let mut fields = vec!["progress"];
+        match parent {
+            WorkParent::Project(id) => {
+                let progress = count(self.siblings(edit.owner, parent));
+                let row = self.projects.edit(id).ok_or_else(|| missing(parent))?;
+                let header = &row.header;
+                let status = header.status().after_progress(progress);
+                if status != header.status() {
+                    fields.push("status");
+                }
+                row.header = ProjectHeader::restore(
+                    record,
+                    header.goal_id(),
+                    header.fields().clone(),
+                    status,
+                )?;
+            }
+            WorkParent::Task { task_id, .. } => {
+                let row = self.work.edit(task_id).ok_or_else(|| missing(parent))?;
+                row.item = with_record(&row.item, record)?;
+            }
+        }
+        self.log(&record, edit.actor, &fields);
+        Ok(())
+    }
+
+    /// Replaces an item by its next revision, or deletes it with everything in it.
+    fn write_item(
+        &mut self,
+        parent: WorkParent,
+        edit: Edit,
+        item: &WorkHeader,
+    ) -> DomainResult<()> {
+        let current = self
+            .work_in(edit.owner, parent, edit.id)
+            .ok_or_else(stale)?
+            .item
+            .clone();
+        require_current(current.record(), edit, item.record())?;
+        let record = item.record();
+        if record.is_deleted() {
+            let items = self.delete_work(edit, |row| {
+                row.id() == edit.id || row.parent.task_id() == Some(edit.id)
+            })?;
+            return self.delete_links(edit, &items);
+        }
+        if let Some(row) = self.work.edit(edit.id) {
+            row.item = item.clone().with_assignees(current.assignees().to_vec());
+        }
+        self.log(record, edit.actor, &changes(&current, item));
+        Ok(())
+    }
+
+    pub fn save_item(
+        &mut self,
+        parent: WorkParent,
+        edit: Edit,
+        item: &WorkHeader,
+    ) -> DomainResult<()> {
+        self.parent(edit.owner, parent)?;
+        let previous = self
+            .work_in(edit.owner, parent, edit.id)
+            .ok_or_else(|| not_found(edit.id))?
+            .item
+            .status();
+        self.write_item(parent, edit, item)?;
+        if item.record().is_deleted() || previous.changes_progress(item.status()) {
+            self.advance_parent(parent, edit)?;
+        }
+        Ok(())
+    }
+
+    /// Live tasks, and their live subtasks, with the project and the task they are in.
+    fn planned(&self, owner: Uuid) -> impl Iterator<Item = (&WorkRow, &WorkRow)> {
+        self.work.values().filter_map(move |row| {
+            if !is_live(row.record(), owner) {
+                return None;
+            }
+            self.live_project(owner, row.parent.project_id())?;
+            let root = match row.parent.task_id() {
+                None => row,
+                Some(task) => self.work.get(task).filter(|task| task.is_live())?,
+            };
+            Some((row, root))
+        })
+    }
+
+    /// Tasks the account works on, also through an open subtask.
+    fn assigned(&self, account: Uuid) -> BTreeSet<Uuid> {
+        self.work
+            .values()
+            .filter(|row| row.is_live() && row.item.assignees().contains(&account))
+            .filter(|row| row.is_task() || row.item.status() != TaskStatus::Done)
+            .map(|row| row.parent.task_id().unwrap_or(row.id()))
+            .collect()
+    }
+
+    fn planning(&self, account: Uuid, scope: PlanningScope<'_>) -> Vec<&WorkRow> {
+        let assigned = match scope {
+            PlanningScope::Assigned => Some(self.assigned(account)),
+            _ => None,
+        };
+        let mut rows: Vec<(&WorkRow, &WorkRow)> = self
+            .planned(account)
+            .filter(|(row, _)| {
+                let project = row.parent.project_id();
+                let Some(header) = self.projects.get(project).map(|row| &row.header) else {
+                    return false;
+                };
+                if header.fields().archived {
+                    return false;
+                }
+                let PlanningScope::Selected { projects, goals } = scope else {
+                    return row.is_task()
+                        && row.item.status() != TaskStatus::Done
+                        && assigned.as_ref().is_none_or(|ids| ids.contains(&row.id()));
+                };
+                projects.contains(&project)
+                    || header.goal_id().is_some_and(|goal| {
+                        goals.contains(&goal) && self.live_goal(account, goal).is_some()
+                    })
+            })
+            .collect();
+        let order = |row: &WorkRow| row.item.fields().order;
+        if matches!(scope, PlanningScope::Selected { .. }) {
+            rows.sort_by_key(|(row, root)| {
+                (
+                    row.parent.project_id(),
+                    order(root),
+                    root.id(),
+                    !row.is_task(),
+                    order(row),
+                    row.id(),
+                )
+            });
+        } else {
+            rows.sort_by_key(|(row, _)| {
+                let due = row.item.fields().details.schedule.end();
+                (
+                    due.is_none(),
+                    due,
+                    row.parent.project_id(),
+                    order(row),
+                    row.id(),
+                )
+            });
+        }
+        rows.into_iter().map(|(row, _)| row).collect()
+    }
+
+    fn commented_task(&self, scope: CommentScope, archived: bool) -> DomainResult<()> {
+        self.live_project(scope.owner, scope.project)
+            .filter(|row| archived || !row.header.fields().archived)
+            .and_then(|_| self.work_in(scope.owner, WorkParent::Project(scope.project), scope.task))
+            .map(|_| ())
+            .ok_or_else(|| DomainError::not_found("Task", scope.task.to_string()))
+    }
+}
+
+/// The same item with another revision.
+pub(crate) fn with_record(item: &WorkHeader, record: Record) -> DomainResult<WorkHeader> {
+    Ok(
+        WorkHeader::restore(record, item.fields().clone(), item.status())?
+            .with_assignees(item.assignees().to_vec()),
+    )
+}
+
+fn planned(row: &WorkRow) -> (WorkParent, WorkHeader) {
+    (row.parent, row.item.clone())
+}
+
+#[async_trait]
+impl WorkRepository for Store {
+    async fn create(
+        &self,
+        parent: WorkParent,
+        parent_edit: Edit,
+        item: &WorkHeader,
+    ) -> DomainResult<()> {
+        validate_create(parent_edit.owner, item.record(), "work item")?;
+        if parent_edit.id != parent.id() {
+            return Err(stale());
+        }
+        if item.record().created_at() != parent_edit.at {
+            return Err(DomainError::validation(
+                "New work must start at the parent edit time.",
+            ));
+        }
+        if matches!(parent, WorkParent::Task { .. }) && item.status() != TaskStatus::Todo {
+            return Err(DomainError::validation("New subtasks must start in Todo."));
+        }
+        self.write(|data| {
+            parent.advance(*data.parent(parent_edit.owner, parent)?, parent_edit)?;
+            data.require_new_id(item.id())?;
+            data.work.set(item.id(), WorkRow::new(parent, item.clone()));
+            data.log(
+                item.record(),
+                parent_edit.actor,
+                &[
+                    "title",
+                    "description",
+                    "status",
+                    "priority",
+                    "estimate",
+                    "trackedMinutes",
+                    "order",
+                    "start",
+                    "end",
+                ],
+            );
+            data.advance_parent(parent, parent_edit)
+        })
+    }
+
+    async fn get(
+        &self,
+        owner: Uuid,
+        parent: WorkParent,
+        id: Uuid,
+    ) -> DomainResult<Option<WorkHeader>> {
+        let scope = WorkScope {
+            parent,
+            item_id: id,
+        };
+        Ok(self.read(|data| data.live_work(owner, scope).map(|row| row.item.clone())))
+    }
+
+    async fn lookup(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+    ) -> DomainResult<Option<(WorkParent, WorkHeader)>> {
+        Ok(self.read(|data| {
+            let parent = data.work.get(id)?.parent;
+            let scope = WorkScope {
+                parent,
+                item_id: id,
+            };
+            data.live_work(owner, scope).map(planned)
+        }))
+    }
+
+    async fn links(&self, owner: Uuid, scope: WorkScope) -> DomainResult<(i64, AppLinks)> {
+        self.read(|data| {
+            data.live_work(owner, scope)
+                .map(|row| (row.record().revision(), row.links.clone()))
+                .ok_or_else(|| not_found(scope.item_id))
+        })
+    }
+
+    async fn change_link(
+        &self,
+        parent: WorkParent,
+        edit: Edit,
+        change: LinkChange,
+    ) -> DomainResult<i64> {
+        self.write(|data| {
+            data.parent(edit.owner, parent)?;
+            let row = data
+                .work_in(edit.owner, parent, edit.id)
+                .ok_or_else(|| not_found(edit.id))?;
+            let current = *row.record();
+            let (record, links) = row.links.clone().apply(current, edit, change)?;
+            if record.revision() == current.revision() {
+                return Ok(record.revision());
+            }
+            if let Some(row) = data.work.edit(edit.id) {
+                row.item = with_record(&row.item, record)?;
+                row.links = links;
+            }
+            data.log(&record, edit.actor, &["links"]);
+            Ok(record.revision())
+        })
+    }
+
+    async fn activity(
+        &self,
+        owner: Uuid,
+        scope: WorkScope,
+        options: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<Activity>> {
+        self.read(|data| {
+            let record = data
+                .work
+                .get(scope.item_id)
+                .filter(|row| row.parent == scope.parent)
+                .map(WorkRow::record);
+            data.history(record, owner, kind(scope.parent), scope.item_id, options)
+        })
+    }
+
+    async fn list(
+        &self,
+        owner: Uuid,
+        parent: WorkParent,
+        filter: TaskFilter,
+        options: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<WorkHeader>> {
+        self.read(|data| {
+            data.parent(owner, parent)?;
+            data.require_filter_fields(parent.project_id(), &filter)?;
+            let matcher = data.matcher(owner, parent.project_id(), &filter);
+            let mut rows: Vec<&WorkRow> = data
+                .siblings(owner, parent)
+                .filter(|row| matcher.matches(row))
+                .collect();
+            rows.sort_by_key(|row| (row.item.fields().order, row.id()));
+            Ok(page(rows, options, |row| row.item.clone()))
+        })
+    }
+
+    async fn planning_tasks(
+        &self,
+        account: Uuid,
+        scope: PlanningScope<'_>,
+        options: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<(WorkParent, WorkHeader)>> {
+        Ok(self.read(|data| page(data.planning(account, scope), options, planned)))
+    }
+
+    async fn progress(&self, owner: Uuid, parent: WorkParent) -> DomainResult<Progress> {
+        self.read(|data| {
+            data.parent(owner, parent)?;
+            Ok(count(data.siblings(owner, parent)))
+        })
+    }
+
+    async fn patch_tasks(&self, project: Uuid, batch: TaskBatch) -> DomainResult<Vec<WorkHeader>> {
+        let parent = WorkParent::Project(project);
+        let owner = batch.owner();
+        self.write(|data| {
+            let row = data
+                .live_project(owner, project)
+                .ok_or_else(|| missing(parent))?;
+            batch.require_project(*row.record(), row.header.fields().archived)?;
+            let mut items = Vec::with_capacity(batch.edits().len());
+            for edit in batch.edits() {
+                let row = data
+                    .work_in(owner, parent, edit.id)
+                    .ok_or_else(|| DomainError::not_found("Task", "selection"))?;
+                items.push(row.item.clone());
+            }
+            let mut progress = None;
+            for (&edit, item) in batch.edits().iter().zip(&mut items) {
+                let previous = item.status();
+                batch.apply(edit, item)?;
+                if item.record().revision() != edit.expected_revision {
+                    validate_save(edit, item.record(), "work item")?;
+                    data.write_item(parent, edit, item)?;
+                    if previous.changes_progress(item.status()) {
+                        progress = Some(edit);
+                    }
+                }
+            }
+            if let Some(edit) = progress {
+                data.advance_parent(parent, edit)?;
+            }
+            Ok(items)
+        })
+    }
+
+    async fn save(&self, parent: WorkParent, edit: Edit, item: &WorkHeader) -> DomainResult<()> {
+        validate_save(edit, item.record(), "work item")?;
+        self.write(|data| data.save_item(parent, edit, item))
+    }
+
+    async fn list_comments(
+        &self,
+        scope: CommentScope,
+        options: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<TaskComment>> {
+        self.read(|data| {
+            data.commented_task(scope, true)?;
+            let mut comments: Vec<&Comment> = data
+                .comments
+                .values()
+                .filter(|comment| comment.task == scope.task)
+                .collect();
+            comments.sort_by_key(|comment| std::cmp::Reverse((comment.created_at, comment.id)));
+            Ok(page(comments, options, |comment| TaskComment {
+                id: comment.id,
+                author: comment.author,
+                body: comment.body.clone(),
+                created_at: comment.created_at,
+            }))
+        })
+    }
+
+    async fn post_comment(&self, scope: CommentScope, comment: &TaskComment) -> DomainResult<()> {
+        self.write(|data| {
+            let project = WorkParent::Project(scope.project);
+            data.parent(scope.owner, project)?;
+            data.commented_task(scope, false)?;
+            data.comments.set(
+                comment.id,
+                Comment {
+                    id: comment.id,
+                    task: scope.task,
+                    author: comment.author,
+                    body: comment.body.clone(),
+                    created_at: comment.created_at,
+                },
+            );
+            Ok(())
+        })
+    }
+
+    async fn assign(
+        &self,
+        parent: WorkParent,
+        edit: Edit,
+        assignees: &[Uuid],
+    ) -> DomainResult<WorkHeader> {
+        self.write(|data| {
+            data.parent(edit.owner, parent)?;
+            let mut item = data
+                .work_in(edit.owner, parent, edit.id)
+                .ok_or_else(|| not_found(edit.id))?
+                .item
+                .clone();
+            if assignees.iter().any(|account| *account != edit.owner) {
+                return Err(
+                    DomainError::validation("Assign only people in the project.")
+                        .with_field("accountIds"),
+                );
+            }
+            item.assign(edit, assignees.to_vec())?;
+            if item.record().revision() == edit.expected_revision {
+                return Ok(item);
+            }
+            validate_save(edit, item.record(), "work item")?;
+            data.log(item.record(), edit.actor, &["assignees"]);
+            if let Some(row) = data.work.edit(edit.id) {
+                row.item = item.clone();
+            }
+            Ok(item)
+        })
+    }
+}

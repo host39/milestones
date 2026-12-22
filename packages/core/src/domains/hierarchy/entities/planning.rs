@@ -1,9 +1,10 @@
 use jiff::civil::Date;
+use serde::{Deserialize, Serialize};
 
 use crate::{DomainError, DomainResult};
 
 /// A goal's Markdown description or a project's short description and visual identity.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Presentation {
     pub description: String,
     pub icon: String,
@@ -13,7 +14,7 @@ pub struct Presentation {
 
 /// Inclusive calendar dates, restricted to years 0001–9999 across both stores.
 /// Either date may be unknown.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Schedule {
     start: Option<Date>,
     end: Option<Date>,
@@ -49,7 +50,7 @@ impl Schedule {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub enum Priority {
     Low,
     #[default]
@@ -59,7 +60,7 @@ pub enum Priority {
 }
 
 /// Estimates are points, independent of the time spent on the work.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Estimate(f64);
 
 impl Estimate {
@@ -78,7 +79,7 @@ impl Estimate {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct TaskDetails {
     pub description: String,
     pub priority: Priority,

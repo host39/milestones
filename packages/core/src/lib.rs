@@ -25,7 +25,7 @@ pub use crate::domains::hierarchy::{
     IterationProgress, IterationSchedule, Label, LabelAssignment, LabelFields, LabelPatch,
     LabelRepository, LabelScope, LabelService, LinkApp, LinkChange, MAX_ASSIGNEES,
     MAX_CONVERSION_VALUES, MAX_WIP_COLUMNS, MAX_WIP_ITEMS, NewField, NewView, NumberStats,
-    OptionInput, Placement, PlanningScope, Presentation, Priority, Progress, Project,
+    NumberSum, OptionInput, Placement, PlanningScope, Presentation, Priority, Progress, Project,
     ProjectCounts, ProjectField, ProjectFields, ProjectFilter, ProjectHeader, ProjectPatch,
     ProjectPredicate, ProjectProgress, ProjectProgressSample, ProjectRepository, ProjectScope,
     ProjectService, ProjectStatus, ProjectView, Record, RoadmapEdit, RoadmapTask, Schedule,
@@ -35,8 +35,8 @@ pub use crate::domains::hierarchy::{
     TaskMove, TaskNameTest, TaskPositions, TaskSort, TaskSortField, TaskStatus, TaskValues,
     ViewAggregates, ViewChange, ViewFilter, ViewLayout, ViewPatch, ViewRepository, ViewService,
     ViewSort, ViewValues, WeightedProgress, WipLane, WipLimit, WorkFields, WorkHeader, WorkParent,
-    WorkPatch, WorkRepository, WorkScope, WorkService, search_words, title_key,
-    validate_label_links,
+    WorkPatch, WorkRepository, WorkScope, WorkService, cell_number, cell_text, search_words, stale,
+    title_key, validate_create, validate_label_links, validate_save,
 };
 pub use crate::domains::notifications::{
     Notification, NotificationKind, NotificationRepository, NotificationSettings,

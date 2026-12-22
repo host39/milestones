@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use futures_util::TryStreamExt;
 use milestones_core::{
-    AggregateBy, AggregateField, AggregateGroup, DomainError, DomainResult, NumberStats,
+    AggregateBy, AggregateField, AggregateGroup, DomainError, DomainResult, NumberSum,
     ViewAggregates, ViewFilter,
 };
 use sqlx::{Postgres, QueryBuilder, Transaction};
@@ -18,58 +18,6 @@ use crate::repositories::PgViewRepository;
 use crate::repositories::views::ordering::{read_error, sql};
 use crate::repositories::views::sql::SOURCE_FIELD;
 use crate::repositories::work::{parse_priority, parse_status};
-
-fn range_error() -> DomainError {
-    DomainError::business_rule(
-        "The selected values exceed the supported numeric range.",
-        "AGGREGATE_OUT_OF_RANGE",
-    )
-}
-
-#[derive(Default)]
-struct Accumulator {
-    stats: NumberStats,
-    correction: f64,
-}
-
-impl Accumulator {
-    fn add(&mut self, value: Option<f64>) -> DomainResult<()> {
-        let stats = &mut self.stats;
-        if stats.task_count == (1 << 53) - 1 {
-            return Err(range_error());
-        }
-        stats.task_count += 1;
-        let Some(value) = value else { return Ok(()) };
-        // Neumaier summation preserves small terms when large terms cancel.
-        // Reject intermediate overflow instead of serializing a nonfinite value.
-        let sum = stats.sum + value;
-        if !sum.is_finite() {
-            return Err(range_error());
-        }
-        self.correction += if stats.sum.abs() >= value.abs() {
-            (stats.sum - sum) + value
-        } else {
-            (value - sum) + stats.sum
-        };
-        stats.sum = sum;
-        stats.value_count += 1;
-        stats.min = Some(stats.min.map_or(value, |v| v.min(value)));
-        stats.max = Some(stats.max.map_or(value, |v| v.max(value)));
-        Ok(())
-    }
-
-    fn finish(self) -> DomainResult<NumberStats> {
-        let mut stats = self.stats;
-        stats.sum += self.correction;
-        if !stats.sum.is_finite() {
-            return Err(range_error());
-        }
-        if stats.value_count > 0 {
-            stats.average = Some(stats.sum / stats.value_count as f64);
-        }
-        Ok(stats)
-    }
-}
 
 impl PgViewRepository {
     pub(in crate::repositories::views) async fn read_aggregates(
@@ -141,8 +89,8 @@ impl PgViewRepository {
         Self::restrict_tasks(&mut query, owner, project, &filter);
         // Keep arithmetic independent of the view's sort and manual rank.
         query.push(" ORDER BY w.id");
-        let mut overall = Accumulator::default();
-        let mut groups = BTreeMap::<AggregateGroup, Accumulator>::new();
+        let mut overall = NumberSum::default();
+        let mut groups = BTreeMap::<AggregateGroup, NumberSum>::new();
         let mut rows = query
             .build_query_as::<(Option<String>, Option<f64>)>()
             .persistent(filter.clauses().is_empty())
@@ -150,7 +98,7 @@ impl PgViewRepository {
         while let Some((key, value)) = rows.try_next().await.map_err(read_error)? {
             overall.add(value)?;
             // Let the outer deadline run even if every row is buffered.
-            if overall.stats.task_count.is_multiple_of(1024) {
+            if overall.task_count().is_multiple_of(1024) {
                 tokio::task::yield_now().await;
             }
             let key = key.as_deref().unwrap_or_default();
@@ -169,35 +117,5 @@ impl PgViewRepository {
             .map(|(key, stats)| Ok((key, stats.finish()?)))
             .collect::<DomainResult<_>>()?;
         Ok((settings.revision, ViewAggregates { overall, groups }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sum_preserves_cancellation_and_rejects_overflow() -> DomainResult<()> {
-        let mut stats = Accumulator::default();
-        for n in [1e16, 1.0, -1e16] {
-            stats.add(Some(n))?;
-        }
-        assert_eq!(stats.finish()?.sum, 1.0);
-        let mut stats = Accumulator::default();
-        stats.add(Some(f64::MAX))?;
-        assert_eq!(
-            stats.add(Some(f64::MAX)).unwrap_err().code(),
-            "AGGREGATE_OUT_OF_RANGE"
-        );
-        let mut stats = Accumulator::default();
-        stats.add(None)?;
-        assert_eq!(
-            stats.finish()?,
-            NumberStats {
-                task_count: 1,
-                ..NumberStats::default()
-            }
-        );
-        Ok(())
     }
 }

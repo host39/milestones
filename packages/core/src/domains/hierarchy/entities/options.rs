@@ -1,9 +1,10 @@
 use crate::domains::hierarchy::entities::validate_text;
 use crate::{DomainError, DomainResult, Edit, FieldType, ProjectField, Record};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use uuid::Uuid;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FieldOption {
     pub id: Uuid,
     pub name: String,

@@ -1,0 +1,28 @@
+[package]
+name = "milestones-device"
+description = "The planning records of an unlocked account in memory, behind the same ports as the database."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+jiff = { workspace = true, features = ["serde"] }
+milestones-core = { workspace = true }
+milestones-middleware = { workspace = true }
+milestones-planning = { workspace = true }
+serde = { workspace = true }
+# The same number must come back after a record was stored and read.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+uuid = { workspace = true, features = ["serde", "v7"] }
+
+[dev-dependencies]
+axum = { workspace = true }
+http-body-util = { workspace = true }
+tokio = { workspace = true }
+tower = { workspace = true, features = ["util"] }
+
+[lints]
+workspace = true

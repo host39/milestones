@@ -19,6 +19,7 @@ pub use crate::domains::hierarchy::entities::conversion::{
 };
 pub use crate::domains::hierarchy::entities::field::{
     FieldChange, FieldImpact, FieldPatch, FieldType, FieldValue, NewField, ProjectField,
+    cell_number, cell_text,
 };
 pub use crate::domains::hierarchy::entities::goal::{Goal, ProjectCounts};
 pub use crate::domains::hierarchy::entities::iteration::{
@@ -36,7 +37,9 @@ pub use crate::domains::hierarchy::entities::planning::{
 pub use crate::domains::hierarchy::entities::project::{
     Project, ProjectFields, ProjectHeader, ProjectStatus, WeightedProgress,
 };
-pub use crate::domains::hierarchy::entities::record::{Edit, Record};
+pub use crate::domains::hierarchy::entities::record::{
+    Edit, Record, stale, validate_create, validate_save,
+};
 pub use crate::domains::hierarchy::entities::task::{
     Progress, Subtask, Task, TaskStatus, WorkFields, WorkHeader, WorkParent,
 };

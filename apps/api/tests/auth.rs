@@ -16,6 +16,8 @@ mod changes;
 mod comments;
 #[path = "auth/dependencies.rs"]
 mod dependencies;
+#[path = "auth/device.rs"]
+mod device;
 #[path = "auth/fields.rs"]
 mod fields;
 #[path = "auth/goals.rs"]
@@ -118,14 +120,18 @@ fn app_with_storage(
         .layer(auth.guard())
         .layer(middleware::from_fn(request_id));
 
-    create_app(AppDependencies {
+    let app = create_app(AppDependencies {
         stream_shutdown: Default::default(),
         config,
-        db,
+        db: db.clone(),
         auth: auth.clone(),
         attachments,
     })
-    .merge(probe)
+    .merge(probe);
+    if device::is_selected() {
+        return device::over(db, auth, app);
+    }
+    app
 }
 
 struct Reply {

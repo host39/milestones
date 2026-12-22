@@ -96,6 +96,7 @@ Core must **not** depend on contracts; map between entity and DTO in the API.
 - Read bodies with `milestones_middleware::JsonBody<T>` (not `axum::Json`) so malformed JSON gets the shared `400` body.
 - Return `Result<Json<DetailsResponse<WidgetDto>>, HttpError>`; `?` converts `DomainError`. Deletes return `StatusCode::NO_CONTENT`.
 - Authenticated callers: extract `milestones_middleware::Caller`; `apps/api/src/routes/mod.rs` mounts the planning routes behind the guard. Follow the [RSAuth integration boundary](../../rules/rsauth.md).
+- Implement the port in `packages/device` too, with its records in the `tables!` list of `store.rs`. `scripts/test-device.sh` runs the API tests on it.
 - Wire the service in the composition root: add a field to `Planning` (`packages/planning/src/state.rs`) built in `create_app` / `ApiContext::create` from `SqlxWidgetRepository::new(db.clone())`. Handlers never construct repositories.
 
 ### 9. Web When in Scope
