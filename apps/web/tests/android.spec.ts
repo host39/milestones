@@ -456,6 +456,8 @@ test("Android keeps a warm Table read-only offline and rechecks live and foregro
       return current;
     }
   );
+  // The Tasks page shows the same title, so wait for the Table itself.
+  await expect(page.getByText(savedTable.filter, { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: title })).toBeVisible();
   await context.setOffline(true);
   await expect(page.getByText("Offline. Changes are unavailable.")).toBeVisible();
