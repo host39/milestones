@@ -663,7 +663,7 @@ test("Android drops denied data and ignores a late task page after sign-out", as
   signedIn = true;
   await page.goto("/");
   await card.click();
-  await expect(page.getByRole("status")).toContainText("Loading");
+  await expect(page.getByRole("status").filter({ hasText: "Loading" })).toBeVisible();
   await accountMenu(page).click();
   await page.getByRole("button", { name: "Sign Out" }).click();
   delayed.resolve();
@@ -1097,7 +1097,9 @@ test("Android hides edits during foreground checks and keeps an uncertain save f
     const check = Promise.withResolvers<unknown>();
     verification = check.promise;
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    await expect(page.getByRole("status")).toContainText("Checking your session");
+    await expect(
+      page.getByRole("status").filter({ hasText: "Checking your session" })
+    ).toBeVisible();
     await expect(page.locator("dialog")).toHaveCount(0);
     await expect(page.getByText(account.displayName)).toHaveCount(0);
     await expect(page.getByText(task.title)).toHaveCount(0);
@@ -1301,7 +1303,7 @@ test("Android keeps the draft when the stream alone is denied and stops reconnec
   });
   const { dialog, status, save } = await openEditor(page);
   await signal(page, { code: "DENIED" });
-  await expect(page.getByRole("status")).toContainText("Checking your session");
+  await expect(page.getByRole("status").filter({ hasText: "Checking your session" })).toBeVisible();
   await expect(page.getByText(account.displayName)).toHaveCount(0);
   await expect(page.getByText(task.title)).toHaveCount(0);
   await expect(dialog).toHaveCount(0);
@@ -1373,7 +1375,7 @@ test("Android filters projects by goal and keeps an uncertain quick-add draft fo
   const check = Promise.withResolvers<unknown>();
   verification = check.promise;
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await expect(page.getByRole("status")).toContainText("Checking your session");
+  await expect(page.getByRole("status").filter({ hasText: "Checking your session" })).toBeVisible();
   await expect(page.getByLabel("Task Name")).toHaveCount(0);
   // Native revision validation can fail with INVALID after the server commits.
   malformed.resolve({ code: "INVALID" });
@@ -1508,7 +1510,7 @@ test("Android preserves an uncertain project draft through reconnect and scoped 
   await expect(input).toBeDisabled();
   await page.locator("dialog form").evaluate((form: HTMLFormElement) => form.requestSubmit());
   await context.setOffline(false);
-  await expect(page.getByRole("status")).toContainText("Checking");
+  await expect(page.getByRole("status").filter({ hasText: "Checking" })).toBeVisible();
   check.resolve(account);
   await expect(input).toHaveValue(project.title);
   const submit = page.getByRole("button", { name: "Create Project" });
@@ -1668,7 +1670,7 @@ test("Android reviews Project edits after reconnect and hides them after a late 
   await expect.poll(() => writes.length).toBe(1);
 
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await expect(page.getByRole("status")).toContainText("Checking your session");
+  await expect(page.getByRole("status").filter({ hasText: "Checking your session" })).toBeVisible();
   check.resolve(account);
   await expect(dialog.getByRole("button", { name: "Saving…" })).toBeDisabled();
   denied = true;
@@ -2035,7 +2037,9 @@ for (const outcome of ["CONFLICT", "UNAVAILABLE", "saved"]) {
     await grip.press("ArrowRight");
     await expect.poll(() => writes).toBe(1);
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    await expect(page.getByRole("status")).toContainText("Checking your session");
+    await expect(
+      page.getByRole("status").filter({ hasText: "Checking your session" })
+    ).toBeVisible();
     await expect(page.getByText(board.title)).toHaveCount(0);
     await expect(grip).toHaveCount(0);
     pending.resolve(outcome === "saved" ? { ...view, revision: "5" } : { code: outcome });
@@ -2315,7 +2319,7 @@ test("Android retains a pending date acknowledgement through foreground verifica
   await expect.poll(() => writes.length).toBe(1);
   await signal(page, { cursor: "22" });
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await expect(page.getByRole("status")).toContainText("Checking your session");
+  await expect(page.getByRole("status").filter({ hasText: "Checking your session" })).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByText(roadmap.title)).toHaveCount(0);
   expect(responses).toHaveLength(3);
@@ -2518,7 +2522,7 @@ test("Android freezes visible projects and tasks and verifies before resuming a 
   await expect(card).toBeVisible();
   await context.setOffline(true);
   await expect(card).toBeVisible();
-  await expect(page.getByRole("status")).toContainText("Offline");
+  await expect(page.getByRole("status").filter({ hasText: "Offline" })).toBeVisible();
   await expect(page.getByRole("button", { name: "New", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Search", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Refresh" })).toBeDisabled();
@@ -2531,7 +2535,7 @@ test("Android freezes visible projects and tasks and verifies before resuming a 
   await expect(page.getByRole("button", { name: /Edit Task Details/ })).toBeDisabled();
   await expect(add).toBeDisabled();
   await context.setOffline(false);
-  await expect(page.getByRole("status")).toContainText("Checking");
+  await expect(page.getByRole("status").filter({ hasText: "Checking" })).toBeVisible();
   await expect(page.getByText(task.title)).toHaveCount(0);
   expect(reads).toBe(1);
   check.resolve(account);
@@ -2579,7 +2583,7 @@ test("Android suspends Board moves and the channel until verification and canoni
   await expect(page.getByText(task.title, { exact: true })).toBeVisible();
   await expect.poll(async () => (await stream(page)).generation).toBeUndefined();
   await context.setOffline(false);
-  await expect(page.getByRole("status")).toContainText("Checking");
+  await expect(page.getByRole("status").filter({ hasText: "Checking" })).toBeVisible();
   await expect(grip).toHaveCount(0);
   expect(reads).toBe(1);
   expect((await stream(page)).watches).toBe(1);
