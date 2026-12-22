@@ -19,13 +19,14 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
     sh packages/wasm/scripts/build.sh
 
-FROM node:22.23.1-bookworm@sha256:5647be709086c696ff32edaaf1c70cd26d1da6ab2b39c32f3c7b4c4a31957e37 AS web
+FROM node:26.15.0-bookworm@sha256:b355f0cc26c413eda7a4e04be3d14a992b5aa37ee2a5d772f626f01f77c47255 AS web
 WORKDIR /app
 
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY --parents apps/*/package.json packages/contracts/package.json packages/wasm/package.json ./
-RUN corepack enable \
-    && pnpm --filter '@milestones/web...' install --frozen-lockfile --ignore-scripts
+# Node 25 and later ship no corepack: install the pnpm that `packageManager` names.
+RUN npm install -g --no-fund --no-audit "$(node -p 'require("./package.json").packageManager')"
+RUN pnpm --filter '@milestones/web...' install --frozen-lockfile --ignore-scripts
 
 COPY apps/web/ apps/web/
 COPY packages/contracts/ts/ packages/contracts/ts/
