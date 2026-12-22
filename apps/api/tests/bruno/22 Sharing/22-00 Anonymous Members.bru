@@ -1,0 +1,28 @@
+meta {
+  name: 22-00 Anonymous Members
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/projects/018d0000-0000-7000-8000-000000000001/members
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-members
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-members
+}
+
+docs {
+  **Endpoint:** GET /api/v1/projects/{projectId}/members
+
+  **This test verifies:** The route needs a signed-in account.
+}

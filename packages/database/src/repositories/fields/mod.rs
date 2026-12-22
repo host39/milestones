@@ -404,6 +404,7 @@ impl PgFieldRepository {
             .bind(start)
             .bind(end)
             .bind(custom)
+            .bind(edit.actor)
             .execute(&mut **tx)
             .await
             .map_err(activity_error)?;

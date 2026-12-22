@@ -25,6 +25,7 @@ use crate::common::{TestResult, owners};
 fn edit(record: &Record, second: i64) -> Edit {
     Edit {
         owner: record.owner(),
+        actor: record.owner(),
         id: record.id(),
         expected_revision: record.revision(),
         at: Timestamp::from_second(second).expect("valid fixture time"),

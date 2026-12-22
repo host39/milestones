@@ -1,4 +1,5 @@
 use crate::repositories::PgViewRepository;
+use crate::repositories::work::assignees;
 
 macro_rules! rows {
     () => {
@@ -102,6 +103,7 @@ impl PgViewRepository {
         "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision, w.status,
                 w.title, w.description, w.priority, w.estimate_points, w.tracked_minutes,
                 w.sort_order, ",
+        assignees!(),
         "to_char(w.start_date,'YYYY-MM-DD') AS start_date, to_char(w.due_date,'YYYY-MM-DD') AS due_date",
         "
          FROM work_items w JOIN records r USING (owner_id, id, kind)
@@ -129,6 +131,7 @@ impl PgViewRepository {
         "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision, w.status,
                 w.title, w.description, w.priority, w.estimate_points, w.tracked_minutes,
                 w.sort_order, ",
+        assignees!(),
         "to_char(w.start_date,'YYYY-MM-DD') AS start_date, to_char(w.due_date,'YYYY-MM-DD') AS due_date",
         joins!()
     );

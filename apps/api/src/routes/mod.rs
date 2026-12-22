@@ -1,6 +1,8 @@
 //! Route modules. Each exposes `router()` with its OpenAPI-documented handlers; mount it here.
 
+mod access;
 mod activity;
+mod assignees;
 mod assignments;
 mod attachments;
 mod audit;
@@ -28,7 +30,6 @@ mod providers;
 mod search;
 mod sharing;
 mod stream;
-mod task_assignees;
 mod taskies;
 mod tasks;
 mod views;
@@ -85,16 +86,16 @@ pub fn router(auth: &RsAuth, shutdown: watch::Sender<bool>) -> OpenApiRouter<App
                 .merge(labels::router())
                 .merge(links::router())
                 .merge(mcp::settings::router())
+                .merge(assignees::router())
                 .merge(assignments::router())
                 .merge(changes)
-                .merge(comments::router(auth))
+                .merge(comments::router())
                 .merge(dependencies::router())
                 .merge(planning::router())
                 .merge(progress::router())
                 .merge(projects::router())
                 .merge(search::router())
-                .merge(sharing::router(auth))
-                .merge(task_assignees::router(auth))
+                .merge(sharing::router())
                 .merge(taskies::router())
                 .merge(tasks::router())
                 .merge(views::router())

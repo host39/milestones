@@ -21,7 +21,7 @@ pub use crate::domains::hierarchy::services::project_service::{ProjectPatch, Pro
 pub use crate::domains::hierarchy::services::search_service::SearchService;
 pub use crate::domains::hierarchy::services::view_service::ViewService;
 pub use crate::domains::hierarchy::services::work_service::{
-    SharedTaskChange, SharedTaskEdit, TaskBatch, WorkPatch, WorkService,
+    MAX_ASSIGNEES, TaskBatch, WorkPatch, WorkService,
 };
 
 /// Keep returned entities and subsequent reads identical at the stores' microsecond precision.

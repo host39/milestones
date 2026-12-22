@@ -1,0 +1,28 @@
+meta {
+  name: 22-03 Anonymous Shared
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{baseUrl}}/api/v1/shared
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-shared
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-shared
+}
+
+docs {
+  **Endpoint:** GET /api/v1/shared
+
+  **This test verifies:** The route needs a signed-in account.
+}

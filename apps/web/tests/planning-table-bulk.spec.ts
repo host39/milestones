@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { PatchTasksRequest, TaskDto } from "@milestones/contracts";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import {
   companion,
   finished,
@@ -10,6 +10,7 @@ import {
   task,
   viewsPath,
 } from "./fixtures/order";
+import { test } from "./fixtures/test";
 import { viewIds } from "./fixtures/views";
 
 const tableUrl = `${projectUrl}/${viewIds.table}`;

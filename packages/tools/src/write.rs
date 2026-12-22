@@ -162,7 +162,9 @@ impl Toolbox<'_> {
     pub(crate) async fn add_comment(&self, input: args::AddComment) -> CallResult {
         let scope = self.comments(input.task_id).await?;
         let work = &self.services.work;
-        let comment = work.post_comment(scope, input.body, self.now).await?;
+        let comment = work
+            .post_comment(scope, self.owner, input.body, self.now)
+            .await?;
         Ok(record::comment(&comment))
     }
 
@@ -303,6 +305,7 @@ impl Toolbox<'_> {
         let targets = input.tasks.iter();
         let targets = targets.map(|task| (task.task_id, task.revision)).collect();
         let batch = TaskBatch::new(
+            self.owner,
             self.owner,
             self.now,
             targets,

@@ -42,11 +42,9 @@ pub use crate::domains::hierarchy::filter::{
     TaskIteration, TaskNameTest, ViewFilter,
 };
 pub use crate::domains::hierarchy::repositories::{
-    AssignmentScope, AttachmentRepository, ChangeRepository, CommentAccess, CommentScope,
-    DependencyRepository, FieldRepository, GoalRepository, LabelRepository, PlanningScope,
-    ProjectGrant, ProjectProgress, ProjectProgressSample, ProjectReader, ProjectRepository,
-    ProjectScope, SearchRepository, SharedProject, SharedTask, TaskAssignment, TaskComment,
-    VersionedSharedTask, ViewRepository, WorkRepository,
+    AttachmentRepository, ChangeRepository, CommentScope, DependencyRepository, FieldRepository,
+    GoalRepository, LabelRepository, PlanningScope, ProjectProgress, ProjectProgressSample,
+    ProjectRepository, ProjectScope, SearchRepository, TaskComment, ViewRepository, WorkRepository,
 };
 pub use crate::domains::hierarchy::resources::{
     Attachment, AttachmentFields, AttachmentScope, AttachmentTarget, Label, LabelAssignment,
@@ -54,6 +52,6 @@ pub use crate::domains::hierarchy::resources::{
 };
 pub use crate::domains::hierarchy::services::{
     AttachmentService, DependencyService, FieldService, GoalPatch, GoalService, LabelPatch,
-    LabelService, ProjectPatch, ProjectService, SearchService, SharedTaskChange, SharedTaskEdit,
-    TaskBatch, ViewService, WorkPatch, WorkService,
+    LabelService, MAX_ASSIGNEES, ProjectPatch, ProjectService, SearchService, TaskBatch,
+    ViewService, WorkPatch, WorkService,
 };

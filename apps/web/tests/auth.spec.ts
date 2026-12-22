@@ -1,7 +1,8 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { client, ready, server } from "@serenity-kit/opaque";
 import { calculatePKCECodeChallenge } from "oauth4webapi";
+import { test, unshared } from "./fixtures/test";
 
 const username = "planner";
 const password = "test planner password";
@@ -248,6 +249,7 @@ test("first administrator setup, session restoration and logout stay on the cook
     }
   });
   await page.route("**/web/api/v1/**", (route) => route.fulfill({ json: { items: [], total: 0 } }));
+  await unshared(page);
   await page.goto("/#/projects/offsite/board");
   const policy = page.locator('meta[http-equiv="Content-Security-Policy"]');
   await expect(policy).toHaveAttribute("content", /script-src 'self'; worker-src 'self';/);
@@ -458,6 +460,7 @@ test("another tab rechecks the account after sign-out", async ({ context, page }
   await context.route("**/web/api/v1/**", (route) =>
     route.fulfill({ json: { items: [], total: 0 } })
   );
+  await unshared(context);
   const other = await context.newPage();
   await Promise.all([page.goto("/"), other.goto("/")]);
   for (const tab of [page, other])
@@ -538,6 +541,7 @@ test("reviews the proxy identity before creating the first administrator", async
     }
   });
   await page.route("**/web/api/v1/**", (route) => route.fulfill({ json: { items: [], total: 0 } }));
+  await unshared(page);
   await page.goto("/");
   const panel = page.getByRole("region", { name: "Reverse proxy sign-in" });
   await panel.getByRole("button", { name: "Sign In with Reverse Proxy" }).click();

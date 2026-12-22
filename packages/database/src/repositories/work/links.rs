@@ -79,6 +79,7 @@ impl PgWorkRepository {
             .map_err(|error| DomainError::internal("database.work.links.clock.invalid", error))?;
         let edit = Edit {
             owner,
+            actor: owner,
             id: scope.item_id,
             expected_revision: record.revision(),
             at: now.max(record.updated_at()),

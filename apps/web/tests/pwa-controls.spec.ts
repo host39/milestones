@@ -1,5 +1,6 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { projectUrl, setup, task } from "./fixtures/order";
+import { test } from "./fixtures/test";
 import { viewIds } from "./fixtures/views";
 
 type WorkerStep = "first-waiting" | "active" | "updating" | "waiting" | "repeat";

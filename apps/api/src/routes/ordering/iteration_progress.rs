@@ -5,12 +5,13 @@ use axum::{
 };
 use milestones_contracts::{ErrorResponse, IterationProgressDto, ListResponse};
 use milestones_core::DomainError;
-use milestones_middleware::{Caller, HttpError, VIEW_REVISION_HEADER};
+use milestones_middleware::{HttpError, VIEW_REVISION_HEADER};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
     config::AppState,
     routes::{
+        access::CanView,
         input::{Filters, Page, ViewIds},
         iterations,
     },
@@ -39,8 +40,8 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
 )]
 async fn get(
     State(state): State<AppState>,
-    caller: Caller,
     ids: ViewIds,
+    CanView(access): CanView,
     query: Result<Query<Filters>, QueryRejection>,
 ) -> Result<impl IntoResponse, HttpError> {
     let Query(query) =
@@ -48,7 +49,7 @@ async fn get(
     let (filter, page) = query.resolve()?;
     let (revision, progress) = state
         .views
-        .iteration_progress(caller.user_id, ids.project_id, ids.view_id, filter, page)
+        .iteration_progress(access.owner, ids.project_id, ids.view_id, filter, page)
         .await?;
     let items = progress
         .items

@@ -4,12 +4,15 @@ import type {
   FieldValueDto,
   GoalDto,
   ListResponse,
+  MemberDto,
   MoveBoardTaskRequest,
   MoveTaskRequest,
   PatchTaskRequest,
   ProjectDto,
   ReplaceWipLimitsRequest,
   RoadmapTaskDto,
+  SharedDto,
+  SharedGoalDto,
   TaskDto,
   ViewDto,
   WipLaneDto,
@@ -44,6 +47,7 @@ import {
   setRoadmapTaskDates,
   type TaskSelection,
 } from "@web/api/planning";
+import { canEdit, listMembers, readShared } from "@web/api/sharing";
 import type { usePlanningChanges } from "@web/planning/changes";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
@@ -60,9 +64,15 @@ export type BoardColumns = Pick<BoardTasksDto, "fieldId" | "fieldRevision" | "it
 export type BoardData = BoardColumns | "unsupported";
 export type WipData = ReadonlyMap<string, WipStatusDto> | "unavailable";
 
+/** What others share with this account, by goal or project ID. Everything else is its own. */
+export type SharedAccess = ReadonlyMap<string, Pick<SharedGoalDto, "owner" | "role">>;
+
 type PlanningData = {
   goals: GoalDto[];
   projects: ProjectDto[];
+  shared: SharedAccess;
+  /** Everyone in the project on screen. */
+  members?: MemberDto[];
   selectedProjects?: ProjectDto[];
   tasks: TaskDto[];
   views: ViewDto[];
@@ -164,6 +174,29 @@ export async function readNumberFields(projectId: string, signal: AbortSignal) {
   return (await readProjectFields(projectId, signal)).filter((field) => field.type === "number");
 }
 
+export function roleIn(shared: SharedAccess | undefined, id: string) {
+  return shared?.get(id)?.role ?? "owner";
+}
+
+function withShared(goals: GoalDto[], projects: ProjectDto[], shared: SharedDto) {
+  const allGoals = [...goals, ...shared.goals.map(({ goal }) => goal)];
+  const visible = new Set(allGoals.map(({ id }) => id));
+  return {
+    goals: allGoals,
+    projects: [
+      ...projects,
+      // Someone may share a project without the goal it belongs to.
+      ...shared.projects.map(({ project }) =>
+        project.goalId && !visible.has(project.goalId) ? { ...project, goalId: null } : project
+      ),
+    ],
+    shared: new Map([
+      ...shared.goals.map(({ goal, owner, role }) => [goal.id, { owner, role }] as const),
+      ...shared.projects.map(({ project, owner, role }) => [project.id, { owner, role }] as const),
+    ]),
+  };
+}
+
 async function load(
   owner: string,
   projectId: string | undefined,
@@ -178,35 +211,37 @@ async function load(
     if (value === null) proven = false;
     else if (value !== owner) throw new OwnerMismatch();
   }
-  const [goals, active, archived] = await Promise.all([
+  const [ownGoals, active, archived, others] = await Promise.all([
     collect((page, signal) => listGoals(page, signal, checkOwner), signal),
     collect((page, signal) => listProjects(page, signal, checkOwner), signal),
     collect(
       (page, signal) => listProjects({ ...page, archived: true }, signal, checkOwner),
       signal
     ),
+    readShared({ owner, signal }),
   ]);
-  const projects = [...active, ...archived];
+  const directory = withShared(ownGoals, [...active, ...archived], others);
+  const { projects } = directory;
   if (new Set(projects.map((item) => item.id)).size !== projects.length)
     throw new PlanningDataError();
   if (comparison?.mode === "projects") {
-    const selectedProjects = await compareProjects(
-      comparison.selection.goalIds,
-      goals,
-      active,
-      signal,
-      checkOwner
+    const selected = new Set(comparison.selection.goalIds);
+    const selectedProjects = projects.filter(
+      ({ archived, goalId }) => !archived && goalId && selected.has(goalId)
     );
-    return { goals, projects, selectedProjects, tasks: [], views: [], comparison, override, slice };
+    return { ...directory, selectedProjects, tasks: [], views: [], comparison, override, slice };
   }
   if (comparison) {
-    const tasks = await compareTasks(comparison.selection, active, signal);
-    return { goals, projects, tasks, views: [], comparison, override, slice };
+    const tasks = await compareTasks(comparison.selection, projects, signal);
+    return { ...directory, tasks, views: [], comparison, override, slice };
   }
   const project = projects.find((item) => item.id === projectId);
-  const views = project
-    ? await collect((page, signal) => listViews(project.id, page, signal), signal)
-    : [];
+  const [views, members] = project
+    ? await Promise.all([
+        collect((page, signal) => listViews(project.id, page, signal), signal),
+        listMembers({ kind: "project", id: project.id }, { owner, signal }),
+      ])
+    : [[]];
   if (views.some((view) => view.projectId !== projectId)) throw new PlanningDataError();
   const view = views.find((item) => item.id === viewId);
   const taskOverride =
@@ -223,9 +258,9 @@ async function load(
       ? await readWip(view, board, override, signal)
       : undefined;
   return {
+    ...directory,
     proven,
-    goals,
-    projects,
+    members,
     project,
     tasks,
     board,
@@ -242,39 +277,16 @@ async function load(
   };
 }
 
-async function compareProjects(
-  goalIds: string[],
-  goals: GoalDto[],
-  active: ProjectDto[],
-  signal: AbortSignal,
-  checkOwner: (value: string | null) => void
+async function compareTasks(
+  selection: TaskSelection,
+  available: ProjectDto[],
+  signal: AbortSignal
 ) {
-  if (!goalIds.length) return [];
-  const selected = new Set(goalIds);
-  const allowed = new Set(goals.map(({ id }) => id).filter((id) => selected.has(id)));
-  const candidates = new Map(
-    active.filter((project) => !project.archived).map((project) => [project.id, project.goalId])
-  );
-  const projects = await collect(
-    (page, signal) => listProjects({ ...page, goalIds }, signal, checkOwner),
-    signal
-  );
-  if (
-    projects.some(
-      ({ archived, goalId, id }) =>
-        archived || !goalId || !allowed.has(goalId) || candidates.get(id) !== goalId
-    )
-  )
-    throw new PlanningDataError();
-  return projects;
-}
-
-async function compareTasks(selection: TaskSelection, active: ProjectDto[], signal: AbortSignal) {
   if (!selection.projectIds.length && !selection.goalIds.length) return [];
   const projects = new Set(selection.projectIds);
   const goals = new Set(selection.goalIds);
   const scope = new Set(
-    active
+    available
       .filter(
         (item) =>
           !item.archived && (projects.has(item.id) || (item.goalId && goals.has(item.goalId)))
@@ -631,7 +643,13 @@ export function usePlanning(
   }
 
   function canSaveChanges() {
-    return ready() && data?.project?.archived === false && !data.filterError;
+    const project = data?.project;
+    return (
+      ready() &&
+      project?.archived === false &&
+      canEdit(roleIn(data?.shared, project.id)) &&
+      !data?.filterError
+    );
   }
 
   async function write(

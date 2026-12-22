@@ -13,6 +13,7 @@ use utoipa::IntoParams;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::config::AppState;
+use crate::routes::access::CanView;
 use crate::routes::input::{IfMatch, ViewIds, record_id};
 use crate::routes::tasks;
 
@@ -78,8 +79,8 @@ fn dto((limit, count): (WipLimit, u64)) -> WipStatusDto {
 )]
 async fn get(
     State(state): State<AppState>,
-    caller: Caller,
     ids: ViewIds,
+    CanView(access): CanView,
     query: Result<Query<WipQuery>, QueryRejection>,
 ) -> Result<impl IntoResponse, HttpError> {
     let Query(query) =
@@ -88,7 +89,7 @@ async fn get(
     let filter = ViewFilter::parse(query.filter.as_deref(), today)?;
     let (revision, rows) = state
         .views
-        .wip_status(caller.user_id, ids.project_id, ids.view_id, filter)
+        .wip_status(access.owner, ids.project_id, ids.view_id, filter)
         .await?;
     Ok((
         [(ETAG, format!("\"{revision}\""))],

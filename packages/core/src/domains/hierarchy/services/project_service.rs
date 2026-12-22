@@ -6,10 +6,9 @@ use uuid::Uuid;
 use crate::domains::hierarchy::services::instant;
 use crate::{
     Activity, DomainError, DomainResult, Edit, Goal, GoalService, PaginatedResult,
-    PaginationOptions, Presentation, ProjectCounts, ProjectFields, ProjectFilter, ProjectGrant,
-    ProjectHeader, ProjectProgress, ProjectProgressSample, ProjectReader, ProjectRepository,
-    ProjectScope, ProjectStatus, Record, Schedule, SharedProject, SharedTask, VersionedSharedTask,
-    ViewLayout, WeightedProgress,
+    PaginationOptions, Presentation, ProjectCounts, ProjectFields, ProjectFilter, ProjectHeader,
+    ProjectProgress, ProjectProgressSample, ProjectRepository, ProjectScope, ProjectStatus, Record,
+    Schedule, ViewLayout, WeightedProgress,
 };
 
 /// An omitted field is retained. Explicitly clear a link, color or date with Some(None).
@@ -101,78 +100,6 @@ impl ProjectService {
             .ok_or_else(|| DomainError::not_found("Project", id.to_string()))
     }
 
-    pub async fn shared(&self, reader: Uuid, id: Uuid) -> DomainResult<SharedProject> {
-        self.projects
-            .shared(reader, id)
-            .await?
-            .ok_or_else(|| DomainError::not_found("Project", id.to_string()))
-    }
-
-    pub async fn list_shared(
-        &self,
-        reader: Uuid,
-        page: PaginationOptions,
-    ) -> DomainResult<PaginatedResult<SharedProject>> {
-        self.projects.list_shared(reader, page).await
-    }
-
-    /// Check ownership before looking up a recipient in the account provider.
-    pub async fn check_reader(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()> {
-        let owned = self.get(owner, project).await?;
-        if owned.fields().archived {
-            return Err(DomainError::not_found("Project", project.to_string()));
-        }
-        if owner == reader {
-            return Err(DomainError::validation("Choose another account.").with_field("readerId"));
-        }
-        Ok(())
-    }
-
-    pub async fn list_shared_tasks(
-        &self,
-        reader: Uuid,
-        project: Uuid,
-        page: PaginationOptions,
-    ) -> DomainResult<(PaginatedResult<SharedTask>, bool)> {
-        self.projects.list_shared_tasks(reader, project, page).await
-    }
-
-    pub async fn shared_task_for_editing(
-        &self,
-        actor: Uuid,
-        project: Uuid,
-        task: Uuid,
-    ) -> DomainResult<VersionedSharedTask> {
-        self.projects
-            .shared_task_for_editing(actor, project, task)
-            .await
-    }
-
-    pub async fn list_readers(
-        &self,
-        owner: Uuid,
-        project: Uuid,
-        page: PaginationOptions,
-    ) -> DomainResult<PaginatedResult<ProjectReader>> {
-        self.projects.list_readers(owner, project, page).await
-    }
-
-    pub async fn grant_read(
-        &self,
-        owner: Uuid,
-        project: Uuid,
-        reader: Uuid,
-        grant: ProjectGrant,
-    ) -> DomainResult<()> {
-        self.projects
-            .grant_read(owner, project, reader, grant)
-            .await
-    }
-
-    pub async fn revoke_read(&self, owner: Uuid, project: Uuid, reader: Uuid) -> DomainResult<()> {
-        self.projects.revoke_read(owner, project, reader).await
-    }
-
     pub async fn activity(
         &self,
         owner: Uuid,
@@ -229,10 +156,10 @@ impl ProjectService {
 
     pub async fn list_progress(
         &self,
-        owner: Uuid,
+        account: Uuid,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<ProjectProgress>> {
-        self.projects.list_progress(owner, page).await
+        self.projects.list_progress(account, page).await
     }
 
     /// Returns None when the project has no live top-level tasks with positive estimates.

@@ -628,6 +628,7 @@ async fn app_link(pool: &DbPool, path: &str, app: LinkApp, remote: &str) {
     let link = AppLink::new(app, "https://peer.example/suite".into(), remote.into()).unwrap();
     let edit = Edit {
         owner,
+        actor: owner,
         id,
         expected_revision: revision,
         at: jiff::Timestamp::from_microsecond(at).unwrap(),

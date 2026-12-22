@@ -5,8 +5,8 @@ use axum::http::{HeaderMap, StatusCode};
 use jiff::{Timestamp, civil::Date};
 use milestones_contracts::TaskTargetDto;
 use milestones_core::{
-    DEFAULT_PAGE_SIZE, DomainError, DomainResult, Edit, PaginationOptions, TaskFilter, ViewFilter,
-    WorkParent, WorkScope,
+    DEFAULT_PAGE_SIZE, DomainError, DomainResult, Edit, PaginationOptions, Shared, TaskFilter,
+    ViewFilter, WorkParent, WorkScope,
 };
 use milestones_middleware::HttpError;
 use serde::Deserialize;
@@ -279,22 +279,6 @@ pub struct ViewIds {
     pub view_id: Uuid,
 }
 
-pub struct ReaderIds {
-    pub project_id: Uuid,
-    pub reader_id: Uuid,
-}
-
-impl<S: Send + Sync> FromRequestParts<S> for ReaderIds {
-    type Rejection = HttpError;
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
-        let params = path_params(parts, state).await?;
-        Ok(Self {
-            project_id: strict_id(&params, "projectId")?,
-            reader_id: strict_id(&params, "readerId")?,
-        })
-    }
-}
-
 impl ViewIds {
     fn parse(params: &RawPathParams) -> DomainResult<Self> {
         Ok(Self {
@@ -400,6 +384,28 @@ impl SubtaskIds {
     }
 }
 
+/// The goal or project a path belongs to.
+pub async fn shared_target<S: Send + Sync>(parts: &mut Parts, state: &S) -> DomainResult<Shared> {
+    let params = path_params(parts, state).await?;
+    if params.iter().any(|(key, _)| key == "goalId") {
+        named_id(&params, "goalId").map(Shared::Goal)
+    } else {
+        named_id(&params, "projectId").map(Shared::Project)
+    }
+}
+
+/// An account in the people of a goal or project.
+pub struct AccountId(pub Uuid);
+
+impl<S: Send + Sync> FromRequestParts<S> for AccountId {
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
+        let params = path_params(parts, state).await?;
+        Ok(Self(named_id(&params, "accountId")?))
+    }
+}
+
 pub struct TaskId(pub Uuid);
 
 impl<S: Send + Sync> FromRequestParts<S> for TaskId {
@@ -432,6 +438,7 @@ impl IfMatch {
     pub fn edit(self, owner: Uuid, id: Uuid) -> Edit {
         Edit {
             owner,
+            actor: owner,
             id,
             expected_revision: self.0,
             at: Timestamp::now(),

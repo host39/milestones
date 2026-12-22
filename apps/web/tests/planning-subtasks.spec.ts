@@ -4,8 +4,9 @@ import type {
   PatchTaskRequest,
   TaskDto,
 } from "@milestones/contracts";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { projectUrl, setup, task, viewsPath } from "./fixtures/order";
+import { test } from "./fixtures/test";
 import { viewIds } from "./fixtures/views";
 
 const board = `${projectUrl}/${viewIds.board}`;
@@ -21,6 +22,7 @@ const child = (id: string, title: string): TaskDto => ({
   ...task,
   id,
   parentTaskId: task.id,
+  assignees: [],
   title,
   revision: "21",
 });

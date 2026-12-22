@@ -363,6 +363,7 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies(pool: PgPool)
         .create(
             Edit {
                 owner: fixture.owner,
+                actor: fixture.owner,
                 id: project,
                 expected_revision: current.record().revision(),
                 at: Timestamp::now(),

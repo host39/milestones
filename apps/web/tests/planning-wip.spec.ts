@@ -1,6 +1,7 @@
 import type { ReplaceWipLimitsRequest, WipStatusDto } from "@milestones/contracts";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { initialRevision, projectUrl, setup, task, viewsPath } from "./fixtures/order";
+import { test } from "./fixtures/test";
 import { viewIds } from "./fixtures/views";
 
 const path = `${viewsPath}/${viewIds.board}/wip-limits`;

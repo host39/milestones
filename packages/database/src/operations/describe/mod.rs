@@ -136,28 +136,6 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         omitted_columns: &[],
     },
     TableDoc {
-        name: "project_readers",
-        summary: "Private permissions for shared projects",
-        omitted_columns: &[
-            OmittedColumn {
-                name: "owner_id",
-                reason: "Private share owner",
-            },
-            OmittedColumn {
-                name: "reader_id",
-                reason: "Private share recipient",
-            },
-            OmittedColumn {
-                name: "read_tasks",
-                reason: "Private project access",
-            },
-            OmittedColumn {
-                name: "write_tasks",
-                reason: "Private project access",
-            },
-        ],
-    },
-    TableDoc {
         name: "project_fields",
         summary: "Typed custom field definitions in project order",
         omitted_columns: &[],

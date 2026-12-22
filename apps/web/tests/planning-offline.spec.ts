@@ -1,5 +1,6 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { initialRevision, projectUrl, setup, task, viewsPath } from "./fixtures/order";
+import { test } from "./fixtures/test";
 import { projectViews, viewIds } from "./fixtures/views";
 
 const table = `${projectUrl}/${viewIds.table}`;

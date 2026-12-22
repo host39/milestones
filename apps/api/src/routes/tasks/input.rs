@@ -3,10 +3,9 @@ use milestones_contracts::{
     CreateTaskRequest, PatchTaskRequest, PatchTasksRequest, PriorityDto, TaskStatusDto,
 };
 use milestones_core::{
-    DomainError, DomainResult, Estimate, Priority, Schedule, TaskBatch, TaskDetails, TaskStatus,
-    WorkFields, WorkPatch,
+    Access, DomainError, DomainResult, Estimate, Priority, Schedule, TaskBatch, TaskDetails,
+    TaskStatus, WorkFields, WorkPatch,
 };
-use uuid::Uuid;
 
 use crate::routes::input::{date, task_targets};
 
@@ -64,9 +63,10 @@ pub fn changes(input: PatchTaskRequest) -> DomainResult<WorkPatch> {
     })
 }
 
-pub fn batch(owner: Uuid, input: PatchTasksRequest) -> DomainResult<TaskBatch> {
+pub fn batch(access: Access, input: PatchTasksRequest) -> DomainResult<TaskBatch> {
     TaskBatch::new(
-        owner,
+        access.owner,
+        access.actor,
         Timestamp::now(),
         task_targets(input.items)?,
         input.status.map(status),

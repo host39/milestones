@@ -1,7 +1,7 @@
 import { ApiError } from "@web/api/errors";
-import { needsShareSession } from "@web/api/sharing";
+import { sessionEnded } from "@web/api/sharing";
 import { type CommentScope, listTaskComments, postTaskComment } from "@web/api/task-comments";
-import { SharingPagination, sharingPageSize } from "@web/planning/sharing-pagination";
+import { Pagination, pageSize } from "@web/planning/pagination";
 import { useEffect, useRef, useState } from "react";
 
 const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -11,7 +11,6 @@ export function TaskComments({
   owner,
   project,
   task,
-  shared,
   canPost,
   expire,
 }: CommentScope & { canPost: boolean; expire: () => void }) {
@@ -31,18 +30,13 @@ export function TaskComments({
       const request = new AbortController();
       active = request;
       setResult(undefined);
-      void listTaskComments(
-        { owner, project, task, shared },
-        sharingPageSize,
-        query.offset,
-        request.signal
-      ).then(
+      void listTaskComments({ owner, project, task }, pageSize, query.offset, request.signal).then(
         (page) => {
           if (!request.signal.aborted) setResult(page);
         },
         (error: unknown) => {
           if (request.signal.aborted) return;
-          if (needsShareSession(error)) expire();
+          if (sessionEnded(error)) expire();
           else
             setResult(error instanceof ApiError && error.status === 404 ? "unavailable" : "failed");
         }
@@ -54,12 +48,12 @@ export function TaskComments({
       active?.abort();
       window.removeEventListener("focus", load);
     };
-  }, [expire, owner, project, query, shared, task]);
+  }, [expire, owner, project, query, task]);
 
   useEffect(() => () => pending.current?.abort(), []);
 
   function postFailed(error: unknown) {
-    if (needsShareSession(error)) expire();
+    if (sessionEnded(error)) expire();
     else if (error instanceof ApiError && error.status === 404) setResult("unavailable");
     else {
       setMessage("Couldn’t confirm the comment. Check the thread before trying again.");
@@ -82,7 +76,7 @@ export function TaskComments({
     setBusy(true);
     setMessage("");
     try {
-      await postTaskComment({ owner, project, task, shared }, body, request.signal);
+      await postTaskComment({ owner, project, task }, body, request.signal);
       if (request.signal.aborted) return;
       setBody("");
       setQuery({ offset: 0 });
@@ -131,7 +125,7 @@ export function TaskComments({
       ) : (
         <p>No comments on this page.</p>
       )}
-      <SharingPagination
+      <Pagination
         offset={query.offset}
         total={result.total}
         select={(offset) => setQuery({ offset })}

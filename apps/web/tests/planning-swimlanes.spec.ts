@@ -1,8 +1,9 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { PatchViewRequest, ViewDto } from "@milestones/contracts";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { companion, initialRevision, projectUrl, setup, task, viewsPath } from "./fixtures/order";
 import { openDisplay } from "./fixtures/screen";
+import { test } from "./fixtures/test";
 import { projectViews, viewIds } from "./fixtures/views";
 
 const path = `${viewsPath}/${viewIds.board}`;

@@ -781,6 +781,7 @@ async fn taskies_paired_title_keeps_other_milestones_fields(pool: PgPool) -> Tes
     let mut item = work.get(owner, parent, task).await?.expect("paired task");
     let edit = Edit {
         owner,
+        actor: owner,
         id: task,
         expected_revision: item.record().revision(),
         at: jiff::Timestamp::from_microsecond(item.record().updated_at().as_microsecond() + 1)?,
@@ -938,6 +939,7 @@ async fn taskies_paired_create_replays_only_the_original_live_task(pool: PgPool)
     assert_eq!(parent, WorkParent::Project(project));
     let edit = Edit {
         owner,
+        actor: owner,
         id,
         expected_revision: task.record().revision(),
         at: Timestamp::from_microsecond(Timestamp::now().as_microsecond())?,
@@ -1283,6 +1285,7 @@ async fn taskies_paired_deletion_uses_leaf_proof_and_exact_revision_without_casc
     let (scope, mut task) = work.lookup(owner, parent).await?.expect("parent");
     let edit = Edit {
         owner,
+        actor: owner,
         id: parent,
         expected_revision: task.record().revision(),
         at: Timestamp::from_microsecond(Timestamp::now().as_microsecond())?,

@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
 import type { NumberStatsDto, ProjectDto, TaskDto, ViewDto } from "@milestones/contracts";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { openDisplay } from "./fixtures/screen";
+import { test } from "./fixtures/test";
 import { projectViews, viewIds } from "./fixtures/views";
 
 const date = "2026-03-25T00:00:00Z";
@@ -24,6 +25,7 @@ const task: TaskDto = {
   id: "01994860-38b2-7123-8316-78234be12233",
   projectId: project.id,
   parentTaskId: null,
+  assignees: [],
   title: "Book train",
   start: "2026-03-23",
   end: "2026-03-25",

@@ -69,6 +69,7 @@ impl PgWorkRepository {
         }
         let edit = Edit {
             owner,
+            actor: owner,
             id: input.project,
             expected_revision: project_record.revision(),
             at,

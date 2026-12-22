@@ -380,6 +380,7 @@ async fn cascade(pool: DbPool, client: &Client<'_>, owner: Uuid, path: &str) {
     let parent = WorkParent::Project(id);
     let edit = Edit {
         owner,
+        actor: owner,
         id,
         expected_revision: 3,
         at: Timestamp::now(),

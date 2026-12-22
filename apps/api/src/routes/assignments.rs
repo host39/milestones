@@ -7,13 +7,14 @@ use jiff::Timestamp;
 use milestones_contracts::{
     AssignLabelRequest, DetailsResponse, ErrorResponse, LabelAssignmentDto, ListResponse,
 };
-use milestones_core::{DomainError, LabelAssignment, WorkScope};
-use milestones_middleware::{Caller, HttpError, JsonBody};
+use milestones_core::{Access, DomainError, LabelAssignment, WorkScope};
+use milestones_middleware::{HttpError, JsonBody};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::fmt::Hyphenated;
 
 use crate::config::AppState;
+use crate::routes::access::{CanEdit, CanView};
 use crate::routes::input::{AssignmentId, IfMatch, Page, SubtaskIds, TaskIds};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -42,7 +43,7 @@ fn dto(link: &LabelAssignment) -> LabelAssignmentDto {
 
 async fn list(
     state: AppState,
-    caller: Caller,
+    access: Access,
     scope: WorkScope,
     query: Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<ListResponse<LabelAssignmentDto>>, HttpError> {
@@ -50,7 +51,7 @@ async fn list(
         query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
     let page = state
         .labels
-        .assignments(caller.user_id, scope, page.options()?)
+        .assignments(access.owner, scope, page.options()?)
         .await?;
     Ok(Json(ListResponse {
         items: page.items.iter().map(dto).collect(),
@@ -60,7 +61,7 @@ async fn list(
 
 async fn assign(
     state: AppState,
-    caller: Caller,
+    access: Access,
     scope: WorkScope,
     input: AssignLabelRequest,
 ) -> Result<impl IntoResponse, HttpError> {
@@ -71,7 +72,7 @@ async fn assign(
     let link = state
         .labels
         .assign(
-            caller.user_id,
+            access.owner,
             scope,
             label_id.into_uuid(),
             None,
@@ -116,11 +117,11 @@ async fn assign(
 )]
 async fn list_task(
     State(state): State<AppState>,
-    caller: Caller,
     ids: TaskIds,
+    CanView(access): CanView,
     query: Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<ListResponse<LabelAssignmentDto>>, HttpError> {
-    list(state, caller, ids.scope(), query).await
+    list(state, access, ids.scope(), query).await
 }
 
 #[utoipa::path(
@@ -147,11 +148,11 @@ async fn list_task(
 )]
 async fn assign_task(
     State(state): State<AppState>,
-    caller: Caller,
     ids: TaskIds,
+    CanEdit(access): CanEdit,
     JsonBody(input): JsonBody<AssignLabelRequest>,
 ) -> Result<impl IntoResponse, HttpError> {
-    assign(state, caller, ids.scope(), input).await
+    assign(state, access, ids.scope(), input).await
 }
 
 #[utoipa::path(
@@ -177,14 +178,14 @@ async fn assign_task(
 )]
 async fn unassign_task(
     State(state): State<AppState>,
-    caller: Caller,
     ids: TaskIds,
+    CanEdit(access): CanEdit,
     AssignmentId(id): AssignmentId,
     condition: IfMatch,
 ) -> Result<StatusCode, HttpError> {
     state
         .labels
-        .unassign(ids.scope(), condition.edit(caller.user_id, id))
+        .unassign(ids.scope(), condition.edit_in(access, id))
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -210,11 +211,11 @@ async fn unassign_task(
 )]
 async fn list_subtask(
     State(state): State<AppState>,
-    caller: Caller,
     ids: SubtaskIds,
+    CanView(access): CanView,
     query: Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<ListResponse<LabelAssignmentDto>>, HttpError> {
-    list(state, caller, ids.scope(), query).await
+    list(state, access, ids.scope(), query).await
 }
 
 #[utoipa::path(
@@ -242,11 +243,11 @@ async fn list_subtask(
 )]
 async fn assign_subtask(
     State(state): State<AppState>,
-    caller: Caller,
     ids: SubtaskIds,
+    CanEdit(access): CanEdit,
     JsonBody(input): JsonBody<AssignLabelRequest>,
 ) -> Result<impl IntoResponse, HttpError> {
-    assign(state, caller, ids.scope(), input).await
+    assign(state, access, ids.scope(), input).await
 }
 
 #[utoipa::path(
@@ -273,14 +274,14 @@ async fn assign_subtask(
 )]
 async fn unassign_subtask(
     State(state): State<AppState>,
-    caller: Caller,
     ids: SubtaskIds,
+    CanEdit(access): CanEdit,
     AssignmentId(id): AssignmentId,
     condition: IfMatch,
 ) -> Result<StatusCode, HttpError> {
     state
         .labels
-        .unassign(ids.scope(), condition.edit(caller.user_id, id))
+        .unassign(ids.scope(), condition.edit_in(access, id))
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

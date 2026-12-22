@@ -17,6 +17,7 @@ use crate::common::{TestResult, owners};
 fn edit(record: &Record) -> Edit {
     Edit {
         owner: record.owner(),
+        actor: record.owner(),
         id: record.id(),
         expected_revision: record.revision(),
         at: Timestamp::UNIX_EPOCH,

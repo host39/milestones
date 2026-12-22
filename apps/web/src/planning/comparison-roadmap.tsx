@@ -1,7 +1,7 @@
 import type { DependencyDto, ProjectDto } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import { addProjectDependency, removeDependency } from "@web/api/planning";
-import { readDependencies, unauthorized } from "@web/planning/data";
+import { readDependencies, type SharedAccess, unauthorized } from "@web/planning/data";
 import { projectStatus } from "@web/planning/lists";
 import { planningProjectUrl } from "@web/planning/view-path";
 import { Roadmap } from "@web/workspace/roadmap";
@@ -12,6 +12,7 @@ type Props = {
   projects: ProjectDto[];
   titles: ReadonlyMap<string, string>;
   group: boolean;
+  shared?: SharedAccess;
   owner: string;
   disabled: boolean;
   canWrite: () => boolean;
@@ -28,6 +29,7 @@ export function ProjectComparisonRoadmap({
   projects,
   titles,
   group,
+  shared,
   owner,
   disabled,
   canWrite,
@@ -39,7 +41,9 @@ export function ProjectComparisonRoadmap({
   const [blocked, setBlocked] = useState("");
   const [failed, setFailed] = useState(false);
   const [saving, setSaving] = useState(false);
-  const available = projects.length > 1;
+  // Only the owner links projects, and only their own.
+  const own = projects.filter(({ id }) => !shared?.has(id));
+  const available = own.length > 1;
   const [notice, setNotice] = useState("");
   const write = useRef<AbortController>(null);
   useEffect(() => () => write.current?.abort(), []);
@@ -83,6 +87,7 @@ export function ProjectComparisonRoadmap({
   const ordered = group
     ? [...projects].sort((a, b) => goalName(a).localeCompare(goalName(b)))
     : projects;
+  const choices = ordered.filter(({ id }) => !shared?.has(id));
   const rows = ordered.map((project) => ({
     id: project.id,
     title: project.title,
@@ -163,7 +168,7 @@ export function ProjectComparisonRoadmap({
                 onChange={(event) => setBlocker(event.target.value)}
               >
                 <option value="">Choose Project</option>
-                {ordered.map(({ id, title }) => (
+                {choices.map(({ id, title }) => (
                   <option key={id} value={id}>
                     {title}
                   </option>
@@ -178,7 +183,7 @@ export function ProjectComparisonRoadmap({
                 onChange={(event) => setBlocked(event.target.value)}
               >
                 <option value="">Choose Project</option>
-                {ordered.map(({ id, title }) => (
+                {choices.map(({ id, title }) => (
                   <option key={id} value={id}>
                     {title}
                   </option>

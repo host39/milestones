@@ -15,7 +15,7 @@ use milestones_contracts::{
     attachment::UploadAttachment,
 };
 use milestones_core::{Attachment, AttachmentScope, AttachmentService, DomainError, WorkParent};
-use milestones_middleware::{Caller, HttpError, JsonBody};
+use milestones_middleware::{HttpError, JsonBody};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::io::AsyncReadExt;
 use utoipa_axum::router::OpenApiRouter;
@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use crate::LocalAttachments;
 use crate::config::AppState;
+use crate::routes::access::{CanEdit, CanView};
 use crate::routes::attachments::upload::upload;
 use crate::routes::input::{AttachmentId, IfMatch, Page, ResourceId, SubtaskIds, TaskIds};
 
@@ -174,14 +175,14 @@ macro_rules! attachment_routes {
         )]
         async fn $list(
             State(state): State<AppState>,
-            caller: Caller,
             ids: $ids,
+            CanView(access): CanView,
             query: Result<Query<Page>, QueryRejection>,
         ) -> Result<Json<ListResponse<AttachmentDto>>, HttpError> {
             let Query(page) = query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
             let scope = ($scope)(ids);
             let (_, metadata) = storage(&state)?;
-            let page = metadata.list(caller.user_id, scope, page.options()?).await?;
+            let page = metadata.list(access.owner, scope, page.options()?).await?;
             Ok(Json(ListResponse {
                 items: page.items.iter().map(|item| dto(scope, item)).collect(),
                 total: page.total,
@@ -214,11 +215,11 @@ macro_rules! attachment_routes {
         )]
         async fn $upload(
             State(state): State<AppState>,
-            caller: Caller,
             ids: $ids,
+            CanEdit(access): CanEdit,
             request: Request,
         ) -> Result<impl IntoResponse, HttpError> {
-            upload(&state, caller.user_id, ($scope)(ids), request).await
+            upload(&state, access.owner, ($scope)(ids), request).await
         }
 
         #[utoipa::path(
@@ -239,13 +240,13 @@ macro_rules! attachment_routes {
         )]
         async fn $download(
             State(state): State<AppState>,
-            caller: Caller,
             ids: $ids,
+            CanView(access): CanView,
             AttachmentId(id): AttachmentId,
             query: Result<Query<Download>, QueryRejection>,
         ) -> Result<impl IntoResponse, HttpError> {
             let Query(options) = query.map_err(|_| DomainError::validation("Use true or false for thumbnail."))?;
-            download(state, caller.user_id, ($scope)(ids), id, options).await
+            download(state, access.owner, ($scope)(ids), id, options).await
         }
 
         #[utoipa::path(
@@ -270,14 +271,14 @@ macro_rules! attachment_routes {
         )]
         async fn $rename(
             State(state): State<AppState>,
-            caller: Caller,
             ids: $ids,
+            CanEdit(access): CanEdit,
             AttachmentId(id): AttachmentId,
             condition: IfMatch,
             JsonBody(input): JsonBody<PatchAttachmentRequest>,
         ) -> Result<impl IntoResponse, HttpError> {
             let scope = ($scope)(ids);
-            let edit = condition.edit(caller.user_id, id);
+            let edit = condition.edit_in(access, id);
             validate_name(&input.file_name)?;
             let (_, metadata) = storage(&state)?;
             let item = metadata.rename(scope, edit, input.file_name).await
@@ -306,14 +307,14 @@ macro_rules! attachment_routes {
         )]
         async fn $delete(
             State(state): State<AppState>,
-            caller: Caller,
             ids: $ids,
+            CanEdit(access): CanEdit,
             AttachmentId(id): AttachmentId,
             condition: IfMatch,
         ) -> Result<StatusCode, HttpError> {
             let (storage, metadata) = storage(&state)?;
-            let file_id = metadata.delete(($scope)(ids), condition.edit(caller.user_id, id)).await?;
-            storage.remove(caller.user_id, file_id).await;
+            let file_id = metadata.delete(($scope)(ids), condition.edit_in(access, id)).await?;
+            storage.remove(access.owner, file_id).await;
             Ok(StatusCode::NO_CONTENT)
         }
     };

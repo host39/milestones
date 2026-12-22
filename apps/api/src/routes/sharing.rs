@@ -1,447 +1,399 @@
-use axum::extract::{Query, State, rejection::QueryRejection};
-use axum::http::{StatusCode, header::ETAG};
+//! Who is in a goal or project, the caller's invitations, and what others share with the caller.
+//! Members then use the ordinary goal, project and task routes (`routes/access.rs`).
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
 use axum::middleware::from_fn;
-use axum::response::IntoResponse;
-use axum::{Extension, Json};
-use jiff::Timestamp;
 use milestones_contracts::{
-    DetailsResponse, ErrorResponse, ListResponse, PatchSharedTaskRequest, ProjectReaderDto,
-    SharedProjectDto, SharedTaskDto,
+    DetailsResponse, ErrorResponse, InvitationDto, InviteMemberRequest, ListResponse, MemberDto,
+    MemberRoleRequest, RoleDto, SharedDto, SharedGoalDto, SharedKindDto, SharedProjectDto,
 };
-use milestones_core::{
-    DomainError, ProjectGrant, SharedProject, SharedTask, SharedTaskChange, SharedTaskEdit,
-    VersionedSharedTask,
-};
-use milestones_middleware::JsonBody;
-use milestones_middleware::{Caller, HttpError, ShareRecipients};
-use rsauth::RsAuth;
-use serde::Deserialize;
-use utoipa::IntoParams;
+use milestones_core::{DomainError, NewMember, Role, Shared};
+use milestones_middleware::{Caller, HttpError, JsonBody};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
+use uuid::Uuid;
 
 use crate::config::AppState;
-use crate::routes::check_expected_owner;
-use crate::routes::input::{IfMatch, Page, ReaderIds, ResourceId, TaskIds};
-use crate::routes::projects::status_dto;
-use crate::routes::tasks::{priority, priority_dto, status, status_dto as task_status};
+use crate::routes::input::{AccountId, ResourceId};
+use crate::routes::{check_expected_owner, goals, projects};
 
-pub fn router(auth: &RsAuth) -> OpenApiRouter<AppState> {
+/// Shown for an account that was deleted while the request ran.
+const UNKNOWN: &str = "Unknown";
+
+pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
-        .routes(routes!(list_shared))
+        .routes(routes!(list_goal, invite_goal))
+        .routes(routes!(set_goal, remove_goal))
+        .routes(routes!(list_project, invite_project))
+        .routes(routes!(set_project, remove_project))
+        .routes(routes!(invitations))
+        .routes(routes!(accept))
+        .routes(routes!(decline))
         .routes(routes!(shared))
-        .routes(routes!(shared_tasks))
-        .routes(routes!(shared_task, patch_shared_task))
-        .routes(routes!(list_readers))
-        .routes(routes!(grant_read, revoke_read))
-        .routes(routes!(grant_tasks))
-        .routes(routes!(grant_write))
-        .route_layer(Extension(ShareRecipients::new(auth)))
         .route_layer(from_fn(check_expected_owner))
 }
 
-fn summary(project: SharedProject) -> SharedProjectDto {
-    SharedProjectDto {
-        id: project.id.to_string(),
-        title: project.title,
-        description: project.description,
-        status: status_dto(project.status),
-        start: project.schedule.start().map(|day| day.to_string()),
-        end: project.schedule.end().map(|day| day.to_string()),
+fn role(value: RoleDto) -> Role {
+    match value {
+        RoleDto::Viewer => Role::Viewer,
+        RoleDto::Editor => Role::Editor,
+        RoleDto::Owner => Role::Owner,
     }
 }
 
-fn task(item: SharedTask, assignee_name: Option<String>) -> SharedTaskDto {
-    SharedTaskDto {
-        id: item.id.to_string(),
-        title: item.title,
-        status: task_status(item.status),
-        priority: priority_dto(item.priority),
-        start: item.schedule.start().map(|day| day.to_string()),
-        end: item.schedule.end().map(|day| day.to_string()),
-        assignee_name,
+fn role_dto(value: Role) -> RoleDto {
+    match value {
+        Role::Viewer => RoleDto::Viewer,
+        Role::Editor => RoleDto::Editor,
+        Role::Owner => RoleDto::Owner,
     }
 }
 
-fn task_reply(item: VersionedSharedTask) -> impl IntoResponse {
-    (
-        [(ETAG, format!("\"{}\"", item.revision))],
-        Json(DetailsResponse {
-            data: task(item.task, None),
-        }),
-    )
+fn response<T>(items: Vec<T>) -> Json<ListResponse<T>> {
+    Json(ListResponse {
+        total: items.len() as u64,
+        items,
+    })
 }
 
+async fn members(
+    state: &AppState,
+    caller: Caller,
+    target: Shared,
+) -> Result<Json<ListResponse<MemberDto>>, HttpError> {
+    let members = state.sharing.members(caller.user_id, target).await?;
+    let names = state
+        .people
+        .names(members.iter().map(|member| member.account))
+        .await?;
+    let items = members
+        .into_iter()
+        .map(|member| MemberDto {
+            id: member.account.to_string(),
+            role: role_dto(member.role),
+            joined: member.invited_as.is_none(),
+            inherited: member.inherited,
+            you: member.account == caller.user_id,
+            name: member.invited_as.unwrap_or_else(|| {
+                names
+                    .get(&member.account)
+                    .map_or(UNKNOWN, String::as_str)
+                    .to_owned()
+            }),
+        })
+        .collect();
+    Ok(response(items))
+}
+
+async fn invite(
+    state: &AppState,
+    caller: Caller,
+    target: Shared,
+    input: InviteMemberRequest,
+) -> Result<StatusCode, HttpError> {
+    // Before the lookup, so only an owner learns whether an account exists.
+    state.sharing.check_invite(caller.user_id, target).await?;
+    let handle = input.account.trim();
+    let account = state.people.find(handle).await?.ok_or_else(|| {
+        DomainError::business_rule(
+            "No account here has this username or email address.",
+            "ACCOUNT_NOT_FOUND",
+        )
+    })?;
+    let member = NewMember {
+        account,
+        role: role(input.role),
+        invited_as: handle.to_owned(),
+    };
+    state.sharing.invite(caller.user_id, target, member).await?;
+    tracing::info!(user_id = %caller.user_id, member_id = %account, kind = target.kind(), "api.sharing.invited");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_role(
+    state: &AppState,
+    caller: Caller,
+    target: Shared,
+    account: Uuid,
+    input: MemberRoleRequest,
+) -> Result<StatusCode, HttpError> {
+    let role = role(input.role);
+    state
+        .sharing
+        .set_role(caller.user_id, target, account, role)
+        .await?;
+    tracing::info!(user_id = %caller.user_id, member_id = %account, role = %role, "api.sharing.role-changed");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove(
+    state: &AppState,
+    caller: Caller,
+    target: Shared,
+    account: Uuid,
+) -> Result<StatusCode, HttpError> {
+    state
+        .sharing
+        .remove(caller.user_id, target, account)
+        .await?;
+    tracing::info!(user_id = %caller.user_id, member_id = %account, kind = target.kind(), "api.sharing.removed");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// Goals and projects share the same routes and differ only in the path.
+macro_rules! member_routes {
+    ($target:expr, $param:literal, $collection:literal, $item:literal,
+     $list:ident, $invite:ident, $set:ident, $remove:ident) => {
+        /// Everyone in it, the owner first. Only the owner sees open invitations.
+        #[utoipa::path(
+            get, path = $collection, tag = "sharing", security(("bearerAuth" = [])),
+            params(($param = String, Path, format = "uuid")),
+            responses(
+                (status = 200, description = "The owner first, then the others", body = ListResponse<MemberDto>),
+                (status = 401, description = "Sign in required", body = ErrorResponse),
+                (status = 404, description = "Not found, or the caller is not in it", body = ErrorResponse),
+                (status = 412, description = "Signed-in account changed", body = ErrorResponse)
+            )
+        )]
+        async fn $list(
+            State(state): State<AppState>,
+            caller: Caller,
+            ResourceId(id): ResourceId,
+        ) -> Result<Json<ListResponse<MemberDto>>, HttpError> {
+            members(&state, caller, $target(id)).await
+        }
+
+        /// Invites an account, which gets access once it accepts.
+        #[utoipa::path(
+            post, path = $collection, tag = "sharing", security(("bearerAuth" = [])),
+            params(($param = String, Path, format = "uuid")),
+            request_body = InviteMemberRequest,
+            responses(
+                (status = 204, description = "Invited"),
+                (status = 400, description = "Unknown role, or the caller's own account", body = ErrorResponse),
+                (status = 401, description = "Sign in required", body = ErrorResponse),
+                (status = 403, description = "The caller is not the owner", body = ErrorResponse),
+                (status = 404, description = "Not found, or the caller is not in it", body = ErrorResponse),
+                (status = 412, description = "Signed-in account changed", body = ErrorResponse),
+                (status = 422, description = "ACCOUNT_NOT_FOUND, ALREADY_MEMBER or TOO_MANY_MEMBERS", body = ErrorResponse)
+            )
+        )]
+        async fn $invite(
+            State(state): State<AppState>,
+            caller: Caller,
+            ResourceId(id): ResourceId,
+            JsonBody(input): JsonBody<InviteMemberRequest>,
+        ) -> Result<StatusCode, HttpError> {
+            invite(&state, caller, $target(id), input).await
+        }
+
+        /// Changes what a member may do.
+        #[utoipa::path(
+            patch, path = $item, tag = "sharing", security(("bearerAuth" = [])),
+            params(($param = String, Path, format = "uuid"), ("accountId" = String, Path, format = "uuid")),
+            request_body = MemberRoleRequest,
+            responses(
+                (status = 204, description = "Changed"),
+                (status = 400, description = "Unknown role", body = ErrorResponse),
+                (status = 401, description = "Sign in required", body = ErrorResponse),
+                (status = 403, description = "The caller is not the owner", body = ErrorResponse),
+                (status = 404, description = "No such goal, project or member", body = ErrorResponse),
+                (status = 412, description = "Signed-in account changed", body = ErrorResponse)
+            )
+        )]
+        async fn $set(
+            State(state): State<AppState>,
+            caller: Caller,
+            ResourceId(id): ResourceId,
+            AccountId(account): AccountId,
+            JsonBody(input): JsonBody<MemberRoleRequest>,
+        ) -> Result<StatusCode, HttpError> {
+            set_role(&state, caller, $target(id), account, input).await
+        }
+
+        /// Removes someone, or takes the caller out.
+        #[utoipa::path(
+            delete, path = $item, tag = "sharing", security(("bearerAuth" = [])),
+            params(($param = String, Path, format = "uuid"), ("accountId" = String, Path, format = "uuid")),
+            responses(
+                (status = 204, description = "Removed"),
+                (status = 401, description = "Sign in required", body = ErrorResponse),
+                (status = 403, description = "A member may only remove themselves", body = ErrorResponse),
+                (status = 404, description = "No such goal, project or member", body = ErrorResponse),
+                (status = 412, description = "Signed-in account changed", body = ErrorResponse),
+                (status = 422, description = "The owner cannot leave (OWNER_STAYS)", body = ErrorResponse)
+            )
+        )]
+        async fn $remove(
+            State(state): State<AppState>,
+            caller: Caller,
+            ResourceId(id): ResourceId,
+            AccountId(account): AccountId,
+        ) -> Result<StatusCode, HttpError> {
+            remove(&state, caller, $target(id), account).await
+        }
+    };
+}
+
+member_routes!(
+    Shared::Goal,
+    "goalId",
+    "/api/v1/goals/{goalId}/members",
+    "/api/v1/goals/{goalId}/members/{accountId}",
+    list_goal,
+    invite_goal,
+    set_goal,
+    remove_goal
+);
+
+member_routes!(
+    Shared::Project,
+    "projectId",
+    "/api/v1/projects/{projectId}/members",
+    "/api/v1/projects/{projectId}/members/{accountId}",
+    list_project,
+    invite_project,
+    set_project,
+    remove_project
+);
+
+/// The caller's open invitations.
 #[utoipa::path(
-    get, path = "/api/v1/shared-projects", tag = "projects",
-    operation_id = "listSharedProjects",
+    get, path = "/api/v1/invitations", tag = "sharing",
+    operation_id = "listInvitations",
     security(("bearerAuth" = [])),
-    params(Page),
     responses(
-        (status = 200, description = "Active project summaries shared with the caller", body = ListResponse<SharedProjectDto>),
-        (status = 400, description = "Invalid pagination", body = ErrorResponse),
-        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
-        (status = 403, description = "Account pending approval", body = ErrorResponse),
-        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
-        (status = 500, description = "Server error", body = ErrorResponse)
+        (status = 200, description = "Oldest first", body = ListResponse<InvitationDto>),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse)
     )
 )]
-async fn list_shared(
+async fn invitations(
     State(state): State<AppState>,
     caller: Caller,
-    page: Result<Query<Page>, QueryRejection>,
-) -> Result<Json<ListResponse<SharedProjectDto>>, HttpError> {
-    let Query(page) = page.map_err(|_| DomainError::validation("Enter valid pagination."))?;
-    let result = state
-        .projects
-        .list_shared(caller.user_id, page.options()?)
+) -> Result<Json<ListResponse<InvitationDto>>, HttpError> {
+    let open = state.sharing.invitations(caller.user_id).await?;
+    let names = state
+        .people
+        .names(open.iter().map(|invitation| invitation.owner))
         .await?;
-    Ok(Json(ListResponse {
-        items: result.items.into_iter().map(summary).collect(),
-        total: result.total,
-    }))
+    let items = open
+        .into_iter()
+        .map(|invitation| InvitationDto {
+            id: invitation.id.to_string(),
+            kind: match invitation.target {
+                Shared::Goal(_) => SharedKindDto::Goal,
+                Shared::Project(_) => SharedKindDto::Project,
+            },
+            title: invitation.title,
+            owner: names
+                .get(&invitation.owner)
+                .map_or(UNKNOWN, String::as_str)
+                .to_owned(),
+            role: role_dto(invitation.role),
+        })
+        .collect();
+    Ok(response(items))
 }
 
+/// Joins a goal or project.
 #[utoipa::path(
-    get, path = "/api/v1/shared-projects/{projectId}", tag = "projects",
-    operation_id = "getSharedProject",
+    post, path = "/api/v1/invitations/{invitationId}/accept", tag = "sharing",
+    operation_id = "acceptInvitation",
     security(("bearerAuth" = [])),
-    params(("projectId" = String, Path, format = "uuid")),
+    params(("invitationId" = String, Path, format = "uuid")),
     responses(
-        (status = 200, description = "Project summary shared with the caller", body = DetailsResponse<SharedProjectDto>),
-        (status = 400, description = "Invalid project ID", body = ErrorResponse),
-        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
-        (status = 403, description = "Account pending approval", body = ErrorResponse),
-        (status = 404, description = "Project unavailable or not shared with the caller", body = ErrorResponse),
-        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
-        (status = 500, description = "Server error", body = ErrorResponse)
+        (status = 204, description = "Joined"),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 404, description = "No such open invitation", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse)
+    )
+)]
+async fn accept(
+    State(state): State<AppState>,
+    caller: Caller,
+    ResourceId(id): ResourceId,
+) -> Result<StatusCode, HttpError> {
+    state.sharing.accept(caller.user_id, id).await?;
+    tracing::info!(user_id = %caller.user_id, invitation = %id, "api.sharing.accepted");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Declines an open invitation.
+#[utoipa::path(
+    delete, path = "/api/v1/invitations/{invitationId}", tag = "sharing",
+    operation_id = "declineInvitation",
+    security(("bearerAuth" = [])),
+    params(("invitationId" = String, Path, format = "uuid")),
+    responses(
+        (status = 204, description = "Declined"),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 404, description = "No such open invitation", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse)
+    )
+)]
+async fn decline(
+    State(state): State<AppState>,
+    caller: Caller,
+    ResourceId(id): ResourceId,
+) -> Result<StatusCode, HttpError> {
+    state.sharing.decline(caller.user_id, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The goals and projects of other people that the caller is in.
+#[utoipa::path(
+    get, path = "/api/v1/shared", tag = "sharing",
+    operation_id = "listShared",
+    security(("bearerAuth" = [])),
+    responses(
+        (status = 200, description = "Goals, and projects shared directly or through a goal", body = DetailsResponse<SharedDto>),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse)
     )
 )]
 async fn shared(
     State(state): State<AppState>,
     caller: Caller,
-    ResourceId(project): ResourceId,
-) -> Result<Json<DetailsResponse<SharedProjectDto>>, HttpError> {
-    let project = state.projects.shared(caller.user_id, project).await?;
-    Ok(Json(DetailsResponse {
-        data: summary(project),
-    }))
-}
-
-#[derive(Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SharedTaskPage {
-    #[param(minimum = 1, maximum = 100)]
-    limit: Option<u32>,
-    offset: Option<u32>,
-    include_assignees: Option<bool>,
-}
-
-#[utoipa::path(
-    get, path = "/api/v1/shared-projects/{projectId}/tasks", tag = "projects",
-    operation_id = "listSharedProjectTasks",
-    security(("bearerAuth" = [])),
-    params(("projectId" = String, Path, format = "uuid"), SharedTaskPage),
-    responses(
-        (status = 200, description = "Top-level task summaries shared with the caller", body = ListResponse<SharedTaskDto>, headers(("X-Milestones-Shared-Write" = String))),
-        (status = 400, description = "Invalid project ID or pagination", body = ErrorResponse),
-        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
-        (status = 403, description = "Account pending approval", body = ErrorResponse),
-        (status = 404, description = "Project unavailable or task access missing", body = ErrorResponse),
-        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
-        (status = 500, description = "Server error", body = ErrorResponse)
-    )
-)]
-async fn shared_tasks(
-    State(state): State<AppState>,
-    Extension(members): Extension<ShareRecipients>,
-    caller: Caller,
-    ResourceId(project): ResourceId,
-    page: Result<Query<SharedTaskPage>, QueryRejection>,
-) -> Result<impl IntoResponse, HttpError> {
-    let Query(page) = page.map_err(|_| DomainError::validation("Enter valid pagination."))?;
-    let options = Page {
-        limit: page.limit,
-        offset: page.offset,
+) -> Result<Json<DetailsResponse<SharedDto>>, HttpError> {
+    let items = state.sharing.shared(caller.user_id).await?;
+    let names = state
+        .people
+        .names(items.iter().map(|item| item.owner))
+        .await?;
+    let mut data = SharedDto {
+        goals: Vec::new(),
+        projects: Vec::new(),
+    };
+    for item in items {
+        let owner = names
+            .get(&item.owner)
+            .map_or(UNKNOWN, String::as_str)
+            .to_owned();
+        let role = role_dto(item.role);
+        match item.target {
+            Shared::Goal(id) => match state.goals.get(item.owner, id).await {
+                Ok(goal) => data.goals.push(SharedGoalDto {
+                    goal: goals::dto(&goal),
+                    owner,
+                    role,
+                }),
+                // Deleted since the list was read.
+                Err(DomainError::EntityNotFound { .. }) => {}
+                Err(error) => return Err(error.into()),
+            },
+            Shared::Project(id) => match state.projects.get(item.owner, id).await {
+                Ok(project) => data.projects.push(SharedProjectDto {
+                    project: projects::dto(&project),
+                    owner,
+                    role,
+                }),
+                Err(DomainError::EntityNotFound { .. }) => {}
+                Err(error) => return Err(error.into()),
+            },
+        }
     }
-    .options()?;
-    let (result, can_edit) = state
-        .projects
-        .list_shared_tasks(caller.user_id, project, options)
-        .await?;
-    let names = if page.include_assignees == Some(true) {
-        let mut ids = result
-            .items
-            .iter()
-            .filter_map(|item| item.assignee)
-            .collect::<Vec<_>>();
-        ids.sort_unstable();
-        ids.dedup();
-        members.active_member_names(&ids).await?
-    } else {
-        Default::default()
-    };
-    Ok((
-        [(
-            "x-milestones-shared-write",
-            if can_edit { "1" } else { "0" },
-        )],
-        Json(ListResponse {
-            items: result
-                .items
-                .into_iter()
-                .map(|item| {
-                    let name = item.assignee.and_then(|id| names.get(&id)).cloned();
-                    task(item, name)
-                })
-                .collect(),
-            total: result.total,
-        }),
-    ))
-}
-
-#[utoipa::path(
-    get, path = "/api/v1/shared-projects/{projectId}/tasks/{taskId}", tag = "projects",
-    operation_id = "getSharedTaskForEditing",
-    security(("bearerAuth" = [])),
-    params(
-        ("projectId" = String, Path, format = "uuid"),
-        ("taskId" = String, Path, format = "uuid")
-    ),
-    responses(
-        (status = 200, description = "Task values for a project writer", body = DetailsResponse<SharedTaskDto>, headers(("ETag" = String))),
-        (status = 400, description = "Invalid IDs", body = ErrorResponse),
-        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
-        (status = 403, description = "Account pending approval", body = ErrorResponse),
-        (status = 404, description = "Task unavailable or write access missing", body = ErrorResponse),
-        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
-        (status = 500, description = "Server error", body = ErrorResponse)
-    )
-)]
-async fn shared_task(
-    State(state): State<AppState>,
-    caller: Caller,
-    ids: TaskIds,
-) -> Result<impl IntoResponse, HttpError> {
-    let item = state
-        .projects
-        .shared_task_for_editing(caller.user_id, ids.project_id, ids.task_id)
-        .await?;
-    Ok(task_reply(item))
-}
-
-#[utoipa::path(
-    patch, path = "/api/v1/shared-projects/{projectId}/tasks/{taskId}", tag = "projects",
-    operation_id = "patchSharedTask",
-    security(("bearerAuth" = [])),
-    params(
-        ("projectId" = String, Path, format = "uuid"),
-        ("taskId" = String, Path, format = "uuid"),
-        ("If-Match" = String, Header, description = "Current task ETag")
-    ),
-    request_body = PatchSharedTaskRequest,
-    responses(
-        (status = 200, description = "Task status and priority after the change", body = DetailsResponse<SharedTaskDto>, headers(("ETag" = String))),
-        (status = 400, description = "Invalid IDs, patch or If-Match", body = ErrorResponse),
-        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
-        (status = 403, description = "Account pending approval", body = ErrorResponse),
-        (status = 404, description = "Task unavailable or write access missing", body = ErrorResponse),
-        (status = 412, description = "Stale revision or signed-in account changed", body = ErrorResponse),
-        (status = 422, description = "Business rule violation", body = ErrorResponse),
-        (status = 428, description = "If-Match required", body = ErrorResponse),
-        (status = 500, description = "Server error", body = ErrorResponse)
-    )
-)]
-async fn patch_shared_task(
-    State(state): State<AppState>,
-    caller: Caller,
-    ids: TaskIds,
-    condition: IfMatch,
-    JsonBody(input): JsonBody<PatchSharedTaskRequest>,
-) -> Result<impl IntoResponse, HttpError> {
-    let edit = SharedTaskEdit {
-        actor: caller.user_id,
-        project: ids.project_id,
-        task: ids.task_id,
-        expected_revision: condition.revision(),
-        at: Timestamp::now(),
-    };
-    let change = SharedTaskChange {
-        status: input.status.map(status),
-        priority: input.priority.map(priority),
-    };
-    Ok(task_reply(
-        state.work.update_shared_task(edit, change).await?,
-    ))
-}
-
-#[utoipa::path(
-    get, path = "/api/v1/projects/{projectId}/readers", tag = "projects",
-    operation_id = "listProjectReaders",
-    security(("bearerAuth" = [])),
-    params(("projectId" = String, Path, format = "uuid"), Page),
-    responses(
-        (status = 200, description = "Owner's project read grants", body = ListResponse<ProjectReaderDto>),
-        (status = 400, description = "Invalid project ID or pagination", body = ErrorResponse),
-        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
-        (status = 403, description = "Account pending approval", body = ErrorResponse),
-        (status = 404, description = "Project unavailable", body = ErrorResponse),
-        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
-        (status = 500, description = "Server error", body = ErrorResponse)
-    )
-)]
-async fn list_readers(
-    State(state): State<AppState>,
-    caller: Caller,
-    ResourceId(project): ResourceId,
-    page: Result<Query<Page>, QueryRejection>,
-) -> Result<Json<ListResponse<ProjectReaderDto>>, HttpError> {
-    let Query(page) = page.map_err(|_| DomainError::validation("Enter valid pagination."))?;
-    let result = state
-        .projects
-        .list_readers(caller.user_id, project, page.options()?)
-        .await?;
-    Ok(Json(ListResponse {
-        items: result
-            .items
-            .into_iter()
-            .map(|reader| ProjectReaderDto {
-                id: reader.id.to_string(),
-                read_tasks: reader.read_tasks,
-                write_tasks: reader.write_tasks,
-            })
-            .collect(),
-        total: result.total,
-    }))
-}
-
-#[utoipa::path(
-    put, path = "/api/v1/projects/{projectId}/readers/{readerId}", tag = "projects",
-    operation_id = "grantProjectRead",
-    security(("bearerAuth" = [])),
-    params(
-        ("projectId" = String, Path, format = "uuid"),
-        ("readerId" = String, Path, format = "uuid", description = "Recipient's account ID from their own profile")
-    ),
-    responses(
-        (status = 204, description = "Owner grants read-only access to the project summary"),
-        (status = 400, description = "Invalid IDs or self-share", body = ErrorResponse),
-        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
-        (status = 403, description = "Account pending approval", body = ErrorResponse),
-        (status = 404, description = "Project or eligible recipient unavailable", body = ErrorResponse),
-        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
-        (status = 500, description = "Server error", body = ErrorResponse)
-    )
-)]
-async fn grant_read(
-    State(state): State<AppState>,
-    Extension(recipients): Extension<ShareRecipients>,
-    caller: Caller,
-    ids: ReaderIds,
-) -> Result<StatusCode, HttpError> {
-    grant(&state, &recipients, caller, ids, ProjectGrant::Summary).await
-}
-
-#[utoipa::path(
-    put, path = "/api/v1/projects/{projectId}/readers/{readerId}/tasks", tag = "projects",
-    operation_id = "grantProjectTaskRead",
-    security(("bearerAuth" = [])),
-    params(
-        ("projectId" = String, Path, format = "uuid"),
-        ("readerId" = String, Path, format = "uuid")
-    ),
-    responses(
-        (status = 204, description = "Owner grants access to the project and top-level task summaries"),
-        (status = 400, description = "Invalid IDs or self-share", body = ErrorResponse),
-        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
-        (status = 403, description = "Account pending approval", body = ErrorResponse),
-        (status = 404, description = "Project or eligible recipient unavailable", body = ErrorResponse),
-        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
-        (status = 500, description = "Server error", body = ErrorResponse)
-    )
-)]
-async fn grant_tasks(
-    State(state): State<AppState>,
-    Extension(recipients): Extension<ShareRecipients>,
-    caller: Caller,
-    ids: ReaderIds,
-) -> Result<StatusCode, HttpError> {
-    grant(&state, &recipients, caller, ids, ProjectGrant::ReadTasks).await
-}
-
-#[utoipa::path(
-    put, path = "/api/v1/projects/{projectId}/readers/{readerId}/write", tag = "projects",
-    operation_id = "grantProjectTaskWrite",
-    security(("bearerAuth" = [])),
-    params(
-        ("projectId" = String, Path, format = "uuid"),
-        ("readerId" = String, Path, format = "uuid")
-    ),
-    responses(
-        (status = 204, description = "Owner grants permission to edit top-level task status and priority"),
-        (status = 400, description = "Invalid IDs or self-share", body = ErrorResponse),
-        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
-        (status = 403, description = "Account pending approval", body = ErrorResponse),
-        (status = 404, description = "Project or eligible recipient unavailable", body = ErrorResponse),
-        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
-        (status = 500, description = "Server error", body = ErrorResponse)
-    )
-)]
-async fn grant_write(
-    State(state): State<AppState>,
-    Extension(recipients): Extension<ShareRecipients>,
-    caller: Caller,
-    ids: ReaderIds,
-) -> Result<StatusCode, HttpError> {
-    grant(&state, &recipients, caller, ids, ProjectGrant::WriteTasks).await
-}
-
-async fn grant(
-    state: &AppState,
-    recipients: &ShareRecipients,
-    caller: Caller,
-    ids: ReaderIds,
-    scope: ProjectGrant,
-) -> Result<StatusCode, HttpError> {
-    state
-        .projects
-        .check_reader(caller.user_id, ids.project_id, ids.reader_id)
-        .await?;
-    recipients.require_active(ids.reader_id).await?;
-    state
-        .projects
-        .grant_read(caller.user_id, ids.project_id, ids.reader_id, scope)
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-#[utoipa::path(
-    delete, path = "/api/v1/projects/{projectId}/readers/{readerId}", tag = "projects",
-    operation_id = "revokeProjectRead",
-    security(("bearerAuth" = [])),
-    params(
-        ("projectId" = String, Path, format = "uuid"),
-        ("readerId" = String, Path, format = "uuid")
-    ),
-    responses(
-        (status = 204, description = "Owner revokes access to the project and any shared tasks"),
-        (status = 400, description = "Invalid IDs", body = ErrorResponse),
-        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
-        (status = 403, description = "Account pending approval", body = ErrorResponse),
-        (status = 404, description = "Project unavailable", body = ErrorResponse),
-        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
-        (status = 500, description = "Server error", body = ErrorResponse)
-    )
-)]
-async fn revoke_read(
-    State(state): State<AppState>,
-    caller: Caller,
-    ids: ReaderIds,
-) -> Result<StatusCode, HttpError> {
-    state
-        .projects
-        .revoke_read(caller.user_id, ids.project_id, ids.reader_id)
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(DetailsResponse { data }))
 }

@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import {
   center,
   companion,
@@ -8,6 +8,7 @@ import {
   task,
   viewsPath,
 } from "./fixtures/order";
+import { test } from "./fixtures/test";
 import { viewIds } from "./fixtures/views";
 
 const url = `${projectUrl}/${viewIds.board}`;

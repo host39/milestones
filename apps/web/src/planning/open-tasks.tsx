@@ -21,6 +21,8 @@ export type OpenTaskAccess<Task extends OpenTask> = {
   /** Handles a session that ended, and says whether it did. */
   ended: (error: unknown) => boolean;
   disabled: boolean;
+  /** Whether this account only views the project. */
+  readOnly?: (project: string) => boolean;
   edit: (draft: { initial: Task }) => void;
   finish: (task: Task) => void;
 };
@@ -56,6 +58,7 @@ export function OpenTasks<Task extends OpenTask>({
   range,
   setRange,
   disabled,
+  readOnly,
   edit,
   finish,
 }: Props<Task>) {
@@ -76,8 +79,7 @@ export function OpenTasks<Task extends OpenTask>({
         if (request.signal.aborted) return;
         const last = Math.max(0, Math.ceil(page.total / limit) - 1) * limit;
         if (offset > last) return setQuery({ limit, offset: last });
-        const valid = page.items.every((task) => active.has(task.projectId));
-        setResult({ projects, query, page: valid ? page : undefined });
+        setResult({ projects, query, page });
       },
       (error: unknown) => {
         if (request.signal.aborted || ended(error)) return;
@@ -115,7 +117,11 @@ export function OpenTasks<Task extends OpenTask>({
           </button>
         </div>
       );
-    const groups = groupByDue(page?.items ?? [], range);
+    const groups = groupByDue(
+      // The Android app does not list the projects others share.
+      page?.items.filter((task) => active.has(task.projectId)) ?? [],
+      range
+    );
     if (!groups.length)
       return (
         <p className="empty">
@@ -142,6 +148,7 @@ export function OpenTasks<Task extends OpenTask>({
                 project={active.get(task.projectId)}
                 color={colors.get(task.projectId)}
                 disabled={disabled}
+                locked={disabled || Boolean(readOnly?.(task.projectId))}
                 edit={edit}
                 finish={finish}
               />
@@ -199,12 +206,14 @@ function TaskRow<Task extends OpenTask>({
   project,
   color,
   disabled,
+  locked,
   edit,
   finish,
 }: Pick<Props<Task>, "disabled" | "edit" | "finish"> & {
   task: Task;
   project?: string;
   color?: string;
+  locked: boolean;
 }) {
   return (
     <div className="dashboard-row">
@@ -213,7 +222,7 @@ function TaskRow<Task extends OpenTask>({
           type="checkbox"
           aria-label={`Mark ${task.title} done`}
           checked={false}
-          disabled={disabled}
+          disabled={locked}
           onChange={() => finish(task)}
         />
         <button

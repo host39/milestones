@@ -20,17 +20,17 @@ use axum::{Extension, Router};
 use milestones_core::domains::mcp::McpService;
 use milestones_core::{
     DependencyService, FieldService, GoalService, LabelService, ProjectService, SearchService,
-    ViewService, WorkService,
+    SharingService, ViewService, WorkService,
 };
 use milestones_database::DbPool;
 use milestones_database::repositories::{
     PgAuditRepository, PgChangeRepository, PgDependencyRepository, PgFieldRepository,
     PgGoalRepository, PgJobRepository, PgLabelRepository, PgMcpRepository, PgProjectRepository,
-    PgSearchRepository, PgTaskiesPull, PgViewRepository, PgWorkRepository,
+    PgSearchRepository, PgShareRepository, PgTaskiesPull, PgViewRepository, PgWorkRepository,
 };
 use milestones_middleware::{
-    BrowserAuth, Connections, CorsOptions, browser_only_forward, browser_session, cors, not_found,
-    request_id, request_logger, security_headers,
+    BrowserAuth, Connections, CorsOptions, People, browser_only_forward, browser_session, cors,
+    not_found, request_id, request_logger, security_headers,
 };
 use rsauth::RsAuth;
 use tokio::sync::watch;
@@ -121,8 +121,12 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         goals,
         labels,
         mcp,
+        people: People::new(&auth),
         projects,
         search,
+        sharing: Arc::new(SharingService::new(Arc::new(PgShareRepository::new(
+            db.clone(),
+        )))),
         taskies: Arc::new(PgTaskiesPull::new(db.clone())),
         views,
         work,

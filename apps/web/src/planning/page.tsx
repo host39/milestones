@@ -9,6 +9,7 @@ import {
   searchPlanning,
   taskSelectionLimit,
 } from "@web/api/planning";
+import { canEdit } from "@web/api/sharing";
 import { browserAssistant } from "@web/assistant/api";
 import { AssistantPanel, type CreationReview, useProvider } from "@web/assistant/panel";
 import { messages } from "@web/auth/messages";
@@ -25,6 +26,7 @@ import { Create, type Kind, type TaskGroup } from "@web/planning/create";
 import {
   type ComparisonScope,
   type PlanningConnection,
+  roleIn,
   unauthorized,
   usePlanning,
 } from "@web/planning/data";
@@ -33,6 +35,7 @@ import { GoalHeader, GoalProjects } from "@web/planning/goal-page";
 import { HabitsProvider } from "@web/planning/habits-session";
 import { Home } from "@web/planning/home";
 import { type HomeDirectory, type HomeLease, readHome, saveHome } from "@web/planning/home-cache";
+import { Invitations } from "@web/planning/invitations";
 import { type EditedItem, ItemEditor } from "@web/planning/item-editor";
 import { Goals } from "@web/planning/lists";
 import type { OpenTaskAccess } from "@web/planning/open-tasks";
@@ -41,8 +44,7 @@ import type { ProjectMove } from "@web/planning/project-overview";
 import { ProjectViews } from "@web/planning/project-views";
 import { PlanningSearch } from "@web/planning/search";
 import { type Account, Settings } from "@web/planning/settings";
-import { ProjectShareAction } from "@web/planning/share-project";
-import { SharedProjectList } from "@web/planning/shared-project-list";
+import { ShareAction } from "@web/planning/share";
 import { tableSliceFilter } from "@web/planning/table-slice";
 import { type TaskEdit, TaskEditor } from "@web/planning/task-editor";
 import { TaskPermalink } from "@web/planning/task-permalink";
@@ -278,17 +280,22 @@ function Page({
   );
   const availability = planningAvailability(connection.phase, reconnecting, recheckStream, refresh);
   const writeAccess = { availability, canWrite };
-  const { goals = [], projects = [], project, views = [] } = data ?? {};
+  const { goals = [], projects = [], project, views = [], shared, members } = data ?? {};
+  const roleOf = (id: string) => roleIn(shared, id);
+  const owned = <Item extends { id: string }>(items: Item[]) =>
+    items.filter(({ id }) => roleOf(id) === "owner");
   useEffect(() => {
     if (status === "ready" && editingView === "fields" && !project) setEditingView(undefined);
   }, [status, editingView, project]);
   const goal = goals.find((item) => item.id === (goalId ?? project?.goalId));
   const activeView = views.find((view) => view.id === viewId);
+  const role = roleOf((project ?? goal)?.id ?? "");
+  const addsTasks = canEdit(role) && !project?.archived;
   const title = pageTitle({ taskId, comparison, allGoals, item: project ?? goal });
   const verified = connection.phase === "verified";
   const provider = useProvider(assistant, verified, dialog === "assistant");
   function newTask() {
-    if (!create && !project?.archived && canWrite()) setCreate({ kind: "Task" });
+    if (!create && addsTasks && canWrite()) setCreate({ kind: "Task" });
   }
   useShortcuts(setDialog, newTask, verified, Boolean(provider));
   useEffect(() => {
@@ -411,6 +418,7 @@ function Page({
           canWrite={canWrite}
           expire={expire}
           progress={progress}
+          shared={shared}
           move={moveProject}
         />
       );
@@ -429,6 +437,8 @@ function Page({
         <ProjectViews
           owner={account.id}
           project={project}
+          role={role}
+          members={members}
           tasks={currentData?.tasks}
           board={currentData?.board}
           wip={wip}
@@ -445,7 +455,7 @@ function Page({
           restoreFilter={restoreFilter}
           saving={status === "saving"}
           addTask={(taskGroup) => {
-            if (!create && !disabled && !project.archived && canWrite())
+            if (!create && !disabled && addsTasks && canWrite())
               setCreate({ kind: "Task", taskGroup });
           }}
           edit={setEditing}
@@ -469,8 +479,9 @@ function Page({
           goal={goal}
           projects={projects}
           progress={progress}
+          shared={shared}
           move={moveProject}
-          add={() => setCreate({ kind: "Project" })}
+          add={role === "owner" ? () => setCreate({ kind: "Project" }) : undefined}
           owner={account.id}
           disabled={disabled}
           canWrite={canWrite}
@@ -481,16 +492,22 @@ function Page({
   }
 
   function actions() {
+    const item = project ?? goal;
     return (
       <>
         <PlanningRefresh status={status} refresh={refresh} availability={availability} />
-        <ProjectShareAction
-          project={project}
-          owner={account.id}
-          access={writeAccess}
-          disabled={disabled}
-          expire={expire}
-        />
+        {item && (
+          <ShareAction
+            item={{ kind: project ? "project" : "goal", id: item.id, title: item.title }}
+            role={role}
+            owner={account.id}
+            access={writeAccess}
+            disabled={disabled}
+            expire={expire}
+            changed={() => void refresh()}
+            left={() => navigate("/")}
+          />
+        )}
       </>
     );
   }
@@ -513,18 +530,23 @@ function Page({
   function header() {
     if (project)
       return (
-        <ProjectHeader project={project} goal={goal} progress={progress}>
+        <ProjectHeader
+          project={project}
+          goal={goal}
+          progress={progress}
+          sharedBy={shared?.get(project.id)?.owner}
+        >
           {actions()}
-          {editButton({ kind: "Project", item: project })}
-          {!project.archived && add("Task")}
+          {role === "owner" && editButton({ kind: "Project", item: project })}
+          {addsTasks && add("Task")}
         </ProjectHeader>
       );
     if (goal)
       return (
-        <GoalHeader goal={goal} projects={projects}>
+        <GoalHeader goal={goal} projects={projects} sharedBy={shared?.get(goal.id)?.owner}>
           {actions()}
-          {editButton({ kind: "Goal", item: goal })}
-          {add("Project")}
+          {role === "owner" && editButton({ kind: "Goal", item: goal })}
+          {role === "owner" && add("Project")}
         </GoalHeader>
       );
     return (
@@ -559,10 +581,12 @@ function Page({
           goals={known.goals}
           projects={known.projects}
           progress={progress}
+          shared={shared}
           live={data?.projects}
           loaded={loaded}
           load={loadOpenTasks}
           ended={openTasksEnded}
+          readOnly={(id) => !canEdit(roleOf(id))}
           disabled={disabled}
           actions={actions()}
           status={planningStatus}
@@ -574,9 +598,17 @@ function Page({
           }
           edit={setEditing}
           finish={(task) => void finishTask(task)}
-        >
-          <SharedProjectList key={account.id} owner={account.id} ready={verified} expire={expire} />
-        </Home>
+          invitations={
+            verified && (
+              <Invitations
+                owner={account.id}
+                refreshed={data}
+                joined={() => void refresh()}
+                expire={expire}
+              />
+            )
+          }
+        />
       );
     return (
       <>
@@ -663,16 +695,16 @@ function Page({
           reviewCreation={creationReviews(
             {
               home: home || allGoals,
-              goal,
-              project,
+              goal: role === "owner" ? goal : undefined,
+              project: role === "owner" ? project : undefined,
               blocked: [disabled, create, editing, editingItem].some(Boolean),
             },
             reviewCreation
           )}
           reviewFilter={filterReview()}
-          project={project}
-          goal={goal}
-          view={activeView}
+          project={role === "owner" ? project : undefined}
+          goal={role === "owner" ? goal : undefined}
+          view={role === "owner" ? activeView : undefined}
           close={close}
         />
       )}
@@ -696,7 +728,7 @@ function Page({
           appearance={appearance}
           setAppearance={setAppearance}
           backup={{
-            projects,
+            projects: owned(projects),
             connection,
             getConnection,
             refresh,
@@ -715,6 +747,7 @@ function Page({
           home={home}
           owner={account.id}
           project={projects.find((item) => item.id === (projectId ?? editing.initial.projectId))}
+          role={roleOf(editing.initial.projectId)}
           writeAccess={writeAccess}
           close={() => {
             if (taskId) navigate(planningProjectUrl(editing.initial.projectId));
@@ -728,7 +761,7 @@ function Page({
         <ItemEditor
           key={editingItem.item.id}
           {...editingItem}
-          goals={goals}
+          goals={owned(goals)}
           writeAccess={writeAccess}
           close={() => setEditingItem(undefined)}
           expire={expire}
@@ -743,9 +776,9 @@ function Page({
         <Create
           {...create}
           writeAccess={writeAccess}
-          goals={goals}
+          goals={owned(goals)}
           goal={goal}
-          projects={projects}
+          projects={projects.filter(({ id }) => canEdit(roleOf(id)))}
           project={project}
           close={() => setCreate(undefined)}
           expire={expire}

@@ -13,6 +13,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
+use crate::routes::access::CanView;
 use crate::routes::input::{FieldIds, IfMatch, Page, ProjectId, task_targets};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -71,15 +72,15 @@ fn details(field: &ProjectField) -> impl IntoResponse + use<> {
 )]
 async fn list(
     State(state): State<AppState>,
-    caller: Caller,
     ProjectId(project_id): ProjectId,
+    CanView(access): CanView,
     query: Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<ListResponse<FieldDto>>, HttpError> {
     let Query(page) =
         query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
     let page = state
         .fields
-        .list(caller.user_id, project_id, page.options()?)
+        .list(access.owner, project_id, page.options()?)
         .await?;
     Ok(Json(ListResponse {
         items: page.items.iter().map(dto).collect(),
@@ -158,12 +159,12 @@ async fn create(
 )]
 async fn get(
     State(state): State<AppState>,
-    caller: Caller,
     ids: FieldIds,
+    CanView(access): CanView,
 ) -> Result<impl IntoResponse, HttpError> {
     let field = state
         .fields
-        .get(caller.user_id, ids.project_id, ids.field_id)
+        .get(access.owner, ids.project_id, ids.field_id)
         .await?;
     Ok(details(&field))
 }

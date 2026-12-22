@@ -1,5 +1,6 @@
 import type { TaskDto } from "@milestones/contracts";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test } from "./fixtures/test";
 
 const date = "2026-03-25T00:00:00Z";
 const user = {
@@ -42,6 +43,7 @@ const task: TaskDto = {
   id: "01994860-38b2-7123-8316-78234be12233",
   projectId: project.id,
   parentTaskId: null,
+  assignees: [],
   createdAt: date,
   updatedAt: date,
   revision: "12",

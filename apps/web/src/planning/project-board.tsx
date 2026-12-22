@@ -8,6 +8,7 @@ import {
   type InlineFields,
 } from "@web/planning/inline-fields";
 import { taskPriority, taskStatus } from "@web/planning/lists";
+import { Assignees, type MemberNames } from "@web/planning/people";
 import { type OrderProps, taskPlacement, useTaskOrder } from "@web/planning/task-order";
 import { ViewFieldValue, type ViewValues } from "@web/planning/view-values";
 import { Board, LaneBoard } from "@web/workspace/board";
@@ -26,7 +27,12 @@ const priorityGroups = {
   name: ({ task }: { task: TaskDto }) => taskPriority[task.priority],
 };
 
-type FieldProps = { inline: InlineFields; projection: ViewValues };
+type FieldProps = {
+  inline: InlineFields;
+  projection: ViewValues;
+  readable: boolean;
+  names: MemberNames;
+};
 
 function taskCard(
   {
@@ -35,6 +41,8 @@ function taskCard(
     edit,
     inline,
     projection,
+    readable,
+    names,
   }: Pick<OrderProps, "archived" | "disabled" | "edit"> & FieldProps,
   task: TaskDto,
   drag: DragHandlers
@@ -47,11 +55,12 @@ function taskCard(
     <>
       <strong>{task.title}</strong>
       {task.end && <small>{formatDate(task.end)}</small>}
+      <Assignees task={task} names={names} />
     </>
   );
   return (
     <>
-      {archived ? (
+      {!readable ? (
         <div className="task-card" {...observation}>
           {details}
         </div>

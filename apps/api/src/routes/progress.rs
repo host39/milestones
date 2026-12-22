@@ -4,12 +4,13 @@ use milestones_contracts::{
     DetailsResponse, ErrorResponse, ListResponse, ProgressDto, ProjectCountsDto,
     ProjectProgressDto, WeightedProgressDto,
 };
-use milestones_core::{DomainError, WorkParent};
+use milestones_core::{Access, DomainError, WorkParent};
 use milestones_middleware::{Caller, HttpError};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
+use crate::routes::access::CanView;
 use crate::routes::input::{Page, ResourceId, TaskIds};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -34,10 +35,10 @@ fn count(value: u64) -> Result<u64, DomainError> {
 
 async fn progress(
     state: AppState,
-    caller: Caller,
+    access: Access,
     parent: WorkParent,
 ) -> Result<Json<DetailsResponse<ProgressDto>>, HttpError> {
-    let progress = state.work.progress(caller.user_id, parent).await?;
+    let progress = state.work.progress(access.owner, parent).await?;
     Ok(Json(DetailsResponse {
         data: ProgressDto {
             done: count(progress.done as u64)?,
@@ -62,10 +63,10 @@ async fn progress(
 )]
 async fn project_counts(
     State(state): State<AppState>,
-    caller: Caller,
     ResourceId(id): ResourceId,
+    CanView(access): CanView,
 ) -> Result<Json<DetailsResponse<ProjectCountsDto>>, HttpError> {
-    let counts = state.projects.counts(caller.user_id, id).await?;
+    let counts = state.projects.counts(access.owner, id).await?;
     Ok(Json(DetailsResponse {
         data: ProjectCountsDto {
             open: count(counts.open as u64)?,
@@ -81,7 +82,7 @@ async fn project_counts(
     security(("bearerAuth" = [])),
     params(Page),
     responses(
-        (status = 200, description = "Live top-level task counts for every unarchived project, in project ID order", body = ListResponse<ProjectProgressDto>),
+        (status = 200, description = "Live top-level task counts for every unarchived project the caller can open, in project ID order", body = ListResponse<ProjectProgressDto>),
         (status = 400, description = "Invalid pagination", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
         (status = 403, description = "Account pending approval", body = ErrorResponse),
@@ -135,10 +136,10 @@ async fn list_project_progress(
 )]
 async fn project_progress(
     State(state): State<AppState>,
-    caller: Caller,
     ResourceId(id): ResourceId,
+    CanView(access): CanView,
 ) -> Result<Json<DetailsResponse<ProgressDto>>, HttpError> {
-    progress(state, caller, WorkParent::Project(id)).await
+    progress(state, access, WorkParent::Project(id)).await
 }
 
 #[utoipa::path(
@@ -157,10 +158,10 @@ async fn project_progress(
 )]
 async fn weighted_progress(
     State(state): State<AppState>,
-    caller: Caller,
     ResourceId(id): ResourceId,
+    CanView(access): CanView,
 ) -> Result<Json<DetailsResponse<Option<WeightedProgressDto>>>, HttpError> {
-    let progress = state.projects.weighted_progress(caller.user_id, id).await?;
+    let progress = state.projects.weighted_progress(access.owner, id).await?;
     Ok(Json(DetailsResponse {
         data: progress.map(|value| WeightedProgressDto {
             done_points: value.done_points(),
@@ -186,10 +187,10 @@ async fn weighted_progress(
 )]
 async fn task_progress(
     State(state): State<AppState>,
-    caller: Caller,
     ids: TaskIds,
+    CanView(access): CanView,
 ) -> Result<Json<DetailsResponse<ProgressDto>>, HttpError> {
-    progress(state, caller, ids.into_parent()).await
+    progress(state, access, ids.into_parent()).await
 }
 
 #[cfg(all(test, target_pointer_width = "64"))]

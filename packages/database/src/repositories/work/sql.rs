@@ -22,6 +22,18 @@ macro_rules! live_parent {
     };
 }
 
+/// Who works on an item. An assignment counts only while the account can open the project.
+macro_rules! assignees {
+    () => {
+        "ARRAY(SELECT a.account_id FROM work_assignees a
+               WHERE a.owner_id = w.owner_id AND a.work_id = w.id AND EXISTS (
+                 SELECT 1 FROM project_access pa WHERE pa.owner_id = a.owner_id
+                   AND pa.project_id = a.project_id AND pa.account_id = a.account_id)
+               ORDER BY a.account_id) AS assignees, "
+    };
+}
+pub(crate) use assignees;
+
 macro_rules! counts {
     () => {
         "COUNT(*) AS total, COUNT(*) FILTER (WHERE w.status = 'done') AS done"
@@ -69,15 +81,19 @@ pub(crate) const CREATED: &str =
     "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at,
         title, description, status, priority, estimate, tracked_minutes, sort_order, start_date, end_date,
         source, links)
-     VALUES ($1, $2, $3, $1, 1, $4, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, $5, $6)";
+     VALUES ($1, $2, $3, $7, 1, $4, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, $5, $6)";
 
 pub(crate) const DELETED: &str =
     "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, deleted, source)
-     VALUES ($1, $2, $3, $1, $4, $5, TRUE, $6)";
+     VALUES ($1, $2, $3, $7, $4, $5, TRUE, $6)";
 
 pub(crate) const LANE_ACTIVITY: &str =
     "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, status)
-     VALUES ($1, $2, 'task', $1, $3, $4, TRUE)";
+     VALUES ($1, $2, 'task', $5, $3, $4, TRUE)";
+
+pub(super) const ASSIGNED: &str =
+    "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, assignees)
+     VALUES ($1, $2, $3, $4, $5, $6, TRUE)";
 
 pub(crate) const PROGRESS_ACTIVITY: &str =
     "INSERT INTO record_activity (owner_id, record_id, kind, user_id, revision, occurred_at, progress, status, source)
@@ -100,6 +116,7 @@ macro_rules! columns {
             "SELECT r.id, r.owner_id, r.created_at, r.updated_at, r.revision, w.status,
                  w.title, w.description, w.priority, w.estimate_points,
                  w.tracked_minutes, w.sort_order, ",
+            assignees!(),
             $dates,
             siblings!(),
             "AND ",
@@ -115,8 +132,13 @@ pub(crate) const PLANNING_SCOPE: &str =
       JOIN work_items root ON root.owner_id = w.owner_id AND root.project_id = w.project_id
         AND root.id = COALESCE(w.parent_id, w.id) AND root.kind = 'task'
       JOIN records rr ON rr.owner_id = root.owner_id AND rr.id = root.id AND rr.kind = root.kind
-      WHERE r.deleted_at IS NULL AND pr.deleted_at IS NULL AND rr.deleted_at IS NULL
-        AND w.owner_id = ";
+      WHERE r.deleted_at IS NULL AND pr.deleted_at IS NULL AND rr.deleted_at IS NULL";
+
+pub(crate) const PLANNING_OWNED: &str = " AND w.owner_id = ";
+
+// Everything the account can open, its own projects included.
+pub(crate) const PLANNING_ACCESS: &str = " AND (w.owner_id, w.project_id) IN (
+    SELECT owner_id, project_id FROM project_access WHERE account_id = ";
 
 pub(crate) const OPEN_TASKS: &str =
     " AND w.kind = 'task' AND w.parent_id IS NULL AND w.status IN ('todo', 'in_progress')";
@@ -135,6 +157,7 @@ impl PgWorkRepository {
         "SELECT w.project_id, w.parent_id, r.id, r.owner_id, r.created_at, r.updated_at,
          r.revision, w.status, w.title, w.description, w.priority, w.estimate_points,
          w.tracked_minutes, w.sort_order, ",
+        assignees!(),
         "to_char(w.start_date,'YYYY-MM-DD') AS start_date, to_char(w.due_date,'YYYY-MM-DD') AS due_date"
     );
     pub(crate) const PROJECT: &'static str = concat!(

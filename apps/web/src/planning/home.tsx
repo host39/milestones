@@ -1,4 +1,5 @@
 import type { ProjectDto } from "@milestones/contracts";
+import type { SharedAccess } from "@web/planning/data";
 import { colorValue, type ProgressMap } from "@web/planning/directory";
 import { projectScopes, useHomeSettings } from "@web/planning/home-settings";
 import { type GoalItem, Goals, ProjectCard, type ProjectItem } from "@web/planning/lists";
@@ -27,7 +28,8 @@ type Props<Task extends OpenTask> = OpenTaskAccess<Task> & {
   actions?: ReactNode;
   status: ReactNode;
   add: ReactNode;
-  children?: ReactNode;
+  shared?: SharedAccess;
+  invitations?: ReactNode;
 };
 
 export function Home<Task extends OpenTask>({
@@ -39,7 +41,8 @@ export function Home<Task extends OpenTask>({
   actions,
   status,
   add,
-  children,
+  shared,
+  invitations,
   ...tasks
 }: Props<Task>) {
   const { settings, save } = useHomeSettings();
@@ -89,6 +92,7 @@ export function Home<Task extends OpenTask>({
               project={project}
               goal={project.goalId ? goalItems.get(project.goalId) : undefined}
               progress={progress}
+              sharedBy={shared?.get(project.id)?.owner}
               showStatus={settings.projects === "All"}
             />
           ))}
@@ -108,16 +112,11 @@ export function Home<Task extends OpenTask>({
         {actions}
       </HomeHeader>
       {status}
+      {invitations}
       {loaded && (
-        <>
-          <div
-            className="home-sections"
-            data-default={settings.sections.join() === sections.join()}
-          >
-            {settings.sections.map((section) => content[section])}
-          </div>
-          {children}
-        </>
+        <div className="home-sections" data-default={settings.sections.join() === sections.join()}>
+          {settings.sections.map((section) => content[section])}
+        </div>
       )}
       {customizing && (
         <Modal title="Customize Home" variant="small-dialog" close={() => setCustomizing(false)}>

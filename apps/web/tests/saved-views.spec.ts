@@ -1,6 +1,7 @@
 import type { PatchViewRequest, ProjectDto, ViewDto } from "@milestones/contracts";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { openDisplay } from "./fixtures/screen";
+import { test } from "./fixtures/test";
 import { projectViews, viewIds } from "./fixtures/views";
 
 const date = "2026-03-25T00:00:00Z";

@@ -1,6 +1,7 @@
 import type { GoalDto, McpSettingsDto, ProjectDto } from "@milestones/contracts";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { project, projectUrl, setup, task } from "./fixtures/order";
+import { test } from "./fixtures/test";
 import { viewIds } from "./fixtures/views";
 
 const date = "2026-03-25T00:00:00Z";

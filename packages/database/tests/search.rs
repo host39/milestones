@@ -32,6 +32,7 @@ impl Store {
     fn edit(&self, id: Uuid, expected_revision: i64) -> Edit {
         Edit {
             owner: self.owner,
+            actor: self.owner,
             id,
             expected_revision,
             at: NOW,

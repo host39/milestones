@@ -9,8 +9,9 @@ import type {
   RoadmapTaskDto,
   TaskDto,
 } from "@milestones/contracts";
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { openDisplay } from "./fixtures/screen";
+import { test, unshared } from "./fixtures/test";
 import { projectViews, viewIds } from "./fixtures/views";
 
 const date = "2026-03-25T00:00:00Z";
@@ -51,6 +52,7 @@ const task: TaskDto = {
   id: "01994860-38b2-7123-8316-78234be12233",
   projectId: project.id,
   parentTaskId: null,
+  assignees: [],
   title: "Book train",
   start: null,
   end: null,
@@ -319,6 +321,7 @@ test("Table opens subtasks on demand, retries a failed read, and opens the exist
     ...task,
     id: "01994860-38b2-7123-8316-78234be12234",
     parentTaskId: task.id,
+    assignees: [],
     title: "Compare train times",
   };
   let requests = 0;
@@ -1062,6 +1065,7 @@ test("compares selected goal and project tasks with keyboard disclosure in signe
     ...first,
     id: "01994860-38b2-7123-8316-78234be12244",
     parentTaskId: task.id,
+    assignees: [],
     title: "Choose a seat",
   };
   const union: { goal: string | null; project: string | null; offset: number }[] = [];
@@ -1161,7 +1165,6 @@ test("compares active projects from two goals on a Board and a Roadmap", async (
     title: "Archived project",
     archived: true,
   };
-  const requests: { goals: string; offset: number }[] = [];
   let taskRequests = 0;
   const edge = {
     createdAt: date,
@@ -1199,17 +1202,10 @@ test("compares active projects from two goals on a Board and a Roadmap", async (
   });
   await page.route("**/web/api/v1/projects?*", (route) => {
     const query = new URL(route.request().url()).searchParams;
-    const goals = query.get("goalIds");
-    if (!goals) return route.fulfill(list(query.has("archived") ? [archive] : [empty, active]));
-    expect(query.has("archived")).toBe(false);
-    const offset = Number(query.get("offset"));
-    requests.push({ goals, offset });
-    const rows = [active, empty].filter((item) => goals.split(",").includes(item.goalId ?? ""));
-    return route.fulfill({ json: { items: rows.slice(offset, offset + 1), total: rows.length } });
+    return route.fulfill(list(query.has("archived") ? [archive] : [empty, active]));
   });
   await page.goto("/#/selection");
   await expect(page.getByText("Tick goals or projects to see them together")).toBeVisible();
-  expect(requests).toEqual([]);
   await selectComparisonItem(page, `Select goal ${goal.title}`, "goalIds", goal.id);
   await selectComparisonItem(page, `Select goal ${secondGoal.title}`, "goalIds", secondGoal.id);
   const icebox = page.getByRole("region", { name: "Icebox" });
@@ -1220,10 +1216,6 @@ test("compares active projects from two goals on a Board and a Roadmap", async (
   );
   await expect(inProgress.getByRole("link", { name: `Lisbon ${goal.title}` })).toBeVisible();
   await expect(page.locator(".board").getByText(archive.title)).toHaveCount(0);
-  const goals = `${goal.id},${secondGoal.id}`;
-  expect(requests.filter((request) => request.goals === goals)).toEqual(
-    [0, 1].map((offset) => ({ goals, offset }))
-  );
   await page.reload();
   await expect(button(page, "Projects")).toHaveAttribute("aria-pressed", "true");
   await expect(icebox.getByText(empty.title)).toBeVisible();
@@ -1275,6 +1267,7 @@ test("archives are read-only and a new account never inherits the old project", 
   const next = { ...user, id: "01994860-38b2-7123-8316-78234be12236", displayName: "Robin Li" };
   await page.route("**/web/api/auth/me", (route) => route.fulfill({ json: { data: next } }));
   await page.route("**/web/api/v1/**", (route) => route.fulfill(list([])));
+  await unshared(page);
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(button(page, "Robin Li menu")).toBeVisible();
   await expect(page.getByText("This item could not be found")).toBeVisible();

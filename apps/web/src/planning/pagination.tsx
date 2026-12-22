@@ -1,6 +1,6 @@
-export const sharingPageSize = 20;
+export const pageSize = 20;
 
-export function SharingPagination({
+export function Pagination({
   offset,
   total,
   select,
@@ -11,22 +11,22 @@ export function SharingPagination({
   select: (offset: number) => void;
   disabled?: boolean;
 }) {
-  if (!offset && total <= sharingPageSize) return null;
+  if (!offset && total <= pageSize) return null;
   return (
     <div className="form-actions">
       <button
         type="button"
         className="control"
         disabled={disabled || offset === 0}
-        onClick={() => select(offset - sharingPageSize)}
+        onClick={() => select(offset - pageSize)}
       >
         Previous
       </button>
       <button
         type="button"
         className="control"
-        disabled={disabled || total <= offset + sharingPageSize}
-        onClick={() => select(offset + sharingPageSize)}
+        disabled={disabled || total <= offset + pageSize}
+        onClick={() => select(offset + pageSize)}
       >
         Next
       </button>

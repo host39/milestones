@@ -2,4 +2,8 @@
 import type { PriorityDto } from "./PriorityDto";
 import type { TaskStatusDto } from "./TaskStatusDto";
 
-export type TaskDto = { id: string, projectId: string, parentTaskId: string | null, title: string, description: string, priority: PriorityDto, order: number, estimate: number | null, trackedMinutes: number | null, start: string | null, end: string | null, status: TaskStatusDto, revision: string, createdAt: string, updatedAt: string, };
+export type TaskDto = { id: string, projectId: string, parentTaskId: string | null, title: string, description: string, priority: PriorityDto, order: number, estimate: number | null, trackedMinutes: number | null, start: string | null, end: string | null, status: TaskStatusDto, 
+/**
+ * The account IDs of who works on it.
+ */
+assignees: Array<string>, revision: string, createdAt: string, updatedAt: string, };

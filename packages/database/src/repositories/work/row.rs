@@ -42,6 +42,7 @@ pub(crate) struct WorkRow {
     estimate_points: Option<f64>,
     tracked_minutes: Option<i64>,
     sort_order: i64,
+    assignees: Vec<Uuid>,
 }
 
 fn invalid(error: impl Into<milestones_core::BoxError>) -> DomainError {
@@ -122,8 +123,9 @@ impl TryFrom<WorkRow> for WorkHeader {
             details,
             order: u32::try_from(row.sort_order).map_err(invalid)?,
         };
-        WorkHeader::restore(row.header.record()?, fields, parse_status(&row.status)?)
-            .map_err(invalid)
+        let item = WorkHeader::restore(row.header.record()?, fields, parse_status(&row.status)?)
+            .map_err(invalid)?;
+        Ok(item.with_assignees(row.assignees))
     }
 }
 

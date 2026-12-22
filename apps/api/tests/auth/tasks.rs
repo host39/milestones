@@ -269,7 +269,7 @@ async fn create(client: &Client<'_>, collection: &str, project_id: &str) -> Stri
             "id":id, "projectId":project_id, "parentTaskId":null,
             "title":"Plant", "description":"", "priority":"medium", "order":0,
             "estimate":null, "trackedMinutes":null, "start":null, "end":null,
-            "status":"todo", "revision":"1", "createdAt":at, "updatedAt":at
+            "status":"todo", "assignees":[], "revision":"1", "createdAt":at, "updatedAt":at
         }})
     );
     let stale = client

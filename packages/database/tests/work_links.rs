@@ -19,6 +19,7 @@ use crate::common::{TestResult, owners};
 fn edit(owner: Uuid, id: Uuid, expected_revision: i64) -> Edit {
     Edit {
         owner,
+        actor: owner,
         id,
         expected_revision,
         at: Timestamp::UNIX_EPOCH,

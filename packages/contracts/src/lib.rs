@@ -9,7 +9,6 @@
 
 pub mod activity;
 pub mod aggregates;
-pub mod assignment;
 pub mod attachment;
 pub mod audit;
 pub mod backup;
@@ -31,6 +30,7 @@ pub mod project;
 pub mod project_field;
 pub mod provider;
 pub mod search;
+pub mod sharing;
 pub mod task;
 pub mod view;
 
@@ -38,7 +38,6 @@ pub use crate::activity::{ActivityActionDto, ActivityDto, ActivitySourceDto};
 pub use crate::aggregates::{
     AggregateGroupDto, IterationProgressDto, NumberStatsDto, ViewAggregatesDto,
 };
-pub use crate::assignment::{SetTaskAssigneeRequest, TaskAssigneeDto, TaskAssignmentDto};
 pub use crate::attachment::{AttachmentDto, PatchAttachmentRequest};
 pub use crate::audit::{AuditEntryDto, AuditEventDto, AuditOutcomeDto};
 pub use crate::backup::{
@@ -64,10 +63,7 @@ pub use crate::progress::{
     ProgressDto, ProjectCountsDto, ProjectProgressDto, ProjectProgressSampleDto,
     WeightedProgressDto,
 };
-pub use crate::project::{
-    CreateProjectRequest, PatchProjectRequest, ProjectDto, ProjectReaderDto, ProjectStatusDto,
-    SharedProjectDto,
-};
+pub use crate::project::{CreateProjectRequest, PatchProjectRequest, ProjectDto, ProjectStatusDto};
 pub use crate::project_field::{
     AppendIterationsRequest, ConvertFieldRequest, CreateFieldRequest, DeleteFieldRequest, FieldDto,
     FieldImpactDto, FieldOptionDto, FieldOptionInput, FieldOptionsDto, FieldTypeDto, FieldValueDto,
@@ -80,9 +76,13 @@ pub use crate::provider::{
     ProviderViewChatRequest, SaveAssistantReply,
 };
 pub use crate::search::SearchHitDto;
+pub use crate::sharing::{
+    InvitationDto, InviteMemberRequest, MemberDto, MemberRoleRequest, RoleDto, SetAssigneesRequest,
+    SharedDto, SharedGoalDto, SharedKindDto, SharedProjectDto,
+};
 pub use crate::task::{
-    CreateTaskRequest, PatchSharedTaskRequest, PatchTaskRequest, PatchTasksRequest, PriorityDto,
-    SharedTaskDto, TaskDto, TaskStatusDto, TaskTargetDto,
+    CreateTaskRequest, PatchTaskRequest, PatchTasksRequest, PriorityDto, TaskDto, TaskStatusDto,
+    TaskTargetDto,
 };
 pub use crate::view::{
     BoardColumnValueDto, BoardSourceDto, BoardSwimlaneDto, BoardTaskDto, BoardTasksDto,

@@ -58,6 +58,7 @@ async fn occupied_id_rolls_back_earlier_batches_across_owners(pool: PgPool) -> T
     GoalService::new(Arc::new(PgGoalRepository::new(pool.clone())))
         .delete(Edit {
             owner: other,
+            actor: other,
             id: last,
             expected_revision: 1,
             at: Timestamp::from_microsecond(2)?,
@@ -218,6 +219,7 @@ async fn owner_barrier_blocks_merge_and_regular_writes(pool: PgPool) -> TestResu
     assert!(behind_barrier(&pool, owner, repo.merge(&plan(owner, &[id]), None)).await?);
     let edit = Edit {
         owner,
+        actor: owner,
         id,
         expected_revision: 1,
         at: Timestamp::from_microsecond(2)?,

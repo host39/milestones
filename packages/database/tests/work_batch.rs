@@ -36,6 +36,7 @@ fn at(micros: i64) -> Timestamp {
 fn edit(record: &Record, micros: i64) -> Edit {
     Edit {
         owner: record.owner(),
+        actor: record.owner(),
         id: record.id(),
         expected_revision: record.revision(),
         at: at(micros),
@@ -83,6 +84,7 @@ async fn exercise(
     }
     let batch = |user, time, a, b| {
         TaskBatch::new(
+            user,
             user,
             at(time),
             vec![(second, b), (first, a)],
@@ -208,6 +210,7 @@ async fn reject_subtasks_and_archived_projects(
         .await?;
     let mixed = TaskBatch::new(
         owner,
+        owner,
         at(5),
         vec![(first, 2), (subtask.id(), 1)],
         None,
@@ -225,6 +228,7 @@ async fn reject_subtasks_and_archived_projects(
         )
         .await?;
     let archived_batch = TaskBatch::new(
+        owner,
         owner,
         at(6),
         vec![(first, 2), (second, 3)],

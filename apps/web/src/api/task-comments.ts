@@ -6,21 +6,18 @@ import {
   taskSchema,
 } from "@milestones/contracts";
 import { decode, planningResponse, projectPath } from "@web/api/planning";
-import { sharedProjectPath } from "@web/api/sharing";
 
 export type CommentScope = {
   owner: string;
   project: string;
   task: string;
-  shared?: boolean;
 };
 
 const thread = listResponseSchema(taskCommentSchema);
 const detail = detailsResponseSchema(taskCommentSchema);
 
-function threadPath({ project, task, shared }: CommentScope) {
-  const root = shared ? `/v1${sharedProjectPath(project)}` : projectPath(project);
-  return `${root}/tasks/${taskSchema.shape.id.parse(task).toLowerCase()}/comments`;
+function threadPath({ project, task }: CommentScope) {
+  return `${projectPath(project)}/tasks/${taskSchema.shape.id.parse(task).toLowerCase()}/comments`;
 }
 
 export async function listTaskComments(

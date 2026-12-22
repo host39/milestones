@@ -41,6 +41,8 @@ import type { FieldOptionsDto } from "@contracts/generated/FieldOptionsDto";
 import type { FieldValueDto } from "@contracts/generated/FieldValueDto";
 import type { GoalDto } from "@contracts/generated/GoalDto";
 import type { HealthResponse } from "@contracts/generated/HealthResponse";
+import type { InvitationDto } from "@contracts/generated/InvitationDto";
+import type { InviteMemberRequest } from "@contracts/generated/InviteMemberRequest";
 import type { IterationBatchDto } from "@contracts/generated/IterationBatchDto";
 import type { IterationCadenceDto } from "@contracts/generated/IterationCadenceDto";
 import type { IterationDto } from "@contracts/generated/IterationDto";
@@ -50,6 +52,8 @@ import type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto
 import type { LabelDto } from "@contracts/generated/LabelDto";
 import type { McpActionDto } from "@contracts/generated/McpActionDto";
 import type { McpSettingsDto } from "@contracts/generated/McpSettingsDto";
+import type { MemberDto } from "@contracts/generated/MemberDto";
+import type { MemberRoleRequest } from "@contracts/generated/MemberRoleRequest";
 import type { MoveBoardTaskRequest } from "@contracts/generated/MoveBoardTaskRequest";
 import type { MoveTaskRequest } from "@contracts/generated/MoveTaskRequest";
 import type { NumberStatsDto } from "@contracts/generated/NumberStatsDto";
@@ -58,7 +62,6 @@ import type { PatchFieldRequest } from "@contracts/generated/PatchFieldRequest";
 import type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 import type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
 import type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
-import type { PatchSharedTaskRequest } from "@contracts/generated/PatchSharedTaskRequest";
 import type { PatchTaskRequest } from "@contracts/generated/PatchTaskRequest";
 import type { PatchTasksRequest } from "@contracts/generated/PatchTasksRequest";
 import type { PatchViewRequest } from "@contracts/generated/PatchViewRequest";
@@ -68,7 +71,6 @@ import type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 import type { ProjectDto } from "@contracts/generated/ProjectDto";
 import type { ProjectProgressDto } from "@contracts/generated/ProjectProgressDto";
 import type { ProjectProgressSampleDto } from "@contracts/generated/ProjectProgressSampleDto";
-import type { ProjectReaderDto } from "@contracts/generated/ProjectReaderDto";
 import type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
 import type { ProviderDto } from "@contracts/generated/ProviderDto";
 import type { ProviderGoalChatRequest } from "@contracts/generated/ProviderGoalChatRequest";
@@ -83,11 +85,10 @@ import type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
 import type { RootResponse } from "@contracts/generated/RootResponse";
 import type { SaveAssistantReply } from "@contracts/generated/SaveAssistantReply";
 import type { SearchHitDto } from "@contracts/generated/SearchHitDto";
-import type { SetTaskAssigneeRequest } from "@contracts/generated/SetTaskAssigneeRequest";
+import type { SetAssigneesRequest } from "@contracts/generated/SetAssigneesRequest";
+import type { SharedDto } from "@contracts/generated/SharedDto";
+import type { SharedGoalDto } from "@contracts/generated/SharedGoalDto";
 import type { SharedProjectDto } from "@contracts/generated/SharedProjectDto";
-import type { SharedTaskDto } from "@contracts/generated/SharedTaskDto";
-import type { TaskAssigneeDto } from "@contracts/generated/TaskAssigneeDto";
-import type { TaskAssignmentDto } from "@contracts/generated/TaskAssignmentDto";
 import type { TaskCommentDto } from "@contracts/generated/TaskCommentDto";
 import type { TaskDto } from "@contracts/generated/TaskDto";
 import type { TaskValuesDto } from "@contracts/generated/TaskValuesDto";
@@ -136,6 +137,8 @@ export type { FieldOptionsDto } from "@contracts/generated/FieldOptionsDto";
 export type { FieldValueDto } from "@contracts/generated/FieldValueDto";
 export type { GoalDto } from "@contracts/generated/GoalDto";
 export type { HealthResponse } from "@contracts/generated/HealthResponse";
+export type { InvitationDto } from "@contracts/generated/InvitationDto";
+export type { InviteMemberRequest } from "@contracts/generated/InviteMemberRequest";
 export type { IterationBatchDto } from "@contracts/generated/IterationBatchDto";
 export type { IterationCadenceDto } from "@contracts/generated/IterationCadenceDto";
 export type { IterationDto } from "@contracts/generated/IterationDto";
@@ -147,6 +150,8 @@ export type { LinkAppDto } from "@contracts/generated/LinkAppDto";
 export type { ListResponse } from "@contracts/generated/ListResponse";
 export type { McpActionDto } from "@contracts/generated/McpActionDto";
 export type { McpSettingsDto } from "@contracts/generated/McpSettingsDto";
+export type { MemberDto } from "@contracts/generated/MemberDto";
+export type { MemberRoleRequest } from "@contracts/generated/MemberRoleRequest";
 export type { MoveBoardTaskRequest } from "@contracts/generated/MoveBoardTaskRequest";
 export type { MoveTaskRequest } from "@contracts/generated/MoveTaskRequest";
 export type { NumberStatsDto } from "@contracts/generated/NumberStatsDto";
@@ -155,7 +160,6 @@ export type { PatchFieldRequest } from "@contracts/generated/PatchFieldRequest";
 export type { PatchGoalRequest } from "@contracts/generated/PatchGoalRequest";
 export type { PatchLabelRequest } from "@contracts/generated/PatchLabelRequest";
 export type { PatchProjectRequest } from "@contracts/generated/PatchProjectRequest";
-export type { PatchSharedTaskRequest } from "@contracts/generated/PatchSharedTaskRequest";
 export type { PatchTaskRequest } from "@contracts/generated/PatchTaskRequest";
 export type { PatchTasksRequest } from "@contracts/generated/PatchTasksRequest";
 export type { PatchViewRequest } from "@contracts/generated/PatchViewRequest";
@@ -166,7 +170,6 @@ export type { ProjectCountsDto } from "@contracts/generated/ProjectCountsDto";
 export type { ProjectDto } from "@contracts/generated/ProjectDto";
 export type { ProjectProgressDto } from "@contracts/generated/ProjectProgressDto";
 export type { ProjectProgressSampleDto } from "@contracts/generated/ProjectProgressSampleDto";
-export type { ProjectReaderDto } from "@contracts/generated/ProjectReaderDto";
 export type { ProjectStatusDto } from "@contracts/generated/ProjectStatusDto";
 export type { ProviderChatRequest } from "@contracts/generated/ProviderChatRequest";
 export type { ProviderDto } from "@contracts/generated/ProviderDto";
@@ -179,15 +182,16 @@ export type { ReplaceFieldOptionsRequest } from "@contracts/generated/ReplaceFie
 export type { ReplaceWipLimitsRequest } from "@contracts/generated/ReplaceWipLimitsRequest";
 export type { RoadmapDatesDto } from "@contracts/generated/RoadmapDatesDto";
 export type { RoadmapTaskDto } from "@contracts/generated/RoadmapTaskDto";
+export type { RoleDto } from "@contracts/generated/RoleDto";
 export type { RootResponse } from "@contracts/generated/RootResponse";
 export type { SearchHitDto } from "@contracts/generated/SearchHitDto";
-export type { SetTaskAssigneeRequest } from "@contracts/generated/SetTaskAssigneeRequest";
+export type { SetAssigneesRequest } from "@contracts/generated/SetAssigneesRequest";
+export type { SharedDto } from "@contracts/generated/SharedDto";
+export type { SharedGoalDto } from "@contracts/generated/SharedGoalDto";
+export type { SharedKindDto } from "@contracts/generated/SharedKindDto";
 export type { SharedProjectDto } from "@contracts/generated/SharedProjectDto";
-export type { SharedTaskDto } from "@contracts/generated/SharedTaskDto";
 export type { SortDirectionDto } from "@contracts/generated/SortDirectionDto";
 export type { TableGroupingDto } from "@contracts/generated/TableGroupingDto";
-export type { TaskAssigneeDto } from "@contracts/generated/TaskAssigneeDto";
-export type { TaskAssignmentDto } from "@contracts/generated/TaskAssignmentDto";
 export type { TaskCommentDto } from "@contracts/generated/TaskCommentDto";
 export type { TaskDto } from "@contracts/generated/TaskDto";
 export type { TaskSortDto } from "@contracts/generated/TaskSortDto";
@@ -668,17 +672,6 @@ export const projectSchema = projectFields
   .extend({ ...record, ...projectState, goalId: z.uuidv7().nullable() })
   .refine(orderedDates) satisfies z.ZodType<ProjectDto>;
 
-export const sharedProjectSchema = projectFields
-  .pick({ title: true, description: true, start: true, end: true })
-  .extend({ id: record.id, status: projectState.status })
-  .refine(orderedDates) satisfies z.ZodType<SharedProjectDto>;
-
-export const projectReaderSchema = z.strictObject({
-  id: record.id,
-  readTasks: z.boolean(),
-  writeTasks: z.boolean(),
-}) satisfies z.ZodType<ProjectReaderDto>;
-
 const printable = (limit: number) =>
   text.refine(
     (value) =>
@@ -817,33 +810,67 @@ export const replaceWipLimitsSchema = z.strictObject({
   limits: z.array(wipLimit).max(100),
 }) satisfies z.ZodType<ReplaceWipLimitsRequest>;
 
+const assignees = z.array(z.uuid());
+
 export const taskSchema = taskFields
   .extend({
     ...record,
+    assignees,
     projectId: z.uuidv7(),
     parentTaskId: z.uuidv7().nullable(),
     status: taskStatus,
   })
   .refine(orderedDates) satisfies z.ZodType<TaskDto>;
 
-export const sharedTaskSchema = taskFields
-  .pick({ title: true, priority: true, start: true, end: true })
-  .extend({ id: record.id, status: taskStatus, assigneeName: z.string().optional() })
-  .refine(orderedDates) satisfies z.ZodType<SharedTaskDto>;
+const role = z.enum(["viewer", "editor", "owner"]);
 
-const taskAssigneeSchema = z.strictObject({
+export const memberSchema = z.strictObject({
   id: z.uuid(),
-  displayName: z.string().nullable(),
-}) satisfies z.ZodType<TaskAssigneeDto>;
+  name: z.string(),
+  role,
+  joined: z.boolean(),
+  inherited: z.boolean(),
+  you: z.boolean(),
+}) satisfies z.ZodType<MemberDto>;
 
-export const taskAssignmentSchema = z.strictObject({
-  assignee: taskAssigneeSchema.nullable(),
-  candidates: listResponseSchema(taskAssigneeSchema),
-}) satisfies z.ZodType<TaskAssignmentDto>;
+export const inviteMemberSchema = z.strictObject({
+  account: z.string().trim().min(1).max(254),
+  role: role.exclude(["owner"]),
+}) satisfies z.ZodType<InviteMemberRequest>;
 
-export const setTaskAssigneeSchema = z.strictObject({
-  assigneeId: taskAssigneeSchema.shape.id,
-}) satisfies z.ZodType<SetTaskAssigneeRequest>;
+export const memberRoleSchema = inviteMemberSchema.pick({
+  role: true,
+}) satisfies z.ZodType<MemberRoleRequest>;
+
+export const invitationSchema = z.strictObject({
+  id: record.id,
+  kind: z.enum(["goal", "project"]),
+  title: z.string(),
+  owner: z.string(),
+  role,
+}) satisfies z.ZodType<InvitationDto>;
+
+const sharedGoalSchema = z.strictObject({
+  goal: goalSchema,
+  owner: z.string(),
+  role,
+}) satisfies z.ZodType<SharedGoalDto>;
+
+const sharedProjectSchema = z.strictObject({
+  project: projectSchema,
+  owner: z.string(),
+  role,
+}) satisfies z.ZodType<SharedProjectDto>;
+
+export const sharedSchema = z.strictObject({
+  goals: z.array(sharedGoalSchema),
+  projects: z.array(sharedProjectSchema),
+}) satisfies z.ZodType<SharedDto>;
+
+export const assigneeLimit = 10;
+export const setAssigneesSchema = z.strictObject({
+  accountIds: assignees.max(assigneeLimit),
+}) satisfies z.ZodType<SetAssigneesRequest>;
 
 const commentBody = z.string().refine((value) => {
   const length = Array.from(value.trim()).length;
@@ -861,15 +888,6 @@ export const taskCommentSchema = z.strictObject({
   body: commentBody,
   createdAt: z.iso.datetime(),
 }) satisfies z.ZodType<TaskCommentDto>;
-
-export const patchSharedTaskSchema = z
-  .strictObject({
-    status: taskStatus.optional(),
-    priority: taskFields.shape.priority.optional(),
-  })
-  .refine(
-    ({ status, priority }) => status !== undefined || priority !== undefined
-  ) satisfies z.ZodType<PatchSharedTaskRequest>;
 
 const fieldOptionSchema = z.strictObject({
   id: record.id,

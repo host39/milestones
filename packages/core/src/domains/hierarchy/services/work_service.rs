@@ -5,11 +5,14 @@ use uuid::{Uuid, Variant, Version};
 
 use crate::domains::hierarchy::services::instant;
 use crate::{
-    Activity, AppLinks, AssignmentScope, CommentScope, DomainError, DomainResult, Edit, Estimate,
-    LinkChange, PaginatedResult, PaginationOptions, PlanningScope, Priority, Progress, Record,
-    Schedule, TaskAssignment, TaskComment, TaskDetails, TaskFilter, TaskStatus,
-    VersionedSharedTask, WorkFields, WorkHeader, WorkParent, WorkRepository, WorkScope,
+    Activity, AppLinks, CommentScope, DomainError, DomainResult, Edit, Estimate, LinkChange,
+    PaginatedResult, PaginationOptions, PlanningScope, Priority, Progress, Record, Schedule,
+    TaskComment, TaskDetails, TaskFilter, TaskStatus, WorkFields, WorkHeader, WorkParent,
+    WorkRepository, WorkScope,
 };
+
+/// Most people on one task or subtask.
+pub const MAX_ASSIGNEES: usize = 10;
 
 /// Omitted fields are retained. Some(None) clears an optional value.
 #[derive(Default)]
@@ -54,31 +57,7 @@ impl WorkPatch {
     }
 }
 
-pub struct SharedTaskEdit {
-    pub actor: Uuid,
-    pub project: Uuid,
-    pub task: Uuid,
-    pub expected_revision: i64,
-    pub at: Timestamp,
-}
-
-pub struct SharedTaskChange {
-    pub status: Option<TaskStatus>,
-    pub priority: Option<Priority>,
-}
-
-impl SharedTaskChange {
-    pub fn apply(self, edit: Edit, item: &mut WorkHeader) -> DomainResult<()> {
-        WorkPatch {
-            status: self.status,
-            priority: self.priority,
-            ..WorkPatch::default()
-        }
-        .apply(edit, item)
-    }
-}
-
-/// One shared patch, with distinct preconditions in database lock order.
+/// One patch for several tasks, with distinct preconditions in database lock order.
 pub struct TaskBatch {
     owner: Uuid,
     edits: Vec<Edit>,
@@ -89,6 +68,7 @@ pub struct TaskBatch {
 impl TaskBatch {
     pub fn new(
         owner: Uuid,
+        actor: Uuid,
         at: Timestamp,
         mut targets: Vec<(Uuid, i64)>,
         status: Option<TaskStatus>,
@@ -118,6 +98,7 @@ impl TaskBatch {
             }
             edits.push(Edit {
                 owner,
+                actor,
                 id,
                 at,
                 expected_revision,
@@ -235,7 +216,7 @@ impl WorkService {
 
     pub async fn planning_tasks(
         &self,
-        owner: Uuid,
+        account: Uuid,
         projects: &[Uuid],
         goals: &[Uuid],
         page: PaginationOptions,
@@ -244,17 +225,28 @@ impl WorkService {
             return Err(DomainError::validation("Select 1 to 50 projects or goals."));
         }
         self.work
-            .planning_tasks(owner, PlanningScope::Selected { projects, goals }, page)
+            .planning_tasks(account, PlanningScope::Selected { projects, goals }, page)
             .await
     }
 
+    /// Includes the projects others share with the account.
     pub async fn open_tasks(
+        &self,
+        account: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<(WorkParent, WorkHeader)>> {
+        self.work
+            .planning_tasks(account, PlanningScope::Open, page)
+            .await
+    }
+
+    pub async fn own_open_tasks(
         &self,
         owner: Uuid,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<(WorkParent, WorkHeader)>> {
         self.work
-            .planning_tasks(owner, PlanningScope::Open, page)
+            .planning_tasks(owner, PlanningScope::OwnOpen, page)
             .await
     }
 
@@ -305,18 +297,6 @@ impl WorkService {
         self.work.patch_tasks(project, batch).await
     }
 
-    pub async fn update_shared_task(
-        &self,
-        mut edit: SharedTaskEdit,
-        change: SharedTaskChange,
-    ) -> DomainResult<VersionedSharedTask> {
-        if change.status.is_none() && change.priority.is_none() {
-            return Err(DomainError::validation("Choose a task status or priority."));
-        }
-        edit.at = instant(edit.at)?;
-        self.work.update_shared_task(edit, change).await
-    }
-
     pub async fn list_comments(
         &self,
         scope: CommentScope,
@@ -328,6 +308,7 @@ impl WorkService {
     pub async fn post_comment(
         &self,
         scope: CommentScope,
+        author: Uuid,
         body: String,
         at: Timestamp,
     ) -> DomainResult<TaskComment> {
@@ -346,7 +327,7 @@ impl WorkService {
         }
         let comment = TaskComment {
             id: Uuid::now_v7(),
-            author: scope.actor,
+            author,
             body: body.to_owned(),
             created_at: instant(at)?,
         };
@@ -354,28 +335,24 @@ impl WorkService {
         Ok(comment)
     }
 
-    pub async fn task_assignment(
+    /// Replaces who works on a task or subtask.
+    pub async fn assign(
         &self,
-        scope: AssignmentScope,
-        page: PaginationOptions,
-    ) -> DomainResult<TaskAssignment> {
-        self.work.task_assignment(scope, page).await
-    }
-
-    pub async fn require_assignee(
-        &self,
-        scope: AssignmentScope,
-        assignee: Uuid,
-    ) -> DomainResult<()> {
-        self.work.require_assignee(scope, assignee).await
-    }
-
-    pub async fn set_assignee(
-        &self,
-        scope: AssignmentScope,
-        assignee: Option<Uuid>,
-    ) -> DomainResult<()> {
-        self.work.set_assignee(scope, assignee).await
+        parent: WorkParent,
+        edit: Edit,
+        mut assignees: Vec<Uuid>,
+    ) -> DomainResult<WorkHeader> {
+        assignees.sort_unstable();
+        assignees.dedup();
+        if assignees.len() > MAX_ASSIGNEES {
+            return Err(
+                DomainError::validation(format!("Assign at most {MAX_ASSIGNEES} people."))
+                    .with_field("accountIds"),
+            );
+        }
+        self.work
+            .assign(parent, normalized(edit)?, &assignees)
+            .await
     }
 
     pub async fn delete(&self, parent: WorkParent, edit: Edit) -> DomainResult<()> {
@@ -412,6 +389,7 @@ mod tests {
             assert!(
                 TaskBatch::new(
                     id,
+                    id,
                     Timestamp::UNIX_EPOCH,
                     targets,
                     Some(TaskStatus::Done),
@@ -420,7 +398,7 @@ mod tests {
                 .is_err()
             );
         }
-        assert!(TaskBatch::new(id, Timestamp::UNIX_EPOCH, vec![(id, 1)], None, None).is_err());
+        assert!(TaskBatch::new(id, id, Timestamp::UNIX_EPOCH, vec![(id, 1)], None, None).is_err());
     }
 
     #[test]

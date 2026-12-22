@@ -7,6 +7,7 @@ use milestones_middleware::{Caller, HttpError, JsonBody};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::config::AppState;
+use crate::routes::access::CanView;
 use crate::routes::input::{FieldIds, IfMatch, record_id};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -52,13 +53,13 @@ fn details((revision, options): (i64, Vec<FieldOption>)) -> impl IntoResponse + 
 )]
 async fn get(
     State(state): State<AppState>,
-    caller: Caller,
     ids: FieldIds,
+    CanView(access): CanView,
 ) -> Result<impl IntoResponse, HttpError> {
     Ok(details(
         state
             .fields
-            .options(caller.user_id, ids.project_id, ids.field_id)
+            .options(access.owner, ids.project_id, ids.field_id)
             .await?,
     ))
 }

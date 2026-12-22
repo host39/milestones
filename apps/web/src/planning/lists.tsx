@@ -79,11 +79,14 @@ export function ProjectCard({
   project,
   goal,
   progress,
+  sharedBy,
   showStatus,
 }: {
   project: ProjectItem;
   goal?: GoalItem;
   progress?: ProgressMap;
+  /** The owner, when someone else shares it. */
+  sharedBy?: string;
   showStatus?: boolean;
 }) {
   return (
@@ -94,7 +97,7 @@ export function ProjectCard({
         <ProjectHealth project={project} progress={progress} />
       </span>
       <ProjectProgress project={project} progress={progress} />
-      {(goal || (project.end && !project.archived)) && (
+      {(goal || sharedBy || (project.end && !project.archived)) && (
         <span className="card-foot">
           {goal && (
             <small
@@ -104,6 +107,7 @@ export function ProjectCard({
               {goal.title}
             </small>
           )}
+          {sharedBy && <small>Shared by {sharedBy}</small>}
           {project.end && !project.archived && (
             <ProjectDeadline date={project.end} status={project.status} />
           )}

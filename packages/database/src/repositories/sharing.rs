@@ -1,0 +1,312 @@
+//! Memberships of goals and projects. Whether the caller may do something is decided in
+//! `SharingService`; each statement here is limited to one owner's target or one account.
+
+use async_trait::async_trait;
+use milestones_core::{
+    DomainError, DomainResult, Invitation, Member, NewMember, Role, ShareRepository, Shared,
+    SharedItem,
+};
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::repositories::owner::OwnerWrite;
+
+// Someone in both a project and its goal has the higher of the two roles.
+macro_rules! highest_first {
+    () => {
+        "array_position(ARRAY['owner', 'editor', 'viewer'], role)"
+    };
+}
+
+const PROJECT_ROLE: &str = concat!(
+    "SELECT a.owner_id, a.role FROM project_access a
+     JOIN records r ON r.owner_id = a.owner_id AND r.id = a.project_id AND r.kind = 'project'
+     WHERE a.account_id = $1 AND a.project_id = $2 AND r.deleted_at IS NULL ORDER BY ",
+    highest_first!(),
+    " LIMIT 1"
+);
+
+const GOAL_ROLE: &str = "SELECT r.owner_id, COALESCE(m.role, 'owner') AS role FROM records r
+     LEFT JOIN members m ON m.record_id = r.id AND m.account_id = $1 AND m.accepted_at IS NOT NULL
+     WHERE r.id = $2 AND r.kind = 'goal' AND r.deleted_at IS NULL
+       AND (r.owner_id = $1 OR m.account_id IS NOT NULL)";
+
+const SHARED: &str = concat!(
+    "SELECT r.kind, r.id, m.owner_id, m.role FROM members m
+     JOIN records r ON r.owner_id = m.owner_id AND r.id = m.record_id
+     WHERE m.account_id = $1 AND m.kind = 'goal' AND m.accepted_at IS NOT NULL
+       AND r.deleted_at IS NULL
+     UNION ALL
+     SELECT * FROM (
+       SELECT DISTINCT ON (a.project_id) 'project', a.project_id, a.owner_id, a.role
+       FROM project_access a
+       JOIN records r ON r.owner_id = a.owner_id AND r.id = a.project_id AND r.kind = 'project'
+       WHERE a.account_id = $1 AND a.owner_id <> $1 AND r.deleted_at IS NULL
+       ORDER BY a.project_id, ",
+    highest_first!(),
+    ") projects"
+);
+
+// A project also lists the people of its goal, once each and with their highest role.
+const MEMBERS: &str = concat!(
+    "SELECT account_id, role, invited_as, inherited FROM (
+       SELECT DISTINCT ON (m.account_id, m.accepted_at IS NULL)
+         m.account_id, m.role, m.created_at, m.record_id <> $2 AS inherited,
+         CASE WHEN m.accepted_at IS NULL THEN m.invited_as END AS invited_as
+       FROM members m
+       WHERE m.owner_id = $1 AND (m.record_id = $2 OR (m.accepted_at IS NOT NULL
+         AND m.record_id = (SELECT p.goal_id FROM projects p WHERE p.owner_id = $1 AND p.id = $2)))
+       ORDER BY m.account_id, m.accepted_at IS NULL, ",
+    highest_first!(),
+    ", m.record_id <> $2
+     ) people ORDER BY created_at, account_id"
+);
+
+const INVITE: &str = "INSERT INTO members (owner_id, record_id, kind, account_id, role, invited_as)
+     SELECT owner_id, id, kind, $4, $5, $6 FROM records
+     WHERE owner_id = $1 AND id = $2 AND kind = $3 AND deleted_at IS NULL
+     ON CONFLICT (record_id, account_id) DO NOTHING";
+
+const SET_ROLE: &str =
+    "UPDATE members SET role = $4 WHERE owner_id = $1 AND record_id = $2 AND account_id = $3";
+
+const REMOVE: &str =
+    "DELETE FROM members WHERE owner_id = $1 AND record_id = $2 AND account_id = $3";
+
+const UNASSIGN: &str = "DELETE FROM work_assignees w WHERE w.owner_id = $1 AND w.account_id = $2
+     AND NOT EXISTS (SELECT 1 FROM project_access a WHERE a.owner_id = w.owner_id
+       AND a.project_id = w.project_id AND a.account_id = w.account_id)";
+
+// Everyone in the goal or project follows its owner's cursor, so a change of people reaches them.
+const NOTIFY: &str = "INSERT INTO owner_changes (owner_id, revision) VALUES ($1, 1)
+     ON CONFLICT (owner_id) DO UPDATE SET revision = owner_changes.revision + 1";
+
+const INVITATIONS: &str =
+    "SELECT m.id, m.kind, m.record_id, m.owner_id, m.role, COALESCE(p.title, g.title) AS title
+     FROM members m
+     JOIN records r ON r.owner_id = m.owner_id AND r.id = m.record_id
+     LEFT JOIN projects p ON p.owner_id = m.owner_id AND p.id = m.record_id
+     LEFT JOIN goals g ON g.owner_id = m.owner_id AND g.id = m.record_id
+     WHERE m.account_id = $1 AND m.accepted_at IS NULL AND r.deleted_at IS NULL
+     ORDER BY m.created_at, m.id";
+
+const ACCEPT: &str = "UPDATE members m SET accepted_at = now() FROM records r
+     WHERE m.account_id = $1 AND m.id = $2 AND m.accepted_at IS NULL
+       AND r.owner_id = m.owner_id AND r.id = m.record_id AND r.deleted_at IS NULL
+     RETURNING m.owner_id";
+
+const DECLINE: &str =
+    "DELETE FROM members WHERE account_id = $1 AND id = $2 AND accepted_at IS NULL";
+
+fn failed(error: sqlx::Error) -> DomainError {
+    DomainError::internal("database.sharing.failed", error)
+}
+
+async fn notify(tx: &mut Transaction<'_, Postgres>, owner: Uuid) -> DomainResult<()> {
+    sqlx::query(NOTIFY)
+        .bind(owner)
+        .execute(&mut **tx)
+        .await
+        .map_err(failed)?;
+    Ok(())
+}
+
+fn role(value: &str) -> DomainResult<Role> {
+    value
+        .parse()
+        .map_err(|error: String| DomainError::internal("database.sharing.role.invalid", error))
+}
+
+fn target(kind: &str, id: Uuid) -> DomainResult<Shared> {
+    match kind {
+        "goal" => Ok(Shared::Goal(id)),
+        "project" => Ok(Shared::Project(id)),
+        other => Err(DomainError::internal(
+            "database.sharing.kind.invalid",
+            other.to_owned(),
+        )),
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct InvitationRow {
+    id: Uuid,
+    kind: String,
+    record_id: Uuid,
+    owner_id: Uuid,
+    role: String,
+    title: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct PgShareRepository {
+    pool: PgPool,
+}
+
+impl PgShareRepository {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl ShareRepository for PgShareRepository {
+    async fn role(&self, account: Uuid, target: Shared) -> DomainResult<Option<(Uuid, Role)>> {
+        let query = match target {
+            Shared::Goal(_) => GOAL_ROLE,
+            Shared::Project(_) => PROJECT_ROLE,
+        };
+        sqlx::query_as::<_, (Uuid, String)>(query)
+            .bind(account)
+            .bind(target.id())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?
+            .map(|(owner, name)| Ok((owner, role(&name)?)))
+            .transpose()
+    }
+
+    async fn project_of(&self, work: Uuid) -> DomainResult<Option<Uuid>> {
+        sqlx::query_scalar("SELECT project_id FROM work_items WHERE id = $1")
+            .bind(work)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)
+    }
+
+    async fn shared(&self, account: Uuid) -> DomainResult<Vec<SharedItem>> {
+        sqlx::query_as::<_, (String, Uuid, Uuid, String)>(SHARED)
+            .bind(account)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?
+            .into_iter()
+            .map(|(kind, id, owner, name)| {
+                Ok(SharedItem {
+                    target: target(&kind, id)?,
+                    owner,
+                    role: role(&name)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn members(&self, owner: Uuid, target: Shared) -> DomainResult<Vec<Member>> {
+        sqlx::query_as::<_, (Uuid, String, Option<String>, bool)>(MEMBERS)
+            .bind(owner)
+            .bind(target.id())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?
+            .into_iter()
+            .map(|(account, name, invited_as, inherited)| {
+                Ok(Member {
+                    account,
+                    role: role(&name)?,
+                    invited_as,
+                    inherited,
+                })
+            })
+            .collect()
+    }
+
+    async fn invite(&self, owner: Uuid, target: Shared, member: &NewMember) -> DomainResult<bool> {
+        let result = sqlx::query(INVITE)
+            .bind(owner)
+            .bind(target.id())
+            .bind(target.kind())
+            .bind(member.account)
+            .bind(member.role.as_str())
+            .bind(&member.invited_as)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    async fn set_role(
+        &self,
+        owner: Uuid,
+        target: Shared,
+        account: Uuid,
+        role: Role,
+    ) -> DomainResult<bool> {
+        let mut tx = self.pool.begin_write(owner).await.map_err(failed)?;
+        let result = sqlx::query(SET_ROLE)
+            .bind(owner)
+            .bind(target.id())
+            .bind(account)
+            .bind(role.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        notify(&mut tx, owner).await?;
+        tx.commit().await.map_err(failed)?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    async fn remove(&self, owner: Uuid, target: Shared, account: Uuid) -> DomainResult<bool> {
+        let mut tx = self.pool.begin_write(owner).await.map_err(failed)?;
+        let result = sqlx::query(REMOVE)
+            .bind(owner)
+            .bind(target.id())
+            .bind(account)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        sqlx::query(UNASSIGN)
+            .bind(owner)
+            .bind(account)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        notify(&mut tx, owner).await?;
+        tx.commit().await.map_err(failed)?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    async fn invitations(&self, account: Uuid) -> DomainResult<Vec<Invitation>> {
+        sqlx::query_as::<_, InvitationRow>(INVITATIONS)
+            .bind(account)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?
+            .into_iter()
+            .map(|row| {
+                Ok(Invitation {
+                    id: row.id,
+                    target: target(&row.kind, row.record_id)?,
+                    owner: row.owner_id,
+                    title: row.title,
+                    role: role(&row.role)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn accept(&self, account: Uuid, invitation: Uuid) -> DomainResult<bool> {
+        let mut tx = self.pool.begin().await.map_err(failed)?;
+        let owner = sqlx::query_scalar::<_, Uuid>(ACCEPT)
+            .bind(account)
+            .bind(invitation)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failed)?;
+        let Some(owner) = owner else {
+            return Ok(false);
+        };
+        notify(&mut tx, owner).await?;
+        tx.commit().await.map_err(failed)?;
+        Ok(true)
+    }
+
+    async fn decline(&self, account: Uuid, invitation: Uuid) -> DomainResult<bool> {
+        let result = sqlx::query(DECLINE)
+            .bind(account)
+            .bind(invitation)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(result.rows_affected() == 1)
+    }
+}
