@@ -6,8 +6,8 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
-use crate::routes::input::ResourceId;
 use crate::routes::providers::validate;
+use milestones_planning::input::ResourceId;
 
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -36,6 +36,7 @@ async fn get(
 ) -> Result<Json<DetailsResponse<ProjectAssistantPreference>>, HttpError> {
     validate(query)?;
     let excluded = state
+        .planning
         .projects
         .assistant_excluded(caller.user_id, project)
         .await?;
@@ -69,6 +70,7 @@ async fn put(
 ) -> Result<Json<DetailsResponse<ProjectAssistantPreference>>, HttpError> {
     validate(query)?;
     let excluded = state
+        .planning
         .projects
         .set_assistant_excluded(caller.user_id, project, input.excluded)
         .await?;

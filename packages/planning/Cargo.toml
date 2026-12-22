@@ -1,0 +1,25 @@
+[package]
+name = "milestones-planning"
+description = "The planning routes: one set of handlers for the server and for an unlocked device."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+axum = { workspace = true, features = ["json", "query"] }
+jiff = { workspace = true }
+milestones-contracts = { workspace = true }
+milestones-core = { workspace = true }
+milestones-middleware = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+utoipa = { workspace = true }
+utoipa-axum = { workspace = true }
+uuid = { workspace = true, features = ["v7"] }
+
+[lints]
+workspace = true

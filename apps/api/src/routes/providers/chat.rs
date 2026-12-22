@@ -17,11 +17,11 @@ use uuid::Uuid;
 
 use crate::config::{AppState, normalize, valid_model};
 use crate::provider::chat::{TurnContext, events, prepare, validate_selection};
-use crate::routes::input::{ResourceId, SubtaskIds, TaskIds, ViewIds};
 use crate::routes::providers::snapshot::{
     goal_snapshot, project_snapshot, task_snapshot, view_snapshot,
 };
 use crate::routes::providers::{parse, validate};
+use milestones_planning::input::{ResourceId, SubtaskIds, TaskIds, ViewIds};
 
 pub(in crate::routes) fn router(
     verifier: StreamVerifier,
@@ -376,6 +376,7 @@ async fn send(
     };
     if let Some(project) = project
         && state
+            .planning
             .projects
             .assistant_excluded(caller.user_id, project)
             .await?

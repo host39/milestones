@@ -72,6 +72,14 @@ export default {
       to: ["milestones-database", "sqlx"],
     },
     {
+      name: "planning-no-server",
+      severity: "error",
+      comment:
+        "packages/planning also runs on a device: no database, authentication provider, runtime or app",
+      from: "milestones-planning",
+      to: ["milestones-api", "milestones-database", "hyper", "rsauth", "sqlx", "tokio"],
+    },
+    {
       name: "logger-no-database",
       severity: "error",
       comment: "packages/logger must not depend on packages/database",

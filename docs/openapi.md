@@ -97,9 +97,9 @@ Use `GET` on an attachment with `?thumbnail=true` to preview a JPEG or PNG. The 
    use utoipa_axum::router::OpenApiRouter;
    use utoipa_axum::routes;
 
-   use crate::config::AppState;
+   use crate::Planning;
 
-   pub fn router() -> OpenApiRouter<AppState> {
+   pub fn router() -> OpenApiRouter<Planning> {
        OpenApiRouter::new().routes(routes!(get))
    }
 
@@ -114,7 +114,7 @@ Use `GET` on an attachment with `?thumbnail=true` to preview a JPEG or PNG. The 
        )
    )]
    pub async fn get(
-       State(state): State<AppState>,
+       State(state): State<Planning>,
        Path(widget_id): Path<String>,
    ) -> Result<Json<DetailsResponse<WidgetDto>>, HttpError> {
        let widget = state.widgets.get(&widget_id).await?;
@@ -122,7 +122,7 @@ Use `GET` on an attachment with `?thumbnail=true` to preview a JPEG or PNG. The 
    }
    ```
 
-3. Merge the router in `apps/api/src/routes/mod.rs` (`.merge(widgets::router())`) and add a tag to `ApiDoc` in `apps/api/src/routes/docs.rs`.
+3. Merge the router (`.merge(widgets::router())`) in `packages/planning/src/lib.rs`, or in `apps/api/src/routes/mod.rs` when only a server can answer it, and add a tag to `ApiDoc` in `apps/api/src/routes/docs.rs`.
 4. Restart the API and refresh `/ui` to see the new operation.
 
 Routes registered with `routes!` share one handler function per path and method, and `split_for_parts` turns the collected router into the axum `Router` plus the OpenAPI document.

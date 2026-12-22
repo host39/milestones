@@ -26,6 +26,7 @@ flowchart TB
     Core["packages/core - entities / services / ports"]
     DB["packages/database - sqlx repositories"]
     MW["packages/middleware"]
+    Plan["packages/planning - planning routes"]
     Log["packages/logger"]
   end
 
@@ -34,6 +35,10 @@ flowchart TB
   API --> Core
   API --> DB
   API --> MW
+  API --> Plan
+  Plan --> Core
+  Plan --> Contracts
+  Plan --> MW
   API --> Log
   MW --> Core
   MW --> Contracts
@@ -46,6 +51,7 @@ flowchart TB
 - **`packages/database`**: infrastructure. Implements the repository traits with sqlx, owns migrations, seed, and the readonly role.
 - **`packages/contracts`**: transport DTOs shared by the API (serialization, OpenAPI) and the web app (generated TypeScript types plus Zod schemas). See [ADR-004](./004-contracts-and-type-sharing.md).
 - **`packages/middleware`, `packages/logger`**: cross-cutting adapters that depend on core's ports and types.
+- **`packages/planning`**: the planning routes, mapping requests to services. They run on the server and on a device with an encrypted account ([ADR-006](./006-end-to-end-encryption.md)).
 - **`apps/api`**: HTTP adapter. The composition root wires dependencies; routes map requests to services; middleware translates domain errors to HTTP responses.
 - **`apps/web`**: UI adapter. Talks to the API over HTTP and reuses the contract schemas.
 
@@ -62,7 +68,7 @@ Suppose you are adding a `Widget` domain (the `/add-domain` skill has the detail
 5. **Migration**: `make migrations name=create_widgets`, write the SQL, and let the developer review and run `make migrate`.
 6. **Repository implementation**: `packages/database/src/repositories/widgets/sqlx_widget_repository.rs`, re-exported from `repositories/mod.rs`.
 7. **Contract**: `packages/contracts/src/widget.rs` DTOs, `make contracts`, and Zod schemas in `packages/contracts/ts/index.ts`.
-8. **API route**: `apps/api/src/routes/widgets.rs` with `#[utoipa::path]` handlers, merged in `routes/mod.rs`; the service is built in the composition root and stored in `AppState`.
+8. **API route**: `packages/planning/src/widgets.rs` with `#[utoipa::path]` handlers, merged in `router()`; the service is built in the composition root and stored in `Planning`. A route that only a server can answer goes in `apps/api/src/routes`.
 9. **Web**: `apps/web/src/api/routes/widgets.ts` for the typed client and a page under `apps/web/src/routes/widgets/`.
 
 ## Consequences

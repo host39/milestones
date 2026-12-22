@@ -1,7 +1,8 @@
 use async_trait::async_trait;
 use milestones_core::domains::taskies::{
     Accepted, Fields, Kind, MAX_PULL, PairedLabel, PairedTaskCreate, PullPage, PullRecord,
-    RecurrenceSummary, ReferencePush, SyncPage, TaskiesRepository, TimeEntry, TimeImport, cursor,
+    RecurrenceSummary, ReferencePush, SyncPage, TaskiesDetails, TaskiesRepository, TimeEntry,
+    TimeImport, cursor,
 };
 use milestones_core::{AppLink, AppLinks, DomainError, DomainResult, Priority};
 use sqlx::types::Json;
@@ -133,27 +134,7 @@ fn create_failed(_: sqlx::Error) -> DomainError {
 }
 
 #[async_trait]
-impl TaskiesRepository for PgTaskiesPull {
-    async fn pull_labels(&self, owner: Uuid, after: i64, project: Uuid) -> DomainResult<PullPage> {
-        let after = cursor(after)?;
-        let rows = sqlx::query_as::<_, Row>(PULL)
-            .bind(owner)
-            .bind(after)
-            .bind(i64::from(MAX_PULL) + 1)
-            .bind(&[] as &[Uuid])
-            .bind(&[] as &[Uuid])
-            .bind(project)
-            .bind(true)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|error| DomainError::internal("database.taskies.labels.failed", error))?;
-        page(after, rows)
-    }
-
-    async fn pair_label(&self, owner: Uuid, edit: PairedLabel) -> DomainResult<Accepted> {
-        self.write_paired_label(owner, edit).await
-    }
-
+impl TaskiesDetails for PgTaskiesPull {
     async fn time_links(
         &self,
         owner: Uuid,
@@ -169,10 +150,6 @@ impl TaskiesRepository for PgTaskiesPull {
         reference: &AppLink,
     ) -> DomainResult<Vec<TimeEntry>> {
         self.read_time_entries(owner, task, reference).await
-    }
-
-    async fn import_time(&self, owner: Uuid, input: TimeImport) -> DomainResult<Accepted> {
-        self.write_time_entries(owner, input).await
     }
 
     async fn last_changes(
@@ -237,6 +214,33 @@ impl TaskiesRepository for PgTaskiesPull {
             .into_iter()
             .map(|(server, id, summary)| (server, id, summary.0))
             .collect())
+    }
+}
+
+#[async_trait]
+impl TaskiesRepository for PgTaskiesPull {
+    async fn pull_labels(&self, owner: Uuid, after: i64, project: Uuid) -> DomainResult<PullPage> {
+        let after = cursor(after)?;
+        let rows = sqlx::query_as::<_, Row>(PULL)
+            .bind(owner)
+            .bind(after)
+            .bind(i64::from(MAX_PULL) + 1)
+            .bind(&[] as &[Uuid])
+            .bind(&[] as &[Uuid])
+            .bind(project)
+            .bind(true)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| DomainError::internal("database.taskies.labels.failed", error))?;
+        page(after, rows)
+    }
+
+    async fn pair_label(&self, owner: Uuid, edit: PairedLabel) -> DomainResult<Accepted> {
+        self.write_paired_label(owner, edit).await
+    }
+
+    async fn import_time(&self, owner: Uuid, input: TimeImport) -> DomainResult<Accepted> {
+        self.write_time_entries(owner, input).await
     }
 
     async fn paired_deletion_state(

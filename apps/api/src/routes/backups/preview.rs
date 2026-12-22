@@ -252,7 +252,7 @@ async fn preflight(
     })
     .await?;
     let token = if result.full_digest.is_some() {
-        fingerprint(&result, owner, state.changes.cursor(owner).await?)
+        fingerprint(&result, owner, state.planning.changes.cursor(owner).await?)
     } else {
         None
     };
@@ -309,7 +309,7 @@ async fn apply(
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let config = &state.config;
     let replacement = if confirmation.is_some() {
-        Some(state.changes.cursor(caller.user_id).await?)
+        Some(state.planning.changes.cursor(caller.user_id).await?)
     } else {
         None
     };

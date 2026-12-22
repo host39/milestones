@@ -34,6 +34,7 @@ use milestones_middleware::{
     catch_panics, cors, method_not_allowed, not_found, request_id, request_logger,
     security_headers,
 };
+use milestones_planning::Planning;
 use rsauth::RsAuth;
 use tokio::sync::watch;
 
@@ -110,21 +111,14 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
                 .map(|exporter| Arc::new(exporter) as Arc<dyn milestones_tools::Backups>),
         },
     ));
-    let state = AppState {
-        backups,
-        attachments,
-        audit: PgAuditRepository::new(db.clone()),
+    let planning = Planning {
         changes: Arc::new(PgChangeRepository::new(db.clone())),
-        jobs: PgJobRepository::new(db.clone()),
-        provider_slots: Arc::new(tokio::sync::Semaphore::new(8)),
-        config: Arc::new(config),
         dependencies,
         fields,
         goals,
         labels,
-        mcp,
         notifications: Arc::new(PgNotificationRepository::new(db.clone())),
-        people: People::new(&auth),
+        people: People::new(auth.service().clone()),
         projects,
         search,
         sharing: Arc::new(SharingService::new(Arc::new(PgShareRepository::new(
@@ -136,10 +130,21 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         taskies: Arc::new(PgTaskiesPull::new(db.clone())),
         views,
         work,
+    };
+    let state = AppState {
+        backups,
+        attachments,
+        audit: PgAuditRepository::new(db.clone()),
+        jobs: PgJobRepository::new(db.clone()),
+        provider_slots: Arc::new(tokio::sync::Semaphore::new(8)),
+        config: Arc::new(config),
+        mcp,
+        planning: planning.clone(),
+        taskies: Arc::new(PgTaskiesPull::new(db.clone())),
         db,
     };
 
-    let (router, openapi) = routes::router(&auth, stream_shutdown).split_for_parts();
+    let (router, openapi) = routes::router(&auth, planning, stream_shutdown).split_for_parts();
     #[cfg(feature = "docs")]
     let router = if state.config.environment.is_local() {
         let mut openapi = openapi;

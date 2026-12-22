@@ -24,9 +24,9 @@ use uuid::Uuid;
 
 use crate::LocalAttachments;
 use crate::config::AppState;
-use crate::routes::access::{CanEdit, CanView};
 use crate::routes::attachments::upload::upload;
-use crate::routes::input::{AttachmentId, IfMatch, Page, ResourceId, SubtaskIds, TaskIds};
+use milestones_planning::access::{CanEdit, CanView};
+use milestones_planning::input::{AttachmentId, IfMatch, Page, ResourceId, SubtaskIds, TaskIds};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()

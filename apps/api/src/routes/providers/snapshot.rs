@@ -22,9 +22,9 @@ pub(super) async fn project_snapshot(
 ) -> Result<Value, HttpError> {
     let parent = WorkParent::Project(project_id);
     let (project, progress, tasks) = tokio::try_join!(
-        state.projects.get(owner, project_id),
-        state.work.progress(owner, parent),
-        state.work.list(owner, parent, SAMPLED_TASKS),
+        state.planning.projects.get(owner, project_id),
+        state.planning.work.progress(owner, parent),
+        state.planning.work.list(owner, parent, SAMPLED_TASKS),
     )
     .map_err(|error| hide(error, "Project", project_id, "ai.project.snapshot.failed"))?;
     let sample: Vec<_> = tasks
@@ -59,7 +59,11 @@ async fn overdue(state: &AppState, owner: Uuid, parent: WorkParent) -> DomainRes
         limit: 1,
         offset: 0,
     };
-    let found = state.work.filtered(owner, parent, filter, page).await?;
+    let found = state
+        .planning
+        .work
+        .filtered(owner, parent, filter, page)
+        .await?;
     Ok(found.total)
 }
 
@@ -69,8 +73,8 @@ pub(super) async fn goal_snapshot(
     goal_id: Uuid,
 ) -> Result<Value, HttpError> {
     let (goal, counts) = tokio::try_join!(
-        state.goals.get(owner, goal_id),
-        state.projects.assistant_counts(owner, goal_id),
+        state.planning.goals.get(owner, goal_id),
+        state.planning.projects.assistant_counts(owner, goal_id),
     )
     .map_err(|error| hide(error, "Goal", goal_id, "ai.goal.snapshot.failed"))?;
     Ok(json!({
@@ -89,6 +93,7 @@ pub(super) async fn task_snapshot(
     scope: WorkScope,
 ) -> Result<Value, HttpError> {
     let task = state
+        .planning
         .work
         .get(owner, scope.parent, scope.item_id)
         .await
@@ -109,6 +114,7 @@ pub(super) async fn view_snapshot(
     view_id: Uuid,
 ) -> Result<Value, HttpError> {
     let view = state
+        .planning
         .views
         .get(owner, project_id, view_id)
         .await

@@ -1779,6 +1779,7 @@ dependencies = [
  "milestones-database",
  "milestones-logger",
  "milestones-middleware",
+ "milestones-planning",
  "milestones-tools",
  "multer",
  "percent-encoding",
@@ -1861,6 +1862,7 @@ dependencies = [
 name = "milestones-middleware"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
  "axum",
  "http-body-util",
  "milestones-contracts",
@@ -1874,6 +1876,24 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "milestones-planning"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "jiff 1.1.1",
+ "milestones-contracts",
+ "milestones-core",
+ "milestones-middleware",
+ "serde",
+ "serde_json",
+ "tracing",
+ "url",
+ "utoipa",
+ "utoipa-axum",
  "uuid",
 ]
 

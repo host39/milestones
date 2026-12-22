@@ -19,13 +19,16 @@ use milestones_contracts::ErrorResponse;
 use milestones_core::DomainError;
 use milestones_core::domains::sharing::limit::INVITE_LIMITED;
 
+#[cfg(feature = "server")]
 use crate::auth::AuthRejection;
+#[cfg(feature = "server")]
 use crate::request_id;
 
 #[derive(Debug)]
 pub enum HttpError {
     /// A domain or infrastructure failure from a service.
     Domain(DomainError),
+    #[cfg(feature = "server")]
     Auth(AuthRejection),
     /// A transport-level rejection (for example an oversized body) with a fixed message.
     Status {
@@ -51,11 +54,15 @@ impl IntoResponse for HttpError {
                 code,
             } => (status, ErrorResponse::new(message, code), None),
             // Delegate the provider's status, headers, body and logging together.
+            #[cfg(feature = "server")]
             Self::Auth(error) => {
                 return error.with_request_id(request_id::current()).into_response();
             }
         };
-        body.request_id = request_id::current();
+        #[cfg(feature = "server")]
+        {
+            body.request_id = request_id::current();
+        }
         log(domain.as_ref(), status, &body);
         (status, Json(body)).into_response()
     }

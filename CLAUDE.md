@@ -11,7 +11,7 @@ Start with the [DotMCP development working agreement](https://github.com/atb00ke
 | Area | Local guidance |
 | --- | --- |
 | Layers and dependencies | [Architecture](.claude/skills/architecture/SKILL.md), [ADR-001](docs/adr/001-domain-driven-design.md) and [boundary checks](boundaries.config.mjs) |
-| Domain features | [Add a domain](.claude/skills/add-domain/SKILL.md) in `packages/core`, implement ports in `packages/database` and wire services in `apps/api` |
+| Domain features | [Add a domain](.claude/skills/add-domain/SKILL.md) in `packages/core`, implement ports in `packages/database`, add routes in `packages/planning` and wire services in `apps/api` |
 | Tauri apps and MCP tools | [Native workspace](packages/native/README.md), [MCP](docs/mcp.md) and `packages/tools` |
 | HTTP and shared types | [API response patterns](.claude/skills/api-response-patterns/SKILL.md), [contract generation](docs/adr/004-contracts-and-type-sharing.md) and [Bruno tests](.claude/skills/bruno-tests/SKILL.md) |
 | Authentication | [RSAuth integration](.claude/rules/rsauth.md) in `packages/middleware` and [ADR-005](docs/adr/005-authentication-with-rsauth.md) |

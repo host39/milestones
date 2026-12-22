@@ -17,7 +17,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::config::AppState;
-use crate::routes::changes;
+use milestones_planning::changes;
 
 #[cfg(test)]
 mod tests;
@@ -108,7 +108,7 @@ async fn subscribe(
     changes::validate(query)?;
     let slot = Slot::acquire(&streams.active, caller.user_id)?;
     let session = Arc::new(streams.verifier.session(caller, headers)?);
-    let changes = state.changes;
+    let changes = state.planning.changes;
     let events = events(
         slot,
         streams.shutdown.subscribe(),

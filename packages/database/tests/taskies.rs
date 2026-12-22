@@ -1,6 +1,8 @@
 mod common;
 
-use milestones_core::domains::taskies::{Fields, Kind, MAX_PULL, TaskiesRepository};
+use milestones_core::domains::taskies::{
+    Fields, Kind, MAX_PULL, TaskiesDetails, TaskiesRepository,
+};
 use milestones_database::repositories::PgTaskiesPull;
 use sqlx::{PgPool, query};
 use uuid::Uuid;
