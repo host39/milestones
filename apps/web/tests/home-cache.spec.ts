@@ -98,7 +98,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 async function revealPlanning(page: Page) {
-  const fallback = page.getByRole("img", { name: "Illustration of the application loading" });
+  const fallback = page.getByText("Opening Milestones");
   await expect(fallback.or(button(page, "New"))).toBeVisible();
   // React throttles Suspense reveals for 300 ms after the fallback appears.
   await page.clock.runFor(300);
