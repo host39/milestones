@@ -19,7 +19,7 @@ services:
   api:
     image: milestones-api:self-host
     build:
-      context: .
+      context: ..
       dockerfile: apps/api/Dockerfile
     environment:
       ENVIRONMENT: production

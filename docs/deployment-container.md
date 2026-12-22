@@ -1,6 +1,6 @@
 # Homelab Deployment
 
-Use Docker Compose v2 on a Linux host. The [image](../apps/api/Dockerfile) uses a scratch runtime. One non-root Rust binary serves the bundled web app and API. [Compose](../compose.self-host.postgres.yml) keeps PostgreSQL and attachments on separate local volumes.
+Use Docker Compose v2 on a Linux host. The [image](../apps/api/Dockerfile) uses a scratch runtime. One non-root Rust binary serves the bundled web app and API. [Compose](../deploy/compose.yml) keeps PostgreSQL and attachments on separate local volumes.
 
 ## First Start
 
@@ -33,7 +33,7 @@ Forward that origin through your reverse proxy to `http://127.0.0.1:3000`. Termi
 
 ```bash
 docker compose --env-file "$HOME/.config/milestones/.env" \
-  -f compose.self-host.postgres.yml up -d
+  -f deploy/compose.yml up -d
 curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:3000/health/ready
 ```
 
@@ -153,7 +153,7 @@ For manual control, set `AUTO_MIGRATE=false` in the environment file. Run the fo
 
 ```bash
 docker compose --env-file "$HOME/.config/milestones/.env" \
-  -f compose.self-host.postgres.yml run --rm api migrate
+  -f deploy/compose.yml run --rm api migrate
 ```
 
 ## Taskies Links
@@ -185,7 +185,7 @@ Stop writes before taking a backup. From the repository root, run the following 
 ```bash
 milestones_compose() {
   docker compose --env-file "$HOME/.config/milestones/.env" \
-    -f compose.self-host.postgres.yml "$@"
+    -f deploy/compose.yml "$@"
 }
 umask 077
 backup="$(mktemp -d "$HOME/milestones-backup.XXXXXXXX")"

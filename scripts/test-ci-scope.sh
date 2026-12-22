@@ -56,7 +56,8 @@ mkdir -p apps/apk packages/native/src packages/tools/src
 touch apps/apk/tauri.conf.json packages/native/src/lib.rs native.mk
 commit
 expect push "$(git rev-parse HEAD^)" 'false false false false'
-touch compose.self-host.postgres.yml packages/tools/src/lib.rs
+mkdir -p deploy
+touch deploy/compose.yml packages/tools/src/lib.rs
 commit
 expect push "$(git rev-parse HEAD^)" 'true false false false'
 touch packages/tools/Cargo.toml
