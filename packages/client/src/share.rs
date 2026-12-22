@@ -1,7 +1,7 @@
 //! Who can open what. The server decides who is in a goal or project and refuses everybody else.
 //! The owner's device gives the key to those people, and makes a new one when somebody leaves.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use jiff::Timestamp;
 use milestones_contracts::sealed::{
@@ -257,15 +257,15 @@ impl State {
                 .goal_id
                 .and_then(|goal| self.space_of(Shared::Goal(goal)));
             let members = [Some(held), goal].into_iter().flatten();
-            let people: BTreeSet<Uuid> = members
+            let people: BTreeMap<Uuid, PersonDto> = members
                 .flat_map(|held| &held.info.members)
-                .map(|member| member.person.id)
+                .map(|member| (member.person.id, member.person.clone()))
                 .collect();
             Some((target, people))
         }) else {
             return Ok(seats);
         };
-        for account in people {
+        for (account, person) in people {
             if !self.keys.contains_key(&account)
                 && let Some((key, _)) = self.circle.check(api, account).await?
             {
@@ -287,7 +287,7 @@ impl State {
                     }
                 },
             };
-            self.waiting.push(Problem::person(problem, target, account));
+            self.waiting.push(Problem::person(problem, target, &person));
         }
         Ok(seats)
     }

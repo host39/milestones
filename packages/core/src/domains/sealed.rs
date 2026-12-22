@@ -8,9 +8,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::Instant;
 
 use async_trait::async_trait;
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::domains::sharing::limit::InviteLimit;
@@ -474,7 +474,7 @@ impl SealedService {
 
     /// Counts a lookup of another account: the answer tells whether it exists.
     pub fn count_lookup(&self, account: Uuid) -> DomainResult<()> {
-        self.lookups.count(account, Instant::now())
+        self.lookups.count(account, Timestamp::now())
     }
 
     /// Call it after [`SealedService::count_lookup`].

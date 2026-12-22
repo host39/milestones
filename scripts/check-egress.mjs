@@ -14,7 +14,7 @@ for (const app of apps) {
   manifests.push(`apps/${app}/package.json`, `apps/${app}/Cargo.toml`);
 }
 
-const ignored = new Set(["dist", "generated", "node_modules", "target", "testing", "tests"]);
+const ignored = new Set(["dist", "generated", "node_modules", "pkg", "target", "testing", "tests"]);
 const source = /\.(?:css|html|js|json|mjs|rs|svg|ts|tsx)$/;
 const hardcodedUrl = /(?:https?|wss?):\/\/([\w.-]+)/g;
 const localHost = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|ipc\.localhost)$/;

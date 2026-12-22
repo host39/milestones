@@ -1,0 +1,340 @@
+import { type EncryptionDto, encryptionSchema, errorResponseSchema } from "@milestones/contracts";
+import type { Account, Answer, Input, Secret, Vault, Way } from "@milestones/wasm";
+import { authRoutes, detailsResponseSchema } from "@rsauth/contracts";
+import { answerWith, type BrowserOptions, serverFetch } from "@web/api/browser";
+import { readError } from "@web/api/errors";
+import { dropKept, dropKeys } from "@web/encryption/storage";
+import type { Calls, FromWorker, ToWorker } from "@web/encryption/worker";
+import { log } from "@web/logging";
+
+export class EncryptionError extends Error {
+  constructor(
+    readonly code: string,
+    message: string
+  ) {
+    super(message);
+  }
+}
+
+type Name = keyof Calls;
+type Result<N extends Name> = Awaited<ReturnType<Calls[N]>>;
+
+const apiPrefix = "/api";
+const transferTimeoutMs = 10 * 60 * 1000;
+const statusBody = detailsResponseSchema(encryptionSchema);
+/** The server's own routes, which hold nothing from the account's records. */
+const serverPaths = ["/v1/sealed", "/v1/changes", "/v1/ai/provider", "/v1/ai/chat"];
+/** The device has to be unlocked again, or encryption is off now. */
+const lockingCodes = [
+  "ENCRYPTION_LOCKED",
+  "ENCRYPTION_OFF",
+  "ENCRYPTION_ROLLBACK",
+  "ACCOUNT_NOT_ENCRYPTED",
+];
+
+let connection: ReturnType<typeof connect> | undefined;
+let unlocked: string | undefined;
+let onSwitched: (() => void) | undefined;
+/** The account changes between its two forms, so neither one can be read. */
+let switching = false;
+
+export function isSwitching() {
+  return switching;
+}
+
+/** Calls `listener` when the device locked itself, or encryption was turned on or off here. */
+export function whenSwitched(listener: (() => void) | undefined) {
+  onSwitched = listener;
+}
+
+export function isUnlocked(account: string) {
+  return unlocked === account;
+}
+
+/** Forgets the keys and every record that was read. */
+export function lock() {
+  answerWith(undefined);
+  connection?.close();
+  connection = undefined;
+  unlocked = undefined;
+}
+
+function lockItself() {
+  if (switching) return;
+  lock();
+  onSwitched?.();
+}
+
+async function switchForm(work: () => Promise<void>) {
+  switching = true;
+  try {
+    await work();
+  } finally {
+    switching = false;
+  }
+}
+
+async function send(method: string, path: string, body: Input): Promise<Answer | undefined> {
+  try {
+    const response = await serverFetch(path.slice(apiPrefix.length), {
+      method: method === "GET" ? undefined : (method as BrowserOptions["method"]),
+      body:
+        body instanceof Uint8Array
+          ? new Blob([body as Uint8Array<ArrayBuffer>], { type: "application/octet-stream" })
+          : body,
+      timeoutMs: transferTimeoutMs,
+    });
+    const headers = JSON.stringify([...response.headers]);
+    return [response.status, headers, new Uint8Array(await response.arrayBuffer())];
+  } catch {
+    return;
+  }
+}
+
+function connect() {
+  const worker = new Worker(new URL("@web/encryption/worker.ts", import.meta.url), {
+    type: "module",
+    name: "encryption",
+  });
+  const waiting = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (error: Error) => void }
+  >();
+  let calls = 0;
+  let isClosed = false;
+  const post = (message: ToWorker, transfer: Transferable[] = []) =>
+    worker.postMessage(message, transfer);
+  const close = () => {
+    isClosed = true;
+    worker.terminate();
+    for (const { reject } of waiting.values())
+      reject(new EncryptionError("ENCRYPTION_LOCKED", "Your data is locked."));
+    waiting.clear();
+  };
+  const failed = (event: Event) => {
+    log("error", "web.encryption.worker.failed", {
+      error: event instanceof ErrorEvent ? event.message : event.type,
+    });
+    switching = false;
+    lockItself();
+  };
+  worker.onerror = worker.onmessageerror = failed;
+  worker.onmessage = async ({ data }: MessageEvent<FromWorker>) => {
+    if (data.kind === "send") {
+      const answer = await send(data.method, data.path, data.body);
+      if (!isClosed) post({ kind: "answer", id: data.id, answer }, answer && [answer[2].buffer]);
+      return;
+    }
+    const call = waiting.get(data.id);
+    waiting.delete(data.id);
+    if (data.kind === "done") call?.resolve(data.value);
+    else call?.reject(new EncryptionError(data.code, data.message));
+  };
+  function request<N extends Name>(name: N, ...args: Parameters<Calls[N]>) {
+    return new Promise<Result<N>>((resolve, reject) => {
+      if (isClosed) return reject(new EncryptionError("ENCRYPTION_LOCKED", "Your data is locked."));
+      const id = ++calls;
+      waiting.set(id, { resolve: (value) => resolve(value as Result<N>), reject });
+      post({ kind: "call", id, name, args });
+    });
+  }
+  // The worker cannot reach the server, so the page brings its module.
+  const module = new URL("@milestones/wasm/module.wasm", import.meta.url);
+  const ready = fetch(module).then(async (response) => {
+    if (!response.ok) throw new EncryptionError("OFFLINE", "The server cannot be reached.");
+    await request("load", await response.arrayBuffer());
+  });
+  async function call<N extends Name>(name: N, ...args: Parameters<Calls[N]>) {
+    await ready;
+    return request(name, ...args);
+  }
+  return { close, call };
+}
+
+/** Runs something in the worker of the unlocked or soon to be unlocked account. */
+export async function call<N extends Name>(name: N, ...args: Parameters<Calls[N]>) {
+  connection ??= connect();
+  const used = connection;
+  try {
+    return await used.call(name, ...args);
+  } catch (error) {
+    if (error instanceof EncryptionError) {
+      if (unlocked && used === connection && lockingCodes.includes(error.code)) lockItself();
+      throw error;
+    }
+    if (used === connection) lock();
+    throw new EncryptionError("OFFLINE", "The server cannot be reached.");
+  }
+}
+
+function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined) {
+  if (!signal) return work;
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
+function respond([status, headers, body]: Answer, account: string) {
+  const response = new Response([204, 304].includes(status) ? null : body, {
+    status,
+    headers: JSON.parse(headers) as [string, string][],
+  });
+  response.headers.set("X-Milestones-Owner", account);
+  if (!response.ok) {
+    const data = errorResponseSchema.safeParse(JSON.parse(new TextDecoder().decode(body))).data;
+    if (data?.code && lockingCodes.includes(data.code)) lockItself();
+  }
+  return response;
+}
+
+async function chat(account: string, path: string, options: BrowserOptions) {
+  const asked = await call("chat", apiPrefix + path, JSON.stringify(options.body ?? null));
+  if (asked.length === 3) return respond(asked, account);
+  const [to, body] = asked;
+  return serverFetch(to.slice(apiPrefix.length), { ...options, body });
+}
+
+function deviceOf(account: string) {
+  async function ask(path: string, options: BrowserOptions) {
+    const { body, ifMatch, fieldRevision } = options;
+    if (body instanceof FormData) {
+      const file = [...body.values()].find((value) => value instanceof File);
+      if (!file) throw new Error();
+      return respond(await call("upload", apiPrefix + path, file), account);
+    }
+    const headers: [string, string][] = [];
+    if (ifMatch !== undefined) headers.push(["if-match", ifMatch]);
+    if (fieldRevision !== undefined) headers.push(["x-field-revision", fieldRevision]);
+    const input = body && (typeof body === "string" ? body : JSON.stringify(body));
+    const method = options.method ?? (body ? "POST" : "GET");
+    return respond(await call("request", method, apiPrefix + path, headers, input), account);
+  }
+  return (path: string, options: BrowserOptions) => {
+    const route = path.split("?")[0];
+    if (!route.startsWith("/v1/") || serverPaths.includes(route)) return;
+    const isChat = route.startsWith("/v1/ai/") && route.endsWith("/chat");
+    const answer = isChat ? chat(account, path, options) : ask(path, options);
+    return abortable(answer, options.signal);
+  };
+}
+
+function epochKey(account: string) {
+  return `milestones.encryption.${account}`;
+}
+
+/** The highest epoch of the account's vault that this browser saw. */
+export function seenEpoch(account: string) {
+  try {
+    return Number(localStorage.getItem(epochKey(account))) || undefined;
+  } catch {
+    return;
+  }
+}
+
+function rememberEpoch(account: string, epoch: number) {
+  try {
+    localStorage.setItem(epochKey(account), String(epoch));
+  } catch {
+    // Without storage, only the server's word says that the account is encrypted.
+  }
+}
+
+export function forgetEpoch(account: string) {
+  try {
+    localStorage.removeItem(epochKey(account));
+  } catch {
+    // See `rememberEpoch`.
+  }
+}
+
+function activate(account: string, epoch: number) {
+  rememberEpoch(account, epoch);
+  unlocked = account;
+  answerWith(deviceOf(account));
+}
+
+export async function readStatus(owner: string): Promise<EncryptionDto> {
+  const response = await serverFetch("/v1/sealed", { owner });
+  if (!response.ok) throw await readError(response);
+  return statusBody.parse(await response.json()).data;
+}
+
+/** The vault with its ways to unlock, or nothing for an account without one. */
+export async function readVault(): Promise<Vault | undefined> {
+  const response = await serverFetch(authRoutes.vault);
+  if (response.status === 404) return;
+  if (!response.ok) throw await readError(response);
+  // The engine checks it.
+  const { data }: { data: Vault } = await response.json();
+  return data;
+}
+
+/**
+ * Without a secret, with the keys that this browser kept. Answers whether the account is
+ * encrypted, which it is not yet when turning encryption on was interrupted, or nothing when no
+ * keys were kept.
+ */
+export async function unlock(account: Account, vault: Vault, secret?: Secret) {
+  const opened = await call("open", account, vault, secret, seenEpoch(account.id));
+  if (opened?.encrypted) activate(account.id, opened.epoch);
+  return opened?.encrypted;
+}
+
+export async function turnOn(account: Account, ways: Way[]) {
+  await switchForm(async () => activate(account.id, await call("start", account, ways)));
+  onSwitched?.();
+}
+
+/** Continues after an interruption, once unlocked. */
+export async function continueTurningOn(account: string) {
+  await switchForm(async () => {
+    await call("enable");
+    activate(account, await call("sync"));
+  });
+  onSwitched?.();
+}
+
+export async function turnOff(account: string) {
+  await switchForm(async () => {
+    await call("disable");
+  });
+  lock();
+  forgetEpoch(account);
+  await forget(account);
+  onSwitched?.();
+}
+
+export async function replaceKey(account: string, ways: Way[]) {
+  rememberEpoch(account, await call("replaceKey", ways));
+}
+
+/** Reads what other devices changed, before the page reads its data again. */
+export async function synchronize() {
+  const account = unlocked;
+  if (!account) return;
+  try {
+    rememberEpoch(account, await call("sync"));
+  } catch {
+    // The next change of the server tries again.
+  }
+}
+
+/** Removes what this browser kept of the account's records and keys. */
+export async function forget(account: string) {
+  await Promise.allSettled([dropKeys(account), dropKept(account)]);
+}
+
+export async function saveFile(path: string) {
+  const [name, type, bytes] = await call("download", apiPrefix + path);
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+export type { Account, KeyCheck, Problem, Slot, Vault, Way } from "@milestones/wasm";

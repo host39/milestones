@@ -1,3 +1,5 @@
+import { isEncrypted } from "@web/api/browser";
+import { synchronize } from "@web/encryption/client";
 import { useEffect, useRef, useState } from "react";
 
 const firstReconnectDelay = 1000;
@@ -37,7 +39,11 @@ export function usePlanningChanges(recheck: () => void, connected: boolean) {
         checkedSession = false;
         if (data === cursor) return;
         cursor = data;
-        setGeneration(++latest.current);
+        if (!isEncrypted()) return setGeneration(++latest.current);
+        // The device answers from its own records, so it reads the change first.
+        void synchronize().then(() => {
+          if (source === stream) setGeneration(++latest.current);
+        });
       });
       stream.onerror = () => {
         // Leave a native reconnect alone. A terminal response has no readable HTTP status.

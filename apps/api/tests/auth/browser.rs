@@ -679,6 +679,21 @@ async fn unknown_browser_routes_stay_private() {
 }
 
 #[tokio::test]
+async fn the_browser_reaches_the_vault_and_sharing_routes() {
+    let settings = AuthConfig::builder()
+        .setup_token(RandomTokens.issue().0.expose())
+        .opaque_setup(Fakes::SETUP)
+        .vault(true);
+    let settings = settings.build().expect("test config");
+    let router = browser_with(unreachable(), settings, &Fakes::new()).await;
+    for path in ["vault", "vault/next", "sharing", "sharing/groups"] {
+        let response = empty(&router, request("GET", &format!("/web/api/auth/{path}"))).await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{path}");
+        assert!(!response.headers.contains_key(SET_COOKIE));
+    }
+}
+
+#[tokio::test]
 async fn requires_same_origin_and_intent_for_browser_writes() {
     let (router, setup, _) = browser(false).await;
     let registration = register(&router, &setup).await;

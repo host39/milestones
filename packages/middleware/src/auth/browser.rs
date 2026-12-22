@@ -176,6 +176,10 @@ impl Endpoint {
         if (*method == Method::GET && auth == "tokens") || (*method == Method::DELETE && token) {
             return Some(Self::Forward);
         }
+        // Encrypted accounts. These answer with sealed or public keys, never with a session.
+        if matches!(auth.split('/').next(), Some("vault" | "sharing")) {
+            return Some(Self::Forward);
+        }
         match auth {
             "opaque/login/finish" => Some(Self::Login),
             // RSAuth mounts this route only for an enabled issuer. Its sole success is a

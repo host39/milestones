@@ -1,5 +1,6 @@
 import type { InvitationDto } from "@milestones/contracts";
 import { answerInvitation, listInvitations } from "@web/api/sharing";
+import { explainKey, KeyPrompt, useKeyCheck } from "@web/encryption/people";
 import { useSection } from "@web/planning/task-section";
 import { useCallback } from "react";
 
@@ -21,12 +22,16 @@ export function Invitations({
     (signal: AbortSignal) => listInvitations({ owner, signal }),
     [owner, refreshed]
   );
-  const { data, busy, error, change } = useSection(read, expire);
+  const { data, busy, error, change } = useSection(read, expire, explainKey);
+  const keys = useKeyCheck(change);
   if (!data || data === "failed" || (!data.length && !error)) return null;
 
-  async function answer({ id }: InvitationDto, join: boolean) {
-    const saved = await change((signal) => answerInvitation(id, join, { owner, signal }));
-    if (saved && join) joined();
+  function answer({ id, owner: name }: InvitationDto, join: boolean) {
+    void keys.run(
+      name,
+      (signal) => answerInvitation(id, join, { owner, signal }),
+      () => join && joined()
+    );
   }
 
   return (
@@ -43,7 +48,7 @@ export function Invitations({
               type="button"
               className="primary"
               disabled={busy}
-              onClick={() => void answer(invitation, true)}
+              onClick={() => answer(invitation, true)}
             >
               Join
             </button>
@@ -51,13 +56,14 @@ export function Invitations({
               type="button"
               className="control"
               disabled={busy}
-              onClick={() => void answer(invitation, false)}
+              onClick={() => answer(invitation, false)}
             >
               Decline
             </button>
           </li>
         ))}
       </ul>
+      {keys.pending && <KeyPrompt key={keys.pending.check.code} {...keys.pending} busy={busy} />}
       {error && <p role="alert">{error}</p>}
     </section>
   );

@@ -1,0 +1,209 @@
+/**
+ * The engine of an encrypted account (`packages/client`), compiled to WebAssembly.
+ *
+ * It runs in a worker without network access: `Host` is how it reaches the server and the sealed
+ * records that the device keeps. Errors have a code as their `name`.
+ */
+import init, {
+  confirmOptions as confirmWithOptions,
+  createOptions as createWithOptions,
+  Device as Engine,
+  newRecoveryKey,
+  unlockOptions as unlockWithOptions,
+} from "#pkg/milestones_wasm.js";
+
+export { newRecoveryKey };
+
+export type Account = { id: string; name: string; username: string };
+
+/** `[status, headers, body]`. */
+export type Answer = [number, string, Uint8Array<ArrayBuffer>];
+export type Input = string | Uint8Array | undefined;
+
+export type Host = {
+  /** Nothing when the server did not answer. */
+  send(method: string, path: string, body: Input): Promise<Answer | undefined>;
+  kept(space: string): Promise<string>;
+  keep(space: string, records: string): Promise<void>;
+  dropKept(space: string): Promise<void>;
+};
+
+export type SlotKind = "passphrase" | "recovery_key" | "password" | "security_key";
+
+/** A way to unlock, as the server stores it. */
+export type Slot = {
+  id: string;
+  kind: SlotKind;
+  label: string;
+  rpId?: string;
+  /** The sign-in password changed since. */
+  stale?: boolean;
+};
+export type Vault = { epoch: number; slots: Slot[] };
+
+/** `credential.toJSON()` with the PRF result in base64url. */
+export type Credential = {
+  id: string;
+  rawId: string;
+  type: string;
+  clientExtensionResults: {
+    prf?: { enabled?: boolean; results?: { first: string } };
+    credProps?: { rk?: boolean };
+  };
+};
+
+export type Way =
+  | { kind: "passphrase"; label: string; passphrase: string }
+  | { kind: "recovery_key"; label: string; key: string }
+  | { kind: "password"; label: string; exportKey: string }
+  | {
+      kind: "security_key";
+      label: string;
+      rpId: string;
+      salt: string;
+      created: Credential;
+      confirmed: Credential[];
+    };
+
+export type Secret =
+  | { kind: "passphrase"; passphrase: string }
+  | { kind: "recovery_key"; key: string }
+  | { kind: "password"; exportKey: string }
+  | { kind: "security_key"; credential: Credential }
+  | { kind: "kept"; keys: string };
+
+/** Someone's key, for the two people to compare. */
+export type KeyCheck = {
+  account: string;
+  code: string;
+  own: string;
+  standing: "new" | "changed" | "accepted" | "verified";
+};
+
+export type Problem = {
+  code: "UNREADABLE" | "CLOSED" | "KEY_NEW" | "KEY_CHANGED" | "KEY_MISSING" | "UNFINISHED";
+  target: { kind: "goal" | "project"; id: string } | null;
+  account: string | null;
+  name: string | null;
+  count: number;
+};
+
+export function load(module: ArrayBuffer) {
+  return init({ module_or_path: module });
+}
+
+export function unlockOptions(vault: Vault, rpId: string): PublicKeyCredentialRequestOptionsJSON {
+  return JSON.parse(unlockWithOptions(JSON.stringify(vault), rpId));
+}
+
+export function createOptions(
+  vault: Vault,
+  rpId: string,
+  account: Account
+): { options: PublicKeyCredentialCreationOptionsJSON; salt: string } {
+  return JSON.parse(createWithOptions(JSON.stringify(vault), rpId, JSON.stringify(account)));
+}
+
+export function confirmOptions(
+  rpId: string,
+  credential: string,
+  salt: string
+): PublicKeyCredentialRequestOptionsJSON {
+  return JSON.parse(confirmWithOptions(rpId, credential, salt));
+}
+
+/** An unlocked account. */
+export class Device {
+  readonly #engine: Engine;
+
+  private constructor(engine: Engine) {
+    this.#engine = engine;
+  }
+
+  static async start(host: Host, account: Account, ways: Way[]) {
+    return new Device(await Engine.start(host, JSON.stringify(account), JSON.stringify(ways)));
+  }
+
+  static async open(
+    host: Host,
+    account: Account,
+    vault: Vault,
+    secret: Secret,
+    seen: number | undefined
+  ) {
+    const parts = [account, vault, secret].map((part) => JSON.stringify(part));
+    return new Device(await Engine.open(host, parts[0], parts[1], parts[2], seen));
+  }
+
+  keys() {
+    return this.#engine.keys();
+  }
+
+  isEncrypted() {
+    return this.#engine.isEncrypted();
+  }
+
+  epoch() {
+    return this.#engine.epoch();
+  }
+
+  sync() {
+    return this.#engine.sync();
+  }
+
+  request(method: string, path: string, headers: [string, string][], body: Input) {
+    const answer = this.#engine.request(method, path, JSON.stringify(headers), body);
+    return answer as Promise<unknown> as Promise<Answer>;
+  }
+
+  /** The request for the assistant as `[path, body]`, or the answer that refuses it. */
+  chat(path: string, body: string) {
+    return this.#engine.chat(path, body) as Promise<unknown> as Promise<[string, string] | Answer>;
+  }
+
+  upload(path: string, name: string, type: string, bytes: Uint8Array) {
+    return this.#engine.upload(path, name, type, bytes) as Promise<unknown> as Promise<Answer>;
+  }
+
+  /** `[name, type, bytes]`. */
+  download(path: string) {
+    const file = this.#engine.download(path);
+    return file as Promise<unknown> as Promise<[string, string, Uint8Array<ArrayBuffer>]>;
+  }
+
+  async problems(): Promise<Problem[]> {
+    return JSON.parse(await this.#engine.problems());
+  }
+
+  async keyOf(account: string): Promise<KeyCheck | null> {
+    return JSON.parse(await this.#engine.keyOf(account));
+  }
+
+  acceptKey(account: string, code: string, verified: boolean) {
+    return this.#engine.acceptKey(account, code, verified);
+  }
+
+  async vault(): Promise<Vault> {
+    return JSON.parse(await this.#engine.vault());
+  }
+
+  async addWay(way: Way, replaced?: string): Promise<Vault> {
+    return JSON.parse(await this.#engine.addWay(JSON.stringify(way), replaced));
+  }
+
+  async removeWay(slot: string): Promise<Vault> {
+    return JSON.parse(await this.#engine.removeWay(slot));
+  }
+
+  enable() {
+    return this.#engine.enable();
+  }
+
+  disable() {
+    return this.#engine.disable();
+  }
+
+  replaceKey(ways: Way[]) {
+    return this.#engine.replaceKey(JSON.stringify(ways));
+  }
+}

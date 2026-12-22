@@ -1,6 +1,8 @@
-import type { TaskDto } from "@milestones/contracts";
+import type { AttachmentDto, TaskDto } from "@milestones/contracts";
+import { isEncrypted } from "@web/api/browser";
 import { ApiError } from "@web/api/errors";
-import { deleteFile, fileUrl, listFiles, uploadFile } from "@web/api/task-details";
+import { deleteFile, filePath, fileUrl, listFiles, uploadFile } from "@web/api/task-details";
+import { saveFile } from "@web/encryption/client";
 import { collect } from "@web/planning/data";
 import { SectionStatus, useSection } from "@web/planning/task-section";
 import { Paperclip, Trash2 } from "lucide-react";
@@ -10,6 +12,14 @@ function fileSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function FileName({ file }: { file: AttachmentDto }) {
+  return (
+    <>
+      <Paperclip size={14} aria-hidden /> {file.fileName} <small>{fileSize(file.byteSize)}</small>
+    </>
+  );
 }
 
 function uploadError(error: unknown) {
@@ -50,10 +60,20 @@ export function TaskFiles({
         <ul className="token-list" aria-label="Task files">
           {data.map((file) => (
             <li key={file.id}>
-              <a href={fileUrl(task, file)} download={file.fileName}>
-                <Paperclip size={14} aria-hidden /> {file.fileName}{" "}
-                <small>{fileSize(file.byteSize)}</small>
-              </a>
+              {isEncrypted() ? (
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={busy}
+                  onClick={() => void change(() => saveFile(filePath(task, file)))}
+                >
+                  <FileName file={file} />
+                </button>
+              ) : (
+                <a href={fileUrl(task, file)} download={file.fileName}>
+                  <FileName file={file} />
+                </a>
+              )}
               <button
                 type="button"
                 className="icon-button"

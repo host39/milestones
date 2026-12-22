@@ -5,6 +5,7 @@ on:
     paths:
       - deploy/compose.yml
       - apps/api/Dockerfile
+      - packages/wasm/**
       - apps/api/src/bin/server/setup.rs
       - .dockerignore
       - .github/workflows/self-host-image.yml
@@ -13,6 +14,7 @@ on:
     paths:
       - deploy/compose.yml
       - apps/api/Dockerfile
+      - packages/wasm/**
       - apps/api/src/bin/server/setup.rs
       - .dockerignore
       - .github/workflows/self-host-image.yml

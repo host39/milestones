@@ -12,6 +12,7 @@ Start with the [DotMCP development working agreement](https://github.com/atb00ke
 | --- | --- |
 | Layers and dependencies | [Architecture](.claude/skills/architecture/SKILL.md), [ADR-001](docs/adr/001-domain-driven-design.md) and [boundary checks](boundaries.config.mjs) |
 | Domain features | [Add a domain](.claude/skills/add-domain/SKILL.md) in `packages/core`, implement ports in `packages/database` and, for encrypted accounts, `packages/device`, add routes in `packages/planning` and wire services in `apps/api` |
+| Encrypted accounts | [Guide](docs/encryption.md), [ADR-006](docs/adr/006-end-to-end-encryption.md), `packages/client`, `packages/device`, `packages/wasm` and `apps/web/src/encryption`. RSAuth has all the cryptography |
 | Tauri apps and MCP tools | [Native workspace](packages/native/README.md), [MCP](docs/mcp.md) and `packages/tools` |
 | HTTP and shared types | [API response patterns](.claude/skills/api-response-patterns/SKILL.md), [contract generation](docs/adr/004-contracts-and-type-sharing.md) and [Bruno tests](.claude/skills/bruno-tests/SKILL.md) |
 | Authentication | [RSAuth integration](.claude/rules/rsauth.md) in `packages/middleware` and [ADR-005](docs/adr/005-authentication-with-rsauth.md) |
@@ -24,13 +25,13 @@ The [package map](README.md#package-map) describes the checkout. Read applicable
 
 ## Local Checks
 
-Select checks using [DotMCP's verification guidance](https://github.com/atb00ker/dotmcp/blob/main/development/skills/run-checks/SKILL.md) and the repository's [CI path selection](scripts/ci-scope.sh). Run commands from the workspace root.
+Select checks using [DotMCP's verification guidance](https://github.com/atb00ker/dotmcp/blob/main/development/skills/run-checks/SKILL.md) and the repository's [CI path selection](scripts/ci-scope.sh). Run commands from the workspace root. `make tools` installs what `make wasm` needs once.
 
 | Change | Commands |
 | --- | --- |
 | Markdown, rules or skills | `pnpm check:markdown` and `pnpm exec markdownlint ".claude/**/*.md"` for hidden instructions. Verify changed links and examples. |
 | Rust | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `bash scripts/lint-rust-imports.sh`, `cargo test --workspace`, `pnpm boundaries`, `pnpm check:egress` |
-| Web | `pnpm check:all`, `pnpm type-check`, `pnpm test`, `pnpm --filter @milestones/web build`, `pnpm --filter @milestones/web exec playwright test`, `pnpm check:egress` |
+| Web | `make wasm`, `pnpm check:all`, `pnpm type-check`, `pnpm test`, `pnpm --filter @milestones/web build`, `pnpm --filter @milestones/web exec playwright test`, `pnpm check:egress` |
 | Contracts | `make contracts` regenerates `packages/contracts/ts/generated/`. Review new files, update the Zod validators and check API and web consumers. |
 | Database or API behavior | `bash scripts/with-env.sh apps/api/.env.local cargo test --workspace -- --ignored` runs PostgreSQL tests. `bash scripts/with-env.sh apps/api/.env.local bash scripts/test-device.sh` runs the planning tests with encrypted accounts (`packages/client` and `packages/device`). `bash scripts/test-bruno.sh` runs API tests and can start the server. Verify that both use isolated fixtures first. |
 | Tauri apps | `make native-check` (needs WebKitGTK); `make desktop` / `make apk` build the packages |
@@ -52,7 +53,7 @@ After a Biome upgrade, run `pnpm biome migrate --write` if fields are deprecated
 - Services fail with `DomainError` variants carrying human-readable messages; HTTP mapping lives in `milestones-middleware` (`HttpError`). Infrastructure failures use `DomainError::internal("<dotted.key>", error)`.
 - Wire services in the composition root (`ApiContext::create` / `create_app`), store them in `AppState`, and never construct repositories in handlers.
 - Contracts are for the API and the web app; core does not depend on contracts. After changing a contract struct, run `make contracts` and update the Zod schema in `packages/contracts/ts/index.ts` (it must `satisfies` the generated type).
-- `apps/web` only imports `@milestones/contracts` and talks to the API over HTTP.
+- `apps/web` only imports `@milestones/contracts` and `@milestones/wasm`, and talks to the API over HTTP. Every planning request goes through `apps/web/src/api/browser.ts`, which answers from the device for an encrypted account.
 - `apps/` holds only runnable apps, one folder per platform; shared code lives in `packages/`, and packages never depend on apps (`pnpm boundaries`). Tauri shells keep their files at the folder root: no `src-tauri`.
 - Log with `tracing` macros and dotted keys; no `println!` / `eprintln!` / `dbg!` (Clippy denies them) and no `console.*` outside `apps/web/src/logging.ts` (Biome denies it).
 - TypeScript uses alias imports only (no `./` or `../`); Rust uses `crate::` paths (no `super::` outside test modules).

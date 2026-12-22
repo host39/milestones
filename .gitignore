@@ -5,6 +5,7 @@ node_modules
 target
 dist
 out
+packages/wasm/pkg
 
 # env files
 .env

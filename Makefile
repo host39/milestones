@@ -1,9 +1,11 @@
-.PHONY: help install update update-latest api-env setup dev dev-api dev-web dev-web-https run-api run-web-api migrate seed migrations contracts test audit check build clean
+.PHONY: help install update update-latest api-env setup dev dev-api dev-web dev-web-https run-api run-web-api migrate seed migrations contracts wasm tools test audit check build clean
 
 .DEFAULT_GOAL := help
 
 API_ENV := apps/api/.env.local
 WITH_API_ENV := bash scripts/with-env.sh $(API_ENV)
+# The CLI must match the crate version pinned in Cargo.toml.
+WASM_BINDGEN := $(shell sed -n 's/^wasm-bindgen = "=\(.*\)"/\1/p' Cargo.toml)
 CONTRACTS_TS := packages/contracts/ts/generated
 
 help:
@@ -21,6 +23,8 @@ help:
 	@echo "  seed           Apply local SQL seed files"
 	@echo "  migrations     Scaffold a migration pair (name=<name>)"
 	@echo "  contracts      Regenerate TypeScript bindings from Rust contracts"
+	@echo "  wasm           Build the engine of encrypted accounts for the web app"
+	@echo "  tools          Install the wasm32 target and the matching wasm-bindgen CLI"
 	@echo "  test           Rust and TypeScript unit tests"
 	@echo "  audit          Dependency advisories, licenses, and sources (needs cargo-deny and the network)"
 	@echo "  check          Format, lint, type-check, test, and check dependency boundaries"
@@ -48,7 +52,7 @@ update-latest:
 api-env:
 	@cargo run --locked -q -p milestones-api --example init_env
 
-setup: install api-env
+setup: install api-env wasm
 	cp -n apps/web/.env.example apps/web/.env.local 2>/dev/null || true
 	pnpm db:start
 	$(MAKE) --no-print-directory migrate
@@ -87,11 +91,18 @@ contracts:
 	rm -rf $(CONTRACTS_TS)
 	cargo test -q -p milestones-contracts export_bindings
 
-test:
+wasm:
+	pnpm --filter @milestones/wasm build
+
+tools:
+	rustup target add wasm32-unknown-unknown
+	cargo install wasm-bindgen-cli --version $(WASM_BINDGEN) --locked
+
+test: wasm
 	cargo test --workspace
 	pnpm test
 
-check:
+check: wasm
 	cargo fmt --all
 	pnpm check:fix:all
 	pnpm check:markdown:fix
@@ -114,6 +125,7 @@ audit:
 
 build:
 	cargo build --release -p milestones-api -p milestones-database
+	$(MAKE) --no-print-directory wasm
 	pnpm --filter @milestones/web build
 
 clean:

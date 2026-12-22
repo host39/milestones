@@ -14,6 +14,7 @@ import { browserAssistant } from "@web/assistant/api";
 import { AssistantPanel, type CreationReview, useProvider } from "@web/assistant/panel";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { EncryptionNotices } from "@web/encryption/people";
 import { readAppearance, useAppearance } from "@web/planning/appearance";
 import { usePlanningChanges } from "@web/planning/changes";
 import { Comparison, readTaskSelection, selectionTitle } from "@web/planning/comparison";
@@ -608,6 +609,7 @@ function Page({
     <>
       {logoutFailed && <p role="alert">{messages.logoutFailed}</p>}
       {notice && <p role="alert">{notice}</p>}
+      <EncryptionNotices refreshed={data} changed={() => void refresh()} />
       <PlanningStatus
         status={status}
         loaded={loaded}

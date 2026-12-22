@@ -4,6 +4,7 @@ packages:
   - apps/ios
   - apps/web
   - packages/contracts
+  - packages/wasm
 
 catalog:
   "@biomejs/biome": 2.6.11

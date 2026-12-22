@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::Instant;
 
 use async_trait::async_trait;
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::domains::sharing::limit::InviteLimit;
@@ -247,7 +247,7 @@ impl SharingService {
     /// owner learns whether an account exists, and only a few times.
     pub async fn check_invite(&self, caller: Uuid, target: Shared) -> DomainResult<()> {
         self.may_invite(caller, target).await?;
-        self.lookups.count(caller, Instant::now())
+        self.lookups.count(caller, Timestamp::now())
     }
 
     async fn may_invite(&self, caller: Uuid, target: Shared) -> DomainResult<()> {

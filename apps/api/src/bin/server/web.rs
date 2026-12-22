@@ -132,7 +132,9 @@ pub(crate) async fn mount(
         None => None,
     };
     let web = Web {
-        assets: ServeDir::new(root).append_index_html_on_directories(false),
+        assets: ServeDir::new(root)
+            .append_index_html_on_directories(false)
+            .precompressed_gzip(),
         index: ServeFile::new(index),
         habits_page,
         oidc_page,

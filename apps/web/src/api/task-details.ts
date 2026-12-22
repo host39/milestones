@@ -71,7 +71,7 @@ export async function unassignLabel(
   });
 }
 
-function filePath(task: TaskDto, file: Pick<AttachmentDto, "id">) {
+export function filePath(task: TaskDto, file: Pick<AttachmentDto, "id">) {
   return `${taskPath(task)}/attachments/${file.id}`;
 }
 

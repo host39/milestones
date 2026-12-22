@@ -1,0 +1,92 @@
+//! What the page does for the engine: requests to the server, and a store for sealed records.
+
+use async_trait::async_trait;
+use js_sys::{Array, Uint8Array};
+use milestones_client::{Call, Payload, Reply, Server};
+use milestones_contracts::sealed::SealedRecordDto;
+use uuid::Uuid;
+use wasm_bindgen::prelude::{JsCast, JsValue, wasm_bindgen};
+
+#[wasm_bindgen]
+extern "C" {
+    pub type Host;
+
+    /// Answers `[status, headers, body]`, or nothing when the server did not answer.
+    #[wasm_bindgen(method, catch)]
+    async fn send(
+        this: &Host,
+        method: String,
+        path: String,
+        body: JsValue,
+    ) -> Result<JsValue, JsValue>;
+
+    /// The kept records of a space as a JSON list.
+    #[wasm_bindgen(method, catch)]
+    async fn kept(this: &Host, space: String) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, catch)]
+    async fn keep(this: &Host, space: String, records: String) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = dropKept)]
+    async fn drop_space(this: &Host, space: String) -> Result<JsValue, JsValue>;
+}
+
+pub fn payload(body: JsValue) -> Payload {
+    if let Some(text) = body.as_string() {
+        return Payload::Json(text);
+    }
+    body.dyn_into::<Uint8Array>()
+        .map_or(Payload::Empty, |bytes| Payload::Bytes(bytes.to_vec()))
+}
+
+pub fn body(payload: Payload) -> JsValue {
+    match payload {
+        Payload::Empty => JsValue::UNDEFINED,
+        Payload::Json(text) => text.into(),
+        Payload::Bytes(bytes) => Uint8Array::from(&bytes[..]).into(),
+    }
+}
+
+/// `[status, headers, body]`, with the headers as JSON.
+pub fn answer(reply: &Reply) -> Array {
+    let headers = serde_json::json!(reply.headers).to_string();
+    Array::of3(
+        &reply.status.into(),
+        &headers.into(),
+        &Uint8Array::from(&reply.body[..]).into(),
+    )
+}
+
+fn read(answer: &JsValue) -> Option<Reply> {
+    let answer = answer.dyn_ref::<Array>()?;
+    Some(Reply {
+        status: answer.get(0).as_f64()? as u16,
+        headers: serde_json::from_str(&answer.get(1).as_string()?).ok()?,
+        body: answer.get(2).dyn_ref::<Uint8Array>()?.to_vec(),
+    })
+}
+
+#[async_trait(?Send)]
+impl Server for Host {
+    async fn send(&self, call: Call) -> Option<Reply> {
+        let answer = Host::send(self, call.method, call.path, body(call.payload));
+        read(&answer.await.ok()?)
+    }
+
+    async fn kept(&self, space: Uuid) -> Vec<SealedRecordDto> {
+        let kept = Host::kept(self, space.to_string()).await.ok();
+        kept.and_then(|kept| serde_json::from_str(&kept.as_string()?).ok())
+            .unwrap_or_default()
+    }
+
+    async fn keep(&self, space: Uuid, records: &[SealedRecordDto]) {
+        if let Ok(records) = serde_json::to_string(records) {
+            // Without it, the next start downloads them again.
+            let _ = Host::keep(self, space.to_string(), records).await;
+        }
+    }
+
+    async fn drop_kept(&self, space: Uuid) {
+        let _ = Host::drop_space(self, space.to_string()).await;
+    }
+}

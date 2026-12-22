@@ -7,6 +7,7 @@ import {
   removeMember,
   type SharedItem,
 } from "@web/api/sharing";
+import { explainKey, KeyPrompt, useKeyCheck } from "@web/encryption/people";
 import { ConnectionStatus, type PlanningWriteAccess } from "@web/planning/connection";
 import { MuteProject } from "@web/planning/inbox";
 import { isShared } from "@web/planning/people";
@@ -57,6 +58,8 @@ export function ShareAction({ disabled, ...props }: Props & { disabled: boolean 
 }
 
 function explain(error: unknown) {
+  const key = explainKey(error);
+  if (key !== undefined) return key;
   if (error instanceof ApiError && [400, 422].includes(error.status)) return error.message;
 }
 
@@ -67,6 +70,7 @@ function People({ item, role, owner, access, expire, left }: Props) {
     [kind, id, owner]
   );
   const { data, busy, error, change, retry } = useSection(read, expire, explain);
+  const keys = useKeyCheck(change);
   if (access.availability)
     return (
       <div className="dialog-form">
@@ -87,10 +91,13 @@ function People({ item, role, owner, access, expire, left }: Props) {
         <Invite
           busy={busy}
           invite={(account, chosen) =>
-            change((signal) => inviteMember(item, { account, role: chosen }, { owner, signal }))
+            keys.run(account, (signal) =>
+              inviteMember(item, { account, role: chosen }, { owner, signal })
+            )
           }
         />
       )}
+      {keys.pending && <KeyPrompt key={keys.pending.check.code} {...keys.pending} busy={busy} />}
       <ul className="people-list" aria-label="People">
         {data.map((member) => (
           <li key={member.id}>

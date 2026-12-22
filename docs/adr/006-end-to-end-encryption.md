@@ -68,9 +68,10 @@ A shared goal or project gets a space and an RSAuth group ([ADR-024 of RSAuth](h
 | Notifications | none, because the server cannot read who is mentioned |
 | MCP | off; the server cannot read the records |
 | Taskies link on the server | off; both apps would need the same key |
-| Backups by the server | off; the device exports instead |
+| Backups by the server | off; the server cannot read the records |
+| Android app | off; it has no engine yet and shows that the account is encrypted |
 
-Questions sent to the assistant are read by the AI provider the owner configured. The settings page says so.
+Questions sent to the assistant are read by the AI provider the owner configured. The settings page says so. [End-to-End Encryption](../encryption.md) is the guide for people who use it.
 
 ### Turning On, Turning Off, Replacing the Key
 
@@ -88,7 +89,15 @@ Rejected: uploading the other copy in steps with a frozen account. Every step ne
 
 ### The Key on the Device
 
-The browser keeps the key in memory, so a reload asks to unlock again. **Stay Unlocked on This Device** stores it in IndexedDB under a key that the browser does not export. Sealed records are cached in IndexedDB, so only changes are downloaded.
+The module and the keys live in a web worker that has no network access. The page passes its requests on, and those are sealed already.
+
+The browser keeps the key in memory, so a reload asks to unlock again. **Stay Unlocked in This Browser** stores it in IndexedDB under a key that the browser does not export. Sealed records are kept in IndexedDB, so only changes are downloaded. Signing out removes both.
+
+The browser also remembers the highest epoch of the vault that it saw. It refuses an older vault, and when the server suddenly says that the account is not encrypted, it asks before it shows or sends anything.
+
+### Measurements
+
+An account with 10,000 tasks in Chromium: turning on took 11 s, the first open on a new device 2.8 s, and opening with kept records 2 s. A search took 24 ms and the slowest view 96 ms. The module is 5.4 MB, sent compressed as 1.5 MB, and only encrypted accounts and the encryption settings load it.
 
 ## Consequences
 

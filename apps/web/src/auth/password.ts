@@ -19,6 +19,7 @@ export function openWorker() {
     name: "opaque",
   });
   let closed = false;
+  let exportKey: string | undefined;
   let cancel: (() => void) | undefined;
   const close = () => {
     closed = true;
@@ -37,14 +38,16 @@ export function openWorker() {
       worker.onmessage = ({ data }: MessageEvent<Reply>) => {
         window.clearTimeout(timeout);
         cancel = undefined;
-        if (data.kind === "message") resolve(data.value);
-        else if (data.kind === "invalid")
+        if (data.kind === "message") {
+          exportKey = data.exportKey;
+          resolve(data.value);
+        } else if (data.kind === "invalid")
           reject(new AuthError(401, messages.errors.INVALID_CREDENTIALS));
         else reject(new Error());
       };
       worker.postMessage(command);
     });
-  return { ask, close };
+  return { ask, close, exportKey: () => exportKey };
 }
 
 async function register(
@@ -72,6 +75,37 @@ async function register(
   } else if (finish.status !== 204) throw new Error();
 }
 
+let recent: { username: string; key: string } | undefined;
+
+/** The export key of a sign-in that just finished, once. */
+export function takeExportKey(username: string) {
+  const taken = recent;
+  recent = undefined;
+  return taken?.username.toLowerCase() === username.toLowerCase() ? taken.key : undefined;
+}
+
+function keepExportKey(username: string, key: string | undefined) {
+  if (!key) return;
+  const kept = { username, key };
+  recent = kept;
+  window.setTimeout(() => {
+    if (recent === kept) recent = undefined;
+  }, 60_000);
+}
+
+/** The export key of the account's password. The account signs in with it again. */
+export async function readExportKey(username: string, password: string) {
+  const { ask, close, exportKey } = openWorker();
+  try {
+    await login(ask, username, await ask({ kind: "login", password }));
+    const key = exportKey();
+    if (!key) throw new Error();
+    return key;
+  } finally {
+    close();
+  }
+}
+
 async function login(ask: Ask, username: string, credentialRequest: string) {
   const start = await request(authRoutes.opaqueLoginStart, { username, credentialRequest });
   const { login, credentialResponse } = opaqueLoginStartBodySchema.parse(await start.json()).data;
@@ -97,7 +131,7 @@ export async function authenticate(
   password: string,
   account?: Registration
 ): Promise<Challenge | undefined> {
-  const { ask, close } = openWorker();
+  const { ask, close, exportKey } = openWorker();
   let retained = false;
   try {
     const first = await ask({ kind: account ? "register" : "login", password });
@@ -106,6 +140,7 @@ export async function authenticate(
       return;
     }
     const result = await login(ask, username, first);
+    keepExportKey(username, exportKey());
     const { rekey } = result;
     let rotating = false;
     const rotate = rekey

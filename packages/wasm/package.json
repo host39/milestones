@@ -1,0 +1,22 @@
+{
+  "name": "@milestones/wasm",
+  "version": "0.0.0",
+  "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./ts/index.ts",
+    "./module.wasm": "./pkg/milestones_wasm_bg.wasm"
+  },
+  "imports": {
+    "#pkg/*": "./pkg/*"
+  },
+  "scripts": {
+    "build": "sh scripts/build.sh",
+    "type-check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  }
+}

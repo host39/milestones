@@ -96,6 +96,13 @@ export default {
       to: ["milestones-api", "milestones-database", "hyper", "reqwest", "sqlx", "tokio"],
     },
     {
+      name: "wasm-only-client",
+      severity: "error",
+      comment: "packages/wasm runs in the browser, on top of packages/client",
+      from: "milestones-wasm",
+      to: ["milestones-api", "milestones-database", "hyper", "reqwest", "sqlx", "tokio"],
+    },
+    {
       name: "logger-no-database",
       severity: "error",
       comment: "packages/logger must not depend on packages/database",

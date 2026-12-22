@@ -1,0 +1,41 @@
+# End-to-End Encryption
+
+An account can choose that the server stores nothing it can read. It is off by default and covers the whole account. The operator offers it with [`AUTH_VAULT`](./env.md). [ADR-006](./adr/006-end-to-end-encryption.md) explains the design.
+
+## Turn It On
+
+1. Sign in, open **Settings**, then **Encryption**. Creating a key needs a recent sign-in.
+2. Choose your sign-in password or a separate passphrase. With the password, signing in also unlocks your data.
+3. Save the recovery key. It is shown once.
+
+**Losing every way to unlock loses the data.** Neither the operator nor Milestones can recover it. The same page adds passphrases and security keys, replaces the key and turns encryption off again. If it is interrupted, open it again to finish.
+
+Resetting a forgotten sign-in password does not unlock the data. Unlock with another way, then add the new password.
+
+## What the Server Still Sees
+
+Your name and username, how many records of which kind you have, their sizes, when they change, and who you share with. Questions to the assistant pass through the server to the AI provider, and both can read them with the summary that is sent along.
+
+The server also delivers the app. Whoever controls it could deliver a changed one, so encryption protects against a stolen database, disk or backup and a curious operator, not against an operator who attacks you.
+
+## What Doesn’t Work
+
+| Feature | Why |
+| --- | --- |
+| Server backups | The server cannot read the data. Turn encryption off to download one. A copy of the database still holds the sealed records. |
+| Connected AI apps (MCP) | They read through the server. |
+| Notifications | The server cannot see who is mentioned. |
+| The link with Taskies on the server | Both apps would need the same key. |
+| The Android app | It cannot unlock data yet. Use the browser. |
+| Sharing with people who don’t use encryption | They have no key. |
+
+## Share Encrypted Projects and Goals
+
+Both people need encryption. The app shows a code for the other person’s key. Compare it over a call or in person: a matching code proves that the server did not swap the key. The project then has a key of its own, which only its members have. Removing someone replaces that key, but they may have kept what they already read.
+
+- Everybody in the project sees all of the owner’s labels.
+- Viewers and editors are limited by the server. It cannot see what an editor writes, so someone with a changed app could rename the project or write in another member’s name.
+
+## Devices
+
+**Stay Unlocked in This Browser** keeps the key across reloads, in a form that a page cannot read out but this browser can use. Leave it off on a computer that others use. Signing out removes the key and the records that the browser kept.

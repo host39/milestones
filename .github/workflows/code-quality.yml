@@ -39,11 +39,58 @@ jobs:
           bash scripts/test-ci-scope.sh
           bash scripts/ci-scope.sh "$EVENT" "$BASE" >> "$GITHUB_OUTPUT"
 
+  # The web app imports it, so its type check, build and browser flows wait for this job.
+  wasm:
+    name: Engine for the browser
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.web == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Require a successful scope check
+        if: needs.scope.result != 'success'
+        run: exit 1
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update --target wasm32-unknown-unknown
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: wasm
+
+      - name: Read the wasm-bindgen version
+        id: bindgen
+        run: echo "version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Install wasm-bindgen CLI
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: wasm-bindgen-cli@${{ steps.bindgen.outputs.version }}
+
+      - name: Build the engine
+        run: sh packages/wasm/scripts/build.sh
+
+      - name: Keep the engine for the other jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm
+          path: packages/wasm/pkg
+          if-no-files-found: error
+          retention-days: 1
+
   # Cheap checks on the smallest runner (1 vCPU, no Docker, no Rust), so they fail fast.
   # Always runs: the third-party egress check reads Rust and web sources alike.
   lint:
     name: Lint and web
-    needs: scope
+    needs: [scope, wasm]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-slim
     timeout-minutes: 10
@@ -88,6 +135,13 @@ jobs:
         if: needs.scope.outputs.markdown == 'true'
         run: pnpm check:markdown
 
+      - name: Get the engine of encrypted accounts
+        if: needs.scope.outputs.web == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wasm
+          path: packages/wasm/pkg
+
       - name: Type check
         if: needs.scope.outputs.web == 'true'
         run: pnpm type-check
@@ -103,7 +157,7 @@ jobs:
   # Chromium uses two workers on this runner.
   browser:
     name: Browser flows
-    needs: scope
+    needs: [scope, wasm]
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.web == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -128,6 +182,12 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Get the engine of encrypted accounts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wasm
+          path: packages/wasm/pkg
 
       - name: Build web
         run: pnpm --filter @milestones/web build
@@ -181,7 +241,7 @@ jobs:
 
       # rustup ships with the runner, so no third-party action sets up Rust.
       - name: Setup Rust
-        run: rustup toolchain install stable --profile minimal --no-self-update --component clippy,rustfmt
+        run: rustup toolchain install stable --profile minimal --no-self-update --component clippy,rustfmt --target wasm32-unknown-unknown
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -214,6 +274,9 @@ jobs:
         run: |
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
           cargo clippy -p milestones-api --all-targets --no-default-features --locked -- -D warnings
+
+      - name: Check the engine for the browser
+        run: cargo check -p milestones-wasm --target wasm32-unknown-unknown --locked
 
       - name: Check Rust import paths
         run: bash scripts/lint-rust-imports.sh

@@ -1,8 +1,9 @@
-import { REQUEST_ID_HEADER } from "@milestones/contracts";
+import { errorResponseSchema, REQUEST_ID_HEADER } from "@milestones/contracts";
 
 export type BrowserOptions = {
   method?: "POST" | "PATCH" | "PUT" | "DELETE";
-  body?: object;
+  /** A text is JSON already. */
+  body?: object | string;
   ifMatch?: string;
   fieldRevision?: string;
   signal?: AbortSignal;
@@ -10,7 +11,42 @@ export type BrowserOptions = {
   timeoutMs?: number;
 };
 
-export function browserFetch(
+/** Answers in place of the server, or leaves the request to it with `undefined`. */
+export type Device = (path: string, options: BrowserOptions) => Promise<Response> | undefined;
+
+let device: Device | undefined;
+let refused: (() => void) | undefined;
+
+/** Lets an unlocked encrypted account answer its own planning requests. */
+export function answerWith(next: Device | undefined) {
+  device = next;
+}
+
+/** Whether the planning data of this account is encrypted. */
+export function isEncrypted() {
+  return device !== undefined;
+}
+
+/** Calls `listener` when the server says that only a device with the key can read the account. */
+export function onEncrypted(listener: (() => void) | undefined) {
+  refused = listener;
+}
+
+export async function browserFetch(path: string, options: BrowserOptions = {}) {
+  const answer = device?.(path, options);
+  if (answer) return answer;
+  const response = await serverFetch(path, options);
+  if (response.status === 409 && refused && !device) {
+    const body: unknown = await response
+      .clone()
+      .json()
+      .catch(() => null);
+    if (errorResponseSchema.safeParse(body).data?.code === "ACCOUNT_ENCRYPTED") refused?.();
+  }
+  return response;
+}
+
+export function serverFetch(
   path: string,
   { method, body, ifMatch, fieldRevision, signal, owner, timeoutMs = 20000 }: BrowserOptions = {}
 ) {
@@ -28,7 +64,7 @@ export function browserFetch(
   return fetch(`/web/api${path}`, {
     method: requestMethod,
     headers,
-    body: upload ? body : JSON.stringify(body),
+    body: upload || typeof body === "string" ? body : JSON.stringify(body),
     cache: "no-store",
     credentials: "same-origin",
     mode: "same-origin",
