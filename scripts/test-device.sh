@@ -8,7 +8,7 @@ set -euo pipefail
 skip=(
   administrator_reset signs_in_and_revokes rejects_malformed_requests
   attachments:: backups:: browser:: jobs:: mcp:: oauth:: providers:: stream::
-  assignees:: comments:: notifications:: sharing:: status_updates::
+  assignees:: comments:: notifications:: sealed:: sharing:: status_updates::
   changes::changes_only_expose_the_callers_committed_edits
   fields::scheduled_cycles_are_scoped_and_idempotent
   progress::records_the_first_owner_scoped_progress_observation

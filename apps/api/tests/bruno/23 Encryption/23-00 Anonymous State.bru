@@ -1,0 +1,28 @@
+meta {
+  name: 23-00 Anonymous State
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/sealed
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-encryption-state
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-encryption-state
+}
+
+docs {
+  **Endpoint:** GET /api/v1/sealed
+
+  **This test verifies:** The route needs a signed-in account.
+}

@@ -31,6 +31,7 @@ import type { DependencyDto } from "@contracts/generated/DependencyDto";
 import type { DependencyEndpoint } from "@contracts/generated/DependencyEndpoint";
 import type { DependencyPath } from "@contracts/generated/DependencyPath";
 import type { DependencyRequest } from "@contracts/generated/DependencyRequest";
+import type { EncryptionDto } from "@contracts/generated/EncryptionDto";
 import type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 import type { ExportRequest } from "@contracts/generated/ExportRequest";
 import type { FieldDto } from "@contracts/generated/FieldDto";
@@ -132,6 +133,7 @@ export type { DependencyKind } from "@contracts/generated/DependencyKind";
 export type { DependencyPath } from "@contracts/generated/DependencyPath";
 export type { DependencyRequest } from "@contracts/generated/DependencyRequest";
 export type { DetailsResponse } from "@contracts/generated/DetailsResponse";
+export type { EncryptionDto } from "@contracts/generated/EncryptionDto";
 export type { ErrorResponse } from "@contracts/generated/ErrorResponse";
 export type { ExportRequest } from "@contracts/generated/ExportRequest";
 export type { FieldDto } from "@contracts/generated/FieldDto";
@@ -388,6 +390,11 @@ const record = {
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
 };
+
+export const encryptionSchema = z.strictObject({
+  available: z.boolean(),
+  encrypted: z.boolean(),
+}) satisfies z.ZodType<EncryptionDto>;
 
 export const mcpSettingsSchema = z.strictObject({
   enabled: z.boolean(),

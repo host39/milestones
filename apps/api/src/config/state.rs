@@ -16,6 +16,7 @@ pub struct AppState {
     pub attachments: Option<Arc<crate::LocalAttachments>>,
     pub config: Arc<AppConfig>,
     pub db: DbPool,
+    pub(crate) encryption: Arc<crate::sealed::Encryption>,
     pub jobs: PgJobRepository,
     pub(crate) provider_slots: Arc<tokio::sync::Semaphore>,
     pub(crate) mcp: Arc<crate::routes::mcp::Mcp>,

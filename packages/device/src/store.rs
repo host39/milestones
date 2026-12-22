@@ -5,14 +5,14 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::Offset;
 use milestones_core::{
-    Attachment, Dependency, DomainError, DomainResult, Edit, Goal, Label, LabelAssignment,
-    PaginatedResult, PaginationOptions, Record, StatusUpdate, stale,
+    Dependency, DomainError, DomainResult, Edit, Goal, Label, LabelAssignment, PaginatedResult,
+    PaginationOptions, Record, StatusUpdate, stale,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
-use crate::rows::{Comment, Event, FieldRow, ProjectRow, ViewRow, WorkRow};
+use crate::rows::{AttachmentRow, Chat, Comment, Event, FieldRow, ProjectRow, ViewRow, WorkRow};
 use crate::search::Index;
 use crate::table::Table;
 
@@ -34,6 +34,8 @@ macro_rules! tables {
             /// Accounts by username in lower case.
             pub people: BTreeMap<String, Uuid>,
             pub index: Index,
+            /// Keys of uploaded files whose attachments do not exist yet.
+            pub files: BTreeMap<Uuid, String>,
         }
 
         impl Data {
@@ -93,10 +95,11 @@ tables! {
     labels: Label = "label",
     assignments: LabelAssignment = "label_assignment",
     dependencies: Dependency = "dependency",
-    attachments: Attachment = "attachment",
+    attachments: AttachmentRow = "attachment",
     comments: Comment = "comment",
     updates: StatusUpdate = "status_update",
     events: Event = "activity",
+    chats: Chat = "chat",
 }
 
 fn write_row(row: &impl Serialize) -> DomainResult<Vec<u8>> {
@@ -126,7 +129,7 @@ pub struct Store(Arc<Mutex<Data>>);
 
 impl Store {
     // A write that panicked was not committed: the next one starts by undoing it.
-    fn lock(&self) -> MutexGuard<'_, Data> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Data> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

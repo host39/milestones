@@ -4,6 +4,7 @@ mod limit;
 pub(crate) mod oauth;
 pub(crate) mod settings;
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -30,6 +31,7 @@ use uuid::Uuid;
 use crate::config::AppState;
 use crate::routes::mcp::limit::Limiter;
 use crate::routes::private;
+use crate::sealed::Encryption;
 use crate::storage::backups::Exporter;
 
 const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
@@ -41,14 +43,16 @@ const TURNED_OFF: i32 = -32001;
 
 pub(crate) struct Mcp {
     access: McpService,
+    encryption: Arc<Encryption>,
     services: Services,
     limiter: Limiter,
 }
 
 impl Mcp {
-    pub fn new(access: McpService, services: Services) -> Self {
+    pub fn new(access: McpService, encryption: Arc<Encryption>, services: Services) -> Self {
         Self {
             access,
+            encryption,
             services,
             limiter: Limiter::default(),
         }
@@ -238,6 +242,10 @@ async fn records(
     method: &str,
     params: &Value,
 ) -> Result<Value, RpcError> {
+    mcp.encryption
+        .require_plaintext(caller.user_id)
+        .await
+        .map_err(|error| RpcError(TURNED_OFF, explain(&error.into())))?;
     let grant = mcp
         .access
         .grant(caller.user_id)

@@ -9,7 +9,7 @@ use rsauth::testing::Fakes;
 use rsauth::{AuthConfig, AuthMethod, ForwardConfig};
 use serde_json::json;
 
-use crate::browser::{OWNER, PROFILE, browser_with, empty, post, session};
+use crate::browser::{OWNER, PROFILE, browser_with, empty, post, session, unreachable};
 use crate::{request, send, unauthorized};
 
 const SESSION: &str = "/web/api/auth/forward/session";
@@ -36,6 +36,7 @@ async fn forward_sign_in_is_browser_only_and_binds_setup_to_the_cookie_account()
     .build()
     .expect("forward config");
     let router = browser_with(
+        unreachable(),
         AuthConfig::builder()
             .methods(vec![AuthMethod::Forward])
             .forward(config)

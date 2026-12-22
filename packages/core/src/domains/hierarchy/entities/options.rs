@@ -51,7 +51,7 @@ impl FieldOption {
         Ok(option)
     }
 
-    pub(crate) fn validate(&self) -> DomainResult<()> {
+    pub fn validate(&self) -> DomainResult<()> {
         let name = self.name.as_str();
         if name.trim() != name
             || name.is_empty()

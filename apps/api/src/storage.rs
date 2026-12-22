@@ -165,7 +165,12 @@ impl LocalAttachments {
             .await
     }
 
-    async fn read_file(&self, owner: Uuid, file_id: Uuid, size: u64) -> DomainResult<File> {
+    pub(crate) async fn read_file(
+        &self,
+        owner: Uuid,
+        file_id: Uuid,
+        size: u64,
+    ) -> DomainResult<File> {
         let name = format!("{owner}.{file_id}");
         let directory = self.directory.clone();
         blocking(move || {
@@ -203,6 +208,7 @@ impl LocalAttachments {
             .expect("chunk registry")
             .retain(|_, s| !s.expired());
         let guard = Arc::new(self.reconciliation.clone().lock_owned().await);
+        self.repository.retire_unused_files().await?;
         let retired = self.repository.retired_files(self.identity).await?;
         if !retired.is_empty() {
             let directory = self.directory.clone();

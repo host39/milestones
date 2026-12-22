@@ -10,6 +10,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::owner::OwnerWrite;
+use crate::repositories::sealed::IS_ENCRYPTED;
 
 // Someone in both a project and its goal has the higher of the two roles.
 macro_rules! highest_first {
@@ -211,6 +212,17 @@ impl ShareRepository for PgShareRepository {
     }
 
     async fn invite(&self, owner: Uuid, target: Shared, member: &NewMember) -> DomainResult<bool> {
+        let encrypted: bool = sqlx::query_scalar(IS_ENCRYPTED)
+            .bind(member.account)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed)?;
+        if encrypted {
+            return Err(DomainError::business_rule(
+                "This person's account is encrypted. Turn on encryption to share with them.",
+                "MEMBER_ENCRYPTED",
+            ));
+        }
         let result = sqlx::query(INVITE)
             .bind(owner)
             .bind(target.id())

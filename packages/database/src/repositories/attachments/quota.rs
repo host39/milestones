@@ -8,6 +8,13 @@ fn failed(error: impl Into<milestones_core::BoxError>) -> DomainError {
     DomainError::internal("database.attachments.quota.failed", error)
 }
 
+pub(crate) fn exceeded() -> DomainError {
+    DomainError::business_rule(
+        "This upload would exceed your attachment storage limit.",
+        ATTACHMENT_QUOTA_EXCEEDED,
+    )
+}
+
 /// Called immediately after begin_write, before graph, project or file locks.
 /// Only growth needs admission. Concurrent tombstoning can only free space.
 pub(crate) trait AttachmentQuota {
@@ -71,10 +78,7 @@ impl AttachmentQuota for Transaction<'_, Postgres> {
         .map_err(failed)?;
         let used = u64::try_from(used).map_err(failed)?;
         if used.checked_add(growth).is_none_or(|total| total > limit) {
-            return Err(DomainError::business_rule(
-                "This upload would exceed your attachment storage limit.",
-                ATTACHMENT_QUOTA_EXCEEDED,
-            ));
+            return Err(exceeded());
         }
         Ok(())
     }

@@ -1,3 +1,13 @@
+DROP TRIGGER refuse_plaintext ON backup_exports;
+DROP TRIGGER refuse_plaintext ON assistant_replies;
+DROP TRIGGER refuse_plaintext ON records;
+DROP FUNCTION refuse_plaintext();
+DROP TABLE sealed_records;
+DROP TABLE sealed_files;
+DROP VIEW sealed_access;
+DROP TABLE sealed_members;
+DROP TABLE sealed_spaces;
+DROP TABLE sealed_accounts;
 DROP TABLE mcp_actions;
 DROP TABLE mcp_settings;
 DROP TABLE assistant_replies;

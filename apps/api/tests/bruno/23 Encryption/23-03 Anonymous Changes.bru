@@ -1,0 +1,32 @@
+meta {
+  name: 23-03 Anonymous Changes
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/api/v1/sealed/changes
+  body: json
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-encryption-changes
+}
+
+body:json {
+  {}
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-encryption-changes
+}
+
+docs {
+  **Endpoint:** POST /api/v1/sealed/changes
+
+  **This test verifies:** The route needs a signed-in account.
+}

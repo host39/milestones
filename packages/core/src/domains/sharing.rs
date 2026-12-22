@@ -343,20 +343,20 @@ impl SharingService {
     }
 }
 
-fn grantable(role: Role) -> DomainResult<()> {
+pub(crate) fn grantable(role: Role) -> DomainResult<()> {
     if role == Role::Owner {
         return Err(DomainError::validation("Choose editor or viewer.").with_field("role"));
     }
     Ok(())
 }
 
-fn found(changed: bool, account: Uuid) -> DomainResult<()> {
+pub(crate) fn found(changed: bool, account: Uuid) -> DomainResult<()> {
     changed
         .then_some(())
         .ok_or_else(|| DomainError::not_found("Member", account.to_string()))
 }
 
-fn open(changed: bool, invitation: Uuid) -> DomainResult<()> {
+pub(crate) fn open(changed: bool, invitation: Uuid) -> DomainResult<()> {
     changed
         .then_some(())
         .ok_or_else(|| DomainError::not_found("Invitation", invitation.to_string()))

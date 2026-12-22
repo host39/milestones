@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use milestones_core::{
-    ActivitySource, AppLinks, DomainResult, Edit, FieldOption, FieldValue, Iteration,
+    ActivitySource, AppLinks, Attachment, DomainResult, Edit, FieldOption, FieldValue, Iteration,
     IterationSchedule, ProjectField, ProjectHeader, ProjectView, Record, WipLimit, WorkHeader,
     WorkParent,
 };
@@ -53,6 +53,24 @@ pub struct FieldRow {
 pub struct ViewRow {
     pub view: ProjectView,
     pub limits: Vec<WipLimit>,
+}
+
+/// Each file has a key of its own, which travels with the name of the file. Sharing the project or
+/// replacing the key of the account leaves the file as it is.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct AttachmentRow {
+    pub item: Attachment,
+    /// `None` until the file was encrypted, which happens while encryption is turned on.
+    pub key: Option<String>,
+}
+
+/// A question to the assistant and its answer.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Chat {
+    pub id: Uuid,
+    pub created_at: Timestamp,
+    pub prompt: String,
+    pub reply: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -117,6 +135,16 @@ impl WorkRow {
             Some(FieldValue::Date(date)) => Some(*date),
             _ => None,
         }
+    }
+}
+
+impl AttachmentRow {
+    pub fn record(&self) -> &Record {
+        self.item.record()
+    }
+
+    pub fn delete(&mut self, edit: Edit) -> DomainResult<()> {
+        self.item.delete(edit)
     }
 }
 

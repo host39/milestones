@@ -11,6 +11,7 @@ use serde_json::json;
 
 use crate::browser::{
     LOGOUT, PROFILE, PROJECTS, SITE, browser_with, empty, post, register, session, submit,
+    unreachable,
 };
 use crate::{read, request};
 
@@ -40,7 +41,7 @@ async fn app() -> (Router, String, Fakes) {
         TOKEN,
         FakeVerifier::openid("different-subject", Some("root"), None, NONCE),
     );
-    let router = browser_with(config, &fakes).await;
+    let router = browser_with(unreachable(), config, &fakes).await;
     (router, setup.expose().to_owned(), fakes)
 }
 

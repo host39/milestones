@@ -1,0 +1,32 @@
+meta {
+  name: 23-06 Anonymous File Upload
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{baseUrl}}/api/v1/sealed/spaces/018d0000-0000-7000-8000-000000000001/files
+  body: json
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-encryption-file-upload
+}
+
+body:json {
+  {}
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-encryption-file-upload
+}
+
+docs {
+  **Endpoint:** POST /api/v1/sealed/spaces/{spaceId}/files
+
+  **This test verifies:** The route needs a signed-in account.
+}

@@ -30,6 +30,7 @@ pub mod progress;
 pub mod project;
 pub mod project_field;
 pub mod provider;
+pub mod sealed;
 pub mod search;
 pub mod sharing;
 pub mod status_update;
@@ -80,6 +81,7 @@ pub use crate::provider::{
     ProviderGoalChatRequest, ProviderProjectChatRequest, ProviderTaskChatRequest,
     ProviderViewChatRequest, SaveAssistantReply,
 };
+pub use crate::sealed::EncryptionDto;
 pub use crate::search::SearchHitDto;
 pub use crate::sharing::{
     InvitationDto, InviteMemberRequest, MemberDto, MemberRoleRequest, RoleDto, SetAssigneesRequest,

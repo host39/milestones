@@ -1,0 +1,613 @@
+//! Encrypted records in their spaces. What an account may do is decided in `SealedService`.
+
+use async_trait::async_trait;
+use milestones_core::domains::sealed::{
+    Sealed, SealedChange, SealedFile, SealedRecord, SealedRepository, Space, SpaceInvitation,
+    SpaceMember, SpaceScope,
+};
+use milestones_core::{DomainError, DomainResult, NewMember, Role};
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::repositories::attachments::exceeded;
+
+mod convert;
+
+pub use convert::{Conversion, PgConversionRepository, SealedInput, Tables};
+
+pub(super) const IS_ENCRYPTED: &str =
+    "SELECT EXISTS (SELECT FROM sealed_accounts WHERE owner_id = $1)";
+
+// Someone in both a project and its goal has the higher of the two roles.
+const SPACES: &str = "SELECT DISTINCT ON (s.id) s.seq, s.id, s.owner_id, s.record_id, s.goal_id,
+       s.kind, a.role
+     FROM sealed_access a JOIN sealed_spaces s ON s.id = a.space_id
+     WHERE a.account_id = $1
+     ORDER BY s.id, array_position(ARRAY['owner', 'editor', 'viewer'], a.role)";
+
+const MEMBERS: &str = "SELECT space_id, account_id, role,
+       CASE WHEN accepted_at IS NULL THEN invited_as END AS invited_as
+     FROM sealed_members WHERE space_id = ANY($1) ORDER BY created_at, account_id";
+
+const INVITATIONS: &str = "SELECT s.seq, s.id, s.owner_id, s.record_id, s.goal_id, s.kind, m.role
+     FROM sealed_members m JOIN sealed_spaces s ON s.id = m.space_id
+     WHERE m.account_id = $1 AND m.accepted_at IS NULL ORDER BY m.created_at, s.id";
+
+const TITLES: &str = "SELECT r.space_id, r.version, r.seq, r.id, r.file_id, r.kind, r.kid, r.sealed
+     FROM sealed_records r JOIN sealed_spaces s ON s.id = r.space_id
+     WHERE r.space_id = ANY($1) AND r.kind = s.kind AND r.id = s.record_id
+       AND r.sealed IS NOT NULL";
+
+const RECORDS: &str = "SELECT space_id, version, seq, id, file_id, kind, kid, sealed
+     FROM sealed_records WHERE space_id = $1 AND seq > $2 ORDER BY seq LIMIT $3";
+
+const LOCK_SPACES: &str = "SELECT id FROM sealed_spaces WHERE id = ANY($1) ORDER BY id FOR UPDATE";
+
+macro_rules! changes {
+    () => {
+        "unnest($1::uuid[], $2::text[], $3::uuid[], $4::bigint[], $5::text[], $6::text[],
+           $7::uuid[]) WITH ORDINALITY
+         AS c(space_id, kind, id, version, kid, sealed, file_id, position)"
+    };
+}
+
+const STALE: &str = concat!(
+    "SELECT EXISTS (SELECT FROM ",
+    changes!(),
+    " LEFT JOIN sealed_records r ON r.space_id = c.space_id AND r.kind = c.kind AND r.id = c.id
+     WHERE c.version <> COALESCE(r.version, 0) + 1)"
+);
+
+const UNKNOWN_FILE: &str = concat!(
+    "SELECT EXISTS (SELECT FROM ",
+    changes!(),
+    " JOIN sealed_spaces s ON s.id = c.space_id
+     LEFT JOIN sealed_files f ON f.id = c.file_id AND f.owner_id = s.owner_id AND NOT f.plain
+     WHERE c.file_id IS NOT NULL AND f.id IS NULL)"
+);
+
+// Each record gets its own position, so a page can end anywhere.
+const WRITE: &str = concat!(
+    "INSERT INTO sealed_records (version, seq, space_id, id, file_id, kind, kid, sealed)
+     SELECT c.version, s.seq + row_number() OVER (PARTITION BY c.space_id ORDER BY c.position),
+       c.space_id, c.id, c.file_id, c.kind, c.kid, c.sealed
+     FROM ",
+    changes!(),
+    " JOIN sealed_spaces s ON s.id = c.space_id
+     ON CONFLICT (space_id, kind, id) DO UPDATE SET version = excluded.version, seq = excluded.seq,
+       file_id = excluded.file_id, kid = excluded.kid, sealed = excluded.sealed"
+);
+
+const ADVANCE: &str = "UPDATE sealed_spaces s SET seq = c.seq
+     FROM (SELECT space_id, max(seq) AS seq FROM sealed_records WHERE space_id = ANY($1)
+       GROUP BY space_id) c
+     WHERE s.id = c.space_id";
+
+// Everyone in a space follows its owner's cursor.
+const NOTIFY: &str = "INSERT INTO owner_changes (owner_id, revision)
+     SELECT DISTINCT owner_id, 1 FROM sealed_spaces WHERE id = ANY($1) ORDER BY owner_id
+     ON CONFLICT (owner_id) DO UPDATE SET revision = owner_changes.revision + 1";
+
+const NOTIFY_OWNER: &str = "INSERT INTO owner_changes (owner_id, revision) VALUES ($1, 1)
+     ON CONFLICT (owner_id) DO UPDATE SET revision = owner_changes.revision + 1";
+
+const SAVE_SPACE: &str = "INSERT INTO sealed_spaces (id, owner_id, record_id, goal_id, kind)
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT DO NOTHING";
+
+const MOVE_SPACE: &str = "UPDATE sealed_spaces SET goal_id = $4
+     WHERE id = $1 AND owner_id = $2 AND record_id = $3 AND kind = $5";
+
+const DELETE_SPACE: &str = "DELETE FROM sealed_spaces s WHERE s.id = $1 AND s.owner_id = $2
+     AND s.kind <> 'account' AND NOT EXISTS (
+       SELECT FROM sealed_records r WHERE r.space_id = s.id AND r.sealed IS NOT NULL)";
+
+const INVITE: &str = "INSERT INTO sealed_members (space_id, account_id, role, invited_as)
+     VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING";
+
+const SET_ROLE: &str =
+    "UPDATE sealed_members SET role = $3 WHERE space_id = $1 AND account_id = $2";
+
+const REMOVE: &str = "DELETE FROM sealed_members WHERE space_id = $1 AND account_id = $2";
+
+const ACCEPT: &str = "UPDATE sealed_members m SET accepted_at = now() FROM sealed_spaces s
+     WHERE m.space_id = $1 AND m.account_id = $2 AND m.accepted_at IS NULL AND s.id = m.space_id
+     RETURNING s.owner_id";
+
+const DECLINE: &str = "DELETE FROM sealed_members m USING sealed_spaces s
+     WHERE m.space_id = $1 AND m.account_id = $2 AND m.accepted_at IS NULL AND s.id = m.space_id
+     RETURNING s.owner_id";
+
+const LOCK_FILES: &str = "SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))";
+
+const STORED: &str = "SELECT COALESCE(SUM(byte_size), 0)::bigint FROM sealed_files
+     WHERE owner_id = $1 AND plain = $2";
+
+const ADD_FILE: &str =
+    "INSERT INTO sealed_files (id, owner_id, byte_size, plain) VALUES ($1, $2, $3, $4)";
+
+const FILE: &str = "SELECT f.owner_id, f.byte_size FROM sealed_files f WHERE f.id = $2 AND EXISTS (
+       SELECT FROM sealed_records r JOIN sealed_access a ON a.space_id = r.space_id
+       WHERE r.file_id = f.id AND a.account_id = $1)";
+
+const RETIRE_FILES: &str = "WITH unused AS (
+       DELETE FROM sealed_files f WHERE f.created_at < now() - interval '1 day'
+         AND NOT EXISTS (SELECT FROM sealed_records r WHERE r.file_id = f.id)
+       RETURNING f.id, f.owner_id)
+     INSERT INTO retired_attachments (file_id, owner_id) SELECT id, owner_id FROM unused";
+
+fn failed(error: sqlx::Error) -> DomainError {
+    DomainError::internal("database.sealed.failed", error)
+}
+
+fn invalid(error: impl Into<milestones_core::BoxError>) -> DomainError {
+    DomainError::internal("database.sealed.row.invalid", error)
+}
+
+#[derive(sqlx::FromRow)]
+struct SpaceRow {
+    seq: i64,
+    id: Uuid,
+    owner_id: Uuid,
+    record_id: Option<Uuid>,
+    goal_id: Option<Uuid>,
+    kind: String,
+    role: String,
+}
+
+impl TryFrom<SpaceRow> for Space {
+    type Error = DomainError;
+
+    fn try_from(row: SpaceRow) -> DomainResult<Self> {
+        let scope = match (row.kind.as_str(), row.record_id) {
+            ("account", None) => SpaceScope::Account,
+            ("goal", Some(id)) => SpaceScope::Goal(id),
+            ("project", Some(id)) => SpaceScope::Project {
+                id,
+                goal: row.goal_id,
+            },
+            _ => return Err(invalid(row.kind)),
+        };
+        Ok(Self {
+            id: row.id,
+            owner: row.owner_id,
+            scope,
+            role: row.role.parse::<Role>().map_err(invalid)?,
+            seq: row.seq,
+        })
+    }
+}
+
+fn columns(scope: SpaceScope) -> (Option<Uuid>, Option<Uuid>, &'static str) {
+    match scope {
+        SpaceScope::Account => (None, None, "account"),
+        SpaceScope::Goal(id) => (Some(id), None, "goal"),
+        SpaceScope::Project { id, goal } => (Some(id), goal, "project"),
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct RecordRow {
+    space_id: Uuid,
+    version: i64,
+    seq: i64,
+    id: Uuid,
+    file_id: Option<Uuid>,
+    kind: String,
+    kid: Option<String>,
+    sealed: Option<String>,
+}
+
+impl TryFrom<RecordRow> for SealedRecord {
+    type Error = DomainError;
+
+    fn try_from(row: RecordRow) -> DomainResult<Self> {
+        Ok(Self {
+            kind: row.kind.parse().map_err(|kind: String| invalid(kind))?,
+            id: row.id,
+            version: row.version,
+            seq: row.seq,
+            content: row
+                .kid
+                .zip(row.sealed)
+                .map(|(kid, data)| Sealed { kid, data }),
+            file: row.file_id,
+        })
+    }
+}
+
+/// The changes as one array for each column.
+#[derive(Default)]
+struct Columns<'a> {
+    spaces: Vec<Uuid>,
+    kinds: Vec<&'static str>,
+    ids: Vec<Uuid>,
+    versions: Vec<i64>,
+    kids: Vec<Option<&'a str>>,
+    sealed: Vec<Option<&'a str>>,
+    files: Vec<Option<Uuid>>,
+}
+
+impl<'a> FromIterator<&'a SealedChange> for Columns<'a> {
+    fn from_iter<T: IntoIterator<Item = &'a SealedChange>>(changes: T) -> Self {
+        let mut columns = Self::default();
+        for change in changes {
+            let content = change.content.as_ref();
+            columns.spaces.push(change.space);
+            columns.kinds.push(change.kind.as_str());
+            columns.ids.push(change.id);
+            columns.versions.push(change.version);
+            columns.kids.push(content.map(|sealed| sealed.kid.as_str()));
+            columns
+                .sealed
+                .push(content.map(|sealed| sealed.data.as_str()));
+            columns
+                .files
+                .push(change.file.filter(|_| content.is_some()));
+        }
+        columns
+    }
+}
+
+macro_rules! bind {
+    ($query:expr, $columns:expr) => {
+        $query
+            .bind(&$columns.spaces)
+            .bind(&$columns.kinds)
+            .bind(&$columns.ids)
+            .bind(&$columns.versions)
+            .bind(&$columns.kids)
+            .bind(&$columns.sealed)
+            .bind(&$columns.files)
+    };
+}
+
+/// The caller holds the lock of every space. Reports whether it wrote anything.
+async fn write(tx: &mut Transaction<'_, Postgres>, columns: &Columns<'_>) -> DomainResult<bool> {
+    if bind!(sqlx::query_scalar::<_, bool>(STALE), columns)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(failed)?
+    {
+        return Ok(false);
+    }
+    if bind!(sqlx::query_scalar::<_, bool>(UNKNOWN_FILE), columns)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(failed)?
+    {
+        return Err(DomainError::business_rule(
+            "Upload the file again.",
+            "FILE_MISSING",
+        ));
+    }
+    bind!(sqlx::query(WRITE), columns)
+        .execute(&mut **tx)
+        .await
+        .map_err(failed)?;
+    for statement in [ADVANCE, NOTIFY] {
+        sqlx::query(statement)
+            .bind(&columns.spaces)
+            .execute(&mut **tx)
+            .await
+            .map_err(failed)?;
+    }
+    Ok(true)
+}
+
+async fn notify(tx: &mut Transaction<'_, Postgres>, owner: Uuid) -> DomainResult<()> {
+    sqlx::query(NOTIFY_OWNER)
+        .bind(owner)
+        .execute(&mut **tx)
+        .await
+        .map_err(failed)?;
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+pub struct PgSealedRepository {
+    pool: PgPool,
+    owner_max_bytes: Option<u64>,
+}
+
+impl PgSealedRepository {
+    pub fn new(pool: PgPool, owner_max_bytes: Option<u64>) -> Self {
+        Self {
+            pool,
+            owner_max_bytes,
+        }
+    }
+
+    /// Runs one statement on a space and moves its owner's cursor when it changed something.
+    async fn change_member(
+        &self,
+        space: &Space,
+        statement: &'static str,
+        account: Uuid,
+        values: &[&str],
+    ) -> DomainResult<bool> {
+        let mut tx = self.pool.begin().await.map_err(failed)?;
+        let mut query = sqlx::query(statement).bind(space.id).bind(account);
+        for value in values {
+            query = query.bind(*value);
+        }
+        let changed = query
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?
+            .rows_affected();
+        if changed == 0 {
+            return Ok(false);
+        }
+        notify(&mut tx, space.owner).await?;
+        tx.commit().await.map_err(failed)?;
+        Ok(true)
+    }
+
+    async fn answer(
+        &self,
+        statement: &'static str,
+        account: Uuid,
+        space: Uuid,
+    ) -> DomainResult<bool> {
+        let mut tx = self.pool.begin().await.map_err(failed)?;
+        let owner = sqlx::query_scalar::<_, Uuid>(statement)
+            .bind(space)
+            .bind(account)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failed)?;
+        let Some(owner) = owner else {
+            return Ok(false);
+        };
+        notify(&mut tx, owner).await?;
+        tx.commit().await.map_err(failed)?;
+        Ok(true)
+    }
+}
+
+#[async_trait]
+impl SealedRepository for PgSealedRepository {
+    async fn is_encrypted(&self, account: Uuid) -> DomainResult<bool> {
+        sqlx::query_scalar(IS_ENCRYPTED)
+            .bind(account)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed)
+    }
+
+    async fn spaces(&self, account: Uuid) -> DomainResult<Vec<Space>> {
+        sqlx::query_as::<_, SpaceRow>(SPACES)
+            .bind(account)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?
+            .into_iter()
+            .map(Space::try_from)
+            .collect()
+    }
+
+    async fn members(&self, spaces: &[Uuid]) -> DomainResult<Vec<SpaceMember>> {
+        sqlx::query_as::<_, (Uuid, Uuid, String, Option<String>)>(MEMBERS)
+            .bind(spaces)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?
+            .into_iter()
+            .map(|(space, account, role, invited_as)| {
+                Ok(SpaceMember {
+                    space,
+                    account,
+                    role: role.parse().map_err(|role: String| invalid(role))?,
+                    invited_as,
+                })
+            })
+            .collect()
+    }
+
+    async fn invitations(&self, account: Uuid) -> DomainResult<Vec<SpaceInvitation>> {
+        let spaces = sqlx::query_as::<_, SpaceRow>(INVITATIONS)
+            .bind(account)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?
+            .into_iter()
+            .map(Space::try_from)
+            .collect::<DomainResult<Vec<_>>>()?;
+        let ids: Vec<Uuid> = spaces.iter().map(|space| space.id).collect();
+        let mut titles = sqlx::query_as::<_, RecordRow>(TITLES)
+            .bind(&ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+        spaces
+            .into_iter()
+            .map(|space| {
+                let record = titles
+                    .iter()
+                    .position(|row| row.space_id == space.id)
+                    .map(|index| titles.swap_remove(index).try_into())
+                    .transpose()?;
+                Ok(SpaceInvitation { space, record })
+            })
+            .collect()
+    }
+
+    async fn records(
+        &self,
+        space: Uuid,
+        after: i64,
+        limit: u32,
+    ) -> DomainResult<Vec<SealedRecord>> {
+        sqlx::query_as::<_, RecordRow>(RECORDS)
+            .bind(space)
+            .bind(after)
+            .bind(i64::from(limit))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?
+            .into_iter()
+            .map(SealedRecord::try_from)
+            .collect()
+    }
+
+    async fn push(
+        &self,
+        account: Uuid,
+        spaces: &[Space],
+        changes: &[SealedChange],
+    ) -> DomainResult<bool> {
+        let columns: Columns<'_> = changes.iter().collect();
+        let ids: Vec<Uuid> = spaces.iter().map(|space| space.id).collect();
+        let mut tx = self.pool.begin().await.map_err(failed)?;
+        sqlx::query(LOCK_SPACES)
+            .bind(&ids)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        // The checks ran before the lock. Repeat them on what is true now.
+        let current = sqlx::query_as::<_, SpaceRow>(SPACES)
+            .bind(account)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(failed)?
+            .into_iter()
+            .map(Space::try_from)
+            .collect::<DomainResult<Vec<_>>>()?;
+        let same = |space: &Space| {
+            current
+                .iter()
+                .any(|now| now.id == space.id && now.role == space.role)
+        };
+        if !spaces.iter().all(same) || !write(&mut tx, &columns).await? {
+            return Ok(false);
+        }
+        tx.commit().await.map_err(failed)?;
+        Ok(true)
+    }
+
+    async fn save_space(&self, owner: Uuid, id: Uuid, scope: SpaceScope) -> DomainResult<bool> {
+        let (record, goal, kind) = columns(scope);
+        let mut tx = self.pool.begin().await.map_err(failed)?;
+        let mut changed = 0;
+        for statement in [SAVE_SPACE, MOVE_SPACE] {
+            if changed == 0 {
+                changed = sqlx::query(statement)
+                    .bind(id)
+                    .bind(owner)
+                    .bind(record)
+                    .bind(goal)
+                    .bind(kind)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(failed)?
+                    .rows_affected();
+            }
+        }
+        if changed == 0 {
+            return Ok(false);
+        }
+        notify(&mut tx, owner).await?;
+        tx.commit().await.map_err(failed)?;
+        Ok(true)
+    }
+
+    async fn delete_space(&self, owner: Uuid, id: Uuid) -> DomainResult<bool> {
+        let mut tx = self.pool.begin().await.map_err(failed)?;
+        // A device that is writing to the space holds this lock.
+        sqlx::query(LOCK_SPACES)
+            .bind([id])
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        let deleted = sqlx::query(DELETE_SPACE)
+            .bind(id)
+            .bind(owner)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?
+            .rows_affected();
+        if deleted == 0 {
+            return Ok(false);
+        }
+        notify(&mut tx, owner).await?;
+        tx.commit().await.map_err(failed)?;
+        Ok(true)
+    }
+
+    async fn invite(&self, space: &Space, member: &NewMember) -> DomainResult<bool> {
+        self.change_member(
+            space,
+            INVITE,
+            member.account,
+            &[member.role.as_str(), &member.invited_as],
+        )
+        .await
+    }
+
+    async fn set_role(&self, space: &Space, account: Uuid, role: Role) -> DomainResult<bool> {
+        self.change_member(space, SET_ROLE, account, &[role.as_str()])
+            .await
+    }
+
+    async fn remove_member(&self, space: &Space, account: Uuid) -> DomainResult<bool> {
+        self.change_member(space, REMOVE, account, &[]).await
+    }
+
+    async fn accept(&self, account: Uuid, space: Uuid) -> DomainResult<bool> {
+        self.answer(ACCEPT, account, space).await
+    }
+
+    async fn decline(&self, account: Uuid, space: Uuid) -> DomainResult<bool> {
+        self.answer(DECLINE, account, space).await
+    }
+
+    async fn add_file(&self, id: Uuid, file: SealedFile, plain: bool) -> DomainResult<()> {
+        let mut tx = self.pool.begin().await.map_err(failed)?;
+        if let Some(limit) = self.owner_max_bytes {
+            sqlx::query(LOCK_FILES)
+                .bind(i32::from_be_bytes(*b"mquo"))
+                .bind(file.owner)
+                .execute(&mut *tx)
+                .await
+                .map_err(failed)?;
+            let stored: i64 = sqlx::query_scalar(STORED)
+                .bind(file.owner)
+                .bind(plain)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(failed)?;
+            if u64::try_from(stored.saturating_add(file.size)).map_err(invalid)? > limit {
+                return Err(exceeded());
+            }
+        }
+        sqlx::query(ADD_FILE)
+            .bind(id)
+            .bind(file.owner)
+            .bind(file.size)
+            .bind(plain)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        tx.commit().await.map_err(failed)
+    }
+
+    async fn file(&self, account: Uuid, id: Uuid) -> DomainResult<Option<SealedFile>> {
+        let row = sqlx::query_as::<_, (Uuid, i64)>(FILE)
+            .bind(account)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(row.map(|(owner, size)| SealedFile { owner, size }))
+    }
+}
+
+/// Hands files that no record names to the file store, which removes them.
+pub(super) async fn retire_files(pool: &PgPool) -> DomainResult<()> {
+    sqlx::query(RETIRE_FILES)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    Ok(())
+}

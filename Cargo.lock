@@ -598,6 +598,7 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.2",
  "curve25519-dalek-derive",
+ "digest 0.11.3",
  "fiat-crypto 0.3.0",
  "rustc_version",
  "subtle",
@@ -614,6 +615,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "data-encoding"
+version = "2.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "der"
@@ -698,6 +705,28 @@ name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
+
+[[package]]
+name = "ed25519"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a"
+dependencies = [
+ "signature",
+]
+
+[[package]]
+name = "ed25519-dalek"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
+dependencies = [
+ "curve25519-dalek 5.1.0",
+ "ed25519",
+ "sha2 0.11.3",
+ "subtle",
+ "zeroize",
+]
 
 [[package]]
 name = "either"
@@ -1814,6 +1843,7 @@ dependencies = [
  "serde_json",
  "ts-rs",
  "utoipa",
+ "uuid",
 ]
 
 [[package]]
@@ -2514,7 +2544,7 @@ dependencies = [
 [[package]]
 name = "rsauth"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=2cf12dc00de6491a731037f6212d16d6ee1523e8#2cf12dc00de6491a731037f6212d16d6ee1523e8"
+source = "git+https://github.com/atb00ker/rsauth?rev=d78d451cf807796c44a1da7caabfcf9ea456835b#d78d451cf807796c44a1da7caabfcf9ea456835b"
 dependencies = [
  "rsauth-axum",
  "rsauth-contracts",
@@ -2523,6 +2553,7 @@ dependencies = [
  "rsauth-oidc",
  "rsauth-opaque",
  "rsauth-postgres",
+ "rsauth-vault",
  "sqlx",
  "thiserror 2.0.21",
  "tracing",
@@ -2532,7 +2563,7 @@ dependencies = [
 [[package]]
 name = "rsauth-axum"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=2cf12dc00de6491a731037f6212d16d6ee1523e8#2cf12dc00de6491a731037f6212d16d6ee1523e8"
+source = "git+https://github.com/atb00ker/rsauth?rev=d78d451cf807796c44a1da7caabfcf9ea456835b#d78d451cf807796c44a1da7caabfcf9ea456835b"
 dependencies = [
  "axum",
  "rsauth-contracts",
@@ -2550,7 +2581,7 @@ dependencies = [
 [[package]]
 name = "rsauth-contracts"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=2cf12dc00de6491a731037f6212d16d6ee1523e8#2cf12dc00de6491a731037f6212d16d6ee1523e8"
+source = "git+https://github.com/atb00ker/rsauth?rev=d78d451cf807796c44a1da7caabfcf9ea456835b#d78d451cf807796c44a1da7caabfcf9ea456835b"
 dependencies = [
  "jiff 0.2.46",
  "rsauth-core",
@@ -2563,10 +2594,12 @@ dependencies = [
 [[package]]
 name = "rsauth-core"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=2cf12dc00de6491a731037f6212d16d6ee1523e8#2cf12dc00de6491a731037f6212d16d6ee1523e8"
+source = "git+https://github.com/atb00ker/rsauth?rev=d78d451cf807796c44a1da7caabfcf9ea456835b#d78d451cf807796c44a1da7caabfcf9ea456835b"
 dependencies = [
  "async-trait",
  "jiff 0.2.46",
+ "serde",
+ "serde_json",
  "subtle",
  "thiserror 2.0.21",
  "tracing",
@@ -2576,7 +2609,7 @@ dependencies = [
 [[package]]
 name = "rsauth-crypto"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=2cf12dc00de6491a731037f6212d16d6ee1523e8#2cf12dc00de6491a731037f6212d16d6ee1523e8"
+source = "git+https://github.com/atb00ker/rsauth?rev=d78d451cf807796c44a1da7caabfcf9ea456835b#d78d451cf807796c44a1da7caabfcf9ea456835b"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",
@@ -2590,7 +2623,7 @@ dependencies = [
 [[package]]
 name = "rsauth-https"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=2cf12dc00de6491a731037f6212d16d6ee1523e8#2cf12dc00de6491a731037f6212d16d6ee1523e8"
+source = "git+https://github.com/atb00ker/rsauth?rev=d78d451cf807796c44a1da7caabfcf9ea456835b#d78d451cf807796c44a1da7caabfcf9ea456835b"
 dependencies = [
  "async-trait",
  "http-body-util",
@@ -2607,7 +2640,7 @@ dependencies = [
 [[package]]
 name = "rsauth-oidc"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=2cf12dc00de6491a731037f6212d16d6ee1523e8#2cf12dc00de6491a731037f6212d16d6ee1523e8"
+source = "git+https://github.com/atb00ker/rsauth?rev=d78d451cf807796c44a1da7caabfcf9ea456835b#d78d451cf807796c44a1da7caabfcf9ea456835b"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2623,7 +2656,7 @@ dependencies = [
 [[package]]
 name = "rsauth-opaque"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=2cf12dc00de6491a731037f6212d16d6ee1523e8#2cf12dc00de6491a731037f6212d16d6ee1523e8"
+source = "git+https://github.com/atb00ker/rsauth?rev=d78d451cf807796c44a1da7caabfcf9ea456835b#d78d451cf807796c44a1da7caabfcf9ea456835b"
 dependencies = [
  "argon2",
  "opaque-ke",
@@ -2637,7 +2670,7 @@ dependencies = [
 [[package]]
 name = "rsauth-postgres"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=2cf12dc00de6491a731037f6212d16d6ee1523e8#2cf12dc00de6491a731037f6212d16d6ee1523e8"
+source = "git+https://github.com/atb00ker/rsauth?rev=d78d451cf807796c44a1da7caabfcf9ea456835b#d78d451cf807796c44a1da7caabfcf9ea456835b"
 dependencies = [
  "async-trait",
  "jiff 0.2.46",
@@ -2647,6 +2680,28 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "rsauth-vault"
+version = "0.1.0"
+source = "git+https://github.com/atb00ker/rsauth?rev=d78d451cf807796c44a1da7caabfcf9ea456835b#d78d451cf807796c44a1da7caabfcf9ea456835b"
+dependencies = [
+ "argon2",
+ "chacha20poly1305",
+ "data-encoding",
+ "ed25519-dalek",
+ "getrandom 0.4.4",
+ "hkdf 0.13.0",
+ "hmac 0.13.0",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "subtle",
+ "thiserror 2.0.21",
+ "unicode-normalization",
+ "x-wing",
+ "zeroize",
 ]
 
 [[package]]
@@ -3068,6 +3123,12 @@ dependencies = [
  "errno",
  "libc",
 ]
+
+[[package]]
+name = "signature"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
 
 [[package]]
 name = "simd-adler32"
@@ -4201,6 +4262,7 @@ version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 dependencies = [
+ "serde",
  "zeroize_derive",
 ]
 

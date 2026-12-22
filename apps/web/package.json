@@ -17,7 +17,7 @@
     "@fontsource-variable/inter": "^5.3.2",
     "@fontsource-variable/outfit": "^5.3.1",
     "@milestones/contracts": "workspace:*",
-    "@rsauth/contracts": "github:atb00ker/rsauth#2cf12dc00de6491a731037f6212d16d6ee1523e8&path:packages/contracts",
+    "@rsauth/contracts": "github:atb00ker/rsauth#d78d451cf807796c44a1da7caabfcf9ea456835b&path:packages/contracts",
     "@serenity-kit/opaque": "1.1.0",
     "@tailwindcss/postcss": "^4.3.5",
     "lucide-react": "^1.93.0",
