@@ -97,12 +97,24 @@ impl FromStr for WebOrigin {
     }
 }
 
+/// Browsers that send fetch metadata must report a same-origin request.
+pub(crate) fn from_same_origin(headers: &HeaderMap) -> bool {
+    !headers.contains_key("sec-fetch-site")
+        || headers.get_all("sec-fetch-site").iter().eq(["same-origin"])
+}
+
 impl WebOrigin {
+    pub(crate) fn value(&self) -> &HeaderValue {
+        &self.0
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        self.0.to_str().expect("parsed from text")
+    }
+
     fn accepts(&self, request: &Request) -> bool {
         let headers = request.headers();
-        if headers.contains_key("sec-fetch-site")
-            && !headers.get_all("sec-fetch-site").iter().eq(["same-origin"])
-        {
+        if !from_same_origin(headers) {
             return false;
         }
         let read = matches!(*request.method(), Method::GET | Method::HEAD);
@@ -228,7 +240,7 @@ async fn dispatch(auth: &BrowserAuth, mut request: Request, next: Next) -> Respo
     }
 }
 
-fn forward_cookie(headers: &mut HeaderMap) -> Result<(), AuthError> {
+pub(crate) fn forward_cookie(headers: &mut HeaderMap) -> Result<(), AuthError> {
     let mut session = None;
     for header in headers.get_all(COOKIE) {
         for pair in header

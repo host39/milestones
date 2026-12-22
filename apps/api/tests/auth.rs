@@ -28,6 +28,8 @@ mod labels;
 mod links;
 #[path = "auth/mcp.rs"]
 mod mcp;
+#[path = "auth/oauth.rs"]
+mod oauth;
 #[path = "auth/ordering.rs"]
 mod ordering;
 #[path = "auth/progress.rs"]

@@ -1,6 +1,7 @@
 //! Stateless MCP over Streamable HTTP for personal access tokens.
 
 mod limit;
+pub(crate) mod oauth;
 pub(crate) mod settings;
 
 use std::time::Instant;
