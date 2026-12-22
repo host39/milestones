@@ -9,7 +9,7 @@
 //! | `Domain` | 400 |
 //! | `Forbidden` | 403 |
 //! | `EntityNotFound` | 404 |
-//! | `BusinessRule` | 412 for stale revisions, otherwise 422 |
+//! | `BusinessRule` | 412 for stale revisions, 429 for too many invitations, otherwise 422 |
 //! | `Internal` | 500 (generic message, operational key in logs) |
 
 use axum::Json;
@@ -17,6 +17,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use milestones_contracts::ErrorResponse;
 use milestones_core::DomainError;
+use milestones_core::domains::sharing::limit::INVITE_LIMITED;
 
 use crate::auth::AuthRejection;
 use crate::request_id;
@@ -70,6 +71,16 @@ pub async fn not_found() -> Response {
     .into_response()
 }
 
+/// Fallback for a known route called with a method it does not have.
+pub async fn method_not_allowed() -> Response {
+    HttpError::Status {
+        status: StatusCode::METHOD_NOT_ALLOWED,
+        message: "Method not allowed",
+        code: "METHOD_NOT_ALLOWED",
+    }
+    .into_response()
+}
+
 pub fn status_code(error: &DomainError) -> StatusCode {
     match error {
         DomainError::Forbidden { .. } => StatusCode::FORBIDDEN,
@@ -77,6 +88,9 @@ pub fn status_code(error: &DomainError) -> StatusCode {
         DomainError::Validation { .. } | DomainError::Domain { .. } => StatusCode::BAD_REQUEST,
         DomainError::BusinessRule { rule_code, .. } if rule_code == "STALE_REVISION" => {
             StatusCode::PRECONDITION_FAILED
+        }
+        DomainError::BusinessRule { rule_code, .. } if rule_code == INVITE_LIMITED => {
+            StatusCode::TOO_MANY_REQUESTS
         }
         DomainError::BusinessRule { .. } => StatusCode::UNPROCESSABLE_ENTITY,
         DomainError::Internal { .. } => StatusCode::INTERNAL_SERVER_ERROR,

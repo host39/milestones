@@ -78,6 +78,26 @@ async fn tag(client: &Client<'_>, path: &str) -> String {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn an_owner_cannot_try_out_many_accounts(pool: DbPool) {
+    let (router, user, _) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let (_, project) = create(&owner, COLLECTION, None, json!({"title":"Launch"})).await;
+    for _ in 0..20 {
+        let reply = invite(&owner, &project, "nobody", "viewer").await;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    failure(
+        &invite(&owner, &project, "root", "viewer").await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "INVITE_RATE_LIMITED",
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_invitation_gives_access_once_accepted_and_until_removed(pool: DbPool) {
     let (router, user, root) = sessions(pool).await;
     let other = register(&router, "observer", None).await;
