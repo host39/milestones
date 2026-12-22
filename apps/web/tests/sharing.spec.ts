@@ -340,7 +340,9 @@ test("Workload shows what each person works on", async ({ page }) => {
   await person.selectOption("Robin Diaz");
   await expect(work).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Roadmap" }).click();
+  const roadmap = page.getByRole("button", { name: "Roadmap" });
+  await roadmap.click();
+  await expect(roadmap).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByText(packing.title)).toBeVisible();
   await expect(page.getByText(loose.title)).toHaveCount(0);
   await person.selectOption("Everyone");
