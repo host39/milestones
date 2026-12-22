@@ -25,6 +25,7 @@ pub struct AppState {
     pub jobs: PgJobRepository,
     pub(crate) provider_slots: Arc<tokio::sync::Semaphore>,
     pub labels: Arc<LabelService>,
+    pub(crate) mcp: Arc<crate::routes::mcp::Mcp>,
     pub projects: Arc<ProjectService>,
     pub search: Arc<SearchService>,
     pub(crate) taskies: Arc<dyn TaskiesRepository>,

@@ -24,6 +24,7 @@ pub mod health;
 pub mod job;
 pub mod label;
 pub mod link;
+pub mod mcp;
 pub mod object;
 pub mod progress;
 pub mod project;
@@ -58,6 +59,7 @@ pub use crate::label::{
     AssignLabelRequest, CreateLabelRequest, LabelAssignmentDto, LabelDto, PatchLabelRequest,
 };
 pub use crate::link::{AppLinkDto, LinkAppDto};
+pub use crate::mcp::{McpActionDto, McpOutcomeDto, McpSettingsDto};
 pub use crate::progress::{
     ProgressDto, ProjectCountsDto, ProjectProgressSampleDto, WeightedProgressDto,
 };

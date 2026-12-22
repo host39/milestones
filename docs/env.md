@@ -25,11 +25,12 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `HABITS_API_ORIGIN` | No | unset | Exact HTTPS origin of the Habits API. Enables Habits links in the hosted Milestones web app |
 | `HABITS_WEB_ORIGIN` | No | same as `HABITS_API_ORIGIN` | Exact HTTPS origin of the Habits web app for habit links |
 | `AUTO_MIGRATE` | No | `true` | Apply pending PostgreSQL migrations before listening. Set `false` to require an up-to-date database and migrate manually |
+| `AUTH_ACCESS_TOKENS` | No | `false` | Allow personal access tokens and serve [MCP](./mcp.md) at `/mcp`. Each account still turns MCP on for itself |
+| `AUDIT_RETENTION_DAYS` | No | `90` | Days to keep the security audit and the log of MCP changes, from 1 to 3650 |
 | `TASKIES_REFERENCE_WRITES_ENABLED` | No | `false` | With Taskies links enabled, accept exact-sequence reciprocal references, one-off completion updates, recurring summaries, title and note edits, representable date and priority changes, and imported time for selected tasks and subtasks |
 | `TASKIES_TASK_CREATES_ENABLED` | No | `false` | With Taskies links and reference writes enabled, allow creating one explicitly selected Taskies task in the caller's chosen Milestones project |
 | `TASKIES_TASK_DELETIONS_ENABLED` | No | `false` | With Taskies links and reference writes enabled, allow exact deletion proof and revision-checked removal of reviewed linked leaf tasks |
 | `TASKIES_LINKS_ENABLED` | No | `false` | Enable the read-only Taskies planning projection. Requests use a bearer session and `X-Taskies-Link: 1` |
-| `MCP_PROJECT_IDS` | No | unset | Comma-separated UUIDs of up to 100 projects eligible for [read-only remote MCP](./mcp.md). Requires `AUTH_ACCESS_TOKENS=true` |
 | `DB_HOST` | Yes | none | Postgres host |
 | `DB_PORT` | Yes | none | Postgres port |
 | `DB_NAME` | Yes | none | Postgres database name |

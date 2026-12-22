@@ -1,3 +1,5 @@
+DROP TABLE mcp_actions;
+DROP TABLE mcp_settings;
 DROP TABLE assistant_replies;
 DROP TABLE ai_providers;
 DROP TRIGGER advance_owner_cursor ON records;

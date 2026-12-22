@@ -1,0 +1,29 @@
+meta {
+  name: 21-01 Anonymous Actions
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/v1/mcp/actions
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-mcp-actions
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-mcp-actions
+}
+
+docs {
+  **Endpoint:** GET /api/v1/mcp/actions
+
+  **This test verifies:** Reading the log of MCP changes requires authentication.
+}

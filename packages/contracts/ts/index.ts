@@ -47,6 +47,8 @@ import type { IterationProgressDto } from "@contracts/generated/IterationProgres
 import type { IterationScheduleDto } from "@contracts/generated/IterationScheduleDto";
 import type { LabelAssignmentDto } from "@contracts/generated/LabelAssignmentDto";
 import type { LabelDto } from "@contracts/generated/LabelDto";
+import type { McpActionDto } from "@contracts/generated/McpActionDto";
+import type { McpSettingsDto } from "@contracts/generated/McpSettingsDto";
 import type { MoveBoardTaskRequest } from "@contracts/generated/MoveBoardTaskRequest";
 import type { MoveTaskRequest } from "@contracts/generated/MoveTaskRequest";
 import type { NumberStatsDto } from "@contracts/generated/NumberStatsDto";
@@ -366,6 +368,27 @@ const record = {
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
 };
+
+export const mcpSettingsSchema = z.strictObject({
+  enabled: z.boolean(),
+  allowDestructive: z.boolean(),
+  // Null selects every project.
+  projectIds: z
+    .array(record.id)
+    .min(1)
+    .max(100)
+    .refine((ids) => new Set(ids).size === ids.length)
+    .nullable(),
+}) satisfies z.ZodType<McpSettingsDto>;
+
+export const mcpActionSchema = z.strictObject({
+  id: record.id,
+  tokenId: z.uuid(),
+  recordId: z.uuid().nullable(),
+  tool: z.string(),
+  outcome: z.enum(["started", "succeeded", "failed"]),
+  occurredAt: record.createdAt,
+}) satisfies z.ZodType<McpActionDto>;
 
 const searchHit = presentation.pick({ title: true }).extend({
   id: record.id,

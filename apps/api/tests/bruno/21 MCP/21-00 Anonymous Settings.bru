@@ -1,0 +1,29 @@
+meta {
+  name: 21-00 Anonymous Settings
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/mcp/settings
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-mcp-settings
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-mcp-settings
+}
+
+docs {
+  **Endpoint:** GET /api/v1/mcp/settings
+
+  **This test verifies:** Reading the MCP settings requires authentication.
+}

@@ -784,12 +784,35 @@ CREATE TABLE assistant_replies (
 
 CREATE INDEX assistant_replies_recent ON assistant_replies (owner_id, created_at DESC, id DESC);
 
+-- Account settings, outside planning snapshots and the change feed. Without a row MCP is off.
+-- NULL project_ids selects every project. A listed project may be deleted later.
+CREATE TABLE mcp_settings (
+  owner_id          uuid    PRIMARY KEY REFERENCES auth.users (id) ON DELETE CASCADE,
+  enabled           boolean NOT NULL,
+  allow_destructive boolean NOT NULL,
+  project_ids       uuid[]  CHECK (cardinality(project_ids) BETWEEN 1 AND 100)
+);
+
+-- The token and record may be gone when the owner reads this.
+CREATE TABLE mcp_actions (
+  occurred_at timestamptz NOT NULL,
+  id          uuid        PRIMARY KEY,
+  owner_id    uuid        NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  token_id    uuid        NOT NULL,
+  record_id   uuid,
+  tool        text        NOT NULL CHECK (octet_length(tool) BETWEEN 1 AND 64),
+  outcome     text        NOT NULL CHECK (outcome IN ('started', 'succeeded', 'failed'))
+);
+
+CREATE INDEX mcp_actions_page ON mcp_actions (owner_id, id DESC);
+CREATE INDEX mcp_actions_expiry ON mcp_actions (occurred_at);
+
 -- A cluster-level readonly role may already have default grants in this
 -- database. Apply the same restrictions as the reporting registry.
 DO $$
 BEGIN
   IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'readonly') THEN
-    REVOKE SELECT ON TABLE assistant_project_preferences, assistant_replies,
+    REVOKE SELECT ON TABLE assistant_project_preferences, assistant_replies, mcp_actions, mcp_settings,
       retired_attachments, task_assignees, task_comments, taskies_recurrence, taskies_time FROM readonly;
     REVOKE SELECT ON TABLE project_readers FROM readonly;
     GRANT SELECT (project_id) ON TABLE project_readers TO readonly;

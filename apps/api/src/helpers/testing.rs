@@ -35,7 +35,6 @@ pub fn config() -> AppConfig {
         taskies_reference_writes_enabled: false,
         taskies_task_creates_enabled: false,
         taskies_task_deletions_enabled: false,
-        mcp_projects: Vec::new(),
         db: DbConfig {
             host: "127.0.0.1".to_owned(),
             port: 1,

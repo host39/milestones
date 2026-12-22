@@ -1,6 +1,6 @@
 [package]
 name = "milestones-tools"
-description = "Shared read-only planning tools for trusted Milestones adapters."
+description = "Planning tools, resources and prompts for AI clients connected over MCP."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,8 +8,10 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-jiff = { workspace = true }
+async-trait = { workspace = true }
+jiff = { workspace = true, features = ["serde"] }
 milestones-core = { workspace = true }
+schemars = { workspace = true, features = ["uuid1"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

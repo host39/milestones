@@ -17,6 +17,7 @@ use axum::http::header::{HeaderValue, STRICT_TRANSPORT_SECURITY};
 use axum::middleware::{from_fn, from_fn_with_state, map_response};
 use axum::response::Response;
 use axum::{Extension, Router};
+use milestones_core::domains::mcp::McpService;
 use milestones_core::{
     DependencyService, FieldService, GoalService, LabelService, ProjectService, SearchService,
     ViewService, WorkService,
@@ -24,8 +25,8 @@ use milestones_core::{
 use milestones_database::DbPool;
 use milestones_database::repositories::{
     PgAuditRepository, PgChangeRepository, PgDependencyRepository, PgFieldRepository,
-    PgGoalRepository, PgJobRepository, PgLabelRepository, PgProjectRepository, PgSearchRepository,
-    PgTaskiesPull, PgViewRepository, PgWorkRepository,
+    PgGoalRepository, PgJobRepository, PgLabelRepository, PgMcpRepository, PgProjectRepository,
+    PgSearchRepository, PgTaskiesPull, PgViewRepository, PgWorkRepository,
 };
 use milestones_middleware::{
     BrowserAuth, CorsOptions, browser_only_forward, browser_session, cors, not_found, request_id,
@@ -81,10 +82,33 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     let work = Arc::new(WorkService::new(Arc::new(PgWorkRepository::new(
         db.clone(),
     ))));
+    let fields = Arc::new(FieldService::new(Arc::new(PgFieldRepository::new(
+        db.clone(),
+    ))));
+    let backups = attachments
+        .clone()
+        .map(|storage| crate::storage::backups::Exporter::new(storage, db.clone()));
+    let mcp = Arc::new(routes::mcp::Mcp::new(
+        McpService::new(Arc::new(PgMcpRepository::new(db.clone()))),
+        milestones_tools::Services {
+            projects: Arc::clone(&projects),
+            goals: Arc::clone(&goals),
+            work: Arc::clone(&work),
+            dependencies: Arc::clone(&dependencies),
+            fields: Arc::clone(&fields),
+            views: Arc::clone(&views),
+            labels: Arc::clone(&labels),
+            search: Arc::clone(&search),
+            attachments: attachments
+                .as_ref()
+                .map(|storage| Arc::new(storage.metadata(config.attachment_owner_max_bytes))),
+            backups: backups
+                .clone()
+                .map(|exporter| Arc::new(exporter) as Arc<dyn milestones_tools::Backups>),
+        },
+    ));
     let state = AppState {
-        backups: attachments
-            .clone()
-            .map(|storage| crate::storage::backups::Exporter::new(storage, db.clone())),
+        backups,
         attachments,
         audit: PgAuditRepository::new(db.clone()),
         changes: Arc::new(PgChangeRepository::new(db.clone())),
@@ -92,11 +116,10 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         provider_slots: Arc::new(tokio::sync::Semaphore::new(8)),
         config: Arc::new(config),
         dependencies,
-        fields: Arc::new(FieldService::new(Arc::new(PgFieldRepository::new(
-            db.clone(),
-        )))),
+        fields,
         goals,
         labels,
+        mcp,
         projects,
         search,
         taskies: Arc::new(PgTaskiesPull::new(db.clone())),
@@ -140,7 +163,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     if let Some(web) = web {
         app = app.nest("/web", logged(web));
     }
-    if !state.config.mcp_projects.is_empty() && auth.access_tokens().is_some() {
+    if auth.access_tokens().is_some() {
         app = app.merge(logged(routes::mcp::router(&auth)));
     }
     app.with_state(state)

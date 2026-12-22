@@ -49,6 +49,7 @@ After bumping `@biomejs/biome` in the catalog, run `pnpm biome migrate --write` 
 | `packages/native` | Shared Rust for the Tauri shells (commands, setup); root of their own Cargo workspace, checked with `make native-check` |
 | `packages/core` | Domain entities, services, repository traits (ports), `DomainError` |
 | `packages/database` | Postgres pool, env parsing, sqlx migrations, seed, repository implementations, `migrate` and `seed` binaries |
+| `packages/tools` | MCP tools, resources and prompts on core services, limited to an account's grant (`docs/mcp.md`); no transport or storage |
 | `packages/contracts` | Shared DTOs: Rust structs (source of truth, OpenAPI schemas) + generated TS types + Zod schemas |
 | `packages/middleware` | CORS, auth guard (real authentication comes from rsauth: [ADR-005](./docs/adr/005-authentication-with-rsauth.md)), error handler, request id, request logger, `JsonBody` extractor |
 | `packages/logger` | tracing subscriber setup |

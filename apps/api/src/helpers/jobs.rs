@@ -5,7 +5,7 @@ use milestones_core::BoxError;
 use milestones_core::domains::jobs::{Job, JobFailure};
 use milestones_database::DbPool;
 use milestones_database::repositories::{
-    PgAuditRepository, PgFieldRepository, PgJobRepository, PgProjectRepository,
+    PgAuditRepository, PgFieldRepository, PgJobRepository, PgMcpRepository, PgProjectRepository,
 };
 use rsauth::AuthService;
 use tokio::sync::watch;
@@ -20,6 +20,7 @@ pub struct Runner(JoinHandle<()>);
 struct Maintenance {
     audit: PgAuditRepository,
     fields: PgFieldRepository,
+    mcp: PgMcpRepository,
     projects: PgProjectRepository,
     audit_retention_days: u16,
 }
@@ -36,6 +37,7 @@ impl Runner {
         let maintenance = Maintenance {
             audit: PgAuditRepository::new(db.clone()),
             fields: PgFieldRepository::new(db.clone()),
+            mcp: PgMcpRepository::new(db.clone()),
             projects: PgProjectRepository::new(db.clone()),
             audit_retention_days,
         };
@@ -124,12 +126,12 @@ async fn run(
                 .run()
                 .await
                 .map_err(|_| JobFailure::Handler),
-            Job::PurgeAudit => maintenance
-                .audit
-                .purge(maintenance.audit_retention_days)
-                .await
-                .map(|_| ())
-                .map_err(|_| JobFailure::Handler),
+            Job::PurgeAudit => tokio::try_join!(
+                maintenance.audit.purge(maintenance.audit_retention_days),
+                maintenance.mcp.purge(maintenance.audit_retention_days),
+            )
+            .map(|_| ())
+            .map_err(|_| JobFailure::Handler),
             Job::PurgeAuth => auth
                 .purge()
                 .await
