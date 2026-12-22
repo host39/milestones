@@ -14,7 +14,9 @@ export const test = base.extend({
   context: async ({ context }, use) => {
     await unshared(context);
     await context.route("**/web/api/v1/invitations", (route) => route.fulfill(empty));
-    await context.route("**/web/api/v1/projects/*/members", (route) => route.fulfill(empty));
+    await context.route("**/web/api/v1/{goals,projects}/*/members", (route) =>
+      route.fulfill(empty)
+    );
     await use(context);
   },
 });

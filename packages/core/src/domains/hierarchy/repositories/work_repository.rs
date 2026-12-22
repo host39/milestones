@@ -11,6 +11,8 @@ use crate::{
 pub enum PlanningScope<'a> {
     /// Open tasks in every project the account can reach.
     Open,
+    /// Those of `Open` that the account works on, or on an open subtask of.
+    Assigned,
     /// Open tasks in the account's own projects.
     OwnOpen,
     /// Every task in the selected projects the account can reach.

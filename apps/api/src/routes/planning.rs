@@ -66,11 +66,23 @@ async fn list(
     Ok(task_page(&result))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OpenTasks {
+    #[serde(default)]
+    assigned_to_me: bool,
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
 #[utoipa::path(
     get, path = "/api/v1/planning/open-tasks", tag = "tasks",
     operation_id = "listOpenTasks",
     security(("bearerAuth" = [])),
-    params(Page),
+    params(
+        ("assignedToMe" = Option<bool>, Query, description = "Only tasks assigned to the caller, or with an open subtask that is."),
+        Page
+    ),
     responses(
         (status = 200, description = "Open top-level tasks in active projects, shared ones included, earliest due first, undated last. Ties use project ID, task order and ID.", body = ListResponse<TaskDto>,
             headers(("X-Milestones-Owner" = String, description = "Authenticated account UUID for this page"))),
@@ -83,13 +95,21 @@ async fn list(
 async fn open_tasks(
     State(state): State<AppState>,
     caller: Caller,
-    query: Result<Query<Page>, QueryRejection>,
+    query: Result<Query<OpenTasks>, QueryRejection>,
 ) -> Result<impl IntoResponse, HttpError> {
-    let Query(page) =
-        query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
+    let Query(query) = query.map_err(|_| {
+        DomainError::validation(
+            "Use assignedToMe with true or false, and unsigned limit and offset.",
+        )
+    })?;
+    let page = Page {
+        limit: query.limit,
+        offset: query.offset,
+    }
+    .options()?;
     let result = state
         .work
-        .open_tasks(caller.user_id, page.options()?)
+        .open_tasks(caller.user_id, query.assigned_to_me, page)
         .await?;
     Ok((
         [(OWNER_HEADER, caller.user_id.to_string())],

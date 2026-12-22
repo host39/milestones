@@ -269,7 +269,7 @@ CREATE TABLE project_views (
   kind       text   NOT NULL DEFAULT 'project_view' CHECK (kind = 'project_view'),
   title      text   NOT NULL CHECK (char_length(title) BETWEEN 1 AND 160 AND btrim(title) <> ''),
   layout     text   NOT NULL CHECK (layout IN ('table', 'board', 'roadmap')),
-  board_swimlane text NOT NULL DEFAULT 'none' CHECK (board_swimlane IN ('none', 'priority')),
+  board_swimlane text NOT NULL DEFAULT 'none' CHECK (board_swimlane IN ('none', 'priority', 'assignee')),
   task_filter text NOT NULL DEFAULT '' CHECK (char_length(task_filter) <= 2048),
   sort_field text CHECK (sort_field IN ('title', 'status', 'priority', 'start', 'due')),
   sort_direction text CHECK (sort_direction IN ('asc', 'desc')),
@@ -279,7 +279,7 @@ CREATE TABLE project_views (
   table_column_widths jsonb NOT NULL DEFAULT '{}'::jsonb,
   table_columns text[] NOT NULL DEFAULT '{}',
   CONSTRAINT project_views_table_grouping
-    CHECK (table_grouping IN ('none', 'status', 'priority') AND (table_grouping = 'none' OR layout = 'table')),
+    CHECK (table_grouping IN ('none', 'status', 'priority', 'assignee') AND (table_grouping = 'none' OR layout = 'table')),
   CONSTRAINT project_views_table_column_widths
     CHECK (jsonb_typeof(table_column_widths) = 'object'
       AND (layout = 'table' OR table_column_widths = '{}'::jsonb)),

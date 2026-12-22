@@ -12,7 +12,11 @@ id: string,
 /**
  * The display name, or what the owner typed while the invitation is open.
  */
-name: string, role: RoleDto, 
+name: string, 
+/**
+ * For `assignee:` filters. Null while the invitation is open.
+ */
+username: string | null, role: RoleDto, 
 /**
  * False for an open invitation, which only the owner sees.
  */

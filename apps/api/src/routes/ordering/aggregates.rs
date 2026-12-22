@@ -115,7 +115,7 @@ async fn get(
     })?;
     let (field, group_by) = query.selection()?;
     let today = Offset::UTC.to_datetime(Timestamp::now()).date();
-    let filter = ViewFilter::parse(query.filter.as_deref(), today)?;
+    let filter = ViewFilter::parse(query.filter.as_deref(), today, access.actor)?;
     let (revision, results) = state
         .views
         .aggregates(

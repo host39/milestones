@@ -95,6 +95,7 @@ impl ProjectPredicate {
 pub enum TaskFilterPredicate {
     Label(TaskNameTest),
     Goal(TaskNameTest),
+    Assignee(AssigneeTest),
     Status(TaskStatus),
     Priority(Priority),
     EstimatePresent(bool),
@@ -129,6 +130,16 @@ pub enum TaskNameTest {
     Present(bool),
     /// Exact alternatives for one live association. Preserve case and accents.
     Any(Vec<String>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AssigneeTest {
+    Present(bool),
+    /// Whoever reads the tasks. Nobody until `TaskFilter::seen_by` names the account.
+    Me,
+    Account(Uuid),
+    /// Usernames ignore case.
+    Username(String),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -178,21 +189,24 @@ impl From<TaskFilterError> for DomainError {
 /// Only omission uses the saved expression. An explicit blank overrides it.
 #[derive(Debug, PartialEq)]
 pub enum ViewFilter {
-    Saved(Date),
+    Saved { today: Date, account: Uuid },
     Override(TaskFilter),
 }
 
 impl ViewFilter {
-    pub fn parse(query: Option<&str>, today: Date) -> DomainResult<Self> {
+    /// The account is the one that reads the view, whose tasks `assignee:@me` finds.
+    pub fn parse(query: Option<&str>, today: Date, account: Uuid) -> DomainResult<Self> {
         match query {
-            None => Ok(Self::Saved(today)),
-            Some(source) => Ok(Self::Override(TaskFilter::parse(source, today)?)),
+            None => Ok(Self::Saved { today, account }),
+            Some(source) => Ok(Self::Override(
+                TaskFilter::parse(source, today)?.seen_by(account),
+            )),
         }
     }
 
     pub fn resolve(self, saved: &str) -> Result<TaskFilter, TaskFilterError> {
         match self {
-            Self::Saved(today) => TaskFilter::parse(saved, today),
+            Self::Saved { today, account } => Ok(TaskFilter::parse(saved, today)?.seen_by(account)),
             Self::Override(filter) => Ok(filter),
         }
     }
@@ -208,6 +222,16 @@ impl TaskFilter {
 
     pub fn parse_at(query: &str, at: Timestamp) -> Result<Self, TaskFilterError> {
         Self::parse(query, Offset::UTC.to_datetime(at).date())
+    }
+
+    /// Reads `assignee:@me` as this account.
+    pub fn seen_by(mut self, account: Uuid) -> Self {
+        for predicate in self.0.iter_mut().flat_map(|clause| &mut clause.any) {
+            if *predicate == TaskFilterPredicate::Assignee(AssigneeTest::Me) {
+                *predicate = TaskFilterPredicate::Assignee(AssigneeTest::Account(account));
+            }
+        }
+        self
     }
 
     pub fn field_references(&self) -> impl Iterator<Item = (Uuid, FieldType)> + '_ {
@@ -276,6 +300,7 @@ enum Field {
     Priority,
     Label,
     Goal,
+    Assignee,
     Iteration,
     Estimate,
     Number(Uuid),
@@ -291,6 +316,7 @@ impl Field {
             "priority" => Some(Self::Priority),
             "label" => Some(Self::Label),
             "goal" => Some(Self::Goal),
+            "assignee" => Some(Self::Assignee),
             "iteration" => Some(Self::Iteration),
             "estimate" => Some(Self::Estimate),
             "start" => Some(Self::Date(TaskDateField::Start)),
@@ -340,6 +366,7 @@ impl Field {
                     TaskFilterPredicate::Goal(names)
                 }
             }
+            Self::Assignee => TaskFilterPredicate::Assignee(assignee(value)?),
             Self::Status => TaskFilterPredicate::Status(match value.as_str() {
                 "todo" => TaskStatus::Todo,
                 "inprogress" | "in progress" => TaskStatus::InProgress,
@@ -394,6 +421,7 @@ impl Field {
             Self::Presence(present) => match value.as_str() {
                 "label" => TaskFilterPredicate::Label(TaskNameTest::Present(present)),
                 "goal" => TaskFilterPredicate::Goal(TaskNameTest::Present(present)),
+                "assignee" => TaskFilterPredicate::Assignee(AssigneeTest::Present(present)),
                 "estimate" => TaskFilterPredicate::EstimatePresent(present),
                 "start" | "due" => TaskFilterPredicate::Date {
                     field: if value == "start" {
@@ -405,7 +433,7 @@ impl Field {
                 },
                 field => {
                     let id = field.strip_prefix("date.").and_then(field_id).ok_or(
-                        "Choose start, due, estimate, label, goal or date.<field-uuid> for a presence check.",
+                        "Choose start, due, estimate, label, goal, assignee or date.<field-uuid> for a presence check.",
                     )?;
                     TaskFilterPredicate::Date {
                         field: TaskDateField::Custom(id),
@@ -510,6 +538,16 @@ impl Parser {
         }
         Ok(value)
     }
+}
+
+fn assignee(value: String) -> Result<AssigneeTest, &'static str> {
+    if value == "@me" {
+        return Ok(AssigneeTest::Me);
+    }
+    if value.starts_with('@') || value.contains('\0') {
+        return Err("Enter a username or @me.");
+    }
+    Ok(AssigneeTest::Username(value))
 }
 
 fn field_id(value: &str) -> Option<Uuid> {
@@ -841,6 +879,27 @@ mod tests {
     }
 
     #[test]
+    fn assignees_are_usernames_or_the_account_that_reads() -> Result<(), TaskFilterError> {
+        let today = date(2028, 3, 1);
+        let account = Uuid::from_u128(1);
+        let filter = TaskFilter::parse(r#"assignee:@Me,"Sam Lee" -has:assignee"#, today)?;
+        let test = |test| TaskFilterPredicate::Assignee(test);
+        let sam = test(AssigneeTest::Username("sam lee".into()));
+        assert_eq!(
+            filter.clauses()[0].any,
+            [test(AssigneeTest::Me), sam.clone()]
+        );
+        assert!(filter.clauses()[1].negated);
+        assert_eq!(filter.clauses()[1].any, [test(AssigneeTest::Present(true))]);
+        assert_eq!(
+            filter.seen_by(account).clauses()[0].any,
+            [test(AssigneeTest::Account(account)), sam]
+        );
+        assert!(TaskFilter::parse("assignee:@team", today).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn retains_presence_and_comparison_as_distinct_tests() -> Result<(), TaskFilterError> {
         let filter = TaskFilter::parse(
             "no:start has:due -due:<=@today-1d start:>=2028-02-29",
@@ -972,7 +1031,7 @@ mod tests {
             (
                 "has:unknowns",
                 (4, 12),
-                "Choose start, due, estimate, label, goal or date.<field-uuid> for a presence check.",
+                "Choose start, due, estimate, label, goal, assignee or date.<field-uuid> for a presence check.",
             ),
             (
                 "labels:work",

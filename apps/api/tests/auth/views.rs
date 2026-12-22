@@ -42,7 +42,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
     );
     assert_eq!(
         schemas["BoardSwimlaneDto"]["enum"],
-        json!(["none", "priority"])
+        json!(["none", "priority", "assignee"])
     );
     assert!(
         schemas["ViewDto"]["required"]

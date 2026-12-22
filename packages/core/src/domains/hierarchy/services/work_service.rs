@@ -233,11 +233,15 @@ impl WorkService {
     pub async fn open_tasks(
         &self,
         account: Uuid,
+        assigned: bool,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<(WorkParent, WorkHeader)>> {
-        self.work
-            .planning_tasks(account, PlanningScope::Open, page)
-            .await
+        let scope = if assigned {
+            PlanningScope::Assigned
+        } else {
+            PlanningScope::Open
+        };
+        self.work.planning_tasks(account, scope, page).await
     }
 
     pub async fn own_open_tasks(

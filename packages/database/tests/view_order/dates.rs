@@ -77,7 +77,10 @@ impl Store {
                 self.owner,
                 project,
                 table,
-                ViewFilter::Saved(day),
+                ViewFilter::Saved {
+                    today: day,
+                    account: Uuid::nil(),
+                },
                 PaginationOptions {
                     limit: 1,
                     offset: 1,
@@ -107,7 +110,7 @@ impl Store {
         self.views
             .replace_wip(project, self.edit(board, 1), vec![limit])
             .await?;
-        let only_a = ViewFilter::parse(Some(&format!("date.{field}:<=@today")), day)?;
+        let only_a = ViewFilter::parse(Some(&format!("date.{field}:<=@today")), day, Uuid::nil())?;
         assert_eq!(
             self.views
                 .wip_status(self.owner, project, board, only_a)
@@ -143,7 +146,7 @@ impl Store {
                 .await
                 .unwrap_err();
             assert_eq!(error.code(), "VALIDATION_ERROR");
-            let filter = ViewFilter::parse(Some(&source), day)?;
+            let filter = ViewFilter::parse(Some(&source), day, Uuid::nil())?;
             assert_eq!(
                 self.views
                     .wip_status(self.owner, plan.project, plan.board, filter)
@@ -264,7 +267,7 @@ impl Store {
         field: Uuid,
     ) -> DomainResult<()> {
         let day = date(2028, 2, 29);
-        let filter = ViewFilter::parse(Some(&format!("has:date.{field}")), day)?;
+        let filter = ViewFilter::parse(Some(&format!("has:date.{field}")), day, Uuid::nil())?;
         let page = PaginationOptions {
             limit: 1,
             offset: 0,
@@ -291,7 +294,10 @@ impl Store {
                 self.owner,
                 plan.project,
                 plan.roadmap,
-                ViewFilter::Saved(day),
+                ViewFilter::Saved {
+                    today: day,
+                    account: Uuid::nil(),
+                },
                 page,
             )
             .await?;
@@ -301,7 +307,10 @@ impl Store {
                 self.owner,
                 plan.project,
                 plan.roadmap,
-                ViewFilter::Saved(day),
+                ViewFilter::Saved {
+                    today: day,
+                    account: Uuid::nil(),
+                },
                 page,
             )
             .await?;
@@ -317,7 +326,16 @@ impl Store {
         ] {
             assert_eq!(
                 self.views
-                    .roadmap_tasks(owner, plan.project, view, ViewFilter::Saved(day), page)
+                    .roadmap_tasks(
+                        owner,
+                        plan.project,
+                        view,
+                        ViewFilter::Saved {
+                            today: day,
+                            account: Uuid::nil()
+                        },
+                        page
+                    )
                     .await
                     .unwrap_err()
                     .code(),
@@ -334,7 +352,10 @@ impl Store {
                 self.owner,
                 plan.project,
                 plan.roadmap,
-                ViewFilter::Saved(date(2028, 2, 29)),
+                ViewFilter::Saved {
+                    today: date(2028, 2, 29),
+                    account: Uuid::nil(),
+                },
                 PaginationOptions::default(),
             )
             .await?;

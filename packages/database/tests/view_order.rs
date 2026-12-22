@@ -143,7 +143,10 @@ impl Store {
                 self.owner,
                 project,
                 view,
-                ViewFilter::Saved(date(2028, 2, 29)),
+                ViewFilter::Saved {
+                    today: date(2028, 2, 29),
+                    account: Uuid::nil(),
+                },
                 PaginationOptions::default(),
             )
             .await?;
@@ -214,7 +217,10 @@ impl Store {
                 self.owner,
                 project,
                 table,
-                ViewFilter::Saved(date(2028, 2, 29)),
+                ViewFilter::Saved {
+                    today: date(2028, 2, 29),
+                    account: Uuid::nil(),
+                },
                 PaginationOptions {
                     limit: 1,
                     offset: 1,
@@ -366,7 +372,10 @@ impl Store {
                     self.other,
                     project,
                     board,
-                    ViewFilter::Saved(date(2028, 2, 29)),
+                    ViewFilter::Saved {
+                        today: date(2028, 2, 29),
+                        account: Uuid::nil()
+                    },
                     PaginationOptions::default()
                 )
                 .await

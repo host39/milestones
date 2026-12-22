@@ -117,7 +117,7 @@ impl Store {
             ("iteration:@previous,@current,@next", vec![a, b]),
             ("-iteration:@current,@previous", vec![c]),
         ] {
-            let filter = ViewFilter::parse(Some(query), date(2028, 2, 29))?;
+            let filter = ViewFilter::parse(Some(query), date(2028, 2, 29), Uuid::nil())?;
             let (_, page) = self
                 .views
                 .tasks(
@@ -134,7 +134,7 @@ impl Store {
                 expected
             );
         }
-        let filter = ViewFilter::parse(Some("iteration:@current"), date(2028, 2, 28))?;
+        let filter = ViewFilter::parse(Some("iteration:@current"), date(2028, 2, 28), Uuid::nil())?;
         let (_, inclusive) = self
             .views
             .tasks(
@@ -174,7 +174,10 @@ impl Store {
             )
             .await?;
 
-        let saved = || ViewFilter::Saved(date(2028, 2, 29));
+        let saved = || ViewFilter::Saved {
+            today: date(2028, 2, 29),
+            account: Uuid::nil(),
+        };
         let (revision, page) = self
             .views
             .tasks(

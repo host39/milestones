@@ -1,6 +1,6 @@
 use jiff::civil::Date;
 use milestones_core::{
-    TaskDateField, TaskDateTest, TaskFilter, TaskFilterPredicate, TaskIteration,
+    AssigneeTest, TaskDateField, TaskDateTest, TaskFilter, TaskFilterPredicate, TaskIteration,
 };
 use sqlx::{Postgres, QueryBuilder};
 
@@ -24,6 +24,40 @@ const GOAL: &str = "EXISTS (
     JOIN goals g ON g.owner_id = p.owner_id AND g.id = p.goal_id
     JOIN records gr ON gr.owner_id = g.owner_id AND gr.id = g.id AND gr.kind = g.kind
     WHERE p.owner_id = w.owner_id AND p.id = w.project_id AND gr.deleted_at IS NULL";
+
+const ASSIGNEE: &str = "EXISTS (
+    SELECT 1 FROM work_assignees a
+    WHERE a.owner_id = w.owner_id AND a.work_id = w.id";
+
+fn assignee(query: &mut QueryBuilder<Postgres>, test: &AssigneeTest) {
+    match test {
+        AssigneeTest::Me => {
+            query.push("FALSE");
+            return;
+        }
+        AssigneeTest::Present(present) => {
+            query
+                .push(if *present { "" } else { "NOT " })
+                .push(ASSIGNEE);
+        }
+        AssigneeTest::Account(account) => {
+            query
+                .push(ASSIGNEE)
+                .push(" AND a.account_id = ")
+                .push_bind(*account);
+        }
+        AssigneeTest::Username(name) => {
+            query
+                .push(ASSIGNEE)
+                .push(
+                    " AND a.account_id = (SELECT id FROM auth.users WHERE lower(username) = lower(",
+                )
+                .push_bind(name.clone())
+                .push("))");
+        }
+    }
+    query.push(")");
+}
 
 // Resolve the target independently for each assigned field. The cycle ordinal
 // follows its dates, so the nearest previous or next cycle can use ordinal order.
@@ -107,6 +141,7 @@ pub(super) fn apply(query: &mut QueryBuilder<Postgres>, filter: &TaskFilter) {
         match *predicate {
             TaskFilterPredicate::Label(ref test) => association(query, LABEL, "l.name", test),
             TaskFilterPredicate::Goal(ref test) => association(query, GOAL, "g.title", test),
+            TaskFilterPredicate::Assignee(ref test) => assignee(query, test),
             TaskFilterPredicate::Status(value) => {
                 query.push("w.status = ").push_bind(status(value));
             }

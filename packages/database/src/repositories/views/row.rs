@@ -111,6 +111,7 @@ pub(crate) fn swimlane(value: BoardSwimlane) -> &'static str {
     match value {
         BoardSwimlane::None => "none",
         BoardSwimlane::Priority => "priority",
+        BoardSwimlane::Assignee => "assignee",
     }
 }
 
@@ -127,6 +128,7 @@ impl TryFrom<ViewRow> for ProjectView {
         let grouping = match row.board_swimlane.as_str() {
             "none" => BoardSwimlane::None,
             "priority" => BoardSwimlane::Priority,
+            "assignee" => BoardSwimlane::Assignee,
             _ => return Err(invalid("board swimlane")),
         };
         let table =

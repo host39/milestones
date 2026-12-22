@@ -1,6 +1,7 @@
 import {
   type GoalDto,
   goalSchema,
+  type MemberDto,
   type ProjectDto,
   projectSchema,
   type TaskDto,
@@ -11,8 +12,17 @@ import type { ComparisonScope, SharedAccess } from "@web/planning/data";
 import type { ProgressMap } from "@web/planning/directory";
 import { LayoutTabs, useLayoutParam } from "@web/planning/layout-tabs";
 import { taskStatus } from "@web/planning/lists";
+import {
+  Assignees,
+  isShared,
+  type MemberNames,
+  memberNames,
+  peopleGroups,
+  unassigned,
+} from "@web/planning/people";
 import { type ProjectMove, ProjectOverview } from "@web/planning/project-overview";
 import { planningProjectUrl } from "@web/planning/view-path";
+import { Workload } from "@web/planning/workload";
 import { Board } from "@web/workspace/board";
 import { StatusPill } from "@web/workspace/controls";
 import { formatDate } from "@web/workspace/model";
@@ -52,6 +62,7 @@ type Props = {
   projects: ProjectDto[];
   scope: ComparisonScope;
   tasks?: TaskDto[];
+  members?: MemberDto[];
   selectedProjects?: ProjectDto[];
   progress?: ProgressMap;
   shared?: SharedAccess;
@@ -67,12 +78,16 @@ export function Comparison({
   projects,
   scope: { mode, selection },
   tasks,
+  members,
   selectedProjects,
   ...overview
 }: Props) {
   const [search, setSearch] = useSearchParams();
   const showingTasks = mode === "tasks";
   const layout = useLayoutParam(showingTasks ? "table" : "board");
+  const people = showingTasks && isShared(members);
+  const byPerson = people && search.get("layout") === "people";
+  const person = people ? (search.get("person") ?? "") : "";
   const count = selection.goalIds.length + selection.projectIds.length;
   if (!count) return <p className="empty">Tick goals or projects to see them together</p>;
 
@@ -80,6 +95,14 @@ export function Comparison({
     const next = new URLSearchParams(search);
     next.set("mode", value);
     next.delete("layout");
+    next.delete("person");
+    setSearch(next);
+  }
+
+  function showPerson(value: string) {
+    const next = new URLSearchParams(search);
+    if (value) next.set("person", value);
+    else next.delete("person");
     setSearch(next);
   }
 
@@ -98,11 +121,16 @@ export function Comparison({
       );
     if (!tasks) return null;
     if (!tasks.length) return <p className="empty">No tasks in this selection</p>;
+    if (byPerson)
+      return <Workload tasks={tasks} projects={projects} members={members} person={person} />;
+    const visible = tasksOf(tasks, person);
+    if (!visible.length) return <p className="empty">No tasks for this person</p>;
     return (
       <TaskComparison
         key={`${selection.goalIds}|${selection.projectIds}`}
-        tasks={tasks}
+        tasks={visible}
         projects={projects}
+        names={people ? memberNames(members) : undefined}
         layout={layout}
       />
     );
@@ -113,9 +141,10 @@ export function Comparison({
       <div className="comparison-tabs">
         <LayoutTabs
           label={showingTasks ? "Task layout" : "Project layout"}
-          layout={layout}
-          order={["board", "table", "roadmap"]}
+          layout={byPerson ? "people" : layout}
+          order={["board", "table", "roadmap", ...(people ? (["people"] as const) : [])]}
         />
+        {people && <PersonSelect members={members} value={person} change={showPerson} />}
         {!selection.projectIds.length && (
           <fieldset className="view-tabs">
             <legend className="sr-only">Compare</legend>
@@ -136,13 +165,53 @@ export function Comparison({
   );
 }
 
+/** A task stays while it or one of its subtasks matches. */
+function tasksOf(tasks: TaskDto[], person: string) {
+  if (!person) return tasks;
+  const found = tasks.filter(({ assignees }) =>
+    person === unassigned ? !assignees.length : assignees.includes(person)
+  );
+  const ids = new Set(found.flatMap(({ id, parentTaskId }) => [id, parentTaskId]));
+  return tasks.filter(({ id }) => ids.has(id));
+}
+
+function PersonSelect({
+  members,
+  value,
+  change,
+}: {
+  members?: MemberDto[];
+  value: string;
+  change: (person: string) => void;
+}) {
+  return (
+    <select
+      className="control"
+      aria-label="Assignee"
+      value={value}
+      onChange={(event) => change(event.currentTarget.value)}
+    >
+      <option value="">Everyone</option>
+      {[...memberNames(members)].map(([id, name]) => (
+        <option key={id} value={id}>
+          {name}
+        </option>
+      ))}
+      <option value={unassigned}>Unassigned</option>
+    </select>
+  );
+}
+
 function TaskComparison({
   tasks,
   projects,
+  names,
   layout,
 }: {
   tasks: TaskDto[];
   projects: ProjectDto[];
+  /** Everyone on the tasks, once they are shared. */
+  names?: MemberNames;
   layout: ViewLayoutDto;
 }) {
   const [expanded, setExpanded] = useState<string[]>([]);
@@ -179,6 +248,7 @@ function TaskComparison({
             </button>
           )}
           <strong>{task.title}</strong>
+          {names && <Assignees task={task} names={names} />}
         </div>
         <Link to={planningProjectUrl(task.projectId)} className="comparison-project">
           {titles.get(task.projectId)}
@@ -226,7 +296,16 @@ function TaskComparison({
       due: task.end ?? "",
       task,
     }));
-    return <Roadmap tasks={rows} allTasks={rows} disabled label={({ task }) => heading(task)} />;
+    const groups = names && peopleGroups(names);
+    return (
+      <Roadmap
+        tasks={rows}
+        allTasks={rows}
+        disabled
+        grouping={groups && [{ ...groups, of: ({ task }) => groups.of(task) }]}
+        label={({ task }) => heading(task)}
+      />
+    );
   }
 
   return (

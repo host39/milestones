@@ -70,6 +70,7 @@ pub enum BoardSwimlane {
     #[default]
     None,
     Priority,
+    Assignee,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -78,6 +79,7 @@ pub enum TableGrouping {
     None,
     Status,
     Priority,
+    Assignee,
 }
 
 impl TableGrouping {
@@ -86,6 +88,7 @@ impl TableGrouping {
             Self::None => "none",
             Self::Status => "status",
             Self::Priority => "priority",
+            Self::Assignee => "assignee",
         }
     }
 
@@ -94,6 +97,7 @@ impl TableGrouping {
             "none" => Some(Self::None),
             "status" => Some(Self::Status),
             "priority" => Some(Self::Priority),
+            "assignee" => Some(Self::Assignee),
             _ => None,
         }
     }
@@ -253,10 +257,9 @@ fn board_swimlane(
     if layout == ViewLayout::Board {
         return Ok(patch.unwrap_or(previous));
     }
-    if patch == Some(BoardSwimlane::Priority) {
+    if patch.is_some_and(|swimlane| swimlane != BoardSwimlane::None) {
         return Err(
-            DomainError::validation("Group by priority on a Board view.")
-                .with_field("boardSwimlane"),
+            DomainError::validation("Group cards on a Board view.").with_field("boardSwimlane")
         );
     }
     Ok(BoardSwimlane::None)

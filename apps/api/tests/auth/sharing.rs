@@ -128,6 +128,7 @@ async fn an_invitation_gives_access_once_accepted_and_until_removed(pool: DbPool
     assert_eq!(listed["items"][0]["you"], true);
     assert_eq!(listed["items"][1]["name"], "root");
     assert_eq!(listed["items"][1]["joined"], false);
+    assert_eq!(listed["items"][1]["username"], Value::Null);
 
     // Someone else's invitation cannot be accepted or declined.
     let invitation = invitation(&member).await;

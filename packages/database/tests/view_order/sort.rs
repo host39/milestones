@@ -123,7 +123,7 @@ impl Store {
 
     async fn sorted_pages(&self, plan: Plan, revision: i64, d: Uuid) -> DomainResult<()> {
         for (offset, expected) in [(0, vec![plan.c, plan.a]), (2, vec![d]), (4, vec![])] {
-            let filter = ViewFilter::parse(Some("is:open"), date(2028, 2, 29))?;
+            let filter = ViewFilter::parse(Some("is:open"), date(2028, 2, 29), Uuid::nil())?;
             let (observed, page) = self
                 .views
                 .tasks(

@@ -72,6 +72,9 @@ export function Home<Task extends OpenTask>({
         }
         range={settings.due}
         setRange={(due) => save({ due })}
+        assigned={settings.assigned}
+        setAssigned={(assigned) => save({ assigned })}
+        shared={Boolean(shared?.size)}
       />
     ),
     Projects: (

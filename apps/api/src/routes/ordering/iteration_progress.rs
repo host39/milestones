@@ -46,7 +46,7 @@ async fn get(
 ) -> Result<impl IntoResponse, HttpError> {
     let Query(query) =
         query.map_err(|_| DomainError::validation("Enter valid task filters and pagination."))?;
-    let (filter, page) = query.resolve()?;
+    let (filter, page) = query.resolve(access.actor)?;
     let (revision, progress) = state
         .views
         .iteration_progress(access.owner, ids.project_id, ids.view_id, filter, page)

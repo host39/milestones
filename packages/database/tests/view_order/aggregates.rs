@@ -10,7 +10,10 @@ use crate::common::TestResult;
 use crate::{Plan, Store};
 
 fn saved() -> ViewFilter {
-    ViewFilter::Saved(date(2028, 2, 29))
+    ViewFilter::Saved {
+        today: date(2028, 2, 29),
+        account: Uuid::nil(),
+    }
 }
 
 impl Store {
@@ -91,7 +94,7 @@ impl Store {
                 },
             )
             .await?;
-        let all = ViewFilter::parse(Some(""), date(2028, 2, 29))?;
+        let all = ViewFilter::parse(Some(""), date(2028, 2, 29), Uuid::nil())?;
         let (_, unfiltered) = self
             .views
             .aggregates(
@@ -165,7 +168,7 @@ impl Store {
                 max: Some(3.5)
             }
         );
-        let filter = ViewFilter::parse(Some("estimate:>3.5"), date(2028, 2, 29))?;
+        let filter = ViewFilter::parse(Some("estimate:>3.5"), date(2028, 2, 29), Uuid::nil())?;
         let (_, empty) = self
             .views
             .aggregates(

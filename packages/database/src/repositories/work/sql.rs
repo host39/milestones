@@ -143,6 +143,15 @@ pub(crate) const PLANNING_ACCESS: &str = " AND (w.owner_id, w.project_id) IN (
 pub(crate) const OPEN_TASKS: &str =
     " AND w.kind = 'task' AND w.parent_id IS NULL AND w.status IN ('todo', 'in_progress')";
 
+// Also finds a task through a subtask still open for the account.
+pub(crate) const PLANNING_ASSIGNED: &str = " AND EXISTS (
+    SELECT 1 FROM work_assignees a
+    JOIN work_items item ON item.owner_id = a.owner_id AND item.id = a.work_id
+    JOIN records ir ON ir.owner_id = item.owner_id AND ir.id = item.id AND ir.kind = item.kind
+    WHERE a.owner_id = w.owner_id AND a.project_id = w.project_id AND ir.deleted_at IS NULL
+      AND (item.id = w.id OR (item.parent_id = w.id AND item.status <> 'done'))
+      AND a.account_id = ";
+
 pub(crate) const OPEN_ORDER: &str =
     " ORDER BY w.due_date ASC NULLS LAST, w.project_id, w.sort_order, w.id LIMIT ";
 

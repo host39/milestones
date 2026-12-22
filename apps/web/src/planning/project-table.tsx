@@ -10,7 +10,7 @@ import {
   type InlineFields,
 } from "@web/planning/inline-fields";
 import { taskPriority, taskStatus } from "@web/planning/lists";
-import { Assignees, type MemberNames } from "@web/planning/people";
+import { Assignees, type MemberNames, peopleGroups } from "@web/planning/people";
 import { SubtaskRows, useSubtaskRows } from "@web/planning/subtasks";
 import { tableColumns, useTableWidths } from "@web/planning/table-column-widths";
 import { TableTaskChoice } from "@web/planning/table-task-choice";
@@ -29,19 +29,34 @@ type Target = { before?: string };
 type Preview = { item: MoveSource; point: DragPosition; target?: Target };
 const largeTableRows = 100;
 
-function groupTasks(tasks: TaskDto[], field: AggregateGrouping) {
-  const labels =
-    field === "status" ? Object.values(taskStatus) : Object.values(taskPriority).reverse();
+type RowGrouping = AggregateGrouping | "assignee";
+
+function rowGroups(field: RowGrouping, names: MemberNames) {
+  if (field === "status")
+    return {
+      labels: Object.values(taskStatus),
+      of: (task: TaskDto) => [taskStatus[task.status]],
+    };
+  if (field === "priority")
+    return {
+      labels: Object.values(taskPriority).reverse(),
+      of: (task: TaskDto) => [taskPriority[task.priority]],
+    };
+  return peopleGroups(names);
+}
+
+function groupTasks(tasks: TaskDto[], field: RowGrouping, names: MemberNames) {
+  const { labels, of } = rowGroups(field, names);
   const groups = new Map<string, TaskDto[]>();
-  for (const task of tasks) {
-    const title = field === "status" ? taskStatus[task.status] : taskPriority[task.priority];
-    const group = groups.get(title);
-    if (group) group.push(task);
-    else groups.set(title, [task]);
-  }
+  for (const task of tasks)
+    for (const title of of(task)) {
+      const group = groups.get(title);
+      if (group) group.push(task);
+      else groups.set(title, [task]);
+    }
   return labels.flatMap((title) => {
     const items = groups.get(title);
-    return items ? [{ title, items, key: items[0][field] }] : [];
+    return items ? [{ title, items, key: field === "assignee" ? title : items[0][field] }] : [];
   });
 }
 
@@ -274,9 +289,11 @@ export function ProjectTable(props: Props) {
     );
   }
 
-  function renderRow(task: TaskDto, index: number) {
-    const showSubtasks = readable && expanded === task.id;
-    const subtaskId = `table-subtasks-${task.id}`;
+  /** A task with several assignees has a row in the group of each. */
+  function renderRow(task: TaskDto, index: number, group?: number) {
+    const row = group === undefined ? task.id : `${group}-${task.id}`;
+    const showSubtasks = readable && expanded === row;
+    const subtaskId = `table-subtasks-${row}`;
     const disclosure = (
       <button
         className="icon-button table-subtask-toggle"
@@ -284,7 +301,7 @@ export function ProjectTable(props: Props) {
         aria-label={`${showSubtasks ? "Collapse" : "Expand"} subtasks for ${task.title}`}
         aria-expanded={showSubtasks}
         aria-controls={showSubtasks ? subtaskId : undefined}
-        onClick={() => setExpanded(showSubtasks ? undefined : task.id)}
+        onClick={() => setExpanded(showSubtasks ? undefined : row)}
       >
         <ChevronDown size={15} aria-hidden />
       </button>
@@ -325,6 +342,9 @@ export function ProjectTable(props: Props) {
             <option value="">None</option>
             <option value="status">Status</option>
             <option value="priority">Priority</option>
+            {(props.names.size > 1 || groupBy === "assignee") && (
+              <option value="assignee">Assignee</option>
+            )}
           </select>
         </label>
         {widths.toggle}
@@ -353,6 +373,7 @@ export function ProjectTable(props: Props) {
             key={groupBy}
             tasks={tasks}
             field={groupBy}
+            names={props.names}
             selecting={selecting}
             editing={inline.session?.task.id}
             creation={creation}
@@ -360,7 +381,7 @@ export function ProjectTable(props: Props) {
             renderRow={renderRow}
           />
         ) : (
-          tasks.map(renderRow)
+          tasks.map((task, index) => renderRow(task, index))
         )}
         {props.summary && (
           <TableSum summary={props.summary} stats={props.summary.overall} overall />
@@ -421,8 +442,8 @@ function TableSubtasks({ id, parent, props }: { id: string; parent: TaskDto; pro
 
 export function useTableGrouping(saved: ViewDto["tableGrouping"] = "none") {
   const [search, setSearch] = useSearchParams();
-  const group = (value: string | null): AggregateGrouping | undefined =>
-    value === "status" || value === "priority" ? value : undefined;
+  const group = (value: string | null): RowGrouping | undefined =>
+    value === "status" || value === "priority" || value === "assignee" ? value : undefined;
 
   function updateGroup(value: string) {
     const next = new URLSearchParams(search);
@@ -440,6 +461,7 @@ export function useTableGrouping(saved: ViewDto["tableGrouping"] = "none") {
 function TaskGroups({
   tasks,
   field,
+  names,
   selecting,
   editing,
   creation,
@@ -447,15 +469,16 @@ function TaskGroups({
   renderRow,
 }: {
   tasks: TaskDto[];
-  field: AggregateGrouping;
+  field: RowGrouping;
+  names: MemberNames;
   selecting: boolean;
   editing?: string;
   creation: TaskCreation;
   summary?: TableSummary;
-  renderRow: (task: TaskDto, index: number) => ReactNode;
+  renderRow: (task: TaskDto, index: number, group: number) => ReactNode;
 }) {
   const [collapsed, setCollapsed] = useState<string[]>([]);
-  return groupTasks(tasks, field).map(({ title, items, key }) => {
+  return groupTasks(tasks, field, names).map(({ title, items, key }, group) => {
     const stats = summary?.groups.get(key);
     const expanded =
       selecting || !collapsed.includes(title) || items.some((task) => task.id === editing);
@@ -479,7 +502,7 @@ function TaskGroups({
               {items.length} {items.length === 1 ? "task" : "tasks"}
             </span>
           </button>
-          {creation.editable && (
+          {creation.editable && field !== "assignee" && (
             <button
               type="button"
               className="control"
@@ -499,7 +522,7 @@ function TaskGroups({
           )}
         </div>
         {summary && stats && <TableSum summary={summary} stats={stats} />}
-        {expanded && items.map(renderRow)}
+        {expanded && items.map((task, index) => renderRow(task, index, group))}
       </Fragment>
     );
   });

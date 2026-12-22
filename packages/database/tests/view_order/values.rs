@@ -16,7 +16,10 @@ fn visible(ids: &[Uuid]) -> ViewChange {
 }
 
 fn saved() -> ViewFilter {
-    ViewFilter::Saved(date(2028, 2, 29))
+    ViewFilter::Saved {
+        today: date(2028, 2, 29),
+        account: Uuid::nil(),
+    }
 }
 
 impl Store {
@@ -309,7 +312,7 @@ impl Store {
             .field_values(self.owner, plan.project, plan.board, saved(), &[plan.a])
             .await?;
         assert!(filtered.items.is_empty());
-        let clear = ViewFilter::parse(Some(""), date(2028, 2, 29))?;
+        let clear = ViewFilter::parse(Some(""), date(2028, 2, 29), Uuid::nil())?;
         let (_, page) = self
             .views
             .field_values(self.owner, plan.project, plan.board, clear, &[plan.a])

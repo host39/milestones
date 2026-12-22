@@ -13,7 +13,10 @@ impl Store {
         let lane = WipLane::Status(TaskStatus::Done);
         let limit = WipLimit { lane, max_items: 0 };
         let today = date(2028, 2, 29);
-        let saved = || ViewFilter::Saved(today);
+        let saved = || ViewFilter::Saved {
+            today,
+            account: Uuid::nil(),
+        };
         let edit = self.edit(plan.board, 1);
         let first = self
             .views
@@ -35,7 +38,7 @@ impl Store {
                 .await?,
             (4, vec![(limit, 1)])
         );
-        let only_todo = ViewFilter::parse(Some("status:todo"), today)?;
+        let only_todo = ViewFilter::parse(Some("status:todo"), today, Uuid::nil())?;
         assert_eq!(
             self.views
                 .wip_status(self.owner, plan.project, plan.board, only_todo)
@@ -149,7 +152,10 @@ impl Store {
                 self.owner,
                 plan.project,
                 plan.board,
-                ViewFilter::Saved(date(2028, 2, 29)),
+                ViewFilter::Saved {
+                    today: date(2028, 2, 29),
+                    account: Uuid::nil(),
+                },
             )
         };
         assert_eq!(status().await?, (3, vec![(limit(cycle), 0), (empty, 3)]));
@@ -181,7 +187,7 @@ impl Store {
             )
             .await?;
         assert_eq!(status().await?, (4, vec![(limit(cycle), 1), (empty, 2)]));
-        let next = ViewFilter::parse(Some("iteration:@next"), date(2028, 2, 29))?;
+        let next = ViewFilter::parse(Some("iteration:@next"), date(2028, 2, 29), Uuid::nil())?;
         assert_eq!(
             self.views
                 .wip_status(self.owner, plan.project, plan.board, next)

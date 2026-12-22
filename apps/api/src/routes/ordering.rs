@@ -85,7 +85,7 @@ async fn list(
 ) -> Result<impl IntoResponse, HttpError> {
     let Query(filters) =
         query.map_err(|_| DomainError::validation("Enter valid task filters and pagination."))?;
-    let (filter, page) = filters.resolve()?;
+    let (filter, page) = filters.resolve(access.actor)?;
     let (revision, page) = state
         .views
         .tasks(access.owner, ids.project_id, ids.view_id, filter, page)
@@ -140,7 +140,7 @@ async fn field_values(
         query.map_err(|_| DomainError::validation("Enter task IDs and an optional filter."))?;
     let tasks = selectors("taskIds", Some(&input.task_ids))?;
     let today = Offset::UTC.to_datetime(Timestamp::now()).date();
-    let filter = ViewFilter::parse(input.filter.as_deref(), today)?;
+    let filter = ViewFilter::parse(input.filter.as_deref(), today, access.actor)?;
     let (revision, values) = state
         .views
         .field_values(access.owner, ids.project_id, ids.view_id, filter, &tasks)
@@ -193,7 +193,7 @@ async fn list_board_tasks(
 ) -> Result<impl IntoResponse, HttpError> {
     let Query(filters) =
         query.map_err(|_| DomainError::validation("Enter valid task filters and pagination."))?;
-    let (filter, page) = filters.resolve()?;
+    let (filter, page) = filters.resolve(access.actor)?;
     let (revision, board) = state
         .views
         .board_tasks(access.owner, ids.project_id, ids.view_id, filter, page)
@@ -253,7 +253,7 @@ async fn list_roadmap_tasks(
 ) -> Result<impl IntoResponse, HttpError> {
     let Query(filters) =
         query.map_err(|_| DomainError::validation("Enter valid task filters and pagination."))?;
-    let (filter, page) = filters.resolve()?;
+    let (filter, page) = filters.resolve(access.actor)?;
     let (revision, page) = state
         .views
         .roadmap_tasks(access.owner, ids.project_id, ids.view_id, filter, page)
@@ -452,11 +452,15 @@ mod tests {
     #[test]
     fn relative_filters_share_the_supplied_calendar_day() -> DomainResult<()> {
         let today = date(2028, 2, 29);
+        let account = Uuid::nil();
         assert_eq!(
-            ViewFilter::parse(Some("start:>=@today-1d due:<@today+1d"), today)?,
-            ViewFilter::parse(Some("start:>=2028-02-28 due:<2028-03-01"), today)?
+            ViewFilter::parse(Some("start:>=@today-1d due:<@today+1d"), today, account)?,
+            ViewFilter::parse(Some("start:>=2028-02-28 due:<2028-03-01"), today, account)?
         );
-        assert_eq!(ViewFilter::parse(None, today)?, ViewFilter::Saved(today));
+        assert_eq!(
+            ViewFilter::parse(None, today, account)?,
+            ViewFilter::Saved { today, account }
+        );
         Ok(())
     }
 }

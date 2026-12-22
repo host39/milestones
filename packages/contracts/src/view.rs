@@ -21,6 +21,7 @@ pub enum ViewLayoutDto {
 pub enum BoardSwimlaneDto {
     None,
     Priority,
+    Assignee,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -30,6 +31,7 @@ pub enum TableGroupingDto {
     None,
     Status,
     Priority,
+    Assignee,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -151,7 +153,7 @@ pub struct CreateViewRequest {
 /// Moving away from Table clears tableColumns. Set visibleFieldIds separately for custom column visibility.
 /// On a Board, select a single-select or iteration field with boardColumnFieldId.
 /// Omit it to keep the selection or send null to use Status. Changing layout away from Board clears it.
-/// Use boardSwimlane to group a Board by priority or select none. Leaving Board clears grouping.
+/// Use boardSwimlane to group a Board by priority or assignee, or select none. Leaving Board clears grouping.
 /// On a Roadmap, select Date fields with roadmapStartFieldId and roadmapEndFieldId.
 /// Omit either to keep it or send null to use its built-in date. Leaving Roadmap clears both.
 #[derive(Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
