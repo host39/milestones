@@ -201,6 +201,7 @@ pub(super) const COLLECTIONS: &[(&str, &[&str])] = &[
             "customFields",
             "links",
             "assignees",
+            "project",
         ],
     ),
 ];

@@ -1,0 +1,33 @@
+meta {
+  name: 04-03 Anonymous Copy
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/api/v1/projects/018d0000-0000-7000-8000-000000000001/copy
+  body: json
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-project-copy
+}
+
+body:json {
+  { "title": "Copy", "includeTasks": true }
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-project-copy
+}
+
+docs {
+  **Endpoint:** POST /api/v1/projects/{projectId}/copy
+
+  **This test verifies:** Copying a project requires authentication.
+}

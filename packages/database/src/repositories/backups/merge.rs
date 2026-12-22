@@ -569,7 +569,7 @@ async fn history(
         let mut insert = QueryBuilder::<Postgres>::new(
             "INSERT INTO record_activity (owner_id, user_id, record_id, kind, revision, occurred_at,
              title,description,icon,color,sort_order,goal_link,readme,start_date,end_date,archived,
-             status,progress,views,priority,estimate,tracked_minutes,fields,custom_fields,links,assignees,deleted,source) "
+             status,progress,views,priority,estimate,tracked_minutes,fields,custom_fields,links,assignees,project,deleted,source) "
         );
         insert.push_values(batch, |mut row, event| {
             row.push_bind(owner)
@@ -599,6 +599,7 @@ async fn history(
                 "customFields",
                 "links",
                 "assignees",
+                "project",
                 "deleted",
             ] {
                 row.push_bind(event.changes.contains(&field));

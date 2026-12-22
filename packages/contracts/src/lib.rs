@@ -69,7 +69,9 @@ pub use crate::progress::{
     ProgressDto, ProjectCountsDto, ProjectProgressDto, ProjectProgressSampleDto,
     WeightedProgressDto,
 };
-pub use crate::project::{CreateProjectRequest, PatchProjectRequest, ProjectDto, ProjectStatusDto};
+pub use crate::project::{
+    CopyProjectRequest, CreateProjectRequest, PatchProjectRequest, ProjectDto, ProjectStatusDto,
+};
 pub use crate::project_field::{
     AppendIterationsRequest, ConvertFieldRequest, CreateFieldRequest, DeleteFieldRequest, FieldDto,
     FieldImpactDto, FieldOptionDto, FieldOptionInput, FieldOptionsDto, FieldTypeDto, FieldValueDto,
@@ -90,8 +92,8 @@ pub use crate::sharing::{
 };
 pub use crate::status_update::{SaveStatusUpdateRequest, StatusUpdateDto, UpdateStateDto};
 pub use crate::task::{
-    CreateTaskRequest, PatchTaskRequest, PatchTasksRequest, PriorityDto, TaskDto, TaskStatusDto,
-    TaskTargetDto,
+    CreateTaskRequest, PatchTaskRequest, PatchTasksRequest, PriorityDto, RelocateTaskRequest,
+    TaskDto, TaskStatusDto, TaskTargetDto,
 };
 pub use crate::view::{
     BoardColumnValueDto, BoardSourceDto, BoardSwimlaneDto, BoardTaskDto, BoardTasksDto,

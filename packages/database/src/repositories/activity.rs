@@ -22,7 +22,7 @@ const ACTIVITY: &str = "SELECT revision,
     revision = (SELECT revision_base+1 FROM records WHERE owner_id=$1 AND id=$2) AS created,
     occurred_at, user_id, source, title, description, icon,
     color, sort_order, goal_link, readme, start_date, end_date, archived, status, progress, views, deleted,
-    priority, estimate, tracked_minutes, fields, custom_fields, links, assignees
+    priority, estimate, tracked_minutes, fields, custom_fields, links, assignees, project
     FROM record_activity WHERE owner_id = $1 AND record_id = $2 AND kind = $3
     ORDER BY revision LIMIT $4 OFFSET $5";
 
@@ -64,6 +64,7 @@ struct ActivityRow {
     custom_fields: bool,
     links: bool,
     assignees: bool,
+    project: bool,
     priority: bool,
     estimate: bool,
     tracked_minutes: bool,
@@ -99,6 +100,7 @@ impl TryFrom<ActivityRow> for Activity {
             (row.custom_fields, "customFields"),
             (row.links, "links"),
             (row.assignees, "assignees"),
+            (row.project, "projectId"),
             (row.priority, "priority"),
             (row.estimate, "estimate"),
             (row.tracked_minutes, "trackedMinutes"),

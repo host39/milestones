@@ -45,6 +45,24 @@ pub struct ProjectDto {
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, optional_fields))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CopyProjectRequest {
+    pub title: String,
+    #[cfg_attr(test, ts(optional = nullable))]
+    #[schema(format = "uuid")]
+    pub goal_id: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
+    #[schema(format = Date)]
+    pub start: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
+    #[schema(format = Date)]
+    pub end: Option<String>,
+    /// Also copy the tasks and subtasks, as new work without dates or people.
+    pub include_tasks: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, optional_fields))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateProjectRequest {
     #[serde(
         default,

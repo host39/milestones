@@ -123,7 +123,7 @@ const TABLES: [(&str, &str); 24] = [
         "revision, occurred_at, owner_id, record_id, user_id, title, description, icon, color,
          sort_order, goal_link, readme, start_date, end_date, archived, status, progress, views,
          deleted, priority, estimate, tracked_minutes, fields, custom_fields, links, assignees,
-         kind, source",
+         project, kind, source",
     ),
     (
         "assistant_replies",

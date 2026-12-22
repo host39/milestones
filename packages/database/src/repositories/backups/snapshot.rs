@@ -229,7 +229,7 @@ const COLLECTIONS: &[(&str, &str)] = &[
           title, description, icon, color, sort_order AS "sortOrder", goal_link AS "goalLink",
           readme, start_date AS "startDate", end_date AS "endDate", archived, status, progress,
           views, deleted, priority, estimate, tracked_minutes AS "trackedMinutes", fields,
-          custom_fields AS "customFields", links, assignees, source
+          custom_fields AS "customFields", links, assignees, project, source
         FROM record_activity JOIN
             (SELECT owner_id,id AS record_id,revision_base FROM records WHERE owner_id=$1) offsets
             USING (owner_id,record_id)

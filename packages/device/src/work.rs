@@ -3,15 +3,15 @@ use std::collections::BTreeSet;
 use async_trait::async_trait;
 use milestones_core::Shared;
 use milestones_core::{
-    Activity, AppLinks, CommentScope, DomainError, DomainResult, Edit, LinkChange, PaginatedResult,
-    PaginationOptions, PlanningScope, Progress, ProjectHeader, Record, TaskBatch, TaskComment,
-    TaskFilter, TaskStatus, WorkHeader, WorkParent, WorkRepository, WorkScope, stale,
-    validate_create, validate_save,
+    Activity, AppLinks, CommentScope, DomainError, DomainResult, Edit, LabelAssignment, LabelScope,
+    LinkChange, PaginatedResult, PaginationOptions, PlanningScope, Progress, ProjectHeader, Record,
+    TaskBatch, TaskComment, TaskFilter, TaskStatus, WorkHeader, WorkParent, WorkRepository,
+    WorkScope, require_active, stale, validate_create, validate_save,
 };
 use uuid::Uuid;
 
 use crate::rows::{Comment, WorkRow};
-use crate::store::{Data, Store, changed, is_live, page, require_current};
+use crate::store::{Data, Store, changed, follow, is_live, page, require_current};
 
 fn missing(parent: WorkParent) -> DomainError {
     DomainError::not_found("Parent", parent.id().to_string())
@@ -165,6 +165,98 @@ impl Data {
             self.advance_parent(parent, edit)?;
         }
         Ok(())
+    }
+
+    fn active_project(&self, owner: Uuid, project: Uuid) -> DomainResult<()> {
+        let row = self
+            .live_project(owner, project)
+            .ok_or_else(|| missing(WorkParent::Project(project)))?;
+        require_active(row.header.fields().archived)
+    }
+
+    /// Labels of the first project cannot be on a task of another one.
+    fn move_labels(
+        &mut self,
+        edit: Edit,
+        source: Uuid,
+        target: Uuid,
+        moved: &BTreeSet<Uuid>,
+    ) -> DomainResult<()> {
+        let assignments: Vec<Uuid> = self
+            .assignments
+            .values()
+            .filter(|row| moved.contains(&row.scope().item_id))
+            .map(LabelAssignment::id)
+            .collect();
+        for id in assignments {
+            let Some(mut row) = self.assignments.get(id).cloned() else {
+                continue;
+            };
+            let stays = self
+                .labels
+                .get(row.label_id())
+                .is_some_and(|label| label.scope() == LabelScope::Project(source));
+            if stays && !row.record().is_deleted() {
+                row.delete(follow(edit, row.record()))?;
+            }
+            let mut scope = row.scope();
+            scope.parent = scope.parent.in_project(target);
+            self.assignments.set(
+                id,
+                LabelAssignment::new(*row.record(), scope, row.label_id()),
+            );
+        }
+        Ok(())
+    }
+
+    fn relocate(&mut self, source: Uuid, target: Uuid, edit: Edit) -> DomainResult<WorkHeader> {
+        let owner = edit.owner;
+        self.active_project(owner, source)?;
+        self.active_project(owner, target)?;
+        let mut item = self
+            .work_in(owner, WorkParent::Project(source), edit.id)
+            .ok_or_else(|| DomainError::not_found("Task", edit.id.to_string()))?
+            .item
+            .clone();
+        item.relocate(edit)?;
+        validate_save(edit, item.record(), "work item")?;
+        let moved: BTreeSet<Uuid> = self
+            .work
+            .values()
+            .filter(|row| row.id() == edit.id || row.parent.task_id() == Some(edit.id))
+            .map(WorkRow::id)
+            .collect();
+        self.move_labels(edit, source, target, &moved)?;
+        for &id in &moved {
+            let Some(row) = self.work.get(id) else {
+                continue;
+            };
+            let staying: Vec<Uuid> = row
+                .item
+                .assignees()
+                .iter()
+                .copied()
+                .filter(|account| self.is_in(*account, owner, Shared::Project(target)))
+                .collect();
+            let Some(row) = self.work.edit(id) else {
+                continue;
+            };
+            row.parent = row.parent.in_project(target);
+            row.values.clear();
+            row.ranks.clear();
+            if row.is_live() {
+                let next = follow(edit, row.item.record());
+                row.item.relocate(next).map_err(|_| stale())?;
+                row.item = row.item.clone().with_assignees(staying);
+                let record = *row.item.record();
+                self.log(&record, edit.actor, &["projectId"]);
+            }
+        }
+        self.advance_parent(WorkParent::Project(source), edit)?;
+        self.advance_parent(WorkParent::Project(target), edit)?;
+        self.work_in(owner, WorkParent::Project(target), edit.id)
+            .map(|row| row.item.clone())
+            .ok_or_else(|| not_found(edit.id))
     }
 
     /// Live tasks, and their live subtasks, with the project and the task they are in.
@@ -459,6 +551,10 @@ impl WorkRepository for Store {
     async fn save(&self, parent: WorkParent, edit: Edit, item: &WorkHeader) -> DomainResult<()> {
         validate_save(edit, item.record(), "work item")?;
         self.write(|data| data.save_item(parent, edit, item))
+    }
+
+    async fn relocate(&self, source: Uuid, target: Uuid, edit: Edit) -> DomainResult<WorkHeader> {
+        self.write(|data| data.relocate(source, target, edit))
     }
 
     async fn list_comments(

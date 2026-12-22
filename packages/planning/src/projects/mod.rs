@@ -7,8 +7,8 @@ use axum::http::header::{ETAG, LOCATION};
 use axum::response::IntoResponse;
 use jiff::Timestamp;
 use milestones_contracts::{
-    CreateProjectRequest, DetailsResponse, ErrorResponse, ListResponse, PatchProjectRequest,
-    ProgressDto, ProjectDto, ProjectProgressSampleDto, ProjectStatusDto,
+    CopyProjectRequest, CreateProjectRequest, DetailsResponse, ErrorResponse, ListResponse,
+    PatchProjectRequest, ProgressDto, ProjectDto, ProjectProgressSampleDto, ProjectStatusDto,
 };
 use milestones_core::{DomainError, ProjectFilter, ProjectHeader, ProjectStatus};
 use milestones_middleware::{Caller, HttpError, JsonBody};
@@ -21,7 +21,7 @@ use crate::OWNER_HEADER;
 use crate::Planning;
 use crate::access::CanView;
 use crate::input::{IfMatch, Page, ProjectId, ResourceId};
-use crate::projects::input::{changes, fields, scope};
+use crate::projects::input::{changes, copied, fields, scope};
 use crate::views::layout;
 
 pub fn router() -> OpenApiRouter<Planning> {
@@ -29,6 +29,7 @@ pub fn router() -> OpenApiRouter<Planning> {
         .routes(routes!(list, create))
         .routes(routes!(get, patch, delete))
         .routes(routes!(progress_history))
+        .routes(routes!(copy))
 }
 
 pub(super) fn dto(project: &ProjectHeader) -> ProjectDto {
@@ -190,6 +191,44 @@ async fn create(
             fields,
             first,
         )
+        .await?;
+    let location = format!("/api/v1/projects/{}", project.id());
+    Ok((
+        StatusCode::CREATED,
+        [(LOCATION, location)],
+        details(&project),
+    ))
+}
+
+/// Create a project like an existing one of the caller: its description, icon, color, README,
+/// custom fields, views and labels, and on request its tasks as new work.
+#[utoipa::path(
+    post, path = "/api/v1/projects/{projectId}/copy", tag = "projects",
+    operation_id = "copyProject",
+    security(("bearerAuth" = [])),
+    params(("projectId" = String, Path, format = "uuid")),
+    request_body = CopyProjectRequest,
+    responses(
+        (status = 201, description = "Project created", body = DetailsResponse<ProjectDto>,
+            headers(("Location" = String), ("ETag" = String))),
+        (status = 400, description = "Invalid ID, title, goal or dates", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Project or goal not found, or not owned by the caller", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 422, description = "More than 500 tasks and subtasks", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn copy(
+    State(state): State<Planning>,
+    ResourceId(id): ResourceId,
+    caller: Caller,
+    JsonBody(input): JsonBody<CopyProjectRequest>,
+) -> Result<impl IntoResponse, HttpError> {
+    let project = state
+        .copies
+        .copy(caller.user_id, copied(id, input)?)
         .await?;
     let location = format!("/api/v1/projects/{}", project.id());
     Ok((

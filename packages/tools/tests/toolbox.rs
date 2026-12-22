@@ -7,9 +7,9 @@ use async_trait::async_trait;
 use jiff::Timestamp;
 use milestones_core::domains::mcp::McpGrant;
 use milestones_core::{
-    AttachmentService, BackupProjects, DependencyService, DomainResult, Edit, FieldService,
-    FieldType, GoalService, LabelService, NewField, ProjectService, SearchService, ViewService,
-    WorkService,
+    AttachmentService, BackupProjects, CopyService, DependencyService, DomainResult, Edit,
+    FieldService, FieldType, GoalService, LabelService, NewField, ProjectService, SearchService,
+    ViewService, WorkService,
 };
 use milestones_database::repositories::{
     PgAttachmentRepository, PgDependencyRepository, PgFieldRepository, PgGoalRepository,
@@ -66,27 +66,39 @@ impl Fixture {
             pool.clone(),
         ))));
         let backups = Arc::new(RequestedBackups::default());
+        let projects = Arc::new(ProjectService::new(
+            Arc::new(PgProjectRepository::new(pool.clone())),
+            Arc::clone(&goals),
+        ));
+        let work = Arc::new(WorkService::new(Arc::new(PgWorkRepository::new(
+            pool.clone(),
+        ))));
+        let fields = Arc::new(FieldService::new(Arc::new(PgFieldRepository::new(
+            pool.clone(),
+        ))));
+        let views = Arc::new(ViewService::new(Arc::new(PgViewRepository::new(
+            pool.clone(),
+        ))));
+        let labels = Arc::new(LabelService::new(Arc::new(PgLabelRepository::new(
+            pool.clone(),
+        ))));
         let services = Services {
-            projects: Arc::new(ProjectService::new(
-                Arc::new(PgProjectRepository::new(pool.clone())),
-                Arc::clone(&goals),
-            )),
+            copies: Arc::new(CopyService {
+                projects: Arc::clone(&projects),
+                fields: Arc::clone(&fields),
+                views: Arc::clone(&views),
+                labels: Arc::clone(&labels),
+                work: Arc::clone(&work),
+            }),
+            projects,
             goals,
-            work: Arc::new(WorkService::new(Arc::new(PgWorkRepository::new(
-                pool.clone(),
-            )))),
+            work,
             dependencies: Arc::new(DependencyService::new(Arc::new(
                 PgDependencyRepository::new(pool.clone()),
             ))),
-            fields: Arc::new(FieldService::new(Arc::new(PgFieldRepository::new(
-                pool.clone(),
-            )))),
-            views: Arc::new(ViewService::new(Arc::new(PgViewRepository::new(
-                pool.clone(),
-            )))),
-            labels: Arc::new(LabelService::new(Arc::new(PgLabelRepository::new(
-                pool.clone(),
-            )))),
+            fields,
+            views,
+            labels,
             search: Arc::new(SearchService::new(Arc::new(PgSearchRepository::new(
                 pool.clone(),
             )))),
@@ -629,6 +641,57 @@ async fn a_connection_stays_inside_its_grant(pool: PgPool) -> TestResult {
         .call(foreign.find("get_project")?, json!({"projectId": inside}))
         .await;
     assert!(matches!(read, Err(CallError::OutOfReach)));
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn moves_tasks_and_copies_projects_within_reach(pool: PgPool) -> TestResult {
+    let mut fixture = Fixture::new(pool).await?;
+    let from = fixture.project("Launch").await?;
+    let to = fixture.project("Later").await?;
+    let hidden = id(&fixture
+        .call("create_project", json!({"title": "Hidden"}))
+        .await?);
+    let task = fixture
+        .call("create_task", json!({"projectId": from, "title": "Write"}))
+        .await?;
+    let subtask = fixture
+        .call(
+            "create_task",
+            json!({"projectId": from, "parentTaskId": task["id"], "title": "Draft"}),
+        )
+        .await?;
+    let place = |task: &Value, revision: i64, project: Uuid| json!({"taskId": task["id"], "revision": revision, "projectId": project});
+    let out = fixture.call("move_task", place(&task, 2, hidden)).await;
+    assert!(matches!(out, Err(CallError::OutOfReach)));
+    let alone = fixture.call("move_task", place(&subtask, 1, to)).await;
+    assert!(matches!(alone, Err(CallError::Arguments(_))));
+    let moved = fixture.call("move_task", place(&task, 2, to)).await?;
+    assert_eq!(moved["projectId"], json!(to));
+    let read = fixture
+        .call("get_task", json!({"taskId": subtask["id"]}))
+        .await?;
+    assert_eq!(read["projectId"], json!(to));
+
+    let copy = json!({"projectId": to, "title": "Again", "includeTasks": true});
+    let copied = fixture.call("copy_project", copy.clone()).await?;
+    let copied = id(&copied);
+    let place = fixture.grant.projects.binary_search(&copied);
+    fixture
+        .grant
+        .projects
+        .insert(place.expect_err("new project"), copied);
+    let tasks = fixture
+        .call("list_tasks", json!({"projectId": copied}))
+        .await?;
+    assert_eq!(titles(&tasks), ["Write"]);
+    let unseen = json!({"projectId": hidden, "title": "Again"});
+    let unseen = fixture.call("copy_project", unseen).await;
+    assert!(matches!(unseen, Err(CallError::OutOfReach)));
+    fixture.grant.every_project = false;
+    let selected = fixture.call("copy_project", copy).await;
+    assert!(matches!(selected, Err(CallError::EveryProject)));
     Ok(())
 }
 

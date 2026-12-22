@@ -8,7 +8,7 @@ use axum::http::header::{ETAG, LOCATION};
 use axum::response::IntoResponse;
 use milestones_contracts::{
     CreateTaskRequest, DetailsResponse, ErrorResponse, ListResponse, PatchTaskRequest,
-    PatchTasksRequest, PriorityDto, TaskDto, TaskStatusDto,
+    PatchTasksRequest, PriorityDto, RelocateTaskRequest, TaskDto, TaskStatusDto,
 };
 use milestones_core::{
     Access, DomainError, Estimate, Priority, Role, TaskStatus, WorkHeader, WorkParent,
@@ -29,6 +29,7 @@ pub fn router() -> OpenApiRouter<Planning> {
         .routes(routes!(list, create, patch_tasks))
         .routes(routes!(get, patch, delete))
         .routes(routes!(lookup))
+        .routes(routes!(relocate))
         .merge(subtasks::router())
         .route_layer(axum::middleware::from_fn(crate::check_expected_owner))
 }
@@ -318,6 +319,47 @@ async fn delete(
         .delete(WorkParent::Project(ids.project_id), edit)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Move a task to another project of the caller, with its subtasks, comments, files, links,
+/// dependencies and shared labels. Labels and custom values of the first project stay behind, and
+/// so do people who cannot open the new one.
+#[utoipa::path(
+    post, path = "/api/v1/projects/{projectId}/tasks/{taskId}/move", tag = "tasks",
+    operation_id = "moveTaskToProject",
+    security(("bearerAuth" = [])),
+    params(
+        ("projectId" = String, Path, format = "uuid"),
+        ("taskId" = String, Path, format = "uuid"),
+        ("If-Match" = String, Header, description = "Current task ETag")
+    ),
+    request_body = RelocateTaskRequest,
+    responses(
+        (status = 200, description = "Task in its new project", body = DetailsResponse<TaskDto>, headers(("ETag" = String))),
+        (status = 400, description = "Invalid ID or If-Match, or the task is already there", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "Task not found, or a project that the caller does not own", body = ErrorResponse),
+        (status = 412, description = "Stale revision", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 422, description = "One of the projects is archived", body = ErrorResponse),
+        (status = 428, description = "If-Match required", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn relocate(
+    State(state): State<Planning>,
+    ids: TaskIds,
+    caller: Caller,
+    condition: IfMatch,
+    JsonBody(input): JsonBody<RelocateTaskRequest>,
+) -> Result<impl IntoResponse, HttpError> {
+    let target = Uuid::try_parse(&input.project_id).map_err(|_| {
+        DomainError::validation("Enter a valid project ID.").with_field("projectId")
+    })?;
+    let edit = condition.edit(caller.user_id, ids.task_id);
+    let task = state.work.relocate(ids.project_id, target, edit).await?;
+    Ok(details(WorkParent::Project(target), &task))
 }
 
 #[utoipa::path(

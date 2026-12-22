@@ -197,12 +197,11 @@ impl MergeDraft {
             }
         }
         self.references()?;
-        // A later deletion must still produce restorable history. Creation
-        // advances the immediate parent, so a child cannot predate it.
+        // A later deletion must still produce restorable history. Creation advances the parent task,
+        // so a subtask cannot predate it. A task can come from an older project.
         for (parent, item) in &self.work {
-            let (_, container) = records.get(&parent.id())?;
-            if !contains_time(container, item.record()) {
-                return None;
+            if let Some(task) = parent.task_id() {
+                contains_time(&records.get(&task)?.1, item.record()).then_some(())?;
             }
         }
         self.validate_dependencies()?;
@@ -500,7 +499,7 @@ impl MergeDraft {
             if let BackupTombstone::Work(parent, record) = item {
                 let project = parent.project_id();
                 let (kind, container) = records.get(&project)?;
-                if *kind != "project" || !contains_time(container, record) {
+                if *kind != "project" || !outlives(container, record) {
                     return None;
                 }
                 if let Some(task) = parent.task_id()
@@ -548,10 +547,13 @@ impl MergeDraft {
 }
 
 fn contains_time(parent: &Record, child: &Record) -> bool {
-    parent.created_at() <= child.created_at()
-        && parent
-            .deleted_at()
-            .is_none_or(|at| child.updated_at() <= at)
+    parent.created_at() <= child.created_at() && outlives(parent, child)
+}
+
+fn outlives(parent: &Record, child: &Record) -> bool {
+    parent
+        .deleted_at()
+        .is_none_or(|at| child.updated_at() <= at)
 }
 
 impl BackupEvent {
@@ -568,7 +570,9 @@ impl BackupEvent {
                 "priority" | "estimate" | "trackedMinutes" => {
                     matches!(self.kind, "task" | "subtask")
                 }
-                "links" => self.changes.len() == 1 && matches!(self.kind, "task" | "subtask"),
+                "links" | "assignees" | "project" => {
+                    self.changes.len() == 1 && matches!(self.kind, "task" | "subtask")
+                }
                 "customFields" => self.kind == "task",
                 "progress" => matches!(self.kind, "project" | "task"),
                 _ => false,
