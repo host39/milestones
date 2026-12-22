@@ -6,6 +6,7 @@
 //! A change is kept as pending until the server has it, see [`Store::pending`].
 
 mod activity;
+mod assistant;
 mod attachments;
 mod cascade;
 mod dependencies;
@@ -44,6 +45,7 @@ pub fn planning(store: &Store, people: People) -> Planning {
     let store = Arc::new(store.clone());
     let goals = Arc::new(GoalService::new(store.clone()));
     Planning {
+        assistant_replies: store.clone(),
         attachments: Some(Attachments {
             service: Arc::new(AttachmentService::new(store.clone())),
             files: Arc::new(ServerRemoves),

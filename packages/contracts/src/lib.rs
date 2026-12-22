@@ -77,9 +77,10 @@ pub use crate::project_field::{
     ReplaceFieldOptionsRequest, UpdateIterationRequest,
 };
 pub use crate::provider::{
-    AssistantReplyDto, ProjectAssistantPreference, ProviderChatRequest, ProviderDto,
-    ProviderGoalChatRequest, ProviderProjectChatRequest, ProviderTaskChatRequest,
-    ProviderViewChatRequest, SaveAssistantReply,
+    AssistantReplyDto, ProjectAssistantPreference, ProviderChatRequest, ProviderContextChatRequest,
+    ProviderContextDto, ProviderContextKind, ProviderDto, ProviderGoalChatRequest,
+    ProviderProjectChatRequest, ProviderTaskChatRequest, ProviderViewChatRequest,
+    SaveAssistantReply,
 };
 pub use crate::sealed::EncryptionDto;
 pub use crate::search::SearchHitDto;

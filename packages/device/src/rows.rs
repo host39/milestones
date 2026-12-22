@@ -64,15 +64,6 @@ pub struct AttachmentRow {
     pub key: Option<String>,
 }
 
-/// A question to the assistant and its answer.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Chat {
-    pub id: Uuid,
-    pub created_at: Timestamp,
-    pub prompt: String,
-    pub reply: String,
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Comment {
     pub id: Uuid,

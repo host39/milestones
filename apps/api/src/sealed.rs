@@ -149,11 +149,12 @@ pub(crate) fn refused(refusal: Refusal) -> HttpError {
 
 /// These neither read nor store a record. The cursor says only that something changed, and a chat
 /// gets what the device sends with it.
-const OPEN: [&str; 4] = [
+const OPEN: [&str; 5] = [
     "/api/v1/changes",
     "/api/v1/changes/stream",
     "/api/v1/ai/provider",
     "/api/v1/ai/chat",
+    "/api/v1/ai/context/chat",
 ];
 
 pub(crate) async fn plaintext_only(

@@ -7,15 +7,15 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use milestones_core::domains::sealed::RecordKind;
 use milestones_core::{
-    AppLink, Attachment, AttachmentFields, AttachmentTarget, Dependency, DependencyId, DomainError,
-    DomainResult, Estimate, FieldValue, Goal, Iteration, IterationSchedule, Label, LabelAssignment,
-    LabelFields, LabelScope, ProjectField, ProjectHeader, ProjectView, Record, Schedule,
-    StatusUpdate, StatusUpdateFields, ViewSort, WipLimit, WorkHeader, WorkParent, title_key,
-    validate_label_links,
+    AppLink, AssistantReply, Attachment, AttachmentFields, AttachmentTarget, Dependency,
+    DependencyId, DomainError, DomainResult, Estimate, FieldValue, Goal, Iteration,
+    IterationSchedule, Label, LabelAssignment, LabelFields, LabelScope, ProjectField,
+    ProjectHeader, ProjectView, Record, Schedule, StatusUpdate, StatusUpdateFields, ViewSort,
+    WipLimit, WorkHeader, WorkParent, title_key, validate_label_links,
 };
 use milestones_database::repositories::Tables;
 use milestones_device::rows::{
-    AttachmentRow, Chat, Comment, Event, FieldRow, ProjectRow, ViewRow, WorkRow,
+    AttachmentRow, Comment, Event, FieldRow, ProjectRow, ViewRow, WorkRow,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -633,7 +633,7 @@ impl Target<'_> {
         Ok(())
     }
 
-    fn chat(&mut self, chat: &Chat) {
+    fn chat(&mut self, chat: &AssistantReply) {
         self.push(
             "assistant_replies",
             json!({

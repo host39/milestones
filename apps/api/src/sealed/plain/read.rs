@@ -6,16 +6,16 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use milestones_core::domains::sealed::RecordKind;
 use milestones_core::{
-    AppLink, AppLinks, Attachment, AttachmentFields, AttachmentTarget, Dependency, DependencyId,
-    DomainResult, Estimate, FieldOption, FieldType, FieldValue, Goal, Iteration, IterationSchedule,
-    Label, LabelAssignment, LabelFields, LabelScope, Presentation, ProjectField, ProjectFields,
-    ProjectHeader, ProjectView, Record, Schedule, Shared, StatusUpdate, StatusUpdateFields,
-    TableGrouping, TaskDetails, TaskSort, ViewSort, WipLane, WipLimit, WorkFields, WorkHeader,
-    WorkParent, WorkScope,
+    AppLink, AppLinks, AssistantReply, Attachment, AttachmentFields, AttachmentTarget, Dependency,
+    DependencyId, DomainResult, Estimate, FieldOption, FieldType, FieldValue, Goal, Iteration,
+    IterationSchedule, Label, LabelAssignment, LabelFields, LabelScope, Presentation, ProjectField,
+    ProjectFields, ProjectHeader, ProjectView, Record, Schedule, Shared, StatusUpdate,
+    StatusUpdateFields, TableGrouping, TaskDetails, TaskSort, ViewSort, WipLane, WipLimit,
+    WorkFields, WorkHeader, WorkParent, WorkScope,
 };
 use milestones_database::repositories::Tables;
 use milestones_device::rows::{
-    AttachmentRow, Chat, Comment, Event, FieldRow, ProjectRow, Totals, ViewRow, WorkRow,
+    AttachmentRow, Comment, Event, FieldRow, ProjectRow, Totals, ViewRow, WorkRow,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -574,7 +574,7 @@ impl<'a> Source<'a> {
             push(records, RecordKind::StatusUpdate, update.id, &update)?;
         }
         for row in self.rows("assistant_replies") {
-            let chat = Chat {
+            let chat = AssistantReply {
                 id: row.id("id")?,
                 created_at: row.text("created_at")?.parse().map_err(broken)?,
                 prompt: row.text("prompt")?.to_owned(),

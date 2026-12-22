@@ -4,24 +4,24 @@ use axum::extract::{DefaultBodyLimit, RawQuery, State, rejection::BytesRejection
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response, Sse};
 use milestones_contracts::{
-    ErrorResponse, ProviderChatRequest, ProviderGoalChatRequest, ProviderProjectChatRequest,
-    ProviderTaskChatRequest, ProviderViewChatRequest,
+    ErrorResponse, ProviderChatRequest, ProviderContextChatRequest, ProviderContextDto,
+    ProviderGoalChatRequest, ProviderProjectChatRequest, ProviderTaskChatRequest,
+    ProviderViewChatRequest,
 };
-use milestones_core::{DomainError, WorkScope};
+use milestones_core::DomainError;
 use milestones_middleware::{Caller, HttpError, StreamVerifier};
+use milestones_planning::assistant::{self, Subject, parse, validate};
+use milestones_planning::input::{ResourceId, SubtaskIds, TaskIds, ViewIds};
 use rsauth::AuthError;
 use tokio::sync::watch;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
-use uuid::Uuid;
 
 use crate::config::{AppState, normalize, valid_model};
-use crate::provider::chat::{TurnContext, events, prepare, validate_selection};
-use crate::routes::providers::snapshot::{
-    goal_snapshot, project_snapshot, task_snapshot, view_snapshot,
-};
-use crate::routes::providers::{parse, validate};
-use milestones_planning::input::{ResourceId, SubtaskIds, TaskIds, ViewIds};
+use crate::provider::chat::{events, prepare, validate_selection};
+
+/// The prompt and the longest summary, which has the titles of a project and ten tasks.
+const MAX_CONTEXT_BODY: usize = 32 * 1024;
 
 pub(in crate::routes) fn router(
     verifier: StreamVerifier,
@@ -35,6 +35,11 @@ pub(in crate::routes) fn router(
         .routes(routes!(subtask_chat))
         .routes(routes!(view_chat))
         .route_layer(DefaultBodyLimit::max(8 * 1024))
+        .merge(
+            OpenApiRouter::new()
+                .routes(routes!(context_chat))
+                .route_layer(DefaultBodyLimit::max(MAX_CONTEXT_BODY)),
+        )
         .route_layer(Extension((verifier, shutdown)))
 }
 
@@ -67,7 +72,49 @@ async fn chat(
 ) -> Result<impl IntoResponse, HttpError> {
     validate(query)?;
     let input: ProviderChatRequest = parse(&headers, body)?;
-    send(state, runtime, caller, headers, input, None).await
+    send(state, runtime, caller, headers, input, Context::None).await
+}
+
+/// Send one confirmed prompt and the summary that the device of an encrypted account made.
+/// The server stores neither of them.
+#[utoipa::path(
+    post, path = "/api/v1/ai/context/chat", tag = "providers", operation_id = "chatWithContext",
+    security(("bearerAuth" = [])), request_body = ProviderContextChatRequest,
+    responses(
+        (status = 200, description = "Single turn with text, done or error events", body = String, content_type = "text/event-stream"),
+        (status = 400, description = "Invalid prompt, summary or consent", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
+        (status = 403, description = "Account pending approval or provider endpoint not allowed", body = ErrorResponse),
+        (status = 404, description = "Provider not available", body = ErrorResponse),
+        (status = 409, description = "Configured provider differs from consent", body = ErrorResponse),
+        (status = 413, description = "Request too large", body = ErrorResponse),
+        (status = 415, description = "JSON required", body = ErrorResponse),
+        (status = 429, description = "Too many provider requests", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn context_chat(
+    State(state): State<AppState>,
+    Extension(runtime): Extension<(StreamVerifier, watch::Sender<bool>)>,
+    caller: Caller,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, HttpError> {
+    validate(query)?;
+    let input: ProviderContextChatRequest = parse(&headers, body)?;
+    if !input.send_context || !input.context.data.is_object() {
+        return Err(DomainError::validation("Confirm sharing the summary.").into());
+    }
+    send(
+        state,
+        runtime,
+        caller,
+        headers,
+        input.turn,
+        Context::Given(input.context),
+    )
+    .await
 }
 
 /// Send one confirmed prompt and a bounded, owner-scoped summary of the project.
@@ -111,7 +158,7 @@ async fn project_chat(
         caller,
         headers,
         input.turn,
-        Some(Summary::Project(project)),
+        Context::About(Subject::Project(project)),
     )
     .await
 }
@@ -155,7 +202,7 @@ async fn goal_chat(
         caller,
         headers,
         input.turn,
-        Some(Summary::Goal(goal)),
+        Context::About(Subject::Goal(goal)),
     )
     .await
 }
@@ -196,7 +243,7 @@ async fn task_chat(
         caller,
         headers,
         input.turn,
-        Some(Summary::Task(ids.scope())),
+        Context::About(Subject::Task(ids.scope())),
     )
     .await
 }
@@ -237,7 +284,7 @@ async fn subtask_chat(
         caller,
         headers,
         input.turn,
-        Some(Summary::Task(ids.scope())),
+        Context::About(Subject::Task(ids.scope())),
     )
     .await
 }
@@ -292,27 +339,21 @@ async fn view_chat(
         caller,
         headers,
         input.turn,
-        Some(Summary::View(ids)),
+        Context::About(Subject::View {
+            project: ids.project_id,
+            view: ids.view_id,
+        }),
     )
     .await
 }
 
-enum Summary {
-    Project(Uuid),
-    Goal(Uuid),
-    Task(WorkScope),
-    View(ViewIds),
-}
-
-impl Summary {
-    fn project(&self) -> Option<Uuid> {
-        match self {
-            Self::Project(id) => Some(*id),
-            Self::Task(scope) => Some(scope.parent.project_id()),
-            Self::View(ids) => Some(ids.project_id),
-            Self::Goal(_) => None,
-        }
-    }
+/// What goes to the provider with the prompt.
+enum Context {
+    None,
+    /// The server makes the summary.
+    About(Subject),
+    /// The device of an encrypted account made it.
+    Given(ProviderContextDto),
 }
 
 async fn send(
@@ -321,7 +362,7 @@ async fn send(
     caller: Caller,
     headers: HeaderMap,
     input: ProviderChatRequest,
-    summary: Option<Summary>,
+    context: Context,
 ) -> Result<Response, HttpError> {
     if !input.send_prompt
         || !valid_model(&input.model)
@@ -358,35 +399,13 @@ async fn send(
             code: "PROVIDER_BUSY",
             message: "Too many provider requests. Try again later.",
         })?;
-    let project = summary.as_ref().and_then(Summary::project);
-    let context = match summary {
-        Some(Summary::Project(project)) => Some(TurnContext::Project(
-            project_snapshot(&state, caller.user_id, project).await?,
-        )),
-        Some(Summary::Goal(goal)) => Some(TurnContext::Goal(
-            goal_snapshot(&state, caller.user_id, goal).await?,
-        )),
-        Some(Summary::Task(scope)) => Some(TurnContext::Task(
-            task_snapshot(&state, caller.user_id, scope).await?,
-        )),
-        Some(Summary::View(ids)) => Some(TurnContext::View(
-            view_snapshot(&state, caller.user_id, ids.project_id, ids.view_id).await?,
-        )),
-        None => None,
+    let context = match context {
+        Context::None => None,
+        Context::About(subject) => {
+            Some(assistant::context(&state.planning, caller.user_id, subject).await?)
+        }
+        Context::Given(context) => Some(context),
     };
-    if let Some(project) = project
-        && state
-            .planning
-            .projects
-            .assistant_excluded(caller.user_id, project)
-            .await?
-    {
-        return Err(HttpError::Status {
-            status: StatusCode::UNPROCESSABLE_ENTITY,
-            code: "PROJECT_ASSISTANT_EXCLUDED",
-            message: "This project is excluded from Ask AI.",
-        });
-    }
     if context.is_some() && !session.valid().await {
         return Err(AuthError::Unauthorized.into());
     }

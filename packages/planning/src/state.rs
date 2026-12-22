@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use milestones_core::domains::taskies::TaskiesDetails;
 use milestones_core::{
-    ChangeRepository, DependencyService, FieldService, GoalService, LabelService,
-    NotificationRepository, ProjectService, SearchService, SharingService, StatusUpdateService,
-    ViewService, WorkService,
+    AssistantReplyRepository, ChangeRepository, DependencyService, FieldService, GoalService,
+    LabelService, NotificationRepository, ProjectService, SearchService, SharingService,
+    StatusUpdateService, ViewService, WorkService,
 };
 use milestones_middleware::People;
 
@@ -13,6 +13,7 @@ use crate::attachments::Attachments;
 /// The services behind the planning routes.
 #[derive(Clone)]
 pub struct Planning {
+    pub assistant_replies: Arc<dyn AssistantReplyRepository>,
     /// `None` on a server without storage.
     pub attachments: Option<Attachments>,
     pub changes: Arc<dyn ChangeRepository>,

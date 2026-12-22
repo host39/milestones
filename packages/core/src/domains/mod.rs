@@ -1,5 +1,6 @@
 //! Business domains (bounded contexts).
 
+pub mod assistant;
 pub mod backups;
 pub mod hierarchy;
 pub mod jobs;

@@ -5,15 +5,15 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::Offset;
 use milestones_core::{
-    Dependency, DomainError, DomainResult, Edit, Goal, Invitation, Label, LabelAssignment,
-    PaginatedResult, PaginationOptions, Record, StatusUpdate, stale,
+    AssistantReply, Dependency, DomainError, DomainResult, Edit, Goal, Invitation, Label,
+    LabelAssignment, PaginatedResult, PaginationOptions, Record, StatusUpdate, stale,
 };
 use milestones_middleware::Person;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
-use crate::rows::{AttachmentRow, Chat, Comment, Event, FieldRow, ProjectRow, ViewRow, WorkRow};
+use crate::rows::{AttachmentRow, Comment, Event, FieldRow, ProjectRow, ViewRow, WorkRow};
 use crate::search::Index;
 use crate::spaces::Space;
 use crate::table::Table;
@@ -131,7 +131,7 @@ tables! {
     comments: Comment = "comment",
     updates: StatusUpdate = "status_update",
     events: Event = "activity",
-    chats: Chat = "chat",
+    chats: AssistantReply = "chat",
 }
 
 pub(crate) fn write_row(row: &impl Serialize) -> DomainResult<Vec<u8>> {

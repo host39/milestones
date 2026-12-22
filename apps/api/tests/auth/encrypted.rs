@@ -11,11 +11,14 @@ use milestones_client::{Call, Engine, Fault, Me, Payload, Reply, Server};
 use milestones_database::DbPool;
 use rsauth::vault::{Keys, PublicKey, Slot};
 use serde_json::{Value, json};
+use tokio::net::TcpListener;
 use tokio::runtime::Handle;
 
 use crate::data;
 use crate::device::{Session, new_vault};
-use crate::resources::{Client, sessions_with_storage};
+use crate::providers::chat::{consent, exchange};
+use crate::providers::configured;
+use crate::resources::{Client, sessions_with_config, sessions_with_storage};
 use crate::sealed::{
     Device, answers, files as stored, fill, has, open, seal, storage, tables_with,
 };
@@ -199,6 +202,65 @@ async fn an_account_is_encrypted_used_and_decrypted_again(pool: DbPool) {
     assert!(!first.is_encrypted().await.expect("answer"));
     assert_eq!(answers(&client, &content).await, before);
     assert_eq!(code(first.sync().await), "ACCOUNT_NOT_ENCRYPTED");
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn the_assistant_gets_only_what_the_device_sends(pool: DbPool) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let base = format!("http://{}/v1", listener.local_addr().expect("address"));
+    let settings = configured(Some(&base));
+    let (router, user, _) = sessions_with_config(pool.clone(), None, settings).await;
+    let line = line(&router, &user, false);
+    let (first, keys) = start(&line, &user).await;
+    let project = create(&first, PROJECTS, json!({"title":"Rhubarb shed"})).await;
+    let tasks = format!("{PROJECTS}/{project}/tasks");
+    ask(&first, "POST", &tasks, "1", json!({"title":"Rhubarb roof"})).await;
+
+    let about = |confirmed: bool| Call {
+        method: "POST".to_owned(),
+        path: format!("/api/v1/ai/projects/{project}/chat"),
+        headers: Vec::new(),
+        payload: Payload::Json(
+            json!({"turn":consent(&base),"sendProjectData":confirmed}).to_string(),
+        ),
+    };
+    let refused = first.chat(&about(false)).await.expect_err("no consent");
+    assert_eq!(refused.status, 400);
+    let call = first.chat(&about(true)).await.expect("a request");
+    let Payload::Json(body) = call.payload else {
+        panic!("the request has a body");
+    };
+    let client = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let body = serde_json::from_str(&body).expect("JSON");
+    let (_, _, sent) = exchange(&client, &call.path, body, &listener).await;
+    let question = sent["messages"][1]["content"].as_str().expect("question");
+    let question: Value = serde_json::from_str(question).expect("JSON");
+    assert_eq!(question["projectData"]["title"], "Rhubarb shed");
+    let sampled = &question["projectData"]["sampledTasks"];
+    assert_eq!(*sampled, json!([{"title":"Rhubarb roof","status":"todo"}]));
+
+    // The answer is sealed and reaches the other device.
+    let history = "/api/v1/ai/history";
+    let id = "1277b13d-e260-48db-9d4f-000000000001";
+    let answer = json!({"id":id,"prompt":"Rhubarb?","reply":"Rhubarb."});
+    ask(&first, "POST", history, "", answer).await;
+    let second = Engine::open(line.clone(), me(&user), keys, None)
+        .await
+        .expect("another device opens");
+    assert_eq!(get(&second, history).await["data"][0]["reply"], "Rhubarb.");
+    assert_eq!(tables_with(&pool, SECRET).await, Vec::<String>::new());
+    ask(&second, "POST", &format!("{history}/clear"), "", json!({})).await;
+    first.sync().await.expect("sync");
+    assert_eq!(get(&first, history).await["data"], json!([]));
+
+    let privacy = format!("/api/v1/ai/projects/{project}/privacy");
+    ask(&first, "PUT", &privacy, "", json!({"excluded":true})).await;
+    let excluded = first.chat(&about(true)).await.expect_err("excluded");
+    assert_eq!(excluded.code(), Some("PROJECT_ASSISTANT_EXCLUDED"));
 }
 
 /// Turns encryption on over a connection that gets one request further each time.

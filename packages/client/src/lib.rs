@@ -4,6 +4,7 @@
 //! planning requests as the server, seals every change before it leaves, and reads the changes of
 //! other devices. The app brings the transport ([`Server`]) and asks the person for secrets.
 
+mod assistant;
 mod convert;
 mod engine;
 mod fault;
