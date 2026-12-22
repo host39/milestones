@@ -100,7 +100,7 @@ The server decides what a device gets to read, so a device checks each answer th
 | The server says | The device |
 | --- | --- |
 | The account is not encrypted | asks the person first. The browser remembers encrypted accounts after signing out, by ID and by the name typed at sign-in, so another account under that name is noticed too. Nothing is sent in plaintext while the account is locked |
-| An older vault, or an older list of accepted keys | refuses it. After a restored backup, the person confirms that |
+| An older vault, or an older or missing list of accepted keys | refuses it. After a restored backup, the person confirms that |
 | Somebody is in a shared goal or project | gives them the key only if a device of the owner let them in. The group is signed by the owner's devices and says who that is |
 | A shared space is for another goal or project | compares it with the records in the space. A space of somebody else that names something private is closed, and an own space ends |
 | The account's own space belongs to somebody else | stops |
@@ -115,7 +115,7 @@ A security review found these cases ([OWASP severity](https://owasp.org/www-comm
 | A server could seat a person whose key the owner had accepted earlier in any shared project | High | the third row |
 | A server could point a shared space at a private project, which was then sealed for the people of that space | High | the fourth row |
 | A replaced key could still make records that every device accepted | Medium | the sixth row |
-| An older list of accepted keys was taken back after a restart | Medium | the second row |
+| An older list of accepted keys was taken after a restart, and a missing one started over | Medium | the second row |
 | A restored server lost changes that devices still had | Low | the last row |
 
 What stays possible:

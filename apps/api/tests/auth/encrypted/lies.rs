@@ -338,6 +338,20 @@ async fn an_older_circle_of_people_is_refused(pool: DbPool) {
         Fault::Vault(rsauth::vault::VaultError::Rollback)
     ));
 
+    // Neither is a server that has none any more.
+    let missing = format!(
+        "CREATE TABLE kept_sharing AS TABLE auth.sharing_keys;
+         DELETE FROM auth.sharing_keys WHERE user_id='{id}'"
+    );
+    run(&pool, &missing).await;
+    let refused = open(Some(seen.clone())).await.err().expect("refused");
+    assert!(matches!(
+        refused,
+        Fault::Vault(rsauth::vault::VaultError::Rollback)
+    ));
+    let back = "INSERT INTO auth.sharing_keys SELECT * FROM kept_sharing ON CONFLICT DO NOTHING";
+    run(&pool, back).await;
+
     // Encryption that was turned off and on again elsewhere starts over.
     let other = Engine::open(lines[0].clone(), me(&user), keys.clone(), None).await;
     other.expect("opens").disable().await.expect("off");
