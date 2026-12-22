@@ -211,7 +211,7 @@ struct WireTimeImport {
     source_owner: Uuid,
     task_created_at: i64,
     generation: i64,
-    entries: Vec<crate::routes::links::TaskiesTimeEntry>,
+    entries: Vec<milestones_planning::links::TaskiesTimeEntry>,
 }
 
 impl TryFrom<WireTimeImport> for milestones_core::domains::taskies::TimeImport {

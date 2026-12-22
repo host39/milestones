@@ -105,10 +105,9 @@ pub struct PairedLabel {
     pub assign_project: Option<Uuid>,
 }
 
+/// What a linked Taskies server told about a task, shown beside its links.
 #[async_trait]
-pub trait TaskiesRepository: Send + Sync {
-    async fn pair_label(&self, owner: Uuid, edit: PairedLabel) -> DomainResult<Accepted>;
-
+pub trait TaskiesDetails: Send + Sync {
     async fn time_links(&self, owner: Uuid, task: Uuid)
     -> DomainResult<Vec<(String, String, i32)>>;
 
@@ -118,8 +117,6 @@ pub trait TaskiesRepository: Send + Sync {
         task: Uuid,
         reference: &AppLink,
     ) -> DomainResult<Vec<TimeEntry>>;
-
-    async fn import_time(&self, owner: Uuid, input: TimeImport) -> DomainResult<Accepted>;
 
     async fn last_changes(
         &self,
@@ -133,6 +130,13 @@ pub trait TaskiesRepository: Send + Sync {
         owner: Uuid,
         task: Uuid,
     ) -> DomainResult<Vec<(String, String, RecurrenceSummary)>>;
+}
+
+#[async_trait]
+pub trait TaskiesRepository: Send + Sync {
+    async fn pair_label(&self, owner: Uuid, edit: PairedLabel) -> DomainResult<Accepted>;
+
+    async fn import_time(&self, owner: Uuid, input: TimeImport) -> DomainResult<Accepted>;
 
     async fn paired_deletion_state(
         &self,

@@ -5,9 +5,8 @@ use axum::http::{HeaderName, HeaderValue, Method};
 use tower_http::cors::{AllowHeaders, AllowOrigin, CorsLayer};
 use url::Url;
 
+use crate::VIEW_REVISION_HEADER;
 use crate::request_id::REQUEST_ID_HEADER;
-
-pub const VIEW_REVISION_HEADER: HeaderName = HeaderName::from_static("x-view-revision");
 
 #[derive(Clone, Debug, Default)]
 pub struct CorsOptions {

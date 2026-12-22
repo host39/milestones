@@ -13,8 +13,8 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
-use crate::routes::check_expected_owner;
-use crate::routes::input::{Page, record_id};
+use milestones_planning::check_expected_owner;
+use milestones_planning::input::{Page, record_id};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()

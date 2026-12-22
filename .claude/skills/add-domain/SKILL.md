@@ -90,13 +90,13 @@ Core must **not** depend on contracts; map between entity and DTO in the API.
 
 ### 8. API Route
 
-`apps/api/src/routes/<name>s.rs` (or a folder with `mod.rs` and `serializer.rs` once it grows)
+`packages/planning/src/<name>s.rs` (or a folder with `mod.rs` and `serializer.rs` once it grows). It also answers for encrypted accounts on the device ([ADR-006](../../../docs/adr/006-end-to-end-encryption.md)). A route that only a server can answer goes in `apps/api/src/routes`.
 
-- Annotate each handler with `#[utoipa::path(...)]` using contract types for `body`, register with `OpenApiRouter::new().routes(routes!(list, create))`, and merge it in `apps/api/src/routes/mod.rs`.
+- Annotate each handler with `#[utoipa::path(...)]` using contract types for `body`, register with `OpenApiRouter::new().routes(routes!(list, create))`, and merge it in `milestones_planning::router()`.
 - Read bodies with `milestones_middleware::JsonBody<T>` (not `axum::Json`) so malformed JSON gets the shared `400` body.
 - Return `Result<Json<DetailsResponse<WidgetDto>>, HttpError>`; `?` converts `DomainError`. Deletes return `StatusCode::NO_CONTENT`.
-- Authenticated callers: extract `milestones_middleware::Caller` and mount the router inside the guarded group in `apps/api/src/routes/mod.rs`. Follow the [RSAuth integration boundary](../../rules/rsauth.md).
-- Wire the service in the composition root: add a field to `AppState` (`apps/api/src/config/state.rs`) built in `create_app` / `ApiContext::create` from `SqlxWidgetRepository::new(db.clone())`. Handlers never construct repositories.
+- Authenticated callers: extract `milestones_middleware::Caller`; `apps/api/src/routes/mod.rs` mounts the planning routes behind the guard. Follow the [RSAuth integration boundary](../../rules/rsauth.md).
+- Wire the service in the composition root: add a field to `Planning` (`packages/planning/src/state.rs`) built in `create_app` / `ApiContext::create` from `SqlxWidgetRepository::new(db.clone())`. Handlers never construct repositories.
 
 ### 9. Web When in Scope
 

@@ -147,10 +147,14 @@ pub async fn upload(
     // Reject foreign paths before allocating storage. Publication rechecks under lock.
     match scope {
         AttachmentScope::Goal(id) => {
-            state.goals.get(owner, id).await?;
+            state.planning.goals.get(owner, id).await?;
         }
         AttachmentScope::Work(work) => {
-            state.work.get(owner, work.parent, work.item_id).await?;
+            state
+                .planning
+                .work
+                .get(owner, work.parent, work.item_id)
+                .await?;
         }
     }
     let (upload, file, fields) = if let Some(chunk) = chunk {

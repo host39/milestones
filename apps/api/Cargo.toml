@@ -28,7 +28,7 @@ test = true
 async-trait = { workspace = true }
 age = { version = "=0.13.0", default-features = false }
 dotenvy = "0.15.7"
-axum = { workspace = true }
+axum = { workspace = true, features = ["form", "http1", "json", "matched-path", "original-uri", "query", "tokio", "tower-log", "tracing"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 url = "2.5.9"
 zeroize = "1.9.2"
@@ -43,7 +43,8 @@ milestones-contracts = { workspace = true }
 milestones-core = { workspace = true }
 milestones-database = { workspace = true }
 milestones-logger = { workspace = true }
-milestones-middleware = { workspace = true }
+milestones-middleware = { workspace = true, features = ["server"] }
+milestones-planning = { workspace = true }
 milestones-tools = { workspace = true }
 multer = "3.1.0"
 percent-encoding = "2.3.2"
