@@ -127,6 +127,10 @@ impl Circle {
     ) -> Result<Self, Fault> {
         let name = account.to_string();
         let Some(stored) = api.find::<Sharing>(SHARING.to_owned()).await? else {
+            if seen.is_some() {
+                // The server lost it, or hides whom the person accepted.
+                return Err(VaultError::Rollback.into());
+            }
             let mut circle = Self {
                 identity: Identity::generate(&mut random, &name)?,
                 trust: Trust::new(),
