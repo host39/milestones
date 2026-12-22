@@ -99,7 +99,7 @@ async fn token_count(app: &Router, session: &str) -> usize {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn clients_connect_with_oauth(pool: DbPool) {
-    migrate::run(&pool).await.unwrap();
+    migrate::prepare(&pool, true).await.unwrap();
     let setup = RandomTokens.issue().0;
     let auth = tokens(&pool, setup.expose(), true).await;
     let closed = app_with_storage(pool.clone(), &auth, None, config());

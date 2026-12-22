@@ -1,7 +1,5 @@
 //! CORS for browser clients.
 
-use std::str::FromStr;
-
 use axum::http::header::{CONTENT_DISPOSITION, ETAG, LOCATION, ORIGIN};
 use axum::http::{HeaderName, HeaderValue, Method};
 use tower_http::cors::{AllowHeaders, AllowOrigin, CorsLayer};
@@ -16,20 +14,13 @@ pub struct CorsOptions {
     /// Allow requests from localhost (useful for local development).
     pub allow_localhost: bool,
     /// Exact, canonical origins as serialized by browser and Tauri clients.
-    pub allowed_origins: Vec<CorsOrigin>,
+    pub allowed_origins: Vec<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CorsOrigin(String);
-
-impl FromStr for CorsOrigin {
-    type Err = ();
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        (value == "tauri://localhost" || canonical_origin(value).is_some())
-            .then(|| Self(value.to_owned()))
-            .ok_or(())
-    }
+/// A configured origin in the exact form browsers send it (`http` or `https`, or the Tauri
+/// app's `tauri://localhost`). `None` for anything else, so a typo stops the server at startup.
+pub fn origin(entry: &str) -> Option<String> {
+    (entry == "tauri://localhost" || canonical_origin(entry).is_some()).then(|| entry.to_owned())
 }
 
 fn canonical_origin(value: &str) -> Option<Url> {
@@ -71,10 +62,7 @@ pub fn cors(options: CorsOptions) -> CorsLayer {
 }
 
 fn is_allowed(value: &str, options: &CorsOptions) -> bool {
-    options
-        .allowed_origins
-        .iter()
-        .any(|origin| origin.0 == value)
+    options.allowed_origins.iter().any(|origin| origin == value)
         || (options.allow_localhost
             && canonical_origin(value).is_some_and(|origin| {
                 origin.scheme() == "http"

@@ -149,7 +149,9 @@ pub async fn sessions_with_config(
         .registration(Signups::Open)
         .build()
         .expect("provider configuration");
-    migrate::run(&pool).await.expect("migrate database");
+    migrate::prepare(&pool, true)
+        .await
+        .expect("migrate database");
     let auth = RsAuth::builder()
         .pool(pool.clone())
         .config(config)

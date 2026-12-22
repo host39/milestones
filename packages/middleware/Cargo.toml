@@ -22,6 +22,8 @@ uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 http-body-util = { workspace = true }
+# `start_paused` for the deadline tests.
+tokio = { workspace = true, features = ["test-util"] }
 tower = { workspace = true, features = ["util"] }
 tracing-subscriber = { workspace = true }
 

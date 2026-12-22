@@ -11,11 +11,11 @@ use std::time::Duration;
 
 use milestones_core::Environment;
 
+use crate::operations::readonly::READONLY_ROLE;
 use crate::types::{DbConfig, DbSsl, ReadonlyConfig};
 
 pub const DB_POOL_MAX: u32 = 4;
 pub const DB_CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
-pub const READONLY_USER: &str = "readonly";
 
 /// A snapshot of environment variables. Blank values count as unset.
 #[derive(Clone, Debug, Default)]
@@ -187,11 +187,11 @@ impl ReadonlyConfig {
 
         match (username, password) {
             (None, None) => Ok(None),
-            (Some(username), Some(password)) if username == READONLY_USER => {
+            (Some(username), Some(password)) if username == READONLY_ROLE => {
                 Ok(Some(Self { username, password }))
             }
             (username, password) => {
-                if username.as_deref() != Some(READONLY_USER) {
+                if username.as_deref() != Some(READONLY_ROLE) {
                     parser.reject("DB_READONLY_USER");
                 }
                 if password.is_none() {

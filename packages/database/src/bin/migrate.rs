@@ -1,6 +1,4 @@
-//! Applies migrations, then creates or updates the `readonly` role and its grants.
-//!
-//! `make migrate` runs this with `apps/api/.env.local` loaded.
+//! Local `make migrate` command.
 
 use std::process::ExitCode;
 

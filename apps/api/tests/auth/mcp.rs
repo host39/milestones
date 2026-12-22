@@ -197,7 +197,7 @@ pub(crate) async fn tokens(pool: &DbPool, setup: &str, enabled: bool) -> RsAuth 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn remote_mcp_requires_read_tokens_and_selected_projects(pool: DbPool) {
-    migrate::run(&pool).await.unwrap();
+    migrate::prepare(&pool, true).await.unwrap();
     let setup = RandomTokens.issue().0;
     let disabled = tokens(&pool, setup.expose(), false).await;
     let without_tokens = app_with_storage(pool.clone(), &disabled, None, config());
@@ -311,7 +311,7 @@ async fn remote_mcp_requires_read_tokens_and_selected_projects(pool: DbPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn mcp_changes_follow_the_settings_and_are_recorded(pool: DbPool) {
-    migrate::run(&pool).await.unwrap();
+    migrate::prepare(&pool, true).await.unwrap();
     let setup = RandomTokens.issue().0;
     let auth = tokens(&pool, setup.expose(), true).await;
     let app = app_with_storage(pool.clone(), &auth, None, config());

@@ -100,7 +100,7 @@ impl ApiContext {
 
     /// Releases resources. Call once the server has stopped accepting requests.
     pub async fn close(self) {
-        milestones_database::close(&self.db).await;
+        self.db.close().await;
     }
 }
 

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use milestones_core::{Environment, LogLevel};
 use milestones_database::{DbConfig, Env, EnvError, EnvParser};
-use milestones_middleware::{CorsOrigin, WebOrigin};
+use milestones_middleware::{WebOrigin, origin};
 
 use crate::config::ProviderSettings;
 
@@ -14,7 +14,7 @@ pub struct AppConfig {
     pub host: String,
     pub port: u16,
     pub log_level: LogLevel,
-    pub cors_allowed_origins: Vec<CorsOrigin>,
+    pub cors_allowed_origins: Vec<String>,
     pub provider: Option<ProviderSettings>,
     pub audit_retention_days: u16,
     pub attachment_storage_root: Option<PathBuf>,
@@ -53,9 +53,9 @@ impl AppConfig {
                         .split(',')
                         .map(str::trim)
                         .filter(|entry| !entry.is_empty())
-                        .map(str::parse)
-                        .collect::<Result<_, _>>()
-                        .unwrap_or_else(|()| {
+                        .map(origin)
+                        .collect::<Option<_>>()
+                        .unwrap_or_else(|| {
                             parser.reject("CORS_ALLOWED_ORIGINS");
                             Vec::new()
                         })
@@ -371,7 +371,7 @@ mod tests {
                 "tauri://localhost",
                 "https://app.example.com:8443"
             ]
-            .map(|entry| entry.parse::<CorsOrigin>().expect("valid CORS rule"))
+            .map(str::to_owned)
         );
         let error = AppConfig::parse(&env(&[
             ("ENVIRONMENT", "local"),

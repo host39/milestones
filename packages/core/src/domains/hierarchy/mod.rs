@@ -26,7 +26,9 @@ mod sort;
 
 pub use crate::domains::hierarchy::search::{SearchHit, SearchQuery, SearchTarget, search_words};
 
-pub use crate::domains::hierarchy::sort::{TaskSort, TaskSortField, ViewSort, title_key};
+pub use crate::domains::hierarchy::sort::{
+    SortDirection, TaskSort, TaskSortField, ViewSort, title_key,
+};
 
 pub use crate::domains::hierarchy::aggregates::{
     AggregateBy, AggregateField, AggregateGroup, NumberStats, ViewAggregates,

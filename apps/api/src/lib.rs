@@ -30,7 +30,7 @@ use milestones_database::repositories::{
 };
 use milestones_middleware::{
     BrowserAuth, Connections, CorsOptions, browser_only_forward, browser_session, cors, not_found,
-    request_id, request_logger,
+    request_id, request_logger, security_headers,
 };
 use rsauth::RsAuth;
 use tokio::sync::watch;
@@ -177,8 +177,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         }
         app = app.merge(logged(mcp));
     }
-    app.with_state(state)
-        .layer(map_response(transport_security))
+    app.with_state(state).layer(from_fn(security_headers))
 }
 
 /// Send a browser policy when the response is served through the HTTPS reverse proxy.

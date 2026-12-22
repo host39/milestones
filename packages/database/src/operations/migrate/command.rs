@@ -6,6 +6,7 @@ use crate::config::{connect_options, pool_options};
 use crate::operations::{migrate, readonly, start};
 use crate::{DbConfig, Env, ReadonlyConfig};
 
+/// Manual migration and optional readonly grants for both command-line entrypoints.
 pub async fn execute() -> ExitCode {
     let env = Env::load();
     if let Err(error) = start(&env) {
@@ -37,8 +38,7 @@ async fn run(env: &Env) -> Result<(), BoxError> {
         .await?;
 
     let result = async {
-        let migrations = migrate::run(&pool).await?;
-        tracing::info!(migrations, "database.migrate.applied");
+        migrate::prepare(&pool, true).await?;
 
         match readonly_config {
             Some(readonly_config) => {

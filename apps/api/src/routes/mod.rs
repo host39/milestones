@@ -36,9 +36,9 @@ mod views;
 use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, HeaderName, HeaderValue};
-use axum::middleware::{Next, map_response};
+use axum::middleware::{Next, from_fn, map_response};
 use axum::response::Response;
-use milestones_middleware::{Caller, HttpError, StreamVerifier};
+use milestones_middleware::{Caller, HttpError, StreamVerifier, deadline};
 use rsauth::{Role, RsAuth};
 use tokio::sync::watch;
 use utoipa::OpenApi;
@@ -57,15 +57,23 @@ pub fn router(auth: &RsAuth, shutdown: watch::Sender<bool>) -> OpenApiRouter<App
     ));
     let changes = changes::router().merge(stream::router(StreamVerifier::new(auth), shutdown));
 
+    // Uploads, imports and model replies bound their own time and may outlast the deadline.
+    let slow = attachments::router()
+        .merge(backups::router())
+        .merge(providers);
+
     // utoipa fills `info.license` from the workspace `license` in Cargo.toml.
     OpenApiRouter::with_openapi(ApiDoc::openapi())
-        .merge(health::router())
-        .merge(taskies::capability_router().route_layer(map_response(private)))
         .merge(
-            jobs::router()
-                .merge(audit::router())
-                .route_layer(auth.guard().require(Role::Administrator))
-                .route_layer(map_response(private)),
+            health::router()
+                .merge(taskies::capability_router().route_layer(map_response(private)))
+                .merge(
+                    jobs::router()
+                        .merge(audit::router())
+                        .route_layer(auth.guard().require(Role::Administrator))
+                        .route_layer(map_response(private)),
+                )
+                .route_layer(from_fn(deadline)),
         )
         .merge(
             goals::router()
@@ -78,15 +86,12 @@ pub fn router(auth: &RsAuth, shutdown: watch::Sender<bool>) -> OpenApiRouter<App
                 .merge(links::router())
                 .merge(mcp::settings::router())
                 .merge(assignments::router())
-                .merge(attachments::router())
-                .merge(backups::router())
                 .merge(changes)
                 .merge(comments::router(auth))
                 .merge(dependencies::router())
                 .merge(planning::router())
                 .merge(progress::router())
                 .merge(projects::router())
-                .merge(providers)
                 .merge(search::router())
                 .merge(sharing::router(auth))
                 .merge(task_assignees::router(auth))
@@ -94,11 +99,13 @@ pub fn router(auth: &RsAuth, shutdown: watch::Sender<bool>) -> OpenApiRouter<App
                 .merge(tasks::router())
                 .merge(views::router())
                 .merge(ordering::router())
+                .route_layer(from_fn(deadline))
+                .merge(slow)
                 .route_layer(DefaultBodyLimit::max(64 * 1024))
                 .route_layer(auth.guard())
                 .route_layer(map_response(private)),
         )
-        .nest("/api", auth.router())
+        .nest("/api", auth.router().layer(from_fn(deadline)))
 }
 
 // A browser tab can only narrow the identity established by the RSAuth guard.

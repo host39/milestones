@@ -53,7 +53,7 @@ fn rows(bytes: &[u8]) -> Result<Value, BoxError> {
 async fn replace_requires_current_full_preview_and_rolls_back_files(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    migrate::run(&pool).await?;
+    migrate::prepare(&pool, true).await?;
     let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
     let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
     let (router, user, admin) =

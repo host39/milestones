@@ -16,7 +16,7 @@ use crate::common::{TestResult, administrator, invite, owners};
 async fn baseline_is_repeatable_and_reversible(pool: PgPool) -> TestResult {
     let accounts = owners(&pool).await?;
     fixture(&pool, accounts).await?;
-    migrate::run(&pool).await?;
+    migrate::prepare(&pool, true).await?;
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM records")
         .fetch_one(&pool)
         .await?;
@@ -29,7 +29,7 @@ async fn baseline_is_repeatable_and_reversible(pool: PgPool) -> TestResult {
         assert!(!exists(&pool, table.name).await?, "left {}", table.name);
     }
     assert!(exists(&pool, "auth.users").await?);
-    migrate::run(&pool).await?;
+    migrate::prepare(&pool, true).await?;
     assert!(exists(&pool, "work_items").await?);
     fixture(&pool, accounts).await?;
     Ok(())
