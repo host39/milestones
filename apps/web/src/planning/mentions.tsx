@@ -2,6 +2,7 @@ import type { MemberDto } from "@milestones/contracts";
 import { listMembers } from "@web/api/sharing";
 import { isShared, memberNames } from "@web/planning/people";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 const suggestionLimit = 5;
 /** Matches how the server finds the people a text mentions. */
@@ -110,10 +111,13 @@ export function MentionField({
     if (!input || typed === undefined) return;
     const caret = input.selectionStart;
     const before = `${value.slice(0, caret - typed.length)}${username} `;
-    change(before + value.slice(caret));
-    setTyped(undefined);
+    // The new text has to be in the field before the caret moves, and before the next key.
+    flushSync(() => {
+      change(before + value.slice(caret));
+      setTyped(undefined);
+    });
     input.focus();
-    requestAnimationFrame(() => input.setSelectionRange(before.length, before.length));
+    input.setSelectionRange(before.length, before.length);
   }
 
   return (
