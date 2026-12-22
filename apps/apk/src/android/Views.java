@@ -43,16 +43,20 @@ abstract class Views {
                 .put("title", session.display(text(item, "title", 320)));
     }
 
-    JSObject list() throws Exception {
-        JSONArray views = complete(server.view(Server.Route.VIEWS, session, project, null));
-        JSONArray matches = new JSONArray();
+    /** Lists the saved views these readers can show, in their saved order, and counts the others. */
+    static JSObject list(Views... readers) throws Exception {
+        Views first = readers[0];
+        JSONArray views = first.complete(first.server.view(Server.Route.VIEWS, first.session, first.project, null));
+        JSONArray items = new JSONArray();
         HashSet<String> ids = new HashSet<>();
         for (int i = 0; i < views.length(); i++) {
             JSONObject view = views.getJSONObject(i);
             if (!ids.add(Server.record(text(view, "id", 36)))) throw new Server.Failure("RESPONSE");
-            if (matches(view)) matches.put(summary(view));
+            for (Views reader : readers) {
+                if (reader.matches(view)) items.put(reader.summary(view).put("layout", text(view, "layout", 7)));
+            }
         }
-        return new JSObject().put("items", matches);
+        return new JSObject().put("items", items).put("hidden", views.length() - items.length());
     }
 
     final JSObject details(Server.Reply reply, String id) throws Exception {

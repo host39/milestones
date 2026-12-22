@@ -446,7 +446,7 @@ export function WorkspacePage() {
           </button>
         </div>
         {renderContent()}
-        {menu && <NewMenu add={add} />}
+        {menu && <NewMenu kinds={["Task", "Project", "Goal"]} add={add} />}
       </main>
       {task && !isTask && (
         <TaskPanel

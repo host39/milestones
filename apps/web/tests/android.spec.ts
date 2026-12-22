@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import type { ProjectDto, TaskDto } from "@milestones/contracts";
+import type { ProjectDto, TaskDto, ViewLayoutDto } from "@milestones/contracts";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { client, ready, server } from "@serenity-kit/opaque";
 
@@ -9,11 +9,14 @@ const password = "test planner password";
 const owner = "01994860-38b2-7123-8316-78234be12230";
 const account = { origin, owner, displayName: "Casey Chen", expires: Date.now() + 600000 };
 type Fields = "id" | "title" | "status" | "end";
-const project: Pick<ProjectDto, Fields> = {
+const project: Pick<ProjectDto, Fields | "start" | "goalId" | "archived"> = {
   id: "01994860-38b2-7123-8316-78234be12231",
   title: "Lisbon",
-  status: "open",
+  status: "inProgress",
+  start: null,
   end: null,
+  goalId: null,
+  archived: false,
 };
 const task: Pick<TaskDto, Fields | "revision"> = {
   id: "01994860-38b2-7123-8316-78234be12232",
@@ -23,10 +26,26 @@ const task: Pick<TaskDto, Fields | "revision"> = {
   end: "2030-10-10",
 };
 
+// Every page also reads these. A test that says nothing about them has none.
+const blank: Record<string, object> = {
+  "plugin:reader|goals": { items: [], total: 0 },
+  "plugin:reader|planning_progress": { items: [], total: 0 },
+  "plugin:reader|open_tasks": { items: [], total: 0 },
+  "plugin:reader|views": { items: [], hidden: 0 },
+  "plugin:reader|ai_provider": { data: null },
+};
+
 // A simulated Android bridge exercises the production UI and OPAQUE worker, not a device.
 async function bridge(page: Page, invoke: (name: string, args: Record<string, string>) => unknown) {
   await page.setViewportSize({ width: 360, height: 740 });
-  await page.exposeFunction("reader", invoke);
+  await page.exposeFunction("reader", async (name: string, args: Record<string, string>) => {
+    try {
+      return await invoke(name, args);
+    } catch (error) {
+      if (error instanceof Error && error.message === name && name in blank) return blank[name];
+      throw error;
+    }
+  });
   await page.addInitScript(() => {
     class Channel {
       onmessage?: (value: unknown) => void;
@@ -74,6 +93,14 @@ async function bridge(page: Page, invoke: (name: string, args: Record<string, st
   });
 }
 
+async function openAssistant(page: Page) {
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Search" })
+    .getByRole("button", { name: "Ask AI" })
+    .click();
+}
+
 function accountMenu(page: Page, name = account.displayName) {
   return page.getByRole("button", { name: `${name} menu`, exact: true });
 }
@@ -99,6 +126,10 @@ const tableTask = {
   trackedMinutes: 45,
 };
 
+function savedView({ id, projectId, title }: typeof board, layout: ViewLayoutDto) {
+  return { items: [{ id, projectId, title, layout }], hidden: 0 };
+}
+
 async function openTable(
   page: Page,
   read: (offset: number) => unknown,
@@ -116,21 +147,20 @@ async function openTable(
         return { items: [task], total: 1 };
       case "plugin:reader|ai_provider":
         return { data: null };
-      case "plugin:reader|tables":
+      case "plugin:reader|views":
         expect(args).toEqual(scope);
-        return { items: [{ id: savedTable.id, projectId: project.id, title: savedTable.title }] };
+        return savedView(savedTable, "table");
       case "plugin:reader|table":
         expect(args).toEqual({ ...scope, view: savedTable.id, offset: expect.any(Number) });
         return read(Number(args.offset));
       default:
-        if (extra) return extra(name, args);
+        if (extra && !(name in blank)) return extra(name, args);
         throw new Error(name);
     }
   });
   await page.goto("/");
-  await page.getByRole("button", { name: /Lisbon/ }).click();
-  await page.getByRole("button", { name: "Tables", exact: true }).click();
-  await page.getByRole("button", { name: savedTable.title, exact: true }).click();
+  await page.getByRole("link", { name: /Lisbon/ }).click();
+  await page.getByRole("link", { name: savedTable.title, exact: true }).click();
 }
 
 test.describe("Android saved Tables on a phone", () => {
@@ -341,15 +371,8 @@ test.describe("Android saved Tables on a phone", () => {
       exact: true,
     });
     const card = page.getByRole("article").filter({ has: edit });
-    for (const field of [
-      "Status",
-      "Priority",
-      "Start Date",
-      "Due Date",
-      "Estimate",
-      "Tracked Minutes",
-    ])
-      await expect(card.getByText(field, { exact: true })).toBeVisible();
+    await expect(card).toContainText("In Progress");
+    await expect(card).toContainText("High · 0 pts · 45 min");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
       true
     );
@@ -362,7 +385,7 @@ test.describe("Android saved Tables on a phone", () => {
     await dialog.getByLabel("Priority").selectOption("low");
     await dialog.getByRole("button", { name: "Save Changes" }).tap();
     await expect(dialog).toHaveCount(0);
-    await expect(page.getByRole("alert")).toContainText("Couldn’t load tables");
+    await expect(page.getByRole("alert")).toContainText("Couldn’t load this page");
     await expect(edit).toHaveCount(0);
     serveStale = false;
     await page.getByRole("button", { name: "Refresh" }).tap();
@@ -395,12 +418,12 @@ test("Android hides malformed and stale Table pages until a valid response arriv
   const refresh = page.getByRole("button", { name: "Refresh" });
   for (let remaining = attempts - 1; remaining >= 0; remaining--) {
     await expect.poll(() => responses.length).toBe(remaining);
-    await expect(page.getByRole("alert")).toContainText("Couldn’t load tables");
+    await expect(page.getByRole("alert")).toContainText("Couldn’t load this page");
     await expect(page.getByRole("article")).toHaveCount(0);
     await refresh.click();
   }
   await expect(page.getByRole("heading", { name: task.title })).toBeVisible();
-  await page.getByRole("button", { name: "Tasks", exact: true }).click();
+  await page.getByRole("link", { name: "Tasks", exact: true }).click();
   await expect(page.getByRole("heading", { name: task.title })).toBeVisible();
   await expect(page.getByText(savedTable.filter, { exact: true })).toHaveCount(0);
 });
@@ -459,7 +482,7 @@ test("Android keeps a warm Table read-only offline and rechecks live and foregro
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await expect(accountMenu(page, current.displayName)).toBeVisible();
   wait?.({ view: savedTable, items: [{ ...tableTask, title }], total: 1 });
-  await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeAttached();
   await expect(page.getByText(title, { exact: true })).toHaveCount(0);
   await expect(page.getByText(savedTable.title, { exact: true })).toHaveCount(0);
 });
@@ -585,12 +608,12 @@ test("Android signs in with the password worker and reads projects and tasks onl
   await expect(page.getByText("private details")).toHaveCount(0);
   mfa = false;
   await login();
-  const card = page.getByRole("button", { name: /Lisbon/ });
+  const card = page.getByRole("link", { name: /Lisbon/ });
   await expect(card).toBeVisible();
   await page.reload();
   await card.click();
   await expect(page.getByRole("heading", { name: task.title })).toBeVisible();
-  await expect(page.getByText("In Progress")).toBeVisible();
+  await expect(page.getByRole("region", { name: "In Progress" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
   await page.context().setOffline(true);
@@ -630,13 +653,13 @@ test("Android drops denied data and ignores a late task page after sign-out", as
     }
   });
   await page.goto("/");
-  const card = page.getByRole("button", { name: /Lisbon/ });
+  const card = page.getByRole("link", { name: /Lisbon/ });
   await card.click();
   await expect(page.getByLabel("Password")).toBeVisible();
   await expect(page.getByText(account.displayName)).toHaveCount(0);
   denied = false;
   signedIn = true;
-  await page.reload();
+  await page.goto("/");
   await card.click();
   await expect(page.getByRole("status")).toContainText("Loading");
   await accountMenu(page).click();
@@ -666,7 +689,6 @@ test.describe("Android account menu", () => {
     });
     await page.setViewportSize({ width: 320, height: 640 });
     await page.goto("/");
-    await expect(page.getByText(server, { exact: true })).toBeVisible();
     await page.addStyleTag({ content: "html { font-size: 200%; }" });
     const trigger = accountMenu(page, displayName);
     const target = await trigger.boundingBox();
@@ -694,6 +716,14 @@ test.describe("Android account menu", () => {
     await expect(help).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(help).toBeHidden();
+    await trigger.press("Enter");
+    await page.getByRole("button", { name: "Settings", exact: true }).tap();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await expect(settings.getByText(server, { exact: true })).toBeVisible();
+    await expect(settings.getByText(displayName, { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      320
+    );
   });
 
   test("previews, cancels and saves shared appearance while offline", async ({ page }) => {
@@ -716,7 +746,7 @@ test.describe("Android account menu", () => {
     const dark = await html.evaluate((root) => getComputedStyle(root).backgroundColor);
     await page.emulateMedia({ colorScheme: "light" });
     await expect(html).not.toHaveCSS("background-color", dark);
-    const card = page.getByRole("button", { name: /Lisbon/ });
+    const card = page.getByRole("link", { name: /Lisbon/ });
     const compact = await card.evaluate((element) => getComputedStyle(element).paddingTop);
     await page.context().setOffline(true);
     await expect(page.getByText(/offline/i)).toBeVisible();
@@ -769,13 +799,13 @@ function details({ id, title, status, revision } = task) {
 
 async function openEditor(page: Page) {
   await page.goto("/");
-  await page.getByRole("button", { name: /Lisbon/ }).click();
+  await page.getByRole("link", { name: /Lisbon/ }).click();
   await page.getByRole("button", { name: /Edit Task Details for Book the train/ }).click();
   const dialog = page.getByRole("dialog", { name: "Task Details" });
   const status = dialog.getByRole("combobox", { name: "Status" });
   const save = dialog.getByRole("button", { name: "Save Changes" });
   const refresh = dialog.getByRole("button", { name: "Refresh" });
-  await expect(save).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "Mark Done" })).toBeVisible();
   await status.selectOption("done");
   return { dialog, status, save, refresh };
 }
@@ -902,7 +932,7 @@ test("Android reviews a conflict and only saves the draft on explicit confirmati
   delayed.resolve();
   await expect(dialog).toHaveCount(0);
   await expect(
-    page.getByRole("button", { name: /Edit Task Details for Book tickets, Done/ })
+    page.getByRole("button", { name: "Edit Task Details for Book tickets" })
   ).toBeVisible();
   expect(writes).toEqual([
     { ...scope, patch: { status: "done" }, revision: task.revision },
@@ -983,7 +1013,7 @@ test("Android hides an offline snapshot when a cancelled details read clears the
     }
   });
   await page.goto("/");
-  await page.getByRole("button", { name: /Lisbon/ }).click();
+  await page.getByRole("link", { name: /Lisbon/ }).click();
   await page.getByRole("button", { name: /Edit Task Details for Book the train/ }).click();
   await expect.poll(() => reading).toBe(true);
   await page.context().setOffline(true);
@@ -1118,7 +1148,7 @@ for (const change of [{ owner: project.id }, { origin: "https://second.example.c
     await openEditor(page);
     current = { ...account, ...change, displayName: "New Account" };
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    await expect(page.getByText(current.displayName)).toBeVisible();
+    await expect(accountMenu(page, current.displayName)).toBeVisible();
     await expect(page.locator("dialog")).toHaveCount(0);
     await expect(page.getByText(task.title)).toHaveCount(0);
   });
@@ -1289,8 +1319,11 @@ test("Android keeps the draft when the stream alone is denied and stops reconnec
 test("Android filters projects by goal and keeps an uncertain quick-add draft for review", async ({
   page,
 }) => {
-  const goal = { id: "01994860-38b2-7123-8316-78234be12233", title: "Travel" };
-  const projectScopes: (string | undefined)[] = [];
+  const goal = {
+    id: "01994860-38b2-7123-8316-78234be12233",
+    title: "Travel",
+    color: [15, 118, 110],
+  };
   const created: typeof task = { ...task, title: "Book a hotel", status: "todo", end: null };
   const calls: object[] = [];
   const malformed = Promise.withResolvers<{ code: string }>();
@@ -1304,10 +1337,14 @@ test("Android filters projects by goal and keeps an uncertain quick-add draft fo
         expect(args).toEqual({ origin, owner, offset: 0 });
         return { items: [goal], total: 1 };
       case "plugin:reader|projects":
-        projectScopes.push(args.goal);
-        return args.goal === "unassigned"
-          ? { items: [], total: 0 }
-          : { items: [{ ...project, end: "2000-01-02" }], total: 1 };
+        expect(args).toEqual({ origin, owner, offset: 0 });
+        return {
+          items: [
+            { ...project, end: "2000-01-02", goalId: goal.id },
+            { ...project, id: task.id, title: "Paint the Hall" },
+          ],
+          total: 2,
+        };
       case "plugin:reader|tasks":
         expect(args.project).toBe(project.id);
         return { items: tasks, total: tasks.length };
@@ -1321,14 +1358,12 @@ test("Android filters projects by goal and keeps an uncertain quick-add draft fo
     }
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "Goals", exact: true }).click();
-  await page.getByRole("button", { name: goal.title }).click();
-  await expect(page.getByRole("heading", { name: goal.title })).toBeVisible();
-  await expect(page.getByRole("button", { name: /Lisbon.*Overdue/ })).toBeVisible();
-  await page.getByRole("button", { name: "Unassigned", exact: true }).click();
-  await expect(page.getByText("No active projects")).toBeVisible();
-  await page.getByRole("button", { name: "All Projects", exact: true }).click();
-  await page.getByRole("button", { name: /Lisbon/ }).click();
+  await page.getByRole("link", { name: "All Goals" }).click();
+  await page.getByRole("link", { name: new RegExp(`^${goal.title}`) }).click();
+  await expect(page.getByRole("heading", { name: goal.title })).toBeAttached();
+  await expect(page.getByRole("link", { name: /Lisbon.*Overdue/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Paint the Hall/ })).toHaveCount(0);
+  await page.getByRole("link", { name: /Lisbon/ }).click();
   await page.getByRole("button", { name: "New Task" }).click();
   await page.getByLabel("Task Name").fill(created.title);
   await page.getByRole("button", { name: "Create Task" }).click();
@@ -1351,13 +1386,16 @@ test("Android filters projects by goal and keeps an uncertain quick-add draft fo
   await page.getByRole("button", { name: "Create Again" }).click();
   await expect(page.getByRole("heading", { name: created.title })).toBeVisible();
   expect(calls).toHaveLength(2);
-  expect(projectScopes).toEqual(expect.arrayContaining([undefined, "unassigned", goal.id]));
 });
 
 test("Android creates goals and projects in the current planning scope", async ({ page }) => {
-  const goal = { id: "01994860-38b2-7123-8316-78234be12233", title: "Travel" };
+  const goal = {
+    id: "01994860-38b2-7123-8316-78234be12233",
+    title: "Travel",
+    color: [15, 118, 110],
+  };
   const goals: (typeof goal)[] = [];
-  const projects: (typeof project & { goalId: string | null })[] = [];
+  const projects: object[] = [];
   const writes: object[] = [];
   await bridge(page, (name, args) => {
     switch (name) {
@@ -1365,17 +1403,14 @@ test("Android creates goals and projects in the current planning scope", async (
         return account;
       case "plugin:reader|goals":
         return { items: goals, total: goals.length };
-      case "plugin:reader|projects": {
-        const scope = args.goal === "unassigned" ? null : args.goal;
-        const items = projects
-          .filter(({ goalId }) => scope === undefined || goalId === scope)
-          .map(({ goalId: _goalId, ...row }) => row);
-        return { items, total: items.length };
-      }
+      case "plugin:reader|projects":
+        return { items: projects, total: projects.length };
+      case "plugin:reader|tasks":
+        return { items: [], total: 0 };
       case "plugin:reader|create_goal":
         writes.push(args);
         goals.push(goal);
-        return { ...goal, revision: "1" };
+        return { id: goal.id, title: goal.title, revision: "1" };
       case "plugin:reader|create_project": {
         writes.push(args);
         const row = {
@@ -1385,7 +1420,8 @@ test("Android creates goals and projects in the current planning scope", async (
           goalId: args.goalId ?? null,
         };
         projects.push(row);
-        return { ...row, revision: "1" };
+        const { id, title, end, goalId } = row;
+        return { id, title, end, goalId, revision: "1", status: "open" };
       }
       default:
         throw new Error(name);
@@ -1393,27 +1429,28 @@ test("Android creates goals and projects in the current planning scope", async (
   });
   await page.goto("/");
   async function add(kind: "Goal" | "Project", title: string) {
-    await page.getByRole("button", { name: `New ${kind}` }).click();
     await page.getByLabel(`${kind} Name`).fill(title);
     await page.getByRole("button", { name: `Create ${kind}` }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
-    await expect(page.getByRole("button", { name: title })).toBeVisible();
+    await expect(page.getByRole("heading", { name: title, level: 1 })).toBeAttached();
   }
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("button", { name: "New Project" }).click();
   await add("Project", "Personal");
-  await page.getByRole("button", { name: "Goals", exact: true }).click();
+  await page.getByRole("link", { name: "Back" }).click();
+  await page.getByRole("link", { name: "All Goals" }).click();
+  await expect(page.getByRole("region", { name: "No Goal" })).toContainText("Personal");
+  await page.getByRole("button", { name: "New Goal" }).click();
   await add("Goal", goal.title);
-  await page.getByRole("button", { name: goal.title }).click();
+  await page.getByRole("button", { name: "New Project" }).click();
   await add("Project", project.title);
-  await expect(page.getByRole("button", { name: "Personal" })).toHaveCount(0);
-  await page.getByRole("button", { name: "Unassigned", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Personal" })).toBeVisible();
-  await expect(page.getByRole("button", { name: project.title })).toHaveCount(0);
-  await add("Project", "Household");
+  await page.getByRole("link", { name: "Back" }).click();
+  await expect(page.getByRole("link", { name: project.title })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Personal" })).toHaveCount(0);
   expect(writes).toEqual([
     { origin, owner, title: "Personal" },
     { origin, owner, title: goal.title },
     { origin, owner, title: project.title, goalId: goal.id },
-    { origin, owner, title: "Household" },
   ]);
 });
 
@@ -1424,7 +1461,11 @@ test("Android preserves an uncertain project draft through reconnect and scoped 
   const check = Promise.withResolvers<typeof account>();
   const reload = Promise.withResolvers<void>();
   const saved = Promise.withResolvers<void>();
-  const goal = { id: "01994860-38b2-7123-8316-78234be12233", title: "Travel" };
+  const goal = {
+    id: "01994860-38b2-7123-8316-78234be12233",
+    title: "Travel",
+    color: [15, 118, 110],
+  };
   const writes: object[] = [];
   let restores = 0;
   let created = false;
@@ -1436,21 +1477,28 @@ test("Android preserves an uncertain project draft through reconnect and scoped 
         return { items: [goal], total: 1 };
       case "plugin:reader|projects":
         if (restores === 2) await reload.promise;
-        return args.goal === goal.id && created
-          ? { items: [project], total: 1 }
+        return created
+          ? { items: [{ ...project, goalId: goal.id }], total: 1 }
           : { items: [], total: 0 };
       case "plugin:reader|create_project":
         writes.push(args);
         await saved.promise;
         created = true;
-        return { ...project, goalId: null, revision: "1" };
+        return {
+          id: project.id,
+          title: project.title,
+          end: null,
+          goalId: null,
+          status: "open",
+          revision: "1",
+        };
       default:
         throw new Error(name);
     }
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "Goals", exact: true }).click();
-  await page.getByRole("button", { name: goal.title }).click();
+  await page.getByRole("link", { name: "All Goals" }).click();
+  await page.getByRole("link", { name: new RegExp(`^${goal.title}`) }).click();
   await page.getByRole("button", { name: "New Project" }).click();
   const input = page.getByLabel("Project Name");
   await input.fill(project.title);
@@ -1470,11 +1518,10 @@ test("Android preserves an uncertain project draft through reconnect and scoped 
   saved.resolve();
   await expect(page.getByRole("alert")).toContainText("Couldn’t confirm the save.");
   await page.getByRole("button", { name: "Review Projects", exact: true }).click();
-  await expect(page.getByRole("button", { name: project.title })).toBeVisible();
-  await page.getByRole("button", { name: "All Projects", exact: true }).click();
-  await expect(page.getByRole("button", { name: "New Project" })).toBeVisible();
-  await page.getByRole("button", { name: "Goals", exact: true }).click();
-  await page.getByRole("button", { name: goal.title }).click();
+  await expect(page.getByRole("link", { name: project.title })).toBeVisible();
+  await page.getByRole("link", { name: "Back" }).click();
+  await expect(page.getByRole("button", { name: "New Goal" })).toBeVisible();
+  await page.getByRole("link", { name: new RegExp(`^${goal.title}`) }).click();
   await page.getByRole("button", { name: "Review Project Draft" }).click();
   await expect(input).toHaveValue(project.title);
   await expect(page.getByRole("button", { name: "Create Again" })).toBeEnabled();
@@ -1493,10 +1540,9 @@ test("Android edits Goal and Project details in scope and keeps a long heading o
       case "plugin:reader|restore":
         return account;
       case "plugin:reader|goals":
-        return { items: [{ id: goal.id, title: goal.title }], total: 1 };
+        return { items: [{ id: goal.id, title: goal.title, color: [15, 118, 110] }], total: 1 };
       case "plugin:reader|projects":
-        expect([undefined, goal.id]).toContain(args.goal);
-        return { items: [{ ...project, title: mirror.title }], total: 1 };
+        return { items: [{ ...project, title: mirror.title, goalId: goal.id }], total: 1 };
       case "plugin:reader|tasks":
         return { items: [], total: 0 };
       case "plugin:reader|goal_details":
@@ -1511,7 +1557,6 @@ test("Android edits Goal and Project details in scope and keeps a long heading o
         }
         return goal;
       case "plugin:reader|project_details": {
-        expect(args.goal).toBe(goal.id);
         if (args.patch) {
           writes.push(args);
           mirror = { ...mirror, title: longTitle, description: "", revision: "9007199254740994" };
@@ -1524,28 +1569,28 @@ test("Android edits Goal and Project details in scope and keeps a long heading o
     }
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "Goals", exact: true }).click();
-  await page.getByRole("button", { name: goal.title }).click();
+  await page.getByRole("link", { name: "All Goals" }).click();
+  await page.getByRole("link", { name: new RegExp(`^${goal.title}`) }).click();
   await page.getByRole("button", { name: "Edit Goal" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Goal Title").fill("Travel Plans");
   await dialog.getByLabel("Description").fill("Summer");
   await dialog.getByRole("button", { name: "Save Changes" }).click();
-  await expect(page.getByRole("heading", { name: "Travel Plans" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Travel Plans" })).toBeAttached();
 
-  await page.getByRole("button", { name: project.title }).click();
+  await page.getByRole("link", { name: project.title }).click();
   await page.getByRole("button", { name: "Edit Project" }).click();
   await dialog.getByLabel("Project Title").fill(longTitle);
   await dialog.getByLabel("Description").fill("");
   await dialog.getByRole("button", { name: "Save Changes" }).click();
-  const heading = page.getByRole("heading", { name: longTitle });
+  const heading = page.locator(".mobile-header").getByText(longTitle);
   await expect(heading).toBeVisible();
   expect(
     await heading.evaluate((element) => element.getBoundingClientRect().right)
   ).toBeLessThanOrEqual(360);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
-  await page.getByRole("button", { name: "Back to Projects" }).click();
-  await expect(page.getByRole("heading", { name: "Travel Plans" })).toBeVisible();
+  await page.getByRole("link", { name: "Back" }).click();
+  await expect(page.getByRole("heading", { name: "Travel Plans" })).toBeAttached();
   expect(writes).toEqual([
     {
       origin,
@@ -1558,7 +1603,6 @@ test("Android edits Goal and Project details in scope and keeps a long heading o
       origin,
       owner,
       entry: project.id,
-      goal: goal.id,
       revision: "9007199254740993",
       patch: { title: longTitle, description: "" },
     },
@@ -1603,7 +1647,7 @@ test("Android reviews Project edits after reconnect and hides them after a late 
     }
   });
   await page.goto("/");
-  await page.getByRole("button", { name: project.title }).click();
+  await page.getByRole("link", { name: project.title }).click();
   await page.getByRole("button", { name: "Edit Project" }).click();
   const dialog = page.getByRole("dialog", { name: "Project Details" });
   const title = dialog.getByLabel("Project Title");
@@ -1663,9 +1707,9 @@ async function openBoard(
         return { items: [project], total: 1 };
       case "plugin:reader|tasks":
         return { items: [task], total: 1 };
-      case "plugin:reader|boards":
+      case "plugin:reader|views":
         expect(input).toEqual(args);
-        return { items: [board] };
+        return savedView(board, "board");
       case "plugin:reader|board":
         expect(input).toEqual({ ...args, view: board.id });
         return read();
@@ -1676,9 +1720,8 @@ async function openBoard(
     }
   });
   await page.goto("/");
-  await page.getByRole("button", { name: /Lisbon/ }).click();
-  await page.getByRole("button", { name: "Boards" }).click();
-  await page.getByRole("button", { name: board.title }).click();
+  await page.getByRole("link", { name: /Lisbon/ }).click();
+  await page.getByRole("link", { name: board.title }).click();
   return page.getByRole("button", { name: `Move ${task.title}`, exact: true });
 }
 
@@ -1952,15 +1995,15 @@ test("Android rejects mismatched and partial Boards and never replays an uncerta
   );
   await grip.press("ArrowRight");
   await expect(page.getByText("Couldn’t confirm the move.", { exact: false })).toBeVisible();
-  await expect(page.getByText("Couldn’t load boards.", { exact: false })).toBeVisible();
+  await expect(page.getByText("Couldn’t load this page.", { exact: false })).toBeVisible();
   await expect(grip).toHaveCount(0);
   const refresh = page.getByRole("button", { name: "Refresh" });
   await refresh.click();
   await expect.poll(() => responses.length).toBe(1);
-  await expect(page.getByRole("alert")).toContainText("Couldn’t load boards");
+  await expect(page.getByRole("alert")).toContainText("Couldn’t load this page");
   await refresh.click();
   await expect(page.getByRole("alert")).toContainText("more than 100 tasks");
-  await page.getByRole("button", { name: "Tasks", exact: true }).click();
+  await page.getByRole("link", { name: "Tasks", exact: true }).click();
   await expect(page.getByRole("heading", { name: task.title })).toBeVisible();
   expect(moves).toHaveLength(1);
 });
@@ -1998,7 +2041,7 @@ for (const outcome of ["CONFLICT", "UNAVAILABLE", "saved"]) {
     const alert = page.getByRole("alert");
     if (outcome === "saved") {
       // The response acknowledged revision 5, so a stale revision 4 cannot enable another move.
-      await expect(alert).toContainText("Couldn’t load boards");
+      await expect(alert).toContainText("Couldn’t load this page");
       await expect(grip).toHaveCount(0);
     } else {
       await expect(alert).toContainText(
@@ -2040,9 +2083,9 @@ async function openRoadmap(
         return { items: [project], total: 1 };
       case "plugin:reader|tasks":
         return { items: [task], total: 1 };
-      case "plugin:reader|roadmaps":
+      case "plugin:reader|views":
         expect(input).toEqual(args);
-        return { items: [roadmap] };
+        return savedView(roadmap, "roadmap");
       case "plugin:reader|roadmap":
         expect(input).toEqual({ ...args, view: roadmap.id });
         return read();
@@ -2053,9 +2096,8 @@ async function openRoadmap(
     }
   });
   await page.goto("/");
-  await page.getByRole("button", { name: /Lisbon/ }).click();
-  await page.getByRole("button", { name: "Roadmaps" }).click();
-  await page.getByRole("button", { name: roadmap.title }).click();
+  await page.getByRole("link", { name: /Lisbon/ }).click();
+  await page.getByRole("link", { name: roadmap.title }).click();
   return page.getByRole("button", { name: task.title, exact: true });
 }
 
@@ -2230,7 +2272,7 @@ test.describe("Android Roadmap touch", () => {
     await expect(start).toHaveValue("2026-12-17");
     await expect(due).toHaveValue("2026-12-21");
     await due.fill("2026-12-16");
-    const save = dialog.getByRole("button", { name: "Save Changes" });
+    const save = dialog.getByRole("button", { name: "Save Dates" });
     await expect(save).toBeDisabled();
     await start.fill("");
     await due.fill("");
@@ -2267,7 +2309,7 @@ test("Android retains a pending date acknowledgement through foreground verifica
   const schedule = page.getByRole("button", { name: "Schedule Book the train" });
   await schedule.click();
   await page.getByLabel("Due", { exact: true }).fill(saved.end);
-  await page.getByRole("button", { name: "Save Changes" }).click();
+  await page.getByRole("button", { name: "Save Dates" }).click();
   await expect.poll(() => writes.length).toBe(1);
   await signal(page, { cursor: "22" });
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -2278,12 +2320,12 @@ test("Android retains a pending date acknowledgement through foreground verifica
   pending.resolve(saved);
   verified.resolve(account);
   const alert = page.getByRole("alert");
-  await expect(alert).toContainText("Couldn’t load roadmaps");
+  await expect(alert).toContainText("Couldn’t load this page");
   await expect(schedule).toHaveCount(0);
   const refresh = page.getByRole("button", { name: "Refresh" });
   await refresh.click();
   await expect.poll(() => responses.length).toBe(1);
-  await expect(alert).toContainText("Couldn’t load roadmaps");
+  await expect(alert).toContainText("Couldn’t load this page");
   await refresh.click();
   await row.click();
   await expect(page.getByLabel("Due", { exact: true })).toHaveValue(saved.end);
@@ -2382,14 +2424,14 @@ test("Android rejects mismatched, duplicate and oversized Roadmaps and offers Ta
   );
   const alert = page.getByRole("alert");
   const refresh = page.getByRole("button", { name: "Refresh" });
-  await expect(alert).toContainText("Couldn’t load roadmaps");
+  await expect(alert).toContainText("Couldn’t load this page");
   await refresh.click();
   await expect.poll(() => responses.length).toBe(1);
-  await expect(alert).toContainText("Couldn’t load roadmaps");
+  await expect(alert).toContainText("Couldn’t load this page");
   await refresh.click();
   await expect(alert).toContainText("more than 100 tasks");
   await expect(row).toHaveCount(0);
-  await page.getByRole("button", { name: "Tasks", exact: true }).click();
+  await page.getByRole("link", { name: "Tasks", exact: true }).click();
   await expect(page.getByRole("heading", { name: task.title })).toBeVisible();
 });
 
@@ -2418,7 +2460,7 @@ test("Android compares an earlier date acknowledgement only against its original
   );
   const dialog = page.getByRole("dialog");
   const due = dialog.getByLabel("Due");
-  const save = dialog.getByRole("button", { name: "Save Changes" });
+  const save = dialog.getByRole("button", { name: "Save Dates" });
   await page.getByRole("button", { name: "Schedule Book the train" }).click();
   await due.fill(saved.end);
   await save.click();
@@ -2470,11 +2512,13 @@ test("Android freezes visible projects and tasks and verifies before resuming a 
     }
   });
   await page.goto("/");
-  const card = page.getByRole("button", { name: /Lisbon/ });
+  const card = page.getByRole("link", { name: /Lisbon/ });
   await expect(card).toBeVisible();
   await context.setOffline(true);
-  await expect(card).toBeDisabled();
+  await expect(card).toBeVisible();
   await expect(page.getByRole("status")).toContainText("Offline");
+  await expect(page.getByRole("button", { name: "New", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Search", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Refresh" })).toBeDisabled();
   await context.setOffline(false);
   await card.click();
@@ -2564,7 +2608,7 @@ test("Android keeps offline Roadmap dates for review and hides them after backgr
   await input.fill("2026-12-13");
   await context.setOffline(true);
   await expect(input).toBeDisabled();
-  await expect(dialog.getByRole("button", { name: "Save Changes" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "Save Dates" })).toBeDisabled();
   current = { ...scheduled, revision: "9007199254740994", start: "2026-12-15" };
   await context.setOffline(false);
   await expect(dialog.getByRole("status")).toContainText(current.start);
@@ -2607,34 +2651,37 @@ test("Android keeps only the matching offline page during a pending live refresh
 }) => {
   let reads = 0;
   const refresh = Promise.withResolvers<void>();
-  const filter = Promise.withResolvers<void>();
-  await bridge(page, async (name, args) => {
+  const tasks = Promise.withResolvers<void>();
+  await bridge(page, async (name) => {
     if (name === "plugin:reader|restore") return account;
-    if (name !== "plugin:reader|projects") throw new Error(name);
-    reads++;
-    if (args.goal === "unassigned") {
-      await filter.promise;
-      return { items: [], total: 0 };
+    if (name === "plugin:reader|tasks") {
+      await tasks.promise;
+      return { items: [task], total: 1 };
     }
-    if (reads === 2) await refresh.promise;
+    if (name !== "plugin:reader|projects") throw new Error(name);
+    if (++reads === 2) await refresh.promise;
     return { items: [project], total: 1 };
   });
   await page.goto("/");
-  const card = page.getByRole("button", { name: /Lisbon/ });
+  const card = page.getByRole("link", { name: /Lisbon/ });
+  const add = page.getByRole("button", { name: "New", exact: true });
   await expect(card).toBeVisible();
   await signal(page, { cursor: "1" });
   await expect.poll(() => reads).toBe(2);
   await context.setOffline(true);
-  await expect(card).toBeDisabled();
+  await expect(card).toBeVisible();
+  await expect(add).toBeDisabled();
   refresh.resolve();
   await context.setOffline(false);
-  await expect(card).toBeEnabled();
-  await page.getByRole("button", { name: "Unassigned", exact: true }).click();
-  await expect.poll(() => reads).toBe(4);
+  await expect(add).toBeEnabled();
+  await card.click();
   await context.setOffline(true);
   await expect(page.getByText("Offline. Changes are unavailable.")).toBeVisible();
+  await expect(page.getByText("Reconnect to load this page.")).toBeVisible();
   await expect(card).toHaveCount(0);
-  filter.resolve();
+  tasks.resolve();
+  await context.setOffline(false);
+  await expect(page.getByRole("heading", { name: task.title })).toBeVisible();
 });
 
 test("Android drops a visible Board when an interrupted read reports session denial", async ({
@@ -2694,22 +2741,22 @@ test.describe("Android backups", () => {
     respond: (command: string, args: Record<string, string>) => unknown,
     restore: () => unknown = () => account
   ) {
-    const rows = Array.from({ length: 21 }, (_, i) => ({
+    const rows = Array.from({ length: 101 }, (_, i) => ({
       ...project,
-      id: project.id.slice(0, -2) + String(i + 10),
+      id: project.id.slice(0, -3) + String(i + 100),
       title: `Project ${i + 1}`,
     }));
     await bridge(page, (name, args) => {
       if (name === "plugin:reader|restore") return restore();
-      if (name === "plugin:reader|ai_provider") return { data: null };
       if (name === "plugin:reader|projects") {
         if (args.archived) {
           expect(args).toEqual({ ...scope, offset: 0, archived: true });
           return { items: [{ ...project, title: "Old Project" }], total: 1 };
         }
         const offset = Number(args.offset);
-        return { items: rows.slice(offset, offset + 20), total: rows.length };
+        return { items: rows.slice(offset, offset + 100), total: rows.length };
       }
+      if (name in blank) return blank[name];
       return respond(name.replace("plugin:reader|backup_", ""), args);
     });
     await page.goto("/");
@@ -2734,8 +2781,7 @@ test.describe("Android backups", () => {
     await page.getByLabel("Scope").selectOption("selected");
     await expect(page.getByText("Prepare Backup")).toBeDisabled();
     await page.getByLabel("Project 1", { exact: true }).check();
-    await page.getByRole("dialog").getByText("Next", { exact: true }).tap();
-    await page.getByLabel("Project 21").check();
+    await page.getByLabel("Project 101", { exact: true }).check();
     await page.getByLabel("Show Archived Projects").check();
     await page.getByLabel("Old Project").check();
     await expect(page.getByText("Projects (3/100)")).toBeVisible();
@@ -2753,7 +2799,7 @@ test.describe("Android backups", () => {
         {
           ...scope,
           selection: {
-            projectIds: [rows[0].id, rows[20].id, project.id],
+            projectIds: [rows[0].id, rows[100].id, project.id],
             includeAttachments: false,
           },
         },
@@ -3017,11 +3063,11 @@ test("Android sends a confirmed assistant turn through fixed Reader commands", a
           frames: 'event: text\ndata: {"text":"Plan one task."}\n\nevent: done\ndata: {}\n\n',
         };
       default:
-        return {};
+        return blank[name] ?? {};
     }
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "Ask AI" }).click();
+  await openAssistant(page);
   const dialog = page.getByRole("dialog", { name: "Ask AI" });
   await dialog.getByLabel("Prompt").fill("What comes first?");
   expect(sent).toEqual([]);
@@ -3070,12 +3116,12 @@ test("Android shares only the selected project after explicit consent", async ({
             'event: text\ndata: {"text":"Lisbon has open tasks."}\n\nevent: done\ndata: {}\n\n',
         };
       default:
-        return {};
+        return blank[name] ?? {};
     }
   });
   await page.goto("/");
-  await page.getByRole("button", { name: /Lisbon/ }).click();
-  await page.getByRole("button", { name: "Ask AI" }).click();
+  await page.getByRole("link", { name: /Lisbon/ }).click();
+  await openAssistant(page);
   const dialog = page.getByRole("dialog", { name: "Ask AI" });
   await expect(dialog.getByText(/also shares Lisbon/)).toBeVisible();
   await dialog.getByLabel("Prompt").fill("Summarize the project.");
@@ -3102,7 +3148,11 @@ test("Android shares only the selected project after explicit consent", async ({
 test("Android shares a real goal through its fixed command after explicit consent", async ({
   page,
 }) => {
-  const goal = { id: "01994860-38b2-7123-8316-78234be12236", title: "Travel" };
+  const goal = {
+    id: "01994860-38b2-7123-8316-78234be12236",
+    title: "Travel",
+    color: [15, 118, 110],
+  };
   const provider = {
     provider: "openai-compatible",
     model: "milestone-model",
@@ -3126,13 +3176,13 @@ test("Android shares a real goal through its fixed command after explicit consen
           frames: 'event: text\ndata: {"text":"Summary ready."}\n\nevent: done\ndata: {}\n\n',
         };
       default:
-        return {};
+        return blank[name] ?? {};
     }
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "Goals", exact: true }).click();
-  await page.getByRole("button", { name: goal.title }).click();
-  await page.getByRole("button", { name: "Ask AI" }).click();
+  await page.getByRole("link", { name: "All Goals" }).click();
+  await page.getByRole("link", { name: new RegExp(`^${goal.title}`) }).click();
+  await openAssistant(page);
   const dialog = page.getByRole("dialog", { name: "Ask AI" });
   await expect(dialog.getByText(/also shares Travel’s title and counts/)).toBeVisible();
   const prompt = "Summarize the goal.";
@@ -3157,8 +3207,8 @@ test("Android shares a real goal through its fixed command after explicit consen
     },
   ]);
   await dialog.getByRole("button", { name: "Close Ask AI" }).click();
-  await page.getByRole("button", { name: "Unassigned", exact: true }).click();
-  await page.getByRole("button", { name: "Ask AI" }).click();
+  await page.getByRole("link", { name: "Back" }).click();
+  await openAssistant(page);
   await expect(dialog.getByRole("button", { name: "Send With Goal" })).toHaveCount(0);
 });
 
@@ -3189,12 +3239,12 @@ test("Android assistant task draft saves only after review in Quick Add", async 
         writes.push(args);
         return { ...task, title: args.title, status: "todo", end: null };
       default:
-        return {};
+        return blank[name] ?? {};
     }
   });
   await page.goto("/");
-  await page.getByRole("button", { name: /Lisbon/ }).click();
-  await page.getByRole("button", { name: "Ask AI" }).click();
+  await page.getByRole("link", { name: /Lisbon/ }).click();
+  await openAssistant(page);
   const assistant = page.getByRole("dialog", { name: "Ask AI" });
   await assistant.getByLabel("Prompt").fill("Plan for the weather");
   await assistant.getByRole("button", { name: "Draft Task Title" }).click();
@@ -3234,7 +3284,7 @@ test("Android shares a task through its fixed command after explicit consent", a
           frames: 'event: text\ndata: {"text":"Summary ready."}\n\nevent: done\ndata: {}\n\n',
         };
       default:
-        return {};
+        return blank[name] ?? {};
     }
   });
   const { dialog: taskDialog } = await openEditor(page);
@@ -3300,12 +3350,12 @@ test("Android reviews proposed task changes in the normal details editor before 
         writes.push(args);
         return { ...details(), status: "done", revision: "9007199254740994" };
       default:
-        return {};
+        return blank[name] ?? {};
     }
   });
 
   await page.goto("/");
-  await page.getByRole("button", { name: /Lisbon/ }).click();
+  await page.getByRole("link", { name: /Lisbon/ }).click();
   await page.getByRole("button", { name: /Edit Task Details for Book the train/ }).click();
   const editor = page.getByRole("dialog", { name: "Task Details" });
   await editor.getByRole("button", { name: "Ask AI" }).click();
@@ -3350,8 +3400,8 @@ test("Android shares a loaded saved view through its fixed command after explici
         return { items: [project], total: 1 };
       case "plugin:reader|tasks":
         return { items: [task], total: 1 };
-      case "plugin:reader|tables":
-        return { items: [{ id: savedTable.id, projectId: project.id, title: savedTable.title }] };
+      case "plugin:reader|views":
+        return savedView(savedTable, "table");
       case "plugin:reader|table":
         return { view: savedTable, items: [tableTask], total: 1 };
       case "plugin:reader|ai_provider":
@@ -3363,19 +3413,17 @@ test("Android shares a loaded saved view through its fixed command after explici
           frames: 'event: text\ndata: {"text":"Summary ready."}\n\nevent: done\ndata: {}\n\n',
         };
       default:
-        return {};
+        return blank[name] ?? {};
     }
   });
   await page.goto("/");
-  await page.getByRole("button", { name: /Lisbon/ }).click();
-  const ask = page.getByRole("button", { name: "Ask AI" });
+  await page.getByRole("link", { name: /Lisbon/ }).click();
   const dialog = page.getByRole("dialog", { name: "Ask AI" });
-  await ask.click();
+  await openAssistant(page);
   await expect(dialog.getByRole("button", { name: "Send With View" })).toHaveCount(0);
   await dialog.getByRole("button", { name: "Close Ask AI" }).click();
-  await page.getByRole("button", { name: "Tables", exact: true }).click();
-  await page.getByRole("button", { name: savedTable.title, exact: true }).click();
-  await ask.click();
+  await page.getByRole("link", { name: savedTable.title, exact: true }).click();
+  await openAssistant(page);
   await expect(dialog.getByText(/High Priority’s title, layout, and saved filter/)).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Send With Project" })).toBeVisible();
   const prompt = "Summarize the saved view.";
@@ -3431,12 +3479,12 @@ test("Android saves a project's Assistant exclusion through the fixed Reader com
         }
         return { data: { excluded } };
       default:
-        return {};
+        return blank[name] ?? {};
     }
   });
   await page.goto("/");
-  await page.getByRole("button", { name: /Lisbon/ }).click();
-  await page.getByRole("button", { name: "Ask AI" }).click();
+  await page.getByRole("link", { name: /Lisbon/ }).click();
+  await openAssistant(page);
   const dialog = page.getByRole("dialog", { name: "Ask AI" });
   await dialog.getByRole("button", { name: "Exclude Project From Ask AI" }).click();
   await expect(dialog.getByRole("button", { name: "Allow Project in Ask AI" })).toBeVisible();
@@ -3449,7 +3497,7 @@ test("Android assistant goal and project drafts use the current Quick Add form",
 }) => {
   const goalId = "01994860-38b2-7123-8316-78234be12236";
   const writes: object[] = [];
-  const goals: { id: string; title: string }[] = [];
+  const goals: object[] = [];
   await bridge(page, (name, args) => {
     switch (name) {
       case "plugin:reader|restore":
@@ -3477,21 +3525,27 @@ test("Android assistant goal and project drafts use the current Quick Add form",
       }
       case "plugin:reader|create_goal": {
         writes.push(args);
-        const goal = { id: goalId, title: args.title };
-        goals.push(goal);
-        return { ...goal, revision: "1" };
+        goals.push({ id: goalId, title: args.title, color: null });
+        return { id: goalId, title: args.title, revision: "1" };
       }
       case "plugin:reader|create_project":
         writes.push(args);
-        return { ...project, title: args.title, goalId, revision: "1" };
+        return {
+          id: project.id,
+          title: args.title,
+          end: null,
+          goalId,
+          status: "open",
+          revision: "1",
+        };
       default:
-        return {};
+        return blank[name] ?? {};
     }
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "Goals", exact: true }).click();
+  await page.getByRole("link", { name: "All Goals" }).click();
   async function review(kind: "Goal" | "Project") {
-    await page.getByRole("button", { name: "Ask AI" }).click();
+    await openAssistant(page);
     const assistant = page.getByRole("dialog", { name: "Ask AI" });
     await assistant.getByLabel("Prompt").fill(`Plan a travel ${kind.toLowerCase()}.`);
     await assistant.getByRole("button", { name: `Draft ${kind} Title` }).click();
@@ -3504,7 +3558,7 @@ test("Android assistant goal and project drafts use the current Quick Add form",
   expect(writes).toEqual([]);
   await goalEditor.getByLabel("Goal Name").fill("Confirmed Goal");
   await goalEditor.getByRole("button", { name: "Create Goal" }).click();
-  await page.getByRole("button", { name: "Confirmed Goal" }).click();
+  await expect(page.getByRole("heading", { name: "Confirmed Goal", level: 1 })).toBeAttached();
   const projectEditor = await review("Project");
   expect(writes).toEqual([{ origin, owner, title: "Confirmed Goal" }]);
   await projectEditor.getByLabel("Project Name").fill("Confirmed Project");
@@ -3514,4 +3568,187 @@ test("Android assistant goal and project drafts use the current Quick Add form",
     { origin, owner, title: "Confirmed Goal" },
     { origin, owner, goalId, title: "Confirmed Project" },
   ]);
+});
+
+test.describe("Android planning screens on a phone", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  const goal = {
+    id: "01994860-38b2-7123-8316-78234be12233",
+    title: "Travel",
+    color: [15, 118, 110],
+  };
+  const trip = { ...project, goalId: goal.id };
+  const other = { ...project, id: "01994860-38b2-7123-8316-78234be12239", title: "Paint the Hall" };
+  const due = { ...task, projectId: project.id, parentTaskId: null, end: "2020-01-02" };
+  const session = { origin, owner };
+  const patched = { ...details(), status: "done", revision: "9007199254740994" };
+
+  type Reply = (args: Record<string, string>) => unknown;
+  async function open(page: Page, replies: Record<string, Reply> = {}) {
+    await bridge(page, (name, args) => {
+      const command = name.replace("plugin:reader|", "");
+      const reply = replies[command];
+      if (reply) return reply(args);
+      switch (command) {
+        case "restore":
+          return account;
+        case "goals":
+          return { items: [goal], total: 1 };
+        case "projects":
+          return { items: [trip, other], total: 2 };
+        case "planning_progress":
+          return {
+            items: [{ id: trip.id, progress: { done: 9, total: 16 }, overdue: 1 }],
+            total: 1,
+          };
+        case "tasks":
+          return { items: [task], total: 1 };
+        default:
+          throw new Error(name);
+      }
+    });
+    await page.goto("/");
+    await expect(page.getByRole("link", { name: /Lisbon/ }).first()).toBeVisible();
+  }
+
+  async function fits(page: Page) {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true
+    );
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  }
+
+  test("shows due tasks, goals and projects on Home and completes a task once", async ({
+    page,
+  }) => {
+    let openTasks = [due];
+    const writes: object[] = [];
+    await open(page, {
+      open_tasks: () => ({ items: openTasks, total: openTasks.length }),
+      patch: (args) => {
+        writes.push(args);
+        if (writes.length === 1) return { code: "CONFLICT" };
+        openTasks = [];
+        return patched;
+      },
+    });
+    const tasks = page.getByRole("region", { name: "Tasks Due" });
+    await expect(tasks.getByRole("button", { name: due.title })).toBeVisible();
+    await expect(page.getByRole("link", { name: /^Travel/ })).toContainText("1In Progress");
+    const card = page.getByRole("link", { name: /^Lisbon At Risk/ });
+    await expect(card).toContainText("9/16");
+    await fits(page);
+    const box = tasks.getByRole("checkbox", { name: `Mark ${due.title} done` });
+    await box.tap();
+    await expect(page.getByRole("alert")).toContainText("The task changed.");
+    await box.tap();
+    await expect(tasks).toContainText("No tasks due in this range");
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    const write = { ...scope, revision: due.revision, patch: { status: "done" } };
+    expect(writes).toEqual([write, write]);
+  });
+
+  test("ticks goals and projects in the picker and shows them together", async ({ page }) => {
+    const subtask = { ...due, id: project.id, title: "Compare fares", parentTaskId: due.id };
+    await open(page, {
+      selected_tasks: (args) => {
+        expect(args).toEqual({ ...session, projects: [project.id], offset: 0 });
+        return { items: [due, subtask], total: 2 };
+      },
+    });
+    const goals = page.getByRole("button", { name: "Open goals and projects" });
+    await goals.tap();
+    const picker = page.getByRole("dialog", { name: "Goals and Projects" });
+    await expect(picker.getByText("9/16")).toBeVisible();
+    await picker.getByRole("checkbox", { name: "Select project Lisbon" }).tap();
+    await fits(page);
+    await picker.getByRole("button", { name: "Show 1 Project" }).tap();
+    const group = page.getByRole("region", { name: "Lisbon" });
+    await expect(group.getByRole("checkbox")).toHaveCount(1);
+    await expect(group.getByRole("heading", { name: subtask.title })).toBeVisible();
+    await fits(page);
+    await goals.tap();
+    await picker.getByRole("checkbox", { name: "Select project Lisbon" }).tap();
+    await picker.getByRole("checkbox", { name: "Select goal Travel" }).tap();
+    await picker.getByRole("button", { name: "Show 1 Goal" }).tap();
+    await expect(page.getByRole("link", { name: /^Lisbon/ })).toBeVisible();
+    await expect(page.getByRole("link", { name: /^Paint/ })).toHaveCount(0);
+  });
+
+  test("searches titles by kind, opens a task and follows a project", async ({ page }) => {
+    const hit = { id: task.id, title: task.title, revision: task.revision };
+    await open(page, {
+      search: (args) => {
+        if (args.term === "a b c d e f g h i") return { code: "QUERY" };
+        expect(args).toEqual({ ...session, term: "lisbon", offset: 0 });
+        return {
+          items: [
+            { ...hit, kind: "task", projectId: project.id },
+            { id: project.id, title: project.title, revision: "2", kind: "project" },
+          ],
+          total: 2,
+        };
+      },
+      task: () => details(),
+    });
+    await page.getByRole("button", { name: "Search", exact: true }).tap();
+    const search = page.getByRole("dialog", { name: "Search" });
+    const input = search.getByRole("searchbox");
+    await input.fill("a b c d e f g h i");
+    await input.press("Enter");
+    await expect(search.getByRole("alert")).toContainText("one to eight words");
+    await input.fill("lisbon");
+    await input.press("Enter");
+    const found = search.getByRole("region", { name: "Tasks" }).getByRole("button");
+    await expect(found).toHaveText(`${task.title} Lisbon`);
+    await expect(search.getByRole("link", { name: /Lisbon/ })).toContainText("Travel · 9/16");
+    await fits(page);
+    await found.tap();
+    const sheet = page.getByRole("dialog", { name: "Task Details" });
+    await expect(sheet.getByRole("textbox", { name: "Description" })).toHaveValue(
+      "Check the timetable"
+    );
+    await sheet.getByRole("button", { name: "Cancel" }).tap();
+    await page.getByRole("button", { name: "Search", exact: true }).tap();
+    await input.fill("lisbon");
+    await input.press("Enter");
+    await search.getByRole("link", { name: /Lisbon/ }).tap();
+    await expect(page.getByRole("heading", { name: "Lisbon", level: 1 })).toBeAttached();
+  });
+
+  test("groups project tasks, marks one done from its sheet and goes back", async ({ page }) => {
+    let current = task;
+    const writes: object[] = [];
+    await open(page, {
+      tasks: () => ({
+        items: [current, { ...task, id: due.projectId, title: "Pack", status: "todo" }],
+        total: 2,
+      }),
+      views: () => ({ ...savedView(board, "board"), hidden: 2 }),
+      task: () => details(current),
+      patch: (args) => {
+        writes.push(args);
+        current = { ...current, status: "done", revision: patched.revision };
+        return patched;
+      },
+    });
+    await page.getByRole("link", { name: /^Lisbon/ }).tap();
+    const views = page.getByRole("navigation", { name: "Project Views" });
+    await expect(views.getByRole("link")).toHaveText(["Tasks", board.title]);
+    await expect(page.getByText("2 more views open only on the web.")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Travel" })).toBeVisible();
+    const working = page.getByRole("region", { name: "In Progress" });
+    await expect(page.getByRole("region", { name: "Todo" })).toContainText("Pack");
+    await fits(page);
+    await working.getByRole("button", { name: `Edit Task Details for ${task.title}` }).tap();
+    const sheet = page.getByRole("dialog", { name: "Task Details" });
+    await expect(sheet.getByText("10 Oct")).toBeVisible();
+    await fits(page);
+    await sheet.getByRole("button", { name: "Mark Done" }).tap();
+    await expect(page.getByRole("region", { name: "Done", exact: true })).toContainText(task.title);
+    await expect(working).toHaveCount(0);
+    expect(writes).toEqual([{ ...scope, revision: task.revision, patch: { status: "done" } }]);
+    await page.goBack();
+    await expect(page.getByRole("region", { name: "Tasks Due" })).toBeVisible();
+  });
 });

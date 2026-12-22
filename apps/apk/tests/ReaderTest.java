@@ -10,6 +10,7 @@ import java.net.URLStreamHandler;
 import java.security.cert.Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.UUID;
 import javax.net.ssl.HttpsURLConnection;
 
@@ -119,29 +120,52 @@ public final class ReaderTest {
 
     private static void planning(Server server, Session session, String project) throws Exception {
         final String projects = ORIGIN + "/api/v1/projects";
-        server.page(Server.Route.GOALS, session, null, 20, null, false);
-        assert connection.getURL().toString().equals(ORIGIN + "/api/v1/goals?limit=20&offset=20");
+        server.page(Server.Route.GOALS, session, null, 100, false);
+        assert connection.getURL().toString().equals(ORIGIN + "/api/v1/goals?limit=100&offset=100");
         assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
         owner = project;
-        rejects(() -> server.page(Server.Route.GOALS, session, null, 0, null, false));
-        rejects(() -> server.page(Server.Route.PROJECTS, session, null, 0, null, false));
-        rejects(() -> server.page(Server.Route.PROJECTS, session, null, 0, null, true));
+        rejects(() -> server.page(Server.Route.GOALS, session, null, 0, false));
+        rejects(() -> server.page(Server.Route.PROJECTS, session, null, 0, false));
+        rejects(() -> server.page(Server.Route.PROJECTS, session, null, 0, true));
         owner = OWNER;
-        rejects(() -> server.page(Server.Route.PROJECTS, session, null, 0, "x&archived=true", false));
-        rejects(() -> server.page(Server.Route.PROJECTS, session, null, 0, project, true));
-        rejects(() -> server.page(Server.Route.PROJECTS, session, null, 0, "unassigned", true));
-        rejects(() -> server.page(Server.Route.GOALS, session, null, 0, null, true));
-        rejects(() -> server.page(Server.Route.TASKS, session, project, 0, null, true));
-        server.page(Server.Route.PROJECTS, session, null, 20, null, true);
-        assert connection.getURL().toString().equals(projects + "?limit=20&offset=20&archived=true");
+        rejects(() -> server.page(Server.Route.GOALS, session, null, 0, true));
+        rejects(() -> server.page(Server.Route.TASKS, session, project, 0, true));
+        server.page(Server.Route.PROJECTS, session, null, 100, true);
+        assert connection.getURL().toString().equals(projects + "?limit=100&offset=100&archived=true");
         assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
-        server.page(Server.Route.PROJECTS, session, null, 0, null, false);
-        assert connection.getURL().toString().equals(projects + "?limit=20&offset=0");
-        rejects(() -> server.page(Server.Route.TASKS, session, project, 0, project, false));
-        server.page(Server.Route.PROJECTS, session, null, 0, project, false);
-        assert connection.getURL().toString().equals(projects + "?limit=20&offset=0&goalId=" + project);
-        server.page(Server.Route.PROJECTS, session, null, 0, "unassigned", false);
-        assert connection.getURL().toString().equals(projects + "?limit=20&offset=0&unassigned=true");
+        server.page(Server.Route.PROJECTS, session, null, 0, false);
+        assert connection.getURL().toString().equals(projects + "?limit=100&offset=0");
+        server.page(Server.Route.PROGRESS, session, null, 0, false);
+        assert connection.getURL().toString().equals(ORIGIN + "/api/v1/planning/progress?limit=100&offset=0");
+        server.page(Server.Route.OPEN_TASKS, session, null, 20, false);
+        assert connection.getURL().toString().equals(ORIGIN + "/api/v1/planning/open-tasks?limit=20&offset=20");
+        rejects(() -> server.page(Server.Route.SEARCH, session, null, 0, false));
+        String first = "01994860-38b2-7123-8316-78234be12231";
+        String second = "01994860-38b2-7123-8316-78234be12232";
+        server.selectedTasks(session, Arrays.asList(first, second), 20);
+        assert connection.getURL().toString().equals(ORIGIN + "/api/v1/planning/tasks?projectIds="
+                + first + "," + second + "&limit=20&offset=20");
+        assert connection.getRequestMethod().equals("GET");
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        rejects(() -> server.selectedTasks(session, Collections.emptyList(), 0));
+        rejects(() -> server.selectedTasks(session, Collections.nCopies(51, first), 0));
+        rejects(() -> server.selectedTasks(session, Arrays.asList(first + "&limit=1"), 0));
+        rejects(() -> server.selectedTasks(session, Arrays.asList(first), -20));
+        rejects(() -> server.selectedTasks(null, Arrays.asList(first), 0));
+        server.search(session, "caf\u00e9 & limit=1#", 15);
+        assert connection.getURL().toString().equals(ORIGIN
+                + "/api/v1/search?q=caf%C3%A9+%26+limit%3D1%23&limit=15&offset=15");
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        rejects(() -> server.search(null, "trip", 0));
+        rejects(() -> server.search(session, "trip", -15));
+        status = 400;
+        try {
+            server.search(session, "!", 0);
+            throw new AssertionError("accepted an invalid search");
+        } catch (Server.Failure invalid) {
+            assert invalid.code.equals("QUERY");
+        }
+        status = 200;
         Server.Reply parent = server.project(session, project);
         parent.check("9007199254740994");
         assert connection.getURL().toString().equals(projects + "/" + project);

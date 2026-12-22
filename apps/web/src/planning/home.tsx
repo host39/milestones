@@ -1,9 +1,8 @@
-import type { ProjectDto, TaskDto } from "@milestones/contracts";
+import type { ProjectDto } from "@milestones/contracts";
 import { colorValue, type ProgressMap } from "@web/planning/directory";
 import { projectScopes, useHomeSettings } from "@web/planning/home-settings";
 import { type GoalItem, Goals, ProjectCard, type ProjectItem } from "@web/planning/lists";
-import { OpenTasks } from "@web/planning/open-tasks";
-import type { TaskEdit } from "@web/planning/task-editor";
+import { type OpenTask, type OpenTaskAccess, OpenTasks } from "@web/planning/open-tasks";
 import { Modal } from "@web/workspace/controls";
 import { HomeOrder } from "@web/workspace/dialogs";
 import { HomeHeader, RangeSelect } from "@web/workspace/home";
@@ -18,25 +17,20 @@ function inScope({ archived, status }: ProjectItem, scope: (typeof projectScopes
   return !archived && status === states[scope];
 }
 
-type Props = {
+type Props<Task extends OpenTask> = OpenTaskAccess<Task> & {
   goals: GoalItem[];
   projects: ProjectItem[];
   progress?: ProgressMap;
   /** Absent while only the cached directory is on screen. */
-  live?: ProjectDto[];
+  live?: Pick<ProjectDto, "id" | "title" | "archived" | "goalId">[];
   loaded: boolean;
-  owner: string;
-  disabled: boolean;
-  actions: ReactNode;
+  actions?: ReactNode;
   status: ReactNode;
-  add: () => void;
-  edit: (draft: TaskEdit) => void;
-  finish: (task: TaskDto) => void;
-  expire: () => void;
-  children: ReactNode;
+  add: ReactNode;
+  children?: ReactNode;
 };
 
-export function Home({
+export function Home<Task extends OpenTask>({
   goals,
   projects,
   progress,
@@ -47,7 +41,7 @@ export function Home({
   add,
   children,
   ...tasks
-}: Props) {
+}: Props<Task>) {
   const { settings, save } = useHomeSettings();
   const [customizing, setCustomizing] = useState(false);
   const goalItems = new Map(goals.map((item) => [item.id, item]));
@@ -110,7 +104,7 @@ export function Home({
 
   return (
     <>
-      <HomeHeader customize={() => setCustomizing(true)} add={add} disabled={tasks.disabled}>
+      <HomeHeader customize={() => setCustomizing(true)} add={add}>
         {actions}
       </HomeHeader>
       {status}

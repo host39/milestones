@@ -1,78 +1,109 @@
 import { createGoalRequestSchema } from "@milestones/contracts";
 import { type Account, type Creation, code, create, needsSession } from "@web/android/api";
+import type { Selection } from "@web/android/selection";
 import { ConnectionStatus } from "@web/planning/connection";
 import { Modal } from "@web/workspace/controls";
+import { NewMenu } from "@web/workspace/dialogs";
+import { Plus } from "lucide-react";
 import { type SubmitEvent, useEffect, useRef, useState } from "react";
 
-type Scope = { project?: { id: string }; goal?: { id: string }; goals?: boolean };
+type Scope = Pick<Selection, "home" | "goals" | "goal" | "project">;
 
-function creation({ project, goal, goals }: Scope): Creation {
-  if (project) return { kind: "Task", project: project.id };
-  if (goals) return { kind: "Goal" };
-  return { kind: "Project", goalId: goal?.id === "unassigned" ? undefined : goal?.id };
+function creations({ home, goals, goal, project }: Scope): Creation[] {
+  if (project) return [{ kind: "Task", project }];
+  if (goal) return [{ kind: "Project", goalId: goal }];
+  if (goals) return [{ kind: "Goal" }];
+  return home ? [{ kind: "Project" }, { kind: "Goal" }] : [];
+}
+
+function draftKey(target: Creation) {
+  if (target.kind === "Task") return `Task:${target.project}`;
+  return target.kind === "Project" ? `Project:${target.goalId ?? ""}` : "Goal";
 }
 
 export function useQuickAdd(scope: Scope, refresh: () => void) {
-  const target = creation(scope);
-  const key =
-    target.kind === "Task"
-      ? target.project
-      : target.kind === "Project"
-        ? (target.goalId ?? "unassigned")
-        : "goals";
-  const scopeKey = `${target.kind}:${key}`;
-  const [open, setOpen] = useState(false);
+  const targets = creations(scope);
+  const [target, setTarget] = useState<Creation>();
   const [drafts, setDrafts] = useState<Record<string, { title: string; review: boolean }>>({});
-  const draft = drafts[scopeKey];
-  const review = Boolean(draft?.review);
+  const key = target && draftKey(target);
+  const draft = key === undefined ? undefined : drafts[key];
 
   function update(title: string) {
-    setDrafts((current) => ({ ...current, [scopeKey]: { title, review } }));
+    if (key === undefined) return;
+    setDrafts((current) => ({
+      ...current,
+      [key]: { title, review: Boolean(current[key]?.review) },
+    }));
   }
 
   function close(keep: boolean) {
-    setOpen(false);
+    setTarget(undefined);
     refresh();
     setDrafts((current) => {
-      if (keep && draft) return { ...current, [scopeKey]: { ...draft, review: true } };
+      if (key === undefined) return current;
+      if (keep && draft) return { ...current, [key]: { ...draft, review: true } };
       const next = { ...current };
-      delete next[scopeKey];
+      delete next[key];
       return next;
     });
   }
 
-  function reviewTitle(title: string) {
-    if (open || draft) return false;
-    update(title);
-    setOpen(true);
+  function reviewTitle(next: Creation, title: string) {
+    if (target || drafts[draftKey(next)]) return false;
+    setDrafts((current) => ({ ...current, [draftKey(next)]: { title, review: false } }));
+    setTarget(next);
     return true;
   }
 
   return {
-    reviewTitle,
+    targets,
     target,
-    open,
-    show: () => setOpen(true),
-    taskDraft: open && target.kind === "Task",
+    show: setTarget,
+    /** The draft whose save was never confirmed. */
+    unconfirmed: targets.find((item) => drafts[draftKey(item)]?.review),
+    drafted: targets.some((item) => drafts[draftKey(item)]),
+    reviewTitle,
     draft: draft?.title ?? "",
-    review,
+    review: Boolean(draft?.review),
     update,
     close,
   };
 }
 
+/** Floats above the navigation on a phone. */
 export function AddButton({
-  draft: { target, review, show },
+  add: { targets, unconfirmed, show },
   ready,
 }: {
-  draft: Pick<ReturnType<typeof useQuickAdd>, "target" | "review" | "show">;
+  add: Pick<ReturnType<typeof useQuickAdd>, "targets" | "unconfirmed" | "show">;
   ready: boolean;
 }) {
-  const { kind } = target;
+  const [menu, setMenu] = useState(false);
+  if (!targets.length) return null;
+  const single = unconfirmed ?? (targets.length === 1 ? targets[0] : undefined);
   return (
-    <button type="button" className="primary" disabled={!ready} onClick={show}>
-      {review ? `Review ${kind} Draft` : `New ${kind}`}
-    </button>
+    <>
+      <button
+        type="button"
+        className="primary floating-add"
+        disabled={!ready}
+        aria-label={single && !unconfirmed ? `New ${single.kind}` : undefined}
+        aria-expanded={single ? undefined : menu}
+        onClick={() => (single ? show(single) : setMenu(!menu))}
+      >
+        <Plus size={16} aria-hidden />
+        {unconfirmed ? `Review ${unconfirmed.kind} Draft` : "New"}
+      </button>
+      {menu && !single && ready && (
+        <NewMenu
+          kinds={targets.map(({ kind }) => kind)}
+          add={(kind) => {
+            setMenu(false);
+            show(targets.find((item) => item.kind === kind));
+          }}
+        />
+      )}
+    </>
   );
 }
 
@@ -88,6 +119,7 @@ type Props = {
   review: boolean;
   recheck: () => void;
   close: (keep: boolean) => void;
+  created: (target: Creation, id: string) => void;
 };
 
 export function QuickAdd({
@@ -102,6 +134,7 @@ export function QuickAdd({
   review,
   recheck,
   close,
+  created,
 }: Props) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -142,8 +175,10 @@ export function QuickAdd({
     setSaving(true);
     setError("");
     try {
-      await create(account, target, title);
-      if (pending.current) close(false);
+      const id = await create(account, target, title);
+      if (!pending.current) return;
+      close(false);
+      created(target, id);
     } catch (failure) {
       failed(failure);
     } finally {

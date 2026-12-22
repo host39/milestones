@@ -1,7 +1,7 @@
 import type { GoalDto, ProjectDto } from "@milestones/contracts";
 import { colorValue, type ProgressMap } from "@web/planning/directory";
 import { LayoutTabs, useLayoutParam } from "@web/planning/layout-tabs";
-import { projectStatus } from "@web/planning/lists";
+import { type GoalItem, type ProjectItem, projectStatus } from "@web/planning/lists";
 import { type ProjectMove, ProjectOverview } from "@web/planning/project-overview";
 import { GoalCounts } from "@web/workspace/home";
 import { Goal } from "lucide-react";
@@ -13,9 +13,9 @@ export function GoalHeader({
   projects,
   children,
 }: {
-  goal: GoalDto;
-  projects: ProjectDto[];
-  children: ReactNode;
+  goal: GoalItem;
+  projects: ProjectItem[];
+  children?: ReactNode;
 }) {
   const active = projects
     .filter((project) => project.goalId === goal.id && !project.archived)
@@ -39,7 +39,7 @@ export function GoalHeader({
           </div>
         </div>
         <GoalCounts projects={active} />
-        <div className="header-actions">{children}</div>
+        {children && <div className="header-actions">{children}</div>}
       </header>
     </>
   );

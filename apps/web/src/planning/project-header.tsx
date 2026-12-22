@@ -1,12 +1,20 @@
-import type { GoalDto, ProjectDto } from "@milestones/contracts";
+import type { ProjectDto } from "@milestones/contracts";
 import { colorValue, type ProgressMap } from "@web/planning/directory";
-import { ProjectHealth, ProjectProgress, ProjectState } from "@web/planning/lists";
+import {
+  type GoalItem,
+  ProjectHealth,
+  type ProjectItem,
+  ProjectProgress,
+  ProjectState,
+} from "@web/planning/lists";
 import { formatDate } from "@web/workspace/model";
 import { goalUrl } from "@web/workspace/navigation";
 import type { CSSProperties, ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-function dateRange({ start, end }: ProjectDto) {
+type HeaderProject = ProjectItem & Partial<Pick<ProjectDto, "start" | "description">>;
+
+function dateRange({ start, end }: HeaderProject) {
   if (start && end) return `${formatDate(start)} to ${formatDate(end)}`;
   if (end) return `Ends ${formatDate(end)}`;
   if (start) return `Starts ${formatDate(start)}`;
@@ -18,10 +26,10 @@ export function ProjectHeader({
   progress,
   children,
 }: {
-  project: ProjectDto;
-  goal?: GoalDto;
+  project: HeaderProject;
+  goal?: GoalItem;
   progress?: ProgressMap;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   const dates = dateRange(project);
   return (
@@ -37,8 +45,8 @@ export function ProjectHeader({
           </Link>
         ) : (
           <Link to="/goals">Goals</Link>
-        )}{" "}
-        / {project.title}
+        )}
+        <span> / {project.title}</span>
       </p>
       <header className="page-header project-header">
         <div className="project-heading">
@@ -55,7 +63,7 @@ export function ProjectHeader({
           )}
           <ProjectHealth project={project} progress={progress} />
         </div>
-        <div className="header-actions">{children}</div>
+        {children && <div className="header-actions">{children}</div>}
       </header>
     </>
   );

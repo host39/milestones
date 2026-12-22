@@ -35,14 +35,15 @@ pnpm --filter @milestones/web exec playwright test
 
 The suite exercises creation, view switching, inline edits, undo, keyboard search, multi-project selection, date editing, the mobile picker and sheet, and the signed-in screens against mocked API answers. It runs axe on the main screens.
 
-## Two Data Sources
+## Three Data Sources
 
 | Screens | Data | Code |
 | --- | --- | --- |
 | Signed in, in the browser or as an installed app | The API, through the web session | `apps/web/src/planning/` |
+| Signed in, in the Android app | The API, through the app's own session and native commands | `apps/web/src/android/` |
 | Sample workspace, in `make dev-web` and the desktop build | Browser or WebView storage | `apps/web/src/workspace/` |
 
-Both use the same sidebar, goal picker, Home sections, cards, board and dialogs from `apps/web/src/workspace/`. The web policy and Tauri CSP keep the interface, icons and fonts local.
+All use the same sidebar, goal picker, Home sections, cards, board and dialogs from `apps/web/src/workspace/`. The web policy and Tauri CSP keep the interface, icons and fonts local.
 
 To see the signed-in screens during development, start the API with `WEB_ORIGIN=https://localhost:4000` and run `make dev-web-https`.
 
@@ -60,3 +61,18 @@ To see the signed-in screens during development, start the API with `WEB_ORIGIN=
 | Settings | Appearance, account, backups and [Connected AI Apps](./mcp.md) |
 
 The browser stores the Home choices and the appearance on the device.
+
+## Android Screens
+
+The Android app has the same routes as the browser. On a phone, the sidebar becomes a bottom bar with Home, Goals and Search, and New floats above it.
+
+| Screen | What It Holds |
+| --- | --- |
+| Home | Goals, Tasks Due and Projects, with the same Customize Home choices |
+| Goals and Projects | A sheet with progress for each project. Ticking goals or projects shows them together |
+| Project | Its tasks grouped by status, then its saved Tables, Boards and Roadmaps. A note counts the views that open only on the web |
+| Task sheet | Title, status, priority and description, with Mark Done and Save |
+| Search | Titles of goals, projects and tasks, and the Ask AI tab when a provider is set up |
+| Settings | Appearance, account, server and backups |
+
+Manage saved views, connected AI apps, dates in a task, subtasks, labels, files and comments in the browser. Roadmap dates can be changed in both.
