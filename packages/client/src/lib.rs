@@ -19,7 +19,7 @@ mod sync;
 pub use crate::engine::{Engine, Me};
 pub use crate::fault::Fault;
 pub use crate::files::Download;
-pub use crate::keys::KeyCheck;
+pub use crate::keys::{KeyCheck, Seen};
 pub use crate::problem::Problem;
 pub use crate::server::{Call, Payload, Reply, Server};
 

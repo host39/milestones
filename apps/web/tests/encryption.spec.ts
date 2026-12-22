@@ -4,6 +4,8 @@ import { setup } from "./fixtures/order";
 import { test } from "./fixtures/test";
 
 const account = "01994860-38b2-7123-8316-78234be12230";
+const memory = `milestones.encryption.${account}`;
+const other = "milestones.encryption.01994860-38b2-7123-8316-78234be12299";
 const passphrase = "correct horse battery staple";
 
 const menu = (page: Page) => page.getByRole("button", { name: "Casey Chen menu" });
@@ -127,17 +129,54 @@ test("an encrypted account shows nothing until it is unlocked", async ({ page })
   );
 });
 
-test("a server that says encryption is off has to be confirmed", async ({ page }) => {
-  await encryption(page);
-  await page.addInitScript((key) => {
-    if (!sessionStorage.getItem("seeded")) localStorage.setItem(key, "3");
-    sessionStorage.setItem("seeded", "yes");
-  }, `milestones.encryption.${account}`);
-  await page.goto("/");
+test("a server that says encryption is off while unlocking gets nothing", async ({ page }) => {
+  const server = await encryption(page);
+  await createKey(page);
+  let asked = 0;
+  await page.route("**/web/api/v1/sealed", (route) =>
+    route.fulfill({ json: { data: { available: true, encrypted: asked++ === 0 } } })
+  );
+  await page.evaluate(
+    (key) => localStorage.setItem(key, JSON.stringify({ username: "casey" })),
+    memory
+  );
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Unlock Your Data" })).toBeVisible();
+  const planning: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (/\/web\/api\/v1\/(?!sealed)/.test(path)) planning.push(path);
+  });
+  await page.getByLabel("Passphrase").fill(passphrase);
+  await page.getByRole("button", { name: "Unlock", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Encryption Is Off" })).toBeVisible();
   await expect(menu(page)).toHaveCount(0);
-  await page.getByRole("button", { name: "I Turned It Off" }).click();
-  await expect(menu(page)).toBeVisible();
-  await page.reload();
-  await expect(menu(page)).toBeVisible();
+  expect(server.vault).toBeDefined();
+  expect(planning).toEqual([]);
 });
+
+for (const { name, key, username, typed } of [
+  { name: "the account", key: memory, username: "someone" },
+  { name: "its username under another ID", key: other, username: "casey" },
+  { name: "the name that was typed", key: other, username: "morgan", typed: "morgan" },
+])
+  test(`a server that says encryption is off has to be confirmed for ${name}`, async ({ page }) => {
+    await encryption(page);
+    await page.addInitScript(
+      ({ key, username, typed }) => {
+        if (!sessionStorage.getItem("seeded")) {
+          localStorage.setItem(key, JSON.stringify({ username }));
+          if (typed) localStorage.setItem("milestones.sign-in", typed);
+        }
+        sessionStorage.setItem("seeded", "yes");
+      },
+      { key, username, typed }
+    );
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Encryption Is Off" })).toBeVisible();
+    await expect(menu(page)).toHaveCount(0);
+    await page.getByRole("button", { name: "I Turned It Off" }).click();
+    await expect(menu(page)).toBeVisible();
+    await page.reload();
+    await expect(menu(page)).toBeVisible();
+  });

@@ -28,6 +28,7 @@ export function explainKey(error: unknown) {
 type Operation = (signal: AbortSignal) => Promise<unknown>;
 type Prompt = {
   check: KeyCheck;
+  action?: string;
   name: string;
   accept: (verified: boolean) => void;
   cancel: () => void;
@@ -67,7 +68,14 @@ export function useKeyCheck(change: (operation: Operation) => Promise<boolean>) 
   return { pending, run };
 }
 
-export function KeyPrompt({ check, name, accept, cancel, busy }: Prompt & { busy: boolean }) {
+export function KeyPrompt({
+  check,
+  name,
+  action,
+  accept,
+  cancel,
+  busy,
+}: Prompt & { busy: boolean }) {
   function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     accept(new FormData(event.currentTarget).has("verified"));
@@ -96,7 +104,7 @@ export function KeyPrompt({ check, name, accept, cancel, busy }: Prompt & { busy
       </label>
       <div className="key-actions">
         <button type="submit" className="primary" disabled={busy}>
-          Accept Key
+          {action ?? "Accept Key"}
         </button>
         <button type="button" className="control" disabled={busy} onClick={cancel}>
           Not Now
@@ -106,7 +114,7 @@ export function KeyPrompt({ check, name, accept, cancel, busy }: Prompt & { busy
   );
 }
 
-function describe({ code, count, name, target }: Problem) {
+function describe({ code, count, name, target, title }: Problem) {
   const place = target ? `a shared ${target.kind}` : "your data";
   switch (code) {
     case "UNREADABLE":
@@ -119,6 +127,10 @@ function describe({ code, count, name, target }: Problem) {
       return `Sharing with ${name} waits until you check their key`;
     case "KEY_CHANGED":
       return `The key of ${name} changed. Check it to go on sharing with them`;
+    case "MEMBER_NEW":
+      return `The server says that ${name} may open ${title ? `“${title}”` : place}, but no device of yours let them in. If you didn’t either, remove them there`;
+    case "WENT_BACK":
+      return "The server went back to an older state, as after restoring a backup. What this browser still had was sent again";
     case "UNFINISHED":
       return "A change to who can read something isn’t finished yet. Refresh to try again";
   }
@@ -133,7 +145,7 @@ export function EncryptionNotices({
   changed: () => void;
 }) {
   const [problems, setProblems] = useState<Problem[]>([]);
-  const [open, setOpen] = useState<{ check: KeyCheck; name: string }>();
+  const [open, setOpen] = useState<{ check: KeyCheck; name: string; target?: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const read = useCallback(async () => {
@@ -155,10 +167,10 @@ export function EncryptionNotices({
       setBusy(false);
     }
   }
-  function show(account: string, name: string) {
+  function show(account: string, name: string, target?: string) {
     void attempt(async () => {
       const check = await call("keyOf", account);
-      if (check) setOpen({ check, name });
+      if (check) setOpen({ check, name, target });
     });
   }
 
@@ -167,18 +179,19 @@ export function EncryptionNotices({
     <section className="encryption-notices" aria-label="Encryption">
       <ul>
         {problems.map((problem) => {
-          const { account, code, name } = problem;
+          const { account, code, name, target } = problem;
+          const isNew = code === "MEMBER_NEW";
           return (
             <li key={describe(problem)}>
               <p>{describe(problem)}</p>
-              {account && name && (code === "KEY_NEW" || code === "KEY_CHANGED") && (
+              {account && name && (isNew || code === "KEY_NEW" || code === "KEY_CHANGED") && (
                 <button
                   type="button"
                   className="control"
                   disabled={busy}
-                  onClick={() => show(account, name)}
+                  onClick={() => show(account, name, isNew ? target?.id : undefined)}
                 >
-                  Check Key
+                  {isNew ? "Let Them In" : "Check Key"}
                 </button>
               )}
             </li>
@@ -189,12 +202,15 @@ export function EncryptionNotices({
       {open && (
         <KeyPrompt
           {...open}
+          action={open.target && "Let Them In"}
           busy={busy}
           cancel={() => setOpen(undefined)}
           accept={(verified) =>
             void attempt(async () => {
-              const { account, code } = open.check;
-              await call("acceptKey", account, code, verified);
+              const { check, target } = open;
+              const { account, code } = check;
+              if (target) await call("admit", target, account, code, verified);
+              else await call("acceptKey", account, code, verified);
               setOpen(undefined);
               await read();
               changed();

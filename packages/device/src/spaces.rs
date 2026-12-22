@@ -227,6 +227,10 @@ impl Store {
         })
     }
 
+    pub fn has(&self, kind: &str, id: Uuid) -> bool {
+        self.read(|data| data.has(kind, id))
+    }
+
     /// `None` when the row is gone.
     pub fn content(&self, kind: &str, id: Uuid) -> DomainResult<Option<Content>> {
         self.read(|data| {

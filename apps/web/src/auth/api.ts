@@ -16,6 +16,7 @@ import {
 } from "@rsauth/contracts";
 import { browserFetch } from "@web/api/browser";
 import { messages } from "@web/auth/messages";
+import { rememberName } from "@web/encryption/client";
 
 // The browser transport sets the session cookie and removes the bearer from the response.
 export const sessionBody = detailsResponseSchema(
@@ -71,6 +72,7 @@ export async function current(onDenial: () => boolean) {
 
 export async function forwardSignIn() {
   const response = await checked(await browserFetch(authRoutes.forwardSession, { method: "POST" }));
+  rememberName();
   return sessionBody.parse(await response.json()).data.user;
 }
 

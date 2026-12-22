@@ -78,10 +78,10 @@ const calls = {
   async start(account: Account, ways: Way[]) {
     owner = account.id;
     unlocked = await Device.start(host(owner), account, ways);
-    return unlocked.epoch();
+    return unlocked.seen();
   },
   /** Without a secret, with the keys that this browser kept. Answers nothing without those. */
-  async open(account: Account, vault: Vault, secret: Secret | undefined, seen?: number) {
+  async open(account: Account, vault: Vault, secret: Secret | undefined, seen?: string) {
     owner = account.id;
     let given = secret;
     if (!given) {
@@ -91,7 +91,7 @@ const calls = {
     }
     const next = await Device.open(host(owner), account, vault, given, seen);
     unlocked = next;
-    return { epoch: await next.epoch(), encrypted: await next.isEncrypted() };
+    return { seen: await next.seen(), encrypted: await next.isEncrypted() };
   },
   async stay(isOn: boolean) {
     if (isOn) await keepKeys(owner, device().keys());
@@ -103,7 +103,7 @@ const calls = {
 
   async sync() {
     await device().sync();
-    return device().epoch();
+    return device().seen();
   },
   request: (method: string, path: string, headers: [string, string][], body: Input) =>
     device().request(method, path, headers, body),
@@ -117,6 +117,8 @@ const calls = {
   keyOf: (account: string) => device().keyOf(account),
   acceptKey: (account: string, code: string, verified: boolean) =>
     device().acceptKey(account, code, verified),
+  admit: (target: string, account: string, code: string, verified: boolean) =>
+    device().admit(target, account, code, verified),
   vault: () => device().vault(),
   addWay: (way: Way, replaced?: string) => device().addWay(way, replaced),
   removeWay: (slot: string) => device().removeWay(slot),
@@ -125,7 +127,7 @@ const calls = {
   async replaceKey(ways: Way[]) {
     await device().replaceKey(ways);
     if (await keptKeys(owner)) await keepKeys(owner, device().keys());
-    return device().epoch();
+    return device().seen();
   },
 };
 

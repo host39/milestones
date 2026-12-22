@@ -1,13 +1,18 @@
 //! What a device does with an encrypted account, against the real server: turning encryption on and
 //! off, replacing the key, sharing, files, and all of that with a connection that breaks.
 
-use std::cell::Cell;
+#[path = "encrypted/lies.rs"]
+mod lies;
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use milestones_client::{Call, Engine, Fault, Me, Payload, Reply, Server};
+use milestones_contracts::sealed::SealedRecordDto;
 use milestones_database::DbPool;
 use rsauth::vault::{Keys, PublicKey, Slot};
 use serde_json::{Value, json};
@@ -27,13 +32,20 @@ use crate::sharing::account;
 const PROJECTS: &str = "/api/v1/projects";
 const SECRET: &str = "Rhubarb";
 
+/// Changes the answer to a request for a path.
+type Lie = Rc<dyn Fn(&str, &mut Value)>;
+type Copies = BTreeMap<uuid::Uuid, BTreeMap<(String, uuid::Uuid), SealedRecordDto>>;
+
 /// A connection that can break: after `left` requests the server either gets nothing or its answer
-/// is lost.
+/// is lost. The server can also lie.
 #[derive(Clone)]
 struct Line {
     session: Session,
     left: Rc<Cell<Option<usize>>>,
     is_answer_lost: bool,
+    lie: Rc<RefCell<Option<Lie>>>,
+    /// What the device keeps for its next start.
+    copies: Rc<RefCell<Copies>>,
 }
 
 #[async_trait(?Send)]
@@ -48,7 +60,35 @@ impl Server for Line {
             }
             self.left.set(Some(left - 1));
         }
-        self.session.send(call).await
+        let path = call.path.clone();
+        let mut reply = self.session.send(call).await?;
+        if let Some(lie) = self.lie.borrow().as_ref()
+            && let Ok(mut body) = serde_json::from_slice(&reply.body)
+        {
+            lie(&path, &mut body);
+            reply.body = body.to_string().into_bytes();
+        }
+        Some(reply)
+    }
+
+    async fn kept(&self, space: uuid::Uuid) -> Vec<SealedRecordDto> {
+        let copies = self.copies.borrow();
+        let records = copies.get(&space).into_iter().flat_map(BTreeMap::values);
+        let mut records: Vec<_> = records.cloned().collect();
+        records.sort_by_key(|record| record.seq);
+        records
+    }
+
+    async fn keep(&self, space: uuid::Uuid, records: &[SealedRecordDto]) {
+        let mut copies = self.copies.borrow_mut();
+        let copy = copies.entry(space).or_default();
+        for record in records {
+            copy.insert((record.kind.clone(), record.id), record.clone());
+        }
+    }
+
+    async fn drop_kept(&self, space: uuid::Uuid) {
+        self.copies.borrow_mut().remove(&space);
     }
 }
 
@@ -61,6 +101,8 @@ fn line(router: &axum::Router, session: &Value, is_answer_lost: bool) -> Line {
         },
         left: Rc::new(Cell::new(None)),
         is_answer_lost,
+        lie: Rc::default(),
+        copies: Rc::default(),
     }
 }
 
@@ -423,7 +465,9 @@ async fn edits_survive_conflicts_and_a_broken_connection(pool: DbPool) {
         .execute(&pool)
         .await
         .expect("records mixed up");
-    let third = Engine::open(line.clone(), me(&user), next, None)
+    // What the first device kept has the right one.
+    let line = self::line(&router, &user, false);
+    let third = Engine::open(line, me(&user), next, None)
         .await
         .expect("the others open");
     assert_eq!(titles(&third, PROJECTS).await.len(), 3);

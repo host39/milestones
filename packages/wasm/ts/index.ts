@@ -81,10 +81,19 @@ export type KeyCheck = {
 };
 
 export type Problem = {
-  code: "UNREADABLE" | "CLOSED" | "KEY_NEW" | "KEY_CHANGED" | "KEY_MISSING" | "UNFINISHED";
+  code:
+    | "UNREADABLE"
+    | "CLOSED"
+    | "KEY_NEW"
+    | "KEY_CHANGED"
+    | "KEY_MISSING"
+    | "MEMBER_NEW"
+    | "UNFINISHED"
+    | "WENT_BACK";
   target: { kind: "goal" | "project"; id: string } | null;
   account: string | null;
   name: string | null;
+  title: string | null;
   count: number;
 };
 
@@ -129,7 +138,7 @@ export class Device {
     account: Account,
     vault: Vault,
     secret: Secret,
-    seen: number | undefined
+    seen: string | undefined
   ) {
     const parts = [account, vault, secret].map((part) => JSON.stringify(part));
     return new Device(await Engine.open(host, parts[0], parts[1], parts[2], seen));
@@ -143,8 +152,9 @@ export class Device {
     return this.#engine.isEncrypted();
   }
 
-  epoch() {
-    return this.#engine.epoch();
+  /** What the device keeps for the next `open`. */
+  seen() {
+    return this.#engine.seen();
   }
 
   sync() {
@@ -181,6 +191,11 @@ export class Device {
 
   acceptKey(account: string, code: string, verified: boolean) {
     return this.#engine.acceptKey(account, code, verified);
+  }
+
+  /** Lets someone into the shared goal or project `target`. */
+  admit(target: string, account: string, code: string, verified: boolean) {
+    return this.#engine.admit(target, account, code, verified);
   }
 
   async vault(): Promise<Vault> {
