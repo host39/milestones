@@ -1,5 +1,5 @@
 #[path = "providers/chat.rs"]
-mod chat;
+pub mod chat;
 
 use axum::Router;
 use axum::body::Body;
@@ -44,6 +44,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
     for (method, path) in [
         ("get", SETTINGS),
         ("post", CHAT),
+        ("post", "/api/v1/ai/context/chat"),
         ("get", "/api/v1/ai/history"),
         ("post", "/api/v1/ai/history"),
         ("post", "/api/v1/ai/history/clear"),

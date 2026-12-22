@@ -10,9 +10,9 @@ use axum::http::{HeaderValue, Request, Response, StatusCode, header};
 use axum::response::sse::Event;
 use futures_util::{Stream, StreamExt, stream};
 use hyper::body::Incoming;
-use milestones_contracts::ProviderChatRequest;
+use milestones_contracts::{ProviderChatRequest, ProviderContextDto, ProviderContextKind};
 use milestones_middleware::{HttpError, StreamSession};
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc, watch};
 use tokio::time::{sleep, timeout};
 use url::{Position, Url};
@@ -32,13 +32,6 @@ const VIEW_INSTRUCTIONS: &str = "Answer the question using the saved view title,
 const TOTAL: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(12);
 const MAX_BODY: usize = 512 * 1024;
-
-pub(crate) enum TurnContext {
-    Project(Value),
-    Goal(Value),
-    Task(Value),
-    View(Value),
-}
 
 pub(crate) struct Turn {
     url: Url,
@@ -65,7 +58,7 @@ pub(crate) fn validate_selection(
 pub(crate) fn prepare(
     settings: &ProviderSettings,
     input: &ProviderChatRequest,
-    context: Option<TurnContext>,
+    context: Option<ProviderContextDto>,
 ) -> Result<Turn, HttpError> {
     let anthropic = settings.provider == "anthropic";
     let path = if anthropic {
@@ -78,22 +71,18 @@ pub(crate) fn prepare(
     let host = HeaderValue::from_str(&url[Position::BeforeHost..Position::AfterPort])
         .map_err(|_| Failure::Denied)?;
     let (content, instructions) = match context {
-        Some(TurnContext::Project(data)) => (
-            json!({"question":input.prompt,"projectData":data}).to_string(),
-            Some(PROJECT_INSTRUCTIONS),
-        ),
-        Some(TurnContext::Goal(data)) => (
-            json!({"question":input.prompt,"goalData":data}).to_string(),
-            Some(GOAL_INSTRUCTIONS),
-        ),
-        Some(TurnContext::Task(data)) => (
-            json!({"question":input.prompt,"taskData":data}).to_string(),
-            Some(TASK_INSTRUCTIONS),
-        ),
-        Some(TurnContext::View(data)) => (
-            json!({"question":input.prompt,"viewData":data}).to_string(),
-            Some(VIEW_INSTRUCTIONS),
-        ),
+        Some(ProviderContextDto { kind, data }) => {
+            let (name, instructions) = match kind {
+                ProviderContextKind::Project => ("projectData", PROJECT_INSTRUCTIONS),
+                ProviderContextKind::Goal => ("goalData", GOAL_INSTRUCTIONS),
+                ProviderContextKind::Task => ("taskData", TASK_INSTRUCTIONS),
+                ProviderContextKind::View => ("viewData", VIEW_INSTRUCTIONS),
+            };
+            (
+                json!({"question":input.prompt,name:data}).to_string(),
+                Some(instructions),
+            )
+        }
         None => (input.prompt.clone(), None),
     };
     let mut messages = Vec::with_capacity(2);

@@ -1,0 +1,31 @@
+[package]
+name = "milestones-client"
+description = "Keeps an encrypted account in step with the server: keys, sealed records, sharing and files."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+axum = { workspace = true, features = ["json"] }
+futures-util = { workspace = true }
+getrandom = { workspace = true }
+http-body-util = { workspace = true }
+jiff = { workspace = true }
+milestones-contracts = { workspace = true }
+milestones-core = { workspace = true }
+milestones-device = { workspace = true }
+milestones-middleware = { workspace = true }
+milestones-planning = { workspace = true }
+rsauth = { workspace = true, features = ["vault"] }
+serde = { workspace = true }
+# The same number must come back after a record was sealed and opened.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+tower = { workspace = true, features = ["util"] }
+tracing = { workspace = true }
+uuid = { workspace = true, features = ["serde", "v7"] }
+
+[lints]
+workspace = true

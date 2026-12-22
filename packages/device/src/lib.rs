@@ -6,6 +6,7 @@
 //! A change is kept as pending until the server has it, see [`Store::pending`].
 
 mod activity;
+mod assistant;
 mod attachments;
 mod cascade;
 mod dependencies;
@@ -18,6 +19,7 @@ mod projects;
 pub mod rows;
 mod search;
 mod sharing;
+pub mod spaces;
 mod status_updates;
 mod store;
 mod table;
@@ -28,13 +30,14 @@ mod work;
 use std::sync::Arc;
 
 use milestones_core::{
-    DependencyService, FieldService, GoalService, LabelService, ProjectService, SearchService,
-    SharingService, StatusUpdateService, ViewService, WorkService,
+    AttachmentService, DependencyService, FieldService, GoalService, LabelService, ProjectService,
+    SearchService, SharingService, StatusUpdateService, ViewService, WorkService,
 };
 use milestones_middleware::People;
 use milestones_planning::Planning;
+use milestones_planning::attachments::Attachments;
 
-use crate::outside::{NoNotifications, NoTaskies};
+use crate::outside::{NoNotifications, NoTaskies, ServerRemoves};
 pub use crate::store::{Change, Store};
 
 /// The services behind the planning routes, over the records of `store`.
@@ -42,6 +45,11 @@ pub fn planning(store: &Store, people: People) -> Planning {
     let store = Arc::new(store.clone());
     let goals = Arc::new(GoalService::new(store.clone()));
     Planning {
+        assistant_replies: store.clone(),
+        attachments: Some(Attachments {
+            service: Arc::new(AttachmentService::new(store.clone())),
+            files: Arc::new(ServerRemoves),
+        }),
         changes: store.clone(),
         dependencies: Arc::new(DependencyService::new(store.clone())),
         fields: Arc::new(FieldService::new(store.clone())),

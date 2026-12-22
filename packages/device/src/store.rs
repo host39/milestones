@@ -5,15 +5,17 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::Offset;
 use milestones_core::{
-    Dependency, DomainError, DomainResult, Edit, Goal, Label, LabelAssignment, PaginatedResult,
-    PaginationOptions, Record, StatusUpdate, stale,
+    AssistantReply, Dependency, DomainError, DomainResult, Edit, Goal, Invitation, Label,
+    LabelAssignment, PaginatedResult, PaginationOptions, Record, StatusUpdate, stale,
 };
+use milestones_middleware::Person;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
-use crate::rows::{AttachmentRow, Chat, Comment, Event, FieldRow, ProjectRow, ViewRow, WorkRow};
+use crate::rows::{AttachmentRow, Comment, Event, FieldRow, ProjectRow, ViewRow, WorkRow};
 use crate::search::Index;
+use crate::spaces::Space;
 use crate::table::Table;
 
 /// A record that has to be uploaded, or removed when it has no content.
@@ -28,6 +30,9 @@ macro_rules! tables {
     ($($table:ident: $row:ty = $kind:literal,)+) => {
         #[derive(Default)]
         pub(crate) struct Data {
+            pub spaces: Vec<Space>,
+            pub invitations: Vec<Invitation>,
+            pub known: BTreeMap<Uuid, Person>,
             $(pub $table: Table<$row>,)+
             /// Moves with every write and every change from another device.
             pub cursor: i64,
@@ -71,6 +76,33 @@ macro_rules! tables {
                 Ok(changes)
             }
 
+            /// The kind and ID of every row that has to be uploaded.
+            pub fn changed(&self) -> Vec<(&'static str, Uuid)> {
+                let mut rows = Vec::new();
+                $(rows.extend(self.$table.pending().map(|(id, _)| ($kind, id)));)+
+                rows
+            }
+
+            pub fn ids(&self) -> Vec<(&'static str, Uuid)> {
+                let mut rows = Vec::new();
+                $(rows.extend(self.$table.iter().map(|(id, _)| ($kind, id)));)+
+                rows
+            }
+
+            pub fn has(&self, kind: &str, id: Uuid) -> bool {
+                match kind {
+                    $($kind => self.$table.contains(id),)+
+                    _ => false,
+                }
+            }
+
+            pub fn row(&self, kind: &str, id: Uuid) -> DomainResult<Option<Vec<u8>>> {
+                match kind {
+                    $($kind => self.$table.get(id).map(write_row).transpose(),)+
+                    _ => Ok(None),
+                }
+            }
+
             fn load(&mut self, kind: &str, id: Uuid, content: Option<&[u8]>) -> DomainResult<()> {
                 match kind {
                     $($kind => self.$table.load(id, content.map(read_row).transpose()?),)+
@@ -99,10 +131,10 @@ tables! {
     comments: Comment = "comment",
     updates: StatusUpdate = "status_update",
     events: Event = "activity",
-    chats: Chat = "chat",
+    chats: AssistantReply = "chat",
 }
 
-fn write_row(row: &impl Serialize) -> DomainResult<Vec<u8>> {
+pub(crate) fn write_row(row: &impl Serialize) -> DomainResult<Vec<u8>> {
     serde_json::to_vec(row).map_err(|error| DomainError::internal("device.record.write", error))
 }
 

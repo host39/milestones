@@ -21,7 +21,7 @@ const OK: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=ut
 const FIRST: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"one\"}}]}\n\n";
 const END: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"two\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
 
-fn consent(base: &str) -> Value {
+pub fn consent(base: &str) -> Value {
     json!({"prompt":SECRET,"sendPrompt":true,"model":MODEL,"destination":base})
 }
 
@@ -51,7 +51,7 @@ pub(super) async fn invalid(client: &Client<'_>) {
     );
 }
 
-async fn exchange(
+pub async fn exchange(
     client: &Client<'_>,
     path: &str,
     input: Value,

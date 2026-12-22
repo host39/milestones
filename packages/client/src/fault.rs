@@ -1,0 +1,122 @@
+use axum::response::IntoResponse;
+use milestones_contracts::ErrorResponse;
+use milestones_core::DomainError;
+use milestones_middleware::HttpError;
+use rsauth::vault::VaultError;
+use serde_json::Value;
+
+use crate::keys::KeyCheck;
+use crate::server::Reply;
+
+/// Why something did not work.
+#[derive(Debug)]
+pub enum Fault {
+    /// No answer from the server. The change may have arrived.
+    Offline,
+    /// The server refused, with its own error.
+    Refused(Reply),
+    /// A key or a sealed record is not what it should be.
+    Vault(VaultError),
+    Domain(DomainError),
+    /// Someone's key has to be accepted first, see [`crate::Engine::accept_key`].
+    Key(KeyCheck),
+    /// The server answered something else than its contract says.
+    Answer(String),
+}
+
+fn key_code(check: &KeyCheck) -> &'static str {
+    if check.standing == "changed" {
+        "KEY_CHANGED"
+    } else {
+        "KEY_NEW"
+    }
+}
+
+impl Fault {
+    pub fn code(&self) -> String {
+        match self {
+            Self::Offline => "OFFLINE".to_owned(),
+            Self::Refused(reply) => reply.code().unwrap_or("INTERNAL_ERROR").to_owned(),
+            Self::Vault(_) => "ENCRYPTION_FAILED".to_owned(),
+            Self::Domain(error) => error.code().to_owned(),
+            Self::Key(check) => key_code(check).to_owned(),
+            Self::Answer(_) => "INTERNAL_ERROR".to_owned(),
+        }
+    }
+
+    pub(crate) fn rule(message: &str, code: &'static str) -> Self {
+        Self::Domain(DomainError::business_rule(message, code))
+    }
+
+    /// Another device was faster, or replaced a key: read the server again and repeat the change.
+    pub(crate) fn is_behind(&self) -> bool {
+        matches!(
+            self.code().as_str(),
+            "SEALED_CONFLICT" | "ENCRYPTION_KEY_REPLACED" | "SHARING_CONFLICT"
+        )
+    }
+
+    pub(crate) fn is_missing(&self) -> bool {
+        matches!(self, Self::Refused(reply) if reply.status == 404)
+    }
+
+    /// What the planning routes would answer.
+    pub async fn into_reply(self) -> Reply {
+        let (status, message, code) = match self {
+            Self::Refused(reply) => return reply,
+            Self::Domain(error) => {
+                return Reply::read(HttpError::from(error).into_response()).await;
+            }
+            Self::Key(check) => {
+                return Reply::json(
+                    409,
+                    &serde_json::json!({
+                        "error": "Compare the code with this person, then accept their key.",
+                        "code": key_code(&check),
+                        "details": { "key": check },
+                    }),
+                );
+            }
+            Self::Offline => (503, "The server cannot be reached.".to_owned(), "OFFLINE"),
+            Self::Vault(error) => (409, error.to_string(), "ENCRYPTION_FAILED"),
+            Self::Answer(error) => {
+                tracing::error!(error, "client.server.answer.invalid");
+                (500, "Internal server error".to_owned(), "INTERNAL_ERROR")
+            }
+        };
+        Reply::error(status, message, code)
+    }
+}
+
+impl From<VaultError> for Fault {
+    fn from(error: VaultError) -> Self {
+        Self::Vault(error)
+    }
+}
+
+impl From<DomainError> for Fault {
+    fn from(error: DomainError) -> Self {
+        Self::Domain(error)
+    }
+}
+
+impl From<serde_json::Error> for Fault {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Answer(error.to_string())
+    }
+}
+
+impl Reply {
+    pub(crate) fn error(status: u16, message: String, code: &str) -> Self {
+        let body = ErrorResponse::new(message, code);
+        Self::json(status, &serde_json::json!(body))
+    }
+
+    pub(crate) fn json(status: u16, body: &Value) -> Self {
+        Self {
+            status,
+            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+            body: body.to_string().into_bytes(),
+        }
+    }
+}

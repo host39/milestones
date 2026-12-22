@@ -21,9 +21,10 @@ The planning routes and services run in two places from the same source:
 | Routes (`packages/planning`) | behind the RSAuth guard | called in process by the web app |
 | Services and rules (`packages/core`) | same | same |
 | Repositories | `packages/database`, PostgreSQL | `packages/device`, in memory |
+| Keys, synchronization, sharing | which key is current, who has which role | `packages/client` |
 | Built as | `apps/api` | WebAssembly (`packages/wasm`) |
 
-The web app sends every planning request through one function. For an unlocked encrypted account that function calls the WebAssembly module instead of the network, so screens do not know the difference. The API tests run against both repositories, which keeps them from drifting.
+The web app sends every planning request through one function. For an unlocked encrypted account that function calls the WebAssembly module instead of the network, so screens do not know the difference. The API tests also run with every account encrypted, on two devices that take turns, which keeps both from drifting.
 
 Rejected: writing the views, filters and search again in TypeScript (two sets of rules), and encrypting single columns while the server keeps sorting and filtering (it leaks order, equality and structure).
 
@@ -49,7 +50,9 @@ A shared goal or project gets a space and an RSAuth group ([ADR-024 of RSAuth](h
 - Access needs both: a membership in Milestones, which has the role and the open invitation, and a seat in the group, which has the key. The server refuses someone who was removed at once. The owner's device then replaces the key.
 - The owner has the group's only managing seat, and checks a person's key code before the invitation.
 - The owner's labels and dependencies that a shared project uses are copied into its space.
-- The server enforces roles by kind of record: a viewer reads, an editor changes tasks, comments, files, status updates and label assignments, and only the owner adds or removes goals, projects, fields, views and labels. Work changes the revision of its project, so an editor may update the sealed project record. The server cannot see if that update also renames the project. Members' devices enforce this, and everyone in the space can see who changed it.
+- The server enforces roles by kind of record: a viewer reads, an editor changes tasks, comments, files, status updates and label assignments, and only the owner adds or removes goals, projects, fields, views and labels. Work changes the revision of its project, so an editor may update the sealed project record. The server cannot see if that update also renames the project, and a member's device cannot tell who sealed a record. The app refuses such an edit, but an editor with a changed app could make it.
+- A device takes from a shared space only what belongs there: records of the owner that hang on the shared goal or project. Everything else is reported and never replaces a record from another space.
+- Names come from the server. It answers with the name of an account whose ID a device found in a record, for authors who left.
 - Encrypted accounts share only with encrypted accounts.
 
 ### Where Each Feature Runs

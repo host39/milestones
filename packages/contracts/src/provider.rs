@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use utoipa::ToSchema;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -14,7 +15,7 @@ pub struct ProviderDto {
 ///
 /// The destination is the exact normalized provider base, including the API path.
 /// Set `sendPrompt` to confirm sending the prompt to the provider for processing.
-#[derive(Deserialize, ToSchema)]
+#[derive(Deserialize, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderChatRequest {
@@ -61,6 +62,35 @@ pub struct ProviderTaskChatRequest {
 pub struct ProviderViewChatRequest {
     pub turn: ProviderChatRequest,
     pub send_view_data: bool,
+}
+
+/// What a summary for the assistant is about.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ProviderContextKind {
+    Project,
+    Goal,
+    Task,
+    View,
+}
+
+/// The bounded summary that goes to the provider with a prompt.
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderContextDto {
+    pub kind: ProviderContextKind,
+    #[schema(value_type = Object)]
+    pub data: Value,
+}
+
+/// A single turn with a summary from the device of an encrypted account, which the server cannot
+/// make.
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderContextChatRequest {
+    pub turn: ProviderChatRequest,
+    pub send_context: bool,
+    pub context: ProviderContextDto,
 }
 
 /// The project owner's preference for including this project in Assistant context.

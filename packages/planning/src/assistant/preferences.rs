@@ -5,11 +5,11 @@ use milestones_middleware::{Caller, HttpError, JsonBody};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::config::AppState;
-use crate::routes::providers::validate;
-use milestones_planning::input::ResourceId;
+use crate::Planning;
+use crate::assistant::validate;
+use crate::input::ResourceId;
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
+pub(super) fn router() -> OpenApiRouter<Planning> {
     OpenApiRouter::new()
         .routes(routes!(get, put))
         .route_layer(DefaultBodyLimit::max(1024))
@@ -29,14 +29,13 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
     )
 )]
 async fn get(
-    State(state): State<AppState>,
+    State(state): State<Planning>,
     caller: Caller,
     ResourceId(project): ResourceId,
     RawQuery(query): RawQuery,
 ) -> Result<Json<DetailsResponse<ProjectAssistantPreference>>, HttpError> {
     validate(query)?;
     let excluded = state
-        .planning
         .projects
         .assistant_excluded(caller.user_id, project)
         .await?;
@@ -62,7 +61,7 @@ async fn get(
     )
 )]
 async fn put(
-    State(state): State<AppState>,
+    State(state): State<Planning>,
     caller: Caller,
     ResourceId(project): ResourceId,
     RawQuery(query): RawQuery,
@@ -70,7 +69,6 @@ async fn put(
 ) -> Result<Json<DetailsResponse<ProjectAssistantPreference>>, HttpError> {
     validate(query)?;
     let excluded = state
-        .planning
         .projects
         .set_assistant_excluded(caller.user_id, project, input.excluded)
         .await?;

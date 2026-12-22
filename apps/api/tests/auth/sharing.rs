@@ -303,6 +303,11 @@ async fn routes(router: &Router) -> Vec<(String, String)> {
     paths
         .iter()
         .filter(|(path, _)| path.contains("{projectId}") || path.contains("{goalId}"))
+        // The server's assistant and files are closed to an encrypted account.
+        .filter(|(path, _)| {
+            let is_closed = path.starts_with("/api/v1/ai/") || path.contains("/attachments");
+            !crate::device::is_selected() || !is_closed
+        })
         .flat_map(|(path, methods)| {
             let methods = methods.as_object().expect("methods").keys();
             methods.map(move |method| (method.to_uppercase(), path.clone()))

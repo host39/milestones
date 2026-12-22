@@ -8,7 +8,9 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+async-trait = { workspace = true }
 axum = { workspace = true, features = ["json", "query"] }
+futures-util = { workspace = true }
 jiff = { workspace = true }
 milestones-contracts = { workspace = true }
 milestones-core = { workspace = true }

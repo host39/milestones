@@ -18,6 +18,8 @@ mod comments;
 mod dependencies;
 #[path = "auth/device.rs"]
 mod device;
+#[path = "auth/encrypted.rs"]
+mod encrypted;
 #[path = "auth/fields.rs"]
 mod fields;
 #[path = "auth/goals.rs"]

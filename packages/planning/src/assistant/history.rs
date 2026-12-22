@@ -2,18 +2,18 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, RawQuery, State, rejection::BytesRejection};
 use axum::http::{HeaderMap, StatusCode};
+use jiff::Timestamp;
 use milestones_contracts::{AssistantReplyDto, DetailsResponse, SaveAssistantReply};
-use milestones_core::DomainError;
-use milestones_database::repositories::PgAssistantReplies;
+use milestones_core::{AssistantReply, DomainError};
 use milestones_middleware::{Caller, HttpError};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use crate::config::AppState;
-use crate::routes::providers::{parse, validate};
+use crate::Planning;
+use crate::assistant::{parse, validate};
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
+pub(super) fn router() -> OpenApiRouter<Planning> {
     OpenApiRouter::new()
         .routes(routes!(list, save))
         .routes(routes!(clear))
@@ -26,20 +26,18 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
     responses((status = 200, description = "The account's 20 most recent saved replies", body = DetailsResponse<Vec<AssistantReplyDto>>))
 )]
 async fn list(
-    State(state): State<AppState>,
+    State(state): State<Planning>,
     caller: Caller,
     RawQuery(query): RawQuery,
 ) -> Result<Json<DetailsResponse<Vec<AssistantReplyDto>>>, HttpError> {
     validate(query)?;
-    let replies = PgAssistantReplies::new(state.db)
-        .list(caller.user_id)
-        .await?;
+    let replies = state.assistant_replies.list(caller.user_id).await?;
     Ok(Json(DetailsResponse {
         data: replies
             .into_iter()
             .map(|row| AssistantReplyDto {
                 id: row.id.to_string(),
-                created_at: row.created_at,
+                created_at: row.created_at.to_string(),
                 prompt: row.prompt,
                 reply: row.reply,
             })
@@ -53,7 +51,7 @@ async fn list(
     responses((status = 204, description = "Reply saved"))
 )]
 async fn save(
-    State(state): State<AppState>,
+    State(state): State<Planning>,
     caller: Caller,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
@@ -68,11 +66,17 @@ async fn save(
     if !valid_text(&input.prompt, 4096) || !valid_text(&input.reply, 16_000) {
         return Err(DomainError::validation("The saved reply exceeds the text limit.").into());
     }
-    if state.config.provider.is_none() {
-        return Err(DomainError::not_found("Provider", "assistant").into());
-    }
-    PgAssistantReplies::new(state.db)
-        .save(caller.user_id, id, &input.prompt, &input.reply)
+    state
+        .assistant_replies
+        .save(
+            caller.user_id,
+            AssistantReply {
+                id,
+                created_at: Timestamp::now(),
+                prompt: input.prompt,
+                reply: input.reply,
+            },
+        )
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -91,13 +95,11 @@ fn valid_text(value: &str, max_bytes: usize) -> bool {
     responses((status = 204, description = "The caller's saved replies were cleared"))
 )]
 async fn clear(
-    State(state): State<AppState>,
+    State(state): State<Planning>,
     caller: Caller,
     RawQuery(query): RawQuery,
 ) -> Result<StatusCode, HttpError> {
     validate(query)?;
-    PgAssistantReplies::new(state.db)
-        .clear(caller.user_id)
-        .await?;
+    state.assistant_replies.clear(caller.user_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

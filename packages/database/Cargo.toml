@@ -11,7 +11,7 @@ license.workspace = true
 milestones-core = { workspace = true }
 milestones-logger = { workspace = true }
 async-trait = { workspace = true }
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { workspace = true }
 jiff = { workspace = true }
 rsauth = { workspace = true, features = ["migrate"] }
 sqlx = { workspace = true, features = [

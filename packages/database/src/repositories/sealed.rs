@@ -25,9 +25,15 @@ const SPACES: &str = "SELECT DISTINCT ON (s.id) s.seq, s.id, s.owner_id, s.recor
      WHERE a.account_id = $1
      ORDER BY s.id, array_position(ARRAY['owner', 'editor', 'viewer'], a.role)";
 
-const MEMBERS: &str = "SELECT space_id, account_id, role,
-       CASE WHEN accepted_at IS NULL THEN invited_as END AS invited_as
-     FROM sealed_members WHERE space_id = ANY($1) ORDER BY created_at, account_id";
+// Who joined the goal of a shared project is in the project too.
+const MEMBERS: &str = "SELECT s.id, m.account_id, m.role,
+       CASE WHEN m.accepted_at IS NULL THEN m.invited_as END AS invited_as,
+       m.space_id <> s.id AS inherited
+     FROM sealed_spaces s
+     LEFT JOIN sealed_spaces g ON g.owner_id = s.owner_id AND g.record_id = s.goal_id
+     JOIN sealed_members m ON m.space_id = s.id
+       OR (m.space_id = g.id AND m.accepted_at IS NOT NULL)
+     WHERE s.id = ANY($1) ORDER BY inherited, m.created_at, m.account_id";
 
 const INVITATIONS: &str = "SELECT s.seq, s.id, s.owner_id, s.record_id, s.goal_id, s.kind, m.role
      FROM sealed_members m JOIN sealed_spaces s ON s.id = m.space_id
@@ -388,18 +394,19 @@ impl SealedRepository for PgSealedRepository {
     }
 
     async fn members(&self, spaces: &[Uuid]) -> DomainResult<Vec<SpaceMember>> {
-        sqlx::query_as::<_, (Uuid, Uuid, String, Option<String>)>(MEMBERS)
+        sqlx::query_as::<_, (Uuid, Uuid, String, Option<String>, bool)>(MEMBERS)
             .bind(spaces)
             .fetch_all(&self.pool)
             .await
             .map_err(failed)?
             .into_iter()
-            .map(|(space, account, role, invited_as)| {
+            .map(|(space, account, role, invited_as, inherited)| {
                 Ok(SpaceMember {
                     space,
                     account,
                     role: role.parse().map_err(|role: String| invalid(role))?,
                     invited_as,
+                    inherited,
                 })
             })
             .collect()

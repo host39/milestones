@@ -1,0 +1,794 @@
+//! Reading the changes of other devices, and sending those of this one.
+
+use std::collections::{HashMap, HashSet};
+
+use milestones_contracts::sealed::{
+    EnvelopeDto, NamesRequest, PersonDto, SaveSealedRequest, SealedChangeDto, SealedRecordDto,
+    SpaceDto, SpaceInvitationDto, SpaceTargetDto, SpacesDto,
+};
+use milestones_contracts::{ListResponse, RoleDto, SharedKindDto};
+use milestones_core::domains::sealed::{MAX_CHANGES, RecordKind};
+use milestones_core::{Invitation, Member, Shared};
+use milestones_device::Store;
+use milestones_device::spaces::{Placed, Space};
+use milestones_middleware::Person;
+use milestones_planning::sharing::role;
+use rsauth::vault::{Envelope, Group, Keys, VaultError};
+use uuid::Uuid;
+
+use crate::fault::Fault;
+use crate::keys::{open, seal};
+use crate::problem::Problem;
+use crate::server::{Api, Server};
+use crate::state::State;
+
+pub(crate) const SEALED: &str = "/api/v1/sealed";
+const PAGE: usize = 1000;
+/// Characters of sealed records in one upload, below the limit of the server.
+const MAX_UPLOAD: usize = 8 * 1024 * 1024;
+
+/// What the server has under one ID of a space.
+#[derive(Debug)]
+struct Kept {
+    version: i64,
+    /// The key it is sealed with. `None` when it was removed.
+    kid: Option<String>,
+    /// `false` when it does not open, or claims to be something that is not in this space. It is
+    /// neither shown nor touched.
+    usable: bool,
+}
+
+pub(crate) type RecordKey = (&'static str, Uuid);
+
+pub(crate) struct Held {
+    pub info: SpaceDto,
+    /// `None` for the account's own space.
+    pub group: Option<Group>,
+    seq: i64,
+    records: HashMap<RecordKey, Kept>,
+}
+
+/// A record to seal, or to remove from a space.
+struct Outgoing {
+    space: Uuid,
+    key: RecordKey,
+    keep: bool,
+}
+
+pub(crate) fn shared(target: SpaceTargetDto) -> Shared {
+    match target.kind {
+        SharedKindDto::Goal => Shared::Goal(target.id),
+        SharedKindDto::Project => Shared::Project(target.id),
+    }
+}
+
+fn person(person: &PersonDto) -> Option<(Uuid, Person)> {
+    let username = person.username.clone()?;
+    let name = person.name.clone();
+    Some((person.id, Person { name, username }))
+}
+
+impl Held {
+    pub fn new(info: SpaceDto, group: Option<Group>) -> Self {
+        Self {
+            info,
+            group,
+            seq: 0,
+            records: HashMap::new(),
+        }
+    }
+
+    pub fn is_shared(&self) -> bool {
+        self.info.target.is_some()
+    }
+
+    fn space(&self, account: Uuid) -> Space {
+        Space {
+            id: self.info.id,
+            owner: self.info.owner.id,
+            account,
+            role: role(self.info.role),
+            target: self.info.target.map(shared),
+            members: self
+                .info
+                .members
+                .iter()
+                .map(|member| Member {
+                    account: member.person.id,
+                    role: role(member.role),
+                    invited_as: (!member.joined).then(|| member.person.name.clone()),
+                    inherited: member.inherited,
+                })
+                .collect(),
+        }
+    }
+
+    fn key(&self, state: &State, kid: &str) -> Result<Keys, VaultError> {
+        match &self.group {
+            None => state.ring.key(kid).cloned(),
+            Some(group) => group.key(kid),
+        }
+    }
+
+    fn current<'a>(&'a self, state: &'a State) -> &'a Keys {
+        self.group.as_ref().map_or(&state.ring.current, Group::keys)
+    }
+
+    fn live(&self, key: &RecordKey) -> Option<&Kept> {
+        self.records.get(key).filter(|kept| kept.kid.is_some())
+    }
+}
+
+/// A change from the server that the store does not have yet.
+pub(crate) struct Opened {
+    space: Uuid,
+    key: RecordKey,
+    content: Option<String>,
+}
+
+impl State {
+    /// Reads everything that changed on the server. Nothing may be waiting for upload.
+    pub async fn pull<S: Server>(&mut self, api: &Api<'_, S>, store: &Store) -> Result<(), Fault> {
+        self.behind = true;
+        self.ending.clear();
+        self.closed.clear();
+        let SpacesDto {
+            mut spaces,
+            invitations,
+        } = api.get(format!("{SEALED}/spaces")).await?;
+        // The account's own records come first: nothing from elsewhere takes their place.
+        spaces.sort_by_key(|space| (space.target.is_some(), space.id));
+
+        let current: HashSet<Uuid> = spaces.iter().map(|space| space.id).collect();
+        let gone = |id: &Uuid| !current.contains(id);
+        let gone: Vec<Uuid> = self.spaces.keys().copied().filter(gone).collect();
+        for id in gone {
+            if let Some(held) = self.spaces.remove(&id) {
+                self.forget(held);
+            }
+            api.0.drop_kept(id).await;
+        }
+        for info in spaces {
+            self.read_space(api, info).await?;
+        }
+        self.invitations = self.read_invitations(api, invitations).await?;
+        self.show_spaces(store);
+        self.apply(store);
+        self.name_authors(api, store).await?;
+        self.circle.save(api, &self.ring).await?;
+        self.stale = false;
+        self.behind = false;
+        Ok(())
+    }
+
+    /// The records of a space that is gone, or that starts over.
+    fn forget(&mut self, held: Held) {
+        let space = held.info.id;
+        let removed = held.records.into_keys().map(|key| Opened {
+            space,
+            key,
+            content: None,
+        });
+        self.unapplied.extend(removed);
+    }
+
+    async fn name_authors<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+    ) -> Result<(), Fault> {
+        let mut accounts: Vec<Uuid> = store.unknown_authors().into_iter().collect();
+        accounts.retain(|account| !self.authors.contains_key(account));
+        for page in accounts.chunks(PAGE) {
+            let request = NamesRequest {
+                accounts: page.to_vec(),
+            };
+            let reply = api
+                .send("POST", format!("{SEALED}/names"), &request)
+                .await?;
+            let found: ListResponse<PersonDto> = serde_json::from_slice(&reply.body)?;
+            self.authors.extend(page.iter().map(|id| (*id, None)));
+            let found = found.items.iter().filter_map(person);
+            self.authors
+                .extend(found.map(|(id, name)| (id, Some(name))));
+        }
+        if !accounts.is_empty() {
+            self.show_spaces(store);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn show_spaces(&self, store: &Store) {
+        let people = self.spaces.values().flat_map(|held| {
+            let members = held.info.members.iter().map(|member| &member.person);
+            members.chain([&held.info.owner])
+        });
+        let people = people.chain(self.inviters.values());
+        let me = Person {
+            name: self.name.clone(),
+            username: self.username.clone(),
+        };
+        let authors = self.authors.iter();
+        store.set_known(
+            people.filter_map(person).chain([(self.account, me)]),
+            authors.filter_map(|(id, author)| Some((*id, author.clone()?))),
+        );
+        let spaces = self
+            .spaces
+            .values()
+            .filter(|held| !self.ending.contains(&held.info.id))
+            .map(|held| held.space(self.account))
+            .collect();
+        store.set_spaces(spaces, self.invitations.clone());
+    }
+
+    async fn read_invitations<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        invitations: Vec<SpaceInvitationDto>,
+    ) -> Result<Vec<Invitation>, Fault> {
+        let mut shown = Vec::new();
+        self.inviters.clear();
+        for invitation in invitations {
+            let title = match &invitation.record {
+                Some(record) => self.title(api, &invitation, record).await?,
+                None => None,
+            };
+            shown.push(Invitation {
+                id: invitation.space_id,
+                target: shared(invitation.target),
+                owner: invitation.owner.id,
+                title: title.unwrap_or_else(|| match invitation.target.kind {
+                    SharedKindDto::Goal => "An encrypted goal".to_owned(),
+                    SharedKindDto::Project => "An encrypted project".to_owned(),
+                }),
+                role: role(invitation.role),
+            });
+            self.inviters
+                .insert(invitation.space_id, invitation.owner.clone());
+        }
+        Ok(shown)
+    }
+
+    /// Readable once the person accepted the key of the owner.
+    async fn title<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        invitation: &SpaceInvitationDto,
+        record: &SealedRecordDto,
+    ) -> Result<Option<String>, Fault> {
+        let group = self
+            .circle
+            .open_group(api, invitation.space_id, invitation.owner.id)
+            .await;
+        let group = match group {
+            Ok(group) => group,
+            Err(Fault::Offline) => return Err(Fault::Offline),
+            Err(Fault::Vault(error)) => {
+                let (target, owner) = (invitation.target, invitation.owner.id);
+                self.closed
+                    .push(Problem::closed(Some(target), owner, &error));
+                return Ok(None);
+            }
+            Err(_) => return Ok(None),
+        };
+        let Some(content) = &record.content else {
+            return Ok(None);
+        };
+        let content = group
+            .key(&content.kid)
+            .and_then(|keys| open_record(&keys, invitation.space_id, record));
+        let title = content.ok().and_then(|content| {
+            let content: serde_json::Value = serde_json::from_str(&content).ok()?;
+            let row = content.get("header").unwrap_or(&content);
+            find_title(row)
+        });
+        Ok(title)
+    }
+
+    /// Opens what is new in one space.
+    async fn read_space<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        info: SpaceDto,
+    ) -> Result<(), Fault> {
+        let id = info.id;
+        let mut held = match self.spaces.remove(&id) {
+            // The server lost changes, for example with a restored database.
+            Some(held) if held.seq > info.seq => {
+                api.0.drop_kept(id).await;
+                let group = held.group.clone();
+                self.forget(held);
+                Held::new(info, group)
+            }
+            Some(held) => Held { info, ..held },
+            None => Held::new(info, None),
+        };
+        if held.is_shared() && (held.group.is_none() || self.stale) {
+            let opened = self.circle.open_group(api, id, held.info.owner.id).await;
+            match opened {
+                Ok(group) => held.group = Some(group),
+                Err(Fault::Vault(error)) => {
+                    self.closed.push(Problem::closed(
+                        held.info.target,
+                        held.info.owner.id,
+                        &error,
+                    ));
+                }
+                // The owner's device has yet to give this account the key.
+                Err(fault) if fault.is_missing() => {}
+                Err(fault) => {
+                    self.spaces.insert(id, held);
+                    return Err(fault);
+                }
+            }
+        }
+        let result = if held.is_shared() && held.group.is_none() {
+            Ok(())
+        } else {
+            self.read_records(api, &mut held).await
+        };
+        if held.group.is_some() || !held.is_shared() {
+            self.spaces.insert(id, held);
+        }
+        result
+    }
+
+    async fn read_records<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        held: &mut Held,
+    ) -> Result<(), Fault> {
+        let id = held.info.id;
+        if held.seq == 0 {
+            let kept = api.0.kept(id).await;
+            if kept.last().is_some_and(|last| last.seq > held.info.seq) {
+                api.0.drop_kept(id).await;
+            } else {
+                self.open_page(api, held, kept).await?;
+            }
+        }
+        while held.seq < held.info.seq {
+            let after = held.seq;
+            let path = format!("{SEALED}/spaces/{id}/records?after={after}&limit={PAGE}");
+            let page: Vec<SealedRecordDto> = api.list(path).await?;
+            if page.is_empty() {
+                break;
+            }
+            api.0.keep(id, &page).await;
+            self.open_page(api, held, page).await?;
+        }
+        Ok(())
+    }
+
+    /// The key of a record. A key that is not known yet may have come with a change of the group
+    /// or a replacement of the account's key since.
+    async fn find_key<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        held: &mut Held,
+        kid: &str,
+    ) -> Result<Result<Keys, VaultError>, Fault> {
+        if let Ok(keys) = held.key(self, kid) {
+            return Ok(Ok(keys));
+        }
+        let space = held.info.id;
+        if !self.unknown.insert((space, kid.to_owned())) {
+            return Ok(Err(VaultError::OtherKey));
+        }
+        if held.is_shared() {
+            match self.circle.open_group(api, space, held.info.owner.id).await {
+                Ok(group) => held.group = Some(group),
+                Err(Fault::Vault(error)) => return Ok(Err(error)),
+                Err(fault) => return Err(fault),
+            }
+        } else {
+            self.require_current_key(api).await?;
+        }
+        Ok(held.key(self, kid))
+    }
+
+    async fn open_page<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        held: &mut Held,
+        page: Vec<SealedRecordDto>,
+    ) -> Result<(), Fault> {
+        let space = held.info.id;
+        for record in page {
+            let Ok(kind) = record.kind.parse::<RecordKind>() else {
+                return Err(Fault::Answer(format!("unknown kind {}", record.kind)));
+            };
+            let key = (kind.as_str(), record.id);
+            // This device sent it.
+            let known = held.records.get(&key);
+            if known.is_some_and(|kept| kept.version == record.version) {
+                held.seq = held.seq.max(record.seq);
+                continue;
+            }
+            let content = match &record.content {
+                None => Ok(None),
+                Some(content) => self
+                    .find_key(api, held, &content.kid)
+                    .await?
+                    .and_then(|keys| open_record(&keys, space, &record))
+                    .map(Some),
+            };
+            held.seq = held.seq.max(record.seq);
+            let kept = Kept {
+                version: record.version,
+                kid: record.content.map(|content| content.kid),
+                usable: content.is_ok(),
+            };
+            held.records.insert(key, kept);
+            match content {
+                Ok(content) => self.unapplied.push(Opened {
+                    space,
+                    key,
+                    content,
+                }),
+                Err(error) => {
+                    tracing::warn!(kind = key.0, record_id = %key.1, %error, "client.record.unreadable");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn is_elsewhere(&self, space: Uuid, key: &RecordKey) -> bool {
+        self.spaces
+            .iter()
+            .any(|(id, held)| *id != space && held.live(key).is_some_and(|kept| kept.usable))
+    }
+
+    /// Puts what was read into the store.
+    fn apply(&mut self, store: &Store) {
+        // Only the last version of a record counts.
+        let mut last: HashMap<(Uuid, RecordKey), Option<String>> = HashMap::new();
+        let mut order = Vec::new();
+        for item in std::mem::take(&mut self.unapplied) {
+            order.push((item.space, item.key));
+            last.insert((item.space, item.key), item.content);
+        }
+        let mut rows = Vec::new();
+        let mut removals = Vec::new();
+        let mut contested = Vec::new();
+        for (space, key) in order {
+            match last.remove(&(space, key)) {
+                None => {}
+                Some(None) => {
+                    if !self.is_elsewhere(space, &key) {
+                        rows.push((space, key, None));
+                    }
+                    removals.push((space, key));
+                }
+                Some(content) if self.is_shared(space) && self.is_elsewhere(space, &key) => {
+                    contested.push((space, key, content));
+                }
+                Some(content) => rows.push((space, key, content)),
+            }
+        }
+        self.load(store, &rows);
+
+        // Someone removed a dependency from one of the two projects it connects.
+        let mut rows: Vec<_> = removals
+            .into_iter()
+            .filter(|(space, key)| {
+                key.0 == RecordKind::Dependency.as_str() && self.is_at_home(store, *space, key)
+            })
+            .map(|(space, key)| (space, key, None))
+            .collect();
+        for (space, key, content) in contested {
+            if self.is_at_home(store, space, &key) {
+                rows.push((space, key, content));
+            } else {
+                self.refuse(space, &key);
+            }
+        }
+        self.load(store, &rows);
+        self.refuse_strangers(store);
+    }
+
+    /// Whoever may write to a shared space could also put something there that is not in it.
+    fn refuse_strangers(&mut self, store: &Store) {
+        let mut strangers = Vec::new();
+        for (space, held) in self.spaces.iter().filter(|(_, held)| held.is_shared()) {
+            for (key, kept) in &held.records {
+                if kept.kid.is_some()
+                    && kept.usable
+                    && !self.is_elsewhere(*space, key)
+                    && !self.is_at_home(store, *space, key)
+                {
+                    strangers.push((*space, *key, None));
+                }
+            }
+        }
+        self.load(store, &strangers);
+        for (space, key, _) in strangers {
+            self.refuse(space, &key);
+        }
+    }
+
+    fn load(&mut self, store: &Store, rows: &[(Uuid, RecordKey, Option<String>)]) {
+        for (space, key, content) in rows {
+            let content = content.as_deref().map(str::as_bytes);
+            if let Err(error) = store.load([(key.0, key.1, content)]) {
+                tracing::warn!(kind = key.0, record_id = %key.1, %error, "client.record.invalid");
+                self.refuse(*space, key);
+            }
+        }
+    }
+
+    fn is_shared(&self, space: Uuid) -> bool {
+        self.spaces.get(&space).is_some_and(Held::is_shared)
+    }
+
+    fn is_at_home(&self, store: &Store, space: Uuid, key: &RecordKey) -> bool {
+        self.spaces
+            .get(&space)
+            .is_some_and(|held| store.belongs(key.0, key.1, space, held.info.owner.id))
+    }
+
+    fn refuse(&mut self, space: Uuid, key: &RecordKey) {
+        if let Some(kept) = self
+            .spaces
+            .get_mut(&space)
+            .and_then(|held| held.records.get_mut(key))
+        {
+            tracing::warn!(kind = key.0, record_id = %key.1, "client.record.refused");
+            kept.usable = false;
+        }
+    }
+
+    /// Sends what this device changed, and moves records to the spaces they belong in.
+    ///
+    /// On an error the caller undoes the change and pulls: a part of it may have arrived.
+    pub async fn push<S: Server>(&mut self, api: &Api<'_, S>, store: &Store) -> Result<(), Fault> {
+        let mut outgoing = self.outgoing(store);
+        // A record that moves is added first, so that it is never missing on the server. A project
+        // leaves its old space before its tasks do: without it, nobody shows the rest.
+        outgoing.sort_by_key(|change| (!change.keep, change.key.0 != RecordKind::Project.as_str()));
+        self.send_all(api, store, &outgoing).await?;
+        store.confirm();
+        Ok(())
+    }
+
+    async fn send_all<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+        outgoing: &[Outgoing],
+    ) -> Result<(), Fault> {
+        let mut batch = Vec::new();
+        let mut size = 0;
+        for change in outgoing {
+            let Some(sealed) = self.seal(store, change)? else {
+                continue;
+            };
+            let content = sealed.content.as_ref();
+            let length = content.map_or(0, |content| content.sealed.len());
+            if batch.len() == MAX_CHANGES || (size + length > MAX_UPLOAD && !batch.is_empty()) {
+                self.send(api, std::mem::take(&mut batch)).await?;
+                size = 0;
+            }
+            size += length;
+            batch.push(sealed);
+        }
+        if !batch.is_empty() {
+            self.send(api, batch).await?;
+        }
+        for held in self.spaces.values_mut() {
+            for kept in held.records.values_mut() {
+                kept.version = kept.version.abs();
+            }
+        }
+        Ok(())
+    }
+
+    /// Forgets which records this device sent, so that the next pull reads them again.
+    pub fn distrust_sent(&mut self) {
+        for held in self.spaces.values_mut() {
+            held.records.retain(|_, kept| kept.version > 0);
+        }
+    }
+
+    fn outgoing(&self, store: &Store) -> Vec<Outgoing> {
+        let shares = self
+            .spaces
+            .values()
+            .any(|held| held.is_shared() && held.info.role == RoleDto::Owner);
+        let changed = store.changed();
+        let dirty: HashSet<RecordKey> = changed.iter().map(|row| (row.kind, row.id)).collect();
+        let rows: Vec<Placed> = if shares { store.placed() } else { changed };
+        let mut seen: HashSet<RecordKey> = HashSet::with_capacity(rows.len());
+        let mut outgoing = Vec::new();
+        for row in rows {
+            let key = (row.kind, row.id);
+            seen.insert(key);
+            let ends = |id| self.ending.contains(id);
+            let homes = match row.spaces {
+                Some(homes) => homes,
+                // What it hangs on is gone, but the space it is in ends.
+                None if self
+                    .spaces
+                    .iter()
+                    .any(|(id, held)| ends(id) && held.live(&key).is_some()) =>
+                {
+                    vec![self.account]
+                }
+                None => continue,
+            };
+            let is_dirty = dirty.contains(&key);
+            for (id, held) in &self.spaces {
+                let wanted = homes.contains(id);
+                let live = held.live(&key).is_some_and(|kept| kept.usable || ends(id));
+                let owns = held.info.role == RoleDto::Owner;
+                let differs = if wanted { is_dirty || !live } else { live };
+                if (is_dirty || owns) && differs {
+                    outgoing.push(Outgoing {
+                        space: *id,
+                        key,
+                        keep: wanted,
+                    });
+                }
+            }
+        }
+        // Rows that are gone, also those that another member removed from one of two spaces.
+        for (id, held) in &self.spaces {
+            let owns = shares && held.info.role == RoleDto::Owner;
+            let gone = held.records.iter().filter(|(key, kept)| {
+                kept.kid.is_some()
+                    && (kept.usable || self.ending.contains(id))
+                    && !seen.contains(*key)
+                    && (owns || dirty.contains(*key))
+            });
+            outgoing.extend(gone.map(|(key, _)| Outgoing {
+                space: *id,
+                key: *key,
+                keep: false,
+            }));
+        }
+        outgoing
+    }
+
+    fn seal(&self, store: &Store, change: &Outgoing) -> Result<Option<SealedChangeDto>, Fault> {
+        let Some(held) = self.spaces.get(&change.space) else {
+            return Ok(None);
+        };
+        let (kind, id) = change.key;
+        let version = held.records.get(&change.key).map_or(0, |kept| kept.version) + 1;
+        let mut file_id = None;
+        let content = match change
+            .keep
+            .then(|| store.content(kind, id))
+            .transpose()?
+            .flatten()
+        {
+            None => None,
+            Some(row) => {
+                file_id = row.file;
+                let content = String::from_utf8(row.bytes)
+                    .map_err(|error| Fault::Answer(error.to_string()))?;
+                let Envelope { kid, sealed } = seal(
+                    held.current(self),
+                    change.space,
+                    kind,
+                    id,
+                    version,
+                    &content,
+                )?;
+                Some(EnvelopeDto { kid, sealed })
+            }
+        };
+        Ok(Some(SealedChangeDto {
+            space_id: change.space,
+            kind: kind.to_owned(),
+            id,
+            version,
+            content,
+            file_id,
+        }))
+    }
+
+    async fn send<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        changes: Vec<SealedChangeDto>,
+    ) -> Result<(), Fault> {
+        let request = SaveSealedRequest { changes };
+        api.send("POST", format!("{SEALED}/changes"), &request)
+            .await?;
+        for change in request.changes {
+            let Ok(kind) = change.kind.parse::<RecordKind>() else {
+                continue;
+            };
+            if let Some(held) = self.spaces.get_mut(&change.space_id) {
+                held.records.insert(
+                    (kind.as_str(), change.id),
+                    Kept {
+                        // Negative until all batches arrived: see `distrust_sent`.
+                        version: -change.version,
+                        kid: change.content.map(|content| content.kid),
+                        usable: true,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Seals the records again that are still under a replaced key of the account.
+    pub async fn reseal<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+    ) -> Result<(), Fault> {
+        let current = self.ring.current.kid().to_string();
+        let Some(held) = self.spaces.get(&self.account) else {
+            return Ok(());
+        };
+        let old: Vec<Outgoing> = held
+            .records
+            .iter()
+            .filter(|(_, kept)| kept.usable && kept.kid.as_ref().is_some_and(|kid| *kid != current))
+            .map(|(key, _)| Outgoing {
+                space: self.account,
+                key: *key,
+                keep: true,
+            })
+            .collect();
+        self.send_all(api, store, &old).await
+    }
+
+    /// Everything that is live in the account's own space.
+    pub fn own_records(&self) -> Vec<RecordKey> {
+        let held = self.spaces.get(&self.account);
+        held.into_iter()
+            .flat_map(|held| &held.records)
+            .filter(|(_, kept)| kept.kid.is_some())
+            .map(|(key, _)| *key)
+            .collect()
+    }
+
+    /// How many records of a space cannot be shown.
+    pub fn unreadable(&self) -> impl Iterator<Item = (&SpaceDto, usize)> {
+        self.spaces.values().filter_map(|held| {
+            let records = held.records.values();
+            let count = records
+                .filter(|kept| kept.kid.is_some() && !kept.usable)
+                .count();
+            (count > 0).then_some((&held.info, count))
+        })
+    }
+
+    /// Live records of the account's own space that cannot be read.
+    pub fn has_unreadable(&self) -> bool {
+        self.unreadable().any(|(space, _)| space.id == self.account)
+    }
+
+    pub fn position(&self) -> i64 {
+        self.spaces.get(&self.account).map_or(0, |held| held.seq)
+    }
+}
+
+fn open_record(keys: &Keys, space: Uuid, record: &SealedRecordDto) -> Result<String, VaultError> {
+    let content = record.content.clone().ok_or(VaultError::Damaged)?;
+    let envelope = Envelope {
+        kid: content.kid,
+        sealed: content.sealed,
+    };
+    open(
+        keys,
+        space,
+        &record.kind,
+        record.id,
+        record.version,
+        &envelope,
+    )
+}
+
+/// The title of a goal or a project header, wherever the row keeps it.
+fn find_title(row: &serde_json::Value) -> Option<String> {
+    let title = row.get("title").or_else(|| row.get("fields")?.get("title"));
+    title?.as_str().map(str::to_owned)
+}

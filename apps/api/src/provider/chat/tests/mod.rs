@@ -1,6 +1,7 @@
 use super::*;
 
 use axum::body::to_bytes;
+use serde_json::Value;
 
 fn consent(base: &str) -> ProviderChatRequest {
     ProviderChatRequest {
@@ -51,7 +52,11 @@ async fn anthropic_turn_uses_messages_and_places_project_instructions_at_the_top
         authorization: Some(key),
     };
     for project in [None, Some(json!({"title":"Launch"}))] {
-        let turn = prepare(&settings, &input, project.clone().map(TurnContext::Project)).unwrap();
+        let context = project.clone().map(|data| ProviderContextDto {
+            kind: ProviderContextKind::Project,
+            data,
+        });
+        let turn = prepare(&settings, &input, context).unwrap();
         assert_eq!(turn.url.as_str(), "https://api.anthropic.com/v1/messages");
         let headers = turn.request.headers();
         assert!(headers.get(header::AUTHORIZATION).is_none());

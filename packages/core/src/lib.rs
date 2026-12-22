@@ -9,6 +9,7 @@ pub mod domains;
 pub mod ports;
 pub mod shared;
 
+pub use crate::domains::assistant::{AssistantReply, AssistantReplyRepository, RETAINED_REPLIES};
 pub use crate::domains::backups::{
     BackupEvent, BackupField, BackupProjects, BackupRank, BackupTombstone, BackupWipLimit,
     MergeDraft, MergePlan,

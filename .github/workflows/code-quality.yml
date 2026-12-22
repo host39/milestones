@@ -233,7 +233,7 @@ jobs:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
         run: bash scripts/with-env.sh apps/api/.env.local cargo test --workspace -- --ignored
 
-      - name: Run planning tests on a device's records
+      - name: Run planning tests with encrypted accounts
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
         run: bash scripts/with-env.sh apps/api/.env.local bash scripts/test-device.sh

@@ -25,8 +25,8 @@ use milestones_core::{
 };
 use milestones_database::DbPool;
 use milestones_database::repositories::{
-    PgAuditRepository, PgChangeRepository, PgDependencyRepository, PgFieldRepository,
-    PgGoalRepository, PgJobRepository, PgLabelRepository, PgMcpRepository,
+    PgAssistantReplies, PgAuditRepository, PgChangeRepository, PgDependencyRepository,
+    PgFieldRepository, PgGoalRepository, PgJobRepository, PgLabelRepository, PgMcpRepository,
     PgNotificationRepository, PgProjectRepository, PgSearchRepository, PgShareRepository,
     PgStatusUpdateRepository, PgTaskiesPull, PgViewRepository, PgWorkRepository,
 };
@@ -36,6 +36,7 @@ use milestones_middleware::{
     security_headers,
 };
 use milestones_planning::Planning;
+use milestones_planning::attachments::Attachments;
 use rsauth::RsAuth;
 use tokio::sync::watch;
 
@@ -120,6 +121,11 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         },
     ));
     let planning = Planning {
+        assistant_replies: Arc::new(PgAssistantReplies::new(db.clone())),
+        attachments: attachments.as_ref().map(|storage| Attachments {
+            service: Arc::new(storage.metadata(config.attachment_owner_max_bytes)),
+            files: storage.clone(),
+        }),
         changes: Arc::new(PgChangeRepository::new(db.clone())),
         dependencies,
         fields,

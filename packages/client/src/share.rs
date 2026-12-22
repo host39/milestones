@@ -1,0 +1,556 @@
+//! Who can open what. The server decides who is in a goal or project and refuses everybody else.
+//! The owner's device gives the key to those people, and makes a new one when somebody leaves.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use jiff::Timestamp;
+use milestones_contracts::sealed::{
+    FindPersonRequest, IdDto, InviteToSpaceRequest, PersonDto, SaveSpaceRequest, SpaceDto,
+    SpaceTargetDto,
+};
+use milestones_contracts::{
+    DetailsResponse, InviteMemberRequest, MemberRoleRequest, RoleDto, SharedKindDto,
+};
+use milestones_core::{DomainError, Role, Shared, SharingService};
+use milestones_device::Store;
+use rsauth::vault::{Familiarity, Group, Seat};
+use uuid::Uuid;
+
+use crate::fault::Fault;
+use crate::keys::{Circle, GROUPS, KeyCheck};
+use crate::problem::Problem;
+use crate::random;
+use crate::server::{Api, Call, Payload, Server};
+use crate::state::State;
+use crate::sync::{Held, SEALED, shared};
+
+/// A change to who is in something.
+pub(crate) enum Action {
+    Invite(Shared, InviteMemberRequest),
+    SetRole(Shared, Uuid, RoleDto),
+    Remove(Shared, Uuid),
+    Accept(Uuid),
+    Decline(Uuid),
+}
+
+fn body<T: serde::de::DeserializeOwned>(call: &Call) -> Result<T, Fault> {
+    let Payload::Json(body) = &call.payload else {
+        return Err(DomainError::validation("Send a JSON body.").into());
+    };
+    serde_json::from_str(body)
+        .map_err(|_| DomainError::validation("Check the fields and try again.").into())
+}
+
+impl Action {
+    /// `None` for every other route.
+    pub fn read(call: &Call) -> Result<Option<Self>, Fault> {
+        let path = call.path.split('?').next().unwrap_or_default();
+        let Some(path) = path.strip_prefix("/api/v1/") else {
+            return Ok(None);
+        };
+        let parts: Vec<&str> = path.split('/').collect();
+        let (Some(kind), Some(Ok(id))) = (parts.first(), parts.get(1).map(|id| id.parse())) else {
+            return Ok(None);
+        };
+        let target = match *kind {
+            "goals" => Shared::Goal(id),
+            "projects" => Shared::Project(id),
+            "invitations" => {
+                return Ok(match (call.method.as_str(), &parts[2..]) {
+                    ("POST", ["accept"]) => Some(Self::Accept(id)),
+                    ("DELETE", []) => Some(Self::Decline(id)),
+                    _ => None,
+                });
+            }
+            _ => return Ok(None),
+        };
+        Ok(match (call.method.as_str(), &parts[2..]) {
+            ("POST", ["members"]) => Some(Self::Invite(target, body(call)?)),
+            (method, ["members", account]) => {
+                let Ok(account) = account.parse() else {
+                    return Ok(None);
+                };
+                match method {
+                    "PATCH" => {
+                        let MemberRoleRequest { role } = body(call)?;
+                        Some(Self::SetRole(target, account, role))
+                    }
+                    "DELETE" => Some(Self::Remove(target, account)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+    }
+}
+
+fn target_dto(target: Shared, goal: Option<Uuid>) -> SpaceTargetDto {
+    match target {
+        Shared::Goal(id) => SpaceTargetDto {
+            kind: SharedKindDto::Goal,
+            id,
+            goal_id: None,
+        },
+        Shared::Project(id) => SpaceTargetDto {
+            kind: SharedKindDto::Project,
+            id,
+            goal_id: goal,
+        },
+    }
+}
+
+impl State {
+    fn owned(&self) -> impl Iterator<Item = &Held> {
+        self.spaces
+            .values()
+            .filter(|held| held.is_shared() && held.info.owner.id == self.account)
+    }
+
+    fn space_of(&self, target: Shared) -> Option<&Held> {
+        self.spaces
+            .values()
+            .find(|held| held.info.target.map(shared) == Some(target))
+    }
+
+    /// Does what the owner of shared things has to do after any change: every shared goal and
+    /// project has a key of its own, and exactly the people in it can open it. It can stop
+    /// anywhere, and the next run continues.
+    ///
+    /// Answers whether the server has to be read again.
+    pub async fn settle<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+    ) -> Result<bool, Fault> {
+        if self.owned().next().is_none() {
+            self.waiting.clear();
+            return Ok(false);
+        }
+        let live: HashMap<Shared, Option<Uuid>> = store.owned(self.account).into_iter().collect();
+        let invites = |held: &Held| held.info.members.iter().any(|member| !member.inherited);
+        let goals: HashSet<Uuid> = self
+            .owned()
+            .filter(|held| invites(held))
+            .filter_map(|held| match held.info.target.map(shared)? {
+                Shared::Goal(id) => live.contains_key(&Shared::Goal(id)).then_some(id),
+                Shared::Project(_) => None,
+            })
+            .collect();
+        let shared_goal = |goal: Option<Uuid>| goal.filter(|goal| goals.contains(goal));
+
+        let mut missing: Vec<(Shared, Option<Uuid>)> = live
+            .iter()
+            .filter(|(target, goal)| {
+                matches!(target, Shared::Project(_))
+                    && shared_goal(**goal).is_some()
+                    && self.space_of(**target).is_none()
+            })
+            .map(|(target, goal)| (*target, *goal))
+            .collect();
+        missing.sort_by_key(|(target, _)| target.id());
+
+        let mut ended = Vec::new();
+        let mut moved = Vec::new();
+        for held in self.owned() {
+            let Some(space) = held.info.target else {
+                continue;
+            };
+            let target = shared(space);
+            let Some(goal) = live.get(&target) else {
+                ended.push(held.info.id);
+                continue;
+            };
+            let goal = shared_goal(*goal);
+            if !invites(held) && goal.is_none() {
+                ended.push(held.info.id);
+            } else if space.goal_id != goal {
+                moved.push((held.info.id, target_dto(target, goal)));
+            }
+        }
+
+        let changed = !(missing.is_empty() && ended.is_empty() && moved.is_empty());
+        for (id, target) in moved {
+            let request = SaveSpaceRequest { target };
+            api.send("PUT", format!("{SEALED}/spaces/{id}"), &request)
+                .await?;
+        }
+        for (target, goal) in missing {
+            self.create_space(api, target, goal).await?;
+        }
+        self.ending.extend(ended.iter().copied());
+        if changed {
+            self.show_spaces(store);
+            self.push(api, store).await?;
+        }
+        for id in ended {
+            api.act("DELETE", format!("{SEALED}/spaces/{id}")).await?;
+            self.spaces.remove(&id);
+            self.ending.remove(&id);
+            self.circle.trust.forget(&id.to_string());
+            api.0.drop_kept(id).await;
+        }
+        if changed {
+            self.circle.save(api, &self.ring).await?;
+            return Ok(true);
+        }
+
+        self.waiting.clear();
+        let owned: Vec<Uuid> = self.owned().map(|held| held.info.id).collect();
+        for id in owned {
+            self.seat(api, id).await?;
+        }
+        self.circle.save(api, &self.ring).await?;
+        store.unassign_departed(self.account, Timestamp::now())?;
+        self.push(api, store).await?;
+        Ok(false)
+    }
+
+    /// Makes the key of a goal or project. Its records move with the next push.
+    async fn create_space<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        target: Shared,
+        goal: Option<Uuid>,
+    ) -> Result<Uuid, Fault> {
+        let id = Uuid::now_v7();
+        let me = self.own_seat();
+        let Circle {
+            identity, trust, ..
+        } = &mut self.circle;
+        let (group, change) = identity.create_group(&mut random, trust, &id.to_string(), &[me])?;
+        api.send("POST", GROUPS, &change).await?;
+        let target = target_dto(target, goal);
+        let request = SaveSpaceRequest { target };
+        api.send("PUT", format!("{SEALED}/spaces/{id}"), &request)
+            .await?;
+        let info = SpaceDto {
+            id,
+            owner: PersonDto {
+                id: self.account,
+                name: self.name.clone(),
+                username: Some(self.username.clone()),
+            },
+            target: Some(target),
+            role: RoleDto::Owner,
+            seq: 0,
+            members: Vec::new(),
+        };
+        self.spaces.insert(id, Held::new(info, Some(group)));
+        Ok(id)
+    }
+
+    fn own_seat(&self) -> Seat {
+        Seat {
+            account: self.account.to_string(),
+            key: self.circle.identity.public(),
+            manager: true,
+        }
+    }
+
+    /// The people who should have the key of a space. Whoever is invited has it already, so that
+    /// the invitation can say what it is about; the server gives them nothing else.
+    async fn seats<S: Server>(&mut self, api: &Api<'_, S>, id: Uuid) -> Result<Vec<Seat>, Fault> {
+        let mut seats = vec![self.own_seat()];
+        let Some((target, people)) = self.spaces.get(&id).and_then(|held| {
+            let target = held.info.target?;
+            let goal = target
+                .goal_id
+                .and_then(|goal| self.space_of(Shared::Goal(goal)));
+            let members = [Some(held), goal].into_iter().flatten();
+            let people: BTreeSet<Uuid> = members
+                .flat_map(|held| &held.info.members)
+                .map(|member| member.person.id)
+                .collect();
+            Some((target, people))
+        }) else {
+            return Ok(seats);
+        };
+        for account in people {
+            if !self.keys.contains_key(&account)
+                && let Some((key, _)) = self.circle.check(api, account).await?
+            {
+                self.keys.insert(account, key);
+            }
+            let name = account.to_string();
+            let problem = match self.keys.get(&account) {
+                None => "KEY_MISSING",
+                Some(key) => match self.circle.trust.familiarity(&name, key)? {
+                    Familiarity::New => "KEY_NEW",
+                    Familiarity::Changed => "KEY_CHANGED",
+                    _ => {
+                        seats.push(Seat {
+                            account: name,
+                            key: key.clone(),
+                            manager: false,
+                        });
+                        continue;
+                    }
+                },
+            };
+            self.waiting.push(Problem::person(problem, target, account));
+        }
+        Ok(seats)
+    }
+
+    /// Gives the key to exactly the people in a space.
+    async fn seat<S: Server>(&mut self, api: &Api<'_, S>, id: Uuid) -> Result<(), Fault> {
+        let mut seats = self.seats(api, id).await?;
+        // Somebody who left and came back is taken out first, and gets the new key.
+        for _ in 0..2 {
+            let Some(group) = self.spaces.get(&id).and_then(|held| held.group.as_ref()) else {
+                return Ok(());
+            };
+            let departed: Vec<String> = group.departed().into_iter().map(str::to_owned).collect();
+            let next: Vec<Seat> = seats
+                .iter()
+                .filter(|seat| !departed.contains(&seat.account))
+                .cloned()
+                .collect();
+            if !differs(group, &next)? {
+                return Ok(());
+            }
+            let Circle {
+                identity, trust, ..
+            } = &mut self.circle;
+            let (changed, change) = group.change(&mut random, identity, trust, &next, false)?;
+            api.send("PUT", format!("{GROUPS}/{id}"), &change).await?;
+            if let Some(held) = self.spaces.get_mut(&id) {
+                held.group = Some(changed);
+            }
+            if next.len() == seats.len() {
+                return Ok(());
+            }
+            seats.sort_by(|a, b| a.account.cmp(&b.account));
+        }
+        Ok(())
+    }
+
+    /// Makes sure that the person accepted the key that the server gives out for an account.
+    async fn require_accepted<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        account: Uuid,
+    ) -> Result<(), Fault> {
+        let Some((key, check)) = self.circle.check(api, account).await? else {
+            return Err(Fault::rule(
+                "This person has not turned on encryption, so they could not open it.",
+                "MEMBER_NOT_ENCRYPTED",
+            ));
+        };
+        self.keys.insert(account, key);
+        if check.is_accepted() {
+            Ok(())
+        } else {
+            Err(Fault::Key(check))
+        }
+    }
+
+    /// Takes the key of an account whose digits the person saw as `code`.
+    pub async fn accept_key<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        account: Uuid,
+        code: &str,
+        verified: bool,
+    ) -> Result<(), Fault> {
+        for attempt in 1.. {
+            let Some((key, check)) = self.circle.check(api, account).await? else {
+                return Err(DomainError::not_found("Key", account.to_string()).into());
+            };
+            if check.code != code {
+                return Err(Fault::Key(KeyCheck {
+                    standing: "changed",
+                    ..check
+                }));
+            }
+            self.circle
+                .trust
+                .accept(&account.to_string(), &key, verified)?;
+            self.keys.insert(account, key);
+            match self.circle.save(api, &self.ring).await {
+                Err(fault) if fault.is_behind() && attempt < 3 => {
+                    self.stale = true;
+                    self.refresh_keys(api).await?;
+                }
+                result => return result,
+            }
+        }
+        Ok(())
+    }
+
+    /// Changes who is in something, or an invitation of this account. The caller then pulls.
+    pub async fn act<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+        sharing: &SharingService,
+        action: &Action,
+    ) -> Result<(), Fault> {
+        match action {
+            Action::Invite(target, input) => {
+                sharing.check_invite(self.account, *target).await?;
+                self.invite(api, store, *target, input).await
+            }
+            Action::SetRole(target, account, role) => {
+                sharing.access(self.account, *target, Role::Owner).await?;
+                let path = self.member_path(*target, *account)?;
+                let request = MemberRoleRequest { role: *role };
+                api.send("PATCH", path, &request).await.map(drop)
+            }
+            Action::Remove(target, account) => self.remove(api, sharing, *target, *account).await,
+            Action::Accept(id) => {
+                let owner = self
+                    .inviters
+                    .get(id)
+                    .map(|owner| owner.id)
+                    .ok_or_else(|| DomainError::not_found("Invitation", id.to_string()))?;
+                self.require_accepted(api, owner).await?;
+                api.act("POST", format!("{SEALED}/spaces/{id}/invitation"))
+                    .await
+                    .map(drop)
+            }
+            Action::Decline(id) => {
+                api.act("DELETE", format!("{SEALED}/spaces/{id}/invitation"))
+                    .await?;
+                self.leave(api, [*id]).await
+            }
+        }
+    }
+
+    fn member_path(&self, target: Shared, account: Uuid) -> Result<String, Fault> {
+        let space = self
+            .space_of(target)
+            .ok_or_else(|| DomainError::not_found("Member", account.to_string()))?;
+        Ok(format!(
+            "{SEALED}/spaces/{}/members/{account}",
+            space.info.id
+        ))
+    }
+
+    async fn invite<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+        target: Shared,
+        input: &InviteMemberRequest,
+    ) -> Result<(), Fault> {
+        let handle = input.account.trim();
+        let request = FindPersonRequest {
+            account: handle.to_owned(),
+        };
+        let reply = api
+            .send("POST", format!("{SEALED}/people"), &request)
+            .await?;
+        let DetailsResponse {
+            data: IdDto { id: account },
+        } = serde_json::from_slice(&reply.body)?;
+        if account == self.account {
+            return Err(DomainError::validation("This is your own account.")
+                .with_field("account")
+                .into());
+        }
+        self.require_accepted(api, account).await?;
+        let space = match self.space_of(target) {
+            Some(held) => held.info.id,
+            None => {
+                let goal = store
+                    .owned(self.account)
+                    .into_iter()
+                    .find(|(owned, _)| *owned == target)
+                    .and_then(|(_, goal)| goal)
+                    .filter(|goal| self.space_of(Shared::Goal(*goal)).is_some());
+                let id = self.create_space(api, target, goal).await?;
+                self.show_spaces(store);
+                self.push(api, store).await?;
+                self.circle.save(api, &self.ring).await?;
+                id
+            }
+        };
+        let request = InviteToSpaceRequest {
+            account_id: account,
+            role: input.role,
+            invited_as: handle.to_owned(),
+        };
+        api.send("POST", format!("{SEALED}/spaces/{space}/members"), &request)
+            .await
+            .map(drop)
+    }
+
+    async fn remove<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        sharing: &SharingService,
+        target: Shared,
+        account: Uuid,
+    ) -> Result<(), Fault> {
+        let access = sharing.access(self.account, target, Role::Viewer).await?;
+        if account == access.owner {
+            return Err(Fault::rule(
+                "The owner cannot leave. Delete it, or remove the other people.",
+                "OWNER_STAYS",
+            ));
+        }
+        let path = self.member_path(target, account)?;
+        api.act("DELETE", path).await?;
+        if account != self.account {
+            return Ok(());
+        }
+        // The projects of a goal that this account was in only because of the goal.
+        let left: Vec<Uuid> = self
+            .spaces
+            .values()
+            .filter(|held| {
+                let info = &held.info;
+                let is_target = info.target.map(shared) == Some(target);
+                let follows = match (target, info.target) {
+                    (Shared::Goal(goal), Some(space)) => space.goal_id == Some(goal),
+                    _ => false,
+                };
+                let direct = info
+                    .members
+                    .iter()
+                    .any(|member| member.person.id == account && !member.inherited);
+                is_target || (follows && !direct)
+            })
+            .map(|held| held.info.id)
+            .collect();
+        self.leave(api, left).await
+    }
+
+    /// Gives back keys. The owner's device then makes new ones.
+    async fn leave<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        groups: impl IntoIterator<Item = Uuid>,
+    ) -> Result<(), Fault> {
+        for group in groups {
+            match api.act("POST", format!("{GROUPS}/{group}/leave")).await {
+                Ok(_) => {}
+                // Never had the key, or the group is gone.
+                Err(fault) if fault.is_missing() => {}
+                Err(fault) => return Err(fault),
+            }
+            self.circle.trust.forget(&group.to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Whether the group has other people or keys than `seats`.
+fn differs(group: &Group, seats: &[Seat]) -> Result<bool, Fault> {
+    let members = &group.header().members;
+    if members.len() != seats.len() || !group.departed().is_empty() {
+        return Ok(true);
+    }
+    for seat in seats {
+        let fingerprint = seat.key.fingerprint(&seat.account)?;
+        if group
+            .header()
+            .member(&seat.account)
+            .is_none_or(|member| member.fingerprint != fingerprint)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}

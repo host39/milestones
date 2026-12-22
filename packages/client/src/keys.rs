@@ -1,0 +1,237 @@
+//! The keys of the account and of the people it shares with.
+
+use std::collections::{HashMap, HashSet};
+
+use rsauth::vault::{
+    Envelope, Familiarity, Group, GroupState, Header, Identity, Keys, PublicKey, RetiredKey,
+    Sharing, Trust, VaultError,
+};
+use uuid::Uuid;
+
+use crate::fault::Fault;
+use crate::random;
+use crate::server::{Api, Server};
+
+const RECORD: &str = "milestones/record/v1";
+pub(crate) const VAULT: &str = "/api/auth/vault";
+const SHARING: &str = "/api/auth/sharing";
+pub(crate) const GROUPS: &str = "/api/auth/sharing/groups";
+
+/// Someone's key as the server gives it out, for two people to compare.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyCheck {
+    pub account: Uuid,
+    /// The digits that the other person sees as their own.
+    pub code: String,
+    /// The digits of this account.
+    pub own: String,
+    /// `new`, `changed`, `accepted` or `verified`.
+    pub standing: &'static str,
+}
+
+impl KeyCheck {
+    pub(crate) fn is_accepted(&self) -> bool {
+        matches!(self.standing, "accepted" | "verified")
+    }
+}
+
+/// The current key of the vault and the ones it replaced.
+pub(crate) struct Ring {
+    pub current: Keys,
+    past: HashMap<String, Keys>,
+}
+
+impl Ring {
+    pub fn new(current: Keys, retired: &[RetiredKey]) -> Result<Self, VaultError> {
+        let mut past: HashMap<String, Keys> = HashMap::new();
+        let mut next = current.clone();
+        // Every step goes back by one key.
+        for _ in retired {
+            let kid = next.kid().to_string();
+            let Some(end) = retired
+                .iter()
+                .find(|end| end.next_kid.as_deref() == Some(kid.as_str()))
+            else {
+                break;
+            };
+            let keys = next.open_retired(end)?;
+            past.insert(end.kid.clone(), keys.clone());
+            next = keys;
+        }
+        Ok(Self { current, past })
+    }
+
+    /// Makes `keys` current. The key before it still opens the records it sealed.
+    pub fn replace(&mut self, keys: Keys) {
+        let old = std::mem::replace(&mut self.current, keys);
+        self.past.insert(old.kid().to_string(), old);
+    }
+
+    pub fn key(&self, kid: &str) -> Result<&Keys, VaultError> {
+        if self.current.kid().to_string() == kid {
+            return Ok(&self.current);
+        }
+        self.past.get(kid).ok_or(VaultError::OtherKey)
+    }
+}
+
+/// The sharing key of the account and whom it trusts, as the server has them.
+pub(crate) struct Circle {
+    pub identity: Identity,
+    pub trust: Trust,
+    saved: Trust,
+    revision: i64,
+}
+
+#[derive(serde::Deserialize)]
+struct Revision {
+    revision: i64,
+}
+
+impl Circle {
+    /// Makes the sharing key the first time, and moves it under the current key after a
+    /// replacement.
+    pub async fn open<S: Server>(
+        api: &Api<'_, S>,
+        ring: &Ring,
+        account: Uuid,
+    ) -> Result<Self, Fault> {
+        let name = account.to_string();
+        let Some(stored) = api.find::<Sharing>(SHARING.to_owned()).await? else {
+            let mut circle = Self {
+                identity: Identity::generate(&mut random, &name)?,
+                trust: Trust::new(),
+                saved: Trust::new(),
+                revision: 0,
+            };
+            circle.store(api, ring).await?;
+            return Ok(circle);
+        };
+        let (identity, trust) = stored.open(ring.key(&stored.kid)?, &name, 0)?;
+        let mut circle = Self {
+            identity,
+            saved: trust.clone(),
+            trust,
+            revision: stored.revision,
+        };
+        if stored.kid != ring.current.kid().to_string() {
+            circle.store(api, ring).await?;
+        }
+        Ok(circle)
+    }
+
+    /// Saves all of it under the current key.
+    pub async fn store<S: Server>(&mut self, api: &Api<'_, S>, ring: &Ring) -> Result<(), Fault> {
+        let body = self
+            .identity
+            .save(&mut random, &ring.current, &self.trust, self.revision)?;
+        let reply = api.send("PUT", SHARING, &body).await?;
+        let body: serde_json::Value = serde_json::from_slice(&reply.body)?;
+        let Revision { revision } = serde_json::from_value(body["data"].clone())?;
+        self.revision = revision;
+        self.saved = self.trust.clone();
+        Ok(())
+    }
+
+    /// After a conflict, [`Circle::open`] again and repeat what changed the trust.
+    pub async fn save<S: Server>(&mut self, api: &Api<'_, S>, ring: &Ring) -> Result<(), Fault> {
+        if self.trust == self.saved {
+            return Ok(());
+        }
+        self.store(api, ring).await
+    }
+
+    pub async fn check<S: Server>(
+        &self,
+        api: &Api<'_, S>,
+        account: Uuid,
+    ) -> Result<Option<(PublicKey, KeyCheck)>, Fault> {
+        let name = account.to_string();
+        let path = format!("{SHARING}/people/{name}");
+        let Some(key) = api.find::<PublicKey>(path).await? else {
+            return Ok(None);
+        };
+        let check = KeyCheck {
+            account,
+            code: key.code(&name)?,
+            own: self.identity.public().code(self.identity.account())?,
+            standing: match self.trust.familiarity(&name, &key)? {
+                Familiarity::New => "new",
+                Familiarity::Changed => "changed",
+                Familiarity::Accepted => "accepted",
+                Familiarity::Verified => "verified",
+            },
+        };
+        Ok(Some((key, check)))
+    }
+
+    pub async fn open_group<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        group: Uuid,
+        owner: Uuid,
+    ) -> Result<Group, Fault> {
+        let group = group.to_string();
+        let from = self
+            .trust
+            .epoch(&group)
+            .map_or_else(String::new, |epoch| format!("?from={epoch}"));
+        let state: GroupState = api.get(format!("{GROUPS}/{group}{from}")).await?;
+        let opened = self.identity.open_group(&mut self.trust, &group, &state)?;
+        // The server says whose space it is. The group says who decides about its key.
+        let managers: HashSet<&str> = opened
+            .header()
+            .members
+            .iter()
+            .filter(|member| member.manager)
+            .map(|member| member.account.as_str())
+            .collect();
+        if managers != HashSet::from([owner.to_string().as_str()]) {
+            return Err(VaultError::Seal.into());
+        }
+        Ok(opened)
+    }
+}
+
+/// Reads the vault and checks that `keys` open it. `seen` is the highest epoch this device knows.
+pub(crate) async fn unlock<S: Server>(
+    api: &Api<'_, S>,
+    keys: Keys,
+    seen: Option<i64>,
+) -> Result<(Ring, Header), Fault> {
+    let header: Header = api.get(VAULT).await?;
+    keys.verify(&header, seen)?;
+    let retired: Vec<RetiredKey> = api.list(format!("{VAULT}/retired")).await?;
+    Ok((Ring::new(keys, &retired)?, header))
+}
+
+/// The space and the version are part of the ID, so a record does not open as another copy.
+fn record_id(space: Uuid, id: Uuid, version: i64) -> String {
+    format!("{space}/{id}/{version}")
+}
+
+pub(crate) fn seal(
+    keys: &Keys,
+    space: Uuid,
+    kind: &str,
+    id: Uuid,
+    version: i64,
+    content: &str,
+) -> Result<Envelope, VaultError> {
+    let id = record_id(space, id, version);
+    keys.seal_json(&mut random, RECORD, kind, &id, content)
+}
+
+pub(crate) fn open(
+    keys: &Keys,
+    space: Uuid,
+    kind: &str,
+    id: Uuid,
+    version: i64,
+    envelope: &Envelope,
+) -> Result<String, VaultError> {
+    let id = record_id(space, id, version);
+    let content = keys.open_json(RECORD, kind, &id, envelope)?;
+    Ok(content.to_string())
+}

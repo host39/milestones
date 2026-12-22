@@ -88,6 +88,14 @@ export default {
       to: ["milestones-api", "milestones-database", "hyper", "rsauth", "sqlx", "tokio"],
     },
     {
+      name: "client-no-server",
+      severity: "error",
+      comment:
+        "packages/client runs in a browser and in the apps: no database, HTTP client, runtime or app",
+      from: "milestones-client",
+      to: ["milestones-api", "milestones-database", "hyper", "reqwest", "sqlx", "tokio"],
+    },
+    {
       name: "logger-no-database",
       severity: "error",
       comment: "packages/logger must not depend on packages/database",

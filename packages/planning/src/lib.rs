@@ -8,6 +8,8 @@ pub mod access;
 mod activity;
 mod assignees;
 mod assignments;
+pub mod assistant;
+pub mod attachments;
 pub mod changes;
 mod comments;
 mod dependencies;
@@ -55,6 +57,8 @@ pub fn router() -> OpenApiRouter<Planning> {
         .merge(links::router())
         .merge(assignees::router())
         .merge(assignments::router())
+        .merge(assistant::router())
+        .merge(attachments::router())
         .merge(changes::router())
         .merge(comments::router())
         .merge(dependencies::router())
