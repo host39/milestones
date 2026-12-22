@@ -59,8 +59,10 @@ impl ChangePage {
 const CURSOR: &str = "SELECT (
        (SELECT COALESCE(SUM(c.revision), 0) FROM owner_changes c
         WHERE c.owner_id = $1 OR c.owner_id IN (
-          SELECT m.owner_id FROM members m WHERE m.account_id = $1 AND m.accepted_at IS NOT NULL))
+          SELECT m.owner_id FROM members m WHERE m.account_id = $1 AND m.accepted_at IS NOT NULL
+          UNION ALL SELECT a.owner_id FROM sealed_access a WHERE a.account_id = $1))
        + (SELECT COUNT(*) FROM members m WHERE m.account_id = $1 AND m.accepted_at IS NULL)
+       + (SELECT COUNT(*) FROM sealed_members m WHERE m.account_id = $1 AND m.accepted_at IS NULL)
      )::bigint";
 
 #[derive(Clone, Debug)]

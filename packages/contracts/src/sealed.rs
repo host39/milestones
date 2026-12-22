@@ -1,0 +1,201 @@
+//! Encrypted accounts (ADR-006). Only [`EncryptionDto`] is for the web app. The rest travels
+//! between the server and the client crate, which seals and opens the records.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::{RoleDto, SharedKindDto};
+
+/// Whether the account is encrypted, which the web app asks before it loads anything else.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EncryptionDto {
+    /// Whether this server offers encryption.
+    pub available: bool,
+    pub encrypted: bool,
+}
+
+/// An account that shares a space.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PersonDto {
+    pub id: Uuid,
+    /// The display name, or what the owner typed while the invitation is open.
+    pub name: String,
+    /// Null while the invitation is open.
+    pub username: Option<String>,
+}
+
+/// Someone in a space besides its owner.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpaceMemberDto {
+    pub person: PersonDto,
+    pub role: RoleDto,
+    /// False for an open invitation, which only the owner sees.
+    pub joined: bool,
+}
+
+/// The goal or project that a space shares.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpaceTargetDto {
+    pub kind: SharedKindDto,
+    pub id: Uuid,
+    /// The shared goal of a project. Everyone in the goal is in the project too.
+    pub goal_id: Option<Uuid>,
+}
+
+/// Everything that one key opens.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpaceDto {
+    /// The account for its own space, otherwise the RSAuth group that has the key.
+    pub id: Uuid,
+    pub owner: PersonDto,
+    /// Null for the account's own space.
+    pub target: Option<SpaceTargetDto>,
+    pub role: RoleDto,
+    /// The position of the newest change.
+    pub seq: i64,
+    pub members: Vec<SpaceMemberDto>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveSpaceRequest {
+    pub target: SpaceTargetDto,
+}
+
+/// A space the account may join.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpaceInvitationDto {
+    pub space_id: Uuid,
+    pub target: SpaceTargetDto,
+    pub owner: PersonDto,
+    pub role: RoleDto,
+    /// The goal or project itself, once the owner's device gave the account the key.
+    pub record: Option<SealedRecordDto>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpacesDto {
+    pub spaces: Vec<SpaceDto>,
+    pub invitations: Vec<SpaceInvitationDto>,
+}
+
+/// Ciphertext in base64url and the ID of the key that opens it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnvelopeDto {
+    pub kid: String,
+    pub sealed: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SealedRecordDto {
+    pub kind: String,
+    pub id: Uuid,
+    /// Counts up from 1 and is part of what the content is sealed with.
+    pub version: i64,
+    pub seq: i64,
+    /// Null when the record was removed from the space.
+    pub content: Option<EnvelopeDto>,
+    /// The file of an attachment.
+    pub file_id: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SealedChangeDto {
+    pub space_id: Uuid,
+    pub kind: String,
+    pub id: Uuid,
+    /// One more than the version it replaces.
+    pub version: i64,
+    /// Null removes the record from the space.
+    pub content: Option<EnvelopeDto>,
+    pub file_id: Option<Uuid>,
+}
+
+/// Up to 1000 changes in any spaces, which are saved together or not at all.
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveSealedRequest {
+    pub changes: Vec<SealedChangeDto>,
+}
+
+/// Whom an invitation would go to.
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FindPersonRequest {
+    /// A username or a verified email address.
+    pub account: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InviteToSpaceRequest {
+    pub account_id: Uuid,
+    /// Editor or viewer.
+    pub role: RoleDto,
+    /// What the owner typed.
+    pub invited_as: String,
+}
+
+/// The ID of an account or of an uploaded file.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IdDto {
+    pub id: Uuid,
+}
+
+/// A record in the form that devices use.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlainRecordDto {
+    pub kind: String,
+    pub id: Uuid,
+    #[schema(value_type = Object)]
+    pub content: Value,
+}
+
+/// Everything an account has in plaintext.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlainRecordsDto {
+    pub fingerprint: String,
+    pub records: Vec<PlainRecordDto>,
+}
+
+/// One record of [`PlainRecordsDto`], sealed as version 1 for the account's own space.
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FirstSealedDto {
+    pub kind: String,
+    pub id: Uuid,
+    pub content: EnvelopeDto,
+    pub file_id: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnableEncryptionRequest {
+    /// Of the plaintext that was sealed.
+    pub fingerprint: String,
+    pub records: Vec<FirstSealedDto>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DisableEncryptionRequest {
+    /// The position of the account's own space that `records` has.
+    pub seq: i64,
+    pub records: Vec<PlainRecordDto>,
+}

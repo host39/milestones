@@ -9,7 +9,7 @@
 //! | `Domain` | 400 |
 //! | `Forbidden` | 403 |
 //! | `EntityNotFound` | 404 |
-//! | `BusinessRule` | 412 for stale revisions, 429 for too many invitations, otherwise 422 |
+//! | `BusinessRule` | 412 for stale revisions, 429 for too many invitations, 409 when a device is behind the encrypted account, otherwise 422 |
 //! | `Internal` | 500 (generic message, operational key in logs) |
 
 use axum::Json;
@@ -17,6 +17,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use milestones_contracts::ErrorResponse;
 use milestones_core::DomainError;
+use milestones_core::domains::sealed::CONFLICTS;
 use milestones_core::domains::sharing::limit::INVITE_LIMITED;
 
 #[cfg(feature = "server")]
@@ -99,6 +100,9 @@ pub fn status_code(error: &DomainError) -> StatusCode {
         }
         DomainError::BusinessRule { rule_code, .. } if rule_code == INVITE_LIMITED => {
             StatusCode::TOO_MANY_REQUESTS
+        }
+        DomainError::BusinessRule { rule_code, .. } if CONFLICTS.contains(&rule_code.as_str()) => {
+            StatusCode::CONFLICT
         }
         DomainError::BusinessRule { .. } => StatusCode::UNPROCESSABLE_ENTITY,
         DomainError::Internal { .. } => StatusCode::INTERNAL_SERVER_ERROR,

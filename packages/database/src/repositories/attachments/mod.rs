@@ -14,9 +14,10 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 pub use crate::repositories::attachments::quota::ATTACHMENT_QUOTA_EXCEEDED;
-pub(super) use crate::repositories::attachments::quota::AttachmentQuota;
+pub(super) use crate::repositories::attachments::quota::{AttachmentQuota, exceeded};
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::{stale, validate_create, validate_save};
+use crate::repositories::sealed::retire_files;
 use crate::repositories::work_scope::{TARGET, scoped};
 
 #[derive(sqlx::FromRow)]
@@ -385,11 +386,16 @@ impl PgAttachmentRepository {
 
     /// The caller holds the root's reconciliation gate. Retired IDs cannot be
     /// reused by additive restore because their public identities stay reserved.
+    pub async fn retire_unused_files(&self) -> DomainResult<()> {
+        retire_files(&self.pool).await
+    }
+
     pub async fn retired_files(&self, storage: Uuid) -> DomainResult<Vec<(Uuid, Uuid)>> {
         sqlx::query_as(
             "SELECT owner_id, file_id FROM retired_attachments retired
             WHERE EXISTS (SELECT FROM attachment_storage WHERE id=$1)
             AND NOT EXISTS (SELECT FROM attachments WHERE file_id=retired.file_id)
+            AND NOT EXISTS (SELECT FROM sealed_files WHERE id=retired.file_id)
             ORDER BY file_id LIMIT 256",
         )
         .bind(storage)
@@ -431,9 +437,11 @@ impl PgAttachmentRepository {
         .await
         .map_err(write_error)?;
         let rows = sqlx::query_as::<_, (Uuid, Option<Uuid>, bool, Option<i64>)>(
-            "SELECT files.id, a.owner_id, r.deleted_at IS NOT NULL, a.byte_size
+            "SELECT files.id, COALESCE(a.owner_id, s.owner_id), r.deleted_at IS NOT NULL,
+               COALESCE(a.byte_size, s.byte_size)
              FROM unnest($1::uuid[]) AS files(id)
              LEFT JOIN attachments a ON a.file_id = files.id
+             LEFT JOIN sealed_files s ON s.id = files.id
              LEFT JOIN records r ON r.id = a.id AND r.owner_id = a.owner_id AND r.kind = a.kind
              WHERE EXISTS (SELECT 1 FROM attachment_storage WHERE id = $2)",
         )

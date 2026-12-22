@@ -8,6 +8,7 @@ pub mod config;
 pub mod helpers;
 mod provider;
 pub mod routes;
+mod sealed;
 mod storage;
 pub use crate::storage::LocalAttachments;
 
@@ -40,6 +41,7 @@ use tokio::sync::watch;
 
 pub use crate::config::{AppConfig, AppState};
 use crate::routes::mcp::oauth;
+use crate::sealed::Encryption;
 
 #[derive(Clone, Copy)]
 struct BrowserRequest;
@@ -89,11 +91,17 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     let fields = Arc::new(FieldService::new(Arc::new(PgFieldRepository::new(
         db.clone(),
     ))));
+    let encryption = Arc::new(Encryption::new(
+        &db,
+        &auth,
+        config.attachment_owner_max_bytes,
+    ));
     let backups = attachments
         .clone()
         .map(|storage| crate::storage::backups::Exporter::new(storage, db.clone()));
     let mcp = Arc::new(routes::mcp::Mcp::new(
         McpService::new(Arc::new(PgMcpRepository::new(db.clone()))),
+        Arc::clone(&encryption),
         milestones_tools::Services {
             projects: Arc::clone(&projects),
             goals: Arc::clone(&goals),
@@ -132,6 +140,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         work,
     };
     let state = AppState {
+        encryption: Arc::clone(&encryption),
         backups,
         attachments,
         audit: PgAuditRepository::new(db.clone()),
@@ -144,7 +153,8 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         db,
     };
 
-    let (router, openapi) = routes::router(&auth, planning, stream_shutdown).split_for_parts();
+    let (router, openapi) =
+        routes::router(&auth, planning, encryption, stream_shutdown).split_for_parts();
     #[cfg(feature = "docs")]
     let router = if state.config.environment.is_local() {
         let mut openapi = openapi;

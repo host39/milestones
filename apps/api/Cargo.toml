@@ -42,6 +42,7 @@ jiff = { workspace = true }
 milestones-contracts = { workspace = true }
 milestones-core = { workspace = true }
 milestones-database = { workspace = true }
+milestones-device = { workspace = true }
 milestones-logger = { workspace = true }
 milestones-middleware = { workspace = true, features = ["server"] }
 milestones-planning = { workspace = true }
@@ -64,8 +65,7 @@ uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
 http-body-util = { workspace = true }
-milestones-device = { workspace = true }
-rsauth = { workspace = true, features = ["testing"] }
+rsauth = { workspace = true, features = ["testing", "vault-os"] }
 sqlx = { workspace = true, features = ["macros", "migrate", "postgres", "runtime-tokio"] }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }

@@ -54,5 +54,5 @@ pub use crate::ports::logger::LogLevel;
 // Shared errors and types
 pub use crate::shared::constants::DEFAULT_PAGE_SIZE;
 pub use crate::shared::errors::{BoxError, Context, DomainError, DomainResult};
-pub use crate::shared::text::mentions;
+pub use crate::shared::text::{mentions, message};
 pub use crate::shared::types::{Environment, PaginatedResult, PaginationOptions};

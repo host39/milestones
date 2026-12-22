@@ -1,0 +1,575 @@
+//! Encrypted accounts (ADR-006). The server checks who may change a record and which key sealed
+//! it. Everything else happens on a device that has the key.
+
+mod convert;
+mod files;
+
+use std::collections::BTreeMap;
+
+use axum::Json;
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::http::StatusCode;
+use axum::middleware::from_fn;
+use milestones_contracts::sealed::{
+    EnvelopeDto, FindPersonRequest, IdDto, InviteToSpaceRequest, PersonDto, SaveSealedRequest,
+    SaveSpaceRequest, SealedChangeDto, SealedRecordDto, SpaceDto, SpaceInvitationDto,
+    SpaceMemberDto, SpaceTargetDto, SpacesDto,
+};
+use milestones_contracts::{
+    DetailsResponse, EncryptionDto, ErrorResponse, ListResponse, MemberRoleRequest, SharedKindDto,
+};
+use milestones_core::domains::sealed::{
+    RecordKind, Sealed, SealedChange, SealedRecord, SpaceScope,
+};
+use milestones_core::{DomainError, DomainResult, NewMember};
+use milestones_middleware::{Caller, HttpError, JsonBody, Person, deadline};
+use milestones_planning::check_expected_owner;
+use milestones_planning::input::{AccountId, ResourceId};
+use milestones_planning::sharing::{role, role_dto};
+use serde::Deserialize;
+use utoipa::IntoParams;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+use uuid::Uuid;
+
+use crate::config::AppState;
+
+/// Records in one answer, unless the device asks for fewer.
+const PAGE: u32 = 1000;
+/// Enough for the most changes at a usual size, or for a few of the largest.
+const MAX_BODY: usize = 16 * 1024 * 1024;
+/// Shown for an account that was deleted while the request ran.
+const UNKNOWN: &str = "Unknown";
+
+pub fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(encryption))
+        .routes(routes!(spaces))
+        .routes(routes!(save_space, delete_space))
+        .routes(routes!(find_person))
+        .routes(routes!(invite))
+        .routes(routes!(set_role, remove_member))
+        .routes(routes!(accept, decline))
+        .route_layer(DefaultBodyLimit::max(64 * 1024))
+        .merge(
+            OpenApiRouter::new()
+                .routes(routes!(records))
+                .routes(routes!(save))
+                .route_layer(DefaultBodyLimit::max(MAX_BODY)),
+        )
+        .route_layer(from_fn(deadline))
+        .merge(convert::router())
+        .merge(files::router())
+        .route_layer(from_fn(check_expected_owner))
+}
+
+/// Whether the account is encrypted, and whether it could be.
+#[utoipa::path(
+    get, path = "/api/v1/sealed", tag = "encryption", operation_id = "getEncryption",
+    security(("bearerAuth" = [])),
+    responses(
+        (status = 200, body = DetailsResponse<EncryptionDto>),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse)
+    )
+)]
+async fn encryption(
+    State(state): State<AppState>,
+    caller: Caller,
+) -> Result<Json<DetailsResponse<EncryptionDto>>, HttpError> {
+    Ok(details(EncryptionDto {
+        available: state.encryption.is_available(),
+        encrypted: state
+            .encryption
+            .service
+            .is_encrypted(caller.user_id)
+            .await?,
+    }))
+}
+
+fn details<T>(data: T) -> Json<DetailsResponse<T>> {
+    Json(DetailsResponse { data })
+}
+
+type People = BTreeMap<Uuid, Person>;
+
+fn person(people: &People, id: Uuid) -> PersonDto {
+    let known = people.get(&id);
+    PersonDto {
+        id,
+        name: known.map_or(UNKNOWN, |person| &person.name).to_owned(),
+        username: known.map(|person| person.username.clone()),
+    }
+}
+
+fn target(scope: SpaceScope) -> Option<SpaceTargetDto> {
+    match scope {
+        SpaceScope::Account => None,
+        SpaceScope::Goal(id) => Some(SpaceTargetDto {
+            kind: SharedKindDto::Goal,
+            id,
+            goal_id: None,
+        }),
+        SpaceScope::Project { id, goal } => Some(SpaceTargetDto {
+            kind: SharedKindDto::Project,
+            id,
+            goal_id: goal,
+        }),
+    }
+}
+
+fn record(record: SealedRecord) -> SealedRecordDto {
+    SealedRecordDto {
+        kind: record.kind.as_str().to_owned(),
+        id: record.id,
+        version: record.version,
+        seq: record.seq,
+        content: record.content.map(|content| EnvelopeDto {
+            kid: content.kid,
+            sealed: content.data,
+        }),
+        file_id: record.file,
+    }
+}
+
+fn kind(name: &str) -> DomainResult<RecordKind> {
+    name.parse()
+        .map_err(|_| DomainError::validation("Use a known kind of record.").with_field("kind"))
+}
+
+fn envelope(content: EnvelopeDto) -> DomainResult<Sealed> {
+    Sealed::new(content.kid, content.sealed)
+}
+
+fn change(input: SealedChangeDto) -> DomainResult<SealedChange> {
+    Ok(SealedChange {
+        space: input.space_id,
+        kind: kind(&input.kind)?,
+        id: input.id,
+        version: input.version,
+        content: input.content.map(envelope).transpose()?,
+        file: input.file_id,
+    })
+}
+
+/// The spaces the account can open, who is in them, and its open invitations.
+#[utoipa::path(
+    get, path = "/api/v1/sealed/spaces", tag = "encryption", operation_id = "listSpaces",
+    security(("bearerAuth" = [])),
+    responses(
+        (status = 200, body = DetailsResponse<SpacesDto>),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 409, description = "ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse)
+    )
+)]
+async fn spaces(
+    State(state): State<AppState>,
+    caller: Caller,
+) -> Result<Json<DetailsResponse<SpacesDto>>, HttpError> {
+    let service = &state.encryption.service;
+    service.require_encrypted(caller.user_id).await?;
+    let spaces = service.spaces(caller.user_id).await?;
+    let members = service.members(&spaces).await?;
+    let invitations = service.invitations(caller.user_id).await?;
+    let people = state
+        .planning
+        .people
+        .known(
+            spaces
+                .iter()
+                .map(|space| space.owner)
+                .chain(members.iter().map(|member| member.account))
+                .chain(invitations.iter().map(|invitation| invitation.space.owner)),
+        )
+        .await?;
+    let mut data = SpacesDto {
+        spaces: spaces
+            .into_iter()
+            .map(|space| SpaceDto {
+                id: space.id,
+                owner: person(&people, space.owner),
+                target: target(space.scope),
+                role: role_dto(space.role),
+                seq: space.seq,
+                members: Vec::new(),
+            })
+            .collect(),
+        invitations: invitations
+            .into_iter()
+            .filter_map(|invitation| {
+                Some(SpaceInvitationDto {
+                    space_id: invitation.space.id,
+                    target: target(invitation.space.scope)?,
+                    owner: person(&people, invitation.space.owner),
+                    role: role_dto(invitation.space.role),
+                    record: invitation.record.map(record),
+                })
+            })
+            .collect(),
+    };
+    for member in members {
+        let Some(space) = data
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == member.space)
+        else {
+            continue;
+        };
+        let joined = member.invited_as.is_none();
+        space.members.push(SpaceMemberDto {
+            role: role_dto(member.role),
+            joined,
+            person: match member.invited_as {
+                None => person(&people, member.account),
+                Some(name) => PersonDto {
+                    id: member.account,
+                    name,
+                    username: None,
+                },
+            },
+        });
+    }
+    Ok(details(data))
+}
+
+/// Tells that a goal or project has a key of its own, the one of an RSAuth group that the caller
+/// manages, or that a project moved to another goal.
+#[utoipa::path(
+    put, path = "/api/v1/sealed/spaces/{spaceId}", tag = "encryption", operation_id = "saveSpace",
+    security(("bearerAuth" = [])),
+    params(("spaceId" = Uuid, Path, description = "The ID of the group")),
+    request_body = SaveSpaceRequest,
+    responses(
+        (status = 204, description = "Saved"),
+        (status = 400, description = "A goal cannot be in a goal", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 404, description = "The caller does not manage this group", body = ErrorResponse),
+        (status = 409, description = "The goal or project has another space, or ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse)
+    )
+)]
+async fn save_space(
+    State(state): State<AppState>,
+    caller: Caller,
+    ResourceId(id): ResourceId,
+    JsonBody(input): JsonBody<SaveSpaceRequest>,
+) -> Result<StatusCode, HttpError> {
+    let scope = match (input.target.kind, input.target.goal_id) {
+        (SharedKindDto::Goal, None) => SpaceScope::Goal(input.target.id),
+        (SharedKindDto::Goal, Some(_)) => {
+            return Err(DomainError::validation("A goal cannot be in a goal.")
+                .with_field("goalId")
+                .into());
+        }
+        (SharedKindDto::Project, goal) => SpaceScope::Project {
+            id: input.target.id,
+            goal,
+        },
+    };
+    let encryption = &state.encryption;
+    encryption.service.require_encrypted(caller.user_id).await?;
+    encryption.require_manager(caller.user_id, id).await?;
+    encryption
+        .service
+        .save_space(caller.user_id, id, scope)
+        .await?;
+    tracing::info!(user_id = %caller.user_id, space_id = %id, "api.sealed.space.saved");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Ends the sharing of a goal or project, once its records are back in the account's own space.
+#[utoipa::path(
+    delete, path = "/api/v1/sealed/spaces/{spaceId}", tag = "encryption",
+    operation_id = "deleteSpace", security(("bearerAuth" = [])),
+    params(("spaceId" = Uuid, Path)),
+    responses(
+        (status = 204, description = "Deleted, and its group with it"),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 403, description = "The caller is not the owner", body = ErrorResponse),
+        (status = 404, description = "No such space", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
+        (status = 422, description = "SPACE_NOT_EMPTY", body = ErrorResponse)
+    )
+)]
+async fn delete_space(
+    State(state): State<AppState>,
+    caller: Caller,
+    ResourceId(id): ResourceId,
+) -> Result<StatusCode, HttpError> {
+    state
+        .encryption
+        .service
+        .delete_space(caller.user_id, id)
+        .await?;
+    state.encryption.remove_group(id).await?;
+    tracing::info!(user_id = %caller.user_id, space_id = %id, "api.sealed.space.deleted");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+struct After {
+    /// The position of the last record the device has, or 0.
+    #[serde(default)]
+    #[param(default = 0, minimum = 0)]
+    after: i64,
+    #[param(default = 1000, minimum = 1, maximum = 1000)]
+    limit: Option<u32>,
+}
+
+/// The records of a space that changed after a position, in order. Ask again after the last one
+/// until the list is empty.
+#[utoipa::path(
+    get, path = "/api/v1/sealed/spaces/{spaceId}/records", tag = "encryption",
+    operation_id = "listSealedRecords", security(("bearerAuth" = [])),
+    params(("spaceId" = Uuid, Path), After),
+    responses(
+        (status = 200, body = ListResponse<SealedRecordDto>),
+        (status = 400, description = "Invalid position or limit", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 404, description = "No such space", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse)
+    )
+)]
+async fn records(
+    State(state): State<AppState>,
+    caller: Caller,
+    ResourceId(id): ResourceId,
+    query: Result<Query<After>, QueryRejection>,
+) -> Result<Json<ListResponse<SealedRecordDto>>, HttpError> {
+    let invalid = || DomainError::validation("Use a position and a limit between 1 and 1000.");
+    let Query(page) = query.map_err(|_| invalid())?;
+    let limit = page.limit.unwrap_or(PAGE);
+    if page.after < 0 || !(1..=PAGE).contains(&limit) {
+        return Err(invalid().into());
+    }
+    let items: Vec<_> = state
+        .encryption
+        .service
+        .records(caller.user_id, id, page.after, limit)
+        .await?
+        .into_iter()
+        .map(record)
+        .collect();
+    Ok(Json(ListResponse {
+        total: items.len() as u64,
+        items,
+    }))
+}
+
+/// Saves sealed records, all of them or none.
+#[utoipa::path(
+    post, path = "/api/v1/sealed/changes", tag = "encryption", operation_id = "saveSealedRecords",
+    security(("bearerAuth" = [])),
+    request_body = SaveSealedRequest,
+    responses(
+        (status = 204, description = "Saved"),
+        (status = 400, description = "Invalid record", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 403, description = "The role does not allow one of the changes", body = ErrorResponse),
+        (status = 404, description = "No such space", body = ErrorResponse),
+        (status = 409, description = "SEALED_CONFLICT when a version is not the next one, ENCRYPTION_KEY_REPLACED for another key than the current one, ENCRYPTION_OFF", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
+        (status = 413, description = "Too large", body = ErrorResponse),
+        (status = 422, description = "FILE_MISSING", body = ErrorResponse),
+        (status = 503, description = "This server does not offer encryption", body = ErrorResponse)
+    )
+)]
+async fn save(
+    State(state): State<AppState>,
+    caller: Caller,
+    JsonBody(input): JsonBody<SaveSealedRequest>,
+) -> Result<StatusCode, HttpError> {
+    let changes = input
+        .changes
+        .into_iter()
+        .map(change)
+        .collect::<DomainResult<Vec<_>>>()?;
+    let encryption = &state.encryption;
+    let spaces = encryption.service.check(caller.user_id, &changes).await?;
+    encryption.admit(caller.user_id, &spaces, &changes).await?;
+    encryption
+        .service
+        .push(caller.user_id, &spaces, &changes)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Finds the account to invite, so that the owner can check its key first.
+#[utoipa::path(
+    post, path = "/api/v1/sealed/people", tag = "encryption", operation_id = "findPerson",
+    security(("bearerAuth" = [])),
+    request_body = FindPersonRequest,
+    responses(
+        (status = 200, body = DetailsResponse<IdDto>),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 409, description = "ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
+        (status = 422, description = "ACCOUNT_NOT_FOUND", body = ErrorResponse),
+        (status = 429, description = "INVITE_RATE_LIMITED: too many lookups in a short time", body = ErrorResponse)
+    )
+)]
+async fn find_person(
+    State(state): State<AppState>,
+    caller: Caller,
+    JsonBody(input): JsonBody<FindPersonRequest>,
+) -> Result<Json<DetailsResponse<IdDto>>, HttpError> {
+    let service = &state.encryption.service;
+    service.require_encrypted(caller.user_id).await?;
+    service.count_lookup(caller.user_id)?;
+    let id = state
+        .planning
+        .people
+        .find(input.account.trim())
+        .await?
+        .ok_or_else(|| {
+            DomainError::business_rule(
+                "No account here has this username or email address.",
+                "ACCOUNT_NOT_FOUND",
+            )
+        })?;
+    Ok(details(IdDto { id }))
+}
+
+/// Invites an account, which gets access once it accepts.
+#[utoipa::path(
+    post, path = "/api/v1/sealed/spaces/{spaceId}/members", tag = "encryption",
+    operation_id = "inviteToSpace", security(("bearerAuth" = [])),
+    params(("spaceId" = Uuid, Path)),
+    request_body = InviteToSpaceRequest,
+    responses(
+        (status = 204, description = "Invited"),
+        (status = 400, description = "Unknown role, or the caller's own account", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 403, description = "The caller is not the owner", body = ErrorResponse),
+        (status = 404, description = "No such space", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
+        (status = 422, description = "MEMBER_NOT_ENCRYPTED, ALREADY_MEMBER or TOO_MANY_MEMBERS", body = ErrorResponse)
+    )
+)]
+async fn invite(
+    State(state): State<AppState>,
+    caller: Caller,
+    ResourceId(id): ResourceId,
+    JsonBody(input): JsonBody<InviteToSpaceRequest>,
+) -> Result<StatusCode, HttpError> {
+    let member = NewMember {
+        account: input.account_id,
+        role: role(input.role),
+        invited_as: input.invited_as.trim().to_owned(),
+    };
+    state
+        .encryption
+        .service
+        .invite(caller.user_id, id, member)
+        .await?;
+    tracing::info!(user_id = %caller.user_id, member_id = %input.account_id, space_id = %id, "api.sealed.member.invited");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Changes what a member may do.
+#[utoipa::path(
+    patch, path = "/api/v1/sealed/spaces/{spaceId}/members/{accountId}", tag = "encryption",
+    operation_id = "setSpaceRole", security(("bearerAuth" = [])),
+    params(("spaceId" = Uuid, Path), ("accountId" = Uuid, Path)),
+    request_body = MemberRoleRequest,
+    responses(
+        (status = 204, description = "Changed"),
+        (status = 400, description = "Unknown role", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 403, description = "The caller is not the owner", body = ErrorResponse),
+        (status = 404, description = "No such space or member", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse)
+    )
+)]
+async fn set_role(
+    State(state): State<AppState>,
+    caller: Caller,
+    ResourceId(id): ResourceId,
+    AccountId(account): AccountId,
+    JsonBody(input): JsonBody<MemberRoleRequest>,
+) -> Result<StatusCode, HttpError> {
+    let role = role(input.role);
+    state
+        .encryption
+        .service
+        .set_role(caller.user_id, id, account, role)
+        .await?;
+    tracing::info!(user_id = %caller.user_id, member_id = %account, role = %role, "api.sealed.member.role-changed");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Removes someone, or takes the caller out. The server refuses them at once, and the owner's
+/// device then replaces the key.
+#[utoipa::path(
+    delete, path = "/api/v1/sealed/spaces/{spaceId}/members/{accountId}", tag = "encryption",
+    operation_id = "removeSpaceMember", security(("bearerAuth" = [])),
+    params(("spaceId" = Uuid, Path), ("accountId" = Uuid, Path)),
+    responses(
+        (status = 204, description = "Removed"),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 403, description = "A member may only remove themselves", body = ErrorResponse),
+        (status = 404, description = "No such space or member", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse)
+    )
+)]
+async fn remove_member(
+    State(state): State<AppState>,
+    caller: Caller,
+    ResourceId(id): ResourceId,
+    AccountId(account): AccountId,
+) -> Result<StatusCode, HttpError> {
+    state
+        .encryption
+        .service
+        .remove_member(caller.user_id, id, account)
+        .await?;
+    tracing::info!(user_id = %caller.user_id, member_id = %account, space_id = %id, "api.sealed.member.removed");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Joins a space.
+#[utoipa::path(
+    post, path = "/api/v1/sealed/spaces/{spaceId}/invitation", tag = "encryption",
+    operation_id = "acceptSpace", security(("bearerAuth" = [])),
+    params(("spaceId" = Uuid, Path)),
+    responses(
+        (status = 204, description = "Joined"),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 404, description = "No open invitation", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse)
+    )
+)]
+async fn accept(
+    State(state): State<AppState>,
+    caller: Caller,
+    ResourceId(id): ResourceId,
+) -> Result<StatusCode, HttpError> {
+    state.encryption.service.accept(caller.user_id, id).await?;
+    tracing::info!(user_id = %caller.user_id, space_id = %id, "api.sealed.member.joined");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Declines an open invitation.
+#[utoipa::path(
+    delete, path = "/api/v1/sealed/spaces/{spaceId}/invitation", tag = "encryption",
+    operation_id = "declineSpace", security(("bearerAuth" = [])),
+    params(("spaceId" = Uuid, Path)),
+    responses(
+        (status = 204, description = "Declined"),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 404, description = "No open invitation", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse)
+    )
+)]
+async fn decline(
+    State(state): State<AppState>,
+    caller: Caller,
+    ResourceId(id): ResourceId,
+) -> Result<StatusCode, HttpError> {
+    state.encryption.service.decline(caller.user_id, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}

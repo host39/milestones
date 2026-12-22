@@ -1,0 +1,28 @@
+meta {
+  name: 23-07 Anonymous File
+  type: http
+  seq: 8
+}
+
+get {
+  url: {{baseUrl}}/api/v1/sealed/files/018d0000-0000-7000-8000-000000000001
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-encryption-file
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-encryption-file
+}
+
+docs {
+  **Endpoint:** GET /api/v1/sealed/files/{fileId}
+
+  **This test verifies:** The route needs a signed-in account.
+}

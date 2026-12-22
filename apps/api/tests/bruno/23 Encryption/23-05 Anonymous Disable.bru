@@ -1,0 +1,32 @@
+meta {
+  name: 23-05 Anonymous Disable
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/api/v1/sealed/disable
+  body: json
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-encryption-disable
+}
+
+body:json {
+  {}
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-encryption-disable
+}
+
+docs {
+  **Endpoint:** POST /api/v1/sealed/disable
+
+  **This test verifies:** The route needs a signed-in account.
+}

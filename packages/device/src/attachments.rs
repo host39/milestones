@@ -7,6 +7,7 @@ use milestones_core::{
 };
 use uuid::Uuid;
 
+use crate::rows::AttachmentRow;
 use crate::store::{Data, Store, is_live, page, require_current};
 
 impl Data {
@@ -36,7 +37,14 @@ impl AttachmentRepository for Store {
         self.write(|data| {
             data.require_target(owner, scope)?;
             data.require_new_id(item.id())?;
-            data.attachments.set(item.id(), item.clone());
+            let key = data.files.remove(&item.file_id());
+            data.attachments.set(
+                item.id(),
+                AttachmentRow {
+                    item: item.clone(),
+                    key,
+                },
+            );
             Ok(())
         })
     }
@@ -51,6 +59,7 @@ impl AttachmentRepository for Store {
             data.require_target(owner, scope).ok()?;
             data.attachments
                 .get(id)
+                .map(|row| &row.item)
                 .filter(|item| is_live(item.record(), owner) && item.target() == scope.target())
                 .cloned()
         }))
@@ -67,6 +76,7 @@ impl AttachmentRepository for Store {
             let items = data
                 .attachments
                 .values()
+                .map(|row| &row.item)
                 .filter(|item| is_live(item.record(), owner) && item.target() == scope.target())
                 .collect();
             Ok(page(items, options, Attachment::clone))
@@ -84,8 +94,26 @@ impl AttachmentRepository for Store {
             data.require_target(edit.owner, scope)?;
             let row = data.attachments.edit(edit.id).ok_or_else(stale)?;
             require_current(row.record(), edit, item.record())?;
-            *row = item.clone();
+            row.item = item.clone();
             Ok(())
+        })
+    }
+}
+
+impl Store {
+    /// Call it before the attachment of an encrypted file is created.
+    pub fn add_file_key(&self, file: Uuid, key: String) {
+        self.lock().files.insert(file, key);
+    }
+
+    /// The key of the file of a live attachment.
+    pub fn file_key(&self, file: Uuid) -> Option<String> {
+        self.read(|data| {
+            data.attachments
+                .values()
+                .find(|row| row.item.file_id() == file && !row.record().is_deleted())?
+                .key
+                .clone()
         })
     }
 }

@@ -8,12 +8,15 @@ pub mod health;
 mod jobs;
 pub(crate) mod mcp;
 mod providers;
+mod sealed;
 mod stream;
 mod taskies;
 
+use std::sync::Arc;
+
 use axum::extract::DefaultBodyLimit;
 use axum::http::header::{CACHE_CONTROL, HeaderValue};
-use axum::middleware::{from_fn, map_response};
+use axum::middleware::{from_fn, from_fn_with_state, map_response};
 use axum::response::Response;
 use milestones_middleware::{StreamVerifier, deadline};
 use milestones_planning::Planning;
@@ -24,11 +27,13 @@ use utoipa_axum::router::OpenApiRouter;
 
 use crate::config::AppState;
 use crate::routes::docs::ApiDoc;
+use crate::sealed::{Encryption, plaintext_only};
 
 /// Every documented route, collected into one router plus the OpenAPI document.
 pub fn router(
     auth: &RsAuth,
     planning: Planning,
+    encryption: Arc<Encryption>,
     shutdown: watch::Sender<bool>,
 ) -> OpenApiRouter<AppState> {
     let providers = providers::router().merge(providers::chat::router(
@@ -64,6 +69,8 @@ pub fn router(
                 .route_layer(from_fn(deadline))
                 .merge(slow)
                 .route_layer(DefaultBodyLimit::max(64 * 1024))
+                .route_layer(from_fn_with_state(encryption, plaintext_only))
+                .merge(sealed::router())
                 .route_layer(auth.guard())
                 .route_layer(map_response(private)),
         )

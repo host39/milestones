@@ -21,6 +21,7 @@ mod notifications;
 mod owner;
 mod projects;
 mod record;
+mod sealed;
 mod search;
 mod sharing;
 mod status_updates;
@@ -46,6 +47,9 @@ pub use crate::repositories::labels::PgLabelRepository;
 pub use crate::repositories::mcp::PgMcpRepository;
 pub use crate::repositories::notifications::PgNotificationRepository;
 pub use crate::repositories::projects::PgProjectRepository;
+pub use crate::repositories::sealed::{
+    Conversion, PgConversionRepository, PgSealedRepository, SealedInput, Tables,
+};
 pub use crate::repositories::search::PgSearchRepository;
 pub use crate::repositories::sharing::PgShareRepository;
 pub use crate::repositories::status_updates::PgStatusUpdateRepository;

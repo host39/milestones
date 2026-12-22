@@ -1,5 +1,5 @@
 mod preview;
-mod upload;
+pub(super) mod upload;
 
 use axum::Json;
 use axum::body::Body;
@@ -17,6 +17,7 @@ use milestones_contracts::{
 use milestones_core::{Attachment, AttachmentScope, AttachmentService, DomainError, WorkParent};
 use milestones_middleware::{HttpError, JsonBody};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use tokio::fs::File;
 use tokio::io::AsyncReadExt;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -38,7 +39,9 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(download_subtask, rename_subtask, delete_subtask))
 }
 
-fn storage(state: &AppState) -> Result<(&LocalAttachments, AttachmentService), HttpError> {
+pub(super) fn storage(
+    state: &AppState,
+) -> Result<(&LocalAttachments, AttachmentService), HttpError> {
     let storage = state.attachments.as_deref().ok_or(HttpError::Status {
         status: StatusCode::SERVICE_UNAVAILABLE,
         message: "Attachment storage is unavailable.",
@@ -120,6 +123,14 @@ struct Download {
     thumbnail: bool,
 }
 
+pub(super) fn body(file: File) -> Body {
+    Body::from_stream(stream::try_unfold(file, |mut file| async move {
+        let mut buffer = Vec::with_capacity(64 * 1024);
+        let count = file.read_buf(&mut buffer).await?;
+        Ok::<_, std::io::Error>((count > 0).then_some((buffer, file)))
+    }))
+}
+
 async fn download(
     state: AppState,
     owner: Uuid,
@@ -133,11 +144,6 @@ async fn download(
     if options.thumbnail {
         return preview::response(file, item.byte_size()).await;
     }
-    let bytes = stream::try_unfold(file, |mut file| async move {
-        let mut buffer = Vec::with_capacity(64 * 1024);
-        let count = file.read_buf(&mut buffer).await?;
-        Ok::<_, std::io::Error>((count > 0).then_some((buffer, file)))
-    });
     let name = utf8_percent_encode(item.file_name(), NON_ALPHANUMERIC);
     Ok((
         [
@@ -150,7 +156,7 @@ async fn download(
             (X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
             (ETAG, format!("\"{}\"", item.record().revision())),
         ],
-        Body::from_stream(bytes),
+        body(file),
     )
         .into_response())
 }

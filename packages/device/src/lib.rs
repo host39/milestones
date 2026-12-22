@@ -15,7 +15,7 @@ mod goals;
 mod labels;
 mod outside;
 mod projects;
-mod rows;
+pub mod rows;
 mod search;
 mod sharing;
 mod status_updates;

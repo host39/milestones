@@ -25,7 +25,7 @@ fn invalid() -> HttpError {
         .into()
 }
 
-fn large() -> HttpError {
+pub fn large() -> HttpError {
     HttpError::Status {
         status: StatusCode::PAYLOAD_TOO_LARGE,
         message: "The upload exceeds the configured size limit.",

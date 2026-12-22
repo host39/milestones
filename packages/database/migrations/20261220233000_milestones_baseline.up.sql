@@ -866,6 +866,98 @@ CREATE TABLE mcp_actions (
 CREATE INDEX mcp_actions_page ON mcp_actions (owner_id, id DESC);
 CREATE INDEX mcp_actions_expiry ON mcp_actions (occurred_at);
 
+-- An encrypted account (ADR-006). Its planning records are only in sealed_records: the tables
+-- above are empty for it, and the triggers below keep them so.
+CREATE TABLE sealed_accounts (
+  created_at timestamptz NOT NULL DEFAULT now(),
+  owner_id   uuid PRIMARY KEY REFERENCES auth.users (id) ON DELETE NO ACTION
+);
+
+-- What one key opens. The space of the account itself has the ID of the account, the others have
+-- the ID of the RSAuth group that keeps their key.
+CREATE TABLE sealed_spaces (
+  seq       bigint NOT NULL DEFAULT 0 CHECK (seq >= 0),
+  id        uuid   PRIMARY KEY,
+  owner_id  uuid   NOT NULL REFERENCES sealed_accounts (owner_id),
+  record_id uuid   UNIQUE,
+  goal_id   uuid,
+  kind      text   NOT NULL CHECK (kind IN ('account', 'goal', 'project')),
+  CHECK ((kind = 'account') = (id = owner_id)),
+  CHECK ((kind = 'account') = (record_id IS NULL)),
+  CHECK (goal_id IS NULL OR kind = 'project')
+);
+
+CREATE INDEX sealed_spaces_owner_idx ON sealed_spaces (owner_id);
+
+CREATE TABLE sealed_members (
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  accepted_at timestamptz,
+  space_id    uuid NOT NULL REFERENCES sealed_spaces (id) ON DELETE CASCADE,
+  account_id  uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  role        text NOT NULL CHECK (role IN ('editor', 'viewer')),
+  invited_as  text NOT NULL CHECK (char_length(invited_as) BETWEEN 1 AND 254),
+  PRIMARY KEY (space_id, account_id)
+);
+
+CREATE INDEX sealed_members_account_idx ON sealed_members (account_id);
+
+-- Every account that may open a space. Someone in both a project and its goal has two rows.
+CREATE VIEW sealed_access AS
+SELECT id AS space_id, owner_id, owner_id AS account_id, 'owner'::text AS role FROM sealed_spaces
+UNION ALL
+SELECT s.id, s.owner_id, m.account_id, m.role FROM sealed_spaces s
+  JOIN sealed_spaces t ON t.id = s.id OR (t.owner_id = s.owner_id AND t.record_id = s.goal_id)
+  JOIN sealed_members m ON m.space_id = t.id
+  WHERE m.accepted_at IS NOT NULL;
+
+-- Files are encrypted on the device. A file that no record names is removed after a day. Plain
+-- files are only here while the owner turns encryption off.
+CREATE TABLE sealed_files (
+  created_at timestamptz NOT NULL DEFAULT now(),
+  byte_size  bigint  NOT NULL CHECK (byte_size >= 0),
+  id         uuid    PRIMARY KEY,
+  owner_id   uuid    NOT NULL REFERENCES auth.users (id) ON DELETE NO ACTION,
+  plain      boolean NOT NULL
+);
+
+CREATE INDEX sealed_files_owner_idx ON sealed_files (owner_id);
+
+-- Ciphertext, or nothing for a record that was removed from the space.
+CREATE TABLE sealed_records (
+  version  bigint NOT NULL CHECK (version > 0),
+  seq      bigint NOT NULL CHECK (seq > 0),
+  space_id uuid   NOT NULL REFERENCES sealed_spaces (id) ON DELETE CASCADE,
+  id       uuid   NOT NULL,
+  file_id  uuid   REFERENCES sealed_files (id),
+  kind     text   NOT NULL CHECK (kind IN ('goal', 'project', 'work', 'field', 'view', 'label', 'label_assignment',
+    'dependency', 'attachment', 'comment', 'status_update', 'activity', 'chat')),
+  kid      text   CHECK (char_length(kid) = 22),
+  sealed   text   CHECK (sealed ~ '^[A-Za-z0-9_-]+$'),
+  PRIMARY KEY (space_id, kind, id),
+  UNIQUE (space_id, seq),
+  CHECK ((kid IS NULL) = (sealed IS NULL)),
+  CHECK (file_id IS NULL OR (kind = 'attachment' AND sealed IS NOT NULL))
+);
+
+CREATE INDEX sealed_records_file_idx ON sealed_records (file_id) WHERE file_id IS NOT NULL;
+
+-- A request that passed the check before the account was encrypted must not leave plaintext.
+CREATE FUNCTION refuse_plaintext() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF EXISTS (SELECT FROM sealed_accounts WHERE owner_id = NEW.owner_id) THEN
+    RAISE EXCEPTION 'The account is encrypted';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER refuse_plaintext BEFORE INSERT ON records
+FOR EACH ROW EXECUTE FUNCTION refuse_plaintext();
+CREATE TRIGGER refuse_plaintext BEFORE INSERT ON assistant_replies
+FOR EACH ROW EXECUTE FUNCTION refuse_plaintext();
+CREATE TRIGGER refuse_plaintext BEFORE INSERT ON backup_exports
+FOR EACH ROW EXECUTE FUNCTION refuse_plaintext();
+
 -- A cluster-level readonly role may already have default grants in this
 -- database. Apply the same restrictions as the reporting registry.
 DO $$
@@ -873,7 +965,8 @@ BEGIN
   IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'readonly') THEN
     REVOKE SELECT ON TABLE assistant_project_preferences, assistant_replies, mcp_actions, mcp_settings,
       members, muted_projects, notification_settings, notifications, project_access,
-      retired_attachments, status_updates, task_comments, taskies_recurrence, taskies_time,
+      retired_attachments, sealed_access, sealed_accounts, sealed_files, sealed_members,
+      sealed_records, sealed_spaces, status_updates, task_comments, taskies_recurrence, taskies_time,
       work_assignees FROM readonly;
     IF has_table_privilege('readonly', 'public.labels', 'SELECT') THEN
       REVOKE SELECT ON TABLE labels FROM readonly;

@@ -25,7 +25,7 @@ mod ordering;
 mod progress;
 mod projects;
 mod search;
-mod sharing;
+pub mod sharing;
 mod state;
 mod status_updates;
 mod tasks;

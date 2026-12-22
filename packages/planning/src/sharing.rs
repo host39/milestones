@@ -35,7 +35,7 @@ pub fn router() -> OpenApiRouter<Planning> {
         .route_layer(from_fn(check_expected_owner))
 }
 
-fn role(value: RoleDto) -> Role {
+pub fn role(value: RoleDto) -> Role {
     match value {
         RoleDto::Viewer => Role::Viewer,
         RoleDto::Editor => Role::Editor,
@@ -43,7 +43,7 @@ fn role(value: RoleDto) -> Role {
     }
 }
 
-fn role_dto(value: Role) -> RoleDto {
+pub fn role_dto(value: Role) -> RoleDto {
     match value {
         Role::Viewer => RoleDto::Viewer,
         Role::Editor => RoleDto::Editor,

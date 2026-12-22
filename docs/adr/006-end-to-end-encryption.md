@@ -29,12 +29,28 @@ Rejected: writing the views, filters and search again in TypeScript (two sets of
 
 ### What the Server Stores
 
-An encrypted account has rows in `sealed_records`: kind, id, version, key id, the sealed content, and the time of change. Everything else, including which project a task is in, is inside the sealed content. The kind, the id and the version are also bound to the content, so a record that was swapped or rolled back does not open.
+A record is in a **space**, which is everything that one key opens. The server keeps the space, the kind, the ID, the version, the ID of the key, the position of the change, and the sealed content. Everything else, including which project a task is in, is inside the sealed content. The space, kind, ID and version are also bound to the content, so a record that was moved, swapped or rolled back does not open.
 
-- A device pulls the records after the last sequence number it has, and pushes batches. A batch names the version each record had. If one of them changed, the whole batch is refused with a conflict, and the device pulls and repeats the edit.
-- The change stream tells other devices to pull. It carries no content.
-- The server refuses records that are not sealed under the account's current key, and refuses every plaintext planning route for the account (`ENCRYPTION_REQUIRED`).
-- Files use RSAuth's chunked format. Their names are in the sealed records.
+| Space | ID | Key |
+| --- | --- | --- |
+| Everything the account does not share | the account | the account's RSAuth vault |
+| A shared goal, or a shared project | an RSAuth group | the group's key, wrapped for each member |
+
+- A device reads the records of each space after the last position it has, and sends changes in batches of up to 1000, across spaces. Each change names the next version. If one of them is not the next one, the whole batch is refused with `SEALED_CONFLICT`, and the device reads again and repeats the edit.
+- The change stream tells other devices to read. It carries no content.
+- Every sealed record must have the current key of its space (`ENCRYPTION_KEY_REPLACED`).
+- The routes that work with plaintext answer `409 ACCOUNT_ENCRYPTED`, except the change stream and a chat without project data. A database trigger refuses a plaintext record that passed this check just before encryption was turned on.
+- Each file has a random key of its own, which is in the sealed record of its attachment with the name and type. Sharing a project or replacing a key leaves files as they are. The record names its file outside the sealed content, so the server can check access, count the storage, and remove files that no record names.
+
+### Sharing
+
+A shared goal or project gets a space and an RSAuth group ([ADR-024 of RSAuth](https://github.com/atb00ker/rsauth/blob/main/docs/adr/024-sharing-between-encrypted-accounts.md)). Each project of a shared goal has a space of its own, which names the goal.
+
+- Access needs both: a membership in Milestones, which has the role and the open invitation, and a seat in the group, which has the key. The server refuses someone who was removed at once. The owner's device then replaces the key.
+- The owner has the group's only managing seat, and checks a person's key code before the invitation.
+- The owner's labels and dependencies that a shared project uses are copied into its space.
+- The server enforces roles by kind of record: a viewer reads, an editor changes tasks, comments, files, status updates and label assignments, and only the owner adds or removes goals, projects, fields, views and labels. Work changes the revision of its project, so an editor may update the sealed project record. The server cannot see if that update also renames the project. Members' devices enforce this, and everyone in the space can see who changed it.
+- Encrypted accounts share only with encrypted accounts.
 
 ### Where Each Feature Runs
 
@@ -45,8 +61,8 @@ An encrypted account has rows in `sealed_records`: kind, id, version, key id, th
 | Daily progress samples, new iterations | on the device, when it opens |
 | Attachments | sealed on the device; the server stores bytes and enforces the size limits |
 | Assistant | the device builds the context and sends it with the question; the answer is stored sealed |
-| Sharing | with a key per shared goal or project, wrapped for each member, once RSAuth has group keys; refused until then |
-| Notifications | none, because the server cannot read who is mentioned; they return with sharing |
+| Sharing | with a key for each shared goal or project |
+| Notifications | none, because the server cannot read who is mentioned |
 | MCP | off; the server cannot read the records |
 | Taskies link on the server | off; both apps would need the same key |
 | Backups by the server | off; the device exports instead |
@@ -55,13 +71,17 @@ Questions sent to the assistant are read by the AI provider the owner configured
 
 ### Turning On, Turning Off, Replacing the Key
 
-Each is a sequence of repeatable steps that any unlocked device can continue. Data is deleted only by the last step, in one transaction, after the server counted that the other copy is complete.
+Turning encryption on or off is one request that replaces everything in one transaction. An interruption before it leaves the account as it was, and files that were uploaded for it are removed after a day.
 
-1. **On**: create the vault with a recovery key, which freezes the plaintext. Download it, seal it, upload it. Finish: the server compares the counts and the change number, then deletes the plaintext with its search index, activity and assistant history.
-2. **Off**: freeze the sealed records, upload the plaintext, disable the vault, delete the sealed records.
-3. **Replace**: rotate the vault, then seal every record again under the new key. Files keep the key they were written with, which the vault retires but keeps.
+1. **On**: create the vault with a recovery key. Read every record in plaintext with its fingerprint, seal it, and send all of it. The server reads the account again under a lock, compares the fingerprint and the list of records, and replaces the plaintext, its search index, activity and assistant history.
+2. **Off**: read and open every record, and send the plaintext with the position it was read at. The server checks each record with the rules of `packages/core` and replaces the sealed ones. The device disables the vault last.
+3. **Replace**: rotate the vault, then seal every record of the account's own space again as its next version. RSAuth keeps the old key wrapped under the new one, so any device can continue.
 
-Encryption is off by default. Without a recovery key it cannot be turned on. Losing every way to unlock loses the data, and the page says that before it starts.
+A vault without an encrypted account means that turning on or off was interrupted. The settings page offers to finish either way. Both directions need sharing to have ended, because the two kinds of account cannot be in one goal or project.
+
+Encryption is off by default. Without a recovery key the app does not turn it on. Losing every way to unlock loses the data, and the page says that before it starts.
+
+Rejected: uploading the other copy in steps with a frozen account. Every step needs its own way to continue or go back, and the account cannot be edited in between. One request is limited to 128 MB, about 100,000 records.
 
 ### The Key on the Device
 
@@ -72,7 +92,7 @@ The browser keeps the key in memory, so a reload asks to unlock again. **Stay Un
 ### Positive
 
 - An encrypted account has the same screens, rules and errors.
-- A copy of the database shows only how many records of which kind changed when.
+- A copy of the database shows only how many records of which kind changed when, and who shares a space.
 
 ### Negative
 

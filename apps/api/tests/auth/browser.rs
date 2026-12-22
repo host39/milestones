@@ -12,7 +12,7 @@ use axum::http::header::{
 };
 use axum::http::request::Builder;
 use milestones_api::{AppDependencies, create_app};
-use milestones_database::DbPool;
+use milestones_database::{DbPool, operations::migrate};
 use milestones_middleware::REQUEST_ID_HEADER;
 use rsauth::ports::{RandomTokens, TokenIssuer};
 use rsauth::testing::{FakeKeys, FakeOpaque, Fakes, MemoryStore};
@@ -34,6 +34,21 @@ const LOGIN_FINISH: &str = "/web/api/auth/opaque/login/finish";
 const PROJECTS: &str = "/web/api/v1/projects?limit=0";
 
 async fn browser(mfa: bool) -> (Router, String, Arc<MemoryStore>) {
+    browser_on(unreachable(), mfa).await
+}
+
+/// The accounts are in memory. A signed-in request still asks the database if its account is
+/// encrypted.
+async fn migrated(db: DbPool) -> (Router, String, Arc<MemoryStore>) {
+    migrate::prepare(&db, true).await.expect("migrate");
+    browser_on(db, false).await
+}
+
+pub fn unreachable() -> DbPool {
+    DbPool::connect_lazy("postgres://postgres:test@127.0.0.1:1/test").expect("test pool")
+}
+
+async fn browser_on(db: DbPool, mfa: bool) -> (Router, String, Arc<MemoryStore>) {
     let setup = RandomTokens.issue().0;
     let mut builder = AuthConfig::builder()
         .setup_token(setup.expose())
@@ -52,11 +67,11 @@ async fn browser(mfa: bool) -> (Router, String, Arc<MemoryStore>) {
         );
     }
     let fakes = Fakes::new();
-    let router = browser_with(builder.build().expect("test config"), &fakes).await;
+    let router = browser_with(db, builder.build().expect("test config"), &fakes).await;
     (router, setup.expose().to_owned(), fakes.store)
 }
 
-async fn browser_with(settings: AuthConfig, fakes: &Fakes) -> Router {
+async fn browser_with(db: DbPool, settings: AuthConfig, fakes: &Fakes) -> Router {
     let mut config = config();
     config.web_origin = Some(SITE.parse().expect("origin"));
     config
@@ -70,7 +85,6 @@ async fn browser_with(settings: AuthConfig, fakes: &Fakes) -> Router {
         .build()
         .await
         .expect("provider");
-    let db = DbPool::connect_lazy("postgres://postgres:test@127.0.0.1:1/test").expect("test pool");
     create_app(AppDependencies {
         stream_shutdown: Default::default(),
         config,
@@ -88,9 +102,10 @@ async fn empty(router: &Router, builder: Builder) -> Reply {
     send(router, builder.body(Body::empty()).expect("request")).await
 }
 
-#[tokio::test]
-async fn browser_backups_require_one_matching_owner_after_authentication() {
-    let (router, setup, _) = browser(false).await;
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn browser_backups_require_one_matching_owner_after_authentication(pool: DbPool) {
+    let (router, setup, _) = migrated(pool).await;
     let registered = register(&router, &setup).await;
     let (cookie, token) = session(&registered);
     let owner = registered.body["data"]["user"]["id"]
@@ -145,9 +160,10 @@ async fn browser_backups_require_one_matching_owner_after_authentication() {
     }
 }
 
-#[tokio::test]
-async fn denied_home_lists_do_not_identify_an_owner() {
-    let (router, setup, _) = browser(false).await;
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn denied_home_lists_do_not_identify_an_owner(pool: DbPool) {
+    let (router, setup, _) = migrated(pool).await;
     let registered = register(&router, &setup).await;
     let (cookie, _) = session(&registered);
     let document = read(&router, "/doc", None).await;
@@ -230,7 +246,7 @@ async fn native_and_browser_setup_share_the_provider_rate_limit() {
         .rate_limit_per_minute(2)
         .build()
         .expect("provider configuration");
-    let router = browser_with(config, &fakes).await;
+    let router = browser_with(unreachable(), config, &fakes).await;
     let setup = |path: &str, peer: [u8; 4], forwarded: &str| {
         request("GET", path)
             .extension(ConnectInfo(SocketAddr::from((peer, 3000))))
@@ -375,8 +391,9 @@ impl Write for &Logs {
     }
 }
 
-#[tokio::test]
-async fn provider_issues_and_revokes_browser_sessions() {
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn provider_issues_and_revokes_browser_sessions(pool: DbPool) {
     const LOGIN_REQUEST_ID: &str = "browser-session-log-test-login";
     let logs = Arc::new(Logs::default());
     let subscriber = tracing_subscriber::fmt()
@@ -385,7 +402,7 @@ async fn provider_issues_and_revokes_browser_sessions() {
         .finish();
     // A global subscriber keeps shared tracing callsites enabled across parallel auth tests.
     tracing::subscriber::set_global_default(subscriber).expect("auth integration log subscriber");
-    let (router, setup, store) = browser(false).await;
+    let (router, setup, store) = migrated(pool).await;
     let registration = register(&router, &setup).await;
     assert_eq!(registration.status, StatusCode::CREATED);
     let (first, first_token) = session(&registration);

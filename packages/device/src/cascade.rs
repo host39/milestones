@@ -50,7 +50,7 @@ impl Data {
     /// The attachments, label assignments and dependencies of deleted records.
     pub fn delete_links(&mut self, edit: Edit, items: &BTreeSet<Uuid>) -> DomainResult<()> {
         delete_rows!(self.attachments, edit, |row| items
-            .contains(&target_id(row.target())));
+            .contains(&target_id(row.item.target())));
         delete_rows!(self.assignments, edit, |row| items
             .contains(&row.scope().item_id));
         delete_rows!(self.dependencies, edit, |row| items

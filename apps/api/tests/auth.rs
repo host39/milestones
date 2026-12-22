@@ -44,6 +44,8 @@ mod projects;
 mod providers;
 #[path = "auth/resources.rs"]
 mod resources;
+#[path = "auth/sealed.rs"]
+mod sealed;
 #[path = "auth/search.rs"]
 mod search;
 #[path = "auth/sharing.rs"]
@@ -269,7 +271,6 @@ async fn mounts_public_and_guarded_provider_routes() {
     )
     .await;
     let token = data(&registered, "token");
-    backups::disabled(&router, token).await;
     let probe = read(&router, PROBE, Some(token)).await;
     assert_eq!(probe.status, StatusCode::OK);
     assert_eq!(probe.body, registered["data"]["user"]["id"]);
@@ -297,6 +298,7 @@ async fn rejects_malformed_requests(pool: DbPool) {
     let token = data(&root, "token");
     assignments::invalid(&router, token).await;
     attachments::disabled(&router, token).await;
+    backups::disabled(&router, token).await;
     dependencies::invalid(&router, token).await;
     fields::invalid(&router, token).await;
     goals::invalid(&router, token).await;
@@ -324,6 +326,7 @@ async fn guarded_routes(router: &Router, openapi: &Value) {
     ordering::anonymous(router, openapi).await;
     providers::anonymous(router, openapi).await;
     projects::anonymous(router, openapi).await;
+    sealed::anonymous(router, openapi).await;
     search::anonymous(router, openapi).await;
     stream::anonymous(router, openapi).await;
     tasks::anonymous(router, openapi).await;
