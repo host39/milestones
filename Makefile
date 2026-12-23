@@ -1,4 +1,4 @@
-.PHONY: help install update update-latest api-env setup dev dev-api dev-web dev-web-https run-api run-web-api migrate seed migrations contracts wasm tools test audit check build clean
+.PHONY: help install mcp update update-latest api-env setup dev dev-api dev-web dev-web-https run-api run-web-api migrate seed migrations contracts wasm tools test audit check build clean
 
 .DEFAULT_GOAL := help
 
@@ -25,6 +25,7 @@ help:
 	@echo "  contracts      Regenerate TypeScript bindings from Rust contracts"
 	@echo "  wasm           Build the engine of encrypted accounts for the web app"
 	@echo "  tools          Install the wasm32 target and the matching wasm-bindgen CLI"
+	@echo "  mcp            Package milestones-mcp for Linux (needs musl-tools)"
 	@echo "  test           Rust and TypeScript unit tests"
 	@echo "  audit          Dependency advisories, licenses, and sources (needs cargo-deny and the network)"
 	@echo "  check          Format, lint, type-check, test, and check dependency boundaries"
@@ -97,6 +98,10 @@ wasm:
 tools:
 	rustup target add wasm32-unknown-unknown
 	cargo install wasm-bindgen-cli --version $(WASM_BINDGEN) --locked
+
+mcp:
+	rustup target add x86_64-unknown-linux-musl
+	bash scripts/package-mcp.sh
 
 test: wasm
 	cargo test --workspace

@@ -1,0 +1,86 @@
+name: Local AI connector
+
+# The download of `milestones-mcp`. "Code quality" tests its code. A `v*` tag also puts the
+# package into a draft release, which the owner publishes.
+on:
+  pull_request:
+    paths: &paths
+      - "apps/mcp/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
+      - "scripts/package-mcp.sh"
+      - ".github/workflows/mcp.yml"
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Linux package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that the tag is the version
+        if: github.ref_type == 'tag'
+        run: grep -Fqx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+
+      - name: Install the musl C compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Setup Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update --target x86_64-unknown-linux-musl
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: mcp
+
+      - name: Build and try the package
+        run: bash scripts/package-mcp.sh
+
+      - name: Keep the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: milestones-mcp-linux-x86_64
+          path: target/mcp
+          if-no-files-found: error
+          retention-days: 90
+
+  release:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Get the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: milestones-mcp-linux-x86_64
+
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes milestones-mcp-linux-x86_64.tar.gz*
