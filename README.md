@@ -157,6 +157,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 - **Authentication**: [docs/adr/005-authentication-with-rsauth.md](./docs/adr/005-authentication-with-rsauth.md) (use rsauth, never hand-rolled auth)
 - **Environment variables**: [docs/env.md](./docs/env.md)
 - **End-to-end encryption**: [docs/encryption.md](./docs/encryption.md)
+- **Data on the server**: [docs/server-data.md](./docs/server-data.md) (every stored field, and what encryption covers)
 - **OpenAPI / Swagger**: [docs/openapi.md](./docs/openapi.md)
 - **Deployment**: [homelab Docker Compose with PostgreSQL](./docs/deployment-container.md)
 - **Claude Code**: [CLAUDE.md](./CLAUDE.md)
