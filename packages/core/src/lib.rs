@@ -41,7 +41,7 @@ pub use crate::domains::hierarchy::{
     validate_create, validate_label_links, validate_save,
 };
 pub use crate::domains::notifications::{
-    Notification, NotificationKind, NotificationRepository, NotificationSettings,
+    NOTIFICATION_DAYS, Notification, NotificationKind, NotificationRepository, NotificationSettings,
 };
 pub use crate::domains::sharing::{
     Access, Invitation, MAX_INVITED_AS, MAX_MEMBERS, Member, NewMember, Role, ShareRepository,

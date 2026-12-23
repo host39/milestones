@@ -109,7 +109,6 @@ function TurnOn({ account, reload }: { account: Account; reload: () => void }) {
       <ul className="bullet-list">
         <li>Server backups</li>
         <li>Connected AI apps</li>
-        <li>Notifications</li>
         <li>The link with Taskies on the server</li>
         <li>The Android app</li>
         <li>Sharing with people who don’t use encryption</li>

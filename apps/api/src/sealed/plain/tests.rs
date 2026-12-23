@@ -1,6 +1,6 @@
 use jiff::Timestamp;
 use milestones_core::{FieldType, Goal, Presentation, Record};
-use milestones_device::rows::Event;
+use milestones_device::rows::{Concerned, Event};
 use serde_json::json;
 
 use super::*;
@@ -66,6 +66,7 @@ fn records_follow_the_rules_of_the_domain() {
         at: Timestamp::UNIX_EPOCH,
         source: None,
         fields: Vec::new(),
+        concerned: Concerned::default(),
     });
     for record in [empty, broken, alone] {
         let error = write(id(OWNER), &[record]).expect_err("refused");

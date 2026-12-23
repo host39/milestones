@@ -15,7 +15,7 @@ use milestones_core::{
 };
 use milestones_database::repositories::Tables;
 use milestones_device::rows::{
-    AttachmentRow, Comment, Event, FieldRow, ProjectRow, Totals, ViewRow, WorkRow,
+    AttachmentRow, Comment, Concerned, Event, FieldRow, ProjectRow, Totals, ViewRow, WorkRow,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -551,6 +551,7 @@ impl<'a> Source<'a> {
                 author: row.id("author_id")?,
                 body: row.text("body")?.to_owned(),
                 created_at: row.time("created_at")?,
+                concerned: Concerned::default(),
             };
             push(records, RecordKind::Comment, comment.id, &comment)?;
         }
@@ -598,6 +599,7 @@ impl<'a> Source<'a> {
                     .filter(|(column, _)| row.flag(column))
                     .map(|(_, name)| (*name).to_owned())
                     .collect(),
+                concerned: Concerned::default(),
             };
             push(records, RecordKind::Activity, event_id(&event), &event)?;
         }

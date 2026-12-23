@@ -3,13 +3,11 @@
 use async_trait::async_trait;
 use jiff::Timestamp;
 use milestones_core::{
-    DomainError, DomainResult, Notification, NotificationKind, NotificationRepository,
-    NotificationSettings, PaginatedResult, PaginationOptions, mentions,
+    DomainError, DomainResult, NOTIFICATION_DAYS, Notification, NotificationKind,
+    NotificationRepository, NotificationSettings, PaginatedResult, PaginationOptions, mentions,
 };
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
-
-const RETENTION_DAYS: i64 = 90;
 
 // Nobody hears of their own work, of projects they cannot open, or of what they turned off.
 const NOTIFY: &str = "INSERT INTO notifications
@@ -151,7 +149,7 @@ impl PgNotificationRepository {
                WHERE created_at < (extract(epoch FROM now()) * 1000000)::bigint - $1
                ORDER BY created_at LIMIT 10000)",
         )
-        .bind(RETENTION_DAYS * 86_400_000_000)
+        .bind(NOTIFICATION_DAYS * 86_400_000_000)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())

@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
-use crate::rows::{AttachmentRow, Comment, Event, FieldRow, ProjectRow, ViewRow, WorkRow};
+use crate::rows::{AttachmentRow, Comment, Event, FieldRow, Inbox, ProjectRow, ViewRow, WorkRow};
 use crate::search::Index;
 use crate::spaces::Space;
 use crate::table::Table;
@@ -132,6 +132,7 @@ tables! {
     updates: StatusUpdate = "status_update",
     events: Event = "activity",
     chats: AssistantReply = "chat",
+    inboxes: Inbox = "inbox",
 }
 
 pub(crate) fn write_row(row: &impl Serialize) -> DomainResult<Vec<u8>> {

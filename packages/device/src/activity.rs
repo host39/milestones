@@ -3,7 +3,7 @@ use milestones_core::{
 };
 use uuid::Uuid;
 
-use crate::rows::Event;
+use crate::rows::{Concerned, Event};
 use crate::store::{Data, page};
 
 const DELETED: &str = "deletedAt";
@@ -37,6 +37,16 @@ const FIELDS: [&str; 22] = [
 impl Data {
     /// Adds the revision that `record` now has to its history.
     pub fn log(&mut self, record: &Record, actor: Uuid, fields: &[&'static str]) {
+        self.log_concerning(record, actor, fields, Concerned::default());
+    }
+
+    pub fn log_concerning(
+        &mut self,
+        record: &Record,
+        actor: Uuid,
+        fields: &[&'static str],
+        concerned: Concerned,
+    ) {
         self.events.set(
             Uuid::now_v7(),
             Event {
@@ -46,6 +56,7 @@ impl Data {
                 at: record.updated_at(),
                 source: None,
                 fields: fields.iter().map(|&field| field.to_owned()).collect(),
+                concerned,
             },
         );
     }

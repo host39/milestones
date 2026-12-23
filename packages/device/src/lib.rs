@@ -14,6 +14,7 @@ mod fields;
 mod filter;
 mod goals;
 mod labels;
+mod notifications;
 mod outside;
 mod projects;
 pub mod rows;
@@ -37,7 +38,7 @@ use milestones_middleware::People;
 use milestones_planning::Planning;
 use milestones_planning::attachments::Attachments;
 
-use crate::outside::{NoNotifications, NoTaskies, ServerRemoves};
+use crate::outside::{NoTaskies, ServerRemoves};
 pub use crate::store::{Change, Store};
 
 /// The services behind the planning routes, over the records of `store`.
@@ -68,7 +69,7 @@ pub fn planning(store: &Store, people: People) -> Planning {
         fields,
         goals,
         labels,
-        notifications: Arc::new(NoNotifications),
+        notifications: store.clone(),
         people,
         projects,
         search: Arc::new(SearchService::new(store.clone())),

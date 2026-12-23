@@ -935,7 +935,7 @@ CREATE TABLE sealed_records (
   id       uuid   NOT NULL,
   file_id  uuid   REFERENCES sealed_files (id),
   kind     text   NOT NULL CHECK (kind IN ('goal', 'project', 'work', 'field', 'view', 'label', 'label_assignment',
-    'dependency', 'attachment', 'comment', 'status_update', 'activity', 'chat')),
+    'dependency', 'attachment', 'comment', 'status_update', 'activity', 'chat', 'inbox')),
   kid      text   CHECK (char_length(kid) = 22),
   sealed   text   CHECK (sealed ~ '^[A-Za-z0-9_-]+$'),
   PRIMARY KEY (space_id, kind, id),
