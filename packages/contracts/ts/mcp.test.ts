@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mcpActionSchema, mcpSettingsSchema } from "@milestones/contracts";
+import { mcpActionSchema, mcpSettingsSchema, mcpUndoSchema } from "@milestones/contracts";
 
 const id = "018d0000-0000-7000-8000-000000000001";
 
@@ -22,7 +22,10 @@ test("a change may lack a record", () => {
     tool: "create_goal",
     outcome: "failed",
     occurredAt: "2027-01-01T00:00:00.123456Z",
+    canUndo: false,
+    undoneAt: null,
   };
   assert.ok(mcpActionSchema.safeParse(action).success);
   assert.ok(!mcpActionSchema.safeParse({ ...action, outcome: "undone" }).success);
+  assert.ok(mcpUndoSchema.safeParse({ skipped: 0 }).success);
 });

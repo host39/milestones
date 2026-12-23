@@ -16,3 +16,4 @@ To add a new ADR:
 - [004 - Contracts and Type Sharing](./004-contracts-and-type-sharing.md)
 - [005 - Authentication With rsauth](./005-authentication-with-rsauth.md)
 - [006 - End-to-End Encryption](./006-end-to-end-encryption.md)
+- [007 - AI Apps and Taskies for Encrypted Accounts](./007-ai-apps-and-taskies-for-encrypted-accounts.md)

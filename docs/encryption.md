@@ -23,7 +23,7 @@ The server also delivers the app. Whoever controls it could deliver a changed on
 | Feature | Why |
 | --- | --- |
 | Server backups | The server cannot read the data. Turn encryption off to download one. A copy of the database still holds the sealed records. |
-| Connected AI apps (MCP) | They read through the server. |
+| Hosted AI apps (MCP) | They read through the server. AI apps on your computer work with [`milestones-mcp`](./mcp.md#ai-clients-on-your-computer). |
 | Notifications | The server cannot see who is mentioned. |
 | The link with Taskies on the server | Both apps would need the same key. |
 | The Android app | It cannot unlock data yet. Use the browser. |

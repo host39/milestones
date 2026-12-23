@@ -1,10 +1,12 @@
 use async_trait::async_trait;
 use milestones_core::domains::taskies::{
-    Accepted, Fields, Kind, MAX_PULL, PairedLabel, PairedTaskCreate, PullPage, PullRecord,
-    RecurrenceSummary, ReferencePush, SyncPage, TaskiesDetails, TaskiesRepository, TimeEntry,
-    TimeImport, cursor,
+    Accepted, Fields, Kind, LinkedTask, MAX_PULL, PairedLabel, PairedTaskCreate, PullPage,
+    PullRecord, RecurrenceSummary, ReferencePush, SyncPage, TaskiesDetails, TaskiesRepository,
+    TimeEntry, TimeImport, cursor,
 };
-use milestones_core::{AppLink, AppLinks, DomainError, DomainResult, Priority};
+use milestones_core::{
+    AppLink, AppLinks, DomainError, DomainResult, PaginatedResult, PaginationOptions, Priority,
+};
 use sqlx::types::Json;
 use sqlx::{Executor, PgPool, Postgres};
 use uuid::Uuid;
@@ -40,6 +42,29 @@ struct Row {
     label_links: Json<Vec<[String; 3]>>,
     links: Json<Vec<[String; 3]>>,
 }
+
+#[derive(sqlx::FromRow)]
+struct LinkedRow {
+    task: Uuid,
+    parent: Option<Uuid>,
+    title: String,
+    revision: i64,
+    server: String,
+    remote: String,
+    accepted_at: Option<i64>,
+}
+
+const LINKED: &str = "SELECT w.id AS task, w.parent_id AS parent, w.title, r.revision, l.server,
+         l.remote_id AS remote, l.taskies_sync_at AS accepted_at
+     FROM work_links l
+     JOIN work_items w ON w.owner_id = l.owner_id AND w.id = l.work_id
+     JOIN records r ON r.owner_id = w.owner_id AND r.id = w.id AND r.kind = w.kind
+     WHERE l.owner_id = $1 AND l.project_id = $2 AND l.app = 'taskies' AND r.deleted_at IS NULL
+     ORDER BY w.id, l.position LIMIT $3 OFFSET $4";
+
+const LINKED_COUNT: &str = "SELECT count(*) FROM work_links l
+     JOIN records r ON r.owner_id = l.owner_id AND r.id = l.work_id AND r.kind = l.kind
+     WHERE l.owner_id = $1 AND l.project_id = $2 AND l.app = 'taskies' AND r.deleted_at IS NULL";
 
 fn invalid() -> DomainError {
     DomainError::internal("database.taskies.record.invalid", "Invalid planning record")
@@ -135,6 +160,53 @@ fn create_failed(_: sqlx::Error) -> DomainError {
 
 #[async_trait]
 impl TaskiesDetails for PgTaskiesPull {
+    async fn linked(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<LinkedTask>> {
+        let failed = |_| {
+            DomainError::internal(
+                "database.taskies.linked.failed",
+                "Taskies link storage unavailable",
+            )
+        };
+        let (total, rows) = tokio::try_join!(
+            sqlx::query_scalar::<_, i64>(LINKED_COUNT)
+                .bind(owner)
+                .bind(project)
+                .fetch_one(&self.pool),
+            sqlx::query_as::<_, LinkedRow>(LINKED)
+                .bind(owner)
+                .bind(project)
+                .bind(i64::from(page.limit))
+                .bind(i64::from(page.offset))
+                .fetch_all(&self.pool),
+        )
+        .map_err(failed)?;
+        let items = rows.into_iter().map(|row| {
+            let accepted_at = row.accepted_at.map(jiff::Timestamp::from_microsecond);
+            Ok(LinkedTask {
+                task: row.task,
+                parent: row.parent,
+                title: row.title,
+                revision: row.revision,
+                server: row.server,
+                remote: row.remote,
+                accepted_at: accepted_at.transpose().map_err(|error| {
+                    DomainError::internal("database.taskies.last_change.invalid", error)
+                })?,
+            })
+        });
+        Ok(PaginatedResult {
+            items: items.collect::<DomainResult<_>>()?,
+            total: u64::try_from(total).map_err(|error| {
+                DomainError::internal("database.taskies.linked.count.invalid", error)
+            })?,
+        })
+    }
+
     async fn time_links(
         &self,
         owner: Uuid,

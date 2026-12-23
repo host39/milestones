@@ -38,7 +38,7 @@ impl KeyCheck {
 
 /// What a device remembers between starts, so that the server cannot serve an older state of the
 /// account. Nothing in it is secret.
-#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Seen {
     /// The highest epoch of the vault.
@@ -51,7 +51,7 @@ pub struct Seen {
 
 /// The highest revision of the trust, and the sharing key it is of. Turning encryption off and on
 /// starts over with another one.
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct SeenSharing {
     key: String,
     revision: i64,

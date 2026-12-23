@@ -1,18 +1,23 @@
 //! An account's MCP settings and its log of changes made over MCP.
 
 use axum::Json;
-use axum::extract::{Query, State, rejection::QueryRejection};
+use axum::extract::{Path, Query, State, rejection::QueryRejection};
 use axum::middleware::from_fn;
+use jiff::Timestamp;
 use milestones_contracts::{
     DetailsResponse, ErrorResponse, ListResponse, McpActionDto, McpOutcomeDto, McpSettingsDto,
+    McpUndoDto,
 };
 use milestones_core::DomainError;
 use milestones_core::domains::mcp::{McpAction, McpOutcome, McpSettings};
 use milestones_middleware::{Caller, HttpError, JsonBody};
+use milestones_tools::rpc::explain;
+use milestones_tools::{CallError, Toolbox};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
+use crate::routes::mcp;
 use milestones_planning::check_expected_owner;
 use milestones_planning::input::{Page, record_id};
 
@@ -20,6 +25,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(get, put))
         .routes(routes!(actions))
+        .routes(routes!(undo))
         .route_layer(from_fn(check_expected_owner))
 }
 
@@ -45,6 +51,8 @@ fn action(action: McpAction) -> McpActionDto {
             McpOutcome::Failed => McpOutcomeDto::Failed,
         },
         occurred_at: action.occurred_at.to_string(),
+        can_undo: action.can_undo,
+        undone_at: action.undone_at.map(|at| at.to_string()),
     }
 }
 
@@ -131,5 +139,53 @@ async fn actions(
     Ok(Json(ListResponse {
         total: found.total,
         items: found.items.into_iter().map(action).collect(),
+    }))
+}
+
+/// Take back a change that an AI client made. This also works while MCP is off.
+#[utoipa::path(
+    post, path = "/api/v1/mcp/actions/{id}/undo", tag = "mcp", operation_id = "undoMcpAction",
+    security(("bearerAuth" = [])), params(("id" = String, Path, format = "uuid")),
+    responses(
+        (status = 200, description = "The change was taken back", body = DetailsResponse<McpUndoDto>),
+        (status = 400, description = "Invalid ID", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 403, description = "Account pending approval", body = ErrorResponse),
+        (status = 404, description = "The record no longer exists", body = ErrorResponse),
+        (status = 412, description = "The record changed since, or the signed-in account changed", body = ErrorResponse),
+        (status = 422, description = "The change cannot be undone, or already was", body = ErrorResponse),
+        (status = 500, description = "Server error", body = ErrorResponse)
+    )
+)]
+async fn undo(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> Result<Json<DetailsResponse<McpUndoDto>>, HttpError> {
+    let id = record_id("id", &id)?;
+    let mcp = &state.mcp;
+    let grant = mcp.access.own_grant(caller.user_id).await?;
+    let account = mcp::Caller {
+        mcp,
+        owner: caller.user_id,
+        token: None,
+        writable: true,
+    };
+    let toolbox = Toolbox {
+        services: &mcp.services,
+        owner: caller.user_id,
+        grant: &grant,
+        writable: true,
+        now: Timestamp::now(),
+        log: &account,
+    };
+    let undone = toolbox.undo(id).await.map_err(|error| match error {
+        CallError::Domain(error) => error,
+        error => DomainError::business_rule(explain(&error), "CANNOT_UNDO"),
+    })?;
+    Ok(Json(DetailsResponse {
+        data: McpUndoDto {
+            skipped: undone.skipped,
+        },
     }))
 }

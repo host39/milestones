@@ -1,5 +1,5 @@
 use jiff::civil::Date;
-use milestones_core::{Priority, ProjectStatus, TaskStatus, ViewLayout};
+use milestones_core::{LinkApp, Priority, ProjectStatus, TaskStatus, ViewLayout};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
@@ -60,6 +60,14 @@ choices!(
     }
 );
 
+choices!(
+    App = LinkApp {
+        Taskies,
+        Habits,
+        Milestones
+    }
+);
+
 /// Keep null apart from an omitted key, so a client can clear a value.
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     input: D,
@@ -114,6 +122,32 @@ arguments! {
         limit: Option<u32>,
         #[schemars(range(max = 10_000))]
         offset: Option<u32>,
+    }
+
+    ChangeRef { change_id: Uuid }
+
+    AttachmentRef { task_id: Uuid, attachment_id: Uuid }
+
+    AddAttachment {
+        task_id: Uuid,
+        file_name: String,
+        /// Such as text/markdown or image/png.
+        media_type: Option<String>,
+        /// The content of a text file. Give either text or base64.
+        text: Option<String>,
+        /// The content of any other file.
+        base64: Option<String>,
+    }
+
+    LinkTask {
+        task_id: Uuid,
+        /// The revision last read. The call fails when the task has changed since.
+        revision: i64,
+        app: App,
+        /// The HTTPS address of the other server, without a trailing slash.
+        server: String,
+        /// The ID of the record there.
+        id: String,
     }
 
     ProjectRef { project_id: Uuid }

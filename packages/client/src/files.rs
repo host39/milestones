@@ -105,6 +105,20 @@ impl<S: Server> Engine<S> {
         bytes: &[u8],
     ) -> Result<Reply, Fault> {
         let (target, scope, _) = read_path(path)?;
+        let item = self
+            .add_file(target, scope, name, media_type, bytes)
+            .await?;
+        Ok(Reply::read(created(scope, &item).into_response()).await)
+    }
+
+    async fn add_file(
+        &self,
+        target: Shared,
+        scope: AttachmentScope,
+        name: &str,
+        media_type: &str,
+        bytes: &[u8],
+    ) -> Result<Attachment, Fault> {
         if validate_name(name).is_err() {
             return Err(DomainError::validation("Enter a file name without a path.")
                 .with_field("fileName")
@@ -132,19 +146,34 @@ impl<S: Server> Engine<S> {
             media_type: media_type.to_owned(),
             byte_size: bytes.len() as u64,
         };
-        let item = self
-            .commit(&mut state, async || {
-                let now = Timestamp::now();
-                let at = Timestamp::from_microsecond(now.as_microsecond()).unwrap_or(now);
-                let record = Record::new(access.owner, Some(id), at)?;
-                let item =
-                    Attachment::restore_stored(record, scope.target(), fields.clone(), file)?;
-                self.store.add_file_key(file, key.clone());
-                self.store.create(access.owner, scope, &item).await?;
-                Ok(item)
-            })
-            .await?;
-        Ok(Reply::read(created(scope, &item).into_response()).await)
+        self.commit(&mut state, async || {
+            let now = Timestamp::now();
+            let at = Timestamp::from_microsecond(now.as_microsecond()).unwrap_or(now);
+            let record = Record::new(access.owner, Some(id), at)?;
+            let item = Attachment::restore_stored(record, scope.target(), fields.clone(), file)?;
+            self.store.add_file_key(file, key.clone());
+            self.store.create(access.owner, scope, &item).await?;
+            Ok(item)
+        })
+        .await
+    }
+
+    /// Encrypts a file and attaches it to a task.
+    pub async fn attach_to_task(
+        &self,
+        work: WorkScope,
+        name: &str,
+        media_type: &str,
+        bytes: &[u8],
+    ) -> Result<Attachment, Fault> {
+        let target = Shared::Project(work.parent.project_id());
+        self.add_file(target, work.into(), name, media_type, bytes)
+            .await
+    }
+
+    /// Downloads and decrypts the file of an attachment.
+    pub async fn read_attachment(&self, item: &Attachment) -> Result<Vec<u8>, Fault> {
+        self.read_file(item.record().id(), item.file_id()).await
     }
 
     /// Downloads and decrypts the file behind the route of an attachment.

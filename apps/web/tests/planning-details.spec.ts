@@ -1,4 +1,4 @@
-import type { GoalDto, McpSettingsDto, ProjectDto } from "@milestones/contracts";
+import type { GoalDto, McpActionDto, McpSettingsDto, ProjectDto } from "@milestones/contracts";
 import { expect, type Page } from "@playwright/test";
 import { project, projectUrl, setup, task } from "./fixtures/order";
 import { test } from "./fixtures/test";
@@ -233,13 +233,15 @@ test("controls and disconnects AI apps from Settings", async ({ page }) => {
       expiresAt: "2026-04-25T00:00:00Z",
     },
   ];
-  const action = {
+  const action: McpActionDto = {
     id: "01994860-38b2-7123-8316-78234be12251",
     tokenId: tokens[0].id,
     recordId: null,
     tool: "create_task",
     outcome: "succeeded",
     occurredAt: date,
+    canUndo: true,
+    undoneAt: null,
   };
   await page.route("**/web/api/v1/mcp/settings", (route) => {
     if (route.request().method() === "PUT") settings = route.request().postDataJSON();

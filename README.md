@@ -117,6 +117,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | `apps/dap` | `milestones-dap` + `@milestones/dap` | Tauri 2 shell for Linux, Windows, macOS ([README](./apps/dap/README.md)) |
 | `apps/apk` | `milestones-apk` + `@milestones/apk` | Tauri 2 shell for Android ([README](./apps/apk/README.md)) |
 | `apps/ios` | `milestones-ios` + `@milestones/ios` | Tauri 2 shell for iOS, builds only on macOS ([README](./apps/ios/README.md)) |
+| `apps/mcp` | `milestones-mcp` | MCP server over stdio for AI clients on a person's computer, also for encrypted accounts ([ADR-007](./docs/adr/007-ai-apps-and-taskies-for-encrypted-accounts.md)) |
 | `packages/native` | `milestones-native` | Shared Rust for the Tauri shells; root of their own Cargo workspace ([README](./packages/native/README.md)) |
 | `packages/core` | `milestones-core` | Domain entities, services, ports, shared errors and types |
 | `packages/database` | `milestones-database` | Postgres pool, env, migrations, seed, sqlx repositories |
@@ -126,7 +127,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | `packages/client` | `milestones-client` | An unlocked encrypted account: keys, synchronization, sharing, files, and turning encryption on and off ([ADR-006](./docs/adr/006-end-to-end-encryption.md)) |
 | `packages/device` | `milestones-device` | The records of an unlocked encrypted account in memory, behind the same ports as the database ([ADR-006](./docs/adr/006-end-to-end-encryption.md)) |
 | `packages/wasm` | `milestones-wasm` + `@milestones/wasm` | `packages/client` as WebAssembly, for the web app. `make wasm` builds it |
-| `packages/tools` | `milestones-tools` | MCP tools, resources and prompts on core services |
+| `packages/tools` | `milestones-tools` | MCP protocol, tools, resources and prompts on core services |
 | `packages/contracts` | `milestones-contracts` + `@milestones/contracts` | Shared DTOs: OpenAPI schemas, TypeScript bindings, Zod schemas |
 
 ---

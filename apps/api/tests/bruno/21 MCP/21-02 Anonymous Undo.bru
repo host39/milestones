@@ -1,0 +1,29 @@
+meta {
+  name: 21-02 Anonymous Undo
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/api/v1/mcp/actions/018d0000-0000-7000-8000-000000000001/undo
+  body: none
+  auth: none
+}
+
+headers {
+  X-Request-Id: bruno-anonymous-mcp-undo
+}
+
+assert {
+  res.status: eq 401
+  res.headers["www-authenticate"]: eq Bearer
+  res.headers["cache-control"]: eq private, no-store
+  res.body.code: eq UNAUTHORIZED
+  res.body.requestId: eq bruno-anonymous-mcp-undo
+}
+
+docs {
+  **Endpoint:** POST /api/v1/mcp/actions/{id}/undo
+
+  **This test verifies:** Taking back an MCP change requires authentication.
+}

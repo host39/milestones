@@ -3,7 +3,7 @@
 
 use async_trait::async_trait;
 use jiff::Timestamp;
-use milestones_core::domains::taskies::{RecurrenceSummary, TaskiesDetails, TimeEntry};
+use milestones_core::domains::taskies::{LinkedTask, RecurrenceSummary, TaskiesDetails, TimeEntry};
 use milestones_core::{
     AppLink, ChangeRepository, DomainResult, Notification, NotificationRepository,
     NotificationSettings, PaginatedResult, PaginationOptions,
@@ -67,6 +67,18 @@ pub(crate) struct NoTaskies;
 
 #[async_trait]
 impl TaskiesDetails for NoTaskies {
+    async fn linked(
+        &self,
+        _owner: Uuid,
+        _project: Uuid,
+        _page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<LinkedTask>> {
+        Ok(PaginatedResult {
+            items: Vec::new(),
+            total: 0,
+        })
+    }
+
     async fn time_links(
         &self,
         _owner: Uuid,

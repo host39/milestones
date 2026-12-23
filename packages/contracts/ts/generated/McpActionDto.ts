@@ -8,4 +8,8 @@ export type McpActionDto = { id: string,
 /**
  * The access token that the client used.
  */
-tokenId: string, recordId: string | null, tool: string, outcome: McpOutcomeDto, occurredAt: string, };
+tokenId: string, recordId: string | null, tool: string, outcome: McpOutcomeDto, occurredAt: string, 
+/**
+ * Whether the change can still be taken back. That fails when the record changed since.
+ */
+canUndo: boolean, undoneAt: string | null, };

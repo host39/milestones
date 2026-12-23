@@ -25,6 +25,16 @@ pub enum McpOutcomeDto {
     Failed,
 }
 
+/// What taking back a change did.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpUndoDto {
+    /// Parts that stayed, because their records changed since.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub skipped: usize,
+}
+
 /// A change that an AI client made or tried to make.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -41,4 +51,8 @@ pub struct McpActionDto {
     pub outcome: McpOutcomeDto,
     #[schema(format = DateTime)]
     pub occurred_at: String,
+    /// Whether the change can still be taken back. That fails when the record changed since.
+    pub can_undo: bool,
+    #[schema(required, format = DateTime)]
+    pub undone_at: Option<String>,
 }

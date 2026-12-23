@@ -123,6 +123,14 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
             attachments: attachments
                 .as_ref()
                 .map(|storage| Arc::new(storage.metadata(config.attachment_owner_max_bytes))),
+            files: attachments.as_ref().map(|storage| {
+                Arc::new(routes::mcp::AttachedFiles {
+                    storage: Arc::clone(storage),
+                    metadata: storage.metadata(config.attachment_owner_max_bytes),
+                    max_bytes: config.attachment_max_bytes,
+                }) as Arc<dyn milestones_tools::Files>
+            }),
+            taskies: Arc::new(PgTaskiesPull::new(db.clone())),
             backups: backups
                 .clone()
                 .map(|exporter| Arc::new(exporter) as Arc<dyn milestones_tools::Backups>),

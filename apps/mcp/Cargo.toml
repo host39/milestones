@@ -1,0 +1,48 @@
+[package]
+name = "milestones-mcp"
+description = "The Milestones tools for local AI clients over stdio, also for encrypted accounts."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+dirs = "7.0.0"
+getrandom = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-rustls = { version = "0.27.11", default-features = false, features = ["http1", "tls12"] }
+hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
+jiff = { workspace = true, features = ["serde"] }
+keyring = "4.2.0"
+milestones-client = { workspace = true }
+milestones-contracts = { workspace = true }
+milestones-core = { workspace = true }
+milestones-tools = { workspace = true }
+rpassword = "7.5.5"
+rsauth = { workspace = true, features = ["opaque", "vault", "vault-os"] }
+# `prefer-post-quantum` puts the hybrid key exchange X25519MLKEM768 first.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt", "sync", "time"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+url = "2.5.9"
+uuid = { workspace = true, features = ["serde", "v7"] }
+webpki-roots = "1.0.12"
+zeroize = "1.9.2"
+
+[dev-dependencies]
+axum = { workspace = true, features = ["http1", "tokio"] }
+milestones-api = { path = "../api" }
+milestones-database = { workspace = true }
+rsauth = { workspace = true, features = ["password", "postgres"] }
+sqlx = { workspace = true, features = ["macros", "postgres", "runtime-tokio"] }
+tokio = { workspace = true, features = ["net"] }
+
+[lints]
+workspace = true

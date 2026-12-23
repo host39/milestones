@@ -13,7 +13,9 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use milestones_client::{Call, Engine, Fault, Me, Payload, Reply, Server};
 use milestones_contracts::sealed::SealedRecordDto;
+use milestones_core::domains::mcp::{McpOutcome, McpService};
 use milestones_database::DbPool;
+use milestones_database::repositories::PgMcpRepository;
 use rsauth::vault::{Keys, PublicKey, Slot};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -202,6 +204,26 @@ async fn an_account_is_encrypted_used_and_decrypted_again(pool: DbPool) {
     };
     let content = fill(&client).await;
     let before = answers(&client, &content).await;
+    let access = PgMcpRepository::new(pool.clone());
+    let access = McpService::new(Arc::new(access));
+    let owner = me(&user).id;
+    let change = access.start_action(owner, owner, "update_task", None).await;
+    let undo = Some(json!([{"title": SECRET}]));
+    access
+        .finish_action(
+            owner,
+            change.expect("logged"),
+            None,
+            McpOutcome::Succeeded,
+            undo,
+        )
+        .await
+        .expect("logged");
+    assert!(
+        tables_with(&pool, SECRET)
+            .await
+            .contains(&"public.mcp_actions".to_owned())
+    );
 
     let line = line(&router, &user, false);
     let (first, keys) = start(&line, &user).await;

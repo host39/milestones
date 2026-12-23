@@ -132,12 +132,13 @@ const TABLES: [(&str, &str); 24] = [
 ];
 
 /// What else goes when the records go. The rest follows by cascade.
-const BEFORE_CLEAR: [&str; 6] = [
+const BEFORE_CLEAR: [&str; 7] = [
     "INSERT INTO retired_attachments (owner_id, file_id)
        SELECT owner_id, file_id FROM attachments WHERE owner_id = $1",
     "DELETE FROM search_documents WHERE owner_id = $1",
     "DELETE FROM deleted_work_scope WHERE owner_id = $1",
     "DELETE FROM record_changes WHERE owner_id = $1",
+    "UPDATE mcp_actions SET undo = NULL WHERE owner_id = $1 AND undo IS NOT NULL",
     // An archive has the content too.
     "DELETE FROM backup_exports WHERE owner_id = $1",
     "DELETE FROM members WHERE account_id = $1 AND accepted_at IS NULL",

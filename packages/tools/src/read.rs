@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::{CallError, CallResult, Toolbox, args, listing, page, record};
 
 /// More labels than a task shows in the app at once.
-const TASK_LABELS: PaginationOptions = PaginationOptions {
+pub(crate) const TASK_LABELS: PaginationOptions = PaginationOptions {
     limit: 50,
     offset: 0,
 };
@@ -265,6 +265,15 @@ impl Toolbox<'_> {
         };
         let found = attachments.list(self.owner, scope, page).await?;
         let items = found.items.iter().map(record::attachment).collect();
+        Ok(listing(items, page, found.total))
+    }
+
+    pub(crate) async fn list_taskies_links(&self, input: args::ProjectPaged) -> CallResult {
+        self.reach(input.project_id)?;
+        let page = page(input.limit, input.offset)?;
+        let taskies = &self.services.taskies;
+        let found = taskies.linked(self.owner, input.project_id, page).await?;
+        let items = found.items.iter().map(record::linked).collect();
         Ok(listing(items, page, found.total))
     }
 

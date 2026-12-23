@@ -1,21 +1,26 @@
 #[path = "../../database/tests/common/mod.rs"]
 mod common;
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use jiff::Timestamp;
-use milestones_core::domains::mcp::McpGrant;
+use milestones_core::domains::mcp::{McpGrant, McpOutcome};
 use milestones_core::{
-    AttachmentService, BackupProjects, CopyService, DependencyService, DomainResult, Edit,
-    FieldService, FieldType, GoalService, LabelService, NewField, ProjectService, SearchService,
-    ViewService, WorkService,
+    Attachment, AttachmentFields, AttachmentService, BackupProjects, CopyService,
+    DependencyService, DomainResult, Edit, FieldService, FieldType, GoalService, LabelService,
+    NewField, ProjectService, SearchService, ViewService, WorkScope, WorkService,
 };
 use milestones_database::repositories::{
     PgAttachmentRepository, PgDependencyRepository, PgFieldRepository, PgGoalRepository,
-    PgLabelRepository, PgProjectRepository, PgSearchRepository, PgViewRepository, PgWorkRepository,
+    PgLabelRepository, PgProjectRepository, PgSearchRepository, PgTaskiesPull, PgViewRepository,
+    PgWorkRepository,
 };
-use milestones_tools::{Access, BackupState, Backups, CallError, Services, Toolbox};
+use milestones_tools::{
+    Access, BackupState, Backups, CallError, ChangeLog, Claimed, FileContent, Files, NewFile,
+    Services, Step, Toolbox,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -51,7 +56,75 @@ impl Backups for RequestedBackups {
     }
 }
 
+/// Keeps the steps of each change that can be undone.
+#[derive(Default)]
+struct Log(Mutex<HashMap<Uuid, Claimed>>);
+
+#[async_trait]
+impl ChangeLog for Log {
+    async fn start(&self, _: &str, _: Option<Uuid>) -> DomainResult<Uuid> {
+        Ok(Uuid::now_v7())
+    }
+
+    async fn finish(
+        &self,
+        change: Uuid,
+        record: Option<Uuid>,
+        _: McpOutcome,
+        undo: Option<&[Step]>,
+    ) -> DomainResult<()> {
+        if let Some(steps) = undo {
+            let mut log = self.0.lock().expect("log");
+            let steps = steps.to_vec();
+            log.insert(change, Claimed { record, steps });
+        }
+        Ok(())
+    }
+
+    async fn claim(&self, change: Uuid) -> DomainResult<Option<Claimed>> {
+        Ok(self.0.lock().expect("log").get(&change).cloned())
+    }
+
+    async fn release(&self, _: Uuid) -> DomainResult<()> {
+        Ok(())
+    }
+}
+
+struct MemoryFiles {
+    metadata: AttachmentService,
+    contents: Mutex<HashMap<Uuid, Vec<u8>>>,
+}
+
+#[async_trait]
+impl Files for MemoryFiles {
+    async fn read(&self, attachment: &Attachment) -> DomainResult<Vec<u8>> {
+        Ok(self.contents.lock().expect("files")[&attachment.file_id()].clone())
+    }
+
+    async fn add(
+        &self,
+        owner: Uuid,
+        scope: WorkScope,
+        file: NewFile,
+        at: Timestamp,
+    ) -> DomainResult<Attachment> {
+        let fields = AttachmentFields {
+            file_name: file.name,
+            media_type: file.media_type,
+            byte_size: file.bytes.len() as u64,
+        };
+        let item = self
+            .metadata
+            .create(owner, scope, Some(Uuid::now_v7()), at, fields)
+            .await?;
+        let mut contents = self.contents.lock().expect("files");
+        contents.insert(item.file_id(), file.bytes);
+        Ok(item)
+    }
+}
+
 struct Fixture {
+    log: Log,
     owner: Uuid,
     other: Uuid,
     services: Services,
@@ -103,11 +176,19 @@ impl Fixture {
                 pool.clone(),
             )))),
             attachments: Some(Arc::new(AttachmentService::new(Arc::new(
-                PgAttachmentRepository::new(pool),
+                PgAttachmentRepository::new(pool.clone()),
             )))),
+            files: Some(Arc::new(MemoryFiles {
+                metadata: AttachmentService::new(Arc::new(PgAttachmentRepository::new(
+                    pool.clone(),
+                ))),
+                contents: Mutex::default(),
+            })),
+            taskies: Arc::new(PgTaskiesPull::new(pool)),
             backups: Some(Arc::clone(&backups) as Arc<dyn Backups>),
         };
         Ok(Self {
+            log: Log::default(),
             owner,
             other,
             services,
@@ -127,29 +208,45 @@ impl Fixture {
             grant: &self.grant,
             writable: true,
             now: Timestamp::now(),
+            log: &self.log,
         }
     }
 
     async fn call(&self, name: &str, arguments: Value) -> Result<Value, CallError> {
         let toolbox = self.toolbox();
-        toolbox.call(toolbox.find(name)?, arguments).await
+        let answer = toolbox.call(toolbox.find(name)?, arguments).await?;
+        Ok(answer.record)
+    }
+
+    async fn undo(&self, change: &Value) -> Result<Value, CallError> {
+        let id = &change["changeId"];
+        assert!(id.is_string(), "cannot be undone: {change}");
+        self.call("undo_change", json!({"changeId": id})).await
     }
 
     /// Create a project and grant it.
     async fn project(&mut self, title: &str) -> Result<Uuid, CallError> {
         let project = self.call("create_project", json!({"title": title})).await?;
-        let id = id(&project);
+        let id = id_of(&project);
         self.grant.projects.push(id);
         self.grant.projects.sort_unstable();
         Ok(id)
     }
 }
 
-fn id(record: &Value) -> Uuid {
+fn id_of(record: &Value) -> Uuid {
     record["id"]
         .as_str()
         .and_then(|id| id.parse().ok())
         .expect("record ID")
+}
+
+/// The record alone, as a later read has it.
+fn plain(mut record: Value) -> Value {
+    if let Some(record) = record.as_object_mut() {
+        record.remove("changeId");
+    }
+    record
 }
 
 fn titles(page: &Value) -> Vec<&str> {
@@ -267,7 +364,7 @@ async fn plans_a_goal_from_project_to_subtask(pool: PgPool) -> TestResult {
     assert_eq!(titles(&listed), ["Launch"]);
     let read = fixture
         .toolbox()
-        .read_resource(&format!("milestones://goals/{}", id(&goal)))
+        .read_resource(&format!("milestones://goals/{}", id_of(&goal)))
         .await?;
     assert_eq!(read["title"], "Release");
     let unknown = fixture.toolbox().read_resource("milestones://tasks").await;
@@ -328,6 +425,7 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies(pool: PgPool)
     let read = fixture
         .call("get_task", json!({"taskId": first["id"]}))
         .await?;
+    let assigned = plain(assigned);
     assert_eq!(read["labels"], json!([assigned]));
     fixture
         .call(
@@ -351,6 +449,7 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies(pool: PgPool)
     let listed = fixture
         .call("list_dependencies", json!({"projectId": project}))
         .await?;
+    let dependency = plain(dependency);
     assert_eq!(listed["items"], json!([dependency]));
     let warnings = fixture.call("list_schedule_warnings", json!({})).await?;
     assert_eq!(
@@ -650,9 +749,11 @@ async fn moves_tasks_and_copies_projects_within_reach(pool: PgPool) -> TestResul
     let mut fixture = Fixture::new(pool).await?;
     let from = fixture.project("Launch").await?;
     let to = fixture.project("Later").await?;
-    let hidden = id(&fixture
-        .call("create_project", json!({"title": "Hidden"}))
-        .await?);
+    let hidden = id_of(
+        &fixture
+            .call("create_project", json!({"title": "Hidden"}))
+            .await?,
+    );
     let task = fixture
         .call("create_task", json!({"projectId": from, "title": "Write"}))
         .await?;
@@ -676,7 +777,7 @@ async fn moves_tasks_and_copies_projects_within_reach(pool: PgPool) -> TestResul
 
     let copy = json!({"projectId": to, "title": "Again", "includeTasks": true});
     let copied = fixture.call("copy_project", copy.clone()).await?;
-    let copied = id(&copied);
+    let copied = id_of(&copied);
     let place = fixture.grant.projects.binary_search(&copied);
     fixture
         .grant
@@ -758,5 +859,176 @@ async fn offers_only_permitted_tools_and_strict_arguments(pool: PgPool) -> TestR
         .await
         .expect_err("bad filter");
     assert_eq!(error.to_string(), "Choose Todo, In Progress or Done.");
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn takes_changes_back_while_nothing_else_changed(pool: PgPool) -> TestResult {
+    let mut fixture = Fixture::new(pool).await?;
+    let home = fixture.project("Home").await?;
+    let away = fixture.project("Away").await?;
+    // Undoing a creation needs no access to the delete tools.
+    fixture.grant.allow_destructive = false;
+    let task = fixture
+        .call(
+            "create_task",
+            json!({"projectId": home, "title": "Paint", "estimate": 3}),
+        )
+        .await?;
+    let id = task["id"].clone();
+    let read = || fixture.call("get_task", json!({"taskId": id}));
+
+    let edit = json!({
+        "taskId": id, "revision": task["revision"], "title": "Paint it", "estimate": null, "status": "done",
+    });
+    let changed = fixture.call("update_task", edit).await?;
+    let undone = fixture.undo(&changed).await?;
+    assert_eq!(undone["skipped"], 0);
+    let back = read().await?;
+    assert_eq!(
+        (&back["title"], &back["estimate"], &back["status"]),
+        (&json!("Paint"), &task["estimate"], &json!("todo"))
+    );
+
+    let moved = fixture
+        .call(
+            "move_task",
+            json!({"taskId": id, "revision": back["revision"], "projectId": away}),
+        )
+        .await?;
+    fixture.undo(&moved).await?;
+    let back = read().await?;
+    assert_eq!(back["projectId"], json!(home));
+
+    let label = fixture
+        .call(
+            "create_label",
+            json!({"projectId": home, "name": "Docs", "color": [1, 2, 3]}),
+        )
+        .await?;
+    let assigned = fixture
+        .call(
+            "assign_label",
+            json!({"taskId": id, "labelId": label["id"]}),
+        )
+        .await?;
+    let removal = json!({
+        "taskId": id, "assignmentId": assigned["id"], "revision": assigned["revision"],
+    });
+    let removed = fixture.call("unassign_label", removal).await?;
+    fixture.undo(&removed).await?;
+    assert_eq!(read().await?["labels"][0]["labelId"], label["id"]);
+
+    // A later edit wins over the undo.
+    let current = read().await?;
+    let edit =
+        |revision: &Value, title: &str| json!({"taskId": id, "revision": revision, "title": title});
+    let first = fixture
+        .call("update_task", edit(&current["revision"], "First"))
+        .await?;
+    fixture
+        .call("update_task", edit(&first["revision"], "Second"))
+        .await?;
+    fixture.undo(&first).await.expect_err("changed since");
+    assert_eq!(read().await?["title"], "Second");
+
+    let copy = |title: &str| json!({"projectId": home, "title": title, "includeTasks": true});
+    let copied = fixture.call("copy_project", copy("Copy")).await?;
+    fixture.grant.projects.push(id_of(&copied));
+    fixture.grant.projects.sort_unstable();
+    fixture.undo(&copied).await?;
+    let copied = fixture.call("copy_project", copy("Copy")).await?;
+    fixture.grant.projects.push(id_of(&copied));
+    fixture.grant.projects.sort_unstable();
+    let tasks = fixture
+        .call("list_tasks", json!({"projectId": copied["id"]}))
+        .await?;
+    fixture
+        .call(
+            "add_comment",
+            json!({"taskId": tasks["items"][0]["id"], "body": "Mine"}),
+        )
+        .await?;
+    fixture.undo(&copied).await.expect_err("used since");
+
+    // New work in a project or goal keeps it.
+    let created = fixture
+        .call("create_project", json!({"title": "Used"}))
+        .await?;
+    fixture.grant.projects.push(id_of(&created));
+    fixture.grant.projects.sort_unstable();
+    fixture
+        .call(
+            "create_task",
+            json!({"projectId": created["id"], "title": "Work"}),
+        )
+        .await?;
+    fixture.undo(&created).await.expect_err("has a task");
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn reads_and_adds_files_and_links(pool: PgPool) -> TestResult {
+    let mut fixture = Fixture::new(pool).await?;
+    let project = fixture.project("Launch").await?;
+    let task = fixture
+        .call(
+            "create_task",
+            json!({"projectId": project, "title": "Notes"}),
+        )
+        .await?;
+    let id = &task["id"];
+    let add = |name: &str, key: &str, content: &str| {
+        let mut input = json!({"taskId": id, "fileName": name});
+        input[key] = json!(content);
+        fixture.call("add_attachment", input)
+    };
+    let text = add("notes.md", "text", "# Notes").await?;
+    // The bytes decide, not the declared type or the name.
+    let image = add("photo.txt", "base64", "iVBORw0KGgo=").await?;
+    let data = add("data", "base64", "/wA=").await?;
+    for input in [
+        json!({"taskId": id, "fileName": "a"}),
+        json!({"taskId": id, "fileName": "a", "text": "a", "base64": "YQ=="}),
+        json!({"taskId": id, "fileName": "a", "base64": "?"}),
+        json!({"taskId": id, "fileName": "a", "text": "a".repeat(1024 * 1024 + 1)}),
+    ] {
+        let refused = fixture.call("add_attachment", input).await;
+        assert!(matches!(refused, Err(CallError::Arguments(_))));
+    }
+    let toolbox = fixture.toolbox();
+    let mut files = Vec::new();
+    for item in [&text, &image, &data] {
+        let input = json!({"taskId": id, "attachmentId": item["id"]});
+        let answer = toolbox
+            .call(toolbox.find("read_attachment")?, input)
+            .await?;
+        files.extend(answer.file);
+    }
+    assert!(matches!(&files[0], FileContent::Text(text) if text == "# Notes"));
+    assert!(
+        matches!(&files[1], FileContent::Image { media_type, .. } if media_type == "image/png")
+    );
+    assert!(matches!(&files[2], FileContent::Other { bytes, .. } if bytes == &[0xFF, 0]));
+
+    let task = fixture.call("get_task", json!({"taskId": id})).await?;
+    let link = json!({
+        "taskId": id, "revision": task["revision"], "app": "taskies",
+        "server": "https://tasks.example.com", "id": "018d0000-0000-7000-8000-000000000001",
+    });
+    let linked = fixture.call("link_task", link).await?;
+    let listed = fixture
+        .call("list_taskies_links", json!({"projectId": project}))
+        .await?;
+    assert_eq!(listed["items"][0]["taskId"], *id);
+    assert_eq!(listed["items"][0]["server"], "https://tasks.example.com");
+    assert_eq!(listed["items"][0]["lastChangeAt"], Value::Null);
+    fixture.undo(&linked).await?;
+    let listed = fixture
+        .call("list_taskies_links", json!({"projectId": project}))
+        .await?;
+    assert_eq!(listed["items"], json!([]));
     Ok(())
 }

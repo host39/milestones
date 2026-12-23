@@ -103,6 +103,13 @@ export default {
       to: ["milestones-api", "milestones-database", "hyper", "reqwest", "sqlx", "tokio"],
     },
     {
+      name: "mcp-no-server",
+      severity: "error",
+      comment: "apps/mcp runs on a person's computer and reaches the server over HTTP only",
+      from: "milestones-mcp",
+      to: ["milestones-api", "milestones-database", "axum", "sqlx"],
+    },
+    {
       name: "logger-no-database",
       severity: "error",
       comment: "packages/logger must not depend on packages/database",

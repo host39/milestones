@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use jiff::Timestamp;
+use serde_json::Value;
 use uuid::{Uuid, Variant, Version};
 
 use crate::{DomainError, DomainResult, PaginatedResult, PaginationOptions};
@@ -86,6 +87,17 @@ pub struct McpAction {
     pub tool: String,
     pub outcome: McpOutcome,
     pub occurred_at: Timestamp,
+    pub can_undo: bool,
+    pub undone_at: Option<Timestamp>,
+}
+
+/// How to take a change back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct McpUndo {
+    /// The record that the change was about.
+    pub record_id: Option<Uuid>,
+    /// Calls of the tools, which only the tools understand.
+    pub steps: Value,
 }
 
 #[async_trait]
@@ -94,14 +106,26 @@ pub trait McpRepository: Send + Sync {
     /// Returns false, and saves nothing, when a selected project is not a live project of the owner.
     async fn save_settings(&self, owner: Uuid, settings: &McpSettings) -> DomainResult<bool>;
     async fn grant(&self, owner: Uuid) -> DomainResult<Option<McpGrant>>;
+    /// Every live project, for a change by the account itself.
+    async fn own_projects(&self, owner: Uuid) -> DomainResult<Vec<Uuid>>;
     async fn start_action(&self, owner: Uuid, action: &McpAction) -> DomainResult<()>;
+    /// Keeps `undo` only for an account that is not encrypted, because it has content of records.
     async fn finish_action(
         &self,
         owner: Uuid,
         id: Uuid,
         record: Option<Uuid>,
         outcome: McpOutcome,
+        undo: Option<Value>,
     ) -> DomainResult<()>;
+    /// Marks a change as undone, once. With a token, only a change by that token.
+    async fn claim_undo(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+        token: Option<Uuid>,
+    ) -> DomainResult<Option<McpUndo>>;
+    async fn release_undo(&self, owner: Uuid, id: Uuid) -> DomainResult<()>;
     async fn actions(
         &self,
         owner: Uuid,
@@ -134,6 +158,15 @@ impl McpService {
         self.repository.grant(owner).await
     }
 
+    /// What the account itself may do.
+    pub async fn own_grant(&self, owner: Uuid) -> DomainResult<McpGrant> {
+        Ok(McpGrant {
+            projects: self.repository.own_projects(owner).await?,
+            every_project: true,
+            allow_destructive: true,
+        })
+    }
+
     /// Record a change before it runs, so none can happen without a trace.
     pub async fn start_action(
         &self,
@@ -149,6 +182,8 @@ impl McpService {
             tool: tool.to_owned(),
             outcome: McpOutcome::Started,
             occurred_at: Timestamp::now(),
+            can_undo: false,
+            undone_at: None,
         };
         self.repository.start_action(owner, &action).await?;
         Ok(action.id)
@@ -160,10 +195,25 @@ impl McpService {
         id: Uuid,
         record_id: Option<Uuid>,
         outcome: McpOutcome,
+        undo: Option<Value>,
     ) -> DomainResult<()> {
         self.repository
-            .finish_action(owner, id, record_id, outcome)
+            .finish_action(owner, id, record_id, outcome, undo)
             .await
+    }
+
+    pub async fn claim_undo(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+        token: Option<Uuid>,
+    ) -> DomainResult<Option<McpUndo>> {
+        self.repository.claim_undo(owner, id, token).await
+    }
+
+    /// Nothing was undone after all, so it can be tried again.
+    pub async fn release_undo(&self, owner: Uuid, id: Uuid) -> DomainResult<()> {
+        self.repository.release_undo(owner, id).await
     }
 
     pub async fn actions(

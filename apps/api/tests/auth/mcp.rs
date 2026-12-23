@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 use axum::http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, WWW_AUTHENTICATE};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
+use milestones_core::domains::mcp::{McpOutcome, McpService};
 use milestones_database::repositories::PgMcpRepository;
 use milestones_database::{DbPool, operations::migrate};
 use rsauth::opaque::generate_setup;
@@ -14,6 +15,7 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 use crate::resources::Client;
+use crate::sealed::storage;
 use crate::{Reply, app_with_storage, config, data, read, register, request, send, unauthorized};
 
 pub(crate) const MCP: &str = "/mcp";
@@ -446,4 +448,140 @@ async fn mcp_changes_follow_the_settings_and_are_recorded(pool: DbPool) {
             .headers
             .contains_key("retry-after")
     );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_change_is_undone_once_by_its_client_or_by_the_account(pool: DbPool) {
+    migrate::prepare(&pool, true).await.unwrap();
+    let setup = RandomTokens.issue().0;
+    let auth = tokens(&pool, setup.expose(), true).await;
+    let (_folder, files) = storage(&pool).await;
+    let app = app_with_storage(pool.clone(), &auth, Some((files, 1 << 21)), config());
+    let root = register(&app, "root", Some(setup.expose())).await;
+    let user = register(&app, "gardener", None).await;
+    let stranger = Client {
+        router: &app,
+        token: data(&user, "token"),
+    };
+    let root = Client {
+        router: &app,
+        token: data(&root, "token"),
+    };
+    let on =
+        |enabled: bool| json!({"enabled":enabled, "allowDestructive":false, "projectIds":null});
+    settings(&root, on(true)).await;
+    let mut clients = Vec::new();
+    for name in ["Planner", "Other"] {
+        let issued = root
+            .write(
+                "POST",
+                "/api/auth/tokens",
+                None,
+                json!({"name":name, "scopes":["read", "write"], "expiresInDays":1}),
+            )
+            .await;
+        clients.push(data(&issued.body, "token").to_owned());
+    }
+    let project = project(&root, "Launch").await;
+    let rename = async |title: &str| {
+        let current = call(
+            &app,
+            &clients[0],
+            "get_project",
+            json!({"projectId":project}),
+        )
+        .await
+        .unwrap();
+        let edit = json!({"projectId":project, "revision":current["revision"], "title":title});
+        let changed = call(&app, &clients[0], "update_project", edit).await;
+        changed.unwrap()["changeId"].as_str().unwrap().to_owned()
+    };
+    let title = async || {
+        let project = read(
+            &app,
+            &format!("/api/v1/projects/{project}"),
+            Some(root.token),
+        )
+        .await;
+        project.body["data"]["title"].clone()
+    };
+
+    let task = json!({"projectId":project, "title":"Notes"});
+    let task = call(&app, &clients[0], "create_task", task).await.unwrap();
+    let text = "a\n".repeat(512 * 1024);
+    let file = json!({"taskId":task["id"], "fileName":"notes.txt", "text":text});
+    let file = call(&app, &clients[0], "add_attachment", file)
+        .await
+        .unwrap();
+    let wanted = json!({"name":"read_attachment", "arguments":{"taskId":task["id"], "attachmentId":file["id"]}});
+    let found = rpc(
+        &app,
+        Some(&clients[0]),
+        MCP,
+        message("tools/call", wanted),
+        &[],
+    )
+    .await;
+    assert_eq!(found.body["result"]["content"][1]["text"], text);
+
+    let first = json!({"changeId": rename("First").await});
+    let refused = "This change cannot be undone, or it already was.";
+    let foreign = call(&app, &clients[1], "undo_change", first.clone()).await;
+    assert_eq!(foreign.unwrap_err(), refused);
+    call(&app, &clients[0], "undo_change", first.clone())
+        .await
+        .unwrap();
+    assert_eq!(title().await, "Launch");
+    let again = call(&app, &clients[0], "undo_change", first).await;
+    assert_eq!(again.unwrap_err(), refused);
+
+    let second = rename("Second").await;
+    settings(&root, on(false)).await;
+    let path = format!("/api/v1/mcp/actions/{second}/undo");
+    let foreign = stranger.write("POST", &path, None, json!({})).await;
+    assert_eq!(foreign.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let undone = root.write("POST", &path, None, json!({})).await;
+    assert_eq!(undone.status, StatusCode::OK, "{}", undone.body);
+    assert_eq!(undone.body["data"], json!({"skipped":0}));
+    assert_eq!(title().await, "Launch");
+    let again = root.write("POST", &path, None, json!({})).await;
+    assert_eq!(again.body["code"], "CANNOT_UNDO");
+
+    // A change that failed to undo can be tried again.
+    settings(&root, on(true)).await;
+    let third = rename("Third").await;
+    rename("Fourth").await;
+    let path = format!("/api/v1/mcp/actions/{third}/undo");
+    for _ in 0..2 {
+        let stale = root.write("POST", &path, None, json!({})).await;
+        assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED);
+    }
+    let log = read(&app, "/api/v1/mcp/actions?limit=50", Some(root.token)).await;
+    let entry = |id: &str| {
+        let items = log.body["items"].as_array().unwrap();
+        items.iter().find(|entry| entry["id"] == id).unwrap()
+    };
+    assert_eq!(entry(&second)["canUndo"], false);
+    assert!(entry(&second)["undoneAt"].is_string());
+    assert_eq!(entry(&third)["canUndo"], true);
+
+    // The log of an encrypted account gets no earlier content.
+    let owner: Uuid = sqlx::query_scalar(
+        "INSERT INTO sealed_accounts (owner_id) SELECT owner_id FROM records LIMIT 1
+         RETURNING owner_id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let access = McpService::new(std::sync::Arc::new(PgMcpRepository::new(pool.clone())));
+    let id = access
+        .start_action(owner, Uuid::now_v7(), "update_task", None)
+        .await
+        .unwrap();
+    access
+        .finish_action(owner, id, None, McpOutcome::Succeeded, Some(json!([])))
+        .await
+        .unwrap();
+    assert_eq!(access.claim_undo(owner, id, None).await.unwrap(), None);
 }
