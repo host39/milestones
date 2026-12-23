@@ -88,6 +88,7 @@ kinds! {
     StatusUpdate = "status_update",
     Activity = "activity",
     Chat = "chat",
+    Inbox = "inbox",
 }
 
 impl fmt::Display for RecordKind {
@@ -111,7 +112,7 @@ impl RecordKind {
             Self::Goal | Self::Project => change == Action::Update,
             // Deleting a task deletes its dependencies.
             Self::Dependency => change == Action::Delete,
-            Self::Field | Self::View | Self::Label | Self::Chat => false,
+            Self::Field | Self::View | Self::Label | Self::Chat | Self::Inbox => false,
         }
     }
 }

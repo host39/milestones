@@ -65,13 +65,23 @@ A shared goal or project gets a space and an RSAuth group ([ADR-024 of RSAuth](h
 | Attachments | sealed on the device; the server stores bytes and enforces the size limits |
 | Assistant | the device builds the context and sends it with the question; the answer is stored sealed |
 | Sharing | with a key for each shared goal or project |
-| Notifications | none, because the server cannot read who is mentioned |
+| Notifications | on the device, from the records that it reads |
 | MCP | off on the server; a program on the person's computer has the same tools ([ADR-007](./007-ai-apps-and-taskies-for-encrypted-accounts.md)) |
 | Taskies link on the server | off; both apps would need the same key |
 | Backups by the server | off; the server cannot read the records |
 | Android app | on the device, for what the app shows. Security keys, changes to the encryption and sharing need the browser |
 
 Questions sent to the assistant are read by the AI provider the owner configured. The settings page says so. [End-to-End Encryption](../encryption.md) is the guide for people who use it.
+
+### Notifications
+
+The device that assigns, mentions or comments writes into the sealed record whom that concerns. Later the records no longer tell, because a text has changed or someone has left. Every device of the people it concerns finds the notifications of the last 90 days there, so all of them show the same ones.
+
+Being told something uploads nothing. Otherwise the server would see who was mentioned by who answers a change with one of their own. A sealed `inbox` record in the account's own space has what was read and which notifications the account wants from when on. It changes only when the person reads or chooses something.
+
+A member with a changed app can name people whom a change does not concern, just as they can write in the name of another member.
+
+Rejected: a notification as a record of its own, which shows the server when somebody is told something, and two devices would both create it.
 
 ### Turning On, Turning Off, Replacing the Key
 

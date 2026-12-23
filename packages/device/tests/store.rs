@@ -11,6 +11,7 @@ use axum::http::header::{CONTENT_TYPE, ETAG, IF_MATCH};
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use jiff::{Timestamp, ToSpan};
+use milestones_device::rows::{Comment, Concerned};
 use milestones_device::{Store, planning};
 use milestones_middleware::{Caller, Directory, HttpError, People, Person};
 use serde_json::{Value, json};
@@ -272,6 +273,59 @@ async fn catching_up_adds_cycles_and_one_progress_sample_a_day() {
         history.body["data"][0]["progress"],
         json!({"done": 0, "total": 0})
     );
+}
+
+#[tokio::test]
+async fn being_told_something_leaves_nothing_to_upload() {
+    let device = Device::new();
+    let project = device.project().await;
+    let task = device
+        .add(
+            Some(&project),
+            &format!("{project}/tasks"),
+            json!({"title": "Plant beans"}),
+        )
+        .await;
+    device.store.confirm();
+    let now = Timestamp::now();
+    for (at, author) in [
+        (now, Uuid::from_u128(8)),
+        (now, OWNER),
+        (now - (24 * 91).hours(), Uuid::from_u128(8)),
+    ] {
+        let comment = Comment {
+            id: Uuid::now_v7(),
+            task: task.id().parse().expect("task ID"),
+            author,
+            body: "@gardener, now?".to_owned(),
+            created_at: at,
+            concerned: Concerned {
+                assigned: Vec::new(),
+                mentioned: vec![OWNER],
+            },
+        };
+        let content = serde_json::to_vec(&comment).expect("JSON");
+        let row = ("comment", comment.id, Some(content.as_slice()));
+        device.store.load([row]).expect("load");
+    }
+
+    let inbox = "/api/v1/notifications";
+    let unread = format!("{inbox}?unread=true");
+    let found = device.get(&unread).await;
+    assert_eq!(found.body["total"], 1, "{}", found.body);
+    assert_eq!(found.body["items"][0]["kind"], "mentioned");
+    assert!(device.store.changed().is_empty());
+
+    let read = format!("{inbox}/read");
+    for _ in 0..2 {
+        let reply = device.send("POST", &read, None, Value::Null).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT);
+        let changed = device.store.changed();
+        let changed: Vec<_> = changed.iter().map(|row| (row.kind, row.id)).collect();
+        assert_eq!(changed, [("inbox", OWNER)]);
+    }
+    assert_eq!(device.get(&unread).await.body["total"], 0);
+    assert_eq!(device.get(inbox).await.body["total"], 1);
 }
 
 #[tokio::test]

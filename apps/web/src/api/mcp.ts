@@ -4,6 +4,7 @@ import {
   type McpSettingsDto,
   mcpActionSchema,
   mcpSettingsSchema,
+  mcpUndoSchema,
 } from "@milestones/contracts";
 import { accessTokenListBodySchema, authRoutes } from "@rsauth/contracts";
 import { ApiError } from "@web/api/errors";
@@ -11,6 +12,7 @@ import { decode, planningResponse } from "@web/api/planning";
 
 const path = "/v1/mcp/settings";
 const settingsDetails = detailsResponseSchema(mcpSettingsSchema);
+const undone = detailsResponseSchema(mcpUndoSchema);
 const actionList = listResponseSchema(mcpActionSchema);
 
 export async function readMcpSettings(owner: string, signal: AbortSignal) {
@@ -35,6 +37,13 @@ export async function listMcpActions(
   const query = new URLSearchParams({ limit: String(page.limit), offset: String(page.offset) });
   const response = await planningResponse(`/v1/mcp/actions?${query}`, { owner, signal });
   return decode(response, actionList);
+}
+
+/** Takes back what an AI app changed. The server refuses it when the record changed since. */
+export async function undoMcpAction(owner: string, id: string, signal: AbortSignal) {
+  const undoPath = `/v1/mcp/actions/${encodeURIComponent(id)}/undo`;
+  const response = await planningResponse(undoPath, { method: "POST", owner, signal }, 200);
+  return (await decode(response, undone)).data;
 }
 
 /** Undefined while the server does not offer access tokens. */

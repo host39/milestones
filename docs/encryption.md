@@ -14,7 +14,7 @@ Resetting a forgotten sign-in password does not unlock the data. Unlock with ano
 
 ## What the Server Still Sees
 
-Your name and username, how many records of which kind you have, their sizes, when they change, and who you share with. Questions to the assistant pass through the server to the AI provider, and both can read them with the summary that is sent along.
+Your name and username, how many records of which kind you have, their sizes, when they change, and who you share with. One of these records remembers which notifications you read, so the server sees when you read them, but not when you are told something or what it is about. Questions to the assistant pass through the server to the AI provider, and both can read them with the summary that is sent along.
 
 The server also delivers the app. Whoever controls it could deliver a changed one, so encryption protects against a stolen database, disk or backup and a curious operator, not against an operator who attacks you.
 
@@ -24,7 +24,6 @@ The server also delivers the app. Whoever controls it could deliver a changed on
 | --- | --- |
 | Server backups | The server cannot read the data. Turn encryption off to download one. A copy of the database still holds the sealed records. |
 | Hosted AI apps (MCP) | They read through the server. AI apps on your computer work with [`milestones-mcp`](./mcp.md#ai-clients-on-your-computer). |
-| Notifications | The server cannot see who is mentioned. |
 | The link with Taskies on the server | Both apps would need the same key. |
 | Sharing with people who don’t use encryption | They have no key. |
 
@@ -33,6 +32,7 @@ The server also delivers the app. Whoever controls it could deliver a changed on
 Both people need encryption. The app shows a code for the other person’s key. Compare it over a call or in person: a matching code proves that the server did not swap the key. The project then has a key of its own, which only its members have. Removing someone replaces that key, but they may have kept what they already read.
 
 - Everybody in the project sees all of the owner’s labels.
+- You are told about assignments, mentions and comments like in other projects, once the app is open and unlocked. Turning encryption on starts with all of them on.
 - Viewers and editors are limited by the server. It cannot see what an editor writes, so someone with a changed app could rename the project or write in another member’s name.
 
 ## Devices

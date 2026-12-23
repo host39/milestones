@@ -233,21 +233,32 @@ test("controls and disconnects AI apps from Settings", async ({ page }) => {
       expiresAt: "2026-04-25T00:00:00Z",
     },
   ];
-  const action: McpActionDto = {
-    id: "01994860-38b2-7123-8316-78234be12251",
+  const actions: McpActionDto[] = ["create_task", "update_tasks"].map((tool, index) => ({
+    id: `01994860-38b2-7123-8316-78234be1225${index + 1}`,
     tokenId: tokens[0].id,
     recordId: null,
-    tool: "create_task",
+    tool,
     outcome: "succeeded",
     occurredAt: date,
     canUndo: true,
     undoneAt: null,
-  };
+  }));
   await page.route("**/web/api/v1/mcp/settings", (route) => {
     if (route.request().method() === "PUT") settings = route.request().postDataJSON();
     return route.fulfill({ json: { data: settings } });
   });
-  await page.route("**/web/api/v1/mcp/actions?*", (route) => route.fulfill(list([action])));
+  await page.route("**/web/api/v1/mcp/actions?*", (route) => route.fulfill(list(actions)));
+  await page.route("**/web/api/v1/mcp/actions/*/undo", (route) => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().headers()["x-milestones-csrf"]).toBe("1");
+    if (route.request().url().includes(actions[0].id))
+      return route.fulfill({
+        status: 412,
+        json: { error: "The record changed.", code: "PRECONDITION_FAILED" },
+      });
+    actions[1] = { ...actions[1], canUndo: false, undoneAt: date };
+    return route.fulfill({ json: { data: { skipped: 1 } } });
+  });
   await page.route("**/web/api/auth/tokens", (route) => route.fulfill(list(tokens)));
   await page.route(`**/web/api/auth/tokens/${tokens[0].id}`, (route) => {
     expect(route.request().method()).toBe("DELETE");
@@ -267,7 +278,13 @@ test("controls and disconnects AI apps from Settings", async ({ page }) => {
   await dialog.getByRole("button", { name: "Save Access" }).click();
   await expect(dialog.getByText("http://127.0.0.1:4000/mcp")).toBeVisible();
   expect(settings).toEqual({ enabled: true, allowDestructive: false, projectIds: [project.id] });
-  await expect(dialog.getByText("create_task")).toBeVisible();
+  await dialog.getByRole("button", { name: /^Undo create_task/ }).click();
+  await expect(dialog.getByRole("alert")).toContainText("changed again since");
+  await dialog.getByRole("button", { name: /^Undo update_tasks/ }).click();
+  await expect(dialog.getByText("Undone")).toBeVisible();
+  await expect(dialog.getByRole("alert")).toBeHidden();
+  await expect(dialog.getByText("1 task was changed again since")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /^Undo/ })).toHaveCount(1);
   await dialog.getByRole("button", { name: "Disconnect Planner (MCP)" }).click();
   await expect(dialog.getByText("No connected apps")).toBeVisible();
 });

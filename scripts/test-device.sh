@@ -4,11 +4,11 @@
 # Run it with DATABASE_URL set, like the database tests.
 set -euo pipefail
 
-# Not on a device: the server's own routes, notifications, and tests that read or write tables
-# directly. `encrypted::` and `sealed::` test encryption itself.
+# Not on a device: the server's own routes, and tests that read or write tables directly.
+# `encrypted::` and `sealed::` test encryption itself.
 skip=(
   administrator_reset signs_in_and_revokes rejects_malformed_requests
-  attachments:: backups:: browser:: encrypted:: jobs:: mcp:: notifications:: oauth:: providers::
+  attachments:: backups:: browser:: encrypted:: jobs:: mcp:: oauth:: providers::
   sealed:: stream::
   changes::changes_only_expose_the_callers_committed_edits
   fields::scheduled_cycles_are_scoped_and_idempotent

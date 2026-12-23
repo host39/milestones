@@ -141,7 +141,7 @@ impl Data {
                 let Event { record, .. } = self.events.get(id)?;
                 Self::one(self.home_of_record(*record))
             }
-            "chat" => self
+            "chat" | "inbox" => self
                 .spaces
                 .iter()
                 .find(|space| space.target.is_none())

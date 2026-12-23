@@ -10,6 +10,9 @@ use uuid::Uuid;
 
 use crate::{DomainResult, PaginatedResult, PaginationOptions};
 
+/// How long an account can look back.
+pub const NOTIFICATION_DAYS: i64 = 90;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NotificationKind {
     /// Someone assigned the account to a task or subtask.
