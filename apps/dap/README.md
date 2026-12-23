@@ -5,6 +5,7 @@ The Tauri 2 app for Linux, Windows, and macOS: the `apps/web` build in a system 
 | Part | Where |
 | --- | --- |
 | Entry point | `src/main.rs`: plugins (single instance), setup, and the commands |
+| Connected server | `src/server.rs` reads its address, `src/hosted.rs` opens its windows (Linux) |
 | Configuration | `tauri.conf.json` (identifier, window, Content Security Policy), permissions in `capabilities/` |
 | Icons | `icons/`, made from `icon.svg` with `pnpm tauri icon icon.svg` (move `icons/android` to `apps/apk/icons` and `icons/ios` to `apps/ios/icons`) |
 
@@ -45,9 +46,25 @@ printf '%s\n' 'https://milestones.example.com' > "$config/server"
 
 The address is an origin with an optional port. Without a saved address, Milestones opens
 the bundled sample workspace. For a connected server, the app uses the hosted Web UI and its
-same-origin RSAuth session. Changing the server requires restarting the app. Use **Reload**
+same-origin RSAuth session. You stay signed in after closing the app. Changing the server requires
+restarting the app. Use **Reload**
 (Ctrl+R) after a connection interruption. Upgrading the package leaves the per-user configuration
 and webview profile in place.
+
+The window stays on your server. It leaves only to sign in with your provider (OpenID Connect or a
+reverse proxy such as Authelia) and until the provider returns. Links to other sites open in your browser,
+and Milestones links that ask for a new tab open in a second window. Downloads go to your
+downloads folder.
+
+## Tested
+
+| Distribution | Packages | What |
+| --- | --- | --- |
+| Ubuntu 22.04 (CI) | `.deb`, AppImage | Install, launcher entry, icons, visible window |
+| Ubuntu 24.04 (X11) | `.deb`, AppImage | Password sign-in over HTTPS, restart, sign-out, starting without the server, reconnecting, second launch |
+| Ubuntu 24.04 (X11) | `.deb` | Upgrade over an older package while signed in, search and forms by keyboard, Table, Board with drag and drop, Roadmap, task details, PNG download, print dialog, provider pages, outside links |
+
+Wayland and a complete sign-in with a real provider are untested.
 
 ## Signing
 

@@ -366,7 +366,11 @@ fn session(reply: &Reply) -> (&str, &str) {
         .expect("cookie")
         .split_once("; ")
         .expect("attributes");
-    assert_eq!(flags, "Path=/; Secure; HttpOnly; SameSite=Lax");
+    // The desktop app forgets a cookie without an age when it closes.
+    assert_eq!(
+        flags,
+        "Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=7776000"
+    );
     let token = pair
         .strip_prefix("__Host-milestones=")
         .expect("host-only cookie");

@@ -41,13 +41,17 @@ pub async fn browser_only_forward(request: Request, next: Next) -> Response {
 #[derive(Clone)]
 pub struct BrowserAuth {
     origin: WebOrigin,
+    /// How long the browser keeps the cookie: the longest a session can live. RSAuth ends it earlier.
+    keep: u64,
     forward: Option<Arc<AuthService>>,
 }
 
 impl BrowserAuth {
     pub fn new(origin: WebOrigin, auth: &RsAuth) -> Self {
+        let max = auth.service().config().session_max().as_secs();
         Self {
             origin,
+            keep: max.unsigned_abs(),
             forward: auth
                 .service()
                 .config()
@@ -235,7 +239,7 @@ async fn dispatch(auth: &BrowserAuth, mut request: Request, next: Next) -> Respo
     let status = response.status();
     match (endpoint, status) {
         (Endpoint::Logout, StatusCode::NO_CONTENT | StatusCode::UNAUTHORIZED) => {
-            response.headers_mut().insert(SET_COOKIE, cookie(None));
+            response.headers_mut().insert(SET_COOKIE, cookie("", 0));
             response
         }
         (Endpoint::Forward | Endpoint::Logout, _)
@@ -247,7 +251,9 @@ async fn dispatch(auth: &BrowserAuth, mut request: Request, next: Next) -> Respo
         | (
             Endpoint::Login | Endpoint::Verify | Endpoint::Confirm | Endpoint::RegisterKey,
             StatusCode::OK,
-        ) => session(response).await.unwrap_or_else(invalid_response),
+        ) => session(response, auth.keep)
+            .await
+            .unwrap_or_else(invalid_response),
         _ => invalid_response(),
     }
 }
@@ -287,18 +293,15 @@ fn valid(token: &str) -> bool {
     base64url::decode(token).is_some_and(|bytes| bytes.len() == RandomTokens::BYTES)
 }
 
-fn cookie(session: Option<&str>) -> HeaderValue {
-    let (token, expiry) = match session {
-        Some(token) => (token, ""),
-        None => ("", "; Max-Age=0"),
-    };
-    let mut header = HeaderValue::from_str(&format!("{SESSION}={token}; {ATTRIBUTES}{expiry}"))
-        .expect("base64url token and static cookie attributes");
+fn cookie(token: &str, seconds: u64) -> HeaderValue {
+    let header = format!("{SESSION}={token}; {ATTRIBUTES}; Max-Age={seconds}");
+    let mut header =
+        HeaderValue::from_str(&header).expect("base64url token and static cookie attributes");
     header.set_sensitive(true);
     header
 }
 
-async fn session(response: Response) -> Option<Response> {
+async fn session(response: Response, keep: u64) -> Option<Response> {
     let (mut parts, body) = response.into_parts();
     let bytes = to_bytes(body, 64 * 1024).await.ok()?;
     let DetailsResponse { data: signed } =
@@ -314,7 +317,7 @@ async fn session(response: Response) -> Option<Response> {
     parts.headers.remove(CONTENT_LENGTH);
     parts
         .headers
-        .insert(SET_COOKIE, cookie(Some(&signed.token)));
+        .insert(SET_COOKIE, cookie(&signed.token, keep));
     Some(Response::from_parts(parts, Body::from(body)))
 }
 

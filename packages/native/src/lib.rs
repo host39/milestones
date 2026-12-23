@@ -7,7 +7,7 @@ pub mod commands;
 use tauri::{AppHandle, Manager, Runtime};
 use tracing_subscriber::EnvFilter;
 
-/// The label of the app's only window (`tauri.conf.json`).
+/// The label of the app's first window (`tauri.conf.json`).
 pub const MAIN: &str = "main";
 
 /// Logs to stderr, filtered by `RUST_LOG` (default `info`).
@@ -18,9 +18,14 @@ pub fn logging() {
         .init();
 }
 
-/// Shows the main window; desktop shells also unminimize and focus it.
+/// Shows the main window, or another one after it was closed; desktop shells also unminimize and
+/// focus it.
 pub fn show<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(window) = app.get_webview_window(MAIN) {
+    let mut windows = app.webview_windows();
+    if let Some(window) = windows
+        .remove(MAIN)
+        .or_else(|| windows.into_values().next())
+    {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let shown = window
             .show()
