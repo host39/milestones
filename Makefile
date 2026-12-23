@@ -32,6 +32,8 @@ help:
 	@echo "  build          Release API binaries + production web bundle"
 	@if [ -f native.mk ]; then \
 		echo "  desktop        Build the Linux desktop app (.deb, AppImage) into packages/native/target"; \
+		echo "  dmg            Build the macOS disk image (on a Mac)"; \
+		echo "  exe            Build the Windows installer (on Windows)"; \
 		echo "  apk            Build the Android debug APK (needs the Android SDK and NDK, apps/apk/README.md)"; \
 		echo "  native-check   rustfmt, clippy, and tests of the Tauri apps (needs WebKitGTK)"; \
 		echo "  dev-desktop    Run the desktop app against the web dev server (:4000)"; \

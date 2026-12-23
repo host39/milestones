@@ -5,8 +5,9 @@ The Tauri 2 app for Linux, Windows, and macOS: the `apps/web` build in a system 
 | Part | Where |
 | --- | --- |
 | Entry point | `src/main.rs`: plugins (single instance), setup, and the commands |
-| Connected server | `src/server.rs` reads its address, `src/hosted.rs` opens its windows (Linux) |
+| Connected server | `src/server.rs` reads its address, `src/hosted.rs` opens its windows |
 | Configuration | `tauri.conf.json` (identifier, window, Content Security Policy), permissions in `capabilities/` |
+| Package settings | `tauri.conf.json` for Linux, [`apps/exe`](../exe/tauri.conf.json) for the Windows installer and [`apps/dmg`](../dmg/tauri.conf.json) for the macOS disk image |
 | Icons | `icons/`, made from `icon.svg` with `pnpm tauri icon icon.svg` (move `icons/android` to `apps/apk/icons`, and delete `icons/ios`) |
 
 ## Linux Setup
@@ -22,21 +23,47 @@ sudo apt-get install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2
 | `make dev-desktop` | Runs the web dev server (:4000) and the app around it, with hot reload |
 | `make native-check` | rustfmt, Clippy, and the tests of every Tauri app and `packages/native` |
 | `make desktop` | Builds the `.deb` and the AppImage into `packages/native/target/release/bundle/` |
+| `make exe` | On Windows, in Git Bash: builds the installer into `packages/native/target/release/bundle/nsis/` |
+| `make dmg` | On a Mac: builds the disk image for its processor into `packages/native/target/release/bundle/dmg/` |
 
-## Install on Linux
+## Get the Packages
 
-Run **Desktop and mobile apps** from GitHub Actions with **linux** selected. The `linux`
-artifact contains an Ubuntu 22.04-compatible `.deb` and AppImage. The job installs the Debian
-package, checks its launcher entry and icons, and launches both formats on Ubuntu 22.04.
+Run [**Desktop apps**](https://github.com/host39/milestones/actions/workflows/desktop.yml) from
+GitHub Actions and download the `linux`, `windows` or `macos` artifact. Publishing a GitHub release
+adds the same packages to it. They are not signed, so Windows and macOS warn before the first start.
 
-Install the Debian package with `sudo apt install ./Milestones_*.deb`. For the AppImage, make
-the file executable and launch it. If FUSE is unavailable, launch it with
+### Linux
+
+Install the Debian package with `sudo apt install ./Milestones_*.deb` (Ubuntu 22.04 or newer). For
+the AppImage, make the file executable and launch it. If FUSE is unavailable, launch it with
 `APPIMAGE_EXTRACT_AND_RUN=1`.
+
+### Windows
+
+Open `Milestones_*-setup.exe`. When SmartScreen stops it, choose **More info**, then **Run anyway**.
+It installs for your account only and needs no administrator. If WebView2 is missing, which is rare
+on Windows 10 and 11, the installer downloads it from Microsoft.
+
+### macOS
+
+Needs a Mac with Apple silicon and macOS 13.3 or newer. Open `Milestones_*.dmg` and drag Milestones to
+Applications. macOS blocks the first start: open **System Settings**, **Privacy & Security**, and
+choose **Open Anyway**. From macOS 15 on, allow access to your local network if your server is on it.
+
+The image for Intel Macs is switched off until the first release. The repository variable
+`INTEL_MACS` with the value `true` builds and tests it too, as the artifact `macos-intel`.
+
+### Upgrade
+
+Install the newer package over the old one, with the app closed. Your server address and your
+session stay.
 
 ## Connect to Your Server
 
-Use the HTTPS origin where the Milestones Web UI is deployed. Save it in the desktop app's
-per-user configuration and relaunch Milestones.
+Use the HTTPS origin where the Milestones Web UI is deployed. Save it in your per-user
+configuration and relaunch Milestones.
+
+Linux:
 
 ```sh
 config="${XDG_CONFIG_HOME:-$HOME/.config}/app.milestones"
@@ -44,12 +71,29 @@ mkdir -p "$config"
 printf '%s\n' 'https://milestones.example.com' > "$config/server"
 ```
 
-The address is an origin with an optional port. Without a saved address, Milestones opens
+Windows, in PowerShell:
+
+```powershell
+$config = "$env:APPDATA\app.milestones"
+New-Item -ItemType Directory -Force $config | Out-Null
+Set-Content -Encoding ascii "$config\server" 'https://milestones.example.com'
+```
+
+macOS:
+
+```sh
+config="$HOME/Library/Application Support/app.milestones"
+mkdir -p "$config"
+printf '%s\n' 'https://milestones.example.com' > "$config/server"
+```
+
+The address is an origin with an optional port. The app does not start with anything else in the
+file. Without a saved address, Milestones opens
 the bundled sample workspace. For a connected server, the app uses the hosted Web UI and its
 same-origin RSAuth session. You stay signed in after closing the app. Changing the server requires
 restarting the app. Use **Reload**
-(Ctrl+R) after a connection interruption. Upgrading the package leaves the per-user configuration
-and webview profile in place.
+(Ctrl+R, or Command+R on a Mac) after a connection interruption. The computer must trust the
+certificate of your server.
 
 The window stays on your server. It leaves only to sign in with your provider (OpenID Connect or a
 reverse proxy such as Authelia) and until the provider returns. Links to other sites open in your browser,
@@ -63,9 +107,12 @@ downloads folder.
 | Ubuntu 22.04 (CI) | `.deb`, AppImage | Install, launcher entry, icons, visible window |
 | Ubuntu 24.04 (X11) | `.deb`, AppImage | Password sign-in over HTTPS, restart, sign-out, starting without the server, reconnecting, second launch |
 | Ubuntu 24.04 (X11) | `.deb` | Upgrade over an older package while signed in, search and forms by keyboard, Table, Board with drag and drop, Roadmap, task details, PNG download, print dialog, provider pages, outside links |
+| Windows Server 2025 (CI) | Installer | The steps below, and uninstall |
+| macOS 26 on Apple silicon (CI) | Disk image | The steps below |
 
-Wayland and a complete sign-in with a real provider are untested.
+`scripts/check-desktop-app.mjs` uses the installed app against a real server: start with the sample,
+create the first account, a project and a task, upgrade from an older package, open again still
+signed in, open a second window, save a file, sign out, and sign in again.
 
-## Signing
-
-The packages are not signed. Sign Windows and macOS builds with your own certificates before you ship them ([Tauri distribution guide](https://v2.tauri.app/distribute/)).
+Wayland, Windows 10 and 11, security keys on Windows and macOS, and a complete sign-in
+with a real provider are untested.

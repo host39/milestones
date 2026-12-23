@@ -5,7 +5,7 @@ const root = path.resolve(import.meta.dirname, "..");
 const apps = ["api", "apk", "dap", "mcp", "web"];
 const sources = [
   ...apps.map((app) => `apps/${app}/src`),
-  ...["apk", "dap"].map((app) => `apps/${app}/tauri.conf.json`),
+  ...["apk", "dap", "dmg", "exe"].map((app) => `apps/${app}/tauri.conf.json`),
   "apps/web/rsbuild.config.ts",
   "packages",
 ];

@@ -2,10 +2,14 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use tauri::menu::{MenuBuilder, MenuItemBuilder};
+#[cfg(target_os = "macos")]
+use tauri::menu::Menu;
+#[cfg(not(target_os = "macos"))]
+use tauri::menu::MenuBuilder;
+use tauri::menu::{MenuItem, MenuItemBuilder};
 use tauri::utils::config::WindowConfig;
 use tauri::webview::NewWindowResponse;
-use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 static PAGES: AtomicUsize = AtomicUsize::new(1);
 
@@ -48,31 +52,75 @@ pub fn open(app: &AppHandle, config: &WindowConfig, url: Url) -> tauri::Result<(
     config.url = WebviewUrl::External(url.clone());
     let navigation = Navigation::new(&url);
 
-    // Menu events reach every window, so each has its own id.
-    let reload = format!("reload-{}", config.label);
-    let item = MenuItemBuilder::with_id(&reload, "Reload")
-        .accelerator("Ctrl+R")
-        .build(app)?;
-    let menu = MenuBuilder::new(app).item(&item).build()?;
-
     let (handle, page) = (app.clone(), config.clone());
-    WebviewWindowBuilder::from_config(app, &config)?
+    let window = WebviewWindowBuilder::from_config(app, &config)?
         .on_navigation(move |next| navigation.allows(next))
         .on_new_window(move |next, _| {
             follow(&handle, &page, &url, next);
             NewWindowResponse::Deny
-        })
-        .menu(menu)
-        .on_menu_event(move |window, event| {
-            if event.id().as_ref() == reload
+        });
+
+    // WKWebView cancels downloads without a handler. It saves them to the downloads folder.
+    #[cfg(target_os = "macos")]
+    let window = window.on_download(|_, _| true);
+
+    // Menu events reach every window, so each has its own id.
+    #[cfg(not(target_os = "macos"))]
+    let window = {
+        let id = format!("reload-{}", config.label);
+        let menu = MenuBuilder::new(app)
+            .item(&reload_item(app, &id)?)
+            .build()?;
+        window.menu(menu).on_menu_event(move |window, event| {
+            if event.id().as_ref() == id
                 && let Some(webview) = window.app_handle().get_webview_window(window.label())
-                && let Err(error) = webview.reload()
             {
-                tracing::warn!(error = %error, "native.window.reload.failed");
+                reload(&webview);
             }
         })
-        .build()?;
+    };
+
+    window.build()?;
     Ok(())
+}
+
+/// macOS has one menu for the whole app: the usual one, with Reload for the window in front.
+#[cfg(target_os = "macos")]
+pub fn menu(app: &AppHandle) -> tauri::Result<()> {
+    const RELOAD: &str = "reload";
+
+    let menu = Menu::default(app)?;
+    for item in menu.items()? {
+        if let Some(view) = item.as_submenu()
+            && view.text()? == "View"
+        {
+            view.prepend(&reload_item(app, RELOAD)?)?;
+        }
+    }
+    app.set_menu(menu)?;
+    app.on_menu_event(|app, event| {
+        if event.id().as_ref() == RELOAD
+            && let Some(window) = app
+                .webview_windows()
+                .values()
+                .find(|window| window.is_focused().unwrap_or(false))
+        {
+            reload(window);
+        }
+    });
+    Ok(())
+}
+
+fn reload_item(app: &AppHandle, id: &str) -> tauri::Result<MenuItem<tauri::Wry>> {
+    MenuItemBuilder::with_id(id, "Reload")
+        .accelerator("CmdOrCtrl+R")
+        .build(app)
+}
+
+fn reload(window: &WebviewWindow) {
+    if let Err(error) = window.reload() {
+        tracing::warn!(error = %error, "native.window.reload.failed");
+    }
 }
 
 /// Links that ask for a new tab: Milestones pages get a window, the rest go to the browser.
@@ -82,14 +130,12 @@ fn follow(app: &AppHandle, config: &WindowConfig, server: &Url, next: Url) {
         config.label = format!("page-{}", PAGES.fetch_add(1, Ordering::Relaxed));
         config.visible = true;
         let handle = app.clone();
-        let opened = app.run_on_main_thread(move || {
+        // WebView2 cannot create a window inside this event, so another thread asks for it.
+        std::thread::spawn(move || {
             if let Err(error) = open(&handle, &config, next) {
                 tracing::warn!(error = %error, "native.window.open.failed");
             }
         });
-        if let Err(error) = opened {
-            tracing::warn!(error = %error, "native.window.open.failed");
-        }
     } else if matches!(next.scheme(), "https" | "http")
         && let Err(error) = tauri_plugin_opener::open_url(next.as_str(), None::<&str>)
     {

@@ -1,6 +1,6 @@
-name: Desktop and mobile apps
+name: Android app
 
-# Android runs when its build inputs change. Linux desktop packages are available on demand.
+# Runs when its build inputs change. `desktop.yml` packages the desktop apps.
 # `scripts/create-project.mjs --no-native` removes this workflow.
 on:
   pull_request:
@@ -81,12 +81,6 @@ on:
       - "native.mk"
       - ".github/workflows/native.yml"
   workflow_dispatch:
-    inputs:
-      platform:
-        description: Package one platform
-        type: choice
-        default: linux
-        options: [linux, android]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -96,87 +90,10 @@ permissions:
   contents: read
 
 jobs:
-  desktop:
-    name: Linux desktop
-    if: github.event_name == 'workflow_dispatch' && inputs.platform == 'linux'
-    # The oldest supported Ubuntu: an AppImage runs on systems with this glibc or newer.
-    runs-on: ubuntu-22.04
-    timeout-minutes: 40
-    env:
-      CARGO_TERM_COLOR: always
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install system libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev file xvfb xauth xdotool
-
-      - name: Setup Rust
-        run: rustup toolchain install stable --profile minimal --no-self-update --component clippy,rustfmt --target wasm32-unknown-unknown
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: desktop
-          workspaces: |
-            . -> target
-            packages/native -> target
-
-      - name: Read the wasm-bindgen version
-        id: bindgen
-        run: echo "version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
-
-      - name: Install wasm-bindgen CLI
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
-        with:
-          tool: wasm-bindgen-cli@${{ steps.bindgen.outputs.version }}
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Check the apps (rustfmt, Clippy, tests)
-        run: make native-check
-
-      - name: Build the .deb and the AppImage
-        run: make desktop
-
-      - name: Install and launch both packages
-        run: |
-          bundle=packages/native/target/release/bundle
-          sudo apt-get install -y "$PWD"/"$bundle"/deb/*.deb
-          test -n "$(dpkg -L milestones | grep '/applications/.*[.]desktop$')"
-          test -n "$(dpkg -L milestones | grep '/icons/.*[.]png$')"
-          dbus-run-session -- xvfb-run -a bash scripts/check-linux-launch.sh milestones
-          APPIMAGE_EXTRACT_AND_RUN=1 dbus-run-session -- xvfb-run -a bash scripts/check-linux-launch.sh "$bundle"/appimage/*.AppImage
-
-      - name: Keep the packages
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux
-          path: |
-            packages/native/target/release/bundle/deb/*.deb
-            packages/native/target/release/bundle/appimage/*.AppImage
-          if-no-files-found: error
-          retention-days: 14
-
   # A debug APK (signed with the debug key, so it installs by hand); the runner image has the
   # Android SDK and NDK.
   android:
     name: Android
-    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'android'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:

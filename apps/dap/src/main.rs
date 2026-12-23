@@ -4,13 +4,10 @@
 // Hides the extra console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[cfg(target_os = "linux")]
 mod hosted;
-#[cfg(target_os = "linux")]
 mod server;
 
 use milestones_native::commands;
-#[cfg(target_os = "linux")]
 use tauri::Manager;
 
 fn main() {
@@ -21,10 +18,9 @@ fn main() {
             milestones_native::show(app);
         }))
         .setup(|app| {
-            #[cfg(target_os = "linux")]
+            #[cfg(target_os = "macos")]
+            hosted::menu(app.handle())?;
             open(app)?;
-            #[cfg(not(target_os = "linux"))]
-            tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.build()?;
             milestones_native::show(app.handle());
             Ok(())
         })
@@ -36,7 +32,6 @@ fn main() {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn open(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let config = &app.config().app.windows[0];
     match server::read(&app.path().app_config_dir()?)? {

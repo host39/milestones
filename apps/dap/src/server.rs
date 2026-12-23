@@ -1,4 +1,4 @@
-//! The operator's local HTTPS origin for the installed Linux client.
+//! The operator's local HTTPS origin for the installed desktop app.
 
 use std::io::ErrorKind;
 use std::path::Path;
