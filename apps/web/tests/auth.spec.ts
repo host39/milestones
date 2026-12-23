@@ -167,6 +167,27 @@ test("signs in with a confined OIDC provider and rejects a mismatched callback",
   expect(sessionExchanges).toBe(1);
 });
 
+test("offers provider sign-in in the connected desktop app", async ({ page, baseURL }) => {
+  const origin = "https://milestones.example.com";
+  const issuer = "https://auth.example.com";
+  const oidc = { name: "Authelia", issuer, clientId: "milestones" };
+  await page.addInitScript(() => Object.defineProperty(window, "isTauri", { value: true }));
+  await page.route(`${origin}/**`, async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname.endsWith("/me")) return route.fulfill({ status: 401 });
+    if (pathname.endsWith("/setup")) {
+      return route.fulfill({ json: { data: { ...setup, methods: ["oidc"], oidc } } });
+    }
+    return route.fulfill({ response: await route.fetch({ url: new URL(pathname, baseURL).href }) });
+  });
+
+  await page.goto(origin);
+  await page.getByRole("link", { name: "Sign In with Authelia" }).click();
+  await expect(page).toHaveURL(`${origin}/auth/oidc`);
+  // The preview's policy keeps the page from reaching the provider.
+  await expect(page.getByRole("alert")).toContainText("Could not complete provider sign-in");
+});
+
 test("first administrator setup, session restoration and logout stay on the cookie transport", async ({
   page,
 }) => {

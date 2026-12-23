@@ -20,7 +20,7 @@ export function AppRouter() {
   const native = (globalThis as { isTauri?: boolean }).isTauri === true;
   const current = globalThis.location?.pathname;
   if (!native && current === androidOidcCallback) return <AndroidOidcCallback />;
-  if (!native && (current === oidcStart || current === oidcCallback)) {
+  if ((hosted || !native) && (current === oidcStart || current === oidcCallback)) {
     return <OidcPage callback={current === oidcCallback} />;
   }
   if (hosted || !native) {
