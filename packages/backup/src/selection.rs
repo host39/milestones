@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, de::Error as _};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::backup::data::id;
+use crate::data::id;
 
 pub(super) fn projects<'de, D: Deserializer<'de>>(
     input: D,

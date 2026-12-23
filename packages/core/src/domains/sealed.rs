@@ -38,7 +38,7 @@ pub const CONFLICTS: [&str; 6] = [
     "ENCRYPTION_OFF",
 ];
 
-/// Most records in one upload. Turning encryption on has no such limit.
+/// Most records in one upload. Turning encryption on and restoring a backup have no such limit.
 pub const MAX_CHANGES: usize = 1000;
 /// Longest sealed record, in characters of base64url.
 pub const MAX_SEALED: usize = 2 * 1024 * 1024;
@@ -395,6 +395,15 @@ impl SealedService {
             ))
             .with_field("changes"));
         }
+        self.check_restored(account, changes).await
+    }
+
+    /// Like [`SealedService::check`], for as many changes as a restored backup makes.
+    pub async fn check_restored(
+        &self,
+        account: Uuid,
+        changes: &[SealedChange],
+    ) -> DomainResult<Vec<Space>> {
         let mut known: HashMap<Uuid, Space> = self
             .spaces(account)
             .await?
@@ -431,7 +440,8 @@ impl SealedService {
                 }));
             }
         }
-        known.retain(|id, _| changes.iter().any(|change| change.space == *id));
+        let touched: HashSet<Uuid> = changes.iter().map(|change| change.space).collect();
+        known.retain(|id, _| touched.contains(id));
         Ok(known.into_values().collect())
     }
 

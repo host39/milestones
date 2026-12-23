@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use milestones_core::{
-    ActivitySource, AppLinks, Attachment, DomainResult, Edit, FieldOption, FieldValue, Iteration,
-    IterationSchedule, ProjectField, ProjectHeader, ProjectView, Record, WipLimit, WorkHeader,
-    WorkParent,
+    ActivitySource, AppLinks, Attachment, DomainError, DomainResult, Edit, FieldOption, FieldValue,
+    Iteration, IterationSchedule, ProjectField, ProjectHeader, ProjectView, Record, WipLimit,
+    WorkHeader, WorkParent,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -188,4 +188,21 @@ impl ViewRow {
     pub fn delete(&mut self, edit: Edit) -> DomainResult<()> {
         self.view.delete(edit)
     }
+}
+
+/// `in_progress` for `InProgress`.
+pub fn name(value: impl Serialize) -> DomainResult<String> {
+    let value = serde_json::to_value(value)
+        .map_err(|error| DomainError::internal("device.variant.name", error))?;
+    let variant = value
+        .as_str()
+        .ok_or_else(|| DomainError::internal("device.variant.name", "not a plain variant"))?;
+    let mut name = String::with_capacity(variant.len() + 2);
+    for letter in variant.chars() {
+        if letter.is_ascii_uppercase() && !name.is_empty() {
+            name.push('_');
+        }
+        name.push(letter.to_ascii_lowercase());
+    }
+    Ok(name)
 }

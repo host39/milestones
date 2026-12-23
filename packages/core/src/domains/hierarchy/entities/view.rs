@@ -412,6 +412,11 @@ impl ProjectView {
         &self.record
     }
 
+    /// For a restored backup, whose history may go on from an earlier one.
+    pub fn with_record(self, record: Record) -> Self {
+        Self { record, ..self }
+    }
+
     pub fn project_id(&self) -> Uuid {
         self.project_id
     }

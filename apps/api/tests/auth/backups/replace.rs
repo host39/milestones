@@ -18,7 +18,12 @@ use crate::resources::{Client, FIRST, sessions_with_storage};
 use crate::tasks::{SECOND, THIRD};
 use crate::{Reply, data, request, send};
 
-async fn submit(client: &Client<'_>, action: &str, bytes: &[u8], token: Option<&str>) -> Reply {
+pub(super) async fn submit(
+    client: &Client<'_>,
+    action: &str,
+    bytes: &[u8],
+    token: Option<&str>,
+) -> Reply {
     let mime = if action.ends_with("/encrypted") {
         "multipart/form-data; boundary=preview"
     } else {
@@ -37,13 +42,13 @@ async fn submit(client: &Client<'_>, action: &str, bytes: &[u8], token: Option<&
     .await
 }
 
-async fn preview(client: &Client<'_>, bytes: &[u8]) -> String {
+pub(super) async fn preview(client: &Client<'_>, bytes: &[u8]) -> String {
     let response = submit(client, "preview", bytes, None).await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.body);
     data(&response.body, "replacementToken").to_owned()
 }
 
-fn rows(bytes: &[u8]) -> Result<Value, BoxError> {
+pub(super) fn rows(bytes: &[u8]) -> Result<Value, BoxError> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
     Ok(serde_json::from_reader(archive.by_name("data.json")?)?)
 }

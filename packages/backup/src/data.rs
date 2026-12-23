@@ -7,10 +7,10 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, value::RawValue};
 use uuid::{Uuid, Variant, Version};
 
-use crate::backup::fields::FieldIndex;
-use crate::backup::selection::Selection;
-use crate::backup::tombstones::Tombstones;
-use crate::backup::{AttachmentEntry, Manifest, Preview, PreviewError};
+use crate::fields::FieldIndex;
+use crate::selection::Selection;
+use crate::tombstones::Tombstones;
+use crate::{AttachmentEntry, Manifest, Preview, PreviewError};
 
 pub(super) fn id(value: &str) -> Option<Uuid> {
     Uuid::parse_str(value).ok().filter(|id| {
@@ -306,9 +306,7 @@ fn valid_field(collection: &str, key: &str, value: &Value) -> bool {
         "archived" => value.is_boolean(),
         "tableColumnWidths" if collection == "views" => value.is_object(),
         "tableColumns" if collection == "views" => value.is_array(),
-        "labelLinks" if collection == "labels" => {
-            crate::backup::fields::parse_label_links(value).is_some()
-        }
+        "labelLinks" if collection == "labels" => crate::fields::parse_label_links(value).is_some(),
         // Bound allocations before copying into AppLink. A 200-scalar ID can
         // occupy up to 800 UTF-8 bytes. Core checks the actual character count.
         "server" => value.as_str().is_some_and(|s| s.len() <= 2048),

@@ -27,6 +27,16 @@ const PAGE: usize = 1000;
 /// Characters of sealed records in one upload, below the limit of the server.
 const MAX_UPLOAD: usize = 8 * 1024 * 1024;
 
+/// How changes reach the server.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Upload {
+    /// Each batch is saved on its own.
+    Batches,
+    /// All of them or none, for a restored backup: a part of one could not be told from the
+    /// records it overlaps with.
+    Whole,
+}
+
 /// What the server has under one ID of a space.
 #[derive(Debug)]
 struct Kept {
@@ -709,12 +719,17 @@ impl State {
     /// Sends what this device changed, and moves records to the spaces they belong in.
     ///
     /// On an error the caller undoes the change and pulls: a part of it may have arrived.
-    pub async fn push<S: Server>(&mut self, api: &Api<'_, S>, store: &Store) -> Result<(), Fault> {
+    pub async fn push<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+        upload: Upload,
+    ) -> Result<(), Fault> {
         let mut outgoing = self.outgoing(store);
         // A record that moves is added first, so that it is never missing on the server. A project
         // leaves its old space before its tasks do: without it, nobody shows the rest.
         outgoing.sort_by_key(|change| (!change.keep, change.key.0 != RecordKind::Project.as_str()));
-        self.send_all(api, store, &outgoing).await?;
+        self.send_all(api, store, &outgoing, upload).await?;
         store.confirm();
         Ok(())
     }
@@ -724,6 +739,7 @@ impl State {
         api: &Api<'_, S>,
         store: &Store,
         outgoing: &[Outgoing],
+        upload: Upload,
     ) -> Result<(), Fault> {
         let mut batch = Vec::new();
         let mut size = 0;
@@ -733,15 +749,16 @@ impl State {
             };
             let content = sealed.content.as_ref();
             let length = content.map_or(0, |content| content.sealed.len());
-            if batch.len() == MAX_CHANGES || (size + length > MAX_UPLOAD && !batch.is_empty()) {
-                self.send(api, std::mem::take(&mut batch)).await?;
+            let is_full = batch.len() == MAX_CHANGES || size + length > MAX_UPLOAD;
+            if upload == Upload::Batches && is_full && !batch.is_empty() {
+                self.send(api, std::mem::take(&mut batch), upload).await?;
                 size = 0;
             }
             size += length;
             batch.push(sealed);
         }
         if !batch.is_empty() {
-            self.send(api, batch).await?;
+            self.send(api, batch, upload).await?;
         }
         for held in self.spaces.values_mut() {
             for kept in held.records.values_mut() {
@@ -774,7 +791,8 @@ impl State {
             })
             .collect();
         if !outgoing.is_empty() {
-            self.send_all(api, store, &outgoing).await?;
+            self.send_all(api, store, &outgoing, Upload::Batches)
+                .await?;
         }
         self.resent.clear();
         for held in self.spaces.values_mut() {
@@ -895,9 +913,14 @@ impl State {
         &mut self,
         api: &Api<'_, S>,
         changes: Vec<SealedChangeDto>,
+        upload: Upload,
     ) -> Result<(), Fault> {
         let request = SaveSealedRequest { changes };
-        api.send("POST", format!("{SEALED}/changes"), &request)
+        let route = match upload {
+            Upload::Batches => "changes",
+            Upload::Whole => "restore",
+        };
+        api.send("POST", format!("{SEALED}/{route}"), &request)
             .await?;
         for change in request.changes {
             let Ok(kind) = change.kind.parse::<RecordKind>() else {
@@ -938,7 +961,7 @@ impl State {
                 keep: true,
             })
             .collect();
-        self.send_all(api, store, &old).await?;
+        self.send_all(api, store, &old, Upload::Batches).await?;
         // The rest does not open with any key.
         self.ring.retire();
         self.settled = Some(current);

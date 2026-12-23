@@ -63,6 +63,11 @@ impl Goal {
         &self.record
     }
 
+    /// For a restored backup, whose history may go on from an earlier one.
+    pub fn with_record(self, record: Record) -> Self {
+        Self { record, ..self }
+    }
+
     /// Detaching linked projects belongs to the enclosing application transaction.
     pub fn delete(&mut self, edit: Edit) -> DomainResult<()> {
         self.record.delete(edit, std::iter::empty())

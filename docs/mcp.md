@@ -73,7 +73,7 @@ The session and the key are in the secret store of your system: Keychain, Creden
 
 The program stops when the server says that the account is not encrypted any more. If you turned encryption off yourself, sign in again with `--encryption-off`. It also stops when the server sends older keys than before. Run `milestones-mcp unlock --server-restored` only if the administrator restored a backup.
 
-Accounts that need a second sign-in step or have no password cannot use it. Backup tools do not work with an encrypted account. The [decision record](./adr/007-ai-apps-and-taskies-for-encrypted-accounts.md) has the reasons, and why the link with Taskies stays off.
+Accounts that need a second sign-in step or have no password cannot use it. Backup tools do not work with an encrypted account; the web app writes its backups. The [decision record](./adr/007-ai-apps-and-taskies-for-encrypted-accounts.md) has the reasons, and why the link with Taskies stays off.
 
 ## What a Client Can Reach
 

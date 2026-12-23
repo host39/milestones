@@ -3,7 +3,6 @@
 //! The server gets its dependencies from [`helpers::bootstrap::ApiContext::create`].
 //! Route handlers never wire services themselves.
 
-pub mod backup;
 pub mod config;
 pub mod helpers;
 mod provider;

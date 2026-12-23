@@ -8,6 +8,7 @@
 mod activity;
 mod assistant;
 mod attachments;
+mod backup;
 mod cascade;
 mod dependencies;
 mod fields;
@@ -38,6 +39,7 @@ use milestones_middleware::People;
 use milestones_planning::Planning;
 use milestones_planning::attachments::Attachments;
 
+pub use crate::backup::{Backup, NewFile};
 use crate::outside::{NoTaskies, ServerRemoves};
 pub use crate::store::{Change, Store};
 

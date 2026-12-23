@@ -1,6 +1,6 @@
 use jiff::Timestamp;
 use milestones_core::{FieldType, Goal, Presentation, Record};
-use milestones_device::rows::{Concerned, Event};
+use milestones_device::rows::{Concerned, Event, name};
 use serde_json::json;
 
 use super::*;

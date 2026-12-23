@@ -11,7 +11,8 @@ export function Selection({
   /** Set when `projects` is only the filtered part of the list, so ticks outside it stay. */
   filter?: ReactNode;
   prepare: (selection: ExportRequest) => void;
-  resume: () => void;
+  /** Opens the last backup on the server. Without it, this device writes the backup. */
+  resume?: () => void;
 }) {
   const [selected, setSelected] = useState(false);
   const [ids, setIds] = useState<string[]>([]);
@@ -68,8 +69,9 @@ export function Selection({
         Include Attachments
       </label>
       <p>
-        When ready, this unencrypted ZIP replaces the previous backup on the server, even for
-        selected projects. You can encrypt the download.
+        {resume
+          ? "When ready, this unencrypted ZIP replaces the previous backup on the server, even for selected projects. You can encrypt the download."
+          : "This device writes the backup. The server gets nothing of it. Comments and status updates are not in a backup."}
       </p>
       <button
         type="button"
@@ -79,11 +81,13 @@ export function Selection({
           prepare({ includeAttachments: attachments, ...(selected && { projectIds: checkedIds }) })
         }
       >
-        Prepare Backup
+        {resume ? "Prepare Backup" : "Next"}
       </button>
-      <button type="button" className="control" onClick={resume}>
-        Open Existing Backup
-      </button>
+      {resume && (
+        <button type="button" className="control" onClick={resume}>
+          Open Existing Backup
+        </button>
+      )}
     </>
   );
 }
@@ -121,22 +125,27 @@ export function Download({
   save,
   encrypt,
   setEncrypt,
-}: Encryption & { backup: BackupDto; save: (password?: string) => void }) {
+}: Encryption & {
+  /** This device writes a backup without `requestedAt` when it is saved. */
+  backup: Pick<BackupDto, "selectedProjects" | "includeAttachments"> & { requestedAt?: string };
+  save: (password?: string) => void;
+}) {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const { requestedAt } = backup;
   const tooLong = Array.from(password).length > 1024;
   return (
     <>
-      <p role="status">Backup ready.</p>
+      {requestedAt && <p role="status">Backup ready.</p>}
       <dl className="detail-fields">
-        <div>
-          <dt>Export Requested</dt>
-          <dd>
-            <time dateTime={backup.requestedAt}>
-              {exportTime.format(new Date(backup.requestedAt))}
-            </time>
-          </dd>
-        </div>
+        {requestedAt && (
+          <div>
+            <dt>Export Requested</dt>
+            <dd>
+              <time dateTime={requestedAt}>{exportTime.format(new Date(requestedAt))}</time>
+            </dd>
+          </div>
+        )}
         <div>
           <dt>Scope</dt>
           <dd>
@@ -165,14 +174,17 @@ export function Download({
       {encrypt && (
         <>
           <p>
-            The server uses your password to encrypt the download. A lost password makes this backup
-            unreadable.
+            {requestedAt && "The server uses your password to encrypt the download. "}A lost
+            password makes this backup unreadable.
           </p>
           <Password label="Backup Password" value={password} change={setPassword} />
           <Password label="Confirm Password" value={confirm} change={setConfirm} />
           {tooLong && <p role="alert">Use up to 1024 characters.</p>}
           {confirm && confirm !== password && <p role="alert">Passwords don’t match.</p>}
         </>
+      )}
+      {!encrypt && !requestedAt && (
+        <p role="alert">Anyone who gets this file can read everything in it.</p>
       )}
       <button
         type="button"

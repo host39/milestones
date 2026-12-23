@@ -621,7 +621,7 @@ pub async fn anonymous(router: &Router, openapi: &Value) {
             routes += 1;
         }
     }
-    assert_eq!(routes, 20);
+    assert_eq!(routes, 21);
 }
 
 #[sqlx::test(migrations = false)]

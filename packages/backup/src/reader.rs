@@ -3,7 +3,7 @@ use std::io::{Read, Seek, SeekFrom};
 use sha2::{Digest, Sha256};
 use zip::{CompressionMethod, ZipArchive};
 
-use crate::backup::{MAX_BYTES, PreviewError as Error};
+use crate::{MAX_BYTES, PreviewError as Error};
 
 // The writer caps compact rows at 16 MiB. Allow indentation, timestamps
 // converted from micros and attachment paths and digests in the pretty file.
@@ -88,15 +88,18 @@ impl<R: Read + Seek> Archive<R> {
     }
 
     pub(super) fn manifest(&mut self) -> Result<Vec<u8>, Error> {
-        let file = self
-            .0
-            .by_name("manifest.json")
-            .map_err(|_| Error::Manifest)?;
-        let size = file.size();
+        let file = self.0.by_name("manifest.json");
+        let size = file.map_err(|_| Error::Manifest)?.size();
         if size > MANIFEST_LIMIT {
             return Err(Error::Limit);
         }
-        let mut bytes = Vec::with_capacity(size as usize);
+        self.content("manifest.json", size)
+    }
+
+    /// Without a checksum: for what was checked before, or has none.
+    pub(super) fn content(&mut self, path: &str, size: u64) -> Result<Vec<u8>, Error> {
+        let file = self.0.by_name(path).map_err(|_| Error::Archive)?;
+        let mut bytes = Vec::with_capacity(size.min(file.size()) as usize);
         file.take(size + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| Error::Integrity)?;

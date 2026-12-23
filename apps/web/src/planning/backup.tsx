@@ -1,4 +1,4 @@
-import type { BackupDto, BackupPreviewDto, ProjectDto } from "@milestones/contracts";
+import type { BackupDto, BackupPreviewDto, ExportRequest, ProjectDto } from "@milestones/contracts";
 import {
   type Archive,
   BackupError,
@@ -7,7 +7,9 @@ import {
   resumeBackup,
   uploadBackup,
 } from "@web/api/backups";
+import { isEncrypted } from "@web/api/browser";
 import { ApiError } from "@web/api/errors";
+import { readBackup, writeBackup } from "@web/encryption/backups";
 import { Download, Password, Preview, Selection } from "@web/planning/backup-controls";
 import { type PlanningConnection, unauthorized } from "@web/planning/data";
 import { Modal } from "@web/workspace/controls";
@@ -32,6 +34,7 @@ type Step =
   | { kind: "export" }
   | { kind: "import" }
   | { kind: "download"; backup: BackupDto }
+  | { kind: "write"; choice: ExportRequest }
   | { kind: "merge"; archive: Archive; counts: BackupPreviewDto }
   | { kind: "done"; message: string }
   | { kind: "stopped" };
@@ -39,6 +42,7 @@ type Step =
 const progress = {
   export: "Preparing backup…",
   download: "Downloading backup…",
+  write: "Writing backup…",
   import: "Checking backup…",
   merge: "Merging backup…",
   replace: "Replacing planning data…",
@@ -86,7 +90,9 @@ export function Backup({
   expire,
   refresh,
 }: Props) {
-  const [encrypt, setEncrypt] = useState(false);
+  // The server cannot read an encrypted account, so this device does its part.
+  const [onDevice] = useState(isEncrypted);
+  const [encrypt, setEncrypt] = useState(onDevice);
   const [step, setStep] = useState<Step>({ kind: mode });
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState<keyof typeof progress>();
@@ -108,7 +114,7 @@ export function Backup({
     function visibility() {
       if (!document.hidden) return;
       if (active.current) interrupted();
-      else if (step.kind === "merge" || step.kind === "download")
+      else if (["merge", "download", "write"].includes(step.kind))
         stop("Backup closed in the background. Reopen it to continue.");
     }
     if (connection.phase !== "verified") {
@@ -146,7 +152,8 @@ export function Backup({
       expire();
       return;
     }
-    const rejected = merging && response?.code && response.status < 500;
+    const rejected =
+      merging && (reason instanceof BackupError || (response?.code && response.status < 500));
     if (rejected || response?.code === "BACKUPS_UNAVAILABLE") return stop(failure(reason));
     if (merging) {
       stop(uncertain);
@@ -185,6 +192,17 @@ export function Backup({
     }
   }
 
+  function transfer(
+    signal: AbortSignal,
+    action: "preview" | "merge" | "replace",
+    archive: Archive,
+    counts?: BackupPreviewDto
+  ) {
+    return onDevice
+      ? readBackup(action, archive, counts)
+      : uploadBackup({ owner, signal }, action, archive, counts);
+  }
+
   function content() {
     switch (step.kind) {
       case "done":
@@ -195,17 +213,39 @@ export function Backup({
         return (
           <Selection
             projects={projects}
-            resume={() =>
-              run("export", async (signal) => ({
-                kind: "download",
-                backup: await resumeBackup({ owner, signal }),
-              }))
+            resume={
+              onDevice
+                ? undefined
+                : () =>
+                    run("export", async (signal) => ({
+                      kind: "download",
+                      backup: await resumeBackup({ owner, signal }),
+                    }))
             }
             prepare={(selection) =>
-              run("export", async (signal) => ({
-                kind: "download",
-                backup: await prepareBackup({ owner, signal }, selection),
-              }))
+              onDevice
+                ? setStep({ kind: "write", choice: selection })
+                : run("export", async (signal) => ({
+                    kind: "download",
+                    backup: await prepareBackup({ owner, signal }, selection),
+                  }))
+            }
+          />
+        );
+      case "write":
+        return (
+          <Download
+            backup={{
+              selectedProjects: step.choice.projectIds?.length ?? null,
+              includeAttachments: step.choice.includeAttachments ?? true,
+            }}
+            encrypt={encrypt}
+            setEncrypt={setEncrypt}
+            save={(password) =>
+              run("write", async (signal) => {
+                await writeBackup(step.choice, signal, password);
+                return { kind: "done", message: "Backup sent to your browser." };
+              })
             }
           />
         );
@@ -230,7 +270,7 @@ export function Backup({
             destination={`@${username}`}
             restore={(action) =>
               run(action, async (signal) => {
-                await uploadBackup({ owner, signal }, action, step.archive, step.counts);
+                await transfer(signal, action, step.archive, step.counts);
                 return {
                   kind: "done",
                   message: action === "replace" ? "Planning data replaced." : "Backup merged.",
@@ -242,11 +282,12 @@ export function Backup({
       case "import":
         return (
           <Import
+            onDevice={onDevice}
             preview={(archive) =>
               run("import", async (signal) => ({
                 kind: "merge",
                 archive,
-                counts: await uploadBackup({ owner, signal }, "preview", archive),
+                counts: await transfer(signal, "preview", archive),
               }))
             }
           />
@@ -282,7 +323,7 @@ export function Backup({
   );
 }
 
-function Import({ preview }: { preview: (archive: Archive) => void }) {
+function Import({ onDevice, preview }: { onDevice: boolean; preview: (archive: Archive) => void }) {
   const [file, setFile] = useState<File>();
   const [password, setPassword] = useState("");
   const encrypted = file?.name.toLowerCase().endsWith(".age");
@@ -302,7 +343,11 @@ function Import({ preview }: { preview: (archive: Archive) => void }) {
       </label>
       {encrypted && (
         <>
-          <p>The server uses your password to decrypt the file for preview and again for import.</p>
+          {!onDevice && (
+            <p>
+              The server uses your password to decrypt the file for preview and again for import.
+            </p>
+          )}
           <Password label="Backup Password" value={password} change={setPassword} />
         </>
       )}

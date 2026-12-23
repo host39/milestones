@@ -275,6 +275,11 @@ impl ProjectField {
     pub fn record(&self) -> &Record {
         &self.record
     }
+
+    /// For a restored backup, whose history may go on from an earlier one.
+    pub fn with_record(self, record: Record) -> Self {
+        Self { record, ..self }
+    }
     pub fn id(&self) -> Uuid {
         self.record.id()
     }

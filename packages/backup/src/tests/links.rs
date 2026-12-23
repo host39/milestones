@@ -3,8 +3,8 @@ use std::io::Cursor;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::backup::tests::{key, merge_rows, package};
-use crate::backup::{PreviewError, merge, preview};
+use crate::tests::{key, merge_rows, package};
+use crate::{PreviewError, merge, preview};
 
 fn linked_work() -> Value {
     let mut rows = merge_rows();

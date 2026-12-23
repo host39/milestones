@@ -7,9 +7,10 @@ mod host;
 mod ways;
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 
 use js_sys::{Array, Error, Uint8Array};
-use milestones_client::{Call, Engine, Fault, Me, Seen};
+use milestones_client::{BackupChoice, Call, Engine, Fault, Me, Seen};
 use rsauth::vault::prf::{Setup, Target, request_options};
 use rsauth::vault::{Header, Keys, RecoveryKey, Slot, VaultError, encoding, new_prf_salt};
 use serde::de::DeserializeOwned;
@@ -132,6 +133,13 @@ pub fn confirm_options(rp_id: &str, credential: &str, salt: &str) -> Result<Stri
     write(&request_options(&mut random, rp_id, &targets).map_err(refused)?)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Choice {
+    project_ids: Option<BTreeSet<Uuid>>,
+    include_attachments: bool,
+}
+
 /// An unlocked account.
 #[wasm_bindgen]
 pub struct Device {
@@ -248,6 +256,42 @@ impl Device {
             &file.media_type.into(),
             &Uint8Array::from(&file.bytes[..]).into(),
         ))
+    }
+
+    /// Writes a backup, as an encrypted age file if there is a `password`.
+    #[wasm_bindgen(js_name = backUp)]
+    pub async fn back_up(
+        &self,
+        choice: String,
+        password: Option<String>,
+    ) -> Result<Vec<u8>, JsValue> {
+        let choice: Choice = read(&choice)?;
+        let choice = BackupChoice {
+            projects: choice.project_ids,
+            include_attachments: choice.include_attachments,
+        };
+        done(self.engine.back_up(&choice, password).await).await
+    }
+
+    #[wasm_bindgen(js_name = previewBackup)]
+    pub async fn preview_backup(
+        &self,
+        file: Vec<u8>,
+        password: Option<String>,
+    ) -> Result<String, JsValue> {
+        write(&done(self.engine.preview_backup(file, password).await).await?)
+    }
+
+    /// Adds a backup to the account, or replaces everything with the `replacement` of its preview.
+    #[wasm_bindgen(js_name = restoreBackup)]
+    pub async fn restore_backup(
+        &self,
+        file: Vec<u8>,
+        password: Option<String>,
+        replacement: Option<String>,
+    ) -> Result<String, JsValue> {
+        let restored = self.engine.restore_backup(file, password, replacement);
+        write(&done(restored.await).await?)
     }
 
     pub async fn problems(&self) -> Result<String, JsValue> {

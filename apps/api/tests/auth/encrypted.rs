@@ -41,9 +41,9 @@ type Copies = BTreeMap<uuid::Uuid, BTreeMap<(String, uuid::Uuid), SealedRecordDt
 /// A connection that can break: after `left` requests the server either gets nothing or its answer
 /// is lost. The server can also lie.
 #[derive(Clone)]
-struct Line {
+pub struct Line {
     session: Session,
-    left: Rc<Cell<Option<usize>>>,
+    pub left: Rc<Cell<Option<usize>>>,
     is_answer_lost: bool,
     lie: Rc<RefCell<Option<Lie>>>,
     /// What the device keeps for its next start.
@@ -94,7 +94,7 @@ impl Server for Line {
     }
 }
 
-fn line(router: &axum::Router, session: &Value, is_answer_lost: bool) -> Line {
+pub fn line(router: &axum::Router, session: &Value, is_answer_lost: bool) -> Line {
     Line {
         session: Session {
             router: router.clone(),
@@ -108,7 +108,7 @@ fn line(router: &axum::Router, session: &Value, is_answer_lost: bool) -> Line {
     }
 }
 
-fn me(session: &Value) -> Me {
+pub fn me(session: &Value) -> Me {
     let user = &session["data"]["user"];
     Me {
         id: account(session).parse().expect("account ID"),
@@ -118,7 +118,7 @@ fn me(session: &Value) -> Me {
 }
 
 /// A device that turned encryption on, and its keys.
-async fn start(line: &Line, session: &Value) -> (Engine<Line>, Keys) {
+pub async fn start(line: &Line, session: &Value) -> (Engine<Line>, Keys) {
     let (keys, slots) = new_vault();
     let engine = Engine::start(line.clone(), me(session), keys.clone(), slots)
         .await
@@ -126,7 +126,7 @@ async fn start(line: &Line, session: &Value) -> (Engine<Line>, Keys) {
     (engine, keys)
 }
 
-async fn ask(engine: &Engine<Line>, method: &str, path: &str, tag: &str, body: Value) -> Value {
+pub async fn ask(engine: &Engine<Line>, method: &str, path: &str, tag: &str, body: Value) -> Value {
     let reply = try_ask(engine, method, path, tag, body).await;
     let body = String::from_utf8_lossy(&reply.body);
     assert!(reply.is_success(), "{method} {path} {body}");
@@ -156,12 +156,12 @@ async fn get(engine: &Engine<Line>, path: &str) -> Value {
     ask(engine, "GET", path, "", Value::Null).await
 }
 
-async fn create(engine: &Engine<Line>, path: &str, body: Value) -> String {
+pub async fn create(engine: &Engine<Line>, path: &str, body: Value) -> String {
     let created = ask(engine, "POST", path, "", body).await;
     data(&created, "id").to_owned()
 }
 
-async fn titles(engine: &Engine<Line>, path: &str) -> Vec<String> {
+pub async fn titles(engine: &Engine<Line>, path: &str) -> Vec<String> {
     let page = get(engine, path).await;
     let items = page["items"].as_array().expect("items").iter();
     items
@@ -179,7 +179,7 @@ async fn sealed_under(pool: &DbPool, space: &str) -> Vec<String> {
     .expect("sealed records")
 }
 
-fn code<T>(result: Result<T, Fault>) -> String {
+pub fn code<T>(result: Result<T, Fault>) -> String {
     result.err().expect("refused").code()
 }
 

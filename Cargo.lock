@@ -2101,6 +2101,7 @@ dependencies = [
  "hyper-util",
  "image",
  "jiff 1.1.1",
+ "milestones-backup",
  "milestones-client",
  "milestones-contracts",
  "milestones-core",
@@ -2135,6 +2136,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "milestones-backup"
+version = "0.0.0"
+dependencies = [
+ "age",
+ "hex",
+ "jiff 1.1.1",
+ "milestones-contracts",
+ "milestones-core",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "uuid",
+ "zip",
+]
+
+[[package]]
 name = "milestones-client"
 version = "0.0.0"
 dependencies = [
@@ -2142,8 +2159,10 @@ dependencies = [
  "axum",
  "futures-util",
  "getrandom 0.4.4",
+ "hex",
  "http-body-util",
  "jiff 1.1.1",
+ "milestones-backup",
  "milestones-contracts",
  "milestones-core",
  "milestones-device",
@@ -2152,6 +2171,7 @@ dependencies = [
  "rsauth",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tower",
  "tracing",
  "uuid",

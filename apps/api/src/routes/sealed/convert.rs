@@ -1,4 +1,4 @@
-//! Turning encryption on and off. The device reads everything, seals or opens it, and sends it
+//! What changes a whole account at once: turning encryption on and off, and restoring a backup. The device reads everything, seals or opens it, and sends it
 //! back in one request, so an interruption leaves the account as it was.
 
 use std::collections::HashSet;
@@ -9,7 +9,7 @@ use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
 use axum::http::StatusCode;
 use milestones_contracts::sealed::{
     DisableEncryptionRequest, EnableEncryptionRequest, FirstSealedDto, PlainRecordDto,
-    PlainRecordsDto,
+    PlainRecordsDto, SaveSealedRequest,
 };
 use milestones_contracts::{DetailsResponse, ErrorResponse};
 use milestones_core::domains::sealed::{RecordKind, SEALED_CONFLICT, SealedChange};
@@ -22,7 +22,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::config::AppState;
-use crate::routes::sealed::{details, envelope, kind};
+use crate::routes::sealed::{change, details, envelope, kind};
 use crate::sealed::plain::{PlainRecord, fingerprint, read, write};
 
 /// About 100,000 records.
@@ -34,6 +34,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(plain))
         .routes(routes!(enable))
         .routes(routes!(disable))
+        .routes(routes!(restore))
         .route_layer(DefaultBodyLimit::max(MAX_BODY))
 }
 
@@ -234,5 +235,52 @@ async fn disable(
     let conversion = encryption.conversion.begin(owner).await?;
     conversion.decrypt(input.seq, &tables).await?;
     tracing::info!(user_id = %owner, "api.sealed.disabled");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Saves the sealed records of a backup that a device restores, all of them or none. It is the
+/// same as saving other changes, without the limit for one upload.
+#[utoipa::path(
+    post, path = "/api/v1/sealed/restore", tag = "encryption", operation_id = "restoreSealedRecords",
+    security(("bearerAuth" = [])),
+    request_body = SaveSealedRequest,
+    responses(
+        (status = 204, description = "Saved"),
+        (status = 400, description = "Invalid record", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 403, description = "The role does not allow one of the changes", body = ErrorResponse),
+        (status = 404, description = "No such space", body = ErrorResponse),
+        (status = 409, description = "SEALED_CONFLICT when a version is not the next one, ENCRYPTION_KEY_REPLACED for another key than the current one, ENCRYPTION_OFF", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse),
+        (status = 413, description = "Too large", body = ErrorResponse),
+        (status = 422, description = "FILE_MISSING", body = ErrorResponse),
+        (status = 429, description = "ENCRYPTION_BUSY", body = ErrorResponse),
+        (status = 503, description = "This server does not offer encryption", body = ErrorResponse)
+    )
+)]
+async fn restore(
+    State(state): State<AppState>,
+    caller: Caller,
+    request: Request,
+) -> Result<StatusCode, HttpError> {
+    let encryption = &state.encryption;
+    encryption.service.require_encrypted(caller.user_id).await?;
+    let _permit = encryption.convert()?;
+    let input: SaveSealedRequest = receive(request, &state).await?;
+    let changes = input
+        .changes
+        .into_iter()
+        .map(change)
+        .collect::<DomainResult<Vec<_>>>()?;
+    let spaces = encryption
+        .service
+        .check_restored(caller.user_id, &changes)
+        .await?;
+    encryption.admit(caller.user_id, &spaces, &changes).await?;
+    encryption
+        .service
+        .push(caller.user_id, &spaces, &changes)
+        .await?;
+    tracing::info!(user_id = %caller.user_id, changes = changes.len(), "api.sealed.restored");
     Ok(StatusCode::NO_CONTENT)
 }

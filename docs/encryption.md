@@ -22,7 +22,7 @@ The server also delivers the app. Whoever controls it could deliver a changed on
 
 | Feature | Why |
 | --- | --- |
-| Server backups | The server cannot read the data. Turn encryption off to download one. A copy of the database still holds the sealed records. |
+| Backups that the server writes | It cannot read the data. [Your device writes them](#back-up-and-restore). A copy of the database still holds the sealed records. |
 | Hosted AI apps (MCP) | They read through the server. AI apps on your computer work with [`milestones-mcp`](./mcp.md#ai-clients-on-your-computer). |
 | The link with Taskies on the server | Both apps would need the same key. |
 | The Android app | It cannot unlock data yet. Use the browser. |
@@ -35,6 +35,15 @@ Both people need encryption. The app shows a code for the other person’s key. 
 - Everybody in the project sees all of the owner’s labels.
 - You are told about assignments, mentions and comments like in other projects, once the app is open and unlocked. Turning encryption on starts with all of them on.
 - Viewers and editors are limited by the server. It cannot see what an editor writes, so someone with a changed app could rename the project or write in another member’s name.
+
+## Back Up and Restore
+
+**Download Backup** and **Import Backup** in **Settings** work on your device. The server gets nothing of the file, and only sealed records of what you import. The archive is the same as that of [any other account](./deployment-container.md#account-exports), so it also restores into an account without encryption, and the other way round.
+
+- The app suggests an archive protected by a password. Without one, anybody who gets the file can read all of it. Nobody can recover the password.
+- **Replace All Planning Data** needs a full backup, and sharing has to end first.
+- Your device holds the whole archive in memory, so it can have at most 512 MiB. Select fewer projects or leave out the attachments of a larger account.
+- A backup does not have your keys. Keep the recovery key as well.
 
 ## Devices
 

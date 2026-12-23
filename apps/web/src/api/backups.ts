@@ -144,6 +144,28 @@ function checkSize(minimum: number, maximum: number, buffered = false) {
   });
 }
 
+/** Asks where the backup goes, while the click still allows that. A browser without that question
+ * collects the backup in memory and puts it into its downloads. */
+export async function chooseTarget(encrypted: boolean) {
+  const suggestedName = `milestones-backup-${new Date().toISOString().slice(0, 10)}.zip${encrypted ? ".age" : ""}`;
+  const browser: Window & {
+    showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle>;
+  } = window;
+  const file = await browser.showSaveFilePicker?.({ suggestedName });
+  async function save(content: ReadableStream<Uint8Array>, signal: AbortSignal) {
+    if (file) return content.pipeTo(await file.createWritable(), { signal });
+    const type = encrypted ? "application/octet-stream" : "application/zip";
+    const blob = await new Response(content, { headers: { "Content-Type": type } }).blob();
+    signal.throwIfAborted();
+    const link = document.createElement("a");
+    link.download = suggestedName;
+    link.href = URL.createObjectURL(blob);
+    setTimeout(() => URL.revokeObjectURL(link.href), 30_000);
+    link.click();
+  }
+  return { isBuffered: !file, save };
+}
+
 export async function downloadBackup(
   options: Request,
   { id, sizeBytes }: BackupDto,
@@ -152,12 +174,8 @@ export async function downloadBackup(
   if (!sizeBytes) throw new Error("Missing backup size");
   const encrypted = password !== undefined;
   const body = encrypted ? backupPasswordRequestSchema.parse({ password }) : undefined;
-  const suggestedName = `milestones-backup-${new Date().toISOString().slice(0, 10)}.zip${encrypted ? ".age" : ""}`;
-  const browser: Window & {
-    showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle>;
-  } = window;
-  const file = await browser.showSaveFilePicker?.({ suggestedName });
-  if (!file && sizeBytes > memoryLimit) throw new BackupError(tooLarge);
+  const target = await chooseTarget(encrypted);
+  if (target.isBuffered && sizeBytes > memoryLimit) throw new BackupError(tooLarge);
   const response = await request(`/${id}/download`, {
     ...options,
     body,
@@ -167,17 +185,7 @@ export async function downloadBackup(
   if (!response.body || response.headers.get("content-type") !== type)
     throw new Error("Invalid backup response");
   const checked = response.body.pipeThrough(
-    checkSize(sizeBytes + (encrypted ? 1 : 0), sizeBytes + (encrypted ? mib : 0), !file)
+    checkSize(sizeBytes + (encrypted ? 1 : 0), sizeBytes + (encrypted ? mib : 0), target.isBuffered)
   );
-  if (file) {
-    await checked.pipeTo(await file.createWritable(), { signal: options.signal });
-    return;
-  }
-  const blob = await new Response(checked, { headers: { "Content-Type": type } }).blob();
-  options.signal.throwIfAborted();
-  const link = document.createElement("a");
-  link.download = suggestedName;
-  link.href = URL.createObjectURL(blob);
-  setTimeout(() => URL.revokeObjectURL(link.href), 30_000);
-  link.click();
+  await target.save(checked, options.signal);
 }
