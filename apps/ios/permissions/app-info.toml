@@ -1,4 +1,0 @@
-[[permission]]
-identifier = "allow-app-info"
-description = "Read the native app version and platform."
-commands.allow = ["app_info"]

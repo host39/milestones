@@ -8,11 +8,11 @@ license.workspace = true
 description = "Shared Rust for the Milestones Tauri apps: commands and app setup"
 
 # The Tauri apps' own workspace (`packages/native/README.md`): the shells need WebKitGTK, the
-# Android NDK, or Xcode, which the API and the web build do not, so the root `make` targets never
+# Android NDK, which the API and the web build do not, so the root `make` targets never
 # compile them. One lock file keeps `tauri` and its plugins in step across shells.
 [workspace]
 resolver = "3"
-members = [".", "../../apps/dap", "../../apps/apk", "../../apps/ios"]
+members = [".", "../../apps/dap", "../../apps/apk"]
 
 [workspace.package]
 version = "0.0.0"

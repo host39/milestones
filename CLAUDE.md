@@ -1,6 +1,6 @@
 # Milestones Development
 
-Milestones is a self-hosted tool for long-term planning (goals, projects, tasks and subtasks): an axum API and one Rsbuild/React workspace for the browser and the Tauri 2 desktop, Android and iOS shells.
+Milestones is a self-hosted tool for long-term planning (goals, projects, tasks and subtasks): an axum API and one Rsbuild/React workspace for the browser and the Tauri 2 desktop and Android shells.
 
 Before starting a substantial task, check the current [DotMCP development working agreement](https://github.com/atb00ker/dotmcp/blob/main/development/CLAUDE.md) and its linked rules and skills on the default branch. Follow the guidance relevant to the task alongside the user’s latest instructions and this repository’s instructions. If DotMCP is unavailable, use the owner’s reviewed brief and local guidance, and report the access limitation.
 

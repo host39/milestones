@@ -1,8 +1,0 @@
-{
-  "$schema": "../gen/schemas/mobile-schema.json",
-  "identifier": "mobile",
-  "description": "Read app information from the iOS window.",
-  "windows": ["main"],
-  "permissions": ["allow-app-info"],
-  "platforms": ["iOS"]
-}

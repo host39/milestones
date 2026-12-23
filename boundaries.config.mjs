@@ -12,9 +12,9 @@ export default {
       name: "native-no-apps",
       severity: "error",
       comment:
-        "packages/native is shared by the Tauri apps: it must not depend on an app (apps/dap, apps/apk, apps/ios, apps/api)",
+        "packages/native is shared by the Tauri apps: it must not depend on an app (apps/dap, apps/apk, apps/api)",
       from: "milestones-native",
-      to: ["milestones-dap", "milestones-apk", "milestones-ios", "milestones-api"],
+      to: ["milestones-dap", "milestones-apk", "milestones-api"],
       optional: true,
     },
     {

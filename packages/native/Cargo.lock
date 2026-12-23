@@ -2666,16 +2666,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "milestones-ios"
-version = "0.0.0"
-dependencies = [
- "milestones-native",
- "tauri",
- "tauri-build",
- "tracing",
-]
-
-[[package]]
 name = "milestones-middleware"
 version = "0.0.0"
 dependencies = [

@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["apps/api", "apps/mcp", "packages/*"]
 # The Tauri apps and `packages/native` are their own workspace (`packages/native/README.md`).
-exclude = ["apps/apk", "apps/dap", "apps/ios", "packages/native"]
+exclude = ["apps/apk", "apps/dap", "packages/native"]
 
 [workspace.package]
 version = "0.0.0"

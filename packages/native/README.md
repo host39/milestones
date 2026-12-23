@@ -1,6 +1,6 @@
 # Milestones: Native
 
-Shared Rust for the Tauri 2 apps: `apps/dap` (Linux, Windows, macOS), `apps/apk` (Android), and `apps/ios`. Each app is a thin shell that adds its platform's plugins and calls in here.
+Shared Rust for the Tauri 2 apps: `apps/dap` (Linux, Windows, macOS) and `apps/apk` (Android). Each app is a thin shell that adds its platform's plugins and calls in here.
 
 | Part | Where |
 | --- | --- |
@@ -11,6 +11,6 @@ Put code every shell needs here (a local store, sync, shared commands) and platf
 
 ## Cargo Workspace
 
-`Cargo.toml` here is also the workspace root of the Tauri apps (excluded from the repository's root workspace), because the Tauri crates need WebKitGTK, the Android NDK, or Xcode, which the API and the web build do not. One `Cargo.lock` and one `target/` folder serve every shell, so the `tauri` version, its plugins, and the identifier stay in step. `make native-check` checks the whole workspace; the root `make check` does not build it.
+`Cargo.toml` here is also the workspace root of the Tauri apps (excluded from the repository's root workspace), because the Tauri crates need WebKitGTK or the Android NDK, which the API and the web build do not. One `Cargo.lock` and one `target/` folder serve every shell, so the `tauri` version, its plugins, and the identifier stay in step. `make native-check` checks the whole workspace; the root `make check` does not build it.
 
 The Tauri CLI finds `tauri.conf.json` in the folder it runs from before it looks in `./src-tauri`, so each app keeps its configuration at its folder root.
