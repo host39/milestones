@@ -212,10 +212,11 @@ function HabitsSignIn({
 function usePeerData<T>(
   session: HabitsSession | undefined,
   load: (session: HabitsSession, signal: AbortSignal) => Promise<T>,
-  onExpired: (session: HabitsSession) => void
+  onExpired: (session: HabitsSession) => void,
+  problem: string
 ) {
   const [value, setValue] = useState<{ session: HabitsSession; data: T }>();
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<string>();
   const reading = useRef<AbortController | null>(null);
 
   const refresh = useCallback(() => {
@@ -224,18 +225,19 @@ function usePeerData<T>(
     const request = new AbortController();
     reading.current = request;
     setValue(undefined);
-    setError(false);
+    setError(undefined);
     void load(session, request.signal).then(
       (data) => {
         if (!request.signal.aborted) setValue({ session, data });
       },
       (failure: unknown) => {
         if (request.signal.aborted) return;
-        if (failure instanceof HabitsSignInError && failure.status === 401) onExpired(session);
-        else setError(true);
+        const status = failure instanceof HabitsSignInError ? failure.status : undefined;
+        if (status === 401) onExpired(session);
+        else setError(status === 409 ? (failure as HabitsSignInError).message : problem);
       }
     );
-  }, [load, onExpired, session]);
+  }, [load, onExpired, problem, session]);
 
   useEffect(() => {
     refresh();
@@ -263,13 +265,18 @@ function HabitPicker({
   onExpired: (session: HabitsSession) => void;
   link: (id: string) => Promise<void>;
 }) {
-  const { result, error, refresh } = usePeerData(session, list, onExpired);
+  const { result, error, refresh } = usePeerData(
+    session,
+    list,
+    onExpired,
+    "Couldn’t load your habits."
+  );
   const [choice, setChoice] = useState("");
   const label = useId();
   if (error)
     return (
       <div role="alert">
-        <p>Couldn’t load your habits.</p>
+        <p>{error}</p>
         <button type="button" className="control" onClick={refresh}>
           Refresh Habits
         </button>
@@ -349,7 +356,12 @@ function Summary({
     (session: HabitsSession, signal: AbortSignal) => session.summary(id, signal),
     [id]
   );
-  const { result, error, refresh } = usePeerData(session, load, onExpired);
+  const { result, error, refresh } = usePeerData(
+    session,
+    load,
+    onExpired,
+    "Couldn’t load the completion summary."
+  );
   return (
     <div>
       {result ? (
@@ -368,7 +380,7 @@ function Summary({
           </div>
         </dl>
       ) : error ? (
-        <p role="alert">Couldn’t load the completion summary.</p>
+        <p role="alert">{error}</p>
       ) : (
         <p role="status">Loading completion summary…</p>
       )}

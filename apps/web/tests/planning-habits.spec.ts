@@ -25,6 +25,7 @@ test("links, reads and unlinks a habit using only the configured Habits server",
   const links: AppLinkDto[] = [{ app: "habits", server: foreign, id: "another-habit" }];
   const mutations: string[] = [];
   let denied = false;
+  let encrypted = false;
   let remoteFinished = false;
   let nextOccurrence: string | null = "2026-03-28";
   let signedOut = false;
@@ -181,6 +182,7 @@ test("links, reads and unlinks a habit using only the configured Habits server",
       });
     expect(path).toBe("/api/v1/habits/walk/summary");
     expect(new URL(request.url()).search).toBe("?on=2026-03-26");
+    if (encrypted) return route.fulfill({ status: 409, headers, json: {} });
     if (denied) return route.fulfill({ status: 401, headers });
     return route.fulfill({
       headers,
@@ -223,6 +225,10 @@ test("links, reads and unlinks a habit using only the configured Habits server",
   await editor.getByText("Habits", { exact: true }).click();
   await expect(editor.getByText("7", { exact: true })).toBeVisible();
 
+  encrypted = true;
+  await editor.getByRole("button", { name: "Refresh Summary" }).click();
+  await expect(editor.getByText("Encryption is on for this Habits account")).toBeVisible();
+  encrypted = false;
   denied = true;
   await editor.getByRole("button", { name: "Refresh Summary" }).click();
   await expect(editor.getByText("Your Habits session expired. Sign in again.")).toBeVisible();

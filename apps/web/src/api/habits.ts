@@ -93,6 +93,12 @@ function check(response: Response) {
     throw new HabitsSignInError(401, "Habits sign-in was refused or has expired.");
   if (response.status === 403)
     throw new HabitsSignInError(403, "This account cannot access Habits.");
+  // Habits refuses its plaintext routes this way.
+  if (response.status === 409)
+    throw new HabitsSignInError(
+      409,
+      "Encryption is on for this Habits account, so Milestones cannot read it."
+    );
   if (response.status === 429)
     throw new HabitsSignInError(429, "Too many Habits sign-in attempts. Try again later.");
   if (response.status !== 200)

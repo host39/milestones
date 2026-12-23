@@ -321,9 +321,20 @@ impl TaskiesRepository for PgTaskiesPull {
         task: Uuid,
         reference: &AppLink,
     ) -> DomainResult<PullPage> {
-        let eligible: Option<i64> = sqlx::query_scalar(
-            "SELECT c.seq FROM records r
-             JOIN record_changes c USING (owner_id, id, kind)
+        let failed = |_| {
+            DomainError::internal(
+                "database.taskies.deletion_state.failed",
+                "Deletion proof unavailable",
+            )
+        };
+        // One snapshot, so the returned record is the one that was checked.
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await
+            .map_err(failed)?;
+        let eligible: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM records r
              JOIN work_items w USING (owner_id, id, kind)
              JOIN work_links l ON l.owner_id = r.owner_id AND l.work_id = r.id AND l.kind = r.kind
              JOIN records project ON project.owner_id = r.owner_id AND project.id = w.project_id
@@ -343,27 +354,21 @@ impl TaskiesRepository for PgTaskiesPull {
                    SELECT 1 FROM work_items child JOIN records rc USING (owner_id, id, kind)
                    WHERE child.owner_id = r.owner_id AND child.parent_id = r.id
                      AND (rc.deleted_at IS NULL OR rc.deleted_at >= r.deleted_at)
-               )",
+               ))",
         )
-        .bind(owner).bind(task).bind(reference.server()).bind(reference.id())
-        .fetch_optional(&self.pool).await
-        .map_err(|_| DomainError::internal("database.taskies.deletion_state.failed", "Deletion proof unavailable"))?;
-        if let Some(seq) = eligible {
-            let page = self.pull_task(owner, 0, task).await?;
-            // Return proof only when the projected record is still the exact one checked above.
-            if page
-                .records
-                .first()
-                .is_some_and(|record| record.sequence == seq)
-            {
-                return Ok(page);
-            }
-        }
-        Ok(PullPage {
-            cursor: 0,
-            records: vec![],
-            more: false,
-        })
+        .bind(owner)
+        .bind(task)
+        .bind(reference.server())
+        .bind(reference.id())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(failed)?;
+        let rows = if eligible {
+            read_rows(&mut *tx, owner, 0, 1, &[], &[task], None).await?
+        } else {
+            Vec::new()
+        };
+        page(0, rows)
     }
 
     async fn create_task(&self, owner: Uuid, request: PairedTaskCreate) -> DomainResult<Accepted> {

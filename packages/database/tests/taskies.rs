@@ -1190,6 +1190,24 @@ async fn taskies_paired_deletion_uses_leaf_proof_and_exact_revision_without_casc
     let leaf_ref = reference("cycle")?;
     let parent_ref = reference("walk")?;
     let child_ref = reference("footpaths")?;
+    let label = record(&pool, owner, "label").await?;
+    let assignment = record(&pool, owner, "label_assignment").await?;
+    query("INSERT INTO labels (owner_id, id, name, color) VALUES ($1, $2, 'Travel', 1)")
+        .bind(owner)
+        .bind(label)
+        .execute(&pool)
+        .await?;
+    query(
+        "INSERT INTO label_assignments (owner_id, id, project_id, work_id, work_kind, label_id)
+           VALUES ($1, $2, $3, $4, 'task', $5)",
+    )
+    .bind(owner)
+    .bind(assignment)
+    .bind(project)
+    .bind(leaf)
+    .bind(label)
+    .execute(&pool)
+    .await?;
     let source = repo.paired_deletion_state(owner, leaf, &leaf_ref).await?;
     assert!(source.records[0].fields.is_some());
     let base = source.records[0].sequence;
@@ -1273,7 +1291,8 @@ async fn taskies_paired_deletion_uses_leaf_proof_and_exact_revision_without_casc
         .await?;
     let proof = repo.paired_deletion_state(owner, leaf, &leaf_ref).await?;
     assert!(proof.records[0].fields.is_none());
-    assert_eq!(proof.records[0].sequence, accepted.accepted[0].sequence);
+    // The deletion also closes the label assignment, which can move the proof further.
+    assert!(proof.records[0].sequence >= accepted.accepted[0].sequence);
     let source: String = sqlx::query_scalar(
         "SELECT source FROM record_activity WHERE owner_id = $1 AND record_id = $2 AND deleted",
     )
