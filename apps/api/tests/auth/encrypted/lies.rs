@@ -220,11 +220,8 @@ async fn a_shared_space_cannot_take_what_another_one_has(pool: DbPool) {
     lines[1].lie.replace(None);
     friend.sync().await.expect("sync");
     assert_eq!(friend.problems().await, []);
-    assert!(
-        titles(&friend, &secrets)
-            .await
-            .contains(&"Secret".to_owned())
-    );
+    let titles = titles(&friend, &secrets).await;
+    assert!(titles.iter().any(|title| title == "Secret"));
 }
 
 #[sqlx::test(migrations = false)]
@@ -405,7 +402,7 @@ async fn an_older_circle_of_people_is_refused(pool: DbPool) {
     let (next, slots) = new_vault();
     let replaced = owner.replace_key(next.clone(), slots).await;
     replaced.expect("new key");
-    let forged = Identity::generate(&mut OsRandom, &id.to_string())
+    let forged = Identity::generate(&mut OsRandom, id)
         .and_then(|identity| identity.save(&mut OsRandom, &lost, &Trust::new(), 99))
         .expect("a sharing key");
     let forged = json!(forged);
