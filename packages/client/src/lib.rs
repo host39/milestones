@@ -5,6 +5,7 @@
 //! other devices. The app brings the transport ([`Server`]) and asks the person for secrets.
 
 mod assistant;
+mod backup;
 mod bridge;
 mod convert;
 mod engine;
@@ -20,6 +21,7 @@ mod state;
 mod sync;
 mod ways;
 
+pub use crate::backup::BackupChoice;
 pub use crate::bridge::Bridge;
 pub use crate::engine::{Engine, Me};
 pub use crate::fault::{Fault, vault_code};

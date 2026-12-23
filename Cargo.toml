@@ -13,6 +13,7 @@ license = "PolyForm-Noncommercial-1.0.0"
 
 [workspace.dependencies]
 # Internal crates
+milestones-backup = { path = "packages/backup" }
 milestones-client = { path = "packages/client" }
 milestones-contracts = { path = "packages/contracts" }
 milestones-core = { path = "packages/core" }

@@ -107,7 +107,7 @@ function TurnOn({ account, reload }: { account: Account; reload: () => void }) {
       </p>
       <p>While encryption is on, these don’t work:</p>
       <ul className="bullet-list">
-        <li>Server backups</li>
+        <li>Backups on the server. This device can write them</li>
         <li>Connected AI apps</li>
         <li>The link with Taskies on the server</li>
         <li>Sharing with people who don’t use encryption</li>

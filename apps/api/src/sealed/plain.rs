@@ -3,7 +3,6 @@
 
 use milestones_core::domains::sealed::RecordKind;
 use milestones_core::{DomainError, DomainResult};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -75,22 +74,6 @@ fn parse<T: DeserializeOwned>(name: &str) -> DomainResult<T> {
         variant.push_str(letters.as_str());
     }
     serde_json::from_value(Value::String(variant)).map_err(broken)
-}
-
-/// `in_progress` for `InProgress`.
-fn name(value: impl Serialize) -> DomainResult<String> {
-    let value = serde_json::to_value(value).map_err(broken)?;
-    let variant = value
-        .as_str()
-        .ok_or_else(|| broken("not a plain variant"))?;
-    let mut name = String::with_capacity(variant.len() + 2);
-    for letter in variant.chars() {
-        if letter.is_ascii_uppercase() && !name.is_empty() {
-            name.push('_');
-        }
-        name.push(letter.to_ascii_lowercase());
-    }
-    Ok(name)
 }
 
 #[cfg(test)]

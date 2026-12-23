@@ -6,8 +6,8 @@ use jiff::Timestamp;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::backup::data::id;
-use crate::backup::fields::FieldIndex;
+use crate::data::id;
+use crate::fields::FieldIndex;
 
 type Row = BTreeMap<String, Value>;
 

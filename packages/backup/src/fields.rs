@@ -10,7 +10,7 @@ use milestones_core::{
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::backup::data::id;
+use crate::data::id;
 
 type Row = BTreeMap<String, Value>;
 

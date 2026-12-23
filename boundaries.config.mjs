@@ -72,6 +72,13 @@ export default {
       to: ["milestones-database", "sqlx"],
     },
     {
+      name: "backup-no-server",
+      severity: "error",
+      comment: "packages/backup also runs on a device: no database, HTTP, runtime or app",
+      from: "milestones-backup",
+      to: ["milestones-api", "milestones-database", "axum", "hyper", "sqlx", "tokio"],
+    },
+    {
       name: "planning-no-server",
       severity: "error",
       comment:

@@ -22,7 +22,7 @@ The server also delivers the app. Whoever controls it could deliver a changed on
 
 | Feature | Why |
 | --- | --- |
-| Server backups | The server cannot read the data. Turn encryption off to download one. A copy of the database still holds the sealed records. |
+| Backups that the server writes | It cannot read the data. [Your device writes them](#back-up-and-restore). A copy of the database still holds the sealed records. |
 | Hosted AI apps (MCP) | They read through the server. AI apps on your computer work with [`milestones-mcp`](./mcp.md#ai-clients-on-your-computer). |
 | The link with Taskies on the server | Both apps would need the same key. |
 | Sharing with people who don’t use encryption | They have no key. |
@@ -35,11 +35,20 @@ Both people need encryption. The app shows a code for the other person’s key. 
 - You are told about assignments, mentions and comments like in other projects, once the app is open and unlocked. Turning encryption on starts with all of them on.
 - Viewers and editors are limited by the server. It cannot see what an editor writes, so someone with a changed app could rename the project or write in another member’s name.
 
+## Back Up and Restore
+
+**Download Backup** and **Import Backup** in **Settings** work on your device. The server gets nothing of the file, and only sealed records of what you import. The archive is the same as that of [any other account](./deployment-container.md#account-exports), so it also restores into an account without encryption, and the other way round.
+
+- The app suggests an archive protected by a password. Without one, anybody who gets the file can read all of it. Nobody can recover the password.
+- **Replace All Planning Data** needs a full backup, and sharing has to end first.
+- Your device holds the whole archive in memory, so it can have at most 512 MiB. Select fewer projects or leave out the attachments of a larger account.
+- A backup does not have your keys. Keep the recovery key as well.
+
 ## Devices
 
 **Stay Unlocked in This Browser** keeps the key across reloads, in a form that a page cannot read out but this browser can use. Leave it off on a computer that others use. Signing out removes the key and the records that the browser kept.
 
-The Android app opens encrypted accounts too. Signing in with your password unlocks them, or enter your passphrase or recovery key. **Stay Unlocked on This Phone** keeps the key behind the Android Keystore. Turn it off in the app’s settings to be asked at each start. Security keys, turning encryption on or off, replacing keys and sharing need the browser.
+The Android app opens encrypted accounts too. Signing in with your password unlocks them, or enter your passphrase or recovery key. **Stay Unlocked on This Phone** keeps the key behind the Android Keystore. Turn it off in the app’s settings to be asked at each start. Security keys, turning encryption on or off, replacing keys, backups and sharing need the browser.
 
 A browser or phone remembers that it saw your account encrypted, also after you sign out. It asks you before it continues when:
 

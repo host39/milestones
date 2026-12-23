@@ -172,6 +172,8 @@ Use **Download Backup** from Settings to export the signed-in account or selecte
 | `data.json` | Readable JSON with arrays of planning records. References between records use their IDs. Comments and status updates are not included. |
 | `attachments/` | Original file contents when included in the export. The manifest maps archive paths to attachment IDs, display names, media types, sizes, and checksums. |
 
+The server cannot read an [encrypted account](./encryption.md#back-up-and-restore). There the device writes and restores the same archives.
+
 Use **Import Backup** in the destination account and preview the archive. **Merge Backup** adds records and stops if any record ID already exists.
 
 For a full account backup that includes attachments, you can select **Replace All Planning Data**. Check the destination account, type `REPLACE`, then choose **Replace Planning Data**. This replaces planning records, history and attachments, removes project sharing grants and clears progress samples. It preserves sign-in details, provider credentials and other accounts. If the workspace changes after preview, preview the file again.

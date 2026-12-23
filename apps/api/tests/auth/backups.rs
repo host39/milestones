@@ -1,3 +1,5 @@
+#[path = "backups/device.rs"]
+mod device;
 #[path = "backups/encrypted.rs"]
 mod encrypted;
 #[path = "backups/merge.rs"]
@@ -242,7 +244,7 @@ fn inspect_fields(data: &Value) {
 }
 
 fn inspect(bytes: &[u8], token: &str) -> Result<(), BoxError> {
-    let preview = milestones_api::backup::preview(Cursor::new(bytes)).expect("valid export");
+    let preview = milestones_backup::preview(Cursor::new(bytes)).expect("valid export");
     assert_eq!(
         (preview.projects, preview.tasks, preview.attachments),
         (1, 1, 1)
@@ -808,7 +810,7 @@ async fn inspect_selection(
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = response.into_body().collect().await?.to_bytes();
     let preview =
-        milestones_api::backup::preview(Cursor::new(&bytes[..])).expect("valid project selection");
+        milestones_backup::preview(Cursor::new(&bytes[..])).expect("valid project selection");
     assert_eq!(
         (
             preview.projects,

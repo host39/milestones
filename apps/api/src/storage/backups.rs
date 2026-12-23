@@ -3,25 +3,19 @@
 
 mod restore;
 
-use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
-use jiff::Timestamp;
+use milestones_backup::{MAX_BYTES, Writer};
 use milestones_core::{BoxError, DomainResult};
 use milestones_database::repositories::{BackupAttempt, PgBackupRepository, Snapshot};
-use serde::ser::{Error, Serialize, SerializeSeq, Serializer};
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use serde_json::Value;
 use tokio::sync::{Semaphore, oneshot};
 use uuid::Uuid;
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipWriter};
 
 use crate::LocalAttachments;
-use crate::backup::{MAX_BYTES, attachment_path};
 use crate::storage::{blocking, directory};
 
 fn filename(id: Uuid) -> String {
@@ -180,85 +174,6 @@ impl Write for Output<'_> {
     }
 }
 
-// Materialize only one record at a time when pretty-printing the compact snapshot.
-struct Rows<'a>(&'a [String]);
-
-impl Serialize for Rows<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
-        for row in self.0 {
-            let mut item: Value = serde_json::from_str(row).map_err(S::Error::custom)?;
-            for key in ["createdAt", "updatedAt", "deletedAt", "occurredAt"] {
-                if let Some(time) = item.get_mut(key) {
-                    let micros = time
-                        .as_i64()
-                        .ok_or_else(|| S::Error::custom("invalid timestamp"))?;
-                    let timestamp =
-                        Timestamp::from_microsecond(micros).map_err(S::Error::custom)?;
-                    *time = Value::String(timestamp.to_string());
-                }
-            }
-            seq.serialize_element(&item)?;
-        }
-        seq.end()
-    }
-}
-
-struct DigestWriter<W> {
-    inner: W,
-    hash: Sha256,
-    size: u64,
-}
-
-impl<W: Write> Write for DigestWriter<W> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let written = self.inner.write(bytes)?;
-        self.hash.update(&bytes[..written]);
-        self.size += written as u64;
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
-}
-
-fn copy_attachment<W: Write + Seek>(
-    zip: &mut ZipWriter<W>,
-    row: &mut String,
-    mut file: File,
-) -> Result<Value, BoxError> {
-    let mut item: Value = serde_json::from_str(row)?;
-    let id = Uuid::parse_str(item["id"].as_str().ok_or("invalid id")?)?;
-    let path = attachment_path(id, item["mimeType"].as_str().ok_or("invalid media type")?);
-    zip.start_file(
-        &path,
-        SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
-    )?;
-    let mut hash = Sha256::new();
-    let mut remaining = item["size"].as_u64().ok_or("invalid size")?;
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        remaining = remaining.checked_sub(n as u64).ok_or("file grew")?;
-        hash.update(&buffer[..n]);
-        zip.write_all(&buffer[..n])?;
-    }
-    if remaining != 0 {
-        return Err("file truncated".into());
-    }
-    item["sha256"] = Value::String(hex::encode(hash.finalize()));
-    item["path"] = Value::String(path);
-    *row = serde_json::to_string(&item)?;
-    Ok(json!({
-        "id":item["id"], "path":item["path"], "name":item["name"],
-        "mimeType":item["mimeType"], "size":item["size"], "sha256":item["sha256"]
-    }))
-}
-
 fn archive(
     file: File,
     mut snapshot: Snapshot,
@@ -267,42 +182,19 @@ fn archive(
     files: Vec<File>,
     cancel: &oneshot::Sender<()>,
 ) -> Result<i64, BoxError> {
-    let mut zip = ZipWriter::new(BufWriter::new(Output { file, cancel }));
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-    let mut attachments = Vec::new();
     let rows = snapshot
         .data
-        .get_mut("attachments")
+        .remove("attachments")
         .ok_or("missing attachments")?;
-    if rows.len() != files.len() || (!include_attachments && !rows.is_empty()) {
+    if rows.len() != files.len() {
         return Err("inconsistent backup attachments".into());
     }
-    for (row, file) in rows.iter_mut().zip(files) {
-        attachments.push(copy_attachment(&mut zip, row, file)?);
+    let mut writer = Writer::new(BufWriter::new(Output { file, cancel }));
+    for (row, file) in rows.iter().zip(files) {
+        writer.attach(row, file)?;
     }
-    let mut counts = BTreeMap::new();
-    let mut data = BTreeMap::new();
-    for (&name, rows) in &snapshot.data {
-        counts.insert(name, rows.len());
-        data.insert(name, Rows(rows));
-    }
-    zip.start_file("data.json", options)?;
-    let mut writer = DigestWriter {
-        inner: &mut zip,
-        size: 0,
-        hash: Sha256::new(),
-    };
-    serde_json::to_writer_pretty(&mut writer, &data)?;
-    let manifest = json!({
-        "format":"milestones-backup", "version":1, "app":env!("CARGO_PKG_VERSION"),
-        "createdAt":Timestamp::now().to_string(), "projects":projects, "counts":counts,
-        "data":{"path":"data.json","size":writer.size,"sha256":hex::encode(writer.hash.finalize())},
-        "includeAttachments":include_attachments, "attachments":attachments,
-    });
-    zip.start_file("manifest.json", options)?;
-    serde_json::to_writer_pretty(&mut zip, &manifest)?;
-    let file = zip
-        .finish()?
+    let file = writer
+        .finish(snapshot.data, projects, include_attachments)?
         .into_inner()
         .map_err(|err| err.into_error())?
         .file;
@@ -357,27 +249,6 @@ mod tests {
         assert_eq!(deferred, 32);
         drop(exporter);
         tokio::fs::remove_dir_all(root).await?;
-        Ok(())
-    }
-
-    #[test]
-    fn empty_attachment_lists_preserve_the_export_choice() -> Result<(), BoxError> {
-        for include in [true, false] {
-            let snapshot = Snapshot {
-                data: BTreeMap::from([("attachments", Vec::new())]),
-                files: BTreeMap::new(),
-            };
-            let path = std::env::temp_dir().join(filename(Uuid::now_v7()));
-            let file = File::create_new(&path)?;
-            let (cancel, _receiver) = oneshot::channel();
-            archive(file, snapshot, None, include, Vec::new(), &cancel)?;
-            let bytes = std::fs::read(&path)?;
-            std::fs::remove_file(path)?;
-            let mut zip = zip::ZipArchive::new(io::Cursor::new(bytes))?;
-            let manifest: Value = serde_json::from_reader(zip.by_name("manifest.json")?)?;
-            assert_eq!(manifest["includeAttachments"], include);
-            assert_eq!(manifest["attachments"], json!([]));
-        }
         Ok(())
     }
 

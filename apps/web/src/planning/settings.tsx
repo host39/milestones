@@ -91,10 +91,12 @@ export function Settings({
           </button>
         )}
         {verified && !isEncrypted() && (
+          <button type="button" className="control" onClick={() => setScreen("apps")}>
+            Connected AI Apps
+          </button>
+        )}
+        {verified && (
           <>
-            <button type="button" className="control" onClick={() => setScreen("apps")}>
-              Connected AI Apps
-            </button>
             <button type="button" className="control" onClick={() => setScreen("export")}>
               Download Backup
             </button>
