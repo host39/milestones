@@ -1,6 +1,7 @@
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
+use milestones_client::Seen;
 use rsauth::vault::Keys;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -38,8 +39,8 @@ pub struct Profile {
     /// As the person typed it.
     pub username: String,
     pub encrypted: bool,
-    /// The highest epoch of the vault that was seen.
-    pub epoch: Option<i64>,
+    /// What the engine wants to know at the next start.
+    pub seen: Option<Seen>,
     pub account: Option<Account>,
     /// A session for an encrypted account, and a personal access token for others.
     pub token: Option<String>,
@@ -103,6 +104,17 @@ impl Location {
         serde_json::from_str(&text)
             .map(Some)
             .map_err(|_| Error::refused("The saved sign-in is damaged. Remove it first."))
+    }
+
+    /// Keeps what a running program saw. Leaves a profile alone that changed in the meantime, so
+    /// that it does not bring back a key that the person just removed.
+    pub fn save_seen(&self, profile: &mut Profile, seen: Seen) -> Result<()> {
+        let known = Some(seen);
+        if profile.seen == known || self.load()?.as_ref() != Some(&*profile) {
+            return Ok(());
+        }
+        profile.seen = known;
+        self.save(profile)
     }
 
     pub fn save(&self, profile: &Profile) -> Result<()> {

@@ -93,7 +93,39 @@ The module and the keys live in a web worker that has no network access. The pag
 
 The browser keeps the key in memory, so a reload asks to unlock again. **Stay Unlocked in This Browser** stores it in IndexedDB under a key that the browser does not export. Sealed records are kept in IndexedDB, so only changes are downloaded. Signing out removes both.
 
-The browser also remembers the highest epoch of the vault that it saw. It refuses an older vault, and when the server suddenly says that the account is not encrypted, it asks before it shows or sends anything.
+### A Server That Lies
+
+The server decides what a device gets to read, so a device checks each answer that could make it send something readable, or seal something for the wrong people.
+
+| The server says | The device |
+| --- | --- |
+| The account is not encrypted | asks the person first. The browser remembers encrypted accounts after signing out, by ID and by the name typed at sign-in, so another account under that name is noticed too. Nothing is sent in plaintext while the account is locked |
+| An older vault, an older or missing list of accepted keys, or another sharing key under a replaced key | refuses it. After a restored backup, the person confirms that |
+| Somebody is in a shared goal or project | gives them the key only if a device of the owner let them in. The group is signed by the owner's devices and says who that is |
+| A shared space is for another goal or project | compares it with the records in the space. A space of somebody else that names something private, or something that is in another space, is closed. An own space ends |
+| The account's own space belongs to somebody else | stops |
+| A record under a replaced key, after everything was sealed again | refuses it |
+| Fewer or older records than before | keeps its own newer ones and sends them again. In a space of somebody else it takes the older ones. It says so either way |
+
+A security review found these cases ([OWASP severity](https://owasp.org/www-community/OWASP_Risk_Rating_Methodology) assumes that somebody controls the server):
+
+| Finding | Severity | Fixed by |
+| --- | --- | --- |
+| After unlocking, a server that changed its answer to "not encrypted" got everything in plaintext | High | the first row above |
+| A server could seat a person whose key the owner had accepted earlier in any shared project | High | the third row |
+| A server could point a shared space at a private project, which was then sealed for the people of that space | High | the fourth row |
+| A replaced key could still make records that every device accepted | Medium | the sixth row |
+| An older list of accepted keys was taken after a restart, and a missing one started over | Medium | the second row |
+| After a key was replaced, whoever had the old one could bring a sharing key and accepted people of their own, together with the server | Medium | the second row |
+| A server could swap two projects that others shared, and the device hid their records without a word | Low | the fourth row |
+| A restored server lost changes that devices still had | Low | the last row |
+
+What stays possible:
+
+- A browser that never saw the account trusts the server about it. With a sign-in through an identity provider or a reverse proxy, the server alone says which account that is. The Android app remembers nothing, because it does not open encrypted accounts.
+- After a restart, a device takes records under a former key of a shared space again, until it has read the space once.
+- A server that hides one shared project can offer another space of the same owner in its place, when somebody in that space made a copy of the project. To the device it looks like a project that was shared again.
+- A record that another device wrote after a restore, with the version number that this device knows, is not noticed.
 
 ### Measurements
 

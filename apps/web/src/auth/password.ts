@@ -8,6 +8,7 @@ import {
 import { AuthError, enroll, request, sessionBody } from "@web/auth/api";
 import { messages } from "@web/auth/messages";
 import type { Command, Reply } from "@web/auth/worker";
+import { rememberName } from "@web/encryption/client";
 
 type Registration = { displayName: string; setupToken?: string };
 
@@ -140,6 +141,7 @@ export async function authenticate(
       return;
     }
     const result = await login(ask, username, first);
+    rememberName(username);
     keepExportKey(username, exportKey());
     const { rekey } = result;
     let rotating = false;

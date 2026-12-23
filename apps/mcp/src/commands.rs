@@ -13,7 +13,7 @@ pub const USAGE: &str = "\
 milestones-mcp: Milestones for AI clients that start a local program.
 
 Usage:
-  milestones-mcp login --server URL [--username NAME] [--recovery] [--encryption-off] [ACCESS]
+  milestones-mcp login --server URL [--username NAME] [--recovery] [ACCESS]
   milestones-mcp access [ACCESS]     Change what AI clients may do
   milestones-mcp unlock [--recovery]
   milestones-mcp lock                Forget the key, stay signed in
@@ -28,6 +28,10 @@ ACCESS is read-only access to every project, unless you add
   --destructive      also delete records and change many tasks at once
   --project ID       only this project. Repeat it for more
 
+Only after you checked that it is true:
+  login --encryption-off     You turned encryption off yourself
+  login --server-restored    The administrator restored a backup. Also for unlock
+
 Add --profile NAME to any command to use more than one account.
 
 What the tools return goes to your AI client and the company behind it, also from an encrypted
@@ -40,6 +44,7 @@ struct Options {
     username: Option<String>,
     recovery: bool,
     encryption_off: bool,
+    server_restored: bool,
     access: Access,
 }
 
@@ -60,6 +65,7 @@ impl Options {
                 "--username" => options.username = Some(value()?),
                 "--recovery" => options.recovery = true,
                 "--encryption-off" => options.encryption_off = true,
+                "--server-restored" => options.server_restored = true,
                 "--write" => access.write = true,
                 "--destructive" => {
                     access.write = true;
@@ -151,7 +157,7 @@ impl<T: Terminal> Commands<T> {
             "serve" => Bridge::new(self.location, self.changes).run().await,
             "login" => self.login(options).await,
             "access" => self.access(options.access).await,
-            "unlock" => self.unlock(options.recovery).await,
+            "unlock" => self.unlock(options).await,
             "lock" => self.lock(),
             "logout" => self.logout().await,
             "status" => self.status().await,
@@ -166,13 +172,13 @@ impl<T: Terminal> Commands<T> {
 
     async fn login(&mut self, options: Options) -> Result<()> {
         let known = self.location.load()?;
-        let server = match (options.server, &known) {
+        let server = match (options.server.clone(), &known) {
             (Some(server), _) => server,
             (None, Some(known)) => known.server.clone(),
             (None, None) => return Err(Error::refused("login needs --server URL.")),
         };
         let http = Http::new(&server, None)?;
-        let username = match options.username {
+        let username = match options.username.clone() {
             Some(username) => username,
             None => self.terminal.ask("Username")?,
         };
@@ -193,11 +199,11 @@ impl<T: Terminal> Commands<T> {
             server: http.base().to_owned(),
             username,
             encrypted: known.as_ref().is_some_and(|known| known.encrypted),
-            epoch: known.as_ref().and_then(|known| known.epoch),
+            seen: known.as_ref().and_then(|known| known.seen.clone()),
             account: Some(signed.account.clone()),
             token: None,
             keys: None,
-            access: options.access,
+            access: options.access.clone(),
         };
         let (_, state) = http.json("GET", "/api/v1/sealed", &Value::Null).await?;
         let is_encrypted = state["data"]["encrypted"].as_bool().ok_or(Error::Answer)?;
@@ -207,7 +213,7 @@ impl<T: Terminal> Commands<T> {
             // From here on this computer knows that the account is encrypted, also when it is not
             // unlocked.
             self.location.save(&profile)?;
-            self.open_vault(&http, &mut profile, Some(&signed), options.recovery)
+            self.open_vault(&http, &mut profile, Some(&signed), &options)
                 .await?;
         } else {
             if profile.encrypted {
@@ -221,7 +227,7 @@ impl<T: Terminal> Commands<T> {
                     return Err(Error::refused("Nothing changed."));
                 }
                 profile.encrypted = false;
-                profile.epoch = None;
+                profile.seen = None;
             }
             self.connect_plain(&http, &mut profile).await?;
         }
@@ -263,14 +269,14 @@ impl<T: Terminal> Commands<T> {
         Ok(())
     }
 
-    async fn unlock(&mut self, recovery: bool) -> Result<()> {
+    async fn unlock(&mut self, options: Options) -> Result<()> {
         let mut profile = self.profile()?;
         if !profile.encrypted {
             return Err(Error::refused("This account is not encrypted."));
         }
         let token = profile.token.clone().ok_or(Error::SignedOut)?;
         let http = Http::new(&profile.server, Some(&token))?;
-        self.open_vault(&http, &mut profile, None, recovery).await?;
+        self.open_vault(&http, &mut profile, None, &options).await?;
         self.terminal.say("Unlocked.");
         Ok(())
     }
@@ -280,11 +286,21 @@ impl<T: Terminal> Commands<T> {
         http: &Http,
         profile: &mut Profile,
         signed: Option<&SignedIn>,
-        recovery: bool,
+        options: &Options,
     ) -> Result<()> {
+        if options.server_restored {
+            let typed = self.terminal.ask(
+                "This computer will accept older keys from the server. Type RESTORED if its administrator restored a backup",
+            )?;
+            if typed != "RESTORED" {
+                return Err(Error::refused("Nothing changed."));
+            }
+            profile.seen = None;
+        }
         let header = signin::vault(http).await?;
-        let keys = self.keys(&header, profile.epoch, signed, recovery)?;
-        profile.epoch = profile.epoch.max(Some(header.epoch));
+        let epoch = profile.seen.as_ref().map(|seen| seen.epoch);
+        let keys = self.keys(&header, epoch, signed, options.recovery)?;
+        profile.seen.get_or_insert_default().epoch = header.epoch;
         profile.keys = Some(keys.export().to_string());
         self.location.save(profile)
     }

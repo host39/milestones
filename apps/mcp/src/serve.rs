@@ -73,13 +73,20 @@ impl Bridge {
         }
         let device = match self.device.take() {
             Some((opened, device)) if opened == profile => device,
-            _ => self.open(&mut profile, &token).await?,
+            _ => self.open(&profile, &token).await?,
         };
-        let (_, device) = self.device.insert((profile, device));
-        device.answer(request).await
+        let answer = device.answer(request).await;
+        let seen = device.seen().await;
+        let saved = seen.and_then(|seen| self.location.save_seen(&mut profile, seen));
+        if let Err(error) = saved {
+            // The change is made, so the client has to get its answer.
+            tracing::error!(%error, "mcp.profile.save.failed");
+        }
+        self.device = Some((profile, device));
+        answer
     }
 
-    async fn open(&self, profile: &mut Profile, token: &str) -> Result<Device<Http>> {
+    async fn open(&self, profile: &Profile, token: &str) -> Result<Device<Http>> {
         let keys = profile.unlocked()?;
         let account = profile.account.clone().ok_or(Error::SignedOut)?;
         let me = Me {
@@ -90,13 +97,7 @@ impl Bridge {
         let server = Http::new(&profile.server, Some(token))?;
         let access = profile.access.clone();
         let changes = self.changes.clone();
-        let device = Device::open(server, me, keys, profile.epoch, access, changes).await?;
-        let epoch = Some(device.epoch().await);
-        if profile.epoch < epoch {
-            profile.epoch = epoch;
-            self.location.save(profile)?;
-        }
-        Ok(device)
+        Device::open(server, me, keys, profile.seen.clone(), access, changes).await
     }
 }
 

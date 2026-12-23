@@ -46,6 +46,29 @@ pub(crate) struct Held {
     pub group: Option<Group>,
     seq: i64,
     records: HashMap<RecordKey, Kept>,
+    /// The key of the group that every later record has to have, because the group had it before
+    /// everything until then was read.
+    settled: Option<String>,
+    /// Reads all of it again, because the server went back. Has what was found so far.
+    again: Option<HashSet<RecordKey>>,
+    copy: Copy,
+}
+
+/// The sealed records that are kept for the next start.
+#[derive(Eq, PartialEq)]
+enum Copy {
+    Whole,
+    /// Older than what the server has now. It stays until the server has all that is in it.
+    Outdated,
+    /// Has a gap or nothing, so nothing is added.
+    Dropped,
+}
+
+/// A record that this device has and the server lost, with the version that the server has instead.
+pub(crate) struct Resent {
+    space: Uuid,
+    key: RecordKey,
+    version: i64,
 }
 
 /// A record to seal, or to remove from a space.
@@ -75,11 +98,21 @@ impl Held {
             group,
             seq: 0,
             records: HashMap::new(),
+            settled: None,
+            again: None,
+            copy: Copy::Whole,
         }
     }
 
     pub fn is_shared(&self) -> bool {
         self.info.target.is_some()
+    }
+
+    fn start_again(&mut self) {
+        self.seq = 0;
+        self.settled = None;
+        self.again = Some(HashSet::new());
+        self.copy = Copy::Outdated;
     }
 
     fn space(&self, account: Uuid) -> Space {
@@ -114,6 +147,11 @@ impl Held {
         self.group.as_ref().map_or(&state.ring.current, Group::keys)
     }
 
+    fn has_former_key(&self, state: &State, kid: &str) -> bool {
+        let current = self.current(state).kid().to_string();
+        kid != current && self.settled.as_ref() == Some(&current)
+    }
+
     fn live(&self, key: &RecordKey) -> Option<&Kept> {
         self.records.get(key).filter(|kept| kept.kid.is_some())
     }
@@ -136,6 +174,7 @@ impl State {
             mut spaces,
             invitations,
         } = api.get(format!("{SEALED}/spaces")).await?;
+        self.check_spaces(&spaces)?;
         // The account's own records come first: nothing from elsewhere takes their place.
         spaces.sort_by_key(|space| (space.target.is_some(), space.id));
 
@@ -151,6 +190,7 @@ impl State {
         for info in spaces {
             self.read_space(api, info).await?;
         }
+        self.check_targets();
         self.invitations = self.read_invitations(api, invitations).await?;
         self.show_spaces(store);
         self.apply(store);
@@ -159,6 +199,70 @@ impl State {
         self.stale = false;
         self.behind = false;
         Ok(())
+    }
+
+    /// The account's own space is the only one without a target, and nobody else owns it.
+    fn check_spaces(&self, spaces: &[SpaceDto]) -> Result<(), Fault> {
+        let is_right = |space: &SpaceDto| {
+            let is_own = space.owner.id == self.account;
+            let is_private = space.id == self.account;
+            is_private == space.target.is_none()
+                && is_own == (space.role == RoleDto::Owner)
+                && (is_own || !is_private)
+        };
+        if spaces.iter().all(is_right) && spaces.iter().any(|space| space.id == self.account) {
+            return Ok(());
+        }
+        Err(Fault::rule(
+            "The server mixed up what is yours and what is shared. Nothing was sent.",
+            "ENCRYPTION_MIXED_UP",
+        ))
+    }
+
+    /// The server says which goal or project a space is for, and everything in that one is sealed
+    /// for the people of the space. The records say whether it is true.
+    fn check_targets(&mut self) {
+        let mut closed = Vec::new();
+        for (id, held) in &self.spaces {
+            let Some(target) = held.info.target else {
+                continue;
+            };
+            let kind = match target.kind {
+                SharedKindDto::Goal => RecordKind::Goal,
+                SharedKindDto::Project => RecordKind::Project,
+            };
+            let key = (kind.as_str(), target.id);
+            let is_own = held.info.owner.id == self.account;
+            // For a space of somebody else, every other space counts: what the account writes for
+            // the people of one must not reach those of another.
+            let is_elsewhere = self.spaces.iter().any(|(other, held)| {
+                other != id
+                    && (!is_own || held.info.owner.id == self.account)
+                    && held.live(&key).is_some_and(|kept| kept.usable)
+            });
+            let group = held.group.as_ref();
+            if !is_own {
+                if is_elsewhere {
+                    closed.push(*id);
+                }
+            } else if group.is_some_and(|group| group.header().members.len() > 1) {
+                let found = held.live(&key);
+                if found.is_some_and(|kept| !kept.usable) {
+                    closed.push(*id);
+                } else if found.is_none() || is_elsewhere {
+                    // Also an end that was interrupted.
+                    self.ending.insert(*id);
+                }
+            }
+        }
+        for id in closed {
+            if let Some(held) = self.spaces.remove(&id) {
+                let SpaceDto { target, owner, .. } = &held.info;
+                self.closed
+                    .push(Problem::closed(*target, owner, &VaultError::Seal));
+                self.forget(held);
+            }
+        }
     }
 
     /// The records of a space that is gone, or that starts over.
@@ -280,11 +384,9 @@ impl State {
         let content = group
             .key(&content.kid)
             .and_then(|keys| open_record(&keys, invitation.space_id, record));
-        let title = content.ok().and_then(|content| {
-            let content: serde_json::Value = serde_json::from_str(&content).ok()?;
-            let row = content.get("header").unwrap_or(&content);
-            find_title(row)
-        });
+        let title = content
+            .ok()
+            .and_then(|content| read_title(content.as_bytes()));
         Ok(title)
     }
 
@@ -297,7 +399,12 @@ impl State {
         let id = info.id;
         let mut held = match self.spaces.remove(&id) {
             // The server lost changes, for example with a restored database.
+            Some(mut held) if held.seq > info.seq && info.owner.id == self.account => {
+                held.start_again();
+                Held { info, ..held }
+            }
             Some(held) if held.seq > info.seq => {
+                self.went_back = true;
                 api.0.drop_kept(id).await;
                 let group = held.group.clone();
                 self.forget(held);
@@ -306,6 +413,8 @@ impl State {
             Some(held) => Held { info, ..held },
             None => Held::new(info, None),
         };
+        let kid = |held: &Held| Some(held.group.as_ref()?.keys().kid().to_string());
+        let known = kid(&held);
         if held.is_shared() && (held.group.is_none() || self.stale) {
             let opened = self.circle.open_group(api, id, held.info.owner.id).await;
             match opened {
@@ -327,6 +436,9 @@ impl State {
         } else {
             self.read_records(api, &mut held).await
         };
+        if result.is_ok() && known.is_some() && known == kid(&held) {
+            held.settled = known;
+        }
         if held.group.is_some() || !held.is_shared() {
             self.spaces.insert(id, held);
         }
@@ -341,10 +453,15 @@ impl State {
         let id = held.info.id;
         if held.seq == 0 {
             let kept = api.0.kept(id).await;
-            if kept.last().is_some_and(|last| last.seq > held.info.seq) {
+            let is_ahead = kept.last().is_some_and(|last| last.seq > held.info.seq);
+            if is_ahead && held.info.owner.id != self.account {
+                self.went_back = true;
                 api.0.drop_kept(id).await;
-            } else {
+            } else if held.again.is_none() {
                 self.open_page(api, held, kept).await?;
+                if is_ahead {
+                    held.start_again();
+                }
             }
         }
         while held.seq < held.info.seq {
@@ -354,8 +471,28 @@ impl State {
             if page.is_empty() {
                 break;
             }
-            api.0.keep(id, &page).await;
+            if held.copy == Copy::Whole {
+                api.0.keep(id, &page).await;
+            }
             self.open_page(api, held, page).await?;
+        }
+        if let Some(found) = held.again.take() {
+            self.went_back = true;
+            held.records.retain(|key, kept| {
+                if found.contains(key) {
+                    return true;
+                }
+                let is_lost = kept.kid.is_some() && kept.usable;
+                if is_lost {
+                    kept.version = 0;
+                    self.resent.push(Resent {
+                        space: id,
+                        key: *key,
+                        version: 0,
+                    });
+                }
+                is_lost
+            });
         }
         Ok(())
     }
@@ -399,17 +536,41 @@ impl State {
                 return Err(Fault::Answer(format!("unknown kind {}", record.kind)));
             };
             let key = (kind.as_str(), record.id);
-            // This device sent it.
-            let known = held.records.get(&key);
-            if known.is_some_and(|kept| kept.version == record.version) {
-                held.seq = held.seq.max(record.seq);
-                continue;
+            if let Some(found) = &mut held.again {
+                found.insert(key);
+            }
+            if let Some(known) = held.records.get_mut(&key) {
+                // This device sent it.
+                if known.version == record.version {
+                    held.seq = held.seq.max(record.seq);
+                    continue;
+                }
+                if known.version > record.version {
+                    self.went_back = true;
+                    // A removal is not sealed, so it is not worth more than an old record.
+                    if known.kid.is_some() && known.usable && held.info.owner.id == self.account {
+                        known.version = record.version;
+                        self.resent.push(Resent {
+                            space,
+                            key,
+                            version: record.version,
+                        });
+                        held.seq = held.seq.max(record.seq);
+                        continue;
+                    }
+                }
             }
             let content = match &record.content {
                 None => Ok(None),
                 Some(content) => self
                     .find_key(api, held, &content.kid)
                     .await?
+                    .and_then(|keys| {
+                        if held.is_shared() && held.has_former_key(self, &content.kid) {
+                            return Err(VaultError::OtherKey);
+                        }
+                        Ok(keys)
+                    })
                     .and_then(|keys| open_record(&keys, space, &record))
                     .map(Some),
             };
@@ -523,9 +684,15 @@ impl State {
     }
 
     fn is_at_home(&self, store: &Store, space: Uuid, key: &RecordKey) -> bool {
+        // What is in a space that ends goes back to the account.
+        let home = if self.ending.contains(&space) {
+            self.account
+        } else {
+            space
+        };
         self.spaces
             .get(&space)
-            .is_some_and(|held| store.belongs(key.0, key.1, space, held.info.owner.id))
+            .is_some_and(|held| store.belongs(key.0, key.1, home, held.info.owner.id))
     }
 
     fn refuse(&mut self, space: Uuid, key: &RecordKey) {
@@ -579,6 +746,41 @@ impl State {
         for held in self.spaces.values_mut() {
             for kept in held.records.values_mut() {
                 kept.version = kept.version.abs();
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends what the server lost, for example because it was restored from a backup.
+    pub async fn send_again<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+    ) -> Result<(), Fault> {
+        // Another device may have been faster.
+        let outgoing: Vec<Outgoing> = self
+            .resent
+            .iter()
+            .filter(|lost| {
+                let held = self.spaces.get(&lost.space);
+                let kept = held.and_then(|held| held.records.get(&lost.key));
+                kept.is_some_and(|kept| kept.usable && kept.version == lost.version)
+                    && store.has(lost.key.0, lost.key.1)
+            })
+            .map(|lost| Outgoing {
+                space: lost.space,
+                key: lost.key,
+                keep: true,
+            })
+            .collect();
+        if !outgoing.is_empty() {
+            self.send_all(api, store, &outgoing).await?;
+        }
+        self.resent.clear();
+        for held in self.spaces.values_mut() {
+            if held.copy == Copy::Outdated {
+                api.0.drop_kept(held.info.id).await;
+                held.copy = Copy::Dropped;
             }
         }
         Ok(())
@@ -736,7 +938,11 @@ impl State {
                 keep: true,
             })
             .collect();
-        self.send_all(api, store, &old).await
+        self.send_all(api, store, &old).await?;
+        // The rest does not open with any key.
+        self.ring.retire();
+        self.settled = Some(current);
+        Ok(())
     }
 
     /// Everything that is live in the account's own space.
@@ -787,7 +993,9 @@ fn open_record(keys: &Keys, space: Uuid, record: &SealedRecordDto) -> Result<Str
 }
 
 /// The title of a goal or a project header, wherever the row keeps it.
-fn find_title(row: &serde_json::Value) -> Option<String> {
+pub(crate) fn read_title(content: &[u8]) -> Option<String> {
+    let content: serde_json::Value = serde_json::from_slice(content).ok()?;
+    let row = content.get("header").unwrap_or(&content);
     let title = row.get("title").or_else(|| row.get("fields")?.get("title"));
     title?.as_str().map(str::to_owned)
 }

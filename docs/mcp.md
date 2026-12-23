@@ -71,7 +71,7 @@ Without `--write`, clients can only read. `--destructive` adds the tools that de
 
 The session and the key are in the secret store of your system: Keychain, Credential Manager or Secret Service. Set `MILESTONES_MCP_STORE=file` on a computer without one, and they are in a file that only your user can read. The log of changes is in the data folder of your user, with the undo data encrypted. It keeps the last 500 changes.
 
-The program stops when the server says that the account is not encrypted any more. If you turned encryption off yourself, sign in again with `--encryption-off`.
+The program stops when the server says that the account is not encrypted any more. If you turned encryption off yourself, sign in again with `--encryption-off`. It also stops when the server sends older keys than before. Run `milestones-mcp unlock --server-restored` only if the administrator restored a backup.
 
 Accounts that need a second sign-in step or have no password cannot use it. Backup tools do not work with an encrypted account. The [decision record](./adr/007-ai-apps-and-taskies-for-encrypted-accounts.md) has the reasons, and why the link with Taskies stays off.
 

@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::engine::{Engine, Me, require_recovery};
 use crate::fault::Fault;
 use crate::files::seal_file;
-use crate::keys::{GROUPS, VAULT, seal};
+use crate::keys::{GROUPS, Seen, VAULT, seal};
 use crate::random;
 use crate::server::{Api, Server};
 use crate::state::State;
@@ -65,7 +65,13 @@ impl<S: Server> Engine<S> {
         let Next { epoch } = api.get(format!("{VAULT}/next")).await?;
         let vault = keys.create(slots, epoch)?;
         api.send("POST", VAULT, &vault).await?;
-        let engine = Self::open(server, me, keys, Some(epoch)).await?;
+        let engine = {
+            let seen = Seen {
+                epoch,
+                ..Seen::default()
+            };
+            Self::open(server, me, keys, Some(seen)).await?
+        };
         engine.enable().await?;
         Ok(engine)
     }
@@ -247,6 +253,7 @@ impl<S: Server> Engine<S> {
         api.send("POST", format!("{VAULT}/rotate"), &request)
             .await?;
         state.ring.replace(keys);
+        state.settled = None;
         state.epoch = header.epoch;
         let State { circle, ring, .. } = &mut *state;
         circle.store(&api, ring).await?;

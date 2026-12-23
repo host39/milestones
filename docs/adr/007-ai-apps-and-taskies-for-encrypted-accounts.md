@@ -33,7 +33,7 @@ What the server decides and records for `/mcp`, the program decides and records 
 | Requests per minute | 120 | 120 |
 | Log of changes and undo | in the database | in a file on the computer. The data for an undo is sealed with the key of the account |
 
-The session, the key and the highest vault epoch seen are in the secret store of the operating system. A private file is possible for computers without one. The program refuses to work when the server suddenly says that the account is not encrypted, serves an older vault, or has another key. The person has to sign in again and confirm. This memory is bound to the server address and the typed username, not to an ID that the server sends, and outlives signing out.
+The session, the key and what the engine remembers of the server (see "A Server That Lies" in [ADR-006](006-end-to-end-encryption.md)) are in the secret store of the operating system. A private file is possible for computers without one. The program refuses to work when the server suddenly says that the account is not encrypted, serves an older vault, or has another key. The person has to confirm in a terminal that encryption was turned off or that a backup was restored. This memory is bound to the server address and the typed username, not to an ID that the server sends, and outlives signing out.
 
 Everything that a tool returns goes to the AI client and the company behind it. That is the purpose of the program, and the guide says so. The server learns nothing new.
 

@@ -7,11 +7,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use milestones_api::{AppConfig, AppDependencies, LocalAttachments, create_app};
-use milestones_client::{Call, Engine, Me, Payload, Server};
+use milestones_client::{Call, Engine, Me, Payload, Seen, Server};
 use milestones_database::operations::migrate;
 use milestones_database::{DbPool, Env};
 use milestones_mcp::commands::{Commands, Terminal};
-use milestones_mcp::{Bridge, Changes, Error, Http, Location};
+use milestones_mcp::{Access, Bridge, Changes, Error, Http, Location, Profile};
 use rsauth::ports::{RandomTokens, TokenIssuer};
 use rsauth::vault::{Keys, OsRandom, RecoveryKey, new_id};
 use rsauth::{AuthConfig, EncryptionConfig, RsAuth, base64url, opaque};
@@ -439,4 +439,66 @@ async fn a_server_cannot_pass_an_encrypted_account_off_as_plain(pool: DbPool) {
     call(&mut bridge, "create_project", create)
         .await
         .expect("created");
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_server_that_goes_back_needs_the_word_of_the_person(pool: DbPool) {
+    let world = World::new(pool.clone()).await;
+    world.encrypt().await;
+    let secrets = [PASSWORD, PASSPHRASE];
+    world.login("", &secrets).await.expect("signs in");
+    let list = async || call(&mut world.bridge(), "list_projects", json!({})).await;
+    list().await.expect("read");
+    let seen = world.location().load().expect("profile").expect("profile");
+    let seen = seen.seen.clone().expect("seen");
+    assert!(seen.sharing.is_some() && seen.settled.is_some());
+
+    sqlx::query("DELETE FROM auth.sharing_keys")
+        .execute(&pool)
+        .await
+        .expect("sharing key");
+    // Signing in again does not make this computer forget.
+    world.run("logout", &[]).await.expect("signs out");
+    world.login("", &secrets).await.expect("signs in");
+    let refused = list().await.unwrap_err();
+    assert!(refused.contains("older keys"), "{refused}");
+    let refused = world.run("unlock --server-restored", &["yes"]).await;
+    assert!(matches!(refused, Err(Error::Refused(_))));
+    assert!(list().await.is_err());
+
+    let restored = "unlock --server-restored";
+    let answers = ["RESTORED", PASSPHRASE];
+    world.run(restored, &answers).await.expect("unlocks");
+    list().await.expect("read");
+}
+
+#[test]
+fn what_a_program_saw_does_not_undo_a_lock() {
+    let file = std::env::temp_dir().join(format!("milestones-mcp-{}.json", Uuid::now_v7()));
+    let location = Location::File(file.clone());
+    let mut running = Profile {
+        server: "https://example.com".to_owned(),
+        username: NAME.to_owned(),
+        encrypted: true,
+        seen: None,
+        account: None,
+        token: None,
+        keys: Some("key".to_owned()),
+        access: Access::default(),
+    };
+    let mut locked = running.clone();
+    locked.keys = None;
+    location.save(&locked).expect("saved");
+    let seen = Seen {
+        epoch: 2,
+        ..Seen::default()
+    };
+    location
+        .save_seen(&mut running, seen.clone())
+        .expect("left alone");
+    assert!(location.load().expect("profile") == Some(locked.clone()));
+    location.save_seen(&mut locked, seen).expect("saved");
+    assert!(location.load().expect("profile") == Some(locked));
+    std::fs::remove_file(file).expect("removed");
 }

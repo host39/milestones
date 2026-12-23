@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use jiff::Timestamp;
-use milestones_client::{Engine, Fault, Me, Server};
+use milestones_client::{Engine, Fault, Me, Seen, Server};
 use milestones_core::domains::mcp::McpGrant;
 use milestones_core::{Attachment, DomainError, DomainResult, WorkScope};
 use milestones_tools::rpc::{Connection, Request, RpcError, respond};
@@ -101,6 +101,9 @@ pub struct Device<S> {
 }
 
 async fn refused(fault: Fault) -> Error {
+    if let Fault::Vault(error) = fault {
+        return error.into();
+    }
     match fault.code().as_str() {
         "OFFLINE" => Error::Offline,
         "ACCOUNT_NOT_ENCRYPTED" => Error::NotEncrypted,
@@ -121,13 +124,13 @@ async fn as_domain(fault: Fault) -> DomainError {
 }
 
 impl<S: Server> Device<S> {
-    /// Downloads and opens the records. `seen` is the highest epoch of the vault that this computer
-    /// knows. Never treats the account as one without encryption.
+    /// Downloads and opens the records. `seen` is the last [`Device::seen`] of this computer.
+    /// Never treats the account as one without encryption.
     pub async fn open(
         server: S,
         me: Me,
         keys: Keys,
-        seen: Option<i64>,
+        seen: Option<Seen>,
         access: Access,
         changes: Changes,
     ) -> Result<Self> {
@@ -174,8 +177,12 @@ impl<S: Server> Device<S> {
         })
     }
 
-    pub async fn epoch(&self) -> i64 {
-        self.engine.epoch().await
+    /// Keep this after every answer.
+    pub async fn seen(&self) -> Result<Seen> {
+        match self.engine.seen().await {
+            Ok(seen) => Ok(seen),
+            Err(fault) => Err(refused(fault).await),
+        }
     }
 
     fn grant(&self) -> McpGrant {

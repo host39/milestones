@@ -9,7 +9,7 @@ mod ways;
 use std::cell::RefCell;
 
 use js_sys::{Array, Error, Uint8Array};
-use milestones_client::{Call, Engine, Fault, Me};
+use milestones_client::{Call, Engine, Fault, Me, Seen};
 use rsauth::vault::prf::{Setup, Target, request_options};
 use rsauth::vault::{Header, Keys, RecoveryKey, Slot, VaultError, encoding, new_prf_salt};
 use serde::de::DeserializeOwned;
@@ -90,10 +90,6 @@ fn slots(keys: &Keys, ways: &str) -> Result<Vec<Slot>, JsValue> {
     slots.collect::<Result<_, _>>().map_err(refused)
 }
 
-fn epoch(seen: Option<f64>) -> Option<i64> {
-    seen.map(|seen| seen as i64)
-}
-
 /// A new recovery key, to show once.
 #[wasm_bindgen(js_name = newRecoveryKey)]
 pub fn new_recovery_key() -> String {
@@ -160,20 +156,22 @@ impl Device {
         }
     }
 
-    /// Unlocks the vault. `seen` is the highest epoch that this device saw.
+    /// Unlocks the vault. `seen` is what [`Device::seen`] answered last.
     pub async fn open(
         host: Host,
         account: String,
         header: String,
         secret: String,
-        seen: Option<f64>,
+        seen: Option<String>,
     ) -> Result<Device, JsValue> {
         let account: Account = read(&account)?;
         let header: Header = read(&header)?;
         let secret: Unlock = read(&secret)?;
-        let keys = secret.open(&header, epoch(seen)).map_err(refused)?;
+        let seen: Option<Seen> = seen.as_deref().map(read).transpose()?;
+        let epoch = seen.as_ref().map(|seen| seen.epoch);
+        let keys = secret.open(&header, epoch).map_err(refused)?;
         let exported = keys.export().to_string();
-        match Engine::open(host, account.into(), keys, epoch(seen)).await {
+        match Engine::open(host, account.into(), keys, seen).await {
             Ok(engine) => Ok(Self {
                 engine,
                 exported: RefCell::new(exported),
@@ -192,8 +190,9 @@ impl Device {
         done(self.engine.is_encrypted().await).await
     }
 
-    pub async fn epoch(&self) -> f64 {
-        self.engine.epoch().await as f64
+    /// What to keep for the next [`Device::open`].
+    pub async fn seen(&self) -> Result<String, JsValue> {
+        write(&done(self.engine.seen().await).await?)
     }
 
     pub async fn sync(&self) -> Result<(), JsValue> {
@@ -268,6 +267,17 @@ impl Device {
         verified: bool,
     ) -> Result<(), JsValue> {
         done(self.engine.accept_key(id(&account)?, &code, verified).await).await
+    }
+
+    pub async fn admit(
+        &self,
+        target: String,
+        account: String,
+        code: String,
+        verified: bool,
+    ) -> Result<(), JsValue> {
+        let (target, account) = (id(&target)?, id(&account)?);
+        done(self.engine.admit(target, account, &code, verified).await).await
     }
 
     pub async fn vault(&self) -> Result<String, JsValue> {

@@ -39,3 +39,13 @@ Both people need encryption. The app shows a code for the other person’s key. 
 ## Devices
 
 **Stay Unlocked in This Browser** keeps the key across reloads, in a form that a page cannot read out but this browser can use. Leave it off on a computer that others use. Signing out removes the key and the records that the browser kept.
+
+A browser remembers that it saw your account encrypted, also after you sign out. It asks you before it continues when:
+
+| Message | What happened |
+| --- | --- |
+| **Encryption Is Off** | The server says that the account is not encrypted. Continue only if you turned encryption off yourself. |
+| **The Server Is Behind** | The server sent older keys than this browser has seen. Continue only if its administrator restored a backup. |
+| **Let Them In** | The server names someone in a shared project whom none of your devices let in. Compare the code of their key first. |
+
+If a restored server lost changes, a device that still has them sends them again.
