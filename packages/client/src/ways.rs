@@ -1,4 +1,4 @@
-//! The ways to unlock an account, as the page passes them.
+//! The ways to unlock an account, as an app passes them.
 
 use rsauth::vault::prf::{Credential, Target};
 use rsauth::vault::{Header, Keys, RecoveryKey, Secret, Slot, SlotKind, VaultError, new_id, prf};

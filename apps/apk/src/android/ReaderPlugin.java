@@ -39,6 +39,8 @@ public final class ReaderPlugin extends Plugin {
     private static final ThreadPoolExecutor assistant = new ThreadPoolExecutor(
             1, 1, 0L, TimeUnit.MILLISECONDS, new SynchronousQueue<>());
     private static String pending;
+    /** The name that the person typed to sign in, unless they signed in another way. */
+    private static String typed;
     private AssistantCall activeAssistant;
     private OidcLogin oidcLogin;
     private long signInRevision;
@@ -56,6 +58,7 @@ public final class ReaderPlugin extends Plugin {
     private Backup picker;
     private long request;
     private final SessionStore store;
+    private final Encryption encryption;
     private volatile Channel channel;
     private volatile boolean paused;
     private volatile long lifecycle;
@@ -112,7 +115,10 @@ public final class ReaderPlugin extends Plugin {
             synchronized (Changes.class) {
                 if (paused || started != lifecycle) throw new Server.Failure("BUSY");
                 Changes.start(server, session, generation,
-                        cursor -> events.send(new JSObject().put("generation", generation).put("cursor", cursor)),
+                        cursor -> {
+                            if (session.device != null) encryption.sync(session);
+                            events.send(new JSObject().put("generation", generation).put("cursor", cursor));
+                        },
                         code -> events.send(new JSObject().put("generation", generation).put("code", code)));
             }
             return new JSObject();
@@ -130,6 +136,23 @@ public final class ReaderPlugin extends Plugin {
     public ReaderPlugin(Activity activity) {
         super(activity);
         store = new SessionStore(activity.getNoBackupFilesDir());
+        encryption = new Encryption(activity.getNoBackupFilesDir());
+    }
+
+    // Only `src/engine.rs` calls these three. No capability gives them to the web view.
+    @Command
+    public void engineStart(Invoke invoke) {
+        encryption.start(invoke);
+    }
+
+    @Command
+    public void engineNext(Invoke invoke) {
+        encryption.next(invoke);
+    }
+
+    @Command
+    public void engineSend(Invoke invoke) {
+        encryption.send(invoke);
     }
 
     @Command
@@ -263,10 +286,13 @@ public final class ReaderPlugin extends Plugin {
                     .put("model", text(args, "model", 128))
                     .put("destination", text(args, "destination", 512))
                     .put("sendPrompt", true);
-            String body = scope.request(args, turn);
+            String request = scope.request(args, turn);
+            HttpsURLConnection about = scope.connection(server, args);
+            boolean sealed = current.device != null && args.has(scope.consent);
+            String body = sealed ? current.device.chat(about.getURL().getPath(), request) : request;
             synchronized (this) {
                 if (paused || started != lifecycle || activeAssistant != null) throw new Server.Failure("BUSY");
-                activeAssistant = new AssistantCall(id, scope.connection(server, args));
+                activeAssistant = new AssistantCall(id, sealed ? server.contextChatConnection() : about);
             }
             try {
                 assistant.execute(() -> completeAssistant(invoke, server, current, id, body));
@@ -335,6 +361,7 @@ public final class ReaderPlugin extends Plugin {
                 } catch (Server.Failure failure) {
                     if ("DENIED".equals(failure.code)) {
                         Changes.stop(null);
+                        encryption.lock();
                         try {
                             store.clear();
                         } catch (Exception unavailable) {
@@ -368,8 +395,10 @@ public final class ReaderPlugin extends Plugin {
             Changes.stop(null);
             pending = null;
             cancelOidc();
+            typed = null;
             Server server = new Server(text(args, "origin", 512));
             LoginOptions options = loginOptions(server);
+            encryption.clear();
             store.select(server);
             return options.guest(server);
         });
@@ -432,9 +461,13 @@ public final class ReaderPlugin extends Plugin {
             pending = null;
             cancelOidc();
             Server server = selected(args);
-            if (store.read(server) != null) throw new Server.Failure("STALE");
+            // The password of the account can unlock it, and only a sign-in gives its key.
+            Session current = store.read(server);
+            if (current != null && !current.owner.equals(args.opt("owner"))) throw new Server.Failure("STALE");
+            String username = text(args, "username", 256);
+            if (current == null) typed = Memory.name(username);
             JSONObject body = new JSONObject()
-                    .put("username", text(args, "username", 256))
+                    .put("username", username)
                     .put("credentialRequest", text(args, "credentialRequest", 4096));
             JSONObject data = new JSONObject(server.request(Server.Route.START, null,
                     body.toString(), null, 0)).getJSONObject("data");
@@ -457,13 +490,26 @@ public final class ReaderPlugin extends Plugin {
                     .put("credentialFinalization", text(args, "credentialFinalization", 4096));
             JSONObject data = new JSONObject(server.request(Server.Route.FINISH, null,
                     body.toString(), null, 0)).getJSONObject("data");
-            return saveSession(server, data, null);
+            Session previous = store.read(server);
+            if (previous != null && !previous.owner.equals(data.getJSONObject("user").get("id"))) {
+                revoke(server, newSession(server, data));
+                throw new Server.Failure("STALE");
+            }
+            try {
+                return saveSession(server, data, null);
+            } finally {
+                if (previous != null) revoke(server, previous);
+            }
         });
     }
 
-    private JSObject saveSession(Server server, JSONObject data, OidcLogin login) throws Exception {
-        Session session = new Session(server.origin, data.getJSONObject("user").getString("id"),
+    private static Session newSession(Server server, JSONObject data) throws Exception {
+        return new Session(server.origin, data.getJSONObject("user").getString("id"),
                 Session.expiry(data.getString("expiresAt")), data.getString("token"));
+    }
+
+    private JSObject saveSession(Server server, JSONObject data, OidcLogin login) throws Exception {
+        Session session = newSession(server, data);
         try {
             if (login != null && Boolean.TRUE.equals(data.getJSONObject("user").opt("pending")))
                 throw new Server.Failure("APPROVAL");
@@ -474,6 +520,7 @@ public final class ReaderPlugin extends Plugin {
             }
             return answer;
         } catch (Exception failed) {
+            encryption.lock();
             try {
                 store.clear();
             } finally {
@@ -492,6 +539,7 @@ public final class ReaderPlugin extends Plugin {
             JSONObject options = loginOptions(server).oidc;
             if (options == null) throw new Server.Failure("SIGN_IN_METHOD");
             pending = null;
+            typed = null;
             synchronized (this) {
                 long revision = signInRevision;
                 main.post(() -> launchOidc(invoke, server, options, started, revision));
@@ -587,14 +635,105 @@ public final class ReaderPlugin extends Plugin {
         }
     }
 
-    private static JSObject account(Server server, Session session) throws Exception {
+    private static JSONObject user(Server server, Session session) throws Exception {
         JSONObject user = new JSONObject(server.request(Server.Route.ME, session, null, null, 0))
                 .getJSONObject("data");
         session.check(server.origin, user.getString("id"));
         if (!Boolean.FALSE.equals(user.opt("pending")) || !Boolean.FALSE.equals(user.opt("disabled")))
             throw new Server.Failure("DENIED");
+        return user;
+    }
+
+    private JSObject account(Server server, Session session) throws Exception {
+        JSONObject user = user(server, session);
         return origin(server).put("owner", session.owner).put("expires", session.expires)
-                .put("displayName", session.display(text(user, "displayName", 512)));
+                .put("displayName", session.display(text(user, "displayName", 512)))
+                .put("username", session.display(text(user, "username", 256)))
+                .put("encryption", encryption.state(server, session, user, typed));
+    }
+
+    @Command
+    public void unlock(Invoke invoke) {
+        run(invoke, args -> {
+            Changes.stop(null);
+            Server server = selected(args);
+            Session session = session(server, args);
+            JSONObject secret = args.getJSONObject("secret");
+            String kind = text(secret, "kind", 16);
+            if (!kind.matches("password|passphrase|recovery_key")) throw new Server.Failure("INVALID");
+            String field = kind.equals("password") ? "exportKey" : kind.equals("passphrase") ? kind : "key";
+            encryption.unlock(server, session, user(server, session),
+                    new JSONObject().put("kind", kind).put(field, text(secret, field, 1024)),
+                    args.getBoolean("stay"));
+            return account(server, session);
+        });
+    }
+
+    @Command
+    public void encryptionOff(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session session = session(server, args);
+            encryption.off(session);
+            return account(server, session);
+        });
+    }
+
+    @Command
+    public void encryptionRestored(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session session = session(server, args);
+            encryption.restored(session);
+            return account(server, session);
+        });
+    }
+
+    @Command
+    public void stay(Invoke invoke) {
+        run(invoke, args -> {
+            encryption.stay(session(selected(args), args), args.getBoolean("stay"));
+            return new JSObject();
+        });
+    }
+
+    @Command
+    public void sync(Invoke invoke) {
+        run(invoke, args -> {
+            encryption.sync(session(selected(args), args));
+            return new JSObject();
+        });
+    }
+
+    @Command
+    public void problems(Invoke invoke) {
+        run(invoke, args -> {
+            Session session = session(selected(args), args);
+            JSONArray problems = encryption.problems(session);
+            session.display(problems.toString());
+            return new JSObject().put("items", problems);
+        });
+    }
+
+    @Command
+    public void keyOf(Invoke invoke) {
+        run(invoke, args -> {
+            Session session = session(selected(args), args);
+            Object key = encryption.keyOf(session, text(args, "account", 36));
+            session.display(key.toString());
+            return new JSObject().put("key", key);
+        });
+    }
+
+    @Command
+    public void acceptKey(Invoke invoke) {
+        run(invoke, args -> {
+            JSONObject accepted = new JSONObject().put("account", text(args, "account", 36))
+                    .put("code", text(args, "code", 256)).put("verified", args.getBoolean("verified"));
+            if (args.has("target")) accepted.put("target", text(args, "target", 36));
+            encryption.acceptKey(session(selected(args), args), accepted);
+            return new JSObject();
+        });
     }
 
     @Command
@@ -605,7 +744,9 @@ public final class ReaderPlugin extends Plugin {
             Server server = store.server();
             if (server == null) return new JSObject();
             Session session = store.read(server);
-            return session == null ? guest(server) : account(server, session);
+            if (session != null) return account(server, session);
+            encryption.lock();
+            return guest(server);
         });
     }
 
@@ -664,7 +805,7 @@ public final class ReaderPlugin extends Plugin {
         Session session = store.read(server);
         if (session == null) throw new Server.Failure("DENIED");
         if (!session.owner.equals(args.get("owner"))) throw new Server.Failure("STALE");
-        return session;
+        return session.with(encryption.device(session));
     }
 
     static JSObject row(Session session, JSONObject item, String project) throws Exception {
@@ -1289,7 +1430,9 @@ public final class ReaderPlugin extends Plugin {
             cancelOidc();
             Server server = store.server();
             Session session = server == null ? null : store.read(server);
+            typed = null;
             store.clear();
+            encryption.clear();
             if (server == null) return new JSObject();
             boolean localOnly = session != null && !revoke(server, session);
             return guest(server).put("localOnly", localOnly);

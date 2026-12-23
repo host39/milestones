@@ -27,7 +27,7 @@ async fn friends(lines: [&Line; 2], sessions: [&Value; 2]) -> [(Engine<Line>, Ke
 }
 
 /// A project with a task, and the path of its tasks.
-async fn project(engine: &Engine<Line>, title: &str, task: &str) -> (Uuid, String) {
+pub async fn project(engine: &Engine<Line>, title: &str, task: &str) -> (Uuid, String) {
     let id = create(engine, PROJECTS, json!({ "title": title })).await;
     let tasks = format!("{PROJECTS}/{id}/tasks");
     ask(engine, "POST", &tasks, "1", json!({ "title": task })).await;

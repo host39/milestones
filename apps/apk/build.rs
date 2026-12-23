@@ -51,6 +51,14 @@ fn main() {
         "ai_task_chat",
         "ai_view_chat",
         "ai_cancel",
+        "unlock",
+        "encryption_off",
+        "encryption_restored",
+        "stay",
+        "sync",
+        "problems",
+        "key_of",
+        "accept_key",
         "logout",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().plugin("reader", reader))

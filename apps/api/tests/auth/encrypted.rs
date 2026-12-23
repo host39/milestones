@@ -1,6 +1,8 @@
 //! What a device does with an encrypted account, against the real server: turning encryption on and
 //! off, replacing the key, sharing, files, and all of that with a connection that breaks.
 
+#[path = "encrypted/bridge.rs"]
+mod bridge;
 #[path = "encrypted/lies.rs"]
 mod lies;
 

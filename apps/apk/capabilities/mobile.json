@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "mobile",
-  "description": "Android server sign-in and planning with progress, search, goal, project, and task creation, task details edits, saved Tables, Board moves, Roadmap dates and account backups in the bundled main WebView.",
+  "description": "Android server sign-in and planning with progress, search, goal, project, and task creation, task details edits, saved Tables, Board moves, Roadmap dates account backups and unlocking an encrypted account in the bundled main WebView.",
   "local": true,
   "webviews": ["main"],
   "permissions": [
@@ -57,6 +57,14 @@
     "reader:allow-ai-task-chat",
     "reader:allow-ai-view-chat",
     "reader:allow-ai-cancel",
+    "reader:allow-unlock",
+    "reader:allow-encryption-off",
+    "reader:allow-encryption-restored",
+    "reader:allow-stay",
+    "reader:allow-sync",
+    "reader:allow-problems",
+    "reader:allow-key-of",
+    "reader:allow-accept-key",
     "reader:allow-logout"
   ],
   "platforms": ["android"]

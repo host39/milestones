@@ -42,6 +42,13 @@ print_stdout = "deny"
 print_stderr = "deny"
 dbg_macro = "deny"
 
+# A debug APK unlocks an encrypted account with these.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.release]
 codegen-units = 1
 lto = true

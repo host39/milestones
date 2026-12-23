@@ -110,7 +110,6 @@ function TurnOn({ account, reload }: { account: Account; reload: () => void }) {
         <li>Backups on the server. This device can write them</li>
         <li>Connected AI apps</li>
         <li>The link with Taskies on the server</li>
-        <li>The Android app</li>
         <li>Sharing with people who don’t use encryption</li>
       </ul>
       <p>

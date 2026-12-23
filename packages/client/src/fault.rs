@@ -24,6 +24,19 @@ pub enum Fault {
     Answer(String),
 }
 
+/// Why a secret or a vault was refused, for an app to explain.
+pub fn vault_code(error: &VaultError) -> &'static str {
+    match error {
+        VaultError::WrongSecret | VaultError::MissingSlot => "WRONG_SECRET",
+        VaultError::StalePassword => "STALE_PASSWORD",
+        VaultError::RecoveryTypo => "RECOVERY_KEY_TYPO",
+        VaultError::WeakPassphrase(_) => "WEAK_PASSPHRASE",
+        VaultError::NoPrf => "SECURITY_KEY_UNSUPPORTED",
+        VaultError::Rollback => "ENCRYPTION_ROLLBACK",
+        _ => "ENCRYPTION_FAILED",
+    }
+}
+
 fn key_code(check: &KeyCheck) -> &'static str {
     if check.standing == "changed" {
         "KEY_CHANGED"
@@ -58,6 +71,14 @@ impl Fault {
 
     pub(crate) fn is_missing(&self) -> bool {
         matches!(self, Self::Refused(reply) if reply.status == 404)
+    }
+
+    /// The code and the message for an app that unlocks an account or changes its keys.
+    pub async fn explain(self) -> (String, String) {
+        if let Self::Vault(error) = self {
+            return (vault_code(&error).to_owned(), error.to_string());
+        }
+        (self.code(), self.message().await)
     }
 
     /// What to tell a person.

@@ -25,7 +25,6 @@ The server also delivers the app. Whoever controls it could deliver a changed on
 | Backups that the server writes | It cannot read the data. [Your device writes them](#back-up-and-restore). A copy of the database still holds the sealed records. |
 | Hosted AI apps (MCP) | They read through the server. AI apps on your computer work with [`milestones-mcp`](./mcp.md#ai-clients-on-your-computer). |
 | The link with Taskies on the server | Both apps would need the same key. |
-| The Android app | It cannot unlock data yet. Use the browser. |
 | Sharing with people who don’t use encryption | They have no key. |
 
 ## Share Encrypted Projects and Goals
@@ -49,12 +48,14 @@ Both people need encryption. The app shows a code for the other person’s key. 
 
 **Stay Unlocked in This Browser** keeps the key across reloads, in a form that a page cannot read out but this browser can use. Leave it off on a computer that others use. Signing out removes the key and the records that the browser kept.
 
-A browser remembers that it saw your account encrypted, also after you sign out. It asks you before it continues when:
+The Android app opens encrypted accounts too. Signing in with your password unlocks them, or enter your passphrase or recovery key. **Stay Unlocked on This Phone** keeps the key behind the Android Keystore. Turn it off in the app’s settings to be asked at each start. Security keys, turning encryption on or off, replacing keys, backups and sharing need the browser.
+
+A browser or phone remembers that it saw your account encrypted, also after you sign out. It asks you before it continues when:
 
 | Message | What happened |
 | --- | --- |
 | **Encryption Is Off** | The server says that the account is not encrypted. Continue only if you turned encryption off yourself. |
-| **The Server Is Behind** | The server sent older keys than this browser has seen. Continue only if its administrator restored a backup. |
+| **The Server Is Behind** | The server sent older keys than this device has seen. Continue only if its administrator restored a backup. |
 | **Let Them In** | The server names someone in a shared project whom none of your devices let in. Compare the code of their key first. |
 
 If a restored server lost changes, a device that still has them sends them again.

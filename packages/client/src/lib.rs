@@ -6,24 +6,32 @@
 
 mod assistant;
 mod backup;
+mod bridge;
 mod convert;
 mod engine;
 mod fault;
 mod files;
+#[cfg(not(target_family = "wasm"))]
+mod folder;
 mod keys;
 mod problem;
 mod server;
 mod share;
 mod state;
 mod sync;
+mod ways;
 
 pub use crate::backup::BackupChoice;
+pub use crate::bridge::Bridge;
 pub use crate::engine::{Engine, Me};
-pub use crate::fault::Fault;
+pub use crate::fault::{Fault, vault_code};
 pub use crate::files::Download;
+#[cfg(not(target_family = "wasm"))]
+pub use crate::folder::Folder;
 pub use crate::keys::{KeyCheck, Seen};
 pub use crate::problem::Problem;
 pub use crate::server::{Call, Payload, Reply, Server};
+pub use crate::ways::{Unlock, Way};
 
 /// Fills `bytes` from the platform's secure generator.
 pub(crate) fn random(bytes: &mut [u8]) {

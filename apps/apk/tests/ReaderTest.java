@@ -39,6 +39,9 @@ public final class ReaderTest {
         public String getCipherSuite() { throw new AssertionError(); }
         public Certificate[] getLocalCertificates() { throw new AssertionError(); }
         public Certificate[] getServerCertificates() { throw new AssertionError(); }
+        public InputStream getErrorStream() {
+            return status < 400 ? null : new ByteArrayInputStream(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
         public String getHeaderField(String key) {
             if (key.equals("ETag")) return "\"9007199254740994\"";
             if (key.equals("X-View-Revision")) return "9007199254740994";
@@ -736,6 +739,142 @@ public final class ReaderTest {
         type = "application/json";
     }
 
+    /** Answers like the engine, which never reaches a network here. */
+    private static final class Unlocked implements Server.Device {
+        final ArrayList<String> asked = new ArrayList<>();
+        int answer = 200;
+
+        public Server.Answer request(String method, String path, String condition, String input) {
+            asked.add(method + " " + path + " " + condition + " " + input);
+            return new Server.Answer() {
+                public int status() { return answer; }
+                public String header(String name) {
+                    return name.equals("ETag") ? "\"9007199254740994\"" : OWNER;
+                }
+                public InputStream body() { return new ByteArrayInputStream("{\"sealed\":1}".getBytes()); }
+            };
+        }
+
+        public String chat(String path, String input) { throw new AssertionError(); }
+    }
+
+    private static void fails(String code, Attempt action) throws Exception {
+        try {
+            action.run();
+            throw new AssertionError("expected " + code);
+        } catch (Server.Failure failure) {
+            assert failure.code.equals(code) : failure.code;
+        }
+    }
+
+    private static void encrypted(Server server, Session plain) throws Exception {
+        String project = "01994860-38b2-7123-8316-78234be12231";
+        String patch = "{\"title\":\"Rhubarb\"}";
+        connection = null;
+        Session locked = plain.with(Server.LOCKED);
+        for (Server.Route route : Server.Route.values()) {
+            if (!route.planning() || route == Server.Route.AI_CHAT) continue;
+            try {
+                server.request(route, locked, route.write ? patch : null, project, 0);
+                throw new AssertionError("answered while locked");
+            } catch (Server.Failure failure) {
+                assert failure.code.equals("LOCKED") || failure.code.equals("INVALID");
+            }
+        }
+        fails("LOCKED", () -> server.search(locked, "Rhubarb", 0));
+        fails("LOCKED", () -> server.entry(Server.Route.PROJECT, locked, project, "1", patch));
+        fails("LOCKED", () -> server.create(locked, project, patch, "1"));
+        fails("LOCKED", () -> server.assistantPrivacy(locked, project, true));
+        fails("INVALID", () -> new Backup(server, locked).current());
+        assert connection == null : "a locked account reached the server";
+
+        Unlocked device = new Unlocked();
+        Session session = plain.with(device);
+        assert server.page(Server.Route.PROJECTS, session, null, 0, true).equals("{\"sealed\":1}");
+        server.entry(Server.Route.PROJECT, session, project, "3", patch).check("9007199254740994");
+        assert device.asked.equals(Arrays.asList(
+                "GET /api/v1/projects?limit=100&offset=0&archived=true null null",
+                "PATCH /api/v1/projects/" + project + " \"3\" " + patch));
+        device.answer = 412;
+        fails("CONFLICT", () -> server.entry(Server.Route.PROJECT, session, project, "3", patch));
+        fails("INVALID", () -> new Backup(server, session).current());
+        Session ended = new Session(ORIGIN, OWNER, 1, TOKEN).with(device);
+        fails("DENIED", () -> server.search(ended, "Rhubarb", 0));
+        assert connection == null : "an unlocked account reached the server";
+
+        // These say nothing about the records.
+        assert server.request(Server.Route.SEALED, locked, null, null, 0).equals("{}");
+        assert connection.getURL().toString().equals(ORIGIN + "/api/v1/sealed");
+        assert server.request(Server.Route.VAULT, locked, null, null, 0).equals("{}");
+        assert connection.getURL().toString().equals(ORIGIN + "/api/auth/vault");
+
+        // The account was encrypted since on another device.
+        body = "{\"error\":\"This account is encrypted.\",\"code\":\"ACCOUNT_ENCRYPTED\"}";
+        for (int refused : new int[]{409, 422}) {
+            status = refused;
+            fails("LOCKED", () -> server.search(plain, "trip", 0));
+            fails("LOCKED", () -> server.entry(Server.Route.PROJECT, plain, project, "3", patch));
+            fails("LOCKED", () -> server.chat(server.chatConnection(project), plain, "{}"));
+        }
+
+        assert server.sealed(server.sealedConnection("/api/auth/vault"), plain, "GET", null).equals(body);
+        status = 200;
+        body = "{}";
+        String records = "/api/v1/sealed/spaces/" + project + "/records?after=0&limit=1000";
+        assert server.sealed(server.sealedConnection(records), locked, "POST", "{\"sealed\":\"x\"}").equals("{}");
+        assert connection.getURL().toString().equals(ORIGIN + records);
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        assert connection.output.toString("UTF-8").equals("{\"sealed\":\"x\"}");
+        assert !connection.getInstanceFollowRedirects() && connection.complete();
+        for (String invalid : new String[]{"/api/v1/projects", "/api/v1/sealedx", "/api/auth/logout", "@other.example.com",
+                "/api/v1/sealed/../projects", "/api/v1/sealed/%2e%2e/projects", "/api/auth/vault#x"})
+            rejects(() -> server.sealedConnection(invalid));
+        status = 307;
+        rejects(() -> server.sealed(server.sealedConnection("/api/v1/sealed"), plain, "GET", null));
+        status = 200;
+
+        type = "text/event-stream";
+        String context = "x".repeat(20000);
+        server.chat(server.contextChatConnection(), session, context);
+        assert connection.getURL().toString().equals(ORIGIN + Server.CONTEXT_CHAT);
+        rejects(() -> server.chat(server.contextChatConnection(), session, "x".repeat(32769)));
+        type = "application/json";
+    }
+
+    private static void memory() throws Exception {
+        File file = File.createTempFile("encrypted", null);
+        assert file.delete();
+        Memory memory = new Memory(file);
+        String other = UUID.randomUUID().toString();
+        java.util.Set<String> casey = Collections.singleton(Memory.name(" Casey "));
+        memory.meet(ORIGIN, OWNER, casey);
+        assert !memory.knows(ORIGIN, OWNER) && !file.exists();
+        memory.remember(ORIGIN, OWNER, "casey");
+        memory.see(ORIGIN, OWNER, "{\"epoch\":2}");
+        memory.remember(ORIGIN, OWNER, "someone");
+
+        // A new start of the app.
+        memory = new Memory(file);
+        assert memory.knows(ORIGIN, OWNER) && memory.seen(ORIGIN, OWNER).equals("{\"epoch\":2}");
+        assert !memory.knows("https://other.example.com", OWNER);
+        memory.meet("https://other.example.com", other, casey);
+        memory.meet(ORIGIN, other, Collections.singleton("robin"));
+        assert !memory.knows("https://other.example.com", other) && !memory.knows(ORIGIN, other);
+        // The server gives the name another ID.
+        memory.meet(ORIGIN, other, casey);
+        assert memory.knows(ORIGIN, other) && memory.seen(ORIGIN, other) == null;
+        memory.see(ORIGIN, OWNER, "");
+        assert memory.knows(ORIGIN, OWNER) && memory.seen(ORIGIN, OWNER) == null;
+        memory.remember(ORIGIN, someone(), "robin");
+        memory.forget(ORIGIN, other);
+        assert !memory.knows(ORIGIN, OWNER) && !memory.knows(ORIGIN, other) && memory.knows(ORIGIN, someone());
+        assert file.delete();
+    }
+
+    private static String someone() {
+        return "01994860-38b2-7123-8316-78234be12231";
+    }
+
     public static void main(String[] args) throws Exception {
         if (!ReaderTest.class.desiredAssertionStatus()) throw new AssertionError("Run with -ea");
         URL.setURLStreamHandlerFactory(protocol -> !"https".equals(protocol) ? null : new URLStreamHandler() {
@@ -795,6 +934,8 @@ public final class ReaderTest {
         changes(server, session);
         assistant(server, session);
         backups(server, session);
+        encrypted(server, session);
+        memory();
         owner = id;
         rejects(() -> server.request(Server.Route.PROJECTS, session, null, null, 0));
         owner = null;

@@ -54,12 +54,17 @@ const explanations: Record<string, string> = {
   OFFLINE: "Can’t reach the server. Check your connection and try again.",
 };
 
+export function explanationOf(code = "") {
+  if (Object.hasOwn(explanations, code)) return explanations[code];
+}
+
 export function explain(error: unknown) {
   if (error instanceof AuthError) return error.message;
   if (error instanceof DOMException) return "The security key wasn’t used. Try again.";
   if (error instanceof EncryptionError) {
     const { code, message } = error;
-    if (Object.hasOwn(explanations, code)) return explanations[code];
+    const known = explanationOf(code);
+    if (known) return known;
     if (message && code !== "INTERNAL_ERROR") return message;
   }
   return "That didn’t work. Check your connection and try again.";
