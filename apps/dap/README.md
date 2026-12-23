@@ -32,6 +32,10 @@ Run [**Desktop apps**](https://github.com/host39/milestones/actions/workflows/de
 GitHub Actions and download the `linux`, `windows` or `macos` artifact. Publishing a GitHub release
 adds the same packages to it. They are not signed, so Windows and macOS warn before the first start.
 
+The Windows and macOS jobs are switched off until shortly before the first release, so for now only
+the Linux packages are built. The repository variable `WINDOWS_AND_MACOS` with the value `true` turns
+them on. Until then, build those packages on such a computer with the commands above.
+
 ### Linux
 
 Install the Debian package with `sudo apt install ./Milestones_*.deb` (Ubuntu 22.04 or newer). For
@@ -50,7 +54,7 @@ Needs a Mac with Apple silicon and macOS 13.3 or newer. Open `Milestones_*.dmg` 
 Applications. macOS blocks the first start: open **System Settings**, **Privacy & Security**, and
 choose **Open Anyway**. From macOS 15 on, allow access to your local network if your server is on it.
 
-The image for Intel Macs is switched off until the first release. The repository variable
+The image for Intel Macs has a switch of its own. While the macOS jobs are on, the repository variable
 `INTEL_MACS` with the value `true` builds and tests it too, as the artifact `macos-intel`.
 
 ### Upgrade
