@@ -20,8 +20,8 @@ classify() (
       *.md) markdown=true ;;
       # `mcp.yml` runs it.
       scripts/package-mcp.sh) ;;
-      # `native.yml` checks and builds the Tauri apps.
-      apps/apk/*|apps/dap/*|packages/native/*|native.mk) ;;
+      # `native.yml` and `desktop.yml` check and build the Tauri apps.
+      apps/apk/*|apps/dap/*|apps/dmg/*|apps/exe/*|packages/native/*|native.mk) ;;
       apps/api/Dockerfile|.dockerignore|apps/api/src/bin/*|packages/database/migrations/*|packages/database/build.rs|\
       Cargo.lock|Cargo.toml|rust-toolchain.toml|.cargo/*|apps/api/Cargo.toml|apps/mcp/Cargo.toml|packages/*/Cargo.toml)
         rust=true image=true

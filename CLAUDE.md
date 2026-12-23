@@ -34,7 +34,7 @@ Select checks using [DotMCP's verification guidance](https://github.com/atb00ker
 | Web | `make wasm`, `pnpm check:all`, `pnpm type-check`, `pnpm test`, `pnpm --filter @milestones/web build`, `pnpm --filter @milestones/web exec playwright test`, `pnpm check:egress` |
 | Contracts | `make contracts` regenerates `packages/contracts/ts/generated/`. Review new files, update the Zod validators and check API and web consumers. |
 | Database or API behavior | `bash scripts/with-env.sh apps/api/.env.local cargo test --workspace -- --ignored` runs PostgreSQL tests. `bash scripts/with-env.sh apps/api/.env.local bash scripts/test-device.sh` runs the planning tests with encrypted accounts (`packages/client` and `packages/device`). `bash scripts/test-bruno.sh` runs API tests and can start the server. Verify that both use isolated fixtures first. |
-| Tauri apps | `make native-check` (needs WebKitGTK); `make desktop` / `make apk` build the packages |
+| Tauri apps | `make native-check` (needs WebKitGTK); `make desktop`, `make dmg`, `make exe` and `make apk` build the packages |
 | Integrated workspace or dependency changes | `make check` formats files, runs lint, type checks, tests and boundaries. CI regenerates TypeScript bindings to check for drift. After a dependency change, `make audit` checks advisories, licenses and sources against [`deny.toml`](deny.toml); the Security workflow runs it too. |
 
 Use `make help` to discover optional targets in this checkout. The Tauri shells use a separate Cargo workspace with platform-specific prerequisites. Consult [platform scope](https://github.com/atb00ker/dotmcp/blob/main/development/rules/PLATFORMS.md) before starting platform work.

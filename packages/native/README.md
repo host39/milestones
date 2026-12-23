@@ -1,6 +1,6 @@
 # Milestones: Native
 
-Shared Rust for the Tauri 2 apps: `apps/dap` (Linux, Windows, macOS) and `apps/apk` (Android). Each app is a thin shell that adds its platform's plugins and calls in here.
+Shared Rust for the Tauri 2 apps: `apps/dap` (Linux, Windows, macOS; the macOS and Windows package settings are in `apps/dmg` and `apps/exe`) and `apps/apk` (Android). Each app is a thin shell that adds its platform's plugins and calls in here.
 
 | Part | Where |
 | --- | --- |

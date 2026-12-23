@@ -102,6 +102,7 @@ For Android, follow the [debug APK and device setup](./apps/apk/README.md) to ru
 | `make desktop` | Linux desktop app (`.deb`, AppImage) into `packages/native/target/release/bundle/` (needs WebKitGTK) |
 | `make apk` | Android debug APK (needs the Android SDK, the NDK in `NDK_HOME`, and Java 21) |
 | `make native-check` | rustfmt, Clippy, and tests of the Tauri apps and `packages/native` |
+| `make dmg`, `make exe` | macOS disk image (on a Mac) and Windows installer (on Windows), [not signed](./apps/dap/README.md) |
 | `make dev-desktop` | Web dev server (:4000) plus the desktop app around it |
 | `make clean` | Wipe build output, dependencies, and the database volume |
 
@@ -116,6 +117,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | `apps/api` | `milestones-api` | axum HTTP adapter; composition root, OpenAPI routes, HTTP server and environment generator |
 | `apps/web` | `@milestones/web` | Rsbuild and React Router UI shared by the browser and Tauri shells |
 | `apps/dap` | `milestones-dap` + `@milestones/dap` | Tauri 2 shell for Linux, Windows, macOS ([README](./apps/dap/README.md)) |
+| `apps/dmg`, `apps/exe` | none | Package settings of the macOS disk image and the Windows installer |
 | `apps/apk` | `milestones-apk` + `@milestones/apk` | Tauri 2 shell for Android ([README](./apps/apk/README.md)) |
 | `apps/mcp` | `milestones-mcp` | MCP server over stdio for AI clients on a person's computer, also for encrypted accounts ([ADR-007](./docs/adr/007-ai-apps-and-taskies-for-encrypted-accounts.md)) |
 | `packages/native` | `milestones-native` | Shared Rust for the Tauri shells; root of their own Cargo workspace ([README](./packages/native/README.md)) |

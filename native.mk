@@ -2,7 +2,7 @@
 # Cargo workspace (`packages/native/README.md`): the root targets never build them, since they need
 # WebKitGTK or the Android NDK. `scripts/create-project.mjs --no-native` removes this file.
 
-.PHONY: desktop apk test-reader native-check dev-desktop desktop-window
+.PHONY: desktop dmg exe apk test-reader native-check dev-desktop desktop-window
 
 JAVAC ?= javac
 NATIVE := packages/native
@@ -11,6 +11,16 @@ NATIVE_CHECK_PACKAGES := -p milestones-native -p milestones-dap -p milestones-ap
 desktop: wasm
 	pnpm --filter @milestones/web build
 	pnpm --filter @milestones/dap tauri build
+
+# On a Mac, for the processor it has.
+dmg: wasm
+	pnpm --filter @milestones/web build
+	pnpm --filter @milestones/dap tauri build --config ../dmg/tauri.conf.json
+
+# On Windows, in Git Bash.
+exe: wasm
+	pnpm --filter @milestones/web build
+	pnpm --filter @milestones/dap tauri build --config ../exe/tauri.conf.json
 
 # `tauri android init` writes the Android Studio project to `apps/apk/gen/android` the first time;
 # apps/apk/stage.mjs adds the reader to its Java source set before each Tauri build.
