@@ -1,7 +1,6 @@
 //! Stateless MCP over Streamable HTTP for personal access tokens.
 
 mod files;
-mod limit;
 pub(crate) mod oauth;
 pub(crate) mod settings;
 
@@ -22,14 +21,13 @@ use milestones_middleware::TokenCaller;
 use milestones_tools::rpc::{
     Connection, MAX_REQUEST_BYTES, Message, RpcError, VERSIONS, explain, respond,
 };
-use milestones_tools::{BackupState, Backups, ChangeLog, Claimed, Services, Step};
+use milestones_tools::{BackupState, Backups, ChangeLog, Claimed, Limiter, Services, Step};
 use rsauth::{RsAuth, Scope};
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::config::AppState;
 pub(crate) use crate::routes::mcp::files::AttachedFiles;
-use crate::routes::mcp::limit::Limiter;
 use crate::routes::private;
 use crate::sealed::Encryption;
 use crate::storage::backups::Exporter;
@@ -171,6 +169,10 @@ impl ChangeLog for Caller<'_> {
 
 #[async_trait]
 impl Connection for Caller<'_> {
+    fn log(&self) -> &dyn ChangeLog {
+        self
+    }
+
     fn services(&self) -> &Services {
         &self.mcp.services
     }

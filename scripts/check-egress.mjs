@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
 const root = path.resolve(import.meta.dirname, "..");
-const apps = ["api", "apk", "dap", "ios", "web"];
+const apps = ["api", "apk", "dap", "ios", "mcp", "web"];
 const sources = [
   ...apps.map((app) => `apps/${app}/src`),
   ...["apk", "dap", "ios"].map((app) => `apps/${app}/tauri.conf.json`),

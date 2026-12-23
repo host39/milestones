@@ -21,11 +21,11 @@ classify() (
       # `native.yml` checks and builds the Tauri apps.
       apps/apk/*|apps/dap/*|apps/ios/*|packages/native/*|native.mk) ;;
       apps/api/Dockerfile|.dockerignore|apps/api/src/bin/*|packages/database/migrations/*|packages/database/build.rs|\
-      Cargo.lock|Cargo.toml|rust-toolchain.toml|.cargo/*|apps/api/Cargo.toml|packages/*/Cargo.toml)
+      Cargo.lock|Cargo.toml|rust-toolchain.toml|.cargo/*|apps/api/Cargo.toml|apps/mcp/Cargo.toml|packages/*/Cargo.toml)
         rust=true image=true
         [[ ! "$path" =~ ^packages/(contracts|wasm)/ ]] || web=true ;;
       apps/web/*) web=true ;;
-      apps/api/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*|\
+      apps/api/*|apps/mcp/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*|\
       packages/planning/*|packages/device/*|packages/client/*|scripts/test-device.sh)
         rust=true ;;
       rustfmt.toml|deploy/compose.yml|packages/tools/src/*|packages/tools/tests/*) rust=true ;;

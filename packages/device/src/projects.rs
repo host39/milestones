@@ -97,6 +97,18 @@ impl Data {
     }
 }
 
+impl Store {
+    pub fn assistant_projects(&self, owner: Uuid) -> Vec<Uuid> {
+        self.read(|data| {
+            let rows = data.projects.values();
+            let rows = rows.filter(|row| is_live(row.record(), owner) && !row.assistant_excluded);
+            let mut ids: Vec<Uuid> = rows.map(|row| row.record().id()).collect();
+            ids.sort_unstable();
+            ids
+        })
+    }
+}
+
 #[async_trait]
 impl ProjectRepository for Store {
     async fn create(

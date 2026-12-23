@@ -5,6 +5,7 @@
 
 mod answer;
 mod args;
+mod limit;
 mod prompts;
 mod read;
 mod record;
@@ -32,6 +33,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub use crate::answer::{Answer, ChangeLog, Claimed, FileContent, Files, NewFile, Step, Undone};
+pub use crate::limit::Limiter;
 pub use crate::prompts::{prompt, prompts};
 pub use crate::resources::{resource_templates, resources};
 

@@ -1,0 +1,153 @@
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+
+use rsauth::vault::Keys;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::{Error, Result};
+
+const SERVICE: &str = "milestones-mcp";
+
+/// What AI clients may do with an encrypted account.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Access {
+    pub write: bool,
+    pub destructive: bool,
+    /// `None` is every project, including later ones.
+    pub projects: Option<Vec<Uuid>>,
+}
+
+/// Some secret stores hold little more than 2 KB.
+pub const MAX_PROJECTS: usize = 20;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Account {
+    pub id: Uuid,
+    pub name: String,
+}
+
+/// The account that this computer is signed in to, and what it knows about its encryption. The
+/// second part outlives signing out, so that a server cannot pass the account off as another kind.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Profile {
+    pub server: String,
+    /// As the person typed it.
+    pub username: String,
+    pub encrypted: bool,
+    /// The highest epoch of the vault that was seen.
+    pub epoch: Option<i64>,
+    pub account: Option<Account>,
+    /// A session for an encrypted account, and a personal access token for others.
+    pub token: Option<String>,
+    pub keys: Option<String>,
+    pub access: Access,
+}
+
+impl Profile {
+    pub fn is_for(&self, server: &str, username: &str) -> bool {
+        self.server == server && self.username.to_lowercase() == username.to_lowercase()
+    }
+
+    pub fn unlocked(&self) -> Result<Keys> {
+        let keys = self.keys.as_deref().ok_or(Error::Locked)?;
+        Keys::import(keys).map_err(|_| Error::Locked)
+    }
+}
+
+impl Drop for Profile {
+    fn drop(&mut self) {
+        self.token.zeroize();
+        self.keys.zeroize();
+    }
+}
+
+/// Where a profile is kept.
+pub enum Location {
+    SecretStore(String),
+    File(PathBuf),
+}
+
+impl Location {
+    /// The place that `MILESTONES_MCP_STORE` selects.
+    pub fn new(name: &str) -> Result<Self> {
+        match std::env::var("MILESTONES_MCP_STORE").as_deref() {
+            Ok("file") => Ok(Self::File(folder()?.join(format!("{name}.json")))),
+            Ok("system") | Err(_) => Ok(Self::SecretStore(name.to_owned())),
+            Ok(_) => Err(Error::refused(
+                "MILESTONES_MCP_STORE can be `system` or `file`.",
+            )),
+        }
+    }
+
+    fn entry(name: &str) -> Result<keyring::Entry> {
+        keyring::Entry::new(SERVICE, name).map_err(|error| Error::Store(error.to_string()))
+    }
+
+    pub fn load(&self) -> Result<Option<Profile>> {
+        let text = match self {
+            Self::SecretStore(name) => match Self::entry(name)?.get_password() {
+                Err(keyring::Error::NoEntry) => return Ok(None),
+                text => text.map_err(|error| Error::Store(error.to_string()))?,
+            },
+            Self::File(path) => match std::fs::read_to_string(path) {
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+                text => text?,
+            },
+        };
+        let text = Zeroizing::new(text);
+        // Forgetting a damaged profile silently would also forget that the account is encrypted.
+        serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|_| Error::refused("The saved sign-in is damaged. Remove it first."))
+    }
+
+    pub fn save(&self, profile: &Profile) -> Result<()> {
+        let text = serde_json::to_string(profile).map_err(|_| Error::Answer)?;
+        let text = Zeroizing::new(text);
+        match self {
+            Self::SecretStore(name) => Self::entry(name)?
+                .set_password(&text)
+                .map_err(|error| Error::Store(error.to_string())),
+            Self::File(path) => write_private(path, text.as_bytes()),
+        }
+    }
+}
+
+pub(crate) fn folder() -> Result<PathBuf> {
+    let base = dirs::data_local_dir();
+    base.map(|base| base.join(SERVICE))
+        .ok_or_else(|| Error::refused("This computer has no folder for the data of programs."))
+}
+
+pub(crate) fn private_folder(folder: &Path) -> Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    Ok(builder.create(folder)?)
+}
+
+/// Replaces the file as a whole. Only this user can read it.
+pub(crate) fn write_private(path: &Path, content: &[u8]) -> Result<()> {
+    if let Some(folder) = path.parent() {
+        private_folder(folder)?;
+    }
+    let temporary = path.with_extension(format!("{}.tmp", Uuid::now_v7()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&temporary).and_then(|mut file| {
+        file.write_all(content)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    Ok(written?)
+}

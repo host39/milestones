@@ -66,7 +66,7 @@ A shared goal or project gets a space and an RSAuth group ([ADR-024 of RSAuth](h
 | Assistant | the device builds the context and sends it with the question; the answer is stored sealed |
 | Sharing | with a key for each shared goal or project |
 | Notifications | none, because the server cannot read who is mentioned |
-| MCP | off; the server cannot read the records |
+| MCP | off on the server; a program on the person's computer has the same tools ([ADR-007](./007-ai-apps-and-taskies-for-encrypted-accounts.md)) |
 | Taskies link on the server | off; both apps would need the same key |
 | Backups by the server | off; the server cannot read the records |
 | Android app | off; it has no engine yet and shows that the account is encrypted |

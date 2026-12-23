@@ -42,6 +42,39 @@ Use this for clients that accept a custom header.
 claude mcp add --transport http milestones https://<milestones-host>/mcp --header "Authorization: Bearer <personal-access-token>"
 ```
 
+## AI Clients on Your Computer
+
+`milestones-mcp` is a program for clients that start a local MCP server over stdin and stdout. It is also the only way to use AI clients with an [encrypted account](./encryption.md), because it runs the tools on your computer with your key.
+
+Build it with `cargo build --release -p milestones-mcp`, which needs a checkout of this repository. The program is then `target/release/milestones-mcp`.
+
+```sh
+milestones-mcp login --server https://<milestones-host> --write
+```
+
+It asks for your username, your password and, for an encrypted account, your encryption passphrase. Add `--recovery` to use the recovery key instead. Then it prints the settings for your AI client. For Claude Code, the command is:
+
+```sh
+claude mcp add milestones -- /path/to/milestones-mcp serve
+```
+
+Without `--write`, clients can only read. `--destructive` adds the tools that delete, and `--project ID` limits them to one project and can be repeated.
+
+| | Without encryption | Encrypted |
+| --- | --- | --- |
+| Where the tools run | On the server. The program turns MCP on for the account, gets a token for 90 days and passes messages on | On your computer |
+| Change the access later | In Connected AI Apps | `milestones-mcp access`, with the same options |
+| Changes and undo | In Connected AI Apps and the API, as below | `milestones-mcp changes` and `milestones-mcp undo CHANGE-ID` |
+| Disconnect | In Connected AI Apps | `milestones-mcp logout`, or `lock` to forget only the key |
+
+**What the tools return goes to your AI client and the company behind it, also from an encrypted account.** The server learns nothing new.
+
+The session and the key are in the secret store of your system: Keychain, Credential Manager or Secret Service. Set `MILESTONES_MCP_STORE=file` on a computer without one, and they are in a file that only your user can read. The log of changes is in the data folder of your user, with the undo data encrypted. It keeps the last 500 changes.
+
+The program stops when the server says that the account is not encrypted any more. If you turned encryption off yourself, sign in again with `--encryption-off`.
+
+Accounts that need a second sign-in step or have no password cannot use it. Backup tools do not work with an encrypted account. The [decision record](./adr/007-ai-apps-and-taskies-for-encrypted-accounts.md) has the reasons, and why the link with Taskies stays off.
+
 ## What a Client Can Reach
 
 | Setting | Effect |

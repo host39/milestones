@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/api", "packages/*"]
+members = ["apps/api", "apps/mcp", "packages/*"]
 # The Tauri apps and `packages/native` are their own workspace (`packages/native/README.md`).
 exclude = ["apps/apk", "apps/dap", "apps/ios", "packages/native"]
 
@@ -19,6 +19,7 @@ milestones-core = { path = "packages/core" }
 milestones-database = { path = "packages/database" }
 milestones-device = { path = "packages/device" }
 milestones-logger = { path = "packages/logger" }
+milestones-mcp = { path = "apps/mcp" }
 milestones-middleware = { path = "packages/middleware", default-features = false }
 milestones-planning = { path = "packages/planning" }
 milestones-tools = { path = "packages/tools" }

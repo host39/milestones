@@ -13,6 +13,7 @@ RUN rustup target add wasm32-unknown-unknown \
     && cargo install --locked wasm-bindgen-cli \
         --version "$(sed -n 's/^wasm-bindgen = "=\(.*\)"/\1/p' Cargo.toml)"
 COPY apps/api/ apps/api/
+COPY apps/mcp/ apps/mcp/
 COPY packages/ packages/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
@@ -42,6 +43,7 @@ WORKDIR /app
 COPY .cargo/ .cargo/
 COPY Cargo.toml Cargo.lock ./
 COPY apps/api/ apps/api/
+COPY apps/mcp/ apps/mcp/
 COPY packages/ packages/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \

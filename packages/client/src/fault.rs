@@ -60,6 +60,14 @@ impl Fault {
         matches!(self, Self::Refused(reply) if reply.status == 404)
     }
 
+    /// What to tell a person.
+    pub async fn message(self) -> String {
+        let reply = self.into_reply().await;
+        let body: Value = serde_json::from_slice(&reply.body).unwrap_or_default();
+        let message = body["error"].as_str().unwrap_or("The server refused this.");
+        message.to_owned()
+    }
+
     /// What the planning routes would answer.
     pub async fn into_reply(self) -> Reply {
         let (status, message, code) = match self {

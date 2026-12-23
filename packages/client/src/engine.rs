@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use axum::Router;
@@ -200,6 +201,34 @@ impl<S: Server> Engine<S> {
             tracing::warn!(code = fault.code(), "client.sharing.unfinished");
             state.waiting.push(Problem::unfinished());
         }
+    }
+
+    /// The services on the decrypted records. Reading with them is safe. Make changes inside
+    /// [`Engine::change`].
+    pub fn services(&self) -> &Planning {
+        &self.services
+    }
+
+    /// The account's own projects that assistants may read, ordered by ID.
+    pub fn assistant_projects(&self) -> Vec<Uuid> {
+        self.store.assistant_projects(self.account)
+    }
+
+    /// Makes one change with the services and sends it as a whole. `run` also says whether to keep
+    /// what it did, and runs again when another device was faster.
+    pub async fn change<T>(&self, run: impl AsyncFn() -> (T, bool)) -> Result<T, Fault> {
+        let refused = RefCell::new(None);
+        let mut state = self.lock().await;
+        let result = self
+            .commit(&mut state, async || match run().await {
+                (done, true) => Ok(done),
+                (done, false) => {
+                    refused.replace(Some(done));
+                    Err(Fault::rule("The change was not kept.", "NOT_KEPT"))
+                }
+            })
+            .await;
+        refused.into_inner().map_or(result, Ok)
     }
 
     /// Answers a planning request like the server does for other accounts.

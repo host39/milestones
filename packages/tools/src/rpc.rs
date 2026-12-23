@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
-    Answer, CallError, ChangeLog, FileContent, Services, Toolbox, prompt, prompts,
+    Answer, CallError, ChangeLog, FileContent, Services, TOOLS, Tool, Toolbox, prompt, prompts,
     resource_templates, resources,
 };
 
@@ -21,7 +21,8 @@ pub const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 
 /// One connected client, and what it works on.
 #[async_trait]
-pub trait Connection: ChangeLog {
+pub trait Connection: Send + Sync {
+    fn log(&self) -> &dyn ChangeLog;
     fn services(&self) -> &Services;
     fn owner(&self) -> Uuid;
     fn writable(&self) -> bool;
@@ -55,6 +56,11 @@ impl RpcError {
         Self::new(-32602, "Invalid params")
     }
 
+    /// The request could not be handled at all, for the reason in `message`.
+    pub fn failed(message: &str) -> Self {
+        Self::new(-32000, message)
+    }
+
     /// The account does not let AI clients in.
     pub fn turned_off(message: &str) -> Self {
         Self::new(-32001, message)
@@ -75,6 +81,7 @@ pub enum Message {
     Notification,
 }
 
+#[derive(Clone)]
 pub struct Request {
     id: Value,
     method: String,
@@ -103,6 +110,27 @@ impl Message {
     }
 }
 
+impl Request {
+    pub fn id(&self) -> &Value {
+        &self.id
+    }
+
+    /// Whether an answer needs the records of the account.
+    pub fn needs_records(&self) -> bool {
+        matches!(
+            self.method.as_str(),
+            "tools/list" | "tools/call" | "resources/read"
+        )
+    }
+
+    /// The tool that this calls.
+    pub fn tool(&self) -> Option<&'static Tool> {
+        let name = self.params["name"].as_str()?;
+        let tool = TOOLS.iter().find(|tool| tool.name == name);
+        tool.filter(|_| self.method == "tools/call")
+    }
+}
+
 #[derive(Deserialize)]
 struct Named {
     name: String,
@@ -118,7 +146,19 @@ fn named(params: Value) -> Result<Named, RpcError> {
     serde_json::from_value(params).map_err(|_| RpcError::params())
 }
 
+/// Answers what is the same for every account. See [`Request::needs_records`].
+pub fn respond_without_records(request: Request) -> Value {
+    let Request { id, method, params } = request;
+    match general(&method, params) {
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Err(error) => error.response(&id),
+    }
+}
+
 pub async fn respond(connection: &dyn Connection, request: Request) -> Value {
+    if !request.needs_records() {
+        return respond_without_records(request);
+    }
     let Request { id, method, params } = request;
     match answer(connection, &method, params).await {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
@@ -131,6 +171,19 @@ async fn answer(
     method: &str,
     params: Value,
 ) -> Result<Value, RpcError> {
+    let grant = connection.grant().await?;
+    let toolbox = Toolbox {
+        services: connection.services(),
+        owner: connection.owner(),
+        grant: &grant,
+        writable: connection.writable(),
+        now: Timestamp::now(),
+        log: connection.log(),
+    };
+    records(&toolbox, method, params).await
+}
+
+fn general(method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
         "initialize" => initialize(&params),
         "ping" => Ok(json!({})),
@@ -141,18 +194,6 @@ async fn answer(
         }
         "resources/list" => Ok(json!({"resources": resources()})),
         "resources/templates/list" => Ok(json!({"resourceTemplates": resource_templates()})),
-        "tools/list" | "tools/call" | "resources/read" => {
-            let grant = connection.grant().await?;
-            let toolbox = Toolbox {
-                services: connection.services(),
-                owner: connection.owner(),
-                grant: &grant,
-                writable: connection.writable(),
-                now: Timestamp::now(),
-                log: connection,
-            };
-            records(&toolbox, method, params).await
-        }
         _ => Err(RpcError::new(-32601, "Method not found")),
     }
 }
