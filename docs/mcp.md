@@ -116,7 +116,7 @@ Text inside records and files comes from people, so a client should treat it as 
 
 ## Undo a Change
 
-The result of a change has a `changeId` when it can be undone. `undo_change` takes it back, for the client that made it. The account owner can take back any of them with `POST /api/v1/mcp/actions/{id}/undo`, also while MCP is off. `canUndo` in the list of changes shows which.
+The result of a change has a `changeId` when it can be undone. `undo_change` takes it back, for the client that made it. The account owner can take back any of them, also while MCP is off: open **Settings**, then **Connected AI Apps**, and choose **Undo** under Recent Changes. The API has `POST /api/v1/mcp/actions/{id}/undo`, and `canUndo` in the list of changes shows which.
 
 - An undo needs the record as the change left it. After a later edit it is refused, so it never overwrites one.
 - A created project or task is deleted again, unless someone added or changed something in it since.
