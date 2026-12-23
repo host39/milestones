@@ -4,7 +4,9 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::{AppLink, AppLinks, DomainError, DomainResult, Priority};
+use crate::{
+    AppLink, AppLinks, DomainError, DomainResult, PaginatedResult, PaginationOptions, Priority,
+};
 
 mod planning;
 mod recurrence;
@@ -105,9 +107,29 @@ pub struct PairedLabel {
     pub assign_project: Option<Uuid>,
 }
 
+/// A task or subtask that a Taskies device keeps in step.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LinkedTask {
+    pub task: Uuid,
+    pub parent: Option<Uuid>,
+    pub title: String,
+    pub revision: i64,
+    pub server: String,
+    pub remote: String,
+    /// When Milestones last accepted a change from Taskies.
+    pub accepted_at: Option<jiff::Timestamp>,
+}
+
 /// What a linked Taskies server told about a task, shown beside its links.
 #[async_trait]
 pub trait TaskiesDetails: Send + Sync {
+    async fn linked(
+        &self,
+        owner: Uuid,
+        project: Uuid,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<LinkedTask>>;
+
     async fn time_links(&self, owner: Uuid, task: Uuid)
     -> DomainResult<Vec<(String, String, i32)>>;
 

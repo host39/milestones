@@ -1,9 +1,14 @@
 use async_trait::async_trait;
 use jiff::Timestamp;
-use milestones_core::domains::mcp::{McpAction, McpGrant, McpOutcome, McpRepository, McpSettings};
+use milestones_core::domains::mcp::{
+    McpAction, McpGrant, McpOutcome, McpRepository, McpSettings, McpUndo,
+};
 use milestones_core::{DomainError, DomainResult, PaginatedResult, PaginationOptions};
 use sqlx::PgPool;
+use sqlx::types::{Json, JsonValue};
 use uuid::Uuid;
+
+use crate::repositories::owner::OwnerWrite;
 
 #[derive(Clone)]
 pub struct PgMcpRepository(PgPool);
@@ -25,11 +30,18 @@ struct GrantRow {
 #[derive(sqlx::FromRow)]
 struct ActionRow {
     occurred_at: i64,
+    undone_at: Option<i64>,
+    can_undo: bool,
     id: Uuid,
     token_id: Uuid,
     record_id: Option<Uuid>,
     tool: String,
     outcome: String,
+}
+
+fn instant(at: i64) -> DomainResult<Timestamp> {
+    Timestamp::from_microsecond(at)
+        .map_err(|error| DomainError::internal("database.mcp.time.invalid", error))
 }
 
 impl TryFrom<ActionRow> for McpAction {
@@ -52,8 +64,9 @@ impl TryFrom<ActionRow> for McpAction {
                     ));
                 }
             },
-            occurred_at: Timestamp::from_microsecond(row.occurred_at)
-                .map_err(|error| DomainError::internal("database.mcp.time.invalid", error))?,
+            occurred_at: instant(row.occurred_at)?,
+            can_undo: row.can_undo,
+            undone_at: row.undone_at.map(instant).transpose()?,
         })
     }
 }
@@ -139,6 +152,17 @@ impl McpRepository for PgMcpRepository {
         }))
     }
 
+    async fn own_projects(&self, owner: Uuid) -> DomainResult<Vec<Uuid>> {
+        sqlx::query_scalar(
+            "SELECT id FROM records
+             WHERE owner_id = $1 AND kind = 'project' AND deleted_at IS NULL ORDER BY id",
+        )
+        .bind(owner)
+        .fetch_all(&self.0)
+        .await
+        .map_err(|error| DomainError::internal("database.mcp.projects.failed", error))
+    }
+
     async fn start_action(&self, owner: Uuid, action: &McpAction) -> DomainResult<()> {
         sqlx::query(
             "INSERT INTO mcp_actions (occurred_at, id, owner_id, token_id, record_id, tool, outcome)
@@ -163,18 +187,56 @@ impl McpRepository for PgMcpRepository {
         id: Uuid,
         record: Option<Uuid>,
         outcome: McpOutcome,
+        undo: Option<JsonValue>,
     ) -> DomainResult<()> {
+        let failed = |error| DomainError::internal("database.mcp.action.finish.failed", error);
+        // The lock keeps the account from becoming encrypted in between.
+        let mut tx = self.0.begin_write(owner).await.map_err(failed)?;
         sqlx::query(
-            "UPDATE mcp_actions SET outcome = $3, record_id = COALESCE($4, record_id)
+            "UPDATE mcp_actions SET outcome = $3, record_id = COALESCE($4, record_id),
+                 undo = CASE WHEN NOT EXISTS (SELECT FROM sealed_accounts WHERE owner_id = $1)
+                     THEN $5::jsonb END
              WHERE owner_id = $1 AND id = $2",
         )
         .bind(owner)
         .bind(id)
         .bind(outcome.as_str())
         .bind(record)
-        .execute(&self.0)
+        .bind(undo.map(Json))
+        .execute(&mut *tx)
         .await
-        .map_err(|error| DomainError::internal("database.mcp.action.finish.failed", error))?;
+        .map_err(failed)?;
+        tx.commit().await.map_err(failed)
+    }
+
+    async fn claim_undo(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+        token: Option<Uuid>,
+    ) -> DomainResult<Option<McpUndo>> {
+        let row = sqlx::query_as::<_, (Option<Uuid>, Json<JsonValue>)>(
+            "UPDATE mcp_actions SET undone_at = now()
+             WHERE owner_id = $1 AND id = $2 AND ($3::uuid IS NULL OR token_id = $3)
+               AND undo IS NOT NULL AND undone_at IS NULL
+             RETURNING record_id, undo",
+        )
+        .bind(owner)
+        .bind(id)
+        .bind(token)
+        .fetch_optional(&self.0)
+        .await
+        .map_err(|error| DomainError::internal("database.mcp.undo.claim.failed", error))?;
+        Ok(row.map(|(record_id, Json(steps))| McpUndo { record_id, steps }))
+    }
+
+    async fn release_undo(&self, owner: Uuid, id: Uuid) -> DomainResult<()> {
+        sqlx::query("UPDATE mcp_actions SET undone_at = NULL WHERE owner_id = $1 AND id = $2")
+            .bind(owner)
+            .bind(id)
+            .execute(&self.0)
+            .await
+            .map_err(|error| DomainError::internal("database.mcp.undo.release.failed", error))?;
         Ok(())
     }
 
@@ -190,7 +252,8 @@ impl McpRepository for PgMcpRepository {
                 .fetch_one(&self.0),
             sqlx::query_as::<_, ActionRow>(
                 "SELECT (extract(epoch FROM occurred_at) * 1000000)::bigint AS occurred_at,
-                        id, token_id, record_id, tool, outcome
+                        (extract(epoch FROM undone_at) * 1000000)::bigint AS undone_at,
+                        undo IS NOT NULL AND undone_at IS NULL AS can_undo, id, token_id, record_id, tool, outcome
                  FROM mcp_actions WHERE owner_id = $1
                  ORDER BY id DESC LIMIT $2 OFFSET $3",
             )

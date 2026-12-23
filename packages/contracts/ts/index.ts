@@ -56,6 +56,7 @@ import type { LabelDto } from "@contracts/generated/LabelDto";
 import type { MarkNotificationRequest } from "@contracts/generated/MarkNotificationRequest";
 import type { McpActionDto } from "@contracts/generated/McpActionDto";
 import type { McpSettingsDto } from "@contracts/generated/McpSettingsDto";
+import type { McpUndoDto } from "@contracts/generated/McpUndoDto";
 import type { MemberDto } from "@contracts/generated/MemberDto";
 import type { MemberRoleRequest } from "@contracts/generated/MemberRoleRequest";
 import type { MoveBoardTaskRequest } from "@contracts/generated/MoveBoardTaskRequest";
@@ -162,6 +163,7 @@ export type { ListResponse } from "@contracts/generated/ListResponse";
 export type { MarkNotificationRequest } from "@contracts/generated/MarkNotificationRequest";
 export type { McpActionDto } from "@contracts/generated/McpActionDto";
 export type { McpSettingsDto } from "@contracts/generated/McpSettingsDto";
+export type { McpUndoDto } from "@contracts/generated/McpUndoDto";
 export type { MemberDto } from "@contracts/generated/MemberDto";
 export type { MemberRoleRequest } from "@contracts/generated/MemberRoleRequest";
 export type { MoveBoardTaskRequest } from "@contracts/generated/MoveBoardTaskRequest";
@@ -419,7 +421,13 @@ export const mcpActionSchema = z.strictObject({
   tool: z.string(),
   outcome: z.enum(["started", "succeeded", "failed"]),
   occurredAt: record.createdAt,
+  canUndo: z.boolean(),
+  undoneAt: record.createdAt.nullable(),
 }) satisfies z.ZodType<McpActionDto>;
+
+export const mcpUndoSchema = z.strictObject({
+  skipped: z.int().nonnegative(),
+}) satisfies z.ZodType<McpUndoDto>;
 
 export const activitySchema = z.strictObject({
   revision: record.revision,

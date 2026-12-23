@@ -61,7 +61,7 @@ pub use crate::label::{
     AssignLabelRequest, CreateLabelRequest, LabelAssignmentDto, LabelDto, PatchLabelRequest,
 };
 pub use crate::link::{AppLinkDto, LinkAppDto};
-pub use crate::mcp::{McpActionDto, McpOutcomeDto, McpSettingsDto};
+pub use crate::mcp::{McpActionDto, McpOutcomeDto, McpSettingsDto, McpUndoDto};
 pub use crate::notification::{
     MarkNotificationRequest, NotificationDto, NotificationKindDto, NotificationSettingsDto,
 };

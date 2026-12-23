@@ -1,3 +1,4 @@
+use milestones_core::domains::taskies::LinkedTask;
 use milestones_core::{
     Attachment, Dependency, DependencyId, FieldOption, FieldType, FieldValue, Goal, Iteration,
     Label, LabelAssignment, ProjectField, ProjectHeader, ProjectView, SearchHit, SearchTarget,
@@ -15,7 +16,7 @@ fn merge(mut base: Value, more: Value) -> Value {
 }
 
 pub(crate) fn goal(goal: &Goal) -> Value {
-    json!({"id": goal.id(), "title": goal.title(), "revision": goal.record().revision()})
+    json!({"id": goal.id(), "title": goal.title(), "order": goal.order(), "revision": goal.record().revision()})
 }
 
 pub(crate) fn goal_details(item: &Goal) -> Value {
@@ -53,6 +54,7 @@ pub(crate) fn task(parent: WorkParent, task: &WorkHeader) -> Value {
         "id": task.id(),
         "projectId": parent.project_id(),
         "parentTaskId": parent.task_id(),
+        "order": task.fields().order,
         "title": task.fields().title,
         "status": Status::from(task.status()),
         "priority": Urgency::from(details.priority),
@@ -85,7 +87,7 @@ pub(crate) fn hit(hit: &SearchHit) -> Value {
     json!({"kind": kind, "id": hit.id, "projectId": project, "title": hit.title, "revision": hit.revision})
 }
 
-fn item(item: DependencyId) -> Value {
+pub(crate) fn item(item: DependencyId) -> Value {
     match item {
         DependencyId::Project(id) => json!({"projectId": id}),
         DependencyId::Task(id) | DependencyId::Subtask(id) => json!({"taskId": id}),
@@ -179,6 +181,18 @@ pub(crate) fn comment(comment: &TaskComment) -> Value {
         "authorId": comment.author,
         "body": comment.body,
         "createdAt": comment.created_at,
+    })
+}
+
+pub(crate) fn linked(linked: &LinkedTask) -> Value {
+    json!({
+        "taskId": linked.task,
+        "parentTaskId": linked.parent,
+        "title": linked.title,
+        "revision": linked.revision,
+        "server": linked.server,
+        "id": linked.remote,
+        "lastChangeAt": linked.accepted_at,
     })
 }
 

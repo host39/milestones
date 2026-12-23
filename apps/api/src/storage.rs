@@ -15,11 +15,14 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use jiff::Timestamp;
 use milestones_core::{
     Attachment, AttachmentFields, AttachmentScope, AttachmentService, DomainError, DomainResult,
 };
 use milestones_database::DbPool;
-use milestones_database::repositories::{AttachmentState, PgAttachmentRepository};
+use milestones_database::repositories::{
+    ATTACHMENT_QUOTA_EXCEEDED, AttachmentState, PgAttachmentRepository,
+};
 use milestones_planning::attachments::Files;
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
@@ -391,6 +394,32 @@ pub(crate) struct Upload {
 }
 
 impl Upload {
+    pub async fn save(
+        &self,
+        file: File,
+        metadata: &AttachmentService,
+        scope: AttachmentScope,
+        fields: AttachmentFields,
+        at: Timestamp,
+    ) -> DomainResult<Attachment> {
+        self.sync(file).await?;
+        let created = metadata
+            .create(self.owner, scope, Some(self.id), at, fields)
+            .await;
+        let item = match created {
+            Ok(item) => item,
+            // Quota rejection precedes all metadata writes. Other errors can
+            // include an uncertain COMMIT and must leave bytes for reconciliation.
+            Err(error) if error.code() == ATTACHMENT_QUOTA_EXCEEDED => {
+                self.discard().await;
+                return Err(error);
+            }
+            Err(error) => return Err(error.with_field("fileName")),
+        };
+        self.publish().await?;
+        Ok(item)
+    }
+
     pub async fn sync(&self, mut file: File) -> DomainResult<()> {
         file.flush()
             .await

@@ -854,15 +854,18 @@ CREATE TABLE mcp_settings (
   project_ids       uuid[]  CHECK (cardinality(project_ids) BETWEEN 1 AND 100)
 );
 
--- The token and record may be gone when the owner reads this.
+-- The token and record may be gone when the owner reads this. undo has earlier content of records, so
+-- an encrypted account has none.
 CREATE TABLE mcp_actions (
   occurred_at timestamptz NOT NULL,
+  undone_at   timestamptz,
   id          uuid        PRIMARY KEY,
   owner_id    uuid        NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
   token_id    uuid        NOT NULL,
   record_id   uuid,
   tool        text        NOT NULL CHECK (octet_length(tool) BETWEEN 1 AND 64),
-  outcome     text        NOT NULL CHECK (outcome IN ('started', 'succeeded', 'failed'))
+  outcome     text        NOT NULL CHECK (outcome IN ('started', 'succeeded', 'failed')),
+  undo        jsonb       CHECK (undo IS NULL OR outcome = 'succeeded')
 );
 
 CREATE INDEX mcp_actions_page ON mcp_actions (owner_id, id DESC);

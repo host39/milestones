@@ -7,7 +7,6 @@ use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use jiff::Timestamp;
 use milestones_core::{AttachmentFields, AttachmentScope, DomainError};
-use milestones_database::repositories::ATTACHMENT_QUOTA_EXCEEDED;
 use milestones_middleware::HttpError;
 use milestones_planning::attachments::{created, validate_name};
 use multer::{Constraints, Error, Multipart, SizeLimit};
@@ -192,20 +191,8 @@ pub async fn upload(
         };
         (upload, file, fields)
     };
-    upload.sync(file).await?;
-    let item = match metadata
-        .create(owner, scope, Some(upload.id), Timestamp::now(), fields)
-        .await
-    {
-        Ok(item) => item,
-        // Quota rejection precedes all metadata writes. Other errors can
-        // include an uncertain COMMIT and must leave bytes for reconciliation.
-        Err(error) if error.code() == ATTACHMENT_QUOTA_EXCEEDED => {
-            upload.discard().await;
-            return Err(error.into());
-        }
-        Err(error) => return Err(error.with_field("fileName").into()),
-    };
-    upload.publish().await?;
+    let item = upload
+        .save(file, &metadata, scope, fields, Timestamp::now())
+        .await?;
     Ok(created(scope, &item).into_response())
 }

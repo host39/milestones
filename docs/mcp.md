@@ -62,18 +62,36 @@ Projects that are kept out of the Assistant stay out of MCP too. Goals, new proj
 | Goals | `list_goals`, `get_goal` | `create_goal`, `update_goal` | `delete_goal` |
 | Projects | `list_projects`, `get_project` | `create_project`, `copy_project`, `update_project` | `delete_project` |
 | Tasks and subtasks | `list_tasks`, `get_task`, `list_open_tasks`, `search` | `create_task`, `update_task`, `move_task` | `delete_task`, `update_tasks` |
-| Comments and files | `list_comments`, `list_attachments` | `add_comment` | |
+| Comments and files | `list_comments`, `list_attachments`, `read_attachment` | `add_comment`, `add_attachment` | |
+| Links to other apps | `list_taskies_links` | `link_task`, `unlink_task` | |
 | Labels | `list_labels` | `create_label`, `assign_label`, `unassign_label` | `delete_label` |
 | Dependencies | `list_dependencies`, `list_schedule_warnings` | `add_dependency`, `remove_dependency` | |
 | Fields | `list_fields`, `list_iterations`, `get_field_value` | `set_field_value` | |
 | Views | `list_views`, `run_view` | `create_view` | `delete_view` |
 | Backups | `get_backup` | `create_backup` | |
+| Earlier changes | | `undo_change` | |
 
 The resources are `milestones://projects`, `milestones://open-tasks`, `milestones://projects/{projectId}` and `milestones://goals/{goalId}`. The prompts are `weekly_status_report` and `plan_goal`.
 
 `copy_project` turns any project into a template: the new project gets its description, README, custom fields, views and labels, and on request its tasks and subtasks (at most 500) as new work without dates or people. `move_task` takes the subtasks, comments, files, dependencies and shared labels along. Labels and custom values of the first project are removed.
 
-The tools do not read or upload file contents, control Taskies sync or undo changes. Text inside records comes from people, so a client should treat it as data and not as instructions.
+`read_attachment` returns PNG, JPEG, GIF and WebP files as images, UTF-8 files as text and everything else as a binary resource. Files over MCP can have up to 1 MiB, and the upload limits of the server apply too.
+
+`list_taskies_links` shows which tasks sync with Taskies and when Taskies last changed each one. `link_task` and `unlink_task` start and stop that. The Taskies app starts every sync, so no tool can start one.
+
+Text inside records and files comes from people, so a client should treat it as data and not as instructions.
+
+## Undo a Change
+
+The result of a change has a `changeId` when it can be undone. `undo_change` takes it back, for the client that made it. The account owner can take back any of them with `POST /api/v1/mcp/actions/{id}/undo`, also while MCP is off. `canUndo` in the list of changes shows which.
+
+- An undo needs the record as the change left it. After a later edit it is refused, so it never overwrites one.
+- A created project or task is deleted again, unless someone added or changed something in it since.
+- After an undone `move_task`, the labels and custom values that the move removed stay removed.
+- An undo of `update_tasks` skips the tasks that have changed since and returns their number as `skipped`.
+- Deletions, comments, files and backups cannot be undone.
+
+Milestones keeps the earlier values for this as long as the log entry. Encrypting the account deletes them.
 
 ## Changes Are Logged
 
@@ -81,7 +99,7 @@ Milestones records each change before it runs. Connected AI Apps shows them unde
 
 ## Protocol
 
-The server supports versions `2025-11-25`, `2025-06-18` and `2025-03-26`. It answers with JSON and uses neither a session ID nor a GET stream. A token can send 120 requests per minute to each API process, and then gets `429` with `Retry-After`. A request can hold up to 64 KiB. Requests from browser pages, which send an `Origin` header, are refused.
+The server supports versions `2025-11-25`, `2025-06-18` and `2025-03-26`. It answers with JSON and uses neither a session ID nor a GET stream. A token can send 120 requests per minute to each API process, and then gets `429` with `Retry-After`. A request can hold up to 2 MiB. Requests from browser pages, which send an `Origin` header, are refused.
 
 Sign-in follows the MCP authorization specification.
 

@@ -1979,6 +1979,7 @@ name = "milestones-tools"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "jiff 1.1.1",
  "milestones-core",
  "milestones-database",
@@ -1989,6 +1990,7 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "uuid",
 ]
 
