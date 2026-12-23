@@ -1,6 +1,9 @@
 //! Milestones for Android (`apps/apk/README.md`): the web app in a Tauri 2 web view, with the shared
 //! commands and setup from `packages/native`.
 
+#[cfg(target_os = "android")]
+mod engine;
+
 use milestones_native::commands;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -11,7 +14,7 @@ pub fn run() {
     let builder = builder.plugin(
         tauri::plugin::Builder::<_, ()>::new("reader")
             .setup(|_app, api| {
-                api.register_android_plugin("app.milestones", "ReaderPlugin")?;
+                engine::start(api.register_android_plugin("app.milestones", "ReaderPlugin")?)?;
                 Ok(())
             })
             .build(),

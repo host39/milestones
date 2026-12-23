@@ -29,6 +29,7 @@ import {
   viewSchema,
   wipStatusSchema,
 } from "@milestones/contracts";
+import type { Secret } from "@milestones/wasm";
 import {
   opaqueLoginFinishRequestSchema,
   opaqueLoginStartRequestSchema,
@@ -51,6 +52,8 @@ import {
 import { AuthError } from "@web/auth/api";
 import { messages } from "@web/auth/messages";
 import { openWorker } from "@web/auth/password";
+import type { KeyAccess } from "@web/encryption/people";
+import { explanationOf, type TypedKind } from "@web/encryption/ways";
 import { collect } from "@web/planning/data";
 import { z } from "zod";
 
@@ -106,6 +109,14 @@ type Command =
   | "ai_task_chat"
   | "ai_view_chat"
   | "ai_cancel"
+  | "unlock"
+  | "encryption_off"
+  | "encryption_restored"
+  | "stay"
+  | "sync"
+  | "problems"
+  | "key_of"
+  | "accept_key"
   | "logout";
 type Native = {
   __TAURI__: {
@@ -129,7 +140,18 @@ const account = z.strictObject({
   origin: z.string(),
   owner: userResponseSchema.shape.id,
   displayName: userResponseSchema.shape.displayName,
+  username: userResponseSchema.shape.username,
   expires: z.int().positive(),
+  encryption: z.discriminatedUnion("state", [
+    z.strictObject({ state: z.literal("none") }),
+    z.strictObject({ state: z.literal("unlocked"), stay: z.boolean() }),
+    z.strictObject({
+      state: z.literal("locked"),
+      ways: z.array(z.enum(["password", "passphrase", "recovery_key", "security_key"])),
+    }),
+    /** This phone saw the account encrypted, and the server says that it is not. */
+    z.strictObject({ state: z.literal("off") }),
+  ]),
 });
 export type Account = z.infer<typeof account>;
 export type Connection = Account | z.infer<typeof guest>;
@@ -235,20 +257,105 @@ export async function signInOidc(origin: string) {
   return account.parse(await invoke("plugin:reader|oidc_sign_in", { origin }));
 }
 
-export async function signIn(origin: string, username: string, password: string) {
-  const { ask, close } = openWorker();
+/** `owner` signs in again to an account that is open. */
+async function authenticate(origin: string, username: string, password: string, owner?: string) {
+  const { ask, close, exportKey } = openWorker();
   try {
     const credentialRequest = await ask({ kind: "login", password });
     const start = opaqueLoginStartRequestSchema.parse({ username, credentialRequest });
     const { login, credentialResponse } = opaqueLoginStartResponseSchema
       .strict()
-      .parse(await invoke("plugin:reader|start", { origin, ...start }));
+      .parse(await invoke("plugin:reader|start", { origin, owner, ...start }));
     const credentialFinalization = await ask({ kind: "finish", response: credentialResponse });
     const finish = opaqueLoginFinishRequestSchema.parse({ login, credentialFinalization });
-    return account.parse(await invoke("plugin:reader|finish", { origin, ...finish }));
+    const signedIn = account.parse(await invoke("plugin:reader|finish", { origin, ...finish }));
+    return { signedIn, exportKey: exportKey() };
   } finally {
     close();
   }
+}
+
+async function unlockWith({ origin, owner }: Account, secret: Secret, stay: boolean) {
+  return account.parse(await invoke("plugin:reader|unlock", { origin, owner, secret, stay }));
+}
+
+export async function signIn(origin: string, username: string, password: string) {
+  const { signedIn, exportKey } = await authenticate(origin, username, password);
+  const { encryption } = signedIn;
+  if (!exportKey || encryption.state !== "locked" || !encryption.ways.includes("password"))
+    return signedIn;
+  try {
+    return await unlockWith(signedIn, { kind: "password", exportKey }, true);
+  } catch {
+    // The person unlocks it with something else, and hears then what is wrong.
+    return signedIn;
+  }
+}
+
+export async function unlock(account: Account, kind: TypedKind, text: string, stay: boolean) {
+  if (kind === "passphrase") return unlockWith(account, { kind, passphrase: text }, stay);
+  if (kind === "recovery_key") return unlockWith(account, { kind, key: text }, stay);
+  const { origin, owner, username } = account;
+  const { signedIn, exportKey } = await authenticate(origin, username, text, owner);
+  if (!exportKey) throw new Error();
+  return unlockWith(signedIn, { kind, exportKey }, stay);
+}
+
+export async function confirmEncryptionOff({ origin, owner }: Account) {
+  return account.parse(await invoke("plugin:reader|encryption_off", { origin, owner }));
+}
+
+export async function confirmRestored({ origin, owner }: Account) {
+  return account.parse(await invoke("plugin:reader|encryption_restored", { origin, owner }));
+}
+
+export async function stayUnlocked({ origin, owner }: Account, stay: boolean) {
+  await invoke("plugin:reader|stay", { origin, owner, stay });
+}
+
+/** Reads what other devices changed in an encrypted account. */
+export async function synchronize({ origin, owner, encryption }: Account) {
+  if (encryption.state !== "none") await invoke("plugin:reader|sync", { origin, owner });
+}
+
+const person = z.object({ account: z.uuid(), code: z.string(), own: z.string() });
+const keyCheck = person.extend({ standing: z.enum(["new", "changed", "accepted", "verified"]) });
+const problem = z.object({
+  code: z.enum([
+    "UNREADABLE",
+    "CLOSED",
+    "KEY_NEW",
+    "KEY_CHANGED",
+    "KEY_MISSING",
+    "MEMBER_NEW",
+    "UNFINISHED",
+    "WENT_BACK",
+  ]),
+  target: z.object({ kind: z.enum(["goal", "project"]), id: z.uuid() }).nullable(),
+  account: z.uuid().nullable(),
+  name: z.string().nullable(),
+  title: z.string().nullable(),
+  count: z.int(),
+});
+
+export function androidKeys({ origin, owner, encryption }: Account): KeyAccess {
+  const session = { origin, owner };
+  return {
+    async problems() {
+      if (encryption.state === "none") return [];
+      const found = await invoke("plugin:reader|problems", session);
+      return z.object({ items: z.array(problem) }).parse(found).items;
+    },
+    async keyOf(account) {
+      const found = await invoke("plugin:reader|key_of", { ...session, account });
+      return z.object({ key: keyCheck.nullable() }).parse(found).key;
+    },
+    async accept({ account, code }, verified, target) {
+      const accepted = { account, code, verified, ...(target && { target }) };
+      await invoke("plugin:reader|accept_key", { ...session, ...accepted });
+    },
+    explain: (failure) => explanationOf(code(failure)) ?? message(failure),
+  };
 }
 
 const goals = listResponseSchema(goalSchema.pick({ id: true, title: true, color: true }).strict());
@@ -901,7 +1008,7 @@ export function code(error: unknown) {
 }
 
 export function needsSession(error: unknown) {
-  return ["DENIED", "STALE", "STORAGE"].includes(code(error) ?? "");
+  return ["DENIED", "LOCKED", "STALE", "STORAGE"].includes(code(error) ?? "");
 }
 
 export function message(error: unknown) {

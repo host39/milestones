@@ -79,5 +79,6 @@ The Android app has the same routes as the browser. On a phone, the sidebar beco
 | Task sheet | Title, status, priority and description, with Mark Done and Save |
 | Search | Titles of goals, projects and tasks, and the Ask AI tab when a provider is set up |
 | Settings | Appearance, account, server and backups |
+| Unlock Your Data | Shown in place of an [encrypted account](./encryption.md) until the phone has its key |
 
 Manage saved views, connected AI apps, dates in a task, subtasks, labels, files and comments in the browser. Roadmap dates can be changed in both.

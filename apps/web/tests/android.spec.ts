@@ -7,7 +7,14 @@ const origin = "https://planner.example.com";
 const username = "planner";
 const password = "test planner password";
 const owner = "01994860-38b2-7123-8316-78234be12230";
-const account = { origin, owner, displayName: "Casey Chen", expires: Date.now() + 600000 };
+const account = {
+  origin,
+  owner,
+  username: "casey",
+  displayName: "Casey Chen",
+  expires: Date.now() + 600000,
+  encryption: { state: "none" } as object,
+};
 type Fields = "id" | "title" | "status" | "end";
 const project: Pick<ProjectDto, Fields | "start" | "goalId" | "archived"> = {
   id: "01994860-38b2-7123-8316-78234be12231",
@@ -628,6 +635,188 @@ test("Android signs in with the password worker and reads projects and tasks onl
   await page.reload();
   await expect(page.getByLabel("Password")).toBeVisible();
   expect(failures).toEqual([]);
+});
+
+test("Android unlocks an encrypted account with the sign-in password it just typed", async ({
+  page,
+}) => {
+  await ready;
+  const serverSetup = server.createSetup();
+  const registration = client.startRegistration({ password });
+  const { registrationRecord, exportKey } = client.finishRegistration({
+    ...server.createRegistrationResponse({
+      serverSetup,
+      userIdentifier: username,
+      registrationRequest: registration.registrationRequest,
+    }),
+    clientRegistrationState: registration.clientRegistrationState,
+    password,
+  });
+  const locked = { ...account, encryption: { state: "locked", ways: ["password"] } };
+  await bridge(page, (name, args) => {
+    expect(JSON.stringify(args ?? {})).not.toContain(password);
+    switch (name) {
+      case "plugin:reader|restore":
+        return { origin };
+      case "plugin:reader|start":
+        return {
+          login: "step",
+          credentialResponse: server.startLogin({
+            serverSetup,
+            userIdentifier: username,
+            registrationRecord,
+            startLoginRequest: args.credentialRequest,
+          }).loginResponse,
+          expiresAt: new Date(Date.now() + 30000).toISOString(),
+        };
+      case "plugin:reader|finish":
+        return locked;
+      case "plugin:reader|unlock":
+        expect(args).toEqual({
+          origin,
+          owner,
+          secret: { kind: "password", exportKey },
+          stay: true,
+        });
+        return { ...account, encryption: { state: "unlocked", stay: true } };
+      case "plugin:reader|problems":
+        return { items: [] };
+      case "plugin:reader|sync":
+        return {};
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  await page.getByLabel("Username").fill(username);
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Sign In" }).click();
+  await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Unlock Your Data" })).toHaveCount(0);
+});
+
+test("Android asks to unlock an encrypted account and reads nothing before", async ({ page }) => {
+  const ways = ["passphrase", "recovery_key"];
+  let encryption: object = { state: "locked", ways };
+  let stay = true;
+  let answer: object | undefined = { code: "WRONG_SECRET", message: "private details" };
+  const asked: string[] = [];
+  const secrets: object[] = [];
+  await bridge(page, (name, args) => {
+    asked.push(name);
+    switch (name) {
+      case "plugin:reader|restore":
+        return { ...account, encryption };
+      case "plugin:reader|unlock":
+        secrets.push(args);
+        if (answer) return answer;
+        encryption = { state: "unlocked", stay };
+        return { ...account, encryption };
+      case "plugin:reader|encryption_restored":
+        encryption = { state: "unlocked", stay };
+        return { ...account, encryption };
+      case "plugin:reader|stay":
+        stay = (args as { stay?: boolean }).stay ?? stay;
+        encryption = { state: "unlocked", stay };
+        return {};
+      case "plugin:reader|problems":
+        return { items: [] };
+      case "plugin:reader|sync":
+        return {};
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Unlock Your Data" })).toBeVisible();
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await page.getByLabel("Passphrase").fill("wrong words");
+  await page.getByLabel("Stay Unlocked on This Phone").uncheck();
+  const unlock = page.getByRole("button", { name: "Unlock", exact: true });
+  await unlock.click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "That didn’t unlock your data. Check it and try again."
+  );
+  await expect(page.getByText("private details")).toHaveCount(0);
+  await page.getByRole("button", { name: "Use Your Recovery Key" }).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.getByLabel("Recovery Key").fill("AAAA-BBBB");
+  answer = { code: "ENCRYPTION_ROLLBACK" };
+  await unlock.click();
+  await expect(page.getByRole("heading", { name: "The Server Is Behind" })).toBeVisible();
+  expect(secrets).toEqual([
+    { origin, owner, secret: { kind: "passphrase", passphrase: "wrong words" }, stay: false },
+    { origin, owner, secret: { kind: "recovery_key", key: "AAAA-BBBB" }, stay: false },
+  ]);
+  expect(new Set(asked)).toEqual(new Set(["plugin:reader|restore", "plugin:reader|unlock"]));
+
+  await page.locator("main").getByRole("button").first().click();
+  await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
+  await accountMenu(page).click();
+  await page.getByRole("button", { name: "Settings" }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await expect(settings.getByRole("button", { name: /Backup/ })).toHaveCount(0);
+  const toggle = settings.getByLabel("Stay Unlocked on This Phone");
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  expect(stay).toBe(false);
+});
+
+test("Android asks the person before it believes that encryption is off", async ({ page }) => {
+  let off = false;
+  const asked: string[] = [];
+  await bridge(page, (name) => {
+    asked.push(name);
+    switch (name) {
+      case "plugin:reader|restore":
+        return off ? account : { ...account, encryption: { state: "off" } };
+      case "plugin:reader|encryption_off":
+        off = true;
+        return account;
+      case "plugin:reader|projects":
+        return { items: [project], total: 1 };
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Encryption Is Off" })).toBeVisible();
+  expect(new Set(asked)).toEqual(new Set(["plugin:reader|restore"]));
+  await page.getByRole("button", { name: "I Turned It Off" }).click();
+  await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
+});
+
+test("Android goes back to the unlock screen when the phone lost the key", async ({ page }) => {
+  let locked = false;
+  await bridge(page, (name) => {
+    const ways = ["recovery_key"];
+    switch (name) {
+      case "plugin:reader|restore":
+        return {
+          ...account,
+          encryption: locked ? { state: "locked", ways } : { state: "unlocked", stay: false },
+        };
+      case "plugin:reader|problems":
+        return { items: [] };
+      case "plugin:reader|sync":
+        return {};
+      case "plugin:reader|projects":
+        return locked ? { code: "LOCKED" } : { items: [project], total: 1 };
+      default:
+        throw new Error(name);
+    }
+  });
+  await page.goto("/");
+  await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
+  locked = true;
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page.getByRole("heading", { name: "Unlock Your Data" })).toBeVisible();
+  await expect(page.getByText(project.title)).toHaveCount(0);
 });
 
 test("Android drops denied data and ignores a late task page after sign-out", async ({ page }) => {

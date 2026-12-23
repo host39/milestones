@@ -21,6 +21,7 @@ import {
   whenSwitched,
 } from "@web/encryption/client";
 import { askSecurityKey, hasSecurityKeys } from "@web/encryption/security-key";
+import { EncryptionOff, ServerBehind } from "@web/encryption/warnings";
 import { explain, type TypedKind, typedSecret, WayField, wayNames } from "@web/encryption/ways";
 import { KeyRound, LogOut } from "lucide-react";
 import { type ReactNode, type SubmitEvent, useCallback, useEffect, useState } from "react";
@@ -147,47 +148,23 @@ export function Gate({ account, signOut, children }: Props) {
           />
         )}
         {state.kind === "off" && (
-          <>
-            <PageTitle page="Encryption Is Off" />
-            <h1>Encryption Is Off</h1>
-            <p>
-              Your data was encrypted when you last used this browser, and the server now says that
-              it isn’t. Continue only if you turned encryption off yourself. Everything you add
-              after that can be read by the server.
-            </p>
-            <button
-              type="button"
-              className="control"
-              onClick={() => {
-                forgetEncryption(account);
-                trustServer();
-                setState({ kind: "open", encrypted: false });
-              }}
-            >
-              I Turned It Off
-            </button>
-          </>
+          <EncryptionOff
+            device="browser"
+            confirm={() => {
+              forgetEncryption(account);
+              trustServer();
+              setState({ kind: "open", encrypted: false });
+            }}
+          />
         )}
         {state.kind === "older" && (
-          <>
-            <PageTitle page="The Server Is Behind" />
-            <h1>The Server Is Behind</h1>
-            <p>
-              It sent older keys than this browser has seen. That happens after its administrator
-              restored a backup, and also when somebody tampers with it. Continue only if the
-              administrator says that it was a backup.
-            </p>
-            <button
-              type="button"
-              className="control"
-              onClick={() => {
-                forgetSeen(account);
-                again();
-              }}
-            >
-              A Backup Was Restored
-            </button>
-          </>
+          <ServerBehind
+            device="browser"
+            confirm={() => {
+              forgetSeen(account);
+              again();
+            }}
+          />
         )}
         {state.kind === "failed" && (
           <>

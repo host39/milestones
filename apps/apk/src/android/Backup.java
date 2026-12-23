@@ -69,6 +69,8 @@ final class Backup {
 
     void check() throws Server.Failure {
         if (started != generation) throw new Server.Failure("STALE");
+        // A backup is readable, so it never goes to or comes from the server of an encrypted account.
+        if (session.device != null) throw new Server.Failure("INVALID");
         session.check(server.origin, session.owner);
         if (cancelled) throw new Server.Failure("UNAVAILABLE");
     }

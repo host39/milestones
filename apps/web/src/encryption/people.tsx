@@ -130,17 +130,38 @@ function describe({ code, count, name, target, title }: Problem) {
     case "MEMBER_NEW":
       return `The server says that ${name} may open ${title ? `“${title}”` : place}, but no device of yours let them in. If you didn’t either, remove them there`;
     case "WENT_BACK":
-      return "The server went back to an older state, as after restoring a backup. What this browser still had was sent again";
+      return "The server went back to an older state, as after restoring a backup. What this device still had was sent again";
     case "UNFINISHED":
       return "A change to who can read something isn’t finished yet. Refresh to try again";
   }
 }
 
+/** What the engine of an unlocked account knows of other people's keys. */
+export type KeyAccess = {
+  problems: () => Promise<Problem[]>;
+  keyOf: (account: string) => Promise<KeyCheck | null | undefined>;
+  /** Lets the person into `target` if there is one. */
+  accept: (key: KeyCheck, verified: boolean, target?: string) => Promise<void>;
+  explain: (error: unknown) => string;
+};
+
+const browserKeys: KeyAccess = {
+  problems: async () => (isEncrypted() ? call("problems") : []),
+  keyOf: async (account) => call("keyOf", account),
+  async accept({ account, code }, verified, target) {
+    if (target) await call("admit", target, account, code, verified);
+    else await call("acceptKey", account, code, verified);
+  },
+  explain,
+};
+
 /** What needs the person's attention in an encrypted account. */
 export function EncryptionNotices({
+  keys = browserKeys,
   refreshed,
   changed,
 }: {
+  keys?: KeyAccess;
   refreshed: unknown;
   changed: () => void;
 }) {
@@ -149,10 +170,10 @@ export function EncryptionNotices({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const read = useCallback(async () => {
-    const found = isEncrypted() ? await call("problems").catch(() => []) : [];
+    const found = await keys.problems().catch(() => []);
     // One person can wait in several places.
     setProblems([...new Map(found.map((problem) => [describe(problem), problem])).values()]);
-  }, []);
+  }, [keys]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a refresh asks again
   useEffect(() => void read(), [read, refreshed]);
 
@@ -162,14 +183,14 @@ export function EncryptionNotices({
     try {
       await work();
     } catch (failure) {
-      setError(explain(failure));
+      setError(keys.explain(failure));
     } finally {
       setBusy(false);
     }
   }
   function show(account: string, name: string, target?: string) {
     void attempt(async () => {
-      const check = await call("keyOf", account);
+      const check = await keys.keyOf(account);
       if (check) setOpen({ check, name, target });
     });
   }
@@ -208,9 +229,7 @@ export function EncryptionNotices({
           accept={(verified) =>
             void attempt(async () => {
               const { check, target } = open;
-              const { account, code } = check;
-              if (target) await call("admit", target, account, code, verified);
-              else await call("acceptKey", account, code, verified);
+              await keys.accept(check, verified, target);
               setOpen(undefined);
               await read();
               changed();

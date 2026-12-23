@@ -11,6 +11,7 @@ import {
   signInOidc,
 } from "@web/android/api";
 import { Reader } from "@web/android/reader";
+import { Unlock } from "@web/android/unlock";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { type SubmitEvent, useCallback, useEffect, useRef, useState } from "react";
@@ -139,6 +140,8 @@ export default function Android() {
   const version = useRef(0);
   const navigate = useNavigate();
 
+  const locked = account && ["locked", "off"].includes(account.encryption.state);
+
   const opened = account && accountKey(account);
   const lastOpened = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -178,7 +181,8 @@ export default function Android() {
     const hide = () => flushSync(() => setHidden(true));
     const visible = () => {
       if (document.hidden) return hide();
-      if (account) verify();
+      // Coming back with a copied passphrase must not start the unlock screen over.
+      if (account && !locked) verify();
       setHidden(false);
     };
     const show = (event: PageTransitionEvent) => {
@@ -197,7 +201,7 @@ export default function Android() {
       window.removeEventListener("pagehide", hide);
       window.removeEventListener("pageshow", show);
     };
-  }, [account, hidden, verify]);
+  }, [account, hidden, locked, verify]);
 
   const signOut = () => {
     navigate("/", { replace: true });
@@ -240,6 +244,8 @@ export default function Android() {
     </main>
   );
   if (!account) return auth;
+  if (locked)
+    return <Unlock account={account} opened={setConnection} recheck={recheck} signOut={signOut} />;
   return (
     <Reader
       key={accountKey(account)}

@@ -1,11 +1,13 @@
 import { ReaderShell } from "@web/android/account";
 import {
   type Account,
+  androidKeys,
   type Creation,
   type Directory,
   type Editable,
   type EditTarget,
   readOpenTasks,
+  synchronize,
 } from "@web/android/api";
 import { StatusBoard, useBoardMove } from "@web/android/board";
 import { DetailsEditor } from "@web/android/details";
@@ -23,6 +25,7 @@ import {
 } from "@web/android/tasks";
 import { taskSelectionLimit } from "@web/api/planning";
 import type { CreationReview } from "@web/assistant/panel";
+import { EncryptionNotices } from "@web/encryption/people";
 import { selectionTitle } from "@web/planning/comparison";
 import { ConnectionStatus } from "@web/planning/connection";
 import { type ProgressMap, searchContext, treeItems } from "@web/planning/directory";
@@ -40,6 +43,7 @@ import {
   type SetStateAction,
   useCallback,
   useEffect,
+  useMemo,
   useState,
 } from "react";
 import { flushSync } from "react-dom";
@@ -358,6 +362,7 @@ export function Reader({
     recheck,
     verify,
   });
+  const keys = useMemo(() => androidKeys(account), [account]);
   const { goals = [], projects = [], progress } = directory ?? {};
   const project = projects.find(({ id }) => id === selection.project);
   const goal = goals.find(({ id }) => id === (selection.goal ?? project?.goalId));
@@ -372,6 +377,15 @@ export function Reader({
 
   function refreshPage() {
     if (online) select((current) => ({ ...current, notice: undefined }));
+  }
+
+  async function refresh() {
+    try {
+      await synchronize(account);
+    } catch (error) {
+      if (sessionError(error)) return;
+    }
+    refreshPage();
   }
 
   function go(offset: number) {
@@ -453,7 +467,7 @@ export function Reader({
             target={target}
             edit={edit}
             editable={connected && Boolean(page) && !moving}
-            refresh={refreshPage}
+            refresh={() => void refresh()}
             refreshable={connected && page !== undefined && !moving}
           />
         }
@@ -483,6 +497,7 @@ export function Reader({
         recheck={recheck}
         signOut={signOut}
       >
+        <EncryptionNotices keys={keys} refreshed={shown ?? directory} changed={refreshPage} />
         {selection.home ? (
           <Home
             goals={goals}

@@ -5,6 +5,7 @@ import {
   code,
   needsSession,
   search as searchTitles,
+  stayUnlocked,
 } from "@web/android/api";
 import { Backup } from "@web/android/backup";
 import {
@@ -77,6 +78,23 @@ type Props = {
   children: ReactNode;
 };
 
+/** Whether the next start unlocks an encrypted account without asking. */
+function useStay(account: Account, verify: () => void) {
+  const { encryption } = account;
+  const [checked, setChecked] = useState(encryption.state === "unlocked" && encryption.stay);
+  if (encryption.state === "none") return;
+  async function change(next: boolean) {
+    setChecked(next);
+    try {
+      await stayUnlocked(account, next);
+    } catch (error) {
+      setChecked(!next);
+      if (needsSession(error)) verify();
+    }
+  }
+  return { checked, change };
+}
+
 export function ReaderShell({
   account,
   checking,
@@ -110,6 +128,7 @@ export function ReaderShell({
   const verifySession = useCallback(() => {
     if (mounted.current) recheck();
   }, [recheck]);
+  const stay = useStay(account, verifySession);
   const close = () => setDialog(undefined);
   const openSearch = online ? () => setDialog({ kind: "search" }) : undefined;
   const menu = (
@@ -168,7 +187,8 @@ export function ReaderShell({
             <Settings
               account={account}
               appearance={dialog.draft}
-              backup={online ? setMode : undefined}
+              backup={online && account.encryption.state === "none" ? setMode : undefined}
+              stay={stay}
               preview={(draft) => setDialog({ kind: "settings", draft })}
               close={close}
               save={() => {
@@ -207,6 +227,7 @@ function Settings({
   account,
   appearance,
   backup,
+  stay,
   preview,
   close,
   save,
@@ -214,6 +235,7 @@ function Settings({
   account: Account;
   appearance: AppearanceSettings;
   backup?: (mode: "export" | "import") => void;
+  stay: ReturnType<typeof useStay>;
   preview: (appearance: AppearanceSettings) => void;
   close: () => void;
   save: () => void;
@@ -232,6 +254,19 @@ function Settings({
           </div>
         </dl>
         <Appearance data={appearance} save={preview} />
+        {stay && (
+          <>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={stay.checked}
+                onChange={(event) => void stay.change(event.currentTarget.checked)}
+              />
+              Stay Unlocked on This Phone
+            </label>
+            <p className="hint">Your data is encrypted. Change how you unlock it on the web.</p>
+          </>
+        )}
         {backup && (
           <>
             <button type="button" className="control" onClick={() => backup("export")}>

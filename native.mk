@@ -23,7 +23,7 @@ apk: test-reader wasm
 test-reader:
 	@set -eu; classes=$$(mktemp -d); trap 'rm -rf "$$classes"' EXIT; \
 	$(JAVAC) -source 8 -target 8 -Xlint:-options -encoding UTF-8 -d "$$classes" \
-		$(addprefix apps/apk/src/android/,Server.java Session.java Changes.java Backup.java) \
+		$(addprefix apps/apk/src/android/,Server.java Session.java Changes.java Backup.java Memory.java) \
 		apps/apk/tests/ReaderTest.java; \
 	java -ea -cp "$$classes" app.milestones.ReaderTest
 

@@ -28,6 +28,8 @@ final class Server {
         OIDC_SESSION("/auth/oidc/session", true, false),
         ME("/auth/me", false, true),
         LOGOUT("/auth/logout", true, true),
+        SEALED("/v1/sealed", false, true),
+        VAULT("/auth/vault", false, true),
         CHANGES("/v1/changes/stream", false, true),
         AI_PROVIDER("/v1/ai/provider", false, true),
         AI_HISTORY("/v1/ai/history", false, true),
@@ -71,7 +73,43 @@ final class Server {
             this.write = write;
             this.authenticated = authenticated;
         }
+
+        /** Whether it is about the account's records, which only its device reads when encrypted. */
+        boolean planning() {
+            return authenticated && this != ME && this != LOGOUT && this != SEALED && this != VAULT
+                    && this != CHANGES && this != AI_PROVIDER;
+        }
     }
+
+    interface Answer {
+        int status() throws IOException;
+
+        String header(String name);
+
+        /** Null when an error has none. */
+        InputStream body() throws IOException;
+    }
+
+    /** Answers for an encrypted account in place of the server, which cannot read it. */
+    interface Device {
+        Answer request(String method, String path, String condition, String body) throws Failure;
+
+        /** The body for {@link #CONTEXT_CHAT} that asks the assistant what the path is about. */
+        String chat(String path, String body) throws Failure;
+    }
+
+    /** An encrypted account whose device is locked. */
+    static final Device LOCKED = new Device() {
+        @Override
+        public Answer request(String method, String path, String condition, String body) throws Failure {
+            throw new Failure("LOCKED");
+        }
+
+        @Override
+        public String chat(String path, String body) throws Failure {
+            throw new Failure("LOCKED");
+        }
+    };
 
     static final class Failure extends IOException {
         final String code;
@@ -481,6 +519,60 @@ final class Server {
         return send(target, route, session, body, null).body;
     }
 
+    static final String CONTEXT_CHAT = "/api/v1/ai/context/chat";
+
+    HttpsURLConnection contextChatConnection() throws IOException {
+        return (HttpsURLConnection) URI.create(origin + CONTEXT_CHAT).toURL().openConnection();
+    }
+
+    /** Only the requests of the engine, which hold nothing readable. */
+    HttpsURLConnection sealedConnection(String path) throws IOException {
+        if (!path.matches("/api/(auth/(vault|sharing)|v1/sealed)([/?][A-Za-z0-9_/?&=,-]*)?"))
+            throw new Failure("INVALID");
+        return (HttpsURLConnection) URI.create(origin + path).toURL().openConnection();
+    }
+
+    /** Answers the body, also of an error. */
+    String sealed(HttpsURLConnection http, Session session, String method, String body) throws IOException {
+        configure(http, session, false);
+        http.setReadTimeout(60000);
+        http.setRequestMethod(method);
+        if (body != null) write(http, body.getBytes(StandardCharsets.UTF_8));
+        int status = http.getResponseCode();
+        if (status >= 300 && status < 400) throw new Failure("RESPONSE");
+        try (InputStream input = answer(http).body()) {
+            return input == null ? "" : read(input, 64 * 1024 * 1024, 300);
+        }
+    }
+
+    private static Answer answer(HttpsURLConnection http) {
+        return new Answer() {
+            @Override
+            public int status() throws IOException {
+                return http.getResponseCode();
+            }
+
+            @Override
+            public String header(String name) {
+                return http.getHeaderField(name);
+            }
+
+            @Override
+            public InputStream body() throws IOException {
+                return status() >= 400 ? http.getErrorStream() : http.getInputStream();
+            }
+        };
+    }
+
+    private static void write(HttpsURLConnection http, byte[] bytes) throws IOException {
+        http.setDoOutput(true);
+        http.setRequestProperty("Content-Type", "application/json");
+        http.setFixedLengthStreamingMode(bytes.length);
+        try (OutputStream output = http.getOutputStream()) {
+            output.write(bytes);
+        }
+    }
+
     HttpsURLConnection chatConnection(String project) throws IOException {
         URL target = project == null
                 ? url(Route.AI_CHAT, null, 0)
@@ -506,17 +598,14 @@ final class Server {
     }
 
     String chat(HttpsURLConnection http, Session session, String body) throws IOException {
+        boolean context = http.getURL().getPath().equals(CONTEXT_CHAT);
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > (context ? 32768 : 8192)) throw new Failure("INVALID");
         configure(http, session, true);
         http.setRequestMethod("POST");
-        http.setDoOutput(true);
-        http.setRequestProperty("Content-Type", "application/json");
-        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > 8192) throw new Failure("INVALID");
-        http.setFixedLengthStreamingMode(bytes.length);
-        try (OutputStream output = http.getOutputStream()) {
-            output.write(bytes);
-        }
+        write(http, bytes);
         int status = http.getResponseCode();
+        checkPlain(answer(http));
         if (status == 409) throw new Failure("PROVIDER_SETTINGS_CHANGED");
         if (status == 422) throw new Failure("PROJECT_ASSISTANT_EXCLUDED");
         if (status == 401 || status == 403) throw new Failure("DENIED");
@@ -530,52 +619,67 @@ final class Server {
         }
     }
 
+    /** The server does not take readable data of an account that was encrypted since. */
+    private static void checkPlain(Answer answer) throws IOException {
+        if (answer.status() != 409 && answer.status() != 422) return;
+        try (InputStream error = answer.body()) {
+            if (error != null && read(error, 32768).contains("\"ACCOUNT_ENCRYPTED\""))
+                throw new Failure("LOCKED");
+        }
+    }
+
     private Reply send(URL target, Route route, Session session, String body, String condition)
             throws IOException {
+        String method = body == null ? "GET" : patchRoute(route) ? "PATCH"
+                : route == Route.DATES || route == Route.AI_PROJECT_PRIVACY ? "PUT" : "POST";
+        if (session != null && session.device != null && route.planning()) {
+            session.check(origin, session.owner);
+            Answer answer = session.device.request(method, target.getFile(), condition, body);
+            return reply(answer, route, session, condition);
+        }
         HttpsURLConnection http = (HttpsURLConnection) target.openConnection();
         try {
             configure(http, session, false);
             if (body != null) {
-                byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-                http.setDoOutput(true);
-                http.setRequestMethod(patchRoute(route) ? "PATCH" : (route == Route.DATES || route == Route.AI_PROJECT_PRIVACY) ? "PUT" : "POST");
+                http.setRequestMethod(method);
                 if (condition != null) http.setRequestProperty("If-Match", condition);
-                http.setRequestProperty("Content-Type", "application/json");
-                http.setFixedLengthStreamingMode(bytes.length);
-                try (OutputStream output = http.getOutputStream()) {
-                    output.write(bytes);
-                }
+                write(http, body.getBytes(StandardCharsets.UTF_8));
             }
-            int status = http.getResponseCode();
-            if (status == 401 || status == 403)
-                throw new Failure(session == null ? "CREDENTIALS" : "DENIED");
-            boolean noContent = route == Route.LOGOUT || route == Route.AI_SAVE_REPLY
-                    || route == Route.AI_CLEAR_HISTORY;
-            if (noContent && status == 204) return new Reply("", null, null);
-            boolean created = creation(route);
-            boolean details = patchRoute(route) || created || viewRoute(route)
-                    || route == Route.TIME_LINKS || route == Route.IMPORTED_TIME;
-            if (details && status == 404) throw new Failure("MISSING");
-            if (condition != null && (status == 409 || status == 412)) throw new Failure("CONFLICT");
-            if (route == Route.FINISH && status == 202) throw new Failure("MFA");
-            if (route == Route.SEARCH && status == 400) throw new Failure("QUERY");
-            if (status == 429) throw new Failure("RATE");
-            if (status != (created ? 201 : 200) || noContent) throw new Failure("RESPONSE");
-            if (route == Route.PROJECTS || route == Route.GOALS || route == Route.OPEN_TASKS)
-                session.check(origin, http.getHeaderField("X-Milestones-Owner"));
-            boolean ordered = route == Route.CARDS || route == Route.ROADMAP || route == Route.TABLE;
-            boolean large = page(route) || route == Route.SELECTED_TASKS || route == Route.GOAL || route == Route.PROJECT
-                    || route == Route.VIEWS || route == Route.IMPORTED_TIME || ordered;
-            boolean smallView = route == Route.AGGREGATES || route == Route.ITERATION_PROGRESS;
-            String header = ordered || route == Route.DATES || smallView ? "X-View-Revision" : "ETag";
-            try (InputStream input = http.getInputStream()) {
-                int limit = large ? 2 * 1024 * 1024 : route == Route.AI_HISTORY ? 1024 * 1024
-                        : details && !smallView ? 128 * 1024 : 32768;
-                return new Reply(read(input, limit), details ? http.getHeaderField(header) : null,
-                        created ? http.getHeaderField("Location") : null);
-            }
+            return reply(answer(http), route, session, condition);
         } finally {
             http.disconnect();
+        }
+    }
+
+    private Reply reply(Answer answer, Route route, Session session, String condition) throws IOException {
+        int status = answer.status();
+        if (status == 401 || status == 403)
+            throw new Failure(session == null ? "CREDENTIALS" : "DENIED");
+        boolean noContent = route == Route.LOGOUT || route == Route.AI_SAVE_REPLY
+                || route == Route.AI_CLEAR_HISTORY;
+        if (noContent && status == 204) return new Reply("", null, null);
+        if (route.planning()) checkPlain(answer);
+        boolean created = creation(route);
+        boolean details = patchRoute(route) || created || viewRoute(route)
+                || route == Route.TIME_LINKS || route == Route.IMPORTED_TIME;
+        if (details && status == 404) throw new Failure("MISSING");
+        if (condition != null && (status == 409 || status == 412)) throw new Failure("CONFLICT");
+        if (route == Route.FINISH && status == 202) throw new Failure("MFA");
+        if (route == Route.SEARCH && status == 400) throw new Failure("QUERY");
+        if (status == 429) throw new Failure("RATE");
+        if (status != (created ? 201 : 200) || noContent) throw new Failure("RESPONSE");
+        if (route == Route.PROJECTS || route == Route.GOALS || route == Route.OPEN_TASKS)
+            session.check(origin, answer.header("X-Milestones-Owner"));
+        boolean ordered = route == Route.CARDS || route == Route.ROADMAP || route == Route.TABLE;
+        boolean large = page(route) || route == Route.SELECTED_TASKS || route == Route.GOAL || route == Route.PROJECT
+                || route == Route.VIEWS || route == Route.IMPORTED_TIME || ordered;
+        boolean smallView = route == Route.AGGREGATES || route == Route.ITERATION_PROGRESS;
+        String header = ordered || route == Route.DATES || smallView ? "X-View-Revision" : "ETag";
+        try (InputStream input = answer.body()) {
+            int limit = large ? 2 * 1024 * 1024 : route == Route.AI_HISTORY ? 1024 * 1024
+                    : (details && !smallView) || route == Route.VAULT ? 128 * 1024 : 32768;
+            return new Reply(read(input, limit), details ? answer.header(header) : null,
+                    created ? answer.header("Location") : null);
         }
     }
 
