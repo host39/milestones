@@ -27,6 +27,10 @@ async fn run(mut arguments: Vec<String>) -> Result<()> {
         profile = arguments.remove(at + 1);
         arguments.remove(at);
     }
+    if arguments == ["--version"] {
+        Console.say(concat!("milestones-mcp ", env!("CARGO_PKG_VERSION")));
+        return Ok(());
+    }
     if arguments.is_empty() || arguments.iter().any(|word| word == "--help") {
         Console.say(USAGE);
         return Ok(());

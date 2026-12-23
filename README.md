@@ -98,6 +98,7 @@ For Android, follow the [debug APK and device setup](./apps/apk/README.md) to ru
 | `make audit` | Dependency advisories, licenses, and sources (needs `cargo-deny` and the network) |
 | `make check` | Format, lint, type-check, test, and check dependency boundaries |
 | `make build` | Release binaries + production web bundle |
+| `make mcp` | Package of the [local AI connector](./docs/mcp.md#ai-clients-on-your-computer) for Linux into `target/mcp/` (needs `musl-tools`) |
 | `make desktop` | Linux desktop app (`.deb`, AppImage) into `packages/native/target/release/bundle/` (needs WebKitGTK) |
 | `make apk` | Android debug APK (needs the Android SDK, the NDK in `NDK_HOME`, and Java 21) |
 | `make native-check` | rustfmt, Clippy, and tests of the Tauri apps and `packages/native` |

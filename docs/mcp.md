@@ -46,16 +46,34 @@ claude mcp add --transport http milestones https://<milestones-host>/mcp --heade
 
 `milestones-mcp` is a program for clients that start a local MCP server over stdin and stdout. It is also the only way to use AI clients with an [encrypted account](./encryption.md), because it runs the tools on your computer with your key.
 
-Build it with `cargo build --release -p milestones-mcp`, which needs a checkout of this repository. The program is then `target/release/milestones-mcp`.
+### Install It on Linux
+
+The package has one program that runs on any x86-64 distribution and needs nothing else installed.
+
+1. Get `milestones-mcp-linux-x86_64.tar.gz` and its `.sha256` file from the [releases](https://github.com/host39/milestones/releases). Before the first release, sign in to GitHub, open the newest successful run on `main` of [Local AI connector](https://github.com/host39/milestones/actions/workflows/mcp.yml?query=branch%3Amain+is%3Asuccess), download the artifact and unzip it. GitHub keeps it for 90 days.
+2. In the folder with both files, check the download and install the program for your user:
+
+```sh
+sha256sum --check milestones-mcp-linux-x86_64.tar.gz.sha256
+tar -xzf milestones-mcp-linux-x86_64.tar.gz
+install -D -m 755 milestones-mcp-linux-x86_64/milestones-mcp ~/.local/bin/milestones-mcp
+~/.local/bin/milestones-mcp --version
+```
+
+If your shell does not find `milestones-mcp` afterwards, add `~/.local/bin` to your `PATH` or use the full path. To update, install the new package the same way and restart the AI client. You stay signed in. To remove it, run `milestones-mcp logout` and delete the program.
+
+On other systems, build it with `cargo build --release -p milestones-mcp` in a checkout of this repository. The program is then in `target/release`. `make mcp` builds the Linux package.
+
+### Sign In
 
 ```sh
 milestones-mcp login --server https://<milestones-host> --write
 ```
 
-It asks for your username, your password and, for an encrypted account, your encryption passphrase. Add `--recovery` to use the recovery key instead. Then it prints the settings for your AI client. For Claude Code, the command is:
+It asks for your username, your password and, for an encrypted account, your encryption passphrase. Add `--recovery` to use the recovery key instead. Then it prints the settings for your AI client. The server needs a certificate from a public authority, such as Let's Encrypt. The program does not read the certificates that you added to your system. For Claude Code, the command is:
 
 ```sh
-claude mcp add milestones -- /path/to/milestones-mcp serve
+claude mcp add milestones -- ~/.local/bin/milestones-mcp serve
 ```
 
 Without `--write`, clients can only read. `--destructive` adds the tools that delete, and `--project ID` limits them to one project and can be repeated.
