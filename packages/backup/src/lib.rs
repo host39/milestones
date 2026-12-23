@@ -1,14 +1,16 @@
-//! Validation of the stored ZIP format emitted by the server.
-//! Preview never extracts files. Merge streams bytes to server-chosen private files.
+//! The backup archive: a stored ZIP, for the server and for a device with an encrypted account.
+//! Preview never extracts files. Merge streams bytes to files that the caller chose.
 
 mod data;
 mod fields;
-pub(crate) mod merge;
+pub mod merge;
+pub mod protected;
 mod reader;
 mod selection;
 #[cfg(test)]
 mod tests;
 mod tombstones;
+mod writer;
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek};
@@ -18,10 +20,11 @@ use milestones_core::Attachment;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::backup::data::Fields;
-use crate::backup::reader::Archive;
+use crate::data::Fields;
+use crate::reader::Archive;
+pub use crate::writer::{Collections, Writer};
 
-pub(crate) const MAX_BYTES: u64 = 1024 * 1024 * 1024;
+pub const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PreviewError {
@@ -33,6 +36,57 @@ pub enum PreviewError {
     Version,
     Integrity,
     Data,
+    /// The password is wrong, or the encrypted file is damaged.
+    Password,
+}
+
+impl PreviewError {
+    /// The HTTP status, the code and what to tell a person. `None` when it is not about the backup.
+    pub fn explain(&self) -> Option<(u16, &'static str, &'static str)> {
+        Some(match self {
+            Self::Storage => return None,
+            Self::Archive => (
+                400,
+                "INVALID_ARCHIVE",
+                "The backup must contain a valid Milestones ZIP archive.",
+            ),
+            Self::Manifest => (
+                400,
+                "INVALID_MANIFEST",
+                "The backup manifest is missing or invalid.",
+            ),
+            Self::Version => (
+                400,
+                "UNSUPPORTED_BACKUP_VERSION",
+                "This backup version is not supported.",
+            ),
+            Self::Integrity => (
+                400,
+                "BACKUP_INTEGRITY",
+                "A backup file is incomplete or its checksum does not match.",
+            ),
+            Self::Data => (
+                400,
+                "INVALID_BACKUP_DATA",
+                "The backup records do not match the expected format or counts.",
+            ),
+            Self::Password => (
+                400,
+                "BACKUP_DECRYPTION_FAILED",
+                "The password is incorrect or the encrypted backup is damaged.",
+            ),
+            Self::Unsupported => (
+                422,
+                "UNSUPPORTED_BACKUP_CONTENT",
+                "The backup contains unsupported records or settings. No records were imported.",
+            ),
+            Self::Limit => (
+                413,
+                "PAYLOAD_TOO_LARGE",
+                "The backup exceeds the upload or processing limits.",
+            ),
+        })
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -44,7 +98,8 @@ pub struct Preview {
     pub tasks: u32,
     pub subtasks: u32,
     pub attachments: u32,
-    pub(crate) full_digest: Option<String>,
+    /// Of a full account with its files, which can replace another one.
+    pub full_digest: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -88,7 +143,7 @@ struct AttachmentObject(
     #[serde(deserialize_with = "milestones_contracts::object::deserialize")] AttachmentEntry,
 );
 
-pub(crate) fn attachment_path(id: Uuid, mime: &str) -> String {
+fn attachment_path(id: Uuid, mime: &str) -> String {
     let extension = match mime {
         "image/png" => "png",
         "image/jpeg" => "jpg",
@@ -135,6 +190,20 @@ fn manifest(bytes: &[u8]) -> Result<Manifest, PreviewError> {
         .map_err(|_| PreviewError::Manifest)?
         .to_string();
     Ok(value)
+}
+
+/// The files of an archive that [`merge::plan`] accepted before.
+pub struct Files<R>(Archive<R>);
+
+impl<R: Read + Seek> Files<R> {
+    pub fn open(input: R) -> Result<Self, PreviewError> {
+        Archive::open(input).map(Self)
+    }
+
+    pub fn read(&mut self, item: &Attachment) -> Result<Vec<u8>, PreviewError> {
+        let path = attachment_path(item.id(), item.media_type());
+        self.0.content(&path, item.byte_size())
+    }
 }
 
 pub fn preview(input: impl Read + Seek) -> Result<Preview, PreviewError> {

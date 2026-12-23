@@ -1,0 +1,38 @@
+import type { BackupPreviewDto, ExportRequest } from "@milestones/contracts";
+import { type Archive, BackupError, chooseTarget } from "@web/api/backups";
+import { call, EncryptionError } from "@web/encryption/client";
+
+/** The change may have arrived, or the page locks itself. */
+const unclear = ["OFFLINE", "INTERNAL_ERROR", "ENCRYPTION_LOCKED"];
+
+async function explained<T>(work: Promise<T>) {
+  try {
+    return await work;
+  } catch (error) {
+    if (error instanceof EncryptionError && error.message && !unclear.includes(error.code))
+      throw new BackupError(error.message);
+    throw error;
+  }
+}
+
+/** Writes a backup on this device. The server gets nothing of it. */
+export async function writeBackup(choice: ExportRequest, signal: AbortSignal, password?: string) {
+  const target = await chooseTarget(password !== undefined);
+  const archive = await explained(
+    call("backUp", { includeAttachments: true, ...choice }, password)
+  );
+  signal.throwIfAborted();
+  await target.save(new Blob([archive]).stream(), signal);
+}
+
+export async function readBackup(
+  action: "preview" | "merge" | "replace",
+  { file, password }: Archive,
+  preview?: BackupPreviewDto
+): Promise<BackupPreviewDto> {
+  if (action === "preview") return explained(call("previewBackup", file, password));
+  const token = action === "replace" ? preview?.replacementToken : undefined;
+  if (action === "replace" && !token)
+    throw new BackupError("Preview a full account backup before replacing your data.");
+  return explained(call("restoreBackup", file, password, token));
+}

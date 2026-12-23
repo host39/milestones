@@ -401,6 +401,9 @@ pub(super) fn independent(
         }
     }
     change(&mut rows);
+    for (name, collection) in rows.as_object().unwrap() {
+        manifest["counts"][name] = json!(collection.as_array().unwrap().len());
+    }
     let file = &mut rows["attachments"][0];
     let old = file["path"].as_str().unwrap().to_owned();
     file["path"] = json!(format!("attachments/{}.png", file["id"].as_str().unwrap()));
@@ -760,7 +763,7 @@ async fn only_full_backups_restore_goal_files(pool: DbPool) -> Result<(), BoxErr
     )
     .await?;
     let summary =
-        milestones_api::backup::preview(Cursor::new(&selected)).expect("valid selected archive");
+        milestones_backup::preview(Cursor::new(&selected)).expect("valid selected archive");
     assert_eq!(
         (summary.projects, summary.goals, summary.attachments),
         (1, 1, 0)

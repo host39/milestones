@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page } from "@playwright/test";
 import { setup } from "./fixtures/order";
@@ -59,11 +60,11 @@ async function openSettings(page: Page) {
   return page.getByRole("dialog", { name: "Encryption" });
 }
 
-/** Creates the key and answers its recovery key. The server then goes away. */
-async function createKey(page: Page) {
+/** Creates the key and turns encryption on. Answers the recovery key. */
+async function turnOn(page: Page) {
   const dialog = await openSettings(page);
   await expect(dialog).toContainText("If you lose every way to unlock, your data is gone.");
-  await expect(dialog.getByRole("list")).toContainText("Server backups");
+  await expect(dialog.getByRole("list")).toContainText("Backups on the server");
   await dialog.getByRole("button", { name: "Continue" }).click();
   await dialog.getByLabel("Unlock with").selectOption("passphrase");
   await dialog.getByLabel("New Passphrase").fill(passphrase);
@@ -78,8 +79,51 @@ async function createKey(page: Page) {
   );
   await ending.fill(recovery.slice(-4));
   await action.click();
+  return { dialog, recovery };
+}
+
+/** Creates the key and answers its recovery key. The server then goes away. */
+async function createKey(page: Page) {
+  const { dialog, recovery } = await turnOn(page);
   await expect(dialog).toContainText("Encryption was interrupted");
   return { dialog, recovery };
+}
+
+type Change = { kind: string; id: string; version: number; content: object | null };
+
+/** Keeps the sealed records of the account. */
+async function sealedRecords(page: Page, server: { encrypted: boolean }) {
+  const records = new Map<string, Change & { seq: number; fileId: null }>();
+  let seq = 0;
+  function save({ kind, id, version, content }: Change) {
+    records.set(`${kind} ${id}`, { kind, id, version, content, fileId: null, seq: ++seq });
+  }
+  await page.route("**/web/api/v1/sealed/**", (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.split("/sealed/")[1];
+    const owner = { id: account, name: "Casey Chen", username: "casey" };
+    const space = { id: account, owner, target: null, role: "owner", seq, members: [] };
+    switch (path) {
+      case "plain":
+        return route.fulfill({ json: { data: { fingerprint: "empty", records: [] } } });
+      case "enable":
+        server.encrypted = true;
+        return route.fulfill({ status: 204 });
+      case "spaces":
+        return route.fulfill({ json: { data: { spaces: [space], invitations: [] } } });
+      case `spaces/${account}/records`: {
+        const after = Number(new URL(request.url()).searchParams.get("after"));
+        const items = [...records.values()].filter((record) => record.seq > after);
+        items.sort((one, two) => one.seq - two.seq);
+        return route.fulfill({ json: { items, total: items.length } });
+      }
+      case "changes":
+      case "restore":
+        for (const change of request.postDataJSON().changes) save(change);
+        return route.fulfill({ status: 204 });
+    }
+    return route.abort();
+  });
 }
 
 test("turning on needs a saved recovery key and continues after an interruption", async ({
@@ -180,3 +224,90 @@ for (const { name, key, username, typed } of [
     await page.reload();
     await expect(menu(page)).toBeVisible();
   });
+
+test("an encrypted account writes and restores its backups on the device", async ({ page }) => {
+  // Each password takes a second or more on purpose.
+  test.slow();
+  const server = await encryption(page);
+  await sealedRecords(page, server);
+  await page.addInitScript(() =>
+    Object.defineProperty(window, "showSaveFilePicker", { value: undefined })
+  );
+  await turnOn(page);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const createProject = async (title: string) => {
+    await page.getByRole("button", { name: "New", exact: true }).click();
+    await page.getByText("New Project", { exact: true }).click();
+    await page.getByLabel("Project Name").fill(title);
+    await button("Create Project").click();
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+    await page.getByRole("link", { name: "Home", exact: true }).click();
+  };
+  const openSettings = async () => {
+    await menu(page).click();
+    await button("Settings").click();
+  };
+  // Each step leads back to the settings.
+  const finish = async () => {
+    await button("Done").click();
+    await button("Close Settings").click();
+  };
+  await createProject("Rhubarb shed");
+
+  // The protected archive comes first, and a readable one has a warning.
+  await openSettings();
+  await button("Download Backup").click();
+  await button("Next").click();
+  const encrypt = page.getByLabel("Encrypt Download");
+  await expect(encrypt).toBeChecked();
+  await encrypt.uncheck();
+  await expect(page.getByRole("alert")).toHaveText(
+    "Anyone who gets this file can read everything in it."
+  );
+  await encrypt.check();
+  await page.getByLabel("Backup Password").fill("example key");
+  await page.getByLabel("Confirm Password").fill("example key");
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  expect(violations).toEqual([]);
+  const download = page.waitForEvent("download");
+  await button("Download Encrypted ZIP").click();
+  const saved = await download;
+  expect(saved.suggestedFilename()).toMatch(/^milestones-backup-[\d-]+\.zip\.age$/);
+  const buffer = await readFile(await saved.path());
+  expect(buffer.includes("age-encryption.org/v1")).toBe(true);
+  expect(buffer.includes("Rhubarb")).toBe(false);
+  await finish();
+  await createProject("Pond");
+
+  await openSettings();
+  await button("Import Backup").click();
+  const file = { name: "backup.zip.age", mimeType: "application/octet-stream", buffer };
+  await page.getByLabel("Backup File").setInputFiles(file);
+  await page.getByLabel("Backup Password").fill("another key");
+  await button("Preview Backup").click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "The password is incorrect or the encrypted backup is damaged."
+  );
+  await page.getByLabel("Backup Password").fill("example key");
+  await button("Preview Backup").click();
+  await button("Merge Backup").click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "The backup overlaps existing records. No records were imported."
+  );
+  await button("Done").click();
+
+  await button("Import Backup").click();
+  await page.getByLabel("Backup File").setInputFiles(file);
+  await page.getByLabel("Backup Password").fill("example key");
+  await button("Preview Backup").click();
+  await page.getByLabel("Replace All Planning Data").check();
+  await page.getByLabel("Type REPLACE to confirm").fill("REPLACE");
+  await button("Replace Planning Data").click();
+  await expect(page.getByText("Planning data replaced.")).toBeVisible();
+  await finish();
+  await button("Expand No Goal").click();
+  await expect(page.getByRole("link", { name: "Rhubarb shed" })).toBeVisible();
+  await expect(page.getByText("Pond")).toHaveCount(0);
+  for (const secret of ["Rhubarb", "Pond", "example key"])
+    expect(server.sent.some((body) => body.includes(secret))).toBe(false);
+});

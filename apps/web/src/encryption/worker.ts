@@ -1,6 +1,7 @@
 import {
   type Account,
   type Answer,
+  type BackupChoice,
   confirmOptions,
   createOptions,
   Device,
@@ -66,6 +67,10 @@ function device() {
   return unlocked;
 }
 
+async function read(file: File) {
+  return new Uint8Array(await file.arrayBuffer());
+}
+
 const calls = {
   async load(module: ArrayBuffer) {
     await load(module);
@@ -109,10 +114,17 @@ const calls = {
     device().request(method, path, headers, body),
   chat: (path: string, body: string) => device().chat(path, body),
   async upload(path: string, file: File) {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    return device().upload(path, file.name, file.type || "application/octet-stream", bytes);
+    const type = file.type || "application/octet-stream";
+    return device().upload(path, file.name, type, await read(file));
   },
   download: (path: string) => device().download(path),
+  backUp: (choice: BackupChoice, password?: string) => device().backUp(choice, password),
+  async previewBackup(file: File, password?: string) {
+    return device().previewBackup(await read(file), password);
+  },
+  async restoreBackup(file: File, password?: string, replacement?: string) {
+    return device().restoreBackup(await read(file), password, replacement);
+  },
   problems: () => device().problems(),
   keyOf: (account: string) => device().keyOf(account),
   acceptKey: (account: string, code: string, verified: boolean) =>

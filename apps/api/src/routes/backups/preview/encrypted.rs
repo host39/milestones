@@ -1,19 +1,17 @@
 //! The encrypted upload and its authenticated plaintext both use scratch
 //! files unlinked before any data is written. No filename is trusted.
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, Write};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use age::Decryptor;
-use age::scrypt::Identity;
-use age::secrecy::SecretString;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, RawQuery, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use axum::{Extension, Json};
 use futures_util::{Stream, StreamExt, stream};
+use milestones_backup::protected::{SecretString, decrypt};
+use milestones_backup::{MAX_BYTES, PreviewError};
 use milestones_contracts::{
     BackupPreviewDto, DetailsResponse, ErrorResponse, backup::EncryptedBackupUpload,
 };
@@ -24,7 +22,6 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use crate::backup::{MAX_BYTES, PreviewError};
 use crate::config::AppState;
 use crate::routes::backups::{exporter, preview, protected};
 use crate::storage::backups::Exporter;
@@ -171,53 +168,6 @@ async fn receive(exporter: &Exporter, request: Request) -> Result<(File, SecretS
     Ok((reader, password))
 }
 
-fn unreadable() -> HttpError {
-    HttpError::Status {
-        status: StatusCode::BAD_REQUEST,
-        code: "BACKUP_DECRYPTION_FAILED",
-        message: "The password is incorrect or the encrypted backup is damaged.",
-    }
-}
-
-fn decrypt(
-    mut file: File,
-    password: SecretString,
-    mut writer: File,
-    stop: &oneshot::Sender<()>,
-) -> Result<(), HttpError> {
-    // age reads a header line at a time. Check the complete header and nonce
-    // through a bounded reader first, then rewind this private immutable file.
-    let header = Decryptor::new_buffered(BufReader::new((&mut file).take(8192)))
-        .map_err(|_| unreadable())?;
-    if !header.is_scrypt() || stop.is_closed() {
-        return Err(unreadable());
-    }
-    drop(header);
-    file.rewind().map_err(preview::write_error)?;
-    let decryptor = Decryptor::new_buffered(BufReader::new(file)).map_err(|_| unreadable())?;
-    let mut identity = Identity::new(password);
-    identity.set_max_work_factor(protected::WORK_FACTOR);
-    let mut plain = decryptor
-        .decrypt(std::iter::once(&identity as &dyn age::Identity))
-        .map_err(|_| unreadable())?;
-    drop(identity);
-    let mut remaining = MAX_BYTES;
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        if stop.is_closed() {
-            return Err(unreadable());
-        }
-        let count = plain.read(&mut buffer).map_err(|_| unreadable())?;
-        if count == 0 {
-            return Ok(());
-        }
-        remaining = remaining.checked_sub(count as u64).ok_or_else(large)?;
-        writer
-            .write_all(&buffer[..count])
-            .map_err(preview::write_error)?;
-    }
-}
-
 /// Validate a binary age passphrase backup for restore. Nothing is imported.
 /// Send one password and one file. Accepts scrypt work factors up to 18.
 #[utoipa::path(
@@ -328,12 +278,12 @@ async fn authenticated(
     let (file, password) = preview::upload(receive(exporter, request)).await?;
     let crypto_slot = protected::acquire()?;
     let (writer, reader) = exporter.scratch().await?;
-    let writer = writer.into_std().await;
+    let mut writer = writer.into_std().await;
     let (stop, _connected) = oneshot::channel::<()>();
     tokio::task::spawn_blocking(move || {
         // Cancellation cannot release either slot while decryption is running.
         let _crypto_slot = crypto_slot;
-        decrypt(file, password, writer, &stop)?;
+        decrypt(file, password, &mut writer, || stop.is_closed()).map_err(preview::invalid)?;
         // Only authenticated EOF can transfer the reader and upload slot to
         // validation. The encrypted scratch file and KDF slot drop here.
         Ok(preview::Upload {

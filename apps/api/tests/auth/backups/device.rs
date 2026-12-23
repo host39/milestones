@@ -1,0 +1,323 @@
+//! Backups that a device writes and restores for an encrypted account. They are the same archives
+//! as those of the server.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use milestones_api::LocalAttachments;
+use milestones_client::{BackupChoice, Engine};
+use milestones_core::BoxError;
+use milestones_database::{DbPool, operations::migrate};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::backups::merge::{export, fixture, independent, merge};
+use crate::backups::replace::{preview, rows, submit};
+use crate::backups::{IMAGE, PASSPHRASE};
+use crate::data;
+use crate::encrypted::{Line, ask, code, create, line, me, start, titles};
+use crate::resources::{Client, sessions_with_storage};
+use crate::sealed::tables_with;
+
+const EVERYTHING: BackupChoice = BackupChoice {
+    projects: None,
+    include_attachments: true,
+};
+const GOALS: &str = "/api/v1/goals";
+
+async fn written(engine: &Engine<Line>) -> Vec<u8> {
+    let backup = engine.back_up(&EVERYTHING, None).await;
+    backup.expect("the backup is written")
+}
+
+/// Whether the archive has these rows. Records without a history go on from the revision of those
+/// they replaced.
+fn same(bytes: &[u8], expected: &Value) -> Result<bool, BoxError> {
+    let [mut written, mut expected] = [rows(bytes)?, expected.clone()];
+    for rows in [&mut written, &mut expected] {
+        for name in [
+            "fields",
+            "views",
+            "labels",
+            "labelAssignments",
+            "dependencies",
+            "attachments",
+        ] {
+            for row in rows[name].as_array_mut().ok_or(name)? {
+                row["revision"] = Value::Null;
+            }
+        }
+    }
+    Ok(written == expected)
+}
+
+/// The archive of a server account, and one with other IDs for the encrypted account.
+async fn archives(
+    pool: &DbPool,
+    storage: &Arc<LocalAttachments>,
+    source: &Client<'_>,
+) -> Result<(Vec<u8>, Vec<u8>, Value), BoxError> {
+    fixture(pool, source).await;
+    let original = export(pool, storage, source, json!({})).await?;
+    let (archive, expected) = independent(&original, |_| {})?;
+    Ok((original, archive, expected))
+}
+
+fn file_path(rows: &Value) -> String {
+    let file = &rows["attachments"][0];
+    let subtask = &file["workId"];
+    let tasks = rows["tasks"].as_array().expect("tasks");
+    let row = tasks.iter().find(|row| row["id"] == *subtask);
+    let row = row.expect("the subtask of the file");
+    let text = |value: &Value| value.as_str().expect("ID").to_owned();
+    format!(
+        "/api/v1/projects/{}/tasks/{}/subtasks/{}/attachments/{}",
+        text(&row["projectId"]),
+        text(&row["parentId"]),
+        text(subtask),
+        text(&file["id"])
+    )
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_device_restores_what_the_server_wrote_and_the_other_way(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::prepare(&pool, true).await?;
+    let (_folder, storage) = crate::sealed::storage(&pool).await;
+    let (router, user, admin) =
+        sessions_with_storage(pool.clone(), Some((Arc::clone(&storage), 1 << 20))).await;
+    let source = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let line = line(&router, &admin, false);
+    let (engine, keys) = start(&line, &admin).await;
+    let (original, archive, expected) = archives(&pool, &storage, &source).await?;
+
+    // The server cannot do it for the account.
+    let destination = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let refused = merge(&destination, &archive).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+
+    let shown = engine.preview_backup(archive.clone(), None).await;
+    let shown = shown.expect("preview");
+    assert_eq!((shown.projects, shown.attachments), (1, 1));
+    assert!(shown.replacement_token.is_some());
+    let restored = engine.restore_backup(archive.clone(), None, None).await;
+    restored.expect("restored");
+    assert_eq!(rows(&written(&engine).await)?, expected);
+    // Nothing of it is readable on the server.
+    assert_eq!(
+        tables_with(&pool, "Seedlings").await,
+        ["public.work_items".to_owned()]
+    );
+
+    // Another device reads the same, with the file.
+    let second = Engine::open(line.clone(), me(&admin), keys, None).await;
+    let second = second.expect("another device opens");
+    assert_eq!(rows(&written(&second).await)?, expected);
+    let file = second.download(&file_path(&expected)).await;
+    let file = file.expect("the file opens");
+    assert_eq!(
+        (file.file_name.as_str(), &file.bytes[..]),
+        ("photo.png", IMAGE)
+    );
+
+    // The same records are not added twice.
+    let again = engine.restore_backup(archive, None, None).await;
+    assert_eq!(code(again), "BACKUP_CONFLICT");
+
+    // The server restores what the device wrote, protected by a password.
+    let sealed = second
+        .back_up(&EVERYTHING, Some(PASSPHRASE.to_owned()))
+        .await;
+    let sealed = sealed.expect("a protected backup");
+    let wrong = second.preview_backup(sealed.clone(), Some("wrong".to_owned()));
+    assert_eq!(code(wrong.await), "BACKUP_DECRYPTION_FAILED");
+    assert_eq!(
+        code(second.preview_backup(sealed.clone(), None).await),
+        "INVALID_ARCHIVE"
+    );
+    let opened = second.preview_backup(sealed, Some(PASSPHRASE.to_owned()));
+    assert!(opened.await.expect("preview").replacement_token.is_some());
+    let (back, _) = independent(&written(&second).await, |_| {})?;
+    let token = preview(&source, &back).await;
+    let replaced = submit(&source, "replace", &back, Some(&token)).await;
+    assert_eq!(replaced.status, StatusCode::OK, "{}", replaced.body);
+    let now = export(&pool, &storage, &source, json!({})).await?;
+    assert_eq!(rows(&now)?, rows(&original)?);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_device_replaces_only_what_the_person_saw(pool: DbPool) -> Result<(), BoxError> {
+    migrate::prepare(&pool, true).await?;
+    let (_folder, storage) = crate::sealed::storage(&pool).await;
+    let (router, user, admin) =
+        sessions_with_storage(pool.clone(), Some((Arc::clone(&storage), 1 << 20))).await;
+    let source = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let line = line(&router, &admin, false);
+    let (engine, keys) = start(&line, &admin).await;
+    let second = Engine::open(line.clone(), me(&admin), keys, None).await;
+    let second = second.expect("another device opens");
+    let (_, archive, expected) = archives(&pool, &storage, &source).await?;
+    let token = async || {
+        let preview = engine.preview_backup(archive.clone(), None).await;
+        preview.expect("preview").replacement_token
+    };
+    let replace = |token| engine.restore_backup(archive.clone(), None, token);
+
+    engine
+        .restore_backup(archive.clone(), None, None)
+        .await
+        .expect("restored");
+    let stale = token().await;
+    create(&second, GOALS, json!({"title":"Orchard"})).await;
+    assert_eq!(code(replace(stale).await), "BACKUP_REPLACE_CONFLICT");
+    assert!(titles(&engine, GOALS).await.contains(&"Orchard".to_owned()));
+
+    // Twice, because the second one takes the place of restored records.
+    for _ in 0..2 {
+        replace(token().await).await.expect("replaced");
+        assert!(same(&written(&engine).await, &expected)?);
+        second.sync().await.expect("sync");
+        assert_eq!(second.problems().await, []);
+        assert!(same(&written(&second).await, &expected)?);
+        let file = second.download(&file_path(&expected)).await;
+        assert_eq!(file.expect("the file opens").bytes, IMAGE);
+    }
+
+    // A part of an account cannot take the place of all of it.
+    let project: Uuid = expected["projects"][0]["id"]
+        .as_str()
+        .expect("ID")
+        .parse()?;
+    let part = BackupChoice {
+        projects: Some(BTreeSet::from([project])),
+        include_attachments: false,
+    };
+    let part = engine.back_up(&part, None).await.expect("selection");
+    let selected = rows(&part)?;
+    assert_eq!(selected["projects"].as_array().map(Vec::len), Some(1));
+    assert_eq!(selected["attachments"], json!([]));
+    let preview = engine.preview_backup(part.clone(), None).await;
+    assert_eq!(preview.expect("preview").replacement_token, None);
+    let refused = engine.restore_backup(part, None, token().await).await;
+    assert_eq!(code(refused), "FULL_BACKUP_REQUIRED");
+    let nobody = BackupChoice {
+        projects: Some(BTreeSet::from([Uuid::now_v7()])),
+        include_attachments: true,
+    };
+    assert_eq!(
+        code(engine.back_up(&nobody, None).await),
+        "ENTITY_NOT_FOUND"
+    );
+
+    // Others would lose what is shared with them.
+    let (them, _) = start(&self::line(&router, &user, false), &user).await;
+    let goal = expected["goals"][0]["id"].as_str().expect("ID").to_owned();
+    let their = them.key_of(me(&admin).id).await.expect("key").expect("key");
+    let own = engine
+        .key_of(me(&user).id)
+        .await
+        .expect("key")
+        .expect("key");
+    engine
+        .accept_key(me(&user).id, &own.code, true)
+        .await
+        .expect("accepted");
+    them.accept_key(me(&admin).id, &their.code, true)
+        .await
+        .expect("accepted");
+    let invite = json!({"account":"gardener","role":"viewer"});
+    ask(
+        &engine,
+        "POST",
+        &format!("{GOALS}/{goal}/members"),
+        "",
+        invite,
+    )
+    .await;
+    assert_eq!(code(replace(token().await).await), "SHARING_ACTIVE");
+    Ok(())
+}
+
+/// More records than one ordinary upload takes, over a connection that breaks at each request.
+async fn interrupted(pool: DbPool, is_answer_lost: bool) -> Result<(), BoxError> {
+    const MORE: u64 = 1200;
+    migrate::prepare(&pool, true).await?;
+    let (_folder, storage) = crate::sealed::storage(&pool).await;
+    let (router, user, admin) =
+        sessions_with_storage(pool.clone(), Some((Arc::clone(&storage), 1 << 20))).await;
+    let source = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    fixture(&pool, &source).await;
+    let original = export(&pool, &storage, &source, json!({})).await?;
+    let (archive, _) = independent(&original, |rows| {
+        let goal = rows["goals"][0].clone();
+        let activity = rows["activity"].as_array_mut().expect("activity");
+        let events: Vec<Value> = activity
+            .iter()
+            .filter(|event| event["recordId"] == goal["id"])
+            .cloned()
+            .collect();
+        let ids: Vec<Uuid> = (0..MORE).map(|_| Uuid::now_v7()).collect();
+        for id in &ids {
+            activity.extend(events.iter().cloned().map(|mut event| {
+                event["recordId"] = json!(id);
+                event
+            }));
+        }
+        let goals = rows["goals"].as_array_mut().expect("goals");
+        goals.extend(ids.iter().map(|id| {
+            let mut goal = goal.clone();
+            goal["id"] = json!(id);
+            goal
+        }));
+    })?;
+    let line = line(&router, &admin, is_answer_lost);
+    let (engine, keys) = start(&line, &admin).await;
+    for left in 0.. {
+        line.left.set(Some(left));
+        let result = engine.restore_backup(archive.clone(), None, None).await;
+        line.left.set(None);
+        let watcher = Engine::open(line.clone(), me(&admin), keys.clone(), None).await;
+        let watcher = watcher.expect("another device opens");
+        let count = ask(&watcher, "GET", GOALS, "", Value::Null).await["total"].clone();
+        if count != 0 {
+            assert_eq!(count, MORE + 1);
+            assert!(result.is_ok() || is_answer_lost);
+            break;
+        }
+        assert_eq!(code(result), "OFFLINE");
+    }
+    // Whoever lost the answer tries again, and the records are not there twice.
+    let again = engine.restore_backup(archive, None, None).await;
+    assert_eq!(code(again), "BACKUP_CONFLICT");
+    assert_eq!(engine.problems().await, []);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_backup_restores_as_a_whole_when_requests_get_lost(pool: DbPool) -> Result<(), BoxError> {
+    interrupted(pool, false).await
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_backup_restores_as_a_whole_when_answers_get_lost(pool: DbPool) -> Result<(), BoxError> {
+    interrupted(pool, true).await
+}

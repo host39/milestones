@@ -15,16 +15,17 @@ use milestones_core::{
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::backup::data::{COLLECTIONS, Fields, id};
-use crate::backup::fields::{
+use crate::data::{COLLECTIONS, Fields, id};
+use crate::fields::{
     append_link, kind, parse_column_widths, parse_iteration, parse_label_links, parse_schedule,
     parse_swimlane, parse_table_columns, parse_table_grouping, parse_value, parse_wip,
 };
-use crate::backup::{Preview, PreviewError as Error, checked};
+use crate::{Preview, PreviewError as Error, checked};
 
 type Row = BTreeMap<String, Value>;
 
-pub(crate) fn plan(
+/// Checks the whole archive. `stage` answers where to put the file of an attachment, if anywhere.
+pub fn plan(
     input: impl Read + Seek,
     owner: Uuid,
     stage: impl FnMut(Uuid, u64) -> Result<Option<std::fs::File>, Error>,

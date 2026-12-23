@@ -24,6 +24,7 @@ Dependencies point inward: adapters depend on the domain, never the reverse. See
 | `packages/database` (`milestones-database`) | Postgres pool, env parsing, migrations, seed, sqlx repositories | apps, middleware, `axum`, `utoipa` |
 | `packages/contracts` (`milestones-contracts` + `@milestones/contracts`) | Request/response DTOs, OpenAPI schemas, TS bindings, Zod schemas | database, apps, `axum`, `sqlx` |
 | `packages/middleware` (`milestones-middleware`) | CORS, auth guard, error handler, request id, request logger, `JsonBody` | database, `sqlx` |
+| `packages/backup` (`milestones-backup`) | The backup archive and its age encryption, shared by the server and a device with an encrypted account | database, `axum`, `sqlx`, `tokio`, apps |
 | `packages/planning` (`milestones-planning`) | The planning routes over core services, shared by the server and a device with an encrypted account ([ADR-006](../../../docs/adr/006-end-to-end-encryption.md)) | database, `rsauth`, `sqlx`, `tokio`, apps |
 | `packages/device` (`milestones-device`) | The core ports over records in memory, for an unlocked encrypted account | database, `rsauth`, `sqlx`, `tokio`, apps |
 | `packages/client` (`milestones-client`) | Keys, synchronization, sharing and files of an unlocked encrypted account; the app brings the transport | database, `sqlx`, `tokio`, `reqwest`, apps |

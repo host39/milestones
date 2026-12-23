@@ -68,7 +68,8 @@ A shared goal or project gets a space and an RSAuth group ([ADR-024 of RSAuth](h
 | Notifications | on the device, from the records that it reads |
 | MCP | off on the server; a program on the person's computer has the same tools ([ADR-007](./007-ai-apps-and-taskies-for-encrypted-accounts.md)) |
 | Taskies link on the server | off; both apps would need the same key |
-| Backups by the server | off; the server cannot read the records |
+| Backups | written and restored on the device |
+| Backups by the server | off; it cannot read the records |
 | Android app | off; it has no engine yet and shows that the account is encrypted |
 
 Questions sent to the assistant are read by the AI provider the owner configured. The settings page says so. [End-to-End Encryption](../encryption.md) is the guide for people who use it.
@@ -82,6 +83,16 @@ Being told something uploads nothing. Otherwise the server would see who was men
 A member with a changed app can name people whom a change does not concern, just as they can write in the name of another member.
 
 Rejected: a notification as a record of its own, which shows the server when somebody is told something, and two devices would both create it.
+
+### Backups
+
+`packages/backup` writes and checks the archives, on the server and on the device. An archive of one restores on the other, and the API tests compare the two. A password makes it an age file, with the same cost as on the server. The app suggests that and warns about a readable file.
+
+A restored backup is sealed on the device and sent in one request (`POST /api/v1/sealed/restore`), which the server saves as a whole or not at all. Its files are uploaded first. If the request fails, they are removed after a day like any other file that nothing uses.
+
+A backup can take the place of everything only if the account is still as the preview showed it, and only while nothing of it is shared. A record that replaces another one goes on from its revision, so that no device takes one for the other.
+
+Rejected: sending a restored backup in the batches of other changes. After an interruption a part of it would be there, and a second attempt would stop at the records that overlap.
 
 ### Turning On, Turning Off, Replacing the Key
 

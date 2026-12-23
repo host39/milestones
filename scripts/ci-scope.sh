@@ -26,7 +26,7 @@ classify() (
         [[ ! "$path" =~ ^packages/(contracts|wasm)/ ]] || web=true ;;
       apps/web/*) web=true ;;
       apps/api/*|apps/mcp/*|packages/core/*|packages/database/*|packages/logger/*|packages/middleware/*|\
-      packages/planning/*|packages/device/*|packages/client/*|scripts/test-device.sh)
+      packages/planning/*|packages/backup/*|packages/device/*|packages/client/*|scripts/test-device.sh)
         rust=true ;;
       rustfmt.toml|deploy/compose.yml|packages/tools/src/*|packages/tools/tests/*) rust=true ;;
       packages/contracts/*|packages/wasm/*) rust=true web=true ;;

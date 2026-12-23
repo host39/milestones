@@ -26,7 +26,6 @@ test = true
 
 [dependencies]
 async-trait = { workspace = true }
-age = { version = "=0.13.0", default-features = false }
 dotenvy = "0.15.7"
 axum = { workspace = true, features = ["form", "http1", "json", "matched-path", "original-uri", "query", "tokio", "tower-log", "tracing"] }
 futures-util = { workspace = true }
@@ -39,6 +38,7 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_
 webpki-roots = "1.0.12"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 jiff = { workspace = true }
+milestones-backup = { workspace = true }
 milestones-contracts = { workspace = true }
 milestones-core = { workspace = true }
 milestones-database = { workspace = true }
@@ -51,9 +51,8 @@ multer = "3.1.0"
 percent-encoding = "2.3.2"
 rsauth = { workspace = true, features = ["axum", "password", "postgres"] }
 serde = { workspace = true }
-serde_json = { workspace = true, features = ["raw_value"] }
+serde_json = { workspace = true }
 sha2 = "0.11.3"
-zip = { version = "9.9.0", default-features = false }
 tokio = { workspace = true, features = ["fs","io-util","sync"] }
 tower = { workspace = true, features = ["util"] }
 tower-http = { workspace = true, features = ["fs"] }
@@ -64,12 +63,14 @@ utoipa-swagger-ui = { version = "=10.0.2", default-features = false, features = 
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+age = { version = "=0.13.0", default-features = false }
 http-body-util = { workspace = true }
 milestones-client = { workspace = true }
 rsauth = { workspace = true, features = ["testing", "vault-os"] }
 sqlx = { workspace = true, features = ["macros", "migrate", "postgres", "runtime-tokio"] }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
+zip = { version = "9.9.0", default-features = false }
 
 [lints]
 workspace = true

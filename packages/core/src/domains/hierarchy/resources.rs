@@ -118,6 +118,11 @@ impl Label {
         &self.record
     }
 
+    /// For a restored backup, whose history may go on from an earlier one.
+    pub fn with_record(self, record: Record) -> Self {
+        Self { record, ..self }
+    }
+
     pub fn scope(&self) -> LabelScope {
         self.scope
     }
@@ -185,6 +190,11 @@ impl LabelAssignment {
 
     pub fn record(&self) -> &Record {
         &self.record
+    }
+
+    /// For a restored backup, whose history may go on from an earlier one.
+    pub fn with_record(self, record: Record) -> Self {
+        Self { record, ..self }
     }
 
     pub fn scope(&self) -> WorkScope {
@@ -363,6 +373,11 @@ impl Attachment {
 
     pub fn record(&self) -> &Record {
         &self.record
+    }
+
+    /// For a restored backup, whose history may go on from an earlier one.
+    pub fn with_record(self, record: Record) -> Self {
+        Self { record, ..self }
     }
 
     pub fn target(&self) -> AttachmentTarget {

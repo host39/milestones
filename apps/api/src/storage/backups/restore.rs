@@ -6,12 +6,12 @@ use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::sync::Arc;
 
+use milestones_backup::PreviewError;
 use milestones_core::DomainResult;
 use milestones_database::repositories::{PgBackupRepository, PreparedMerge};
 use uuid::Uuid;
 
 use crate::LocalAttachments;
-use crate::backup::PreviewError;
 use crate::storage::backups::Exporter;
 use crate::storage::{blocking, directory};
 

@@ -1,36 +1,27 @@
 //! A single blocking worker owns the open archive and the encryption slot.
 //! It never publishes an encrypted artifact or hands the password to a job.
 use std::io::{self, Read, Write};
-use std::iter;
 use std::time::Duration;
 
-use age::Encryptor;
-use age::scrypt::Recipient;
-use age::secrecy::{ExposeSecret, SecretString};
 use axum::body::Body;
 use axum::http::StatusCode;
 use futures_util::stream;
+use milestones_backup::protected::{self, SecretString};
 use milestones_core::DomainError;
 use milestones_middleware::HttpError;
 use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, SemaphorePermit, mpsc, oneshot};
 use tokio::time::timeout;
 
-// Match Taskies' fixed age passphrase cost (N = 2^18, 256 MiB).
-pub(super) const WORK_FACTOR: u8 = 18;
 static SLOT: Semaphore = Semaphore::const_new(1);
 const CHUNK: usize = 64 * 1024;
 
 pub(super) fn password(value: String) -> Result<SecretString, HttpError> {
-    let password = SecretString::from(value);
-    if !(1..=1024).contains(&password.expose_secret().chars().count()) {
-        return Err(
-            DomainError::validation("Enter a backup password of 1 to 1024 characters.")
-                .with_field("password")
-                .into(),
-        );
-    }
-    Ok(password)
+    protected::password(value).ok_or_else(|| {
+        DomainError::validation("Enter a backup password of 1 to 1024 characters.")
+            .with_field("password")
+            .into()
+    })
 }
 
 pub(super) fn acquire() -> Result<SemaphorePermit<'static>, HttpError> {
@@ -75,11 +66,7 @@ fn encrypt(
     if ready.is_closed() {
         return Err(io::ErrorKind::BrokenPipe.into());
     }
-    let mut recipient = Recipient::new(password);
-    recipient.set_work_factor(WORK_FACTOR);
-    let encryptor = Encryptor::with_recipients(iter::once(&recipient as &dyn age::Recipient))
-        .map_err(|_| io::Error::other("Backup encryption failed"))?;
-    drop(recipient);
+    let encryptor = protected::encryptor(password)?;
     ready.send(()).map_err(|_| io::ErrorKind::BrokenPipe)?;
     let mut writer = encryptor.wrap_output(output)?;
     if io::copy(&mut file.take(size), &mut writer)? != size {

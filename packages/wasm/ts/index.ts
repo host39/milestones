@@ -97,6 +97,21 @@ export type Problem = {
   count: number;
 };
 
+/** What goes into a backup. Without `projectIds` it is the whole account. */
+export type BackupChoice = { projectIds?: string[]; includeAttachments: boolean };
+
+/** What is in a backup. Only one of a whole account has a token, which allows replacing all. */
+export type BackupPreview = {
+  version: number;
+  createdAt: string;
+  projects: number;
+  goals: number;
+  tasks: number;
+  subtasks: number;
+  attachments: number;
+  replacementToken?: string;
+};
+
 export function load(module: ArrayBuffer) {
   return init({ module_or_path: module });
 }
@@ -179,6 +194,25 @@ export class Device {
   download(path: string) {
     const file = this.#engine.download(path);
     return file as Promise<unknown> as Promise<[string, string, Uint8Array<ArrayBuffer>]>;
+  }
+
+  /** An archive, encrypted if there is a password. */
+  backUp(choice: BackupChoice, password?: string) {
+    const archive = this.#engine.backUp(JSON.stringify(choice), password);
+    return archive as Promise<Uint8Array<ArrayBuffer>>;
+  }
+
+  async previewBackup(file: Uint8Array, password?: string): Promise<BackupPreview> {
+    return JSON.parse(await this.#engine.previewBackup(file, password));
+  }
+
+  /** Adds a backup, or replaces everything with the token of its preview. */
+  async restoreBackup(
+    file: Uint8Array,
+    password: string | undefined,
+    replacement: string | undefined
+  ): Promise<BackupPreview> {
+    return JSON.parse(await this.#engine.restoreBackup(file, password, replacement));
   }
 
   async problems(): Promise<Problem[]> {

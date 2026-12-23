@@ -15,13 +15,13 @@ use milestones_core::{
 };
 use milestones_database::repositories::Tables;
 use milestones_device::rows::{
-    AttachmentRow, Comment, Event, FieldRow, ProjectRow, ViewRow, WorkRow,
+    AttachmentRow, Comment, Event, FieldRow, ProjectRow, ViewRow, WorkRow, name,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::sealed::plain::{ACTIVITY, PlainRecord, name};
+use crate::sealed::plain::{ACTIVITY, PlainRecord};
 
 struct Target<'a> {
     owner: Uuid,

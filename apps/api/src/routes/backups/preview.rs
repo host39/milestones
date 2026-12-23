@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use axum::{Extension, Json};
 use futures_util::StreamExt;
+use milestones_backup::{self as backup, MAX_BYTES, PreviewError};
 use milestones_contracts::{BackupPreviewDto, DetailsResponse, ErrorResponse};
 use milestones_core::DomainError;
 use milestones_database::repositories::PreparedMerge;
@@ -20,7 +21,6 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use crate::backup::{self, MAX_BYTES, PreviewError};
 use crate::config::AppState;
 use crate::routes::backups::exporter;
 use crate::storage::backups::Exporter;
@@ -34,51 +34,12 @@ pub fn router() -> OpenApiRouter<AppState> {
 }
 
 fn invalid(error: PreviewError) -> HttpError {
-    let (code, message) = match error {
-        PreviewError::Storage => {
-            return DomainError::internal(
-                "api.backups.restore.stage.failed",
-                "Backup staging failed",
-            )
+    let Some((status, code, message)) = error.explain() else {
+        return DomainError::internal("api.backups.restore.stage.failed", "Backup staging failed")
             .into();
-        }
-        PreviewError::Archive => (
-            "INVALID_ARCHIVE",
-            "The backup must contain a valid Milestones ZIP archive.",
-        ),
-        PreviewError::Manifest => (
-            "INVALID_MANIFEST",
-            "The backup manifest is missing or invalid.",
-        ),
-        PreviewError::Version => (
-            "UNSUPPORTED_BACKUP_VERSION",
-            "This backup version is not supported.",
-        ),
-        PreviewError::Integrity => (
-            "BACKUP_INTEGRITY",
-            "A backup file is incomplete or its checksum does not match.",
-        ),
-        PreviewError::Data => (
-            "INVALID_BACKUP_DATA",
-            "The backup records do not match the expected format or counts.",
-        ),
-        PreviewError::Unsupported => {
-            return HttpError::Status {
-                status: StatusCode::UNPROCESSABLE_ENTITY,
-                code: "UNSUPPORTED_BACKUP_CONTENT",
-                message: "The backup contains unsupported records or settings. No records were imported.",
-            };
-        }
-        PreviewError::Limit => {
-            return HttpError::Status {
-                status: StatusCode::PAYLOAD_TOO_LARGE,
-                code: "PAYLOAD_TOO_LARGE",
-                message: "The backup exceeds the upload or processing limits.",
-            };
-        }
     };
     HttpError::Status {
-        status: StatusCode::BAD_REQUEST,
+        status: StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
         code,
         message,
     }
