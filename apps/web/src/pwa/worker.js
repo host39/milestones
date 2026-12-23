@@ -1,4 +1,4 @@
-const { version, shellDigest, assets } = "__MILESTONES_PWA_BUILD__";
+const { version, shellDigest, entries, assets } = "__MILESTONES_PWA_BUILD__";
 const prefix = "milestones-public-shell-";
 const cacheName = `${prefix}${version}`;
 const origin = self.location.origin;
@@ -40,9 +40,11 @@ async function install() {
     await caches.delete(cacheName);
     throw error;
   }
+  await self.skipWaiting();
 }
 
-async function clean() {
+/** Keeps the files of the release before this one, for pages that are still open. */
+async function activate() {
   const names = await caches.keys();
   const old = names.filter(
     (name) =>
@@ -50,7 +52,9 @@ async function clean() {
       name !== cacheName &&
       /^[a-f0-9]{64}$/.test(name.slice(prefix.length))
   );
-  await Promise.all(old.map((name) => caches.delete(name)));
+  await Promise.all(old.slice(0, -1).map((name) => caches.delete(name)));
+  const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  for (const page of pages) page.postMessage({ type: "release", entries });
 }
 
 async function navigate(request) {
@@ -64,7 +68,7 @@ async function navigate(request) {
 }
 
 self.addEventListener("install", (event) => event.waitUntil(install()));
-self.addEventListener("activate", (event) => event.waitUntil(clean()));
+self.addEventListener("activate", (event) => event.waitUntil(activate()));
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
@@ -80,5 +84,8 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       caches.match(request, { cacheName }).then((saved) => saved ?? fetch(request))
     );
+  } else if (request.url.startsWith(`${origin}/static/`)) {
+    // An open page of the release before this one.
+    event.respondWith(caches.match(request).then((saved) => saved ?? fetch(request)));
   }
 });
