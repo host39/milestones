@@ -88,7 +88,7 @@ impl Notice {
             return Ok(Vec::new());
         }
         let accounts: Vec<Uuid> =
-            sqlx::query_scalar("SELECT id FROM auth.users WHERE lower(username) = ANY($1)")
+            sqlx::query_scalar("SELECT id FROM auth.accounts_named($1) WHERE is_active")
                 .bind(names)
                 .fetch_all(&mut **tx)
                 .await

@@ -49,11 +49,9 @@ fn assignee(query: &mut QueryBuilder<Postgres>, test: &AssigneeTest) {
         AssigneeTest::Username(name) => {
             query
                 .push(ASSIGNEE)
-                .push(
-                    " AND a.account_id = (SELECT id FROM auth.users WHERE lower(username) = lower(",
-                )
+                .push(" AND a.account_id = (SELECT id FROM auth.accounts_named(ARRAY[")
                 .push_bind(name.clone())
-                .push("))");
+                .push("]))");
         }
     }
     query.push(")");
