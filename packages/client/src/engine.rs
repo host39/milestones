@@ -28,7 +28,7 @@ use crate::sync::SEALED;
 const ATTEMPTS: usize = 4;
 
 /// The signed-in account.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Deserialize)]
 pub struct Me {
     pub id: Uuid,
     pub name: String,

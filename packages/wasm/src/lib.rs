@@ -4,21 +4,19 @@
 //! cross as JSON.
 
 mod host;
-mod ways;
 
 use std::cell::RefCell;
 
 use js_sys::{Array, Error, Uint8Array};
-use milestones_client::{Call, Engine, Fault, Me, Seen};
+use milestones_client::{Call, Engine, Fault, Me, Seen, Unlock, Way, vault_code};
 use rsauth::vault::prf::{Setup, Target, request_options};
 use rsauth::vault::{Header, Keys, RecoveryKey, Slot, VaultError, encoding, new_prf_salt};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
 
 use crate::host::{Host, answer, body, payload};
-use crate::ways::{Unlock, Way};
 
 pub(crate) fn random(bytes: &mut [u8]) {
     // Without a generator nothing can be encrypted at all.
@@ -31,35 +29,13 @@ fn thrown(code: &str, message: &str) -> JsValue {
     error.into()
 }
 
-fn vault_code(error: &VaultError) -> &'static str {
-    match error {
-        VaultError::WrongSecret | VaultError::MissingSlot => "WRONG_SECRET",
-        VaultError::StalePassword => "STALE_PASSWORD",
-        VaultError::RecoveryTypo => "RECOVERY_KEY_TYPO",
-        VaultError::WeakPassphrase(_) => "WEAK_PASSPHRASE",
-        VaultError::NoPrf => "SECURITY_KEY_UNSUPPORTED",
-        VaultError::Rollback => "ENCRYPTION_ROLLBACK",
-        _ => "ENCRYPTION_FAILED",
-    }
-}
-
 fn refused(error: VaultError) -> JsValue {
     thrown(vault_code(&error), &error.to_string())
 }
 
-#[derive(Default, Deserialize)]
-struct Explained {
-    error: String,
-}
-
 async fn failed(fault: Fault) -> JsValue {
-    if let Fault::Vault(error) = fault {
-        return refused(error);
-    }
-    let code = fault.code();
-    let reply = fault.into_reply().await;
-    let explained: Explained = serde_json::from_slice(&reply.body).unwrap_or_default();
-    thrown(&code, &explained.error)
+    let (code, message) = fault.explain().await;
+    thrown(&code, &message)
 }
 
 fn read<T: DeserializeOwned>(text: &str) -> Result<T, JsValue> {
@@ -69,19 +45,6 @@ fn read<T: DeserializeOwned>(text: &str) -> Result<T, JsValue> {
 
 fn write(value: &impl Serialize) -> Result<String, JsValue> {
     serde_json::to_string(value).map_err(|error| thrown("INVALID", &error.to_string()))
-}
-
-#[derive(Deserialize)]
-struct Account {
-    id: Uuid,
-    name: String,
-    username: String,
-}
-
-impl From<Account> for Me {
-    fn from(Account { id, name, username }: Account) -> Self {
-        Self { id, name, username }
-    }
 }
 
 fn slots(keys: &Keys, ways: &str) -> Result<Vec<Slot>, JsValue> {
@@ -108,7 +71,7 @@ pub fn unlock_options(header: &str, rp_id: &str) -> Result<String, JsValue> {
 #[wasm_bindgen(js_name = createOptions)]
 pub fn create_options(header: &str, rp_id: &str, account: &str) -> Result<String, JsValue> {
     let header: Header = read(header)?;
-    let account: Account = read(account)?;
+    let account: Me = read(account)?;
     let salt = new_prf_salt(&mut random);
     let options = Setup::new(
         rp_id,
@@ -143,11 +106,11 @@ pub struct Device {
 impl Device {
     /// Turns encryption on. `ways` need a recovery key.
     pub async fn start(host: Host, account: String, ways: String) -> Result<Device, JsValue> {
-        let account: Account = read(&account)?;
+        let account: Me = read(&account)?;
         let keys = Keys::generate(&mut random);
         let slots = slots(&keys, &ways)?;
         let exported = keys.export().to_string();
-        match Engine::start(host, account.into(), keys, slots).await {
+        match Engine::start(host, account, keys, slots).await {
             Ok(engine) => Ok(Self {
                 engine,
                 exported: RefCell::new(exported),
@@ -164,14 +127,14 @@ impl Device {
         secret: String,
         seen: Option<String>,
     ) -> Result<Device, JsValue> {
-        let account: Account = read(&account)?;
+        let account: Me = read(&account)?;
         let header: Header = read(&header)?;
         let secret: Unlock = read(&secret)?;
         let seen: Option<Seen> = seen.as_deref().map(read).transpose()?;
         let epoch = seen.as_ref().map(|seen| seen.epoch);
         let keys = secret.open(&header, epoch).map_err(refused)?;
         let exported = keys.export().to_string();
-        match Engine::open(host, account.into(), keys, seen).await {
+        match Engine::open(host, account, keys, seen).await {
             Ok(engine) => Ok(Self {
                 engine,
                 exported: RefCell::new(exported),
