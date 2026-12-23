@@ -1,6 +1,6 @@
 //! Shared Rust for the Milestones Tauri apps (`packages/native/README.md`): the commands every
 //! shell registers and the setup every shell runs (logging, the main window). Platform code stays
-//! in its app (`apps/dap`, `apps/apk`, `apps/ios`); this package never depends on an app.
+//! in its app (`apps/dap`, `apps/apk`); this package never depends on an app.
 
 pub mod commands;
 
@@ -26,12 +26,12 @@ pub fn show<R: Runtime>(app: &AppHandle<R>) {
         .remove(MAIN)
         .or_else(|| windows.into_values().next())
     {
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(target_os = "android"))]
         let shown = window
             .show()
             .and_then(|()| window.unminimize())
             .and_then(|()| window.set_focus());
-        #[cfg(any(target_os = "android", target_os = "ios"))]
+        #[cfg(target_os = "android")]
         let shown = window.show();
         if let Err(error) = shown {
             tracing::warn!(error = %error, "native.window.show.failed");

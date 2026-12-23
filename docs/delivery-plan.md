@@ -6,7 +6,7 @@ Deliver a self-hosted personal planning application with a mandatory Rust API an
 
 The PostgreSQL API uses [RSAuth](./adr/005-authentication-with-rsauth.md) sessions and enforces ownership across the planning hierarchy, counts and progress, labels, assignments, dependencies and task and subtask files. The core baseline is covered by Rust and repository tests, authenticated PostgreSQL integration tests and Bruno smoke tests. [OpenAPI documentation](./openapi.md)
 
-The shared browser and Tauri workspace uses local sample data. Table, Kanban and Roadmap share the sample task state, with Chromium coverage for drag, resize, touch and keyboard flows. Native CI builds Linux packages and an Android debug APK and checks iOS compilation. Authenticated client persistence, live device sync and the platform gates below remain delivery work.
+The shared browser and Tauri workspace uses local sample data. Table, Kanban and Roadmap share the sample task state, with Chromium coverage for drag, resize, touch and keyboard flows. Native CI builds Linux packages and an Android debug APK. Authenticated client persistence, live device sync and the platform gates below remain delivery work.
 
 [Taskies](https://github.com/host39/taskies) is the reference for repository structure, app bootstrap, locally bundled assets, shared React and Tauri UI, API contracts, portable backups, provider configuration and native verification. Reuse its conventions and the existing RustInit boundaries. Preserve the Milestones hierarchy, API requirement, design and brand.
 
@@ -89,7 +89,6 @@ Start #8 after the authenticated backend slice. Revisit its sign-in, live update
 | Browser and PWA | Production build, desktop and mobile Playwright and axe, authenticated API smoke, install and offline verification |
 | Android | Tauri build and touch workflows in CI plus a device or emulator smoke, then signed APK verification |
 | Linux Desktop | Tauri native checks, package build, and packaged app smoke |
-| iOS | macOS-hosted compile and simulator checks, then signing and distribution using the configured Apple account |
 | macOS and Windows Desktop | Platform builds and packaged app smoke before claiming support for distributed binaries |
 
 ## How to Resume

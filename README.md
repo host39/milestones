@@ -27,7 +27,7 @@ The web workspace includes Table, Board, and Roadmap views. Two-way task sync is
 
 ## Status
 
-The browser workspace uses RSAuth and PostgreSQL to sign in and create goals, projects and tasks. The repository also includes Tauri 2 shells for desktop, Android and iOS. [Roadmap #2](https://github.com/host39/milestones/issues/2)
+The browser workspace uses RSAuth and PostgreSQL to sign in and create goals, projects and tasks. The repository also includes Tauri 2 shells for desktop and Android. [Roadmap #2](https://github.com/host39/milestones/issues/2)
 
 To report a vulnerability privately, follow the [security policy](./SECURITY.md).
 
@@ -117,7 +117,6 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | `apps/web` | `@milestones/web` | Rsbuild and React Router UI shared by the browser and Tauri shells |
 | `apps/dap` | `milestones-dap` + `@milestones/dap` | Tauri 2 shell for Linux, Windows, macOS ([README](./apps/dap/README.md)) |
 | `apps/apk` | `milestones-apk` + `@milestones/apk` | Tauri 2 shell for Android ([README](./apps/apk/README.md)) |
-| `apps/ios` | `milestones-ios` + `@milestones/ios` | Tauri 2 shell for iOS, builds only on macOS ([README](./apps/ios/README.md)) |
 | `apps/mcp` | `milestones-mcp` | MCP server over stdio for AI clients on a person's computer, also for encrypted accounts ([ADR-007](./docs/adr/007-ai-apps-and-taskies-for-encrypted-accounts.md)) |
 | `packages/native` | `milestones-native` | Shared Rust for the Tauri shells; root of their own Cargo workspace ([README](./packages/native/README.md)) |
 | `packages/core` | `milestones-core` | Domain entities, services, ports, shared errors and types |
