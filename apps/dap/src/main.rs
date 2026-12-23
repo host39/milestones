@@ -5,15 +5,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(target_os = "linux")]
+mod hosted;
+#[cfg(target_os = "linux")]
 mod server;
 
 use milestones_native::commands;
 #[cfg(target_os = "linux")]
-use tauri::{
-    Manager, WebviewUrl, WebviewWindowBuilder,
-    menu::{MenuBuilder, MenuItemBuilder},
-    webview::NewWindowResponse,
-};
+use tauri::Manager;
 
 fn main() {
     milestones_native::logging();
@@ -40,35 +38,12 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 fn open(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let mut config = app.config().app.windows[0].clone();
-    let server = server::read(&app.path().app_config_dir()?)?;
-    let origin = server.as_ref().map(tauri::Url::origin);
-    if let Some(server) = server {
-        config.url = WebviewUrl::External(server);
+    let config = &app.config().app.windows[0];
+    match server::read(&app.path().app_config_dir()?)? {
+        Some(server) => hosted::open(app.handle(), config, server)?,
+        None => {
+            tauri::WebviewWindowBuilder::from_config(app, config)?.build()?;
+        }
     }
-    let mut window = WebviewWindowBuilder::from_config(app, &config)?;
-
-    if let Some(origin) = origin {
-        let reload = MenuItemBuilder::with_id("reload", "Reload")
-            .accelerator("Ctrl+R")
-            .build(app)?;
-        let menu = MenuBuilder::new(app).item(&reload).build()?;
-        window = window
-            .on_navigation(move |next| next.origin() == origin)
-            .on_new_window(|_, _| NewWindowResponse::Deny)
-            .menu(menu)
-            .on_menu_event(|window, event| {
-                if event.id().as_ref() == "reload"
-                    && let Some(webview) = window
-                        .app_handle()
-                        .get_webview_window(milestones_native::MAIN)
-                    && let Err(error) = webview.reload()
-                {
-                    tracing::warn!(error = %error, "native.window.reload.failed");
-                }
-            });
-    }
-
-    window.build()?;
     Ok(())
 }

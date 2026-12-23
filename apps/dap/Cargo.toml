@@ -22,5 +22,8 @@ tauri.workspace = true
 tauri-plugin-single-instance.workspace = true
 tracing.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+tauri-plugin-opener.workspace = true
+
 [lints]
 workspace = true

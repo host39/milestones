@@ -39,10 +39,8 @@ function InstallAction() {
 
 export function SignIn(props: Props) {
   const { setup } = props;
-  const browser = (globalThis as { isTauri?: boolean }).isTauri !== true;
-  const oidc =
-    browser && !setup.needsSetup && setup.methods.includes("oidc") ? setup.oidc : undefined;
-  const forward = browser && setup.methods.includes("forward");
+  const oidc = !setup.needsSetup && setup.methods.includes("oidc") ? setup.oidc : undefined;
+  const forward = setup.methods.includes("forward");
   const alternative =
     oidc || forward ? (
       <>
