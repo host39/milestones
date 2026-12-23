@@ -39,6 +39,14 @@ function publicShell(): RsbuildPlugin {
           const marker = '"__MILESTONES_PWA_BUILD__"';
           if (!files.length || !worker.includes(marker))
             throw new Error("Invalid public shell build.");
+          const entries = [
+            ...index
+              .source()
+              .toString()
+              .matchAll(/(?:src|href)="(\/static\/[^"]+\.(?:js|css))"/g),
+          ].map((match) => match[1]);
+          if (!entries.length)
+            throw new Error("index.html names no script or style of this build.");
           const shellDigest = sha256(index.buffer());
           const version = sha256(
             JSON.stringify([
@@ -48,7 +56,7 @@ function publicShell(): RsbuildPlugin {
               files.map((name) => [name, sha256(assets[name].buffer())]),
             ])
           );
-          const build = { version, shellDigest, assets: files.map((name) => `/${name}`) };
+          const build = { version, shellDigest, entries, assets: files.map((name) => `/${name}`) };
           const script = worker.replace(marker, () => JSON.stringify(build));
           compilation.emitAsset("pwa-worker.js", new sources.RawSource(script));
         }

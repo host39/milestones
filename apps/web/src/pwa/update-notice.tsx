@@ -1,23 +1,20 @@
-import { dismissUpdate, useUpdate } from "@web/pwa/controls";
-import { X } from "lucide-react";
+import { useOutdated } from "@web/pwa/controls";
+import { useState } from "react";
 
+/** Offers a reload to a page that has been open since before an update. It never reloads by itself. */
 export function UpdateNotice() {
-  const waiting = useUpdate();
-  if (!waiting) return null;
+  const outdated = useOutdated();
+  const [dismissed, setDismissed] = useState(false);
+  if (!outdated || dismissed) return null;
 
   return (
     <div className="toast">
-      <p role="status">
-        An update is ready. Save your changes, then close all Milestones tabs and windows before
-        reopening.
-      </p>
-      <button
-        type="button"
-        className="icon-button"
-        aria-label="Dismiss update notice"
-        onClick={() => dismissUpdate(waiting)}
-      >
-        <X size={15} aria-hidden />
+      <p role="status">A new version is ready. Save your changes, then reload.</p>
+      <button type="button" className="control" onClick={() => window.location.reload()}>
+        Reload
+      </button>
+      <button type="button" className="control" onClick={() => setDismissed(true)}>
+        Later
       </button>
     </div>
   );

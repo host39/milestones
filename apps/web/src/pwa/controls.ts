@@ -5,8 +5,9 @@ type InstallEvent = Event & { prompt: () => Promise<unknown> };
 
 const listeners = new Set<() => void>();
 let installEvent: InstallEvent | undefined;
-let waiting: ServiceWorker | undefined;
-let dismissed: ServiceWorker | undefined;
+let outdated = false;
+/** How often a page that stays open asks for a new release, at most. */
+const CHECK_INTERVAL = 60 * 60 * 1000;
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
@@ -37,37 +38,30 @@ export function useInstall() {
   return useSyncExternalStore(subscribe, () => installEvent) ? install : undefined;
 }
 
-export function useUpdate() {
-  return useSyncExternalStore(subscribe, () => (waiting === dismissed ? undefined : waiting));
+/** Whether the server has a newer release than this page. A reload brings it. */
+export function useOutdated() {
+  return useSyncExternalStore(subscribe, () => outdated);
 }
 
-export function dismissUpdate(worker: ServiceWorker) {
-  dismissed = worker;
+/** The worker names the scripts and styles of the release it just saved. */
+function compare({ data }: MessageEvent) {
+  if (data?.type !== "release") return;
+  const loaded = [...document.querySelectorAll("script[src], link[rel=stylesheet]")].map((tag) =>
+    tag.getAttribute(tag instanceof HTMLScriptElement ? "src" : "href")
+  );
+  const next = !data.entries.every((entry: string) => loaded.includes(entry));
+  if (next === outdated) return;
+  outdated = next;
   notify();
 }
 
-function watch(registration: ServiceWorkerRegistration) {
-  function check() {
-    const candidate = registration.waiting;
-    const next =
-      registration.active && candidate !== registration.active && candidate?.state === "installed"
-        ? candidate
-        : undefined;
-    if (waiting === next) return;
-    waiting?.removeEventListener("statechange", check);
-    waiting = next;
-    waiting?.addEventListener("statechange", check);
-    notify();
-  }
-
-  function watchInstall() {
-    registration.installing?.addEventListener("statechange", check);
-    check();
-  }
-
-  registration.addEventListener("updatefound", watchInstall);
-  navigator.serviceWorker.addEventListener("controllerchange", check);
-  watchInstall();
+function checkWhenVisible(registration: ServiceWorkerRegistration) {
+  let checked = Date.now();
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible" || Date.now() - checked < CHECK_INTERVAL) return;
+    checked = Date.now();
+    registration.update().catch(() => undefined);
+  });
 }
 
 export function startPwa() {
@@ -86,8 +80,9 @@ export function startPwa() {
     notify();
   });
   window.addEventListener("appinstalled", clearInstall);
+  navigator.serviceWorker.addEventListener("message", compare);
   void navigator.serviceWorker
     .register("/pwa-worker.js", { scope: "/", updateViaCache: "none" })
-    .then(watch)
+    .then(checkWhenVisible)
     .catch(() => log("warn", "web.pwa.registration.failed"));
 }

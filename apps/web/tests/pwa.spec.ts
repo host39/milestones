@@ -76,6 +76,7 @@ test("installs a public shell and reloads offline without serving cached account
   await page.evaluate(async () => {
     await caches.open("another-app-cache");
     await caches.open(`milestones-public-shell-${"0".repeat(64)}`);
+    await caches.open(`milestones-public-shell-${"1".repeat(64)}`);
   });
   await page.goto(workspace);
   await expect(page.getByRole("heading", { name: user.displayName })).toBeVisible();
@@ -124,6 +125,8 @@ test("installs a public shell and reloads offline without serving cached account
   });
   expect(cached.names).toEqual([
     "another-app-cache",
+    // Pages of the release before this one can still be open.
+    `milestones-public-shell-${"1".repeat(64)}`,
     expect.stringMatching(/^milestones-public-shell-[a-f0-9]{64}$/),
   ]);
   expect(cached.names).not.toContain(`milestones-public-shell-${"0".repeat(64)}`);
