@@ -78,3 +78,21 @@ jobs:
         with:
           advanced-security: false
           annotations: true
+
+  # Fails on secrets, vulnerable packages, unsafe code and risky settings that a pull request adds.
+  scan:
+    name: Code scans
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Run Gitleaks, Trivy, Checkov and Semgrep
+        uses: host39/.github/security/code@b02d7e3e3ed8b7783e0c083d4dcb3d9f573f4674
+        with:
+          base: ${{ github.event.pull_request.base.sha }}

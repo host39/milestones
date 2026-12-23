@@ -1,0 +1,37 @@
+name: Security scan
+
+# Started by hand, for example before a release: the web scans build the server and take a while.
+# What it runs and how to run it on a computer: https://github.com/host39/.github/tree/main/security
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  code:
+    name: Code scans
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Run Gitleaks, Trivy, Checkov and Semgrep on everything
+        uses: host39/.github/security/code@b02d7e3e3ed8b7783e0c083d4dcb3d9f573f4674
+
+  web:
+    name: Web scans
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start the server and run Nmap, ffuf, OWASP ZAP and Nuclei
+        uses: host39/.github/security/web@b02d7e3e3ed8b7783e0c083d4dcb3d9f573f4674
