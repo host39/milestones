@@ -51,8 +51,10 @@ for (const rule of config.forbidden) {
     continue;
   }
 
-  for (const target of rule.to) {
-    if (!deps.has(target)) continue;
+  const broken = rule.only
+    ? [...deps].filter((name) => !rule.only.includes(name))
+    : rule.to.filter((name) => deps.has(name));
+  for (const target of broken) {
     const label = rule.severity === "error" ? "error" : "warn";
     console.error(`${label} ${rule.name}: ${rule.from} -> ${target}\n  ${rule.comment}`);
     if (rule.severity === "error") errors++;

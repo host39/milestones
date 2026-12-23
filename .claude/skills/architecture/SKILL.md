@@ -34,6 +34,8 @@ Dependencies point inward: adapters depend on the domain, never the reverse. See
 
 `boundaries.config.mjs` encodes these rules; `pnpm boundaries` checks them against `cargo metadata`. Read each rule's `comment` when unsure.
 
+Before you add a dependency to core or a domain crate, read [domain-driven design](https://github.com/atb00ker/dotmcp/blob/main/development/skills/domain-driven-design/SKILL.md). `pnpm boundaries` refuses any crate that is missing from the `only` list of its `approved-only` rule, and the owner approves additions.
+
 ## Logging Port
 
 Every crate logs through the `tracing` macros (the facade); only `milestones-logger` installs a subscriber. Core may use `tracing` but never `tracing-subscriber` or the logger crate.
