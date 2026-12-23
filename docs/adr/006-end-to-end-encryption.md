@@ -100,9 +100,9 @@ The server decides what a device gets to read, so a device checks each answer th
 | The server says | The device |
 | --- | --- |
 | The account is not encrypted | asks the person first. The browser remembers encrypted accounts after signing out, by ID and by the name typed at sign-in, so another account under that name is noticed too. Nothing is sent in plaintext while the account is locked |
-| An older vault, or an older or missing list of accepted keys | refuses it. After a restored backup, the person confirms that |
+| An older vault, an older or missing list of accepted keys, or another sharing key under a replaced key | refuses it. After a restored backup, the person confirms that |
 | Somebody is in a shared goal or project | gives them the key only if a device of the owner let them in. The group is signed by the owner's devices and says who that is |
-| A shared space is for another goal or project | compares it with the records in the space. A space of somebody else that names something private is closed, and an own space ends |
+| A shared space is for another goal or project | compares it with the records in the space. A space of somebody else that names something private, or something that is in another space, is closed. An own space ends |
 | The account's own space belongs to somebody else | stops |
 | A record under a replaced key, after everything was sealed again | refuses it |
 | Fewer or older records than before | keeps its own newer ones and sends them again. In a space of somebody else it takes the older ones. It says so either way |
@@ -116,12 +116,15 @@ A security review found these cases ([OWASP severity](https://owasp.org/www-comm
 | A server could point a shared space at a private project, which was then sealed for the people of that space | High | the fourth row |
 | A replaced key could still make records that every device accepted | Medium | the sixth row |
 | An older list of accepted keys was taken after a restart, and a missing one started over | Medium | the second row |
+| After a key was replaced, whoever had the old one could bring a sharing key and accepted people of their own, together with the server | Medium | the second row |
+| A server could swap two projects that others shared, and the device hid their records without a word | Low | the fourth row |
 | A restored server lost changes that devices still had | Low | the last row |
 
 What stays possible:
 
 - A browser that never saw the account trusts the server about it. With a sign-in through an identity provider or a reverse proxy, the server alone says which account that is. The Android app remembers nothing, because it does not open encrypted accounts.
 - After a restart, a device takes records under a former key of a shared space again, until it has read the space once.
+- A server that hides one shared project can offer another space of the same owner in its place, when somebody in that space made a copy of the project. To the device it looks like a project that was shared again.
 - A record that another device wrote after a restore, with the version number that this device knows, is not noticed.
 
 ### Measurements
