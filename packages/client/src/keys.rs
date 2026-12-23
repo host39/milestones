@@ -141,8 +141,14 @@ impl Circle {
             return Ok(circle);
         };
         let key = stored.public_key.fingerprint(&name)?;
-        let seen = seen.filter(|seen| seen.key == key);
-        let seen = seen.map_or(0, |seen| seen.revision);
+        let is_current = stored.kid == ring.current.kid().to_string();
+        let seen = match seen {
+            Some(seen) if seen.key == key => seen.revision,
+            // Encryption that starts over has a new key for everything. Only whoever has a
+            // replaced one would put another sharing key under it.
+            Some(_) if !is_current => return Err(VaultError::Rollback.into()),
+            _ => 0,
+        };
         let (identity, trust) = stored.open(ring.key(&stored.kid)?, &name, seen)?;
         let mut circle = Self {
             identity,
@@ -150,7 +156,7 @@ impl Circle {
             trust,
             revision: stored.revision,
         };
-        if stored.kid != ring.current.kid().to_string() {
+        if !is_current {
             circle.store(api, ring).await?;
         }
         Ok(circle)

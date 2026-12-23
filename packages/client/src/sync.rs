@@ -233,9 +233,11 @@ impl State {
             };
             let key = (kind.as_str(), target.id);
             let is_own = held.info.owner.id == self.account;
+            // For a space of somebody else, every other space counts: what the account writes for
+            // the people of one must not reach those of another.
             let is_elsewhere = self.spaces.iter().any(|(other, held)| {
                 other != id
-                    && held.info.owner.id == self.account
+                    && (!is_own || held.info.owner.id == self.account)
                     && held.live(&key).is_some_and(|kept| kept.usable)
             });
             let group = held.group.as_ref();

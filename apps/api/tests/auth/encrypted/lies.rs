@@ -1,6 +1,7 @@
 //! What a server that somebody took over can answer, and what a device does with it.
 
 use milestones_client::Seen;
+use rsauth::vault::{Identity, OsRandom, Trust};
 use uuid::Uuid;
 
 use super::*;
@@ -188,6 +189,46 @@ async fn a_shared_space_cannot_take_what_is_private(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_shared_space_cannot_take_what_another_one_has(pool: DbPool) {
+    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let lines = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, _), (friend, keys)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let (beds, _) = project(&owner, "Beds", "Dig").await;
+    let (diary, secrets) = project(&owner, "Diary", "Secret").await;
+    share(&owner, beds, "root", &friend).await;
+    share(&owner, diary, "root", &friend).await;
+    let [open, closed] = [space_of(&pool, beds).await, space_of(&pool, diary).await];
+    let before = sealed_in(&pool, open).await;
+
+    // Other people may be in the first project, and not in the second.
+    let [first, second] = [claims(open, diary), claims(closed, beds)];
+    let swap: Lie = Rc::new(move |path, body| {
+        first(path, body);
+        second(path, body);
+    });
+    for lie in [claims(open, diary), swap] {
+        lines[1].lie.replace(Some(lie));
+        let fresh = Engine::open(lines[1].clone(), me(&root), keys.clone(), None).await;
+        for device in [&friend, &fresh.expect("another device opens")] {
+            device.sync().await.expect("sync");
+            let problems = device.problems().await;
+            assert!(problems.iter().any(|problem| problem.code == "CLOSED"));
+            try_ask(device, "POST", &secrets, "1", json!({"title":"More"})).await;
+            assert_eq!(sealed_in(&pool, open).await, before);
+        }
+    }
+    lines[1].lie.replace(None);
+    friend.sync().await.expect("sync");
+    assert_eq!(friend.problems().await, []);
+    assert!(
+        titles(&friend, &secrets)
+            .await
+            .contains(&"Secret".to_owned())
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_replaced_key_makes_no_records(pool: DbPool) {
     let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
     let line = line(&router, &user, false);
@@ -355,7 +396,39 @@ async fn an_older_circle_of_people_is_refused(pool: DbPool) {
     // Encryption that was turned off and on again elsewhere starts over.
     let other = Engine::open(lines[0].clone(), me(&user), keys.clone(), None).await;
     other.expect("opens").disable().await.expect("off");
-    let (_, next) = start(&lines[0], &user).await;
-    let again = Engine::open(lines[0].clone(), me(&user), next, Some(seen)).await;
+    let (owner, lost) = start(&lines[0], &user).await;
+    let again = Engine::open(lines[0].clone(), me(&user), lost.clone(), Some(seen)).await;
     again.expect("opens");
+
+    // Whoever has a key that was replaced since could make a sharing key and people of their own.
+    let seen = owner.seen().await.expect("seen");
+    let (next, slots) = new_vault();
+    let replaced = owner.replace_key(next.clone(), slots).await;
+    replaced.expect("new key");
+    let forged = Identity::generate(&mut OsRandom, &id.to_string())
+        .and_then(|identity| identity.save(&mut OsRandom, &lost, &Trust::new(), 99))
+        .expect("a sharing key");
+    let forged = json!(forged);
+    lines[0].lie.replace(Some(Rc::new(move |path, body| {
+        if path == "/api/auth/sharing" {
+            let stored = body["data"].as_object_mut().expect("sharing");
+            stored.extend(forged.as_object().expect("sharing").clone());
+            stored.insert("revision".to_owned(), json!(100));
+        }
+    })));
+    let open = || {
+        Engine::open(
+            lines[0].clone(),
+            me(&user),
+            next.clone(),
+            Some(seen.clone()),
+        )
+    };
+    let refused = open().await.err().expect("refused");
+    assert!(matches!(
+        refused,
+        Fault::Vault(rsauth::vault::VaultError::Rollback)
+    ));
+    lines[0].lie.replace(None);
+    open().await.expect("opens");
 }
