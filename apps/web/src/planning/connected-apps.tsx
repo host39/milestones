@@ -1,4 +1,4 @@
-import type { ListResponse, McpActionDto, McpSettingsDto, ProjectDto } from "@milestones/contracts";
+import type { McpSettingsDto, ProjectDto } from "@milestones/contracts";
 import type { AccessTokenResponse } from "@rsauth/contracts";
 import { ApiError } from "@web/api/errors";
 import {
@@ -7,13 +7,15 @@ import {
   readMcpSettings,
   revokeAccessToken,
   saveMcpSettings,
+  undoMcpAction,
 } from "@web/api/mcp";
 import { unauthorized } from "@web/planning/data";
+import { Pagination, pageSize } from "@web/planning/pagination";
+import { SectionStatus, useSection } from "@web/planning/task-section";
 import { Modal } from "@web/workspace/controls";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 const maxProjects = 100;
-const pageSize = 10;
 const outcomes = { started: "Not Confirmed", succeeded: "Done", failed: "Failed" };
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const formatTime = (value: string) => dateTime.format(new Date(value));
@@ -278,6 +280,13 @@ function Connections({
   );
 }
 
+function explainUndo(error: unknown) {
+  if (!(error instanceof ApiError)) return;
+  if ([404, 412].includes(error.status) || error.code === "CHANGED_SINCE")
+    return "This was changed again since, so it can’t be undone.";
+  if (error.code === "CANNOT_UNDO") return "This can’t be undone anymore.";
+}
+
 function Changes({
   owner,
   tokens,
@@ -288,36 +297,26 @@ function Changes({
   expire: () => void;
 }) {
   const [offset, setOffset] = useState(0);
-  const [page, setPage] = useState<ListResponse<McpActionDto> | "failed">();
+  const [skipped, setSkipped] = useState(0);
   const names = new Map(tokens.map(({ id, name }) => [id, name]));
-  const failed = useCallback(
-    (error: unknown) => {
-      if (unauthorized(error)) expire();
-      else setPage("failed");
-    },
-    [expire]
+  const read = useCallback(
+    (signal: AbortSignal) => listMcpActions(owner, { limit: pageSize, offset }, signal),
+    [owner, offset]
   );
-  useEffect(() => {
-    const request = new AbortController();
-    void listMcpActions(owner, { limit: pageSize, offset }, request.signal).then(
-      (result) => {
-        if (!request.signal.aborted) setPage(result);
-      },
-      (error: unknown) => {
-        if (!request.signal.aborted) failed(error);
-      }
-    );
-    return () => request.abort();
-  }, [owner, offset, failed]);
-  if (!page) return null;
-  return (
-    <section>
-      <h3>Recent Changes</h3>
-      {page === "failed" && <p role="alert">Couldn’t load recent changes.</p>}
-      {page !== "failed" && !page.total && <p className="empty">No changes yet</p>}
-      {page !== "failed" && page.total > 0 && (
-        <ul className="token-list">
-          {page.items.map(({ id, tool, tokenId, outcome, occurredAt }) => (
+  const { data, busy, error, change, retry } = useSection(read, expire, explainUndo);
+  const undo = (id: string) => {
+    setSkipped(0);
+    void change(async (signal) => setSkipped((await undoMcpAction(owner, id, signal)).skipped));
+  };
+
+  function list() {
+    if (!data || data === "failed")
+      return <SectionStatus data={data} name="recent changes" retry={retry} />;
+    if (!data.total) return <p className="empty">No changes yet</p>;
+    return (
+      <>
+        <ul className="token-list" aria-label="Recent changes">
+          {data.items.map(({ id, tool, tokenId, outcome, occurredAt, canUndo, undoneAt }) => (
             <li key={id}>
               <span>
                 <code>{tool}</code>
@@ -326,31 +325,37 @@ function Changes({
                 </small>
               </span>
               <span className={outcome === "succeeded" ? "status" : "risk"}>
-                {outcomes[outcome]}
+                {undoneAt ? "Undone" : outcomes[outcome]}
               </span>
+              {canUndo && (
+                <button
+                  type="button"
+                  className="control"
+                  aria-label={`Undo ${tool}, ${formatTime(occurredAt)}`}
+                  disabled={busy}
+                  onClick={() => undo(id)}
+                >
+                  Undo
+                </button>
+              )}
             </li>
           ))}
         </ul>
-      )}
-      {page !== "failed" && page.total > pageSize && (
-        <div className="form-actions">
-          <button
-            type="button"
-            className="control"
-            disabled={offset === 0}
-            onClick={() => setOffset(offset - pageSize)}
-          >
-            Newer
-          </button>
-          <button
-            type="button"
-            className="control"
-            disabled={offset + pageSize >= page.total}
-            onClick={() => setOffset(offset + pageSize)}
-          >
-            Older
-          </button>
-        </div>
+        <Pagination offset={offset} total={data.total} select={setOffset} disabled={busy} />
+      </>
+    );
+  }
+
+  return (
+    <section>
+      <h3>Recent Changes</h3>
+      {list()}
+      {error && <p role="alert">{error}</p>}
+      {skipped > 0 && (
+        <p role="status">
+          {skipped === 1 ? "1 task was" : `${skipped} tasks were`} changed again since and stayed as{" "}
+          {skipped === 1 ? "it is" : "they are"}.
+        </p>
       )}
     </section>
   );
