@@ -1,12 +1,11 @@
-//! What only a server that can read the records does: it tells people about shared work, and it
-//! talks to a linked Taskies server.
+//! What only a server that can read the records does: it talks to a linked
+//! Taskies server, and it removes files.
 
 use async_trait::async_trait;
 use jiff::Timestamp;
 use milestones_core::domains::taskies::{LinkedTask, RecurrenceSummary, TaskiesDetails, TimeEntry};
 use milestones_core::{
-    AppLink, ChangeRepository, DomainResult, Notification, NotificationRepository,
-    NotificationSettings, PaginatedResult, PaginationOptions,
+    AppLink, ChangeRepository, DomainResult, PaginatedResult, PaginationOptions,
 };
 use milestones_planning::attachments::Files;
 use uuid::Uuid;
@@ -17,49 +16,6 @@ use crate::store::Store;
 impl ChangeRepository for Store {
     async fn cursor(&self, _owner: Uuid) -> DomainResult<i64> {
         Ok(self.read(|data| data.cursor))
-    }
-}
-
-/// With nobody to share with, there is nothing to tell.
-pub(crate) struct NoNotifications;
-
-#[async_trait]
-impl NotificationRepository for NoNotifications {
-    async fn list(
-        &self,
-        _account: Uuid,
-        _unread: bool,
-        _page: PaginationOptions,
-    ) -> DomainResult<PaginatedResult<Notification>> {
-        Ok(PaginatedResult {
-            items: Vec::new(),
-            total: 0,
-        })
-    }
-
-    async fn set_read(&self, _account: Uuid, _id: Uuid, _read: bool) -> DomainResult<bool> {
-        Ok(false)
-    }
-
-    async fn read_all(&self, _account: Uuid) -> DomainResult<()> {
-        Ok(())
-    }
-
-    async fn settings(&self, _account: Uuid) -> DomainResult<NotificationSettings> {
-        Ok(NotificationSettings {
-            assigned: true,
-            mentioned: true,
-            commented: true,
-            muted: Vec::new(),
-        })
-    }
-
-    async fn save_settings(
-        &self,
-        _account: Uuid,
-        _settings: &NotificationSettings,
-    ) -> DomainResult<()> {
-        Ok(())
     }
 }
 

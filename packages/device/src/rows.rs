@@ -1,6 +1,6 @@
 //! What one record holds. A row is encrypted and uploaded as a whole.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -71,6 +71,16 @@ pub struct Comment {
     pub author: Uuid,
     pub body: String,
     pub created_at: Timestamp,
+    /// Who was assigned to the task, and who is mentioned.
+    pub concerned: Concerned,
+}
+
+/// Whom a change concerns. The device that makes the change says so, because later the records no
+/// longer tell: what was new in a text, or who was in the project.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Concerned {
+    pub assigned: Vec<Uuid>,
+    pub mentioned: Vec<Uuid>,
 }
 
 /// One entry in the history of a record.
@@ -82,6 +92,27 @@ pub struct Event {
     pub at: Timestamp,
     pub source: Option<ActivitySource>,
     pub fields: Vec<String>,
+    /// Who is newly assigned or mentioned.
+    pub concerned: Concerned,
+}
+
+/// What the account chose to be told from a time on.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Choice {
+    pub since: Timestamp,
+    pub assigned: bool,
+    pub mentioned: bool,
+    pub commented: bool,
+    pub muted: Vec<Uuid>,
+}
+
+/// The only one has the ID of the account. The notifications are not in it: a device finds them in
+/// the records it reads, so the server does not see when somebody is told something.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Inbox {
+    /// Oldest first.
+    pub choices: Vec<Choice>,
+    pub read: BTreeSet<Uuid>,
 }
 
 impl ProjectRow {

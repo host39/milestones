@@ -81,7 +81,8 @@ pub(crate) fn write(owner: Uuid, records: &[PlainRecord]) -> DomainResult<Tables
     }
     for record in records {
         match record.kind {
-            RecordKind::Work => {}
+            // The server has its own notification settings.
+            RecordKind::Work | RecordKind::Inbox => {}
             RecordKind::Goal => target.goal(&content(record)?)?,
             RecordKind::Project => target.project(&content(record)?)?,
             RecordKind::Field => target.field(&content(record)?)?,

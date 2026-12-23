@@ -10,7 +10,7 @@ use milestones_core::{
 };
 use uuid::Uuid;
 
-use crate::rows::{Comment, WorkRow};
+use crate::rows::{Comment, Concerned, WorkRow};
 use crate::store::{Data, Store, changed, follow, is_live, page, require_current};
 
 fn missing(parent: WorkParent) -> DomainError {
@@ -26,6 +26,10 @@ fn kind(parent: WorkParent) -> &'static str {
         WorkParent::Project(_) => "task",
         WorkParent::Task { .. } => "subtask",
     }
+}
+
+fn description(item: &WorkHeader) -> &str {
+    &item.fields().details.description
 }
 
 fn count<'a>(rows: impl Iterator<Item = &'a WorkRow>) -> Progress {
@@ -144,7 +148,16 @@ impl Data {
         if let Some(row) = self.work.edit(edit.id) {
             row.item = item.clone().with_assignees(current.assignees().to_vec());
         }
-        self.log(record, edit.actor, &changes(&current, item));
+        let concerned = Concerned {
+            mentioned: self.mentioned(
+                edit.owner,
+                parent.project_id(),
+                description(item),
+                description(&current),
+            ),
+            ..Concerned::default()
+        };
+        self.log_concerning(record, edit.actor, &changes(&current, item), concerned);
         Ok(())
     }
 
@@ -382,7 +395,12 @@ impl WorkRepository for Store {
             parent.advance(*data.parent(parent_edit.owner, parent)?, parent_edit)?;
             data.require_new_id(item.id())?;
             data.work.set(item.id(), WorkRow::new(parent, item.clone()));
-            data.log(
+            let project = parent.project_id();
+            let concerned = Concerned {
+                mentioned: data.mentioned(parent_edit.owner, project, description(item), ""),
+                ..Concerned::default()
+            };
+            data.log_concerning(
                 item.record(),
                 parent_edit.actor,
                 &[
@@ -396,6 +414,7 @@ impl WorkRepository for Store {
                     "start",
                     "end",
                 ],
+                concerned,
             );
             data.advance_parent(parent, parent_edit)
         })
@@ -584,6 +603,11 @@ impl WorkRepository for Store {
             let project = WorkParent::Project(scope.project);
             data.parent(scope.owner, project)?;
             data.commented_task(scope, false)?;
+            let assigned = data.work.get(scope.task);
+            let concerned = Concerned {
+                assigned: assigned.map_or_else(Vec::new, |row| row.item.assignees().to_vec()),
+                mentioned: data.mentioned(scope.owner, scope.project, &comment.body, ""),
+            };
             data.comments.set(
                 comment.id,
                 Comment {
@@ -592,6 +616,7 @@ impl WorkRepository for Store {
                     author: comment.author,
                     body: comment.body.clone(),
                     created_at: comment.created_at,
+                    concerned,
                 },
             );
             Ok(())
@@ -611,6 +636,7 @@ impl WorkRepository for Store {
                 .ok_or_else(|| not_found(edit.id))?
                 .item
                 .clone();
+            let before = item.assignees().to_vec();
             let project = Shared::Project(parent.project_id());
             let outside = |account: &Uuid| !data.is_in(*account, edit.owner, project);
             if assignees.iter().any(outside) {
@@ -624,7 +650,13 @@ impl WorkRepository for Store {
                 return Ok(item);
             }
             validate_save(edit, item.record(), "work item")?;
-            data.log(item.record(), edit.actor, &["assignees"]);
+            let mut assigned = item.assignees().to_vec();
+            assigned.retain(|account| !before.contains(account));
+            let concerned = Concerned {
+                assigned,
+                ..Concerned::default()
+            };
+            data.log_concerning(item.record(), edit.actor, &["assignees"], concerned);
             if let Some(row) = data.work.edit(edit.id) {
                 row.item = item.clone();
             }

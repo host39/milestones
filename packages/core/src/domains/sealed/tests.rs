@@ -53,6 +53,7 @@ fn an_editor_changes_work_but_not_the_project_around_it() {
         RecordKind::View,
         RecordKind::Label,
         RecordKind::Chat,
+        RecordKind::Inbox,
     ] {
         assert!(!may(kind, 2, Some(sealed())));
     }
