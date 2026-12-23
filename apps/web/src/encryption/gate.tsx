@@ -2,6 +2,7 @@ import { onEncrypted } from "@web/api/browser";
 import { messages } from "@web/auth/messages";
 import { takeExportKey } from "@web/auth/password";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { Wordmark } from "@web/components/Layout/Wordmark";
 import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
 import {
   type Account,
@@ -25,8 +26,6 @@ import { EncryptionOff, ServerBehind } from "@web/encryption/warnings";
 import { explain, type TypedKind, typedSecret, WayField, wayNames } from "@web/encryption/ways";
 import { KeyRound, LogOut } from "lucide-react";
 import { type ReactNode, type SubmitEvent, useCallback, useEffect, useState } from "react";
-
-const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
 
 type State =
   | { kind: "open"; encrypted: boolean }
@@ -131,10 +130,7 @@ export function Gate({ account, signOut, children }: Props) {
   return (
     <main className="auth">
       <div className="auth-panel">
-        <div className="wordmark">
-          <img src={logo} alt="" />
-          Milestones
-        </div>
+        <Wordmark />
         {state.kind === "locked" && (
           <Unlock
             account={account}

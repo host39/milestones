@@ -1,8 +1,8 @@
-# The Tauri apps (`apps/dap`, `apps/apk`, `apps/ios`) and `packages/native` are their own
+# The Tauri apps (`apps/dap`, `apps/apk`, `apps/ipa`) and `packages/native` are their own
 # Cargo workspace (`packages/native/README.md`): the root targets never build them, since they need
 # WebKitGTK, the Android NDK, or Xcode. `scripts/create-project.mjs --no-native` removes this file.
 
-.PHONY: desktop apk test-reader native-check dev-desktop desktop-window
+.PHONY: desktop apk ipa test-reader native-check dev-desktop desktop-window
 
 JAVAC ?= javac
 NATIVE := packages/native
@@ -18,6 +18,14 @@ apk: test-reader wasm
 	pnpm --filter @milestones/web build
 	test -d apps/apk/gen/android || pnpm --filter @milestones/apk tauri android init --ci
 	pnpm --filter @milestones/apk tauri android build --debug --apk --target aarch64
+
+# An unsigned .ipa: AltStore signs it with the Apple Account of whoever installs it. `tauri ios init`
+# writes the Xcode project with Tauri's icon, so the app's icons go in after it.
+ipa: wasm
+	pnpm --filter @milestones/web build
+	test -d apps/ipa/gen/apple || pnpm --filter @milestones/ipa tauri ios init --ci --skip-targets-install
+	cp apps/ipa/icons/ios/*.png apps/ipa/gen/apple/Assets.xcassets/AppIcon.appiconset/
+	pnpm --filter @milestones/ipa tauri ios build --no-sign --ci --target aarch64
 
 # Exercise native HTTP, session and archive handling before the Android build.
 test-reader:

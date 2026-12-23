@@ -8,10 +8,12 @@
     "devUrl": "http://localhost:4000"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
         "label": "main",
         "title": "Milestones",
+        "create": false,
         "visible": false
       }
     ],
@@ -22,7 +24,7 @@
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' blob: data:",
         "font-src": "'self' data:",
-        "connect-src": "'self' ipc: http://ipc.localhost http://localhost:3000",
+        "connect-src": "'self' ipc: http://ipc.localhost",
         "object-src": "'none'",
         "base-uri": "'self'",
         "form-action": "'none'"

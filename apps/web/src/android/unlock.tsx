@@ -1,4 +1,3 @@
-import { Wordmark } from "@web/android/account";
 import {
   type Account,
   code,
@@ -10,6 +9,7 @@ import {
 } from "@web/android/api";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { Wordmark } from "@web/components/Layout/Wordmark";
 import { EncryptionOff, ServerBehind } from "@web/encryption/warnings";
 import { explanationOf, type TypedKind, WayField, wayNames } from "@web/encryption/ways";
 import { LogOut } from "lucide-react";

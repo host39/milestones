@@ -1,11 +1,12 @@
 # Milestones: Native
 
-Shared Rust for the Tauri 2 apps: `apps/dap` (Linux, Windows, macOS), `apps/apk` (Android), and `apps/ios`. Each app is a thin shell that adds its platform's plugins and calls in here.
+Shared Rust for the Tauri 2 apps: `apps/dap` (Linux, Windows, macOS), `apps/apk` (Android), and `apps/ipa`. Each app is a thin shell that adds its platform's plugins and calls in here.
 
 | Part | Where |
 | --- | --- |
 | Commands | `src/commands.rs`: commands the web app invokes in every shell (`app_info` as an example); register each in every app's `generate_handler!` |
 | App setup | `src/lib.rs`: logging and showing the main window |
+| Connected server | `src/server.rs` keeps its address, `src/navigation.rs` keeps the window on it (Linux and iOS) |
 
 Put code every shell needs here (a local store, sync, shared commands) and platform code in its app (a tray in `apps/dap`, widgets in `apps/apk`). This package never depends on an app (`pnpm boundaries`).
 

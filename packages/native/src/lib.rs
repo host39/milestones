@@ -1,8 +1,11 @@
 //! Shared Rust for the Milestones Tauri apps (`packages/native/README.md`): the commands every
-//! shell registers and the setup every shell runs (logging, the main window). Platform code stays
-//! in its app (`apps/dap`, `apps/apk`, `apps/ios`); this package never depends on an app.
+//! shell registers, the setup every shell runs (logging, the main window), and the server that the
+//! desktop and iOS apps open. Platform code stays in its app (`apps/dap`, `apps/apk`,
+//! `apps/ipa`); this package never depends on an app.
 
 pub mod commands;
+pub mod navigation;
+pub mod server;
 
 use tauri::{AppHandle, Manager, Runtime};
 use tracing_subscriber::EnvFilter;

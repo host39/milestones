@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-server"
+description = "Read the saved server and connect to one."
+commands.allow = ["server", "connect"]

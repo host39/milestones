@@ -63,7 +63,7 @@ importers:
         specifier: ^2.13.1
         version: 2.13.1
 
-  apps/ios:
+  apps/ipa:
     devDependencies:
       '@tauri-apps/cli':
         specifier: ^2.13.1

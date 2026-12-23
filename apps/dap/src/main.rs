@@ -6,8 +6,6 @@
 
 #[cfg(target_os = "linux")]
 mod hosted;
-#[cfg(target_os = "linux")]
-mod server;
 
 use milestones_native::commands;
 #[cfg(target_os = "linux")]
@@ -39,7 +37,7 @@ fn main() {
 #[cfg(target_os = "linux")]
 fn open(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let config = &app.config().app.windows[0];
-    match server::read(&app.path().app_config_dir()?)? {
+    match milestones_native::server::read(&app.path().app_config_dir()?)? {
         Some(server) => hosted::open(app.handle(), config, server)?,
         None => {
             tauri::WebviewWindowBuilder::from_config(app, config)?.build()?;

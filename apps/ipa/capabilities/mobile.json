@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "mobile",
+  "description": "Read app information and connect to a server from the bundled page. The Web UI of the server gets nothing.",
+  "windows": ["main"],
+  "permissions": ["allow-app-info", "allow-server"],
+  "platforms": ["iOS"]
+}

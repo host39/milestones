@@ -33,6 +33,7 @@ help:
 	@if [ -f native.mk ]; then \
 		echo "  desktop        Build the Linux desktop app (.deb, AppImage) into packages/native/target"; \
 		echo "  apk            Build the Android debug APK (needs the Android SDK and NDK, apps/apk/README.md)"; \
+		echo "  ipa            Build the unsigned iPhone app (needs macOS and Xcode, apps/ipa/README.md)"; \
 		echo "  native-check   rustfmt, clippy, and tests of the Tauri apps (needs WebKitGTK)"; \
 		echo "  dev-desktop    Run the desktop app against the web dev server (:4000)"; \
 	fi

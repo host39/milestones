@@ -2,9 +2,11 @@ import { AuthError, current, logout } from "@web/auth/api";
 import { messages } from "@web/auth/messages";
 import { SignIn } from "@web/auth/sign-in";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { Wordmark } from "@web/components/Layout/Wordmark";
 import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
 import { forget, lock } from "@web/encryption/client";
 import { Gate } from "@web/encryption/gate";
+import { changeServer, iosApp } from "@web/ios/app";
 import type { PlanningConnection } from "@web/planning/data";
 import { claimHome, type HomeLease, observeHomeEpoch, purgeHome } from "@web/planning/home-cache";
 import { LogOut } from "lucide-react";
@@ -13,7 +15,6 @@ import { flushSync } from "react-dom";
 
 const Planning = lazy(() => import("@web/planning/page"));
 
-const logo = new URL("../../../../docs/brand/logo/svg/milestones-icon.svg", import.meta.url).href;
 type Verified = NonNullable<Awaited<ReturnType<typeof current>>>;
 type State = Verified | { kind: "loading" } | { kind: "error"; message: string };
 
@@ -237,10 +238,7 @@ export function Session() {
   return (
     <main className="auth">
       <div className="auth-panel">
-        <div className="wordmark">
-          <img src={logo} alt="" />
-          Milestones
-        </div>
+        <Wordmark />
         {state.kind === "error" && (
           <>
             <p role="alert">{state.message}</p>
@@ -274,6 +272,11 @@ export function Session() {
               {messages.signOut}
             </button>
           </>
+        )}
+        {iosApp && state.kind !== "account" && (
+          <button type="button" className="text-button" onClick={changeServer}>
+            Change Server
+          </button>
         )}
       </div>
     </main>

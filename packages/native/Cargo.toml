@@ -12,7 +12,7 @@ description = "Shared Rust for the Milestones Tauri apps: commands and app setup
 # compile them. One lock file keeps `tauri` and its plugins in step across shells.
 [workspace]
 resolver = "3"
-members = [".", "../../apps/dap", "../../apps/apk", "../../apps/ios"]
+members = [".", "../../apps/dap", "../../apps/apk", "../../apps/ipa"]
 
 [workspace.package]
 version = "0.0.0"
@@ -27,6 +27,7 @@ milestones-native = { path = "." }
 serde = { version = "1", features = ["derive"] }
 tauri = "2.13.0"
 tauri-build = { version = "2.8.0", features = [] }
+tauri-plugin-dialog = "2.6"
 tauri-plugin-opener = "2.7.3"
 tauri-plugin-single-instance = "2.5.5"
 tracing = "0.1"

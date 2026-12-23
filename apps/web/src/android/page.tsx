@@ -1,4 +1,3 @@
-import { Wordmark } from "@web/android/account";
 import {
   type Account,
   type Connection,
@@ -14,6 +13,7 @@ import { Reader } from "@web/android/reader";
 import { Unlock } from "@web/android/unlock";
 import { messages } from "@web/auth/messages";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { Wordmark } from "@web/components/Layout/Wordmark";
 import { type SubmitEvent, useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useNavigate } from "react-router-dom";

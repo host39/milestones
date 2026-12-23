@@ -117,7 +117,7 @@ After `make update` or `make update-latest`, run `make check` to catch breaking 
 | `apps/web` | `@milestones/web` | Rsbuild and React Router UI shared by the browser and Tauri shells |
 | `apps/dap` | `milestones-dap` + `@milestones/dap` | Tauri 2 shell for Linux, Windows, macOS ([README](./apps/dap/README.md)) |
 | `apps/apk` | `milestones-apk` + `@milestones/apk` | Tauri 2 shell for Android ([README](./apps/apk/README.md)) |
-| `apps/ios` | `milestones-ios` + `@milestones/ios` | Tauri 2 shell for iOS, builds only on macOS ([README](./apps/ios/README.md)) |
+| `apps/ipa` | `milestones-ipa` + `@milestones/ipa` | Tauri 2 shell for iOS, an unsigned `.ipa` for AltStore, built only on macOS ([README](./apps/ipa/README.md)) |
 | `apps/mcp` | `milestones-mcp` | MCP server over stdio for AI clients on a person's computer, also for encrypted accounts ([ADR-007](./docs/adr/007-ai-apps-and-taskies-for-encrypted-accounts.md)) |
 | `packages/native` | `milestones-native` | Shared Rust for the Tauri shells; root of their own Cargo workspace ([README](./packages/native/README.md)) |
 | `packages/core` | `milestones-core` | Domain entities, services, ports, shared errors and types |

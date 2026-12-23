@@ -1,4 +1,5 @@
 import type { ProjectDto } from "@milestones/contracts";
+import { iosApp } from "@web/ios/app";
 import { formatDate, statuses, today } from "@web/workspace/model";
 import { type DragHandlers, type DragPosition, usePointerDrag } from "@web/workspace/pointer-drag";
 import { downloadRoadmapImage } from "@web/workspace/roadmap-image";
@@ -186,9 +187,12 @@ function RoadmapExport({
       <button type="button" className="control" onClick={download}>
         <Download size={14} aria-hidden /> Download PNG
       </button>
-      <button type="button" className="control" onClick={() => window.print()}>
-        <Printer size={14} aria-hidden /> Print / Save as PDF
-      </button>
+      {/* A web view on iOS cannot print. */}
+      {!iosApp && (
+        <button type="button" className="control" onClick={() => window.print()}>
+          <Printer size={14} aria-hidden /> Print / Save as PDF
+        </button>
+      )}
       {failed && <span role="alert">Couldn’t download the Roadmap image.</span>}
     </>
   );
