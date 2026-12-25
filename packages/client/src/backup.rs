@@ -282,7 +282,7 @@ impl<S: Server> Engine<S> {
         }
         let files = self.upload_files(&state, &archive, &plan).await?;
         let is_first = Cell::new(true);
-        self.commit_in(&mut state, Upload::Whole, async || {
+        self.commit_in(&mut state, Upload::Whole, async |_| {
             // Another device was faster, and the person has not seen what it did.
             if !is_first.replace(false) && replacement.is_some() {
                 return Err(changed());

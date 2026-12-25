@@ -199,20 +199,21 @@ impl<S: Server> Engine<S> {
         state: &mut State,
         change: impl AsyncFn() -> Result<T, Fault>,
     ) -> Result<T, Fault> {
-        self.commit_in(state, Upload::Action, change).await
+        self.commit_in(state, Upload::Action, async |_| change().await)
+            .await
     }
 
     pub(crate) async fn commit_in<T>(
         &self,
         state: &mut State,
         upload: Upload,
-        change: impl AsyncFn() -> Result<T, Fault>,
+        change: impl AsyncFn(&State) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         for attempt in 1.. {
             if state.behind {
                 self.update(state).await?;
             }
-            let result = match change().await {
+            let result = match change(state).await {
                 Ok(done) => state
                     .push(&self.api(), &self.store, upload)
                     .await

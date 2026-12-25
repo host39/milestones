@@ -253,6 +253,26 @@ impl Device {
         Ok(downloaded(file))
     }
 
+    #[wasm_bindgen(js_name = removeRetainedGoalAttachment)]
+    pub async fn remove_retained_goal_attachment(
+        &self,
+        attachment: String,
+        revision: String,
+        history: String,
+    ) -> Result<(), JsValue> {
+        let attachment = id(&attachment)?;
+        let revision = revision
+            .parse()
+            .map_err(|_| thrown("INVALID", "The attachment revision is invalid."))?;
+        let history = id(&history)?;
+        done(
+            self.engine
+                .remove_retained_goal_attachment(attachment, revision, history)
+                .await,
+        )
+        .await
+    }
+
     /// Writes a backup, as an encrypted age file if there is a `password`.
     #[wasm_bindgen(js_name = backUp)]
     pub async fn back_up(
