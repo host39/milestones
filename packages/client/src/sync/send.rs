@@ -406,7 +406,22 @@ impl State {
         Ok(())
     }
 
-    /// Seals the records again that are still under a replaced key of the account.
+    pub fn renewal_pending(&self) -> bool {
+        let own = self.ring.current.kid().to_string();
+        self.settled.as_deref() != Some(&own)
+            || self.spaces.values().any(|held| {
+                held.is_shared()
+                    && held.info.owner.id == self.account
+                    && (held.sharing_pending
+                        || held.group.as_ref().is_none_or(|group| {
+                            let kid = group.keys().kid().to_string();
+                            group.needs_renewal(&self.circle.identity).unwrap_or(true)
+                                || held.records.values().any(|kept| kept.kid != kid)
+                        }))
+            })
+    }
+
+    /// Seals owned records again after the account or a managed group changes keys.
     pub async fn reseal<S: Server>(
         &mut self,
         api: &Api<'_, S>,
@@ -417,23 +432,32 @@ impl State {
             return Ok(());
         }
         let current = self.ring.current.kid().to_string();
-        let Some(held) = self.spaces.get(&self.account) else {
-            return Ok(());
-        };
-        let old: Vec<Outgoing> = held
-            .records
-            .iter()
-            .filter(|(_, kept)| kept.usable && kept.kid != current)
-            .map(|(key, kept)| Outgoing {
-                space: self.account,
-                key: *key,
-                keep: !kept.removed,
-            })
-            .collect();
+        let mut old = Vec::new();
+        for held in self
+            .spaces
+            .values()
+            .filter(|held| held.info.owner.id == self.account)
+        {
+            if held.sharing_pending || (held.is_shared() && held.group.is_none()) {
+                continue;
+            }
+            let kid = held.current(self).kid().to_string();
+            old.extend(
+                held.records
+                    .iter()
+                    .filter(|(_, kept)| kept.usable && kept.kid != kid)
+                    .map(|(key, kept)| Outgoing {
+                        space: held.info.id,
+                        key: *key,
+                        keep: !kept.removed,
+                    }),
+            );
+        }
         self.send_all(api, store, &old, Upload::Maintenance).await?;
-        // The rest does not open with any key.
-        self.ring.retire();
-        self.settled = Some(current);
+        if self.spaces.contains_key(&self.account) && !self.has_unreadable() {
+            self.ring.retire();
+            self.settled = Some(current);
+        }
         Ok(())
     }
 }
