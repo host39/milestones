@@ -701,6 +701,42 @@ test("two tabs show restored projects while one reviews the earlier copy", async
   expect(await cachedRecords(other)).toEqual(previous);
 });
 
+test("the encrypted backup preview checks the file size before reading it", async ({ page }) => {
+  const server = await encryption(page);
+  await sealedRecords(page, server);
+  const connecting = page.waitForEvent("worker");
+  await turnOn(page);
+  const worker = await connecting;
+  await worker.evaluate(() => {
+    const size = Object.getOwnPropertyDescriptor(Blob.prototype, "size")?.get;
+    const read = Blob.prototype.arrayBuffer;
+    Object.defineProperty(File.prototype, "size", {
+      get(this: File) {
+        return this.name === "oversized.zip.age" ? 513 * 1024 * 1024 + 1 : size?.call(this);
+      },
+    });
+    Object.defineProperty(File.prototype, "arrayBuffer", {
+      value(this: File) {
+        if (this.name === "oversized.zip.age") throw new Error("The backup file was read.");
+        return read.call(this);
+      },
+    });
+  });
+  await menu(page).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Import Backup", exact: true }).click();
+  await page.getByLabel("Backup File").setInputFiles({
+    name: "oversized.zip.age",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.alloc(1),
+  });
+  await page.getByLabel("Backup Password").fill("example key");
+  await page.getByRole("button", { name: "Preview Backup", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "A device can handle backups of up to 512 MiB. Select fewer projects or leave out the attachments."
+  );
+});
+
 test("an encrypted account writes and restores its backups on the device", async ({ page }) => {
   // The flow derives several password keys, including on slow browser workers.
   test.setTimeout(120_000);

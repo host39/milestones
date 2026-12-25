@@ -22,7 +22,7 @@ mod state;
 mod sync;
 mod ways;
 
-pub use crate::backup::BackupChoice;
+pub use crate::backup::{BackupChoice, check_backup_size};
 pub use crate::bridge::Bridge;
 pub use crate::engine::{Engine, Me};
 pub use crate::fault::{Fault, vault_code};

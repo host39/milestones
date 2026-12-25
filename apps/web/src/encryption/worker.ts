@@ -2,6 +2,7 @@ import {
   type Account,
   type Answer,
   type BackupChoice,
+  checkBackupSize,
   confirmOptions,
   createOptions,
   Device,
@@ -59,6 +60,11 @@ async function read(file: File) {
   return new Uint8Array(await file.arrayBuffer());
 }
 
+async function readBackup(file: File) {
+  await checkBackupSize(BigInt(file.size));
+  return read(file);
+}
+
 const calls = {
   async load(module: ArrayBuffer) {
     await load(module);
@@ -108,10 +114,10 @@ const calls = {
   download: (path: string) => device().download(path),
   backUp: (choice: BackupChoice, password?: string) => device().backUp(choice, password),
   async previewBackup(file: File, password?: string) {
-    return device().previewBackup(await read(file), password);
+    return device().previewBackup(await readBackup(file), password);
   },
   async restoreBackup(file: File, password?: string, replacement?: string) {
-    return device().restoreBackup(await read(file), password, replacement);
+    return device().restoreBackup(await readBackup(file), password, replacement);
   },
   problems: () => device().problems(),
   previousBackup: () => device().previousBackup(),

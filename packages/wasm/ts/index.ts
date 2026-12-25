@@ -5,6 +5,7 @@
  * records that the device keeps. Errors have a code as their `name`.
  */
 import init, {
+  checkBackupSize,
   confirmOptions as confirmWithOptions,
   createOptions as createWithOptions,
   Device as Engine,
@@ -12,7 +13,7 @@ import init, {
   unlockOptions as unlockWithOptions,
 } from "#pkg/milestones_wasm.js";
 
-export { newRecoveryKey };
+export { checkBackupSize, newRecoveryKey };
 
 export type Account = { id: string; name: string; username: string };
 
