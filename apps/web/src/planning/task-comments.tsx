@@ -109,6 +109,12 @@ export function TaskComments({
   }
   return (
     <section className="task-thread" aria-label="Task comments">
+      {result.omitted > 0 && (
+        <p role="status">
+          Couldn’t display {result.omitted} {result.omitted === 1 ? "comment" : "comments"} on this
+          page.
+        </p>
+      )}
       {result.items.length ? (
         <ul className="comment-list">
           {result.items.map((item) => (

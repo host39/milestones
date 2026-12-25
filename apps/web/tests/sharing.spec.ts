@@ -62,6 +62,46 @@ async function sharedWithCasey(page: Page, role: RoleDto) {
   return server;
 }
 
+test("invalid shared projects leave private work and membership controls usable", async ({
+  page,
+}) => {
+  await setup(page, "table");
+  const projects = [
+    { ...project, id: task.id, title: "x".repeat(161) },
+    { ...project, id: companion.id, start: "2026-04-04", end: "2026-04-01" },
+    { ...project, id: finished.id, start: "-000001-01-01" },
+  ].map((project) => ({ project, owner: "Robin Diaz", role: "editor" }));
+  await page.route("**/web/api/v1/shared", (route) =>
+    route.fulfill({ json: { data: { goals: [], projects } } })
+  );
+  await people(page, [member(robin, "Robin Diaz", "owner"), member(casey, "Casey Chen", "editor")]);
+  await page.route(`**/web/api/v1/projects/${finished.id}/members/${casey}`, (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    projects.pop();
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto(table);
+  await expect(page.getByRole("button", { name: task.title, exact: true })).toBeVisible();
+  await expect(page.getByText("Couldn’t display 3 items", { exact: false })).toBeVisible();
+  await page
+    .getByText(`Shared project from Robin Diaz (${finished.id})`)
+    .getByRole("button", { name: "People" })
+    .click();
+  await page.getByRole("button", { name: "Leave Project" }).click();
+  await expect(page.getByText("Couldn’t display 2 items", { exact: false })).toBeVisible();
+  await expect(page.getByRole("button", { name: task.title, exact: true })).toBeVisible();
+});
+
+test("a shared directory failure leaves private projects open", async ({ page }) => {
+  await setup(page, "table");
+  await page.route("**/web/api/v1/shared", (route) => route.fulfill({ status: 503 }));
+  await page.goto(table);
+  await expect(
+    page.getByText("Couldn’t load shared goals and projects.", { exact: false })
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: task.title, exact: true })).toBeVisible();
+});
+
 test("the owner invites, changes and removes people", async ({ page }) => {
   await setup(page, "table");
   let members = [member(casey, "Casey Chen", "owner")];
@@ -474,7 +514,15 @@ test("nobody who works alone sees an inbox", async ({ page }) => {
 
 test("typing @ suggests people, and a mention links to their work", async ({ page }) => {
   await sharedWithCasey(page, "editor");
-  let comments: TaskCommentDto[] = [];
+  let comments: TaskCommentDto[] = [
+    {
+      id: companion.id,
+      authorId: robin,
+      authorName: "Robin Diaz",
+      body: "\uFEFF",
+      createdAt: "2026-12-22T09:00:00Z",
+    },
+  ];
   await page.route(`${projectPath}/tasks/${task.id}/comments*`, (route) => {
     const request = route.request();
     if (request.method() === "GET") return route.fulfill(list(comments));
@@ -492,6 +540,7 @@ test("typing @ suggests people, and a mention links to their work", async ({ pag
   await page.getByRole("button", { name: task.title, exact: true }).click();
   const editor = page.getByRole("dialog", { name: "Task Details" });
   await editor.getByText("Comments", { exact: true }).click();
+  await expect(editor.getByText("Couldn’t display 1 comment on this page.")).toBeVisible();
   const field = editor.getByLabel("Comment", { exact: true });
   await field.pressSequentially("Ask @r");
   const suggestions = editor.getByRole("group", { name: "Mention" });

@@ -247,7 +247,10 @@ test("controls and disconnects AI apps from Settings", async ({ page }) => {
     if (route.request().method() === "PUT") settings = route.request().postDataJSON();
     return route.fulfill({ json: { data: settings } });
   });
-  await page.route("**/web/api/v1/mcp/actions?*", (route) => route.fulfill(list(actions)));
+  const invalid = { ...actions[0], recordId: "unknown", outcome: "failed", canUndo: false };
+  await page.route("**/web/api/v1/mcp/actions?*", (route) =>
+    route.fulfill(list([invalid, ...actions]))
+  );
   await page.route("**/web/api/v1/mcp/actions/*/undo", (route) => {
     expect(route.request().method()).toBe("POST");
     expect(route.request().headers()["x-milestones-csrf"]).toBe("1");
@@ -271,6 +274,7 @@ test("controls and disconnects AI apps from Settings", async ({ page }) => {
   await button(page, "Settings").click();
   await button(page, "Connected AI Apps").click();
   const dialog = page.getByRole("dialog", { name: "Connected AI Apps" });
+  await expect(dialog.getByText("Couldn’t display 1 change on this page.")).toBeVisible();
   await dialog.getByLabel("Let AI Apps Connect").check();
   await dialog.getByLabel("Projects").selectOption("chosen");
   await expect(dialog.getByRole("button", { name: "Save Access" })).toBeDisabled();
