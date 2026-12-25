@@ -68,13 +68,15 @@ pub fn copied(source: Uuid, input: CopyProjectRequest) -> DomainResult<ProjectCo
     })
 }
 
-pub fn changes(input: PatchProjectRequest) -> DomainResult<ProjectPatch> {
+pub fn changes(mut input: PatchProjectRequest) -> DomainResult<ProjectPatch> {
+    let confirm_sharing = input.confirm_sharing.take().unwrap_or_default();
     if input == PatchProjectRequest::default() {
         return Err(DomainError::validation(
             "Provide at least one field to update.",
         ));
     }
     Ok(ProjectPatch {
+        confirm_sharing,
         goal_id: input.goal_id.map(link).transpose()?,
         title: input.title,
         description: input.description,

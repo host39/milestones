@@ -108,6 +108,8 @@ Turn off **Let AI Apps Connect** and save to pause access while keeping the conn
 
 `tools/list` returns only the tools the connection may use, with a schema for each one. Changes need the `revision` that the client last read, so a client cannot overwrite an edit it has not seen.
 
+`get_goal` and `get_project` show who can open the item and whether anyone has a pending invitation. Comments show the author's display name and whether the author owns the project. Ask the owner before retrying `update_project` or `move_task` with `confirmSharing: true` when a move would give new people access.
+
 ## Tools
 
 | Area | Read | Write | Destructive |

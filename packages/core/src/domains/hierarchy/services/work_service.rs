@@ -329,6 +329,7 @@ impl WorkService {
         source: Uuid,
         target: Uuid,
         edit: Edit,
+        confirm_sharing: bool,
     ) -> DomainResult<WorkHeader> {
         if source == target {
             return Err(
@@ -336,7 +337,9 @@ impl WorkService {
                     .with_field("projectId"),
             );
         }
-        self.work.relocate(source, target, normalized(edit)?).await
+        self.work
+            .relocate(source, target, normalized(edit)?, confirm_sharing)
+            .await
     }
 
     pub async fn list_comments(

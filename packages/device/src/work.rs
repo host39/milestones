@@ -223,7 +223,13 @@ impl Data {
         Ok(())
     }
 
-    fn relocate(&mut self, source: Uuid, target: Uuid, edit: Edit) -> DomainResult<WorkHeader> {
+    fn relocate(
+        &mut self,
+        source: Uuid,
+        target: Uuid,
+        edit: Edit,
+        confirm_sharing: bool,
+    ) -> DomainResult<WorkHeader> {
         let owner = edit.owner;
         self.active_project(owner, source)?;
         self.active_project(owner, target)?;
@@ -235,6 +241,9 @@ impl Data {
         let edit = edit.following(item.record());
         item.relocate(edit)?;
         validate_save(edit, item.record(), "work item")?;
+        if !confirm_sharing {
+            self.confirm_audience(source, Shared::Project(target))?;
+        }
         let moved: BTreeSet<Uuid> = self
             .work
             .values()
@@ -580,8 +589,14 @@ impl WorkRepository for Store {
         self.write(|data| data.save_item(parent, edit, item))
     }
 
-    async fn relocate(&self, source: Uuid, target: Uuid, edit: Edit) -> DomainResult<WorkHeader> {
-        self.write(|data| data.relocate(source, target, edit))
+    async fn relocate(
+        &self,
+        source: Uuid,
+        target: Uuid,
+        edit: Edit,
+        confirm_sharing: bool,
+    ) -> DomainResult<WorkHeader> {
+        self.write(|data| data.relocate(source, target, edit, confirm_sharing))
     }
 
     async fn list_comments(

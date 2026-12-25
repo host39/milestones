@@ -798,3 +798,158 @@ async fn a_selected_mcp_backup_preserves_the_full_export(pool: DbPool) -> Result
     tokio::fs::remove_dir_all(folder).await?;
     Ok(())
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn sharing_a_private_project_or_task_requires_a_confirmed_move(pool: DbPool) {
+    migrate::prepare(&pool, true).await.unwrap();
+    let setup = RandomTokens.issue().0;
+    let auth = tokens(&pool, setup.expose(), true).await;
+    let app = app_with_storage(pool, &auth, None, config());
+    let root = register(&app, "root", Some(setup.expose())).await;
+    let collaborator = register(&app, "collaborator", None).await;
+    let owner = Client {
+        router: &app,
+        token: data(&root, "token"),
+    };
+    let member = Client {
+        router: &app,
+        token: data(&collaborator, "token"),
+    };
+
+    let goal = owner
+        .write(
+            "POST",
+            "/api/v1/goals",
+            None,
+            json!({"title":"Shared goal"}),
+        )
+        .await;
+    assert_eq!(goal.status, StatusCode::CREATED);
+    let goal = data(&goal.body, "id");
+    let destination = owner
+        .write(
+            "POST",
+            "/api/v1/projects",
+            None,
+            json!({"title":"Destination", "goalId":goal}),
+        )
+        .await;
+    assert_eq!(destination.status, StatusCode::CREATED);
+    let target = data(&destination.body, "id");
+    let goal_path = format!("/api/v1/goals/{goal}");
+    crate::sharing::join(&owner, &member, &goal_path, "collaborator", "editor").await;
+
+    let private = project(&owner, "Private project").await;
+    let source = project(&owner, "Private task source").await;
+    let private_path = format!("/api/v1/projects/{private}");
+    assert_eq!(
+        settings(
+            &owner,
+            json!({
+                "enabled": true, "allowDestructive": false, "projectIds": null
+            })
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    let (token, _) = connection(&owner, "Move tasks", true, false, None).await;
+    let task = call(
+        &app,
+        &token,
+        "create_task",
+        json!({"projectId":source,"title":"Private task"}),
+    )
+    .await
+    .unwrap();
+    let task_id = task["id"].as_str().unwrap();
+    let from = format!("/api/v1/projects/{source}/tasks/{task_id}");
+    let to = format!("/api/v1/projects/{target}/tasks/{task_id}");
+
+    for (tool, arguments) in [
+        ("get_goal", json!({"goalId":goal})),
+        ("get_project", json!({"projectId":target})),
+    ] {
+        let info = call(&app, &token, tool, arguments).await.unwrap();
+        assert_eq!(info["sharedWith"][0]["role"], "editor");
+        assert_eq!(
+            info["sharedWith"][0]["name"],
+            collaborator["data"]["user"]["displayName"]
+        );
+    }
+    let move_project = json!({"projectId":private,"revision":1,"goalId":goal});
+    let move_task = json!({"taskId":task_id,"revision":task["revision"],"projectId":target});
+    for (tool, arguments) in [("update_project", &move_project), ("move_task", &move_task)] {
+        let refused = call(&app, &token, tool, arguments.clone())
+            .await
+            .unwrap_err();
+        assert!(refused.contains("Confirm that this move"), "{refused}");
+    }
+    let refused = owner
+        .write(
+            "PATCH",
+            &private_path,
+            Some(crate::resources::FIRST),
+            json!({"goalId":goal}),
+        )
+        .await;
+    assert_eq!(refused.body["code"], "SHARING_CONFIRMATION_REQUIRED");
+    let refused = owner
+        .write(
+            "POST",
+            &format!("{from}/move"),
+            Some(crate::resources::FIRST),
+            json!({"projectId":target}),
+        )
+        .await;
+    assert_eq!(refused.body["code"], "SHARING_CONFIRMATION_REQUIRED");
+    assert_eq!(
+        member.get(&private_path).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(member.get(&to).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(owner.get(&from).await.status, StatusCode::OK);
+
+    let mut move_project = move_project;
+    move_project["confirmSharing"] = json!(true);
+    let moved = call(&app, &token, "update_project", move_project)
+        .await
+        .unwrap();
+    assert_eq!(moved["goalId"], goal);
+    assert_eq!(member.get(&private_path).await.status, StatusCode::OK);
+    let mut move_task = move_task;
+    move_task["confirmSharing"] = json!(true);
+    let moved = call(&app, &token, "move_task", move_task).await.unwrap();
+    assert_eq!(moved["projectId"], target);
+    assert_eq!(member.get(&to).await.status, StatusCode::OK);
+
+    let comment = member
+        .write(
+            "POST",
+            &format!("{to}/comments"),
+            None,
+            json!({"body":"Ready for review"}),
+        )
+        .await;
+    assert_eq!(comment.status, StatusCode::CREATED);
+    let comments = call(&app, &token, "list_comments", json!({"taskId":task_id}))
+        .await
+        .unwrap();
+    assert_eq!(comments["items"][0]["authorIsOwner"], false);
+    assert_eq!(
+        comments["items"][0]["authorName"],
+        collaborator["data"]["user"]["displayName"]
+    );
+    let edited = call(
+        &app,
+        &token,
+        "update_task",
+        json!({
+            "taskId":task_id,"revision":moved["revision"],"title":"Ready"
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(edited["title"], "Ready");
+}

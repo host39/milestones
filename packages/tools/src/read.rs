@@ -1,7 +1,7 @@
 use jiff::tz::Offset;
 use milestones_core::{
     CommentScope, DomainError, FieldType, GoalFilter, PaginationOptions, ProjectFilter,
-    ProjectScope, Role, TaskFilter, ViewFilter, WorkParent,
+    ProjectScope, Role, Shared, TaskFilter, ViewFilter, WorkParent,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -45,6 +45,8 @@ impl Toolbox<'_> {
         )?;
         let mut result = record::project_details(&project);
         result["progress"] = json!({"done": progress.done, "total": progress.total});
+        self.describe_sharing(Shared::Project(id), &mut result)
+            .await?;
         Ok(result)
     }
 
@@ -70,7 +72,38 @@ impl Toolbox<'_> {
         result["projectCounts"] = json!({
             "open": counts.open, "inProgress": counts.in_progress, "completed": counts.completed,
         });
+        self.describe_sharing(Shared::Goal(input.goal_id), &mut result)
+            .await?;
         Ok(result)
+    }
+
+    async fn describe_sharing(
+        &self,
+        target: Shared,
+        result: &mut serde_json::Value,
+    ) -> Result<(), CallError> {
+        let members = self.services.sharing.members(self.owner, target).await?;
+        let accounts: Vec<_> = members
+            .iter()
+            .filter(|member| member.role != Role::Owner && member.invited_as.is_none())
+            .map(|member| member.account)
+            .collect();
+        let names = self.services.people.names(&accounts).await?;
+        let joined: Vec<_> = members
+            .iter()
+            .filter(|member| accounts.contains(&member.account) && member.invited_as.is_none())
+            .map(|member| {
+                json!({
+                    "id": member.account,
+                    "name": names.get(&member.account),
+                    "role": member.role.as_str(),
+                })
+            })
+            .collect();
+        result["sharedWith"] = json!(joined);
+        result["hasPendingInvitations"] =
+            json!(members.iter().any(|member| member.invited_as.is_some()));
+        Ok(())
     }
 
     pub(crate) async fn list_tasks(&self, input: args::ListTasks) -> CallResult {
@@ -255,7 +288,19 @@ impl Toolbox<'_> {
         let page = page(input.limit, input.offset)?;
         let scope = self.comments(input.task_id).await?;
         let found = self.services.work.list_comments(scope, page).await?;
-        let items = found.items.iter().map(record::comment).collect();
+        let accounts: Vec<_> = found.items.iter().map(|comment| comment.author).collect();
+        let names = self.services.people.names(&accounts).await?;
+        let items = found
+            .items
+            .iter()
+            .map(|comment| {
+                record::comment(
+                    comment,
+                    names.get(&comment.author).map(String::as_str),
+                    self.owner,
+                )
+            })
+            .collect();
         Ok(listing(items, page, found.total))
     }
 

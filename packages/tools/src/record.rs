@@ -5,6 +5,7 @@ use milestones_core::{
     TaskComment, WorkHeader, WorkParent,
 };
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::args::{Layout, ProjectState, Status, Urgency};
 
@@ -175,10 +176,12 @@ pub(crate) fn assignment(assignment: &LabelAssignment) -> Value {
     })
 }
 
-pub(crate) fn comment(comment: &TaskComment) -> Value {
+pub(crate) fn comment(comment: &TaskComment, author: Option<&str>, owner: Uuid) -> Value {
     json!({
         "id": comment.id,
         "authorId": comment.author,
+        "authorName": author,
+        "authorIsOwner": comment.author == owner,
         "body": comment.body,
         "createdAt": comment.created_at,
     })

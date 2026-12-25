@@ -51,6 +51,7 @@ test("new projects require a title and start with server-defined state", () => {
 test("project patches preserve omission and allow explicit clears only for nullable fields", () => {
   for (const patch of [
     { goalId: project.id },
+    { goalId: project.id, confirmSharing: true },
     { goalId: null, color: null, start: null, end: null },
     { status: "inProgress", archived: false },
     { readme: "", color: [255, 0, 1] },
@@ -60,6 +61,8 @@ test("project patches preserve omission and allow explicit clears only for nulla
   for (const patch of [
     {},
     { readme: undefined },
+    { confirmSharing: true },
+    { goalId: project.id, confirmSharing: null },
     { readme: null },
     { status: null },
     { archived: null },

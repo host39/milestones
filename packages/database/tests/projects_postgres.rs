@@ -216,13 +216,16 @@ async fn project_writes_require_open_creation_and_matching_parent_and_revision(
     )?;
     right.update(edit, Some(None), fields("Right"), ProjectStatus::Open)?;
     assert_eq!(
-        repo.save(edit, None, &left).await.unwrap_err().code(),
+        repo.save(edit, None, &left, false)
+            .await
+            .unwrap_err()
+            .code(),
         "STALE_REVISION"
     );
     assert_eq!(repo.get(owner, record.id()).await?, Some(project));
     let results = tokio::join!(
-        repo.save(edit, Some(old.id()), &left),
-        repo.save(edit, Some(old.id()), &right)
+        repo.save(edit, Some(old.id()), &left, false),
+        repo.save(edit, Some(old.id()), &right, false)
     );
     let (winner, conflict) = match results {
         (Ok(()), Err(err)) => (left, err),

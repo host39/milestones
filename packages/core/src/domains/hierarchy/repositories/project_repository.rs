@@ -99,5 +99,6 @@ pub trait ProjectRepository: Send + Sync {
         edit: Edit,
         previous_goal_id: Option<Uuid>,
         project: &ProjectHeader,
+        confirm_sharing: bool,
     ) -> DomainResult<()>;
 }

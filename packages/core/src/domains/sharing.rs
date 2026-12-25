@@ -2,6 +2,7 @@
 //! domain decides who else may open them and what they may do.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -176,6 +177,19 @@ pub trait ShareRepository: Send + Sync {
 
     /// `false` when the account has no such open invitation.
     async fn decline(&self, account: Uuid, invitation: Uuid) -> DomainResult<bool>;
+}
+
+pub fn sharing_confirmation_required() -> DomainError {
+    DomainError::business_rule(
+        "Confirm that this move will give other people access.",
+        "SHARING_CONFIRMATION_REQUIRED",
+    )
+}
+
+/// Display names of accounts the request may already see.
+#[async_trait]
+pub trait PersonNames: Send + Sync {
+    async fn names(&self, accounts: &[Uuid]) -> DomainResult<BTreeMap<Uuid, String>>;
 }
 
 pub struct SharingService {

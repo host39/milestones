@@ -104,10 +104,16 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     let backups = attachments
         .clone()
         .map(|storage| crate::storage::backups::Exporter::new(storage, db.clone()));
+    let sharing = Arc::new(SharingService::new(Arc::new(PgShareRepository::new(
+        db.clone(),
+    ))));
+    let people = People::new(auth.service().clone());
     let mcp = Arc::new(routes::mcp::Mcp::new(
         McpService::new(Arc::new(PgMcpRepository::new(db.clone()))),
         Arc::clone(&encryption),
         milestones_tools::Services {
+            sharing: Arc::clone(&sharing),
+            people: Arc::new(people.clone()),
             projects: Arc::clone(&projects),
             goals: Arc::clone(&goals),
             work: Arc::clone(&work),
@@ -146,12 +152,10 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         goals,
         labels,
         notifications: Arc::new(PgNotificationRepository::new(db.clone())),
-        people: People::new(auth.service().clone()),
+        people,
         projects,
         search,
-        sharing: Arc::new(SharingService::new(Arc::new(PgShareRepository::new(
-            db.clone(),
-        )))),
+        sharing,
         status_updates: Arc::new(StatusUpdateService::new(Arc::new(
             PgStatusUpdateRepository::new(db.clone()),
         ))),

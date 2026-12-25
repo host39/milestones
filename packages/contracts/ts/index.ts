@@ -791,7 +791,8 @@ export const copyProjectRequestSchema = projectFields
 export const patchProjectRequestSchema = projectFields
   .extend(projectState)
   .partial()
-  .refine(hasChanges)
+  .extend({ confirmSharing: z.boolean().optional() })
+  .refine(({ confirmSharing, ...patch }) => hasChanges(patch))
   .refine(orderedDates) satisfies z.ZodType<PatchProjectRequest>;
 
 const taskFields = presentation.pick({ title: true, description: true }).extend({
@@ -915,6 +916,7 @@ export const setAssigneesSchema = z.strictObject({
 
 export const relocateTaskRequestSchema = z.strictObject({
   projectId: z.uuid(),
+  confirmSharing: z.boolean().optional(),
 }) satisfies z.ZodType<RelocateTaskRequest>;
 
 const commentBody = z.string().refine((value) => {

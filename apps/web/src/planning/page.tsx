@@ -865,6 +865,7 @@ function Page({
           key={editingItem.item.id}
           {...editingItem}
           goals={owned(goals)}
+          owner={account.id}
           writeAccess={writeAccess}
           close={() => setEditingItem(undefined)}
           expire={expire}

@@ -15,6 +15,7 @@ use crate::{
 #[derive(Default)]
 pub struct ProjectPatch {
     pub goal_id: Option<Option<Uuid>>,
+    pub confirm_sharing: bool,
     pub title: Option<String>,
     pub description: Option<String>,
     pub icon: Option<String>,
@@ -199,11 +200,14 @@ impl ProjectService {
         let previous = project.goal_id();
         let link = patch.goal_id;
         let status = patch.status.unwrap_or(project.status());
+        let confirm_sharing = patch.confirm_sharing;
         let fields = patch.merge(project.fields())?;
         let goal = self.goal(edit.owner, link.flatten()).await?;
         project.update(edit, link.map(|_| goal.as_ref()), fields, status)?;
         if project.record().revision() != edit.expected_revision {
-            self.projects.save(edit, previous, &project).await?;
+            self.projects
+                .save(edit, previous, &project, confirm_sharing)
+                .await?;
         }
         Ok(project)
     }
@@ -216,7 +220,9 @@ impl ProjectService {
         let mut project = self.get(edit.owner, edit.id).await?;
         let edit = edit.following(project.record());
         project.delete(edit)?;
-        self.projects.save(edit, project.goal_id(), &project).await
+        self.projects
+            .save(edit, project.goal_id(), &project, false)
+            .await
     }
 }
 

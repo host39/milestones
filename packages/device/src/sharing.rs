@@ -46,6 +46,34 @@ impl Data {
         self.access(account, target).map(|(_, role)| role)
     }
 
+    pub fn confirm_audience(&self, source: Uuid, destination: Shared) -> DomainResult<()> {
+        let mut source_people: Vec<_> = self.people_in(Shared::Project(source)).iter().collect();
+        if let Some(goal) = self
+            .projects
+            .get(source)
+            .and_then(|row| row.header.goal_id())
+        {
+            source_people.extend(self.people_in(Shared::Goal(goal)));
+        }
+        let mut destination_people: Vec<_> = self.people_in(destination).iter().collect();
+        if let Shared::Project(project) = destination
+            && let Some(goal) = self
+                .projects
+                .get(project)
+                .and_then(|row| row.header.goal_id())
+        {
+            destination_people.extend(self.people_in(Shared::Goal(goal)));
+        }
+        if destination_people.iter().any(|member| {
+            !source_people
+                .iter()
+                .any(|known| known.account == member.account)
+        }) {
+            return Err(milestones_core::domains::sharing::sharing_confirmation_required());
+        }
+        Ok(())
+    }
+
     pub fn people_in(&self, target: Shared) -> &[Member] {
         self.space_of(target).map_or(&[], |space| &space.members)
     }
