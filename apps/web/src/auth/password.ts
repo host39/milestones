@@ -10,7 +10,7 @@ import {
   opaqueRegisterStartBodySchema,
 } from "@rsauth/contracts";
 import { serverFetch } from "@web/api/browser";
-import { readError } from "@web/api/errors";
+import { ApiError, readError } from "@web/api/errors";
 import { AuthError, enroll, request, sessionBody } from "@web/auth/api";
 import { deviceToken, keepDevice } from "@web/auth/device";
 import { messages } from "@web/auth/messages";
@@ -222,6 +222,7 @@ export type PasswordTransport = {
   server: string;
   start(body: PasswordStart): Promise<unknown>;
   finish(body: PasswordFinish): Promise<void>;
+  updateSlot?(exportKey: string): Promise<void>;
 };
 
 function browserPassword(owner: string): PasswordTransport {
@@ -245,7 +246,7 @@ export async function changePassword(
   username: string,
   current: string,
   password: string,
-  transport = browserPassword(owner)
+  transport: PasswordTransport = browserPassword(owner)
 ) {
   const old = openWorker();
   const replacement = openWorker();
@@ -275,6 +276,18 @@ export async function changePassword(
         registrationRecord,
       })
     );
+    const key = replacement.exportKey();
+    if (key && transport.updateSlot) {
+      try {
+        await transport.updateSlot(key);
+      } catch {
+        throw new ApiError(
+          "Password changed. Your phone couldn’t update its password unlock method.",
+          409,
+          "PASSWORD_SLOT_REFRESH_FAILED"
+        );
+      }
+    }
     discardExportKey();
   } finally {
     old.close();
