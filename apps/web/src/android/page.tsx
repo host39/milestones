@@ -140,7 +140,7 @@ export default function Android() {
   const version = useRef(0);
   const navigate = useNavigate();
 
-  const locked = account && ["locked", "off"].includes(account.encryption.state);
+  const locked = account && account.encryption.state !== "unlocked";
 
   const opened = account && accountKey(account);
   const lastOpened = useRef<string | undefined>(undefined);
