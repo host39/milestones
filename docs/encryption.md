@@ -2,8 +2,6 @@
 
 An account can choose that the server stores nothing it can read. It is off by default and covers the whole account. The operator offers it with [`AUTH_VAULT`](./env.md). [ADR-006](./adr/006-end-to-end-encryption.md) explains the design.
 
-Encrypted comments retain the author’s account ID after the person leaves. The server resolves a name only while the two accounts share a space. A comment can still be read when its author’s name is unavailable.
-
 ## Turn It On
 
 1. Sign in, open **Settings**, then **Encryption**. Creating a key needs a recent sign-in.
@@ -36,6 +34,8 @@ Both people need encryption. The app shows a code for the other person’s key. 
 - The app shows viewers only the labels used on the project’s tasks and subtasks. A member with a modified device can still read every shared label that the owner’s device copies to the encrypted project.
 - You are told about assignments, mentions and comments like in other projects, once the app is open and unlocked. Turning encryption on starts with all of them on.
 - Viewers and editors are limited by the server. It cannot see what an editor writes, so someone with a changed app could rename the project or write in another member’s name.
+
+Encrypted comments retain the author’s account ID after the person leaves. The server resolves a name only while the two accounts share a space. A comment can still be read when its author’s name is unavailable.
 
 ## Back Up and Restore
 
