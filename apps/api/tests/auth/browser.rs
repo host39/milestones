@@ -331,30 +331,37 @@ async fn password_and_vault_creation_share_the_account_lock(pool: DbPool, device
     );
     assert_eq!(login(&router, new).await.status, StatusCode::OK);
 
-    // A real provider vault that precedes the second password finish also blocks it.
-    let next = submit(
+    assert_vault_blocks_password_finish(
         &router,
         password([PASSWORD_START, DEVICE_START]),
-        password_start(),
+        password([PASSWORD_FINISH, DEVICE_FINISH]),
+        native(),
+        new,
     )
     .await;
+}
+
+async fn assert_vault_blocks_password_finish(
+    router: &Router,
+    start: Builder,
+    finish: Builder,
+    vault: Builder,
+    new: &str,
+) {
+    // A real provider vault that precedes the second password finish also blocks it.
+    let next = submit(router, start, password_start()).await;
     assert_eq!(next.status, StatusCode::OK, "{}", next.body);
     let (keys, slots) = crate::device::new_vault();
     let vault = submit(
-        &router,
-        native(),
+        router,
+        vault,
         json!(keys.create(slots, 1).expect("vault header")),
     )
     .await;
     assert_eq!(vault.status, StatusCode::CREATED, "{}", vault.body);
-    let denied = submit(
-        &router,
-        password([PASSWORD_FINISH, DEVICE_FINISH]),
-        password_finish(&next, new, PASSWORD),
-    )
-    .await;
+    let denied = submit(router, finish, password_finish(&next, new, PASSWORD)).await;
     assert_eq!(denied.body["code"], "PASSWORD_VAULT_PRESENT");
-    assert_eq!(login(&router, new).await.status, StatusCode::OK);
+    assert_eq!(login(router, new).await.status, StatusCode::OK);
 }
 
 async fn assert_account_change_contention(
