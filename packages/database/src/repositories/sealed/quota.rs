@@ -2,7 +2,6 @@
 //! have simultaneous editors in different spaces, so a space lock alone is
 //! insufficient. Acquire owner rows in a stable order before measuring.
 
-use milestones_core::domains::sealed::SealedChange;
 use milestones_core::{DomainError, DomainResult};
 use sqlx::{Postgres, Transaction};
 
@@ -31,15 +30,6 @@ fn exceeded() -> DomainError {
         "This change would exceed the account’s encrypted record storage limit.",
         "SEALED_QUOTA_EXCEEDED",
     )
-}
-
-pub(super) fn conversion(records: &[SealedChange], mut remaining: u64) -> DomainResult<()> {
-    for SealedChange { content, .. } in records {
-        remaining = remaining
-            .checked_sub((content.kid.len() + content.data.len()) as u64)
-            .ok_or_else(exceeded)?;
-    }
-    Ok(())
 }
 
 pub(super) async fn changes(

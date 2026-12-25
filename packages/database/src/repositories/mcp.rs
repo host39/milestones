@@ -4,14 +4,17 @@ use milestones_core::domains::mcp::{
     McpAction, McpGrant, McpOutcome, McpRepository, McpSettings, McpUndo,
 };
 use milestones_core::{DomainError, DomainResult, PaginatedResult, PaginationOptions};
-use sqlx::types::{Json, JsonValue};
+use rsauth::{SealedField, Sealer};
+use sqlx::types::JsonValue;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::owner::OwnerWrite;
 
 #[derive(Clone)]
-pub struct PgMcpRepository(PgPool);
+pub struct PgMcpRepository(PgPool, Sealer);
+
+pub const MCP_UNDO_FIELD: SealedField = SealedField::new("mcp-undo", "public.mcp_actions", "undo");
 
 #[derive(sqlx::FromRow)]
 struct SettingsRow {
@@ -88,8 +91,8 @@ impl TryFrom<ActionRow> for McpAction {
 }
 
 impl PgMcpRepository {
-    pub fn new(pool: PgPool) -> Self {
-        Self(pool)
+    pub fn new(pool: PgPool, sealer: Sealer) -> Self {
+        Self(pool, sealer)
     }
 
     /// Bound each run so retention cannot monopolize the installation's write load.
@@ -322,23 +325,27 @@ impl McpRepository for PgMcpRepository {
         undo: Option<JsonValue>,
     ) -> DomainResult<()> {
         let failed = |error| DomainError::internal("database.mcp.action.finish.failed", error);
-        // The lock keeps the account from becoming encrypted in between.
-        let mut tx = self.0.begin_write(owner).await?;
+        let undo = undo
+            .map(|value| serde_json::to_vec(&value))
+            .transpose()
+            .map_err(|error| DomainError::internal("database.mcp.undo.encode.failed", error))?
+            .map(|value| {
+                self.1
+                    .seal(&MCP_UNDO_FIELD.at(rsauth::UserId::from(owner), id), &value)
+            });
         sqlx::query(
-            "UPDATE mcp_actions SET outcome = $3, record_id = COALESCE($4, record_id),
-                 undo = CASE WHEN NOT EXISTS (SELECT FROM sealed_accounts WHERE owner_id = $1)
-                     THEN $5::jsonb END
+            "UPDATE mcp_actions SET outcome = $3, record_id = COALESCE($4, record_id), undo = $5
              WHERE owner_id = $1 AND id = $2",
         )
         .bind(owner)
         .bind(id)
         .bind(outcome.as_str())
         .bind(record)
-        .bind(undo.map(Json))
-        .execute(&mut *tx)
+        .bind(undo)
+        .execute(&self.0)
         .await
         .map_err(failed)?;
-        tx.commit().await.map_err(failed)
+        Ok(())
     }
 
     async fn claim_undo(
@@ -347,7 +354,9 @@ impl McpRepository for PgMcpRepository {
         id: Uuid,
         token: Option<Uuid>,
     ) -> DomainResult<Option<McpUndo>> {
-        let row = sqlx::query_as::<_, (Option<Uuid>, Json<JsonValue>)>(
+        let error = |error| DomainError::internal("database.mcp.undo.claim.failed", error);
+        let mut tx = self.0.begin().await.map_err(error)?;
+        let row = sqlx::query_as::<_, (Option<Uuid>, Vec<u8>)>(
             "UPDATE mcp_actions SET undone_at = now()
              WHERE owner_id = $1 AND id = $2 AND ($3::uuid IS NULL OR token_id = $3)
                AND undo IS NOT NULL AND undone_at IS NULL
@@ -356,10 +365,25 @@ impl McpRepository for PgMcpRepository {
         .bind(owner)
         .bind(id)
         .bind(token)
-        .fetch_optional(&self.0)
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(|error| DomainError::internal("database.mcp.undo.claim.failed", error))?;
-        Ok(row.map(|(record_id, Json(steps))| McpUndo { record_id, steps }))
+        .map_err(error)?;
+        let undo = row
+            .map(|(record_id, sealed)| -> DomainResult<_> {
+                let plain = self
+                    .1
+                    .open(&MCP_UNDO_FIELD.at(rsauth::UserId::from(owner), id), &sealed)
+                    .map_err(|error| {
+                        DomainError::internal("database.mcp.undo.open.failed", error)
+                    })?;
+                let steps = serde_json::from_slice(&plain).map_err(|error| {
+                    DomainError::internal("database.mcp.undo.decode.failed", error)
+                })?;
+                Ok(McpUndo { record_id, steps })
+            })
+            .transpose()?;
+        tx.commit().await.map_err(error)?;
+        Ok(undo)
     }
 
     async fn release_undo(&self, owner: Uuid, id: Uuid) -> DomainResult<()> {

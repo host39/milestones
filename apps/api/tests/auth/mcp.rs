@@ -217,6 +217,10 @@ pub(crate) async fn call(
 pub(crate) async fn tokens(pool: &DbPool, setup: &str, enabled: bool) -> RsAuth {
     let encryption_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url(crate::SERVER)
         .setup_token(setup)
         .opaque_setup(generate_setup())
@@ -473,7 +477,14 @@ async fn mcp_changes_follow_connection_limits_and_are_recorded(pool: DbPool) {
     let unknown = rpc(&app, Some(token), MCP, unknown, &[]).await;
     assert_eq!(unknown.body["error"]["code"], -32002);
 
-    let logs = PgMcpRepository::new(pool.clone());
+    let logs = PgMcpRepository::new(
+        pool.clone(),
+        rsauth::sealer(
+            &rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test key"),
+            "milestones",
+        ),
+    );
     assert_eq!(logs.purge(1).await.unwrap(), 0);
     sqlx::query("UPDATE mcp_actions SET occurred_at = occurred_at - interval '2 days'")
         .execute(&pool)
@@ -753,7 +764,14 @@ async fn encrypted_accounts_keep_no_undo_content(pool: DbPool) {
     let device = crate::sealed::Device::new(&router, &session).await;
     device.turn_on().await;
     let owner = crate::sharing::account(&session).parse().expect("account");
-    let access = McpService::new(std::sync::Arc::new(PgMcpRepository::new(pool.clone())));
+    let access = McpService::new(std::sync::Arc::new(PgMcpRepository::new(
+        pool.clone(),
+        rsauth::sealer(
+            &rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test key"),
+            "milestones",
+        ),
+    )));
     let id = access
         .start_action(owner, Uuid::now_v7(), "update_task", None)
         .await

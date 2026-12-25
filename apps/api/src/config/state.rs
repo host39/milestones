@@ -11,7 +11,6 @@ use crate::config::AppConfig;
 /// Shared state handed to every handler via `State<AppState>`.
 #[derive(Clone)]
 pub struct AppState {
-    pub(crate) backups: Option<crate::storage::backups::Exporter>,
     pub audit: PgAuditRepository,
     pub attachments: Option<Arc<crate::LocalAttachments>>,
     pub config: Arc<AppConfig>,

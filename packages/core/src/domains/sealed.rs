@@ -404,11 +404,10 @@ pub trait SealedRepository: Send + Sync {
     /// Only a private upload before first enable has no observed account.
     async fn add_file(
         &self,
-        caller: Option<ObservedAccount>,
+        caller: ObservedAccount,
         space: Uuid,
         id: Uuid,
         file: SealedFile,
-        plain: bool,
     ) -> DomainResult<()>;
 
     /// A file that a record in one of the account's spaces names.
@@ -798,15 +797,12 @@ impl SealedService {
 
     pub async fn add_file(
         &self,
-        caller: Option<ObservedAccount>,
+        caller: ObservedAccount,
         space: Uuid,
         id: Uuid,
         file: SealedFile,
-        plain: bool,
     ) -> DomainResult<()> {
-        self.repository
-            .add_file(caller, space, id, file, plain)
-            .await
+        self.repository.add_file(caller, space, id, file).await
     }
 
     pub async fn file(&self, account: Uuid, id: Uuid) -> DomainResult<SealedFile> {

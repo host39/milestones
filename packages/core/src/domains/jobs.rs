@@ -5,7 +5,7 @@ pub enum Job {
     PurgeAudit,
     GenerateIterations,
     CaptureProjectProgress,
-    ExportBackup,
+    VaultCleanup,
 }
 
 impl Job {
@@ -15,7 +15,7 @@ impl Job {
             Self::PurgeAudit => "audit.purge",
             Self::CaptureProjectProgress => "projects.capture-progress",
             Self::GenerateIterations => "iterations.generate",
-            Self::ExportBackup => "backup.export",
+            Self::VaultCleanup => "vault.cleanup",
         }
     }
 
@@ -23,7 +23,7 @@ impl Job {
         match self {
             Self::PurgeAuth | Self::PurgeAudit | Self::CaptureProjectProgress => 3600,
             Self::GenerateIterations => 60,
-            Self::ExportBackup => 15,
+            Self::VaultCleanup => 15,
         }
     }
 }

@@ -93,7 +93,7 @@ impl ApiContext {
     pub fn start_jobs(&self) -> Runner {
         Runner::start(
             self.db.clone(),
-            self.auth.service().clone(),
+            &self.auth,
             self.attachments.clone(),
             self.config.audit_retention_days,
             self.stream_shutdown.subscribe(),
@@ -115,6 +115,31 @@ impl ApiContext {
     /// Releases resources. Call once the server has stopped accepting requests.
     pub async fn close(self) {
         self.db.close().await;
+    }
+}
+
+/// Reseal server-readable fields after configuring the new key on every instance.
+pub async fn reseal() -> Result<(), BoxError> {
+    use milestones_database::repositories::MCP_UNDO_FIELD;
+    use rsauth::SealedColumn;
+
+    let env = Env::load();
+    let config = AppConfig::parse(&env)?;
+    let auth = auth_config(&env)?;
+    let encryption = auth.encryption().ok_or("api.auth.encryption-key.missing")?;
+    milestones_logger::init(LoggerOptions {
+        environment: config.environment,
+        level: config.log_level,
+    })?;
+    let db = milestones_database::create_pool(&config.db);
+    migrate::prepare(&db, false).await?;
+    let fields = [SealedColumn::of_account(MCP_UNDO_FIELD, "id", "owner_id")];
+    let report = rsauth::reseal(&db, &rsauth::sealer(encryption, "milestones"), &fields).await;
+    db.close().await;
+    if report?.finished() {
+        Ok(())
+    } else {
+        Err("api.reseal.remaining".into())
     }
 }
 

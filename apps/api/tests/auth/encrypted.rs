@@ -324,7 +324,14 @@ async fn an_account_is_encrypted_used_and_decrypted_again(pool: DbPool) {
     };
     let content = fill(&client).await;
     let before = answers(&client, &content).await;
-    let access = PgMcpRepository::new(pool.clone());
+    let access = PgMcpRepository::new(
+        pool.clone(),
+        rsauth::sealer(
+            &rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test key"),
+            "milestones",
+        ),
+    );
     let access = McpService::new(Arc::new(access));
     let owner = me(&user).id;
     let change = access.start_action(owner, owner, "update_task", None).await;

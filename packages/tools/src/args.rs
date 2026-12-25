@@ -367,13 +367,6 @@ arguments! {
         filter: Option<String>,
     }
 
-    CreateBackup {
-        /// Every project in this connection's access when omitted.
-        project_ids: Option<Vec<Uuid>>,
-        /// Defaults to true.
-        include_attachments: Option<bool>,
-    }
-
     Target { task_id: Uuid, revision: i64 }
 
     UpdateTasks {

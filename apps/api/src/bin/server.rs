@@ -31,7 +31,11 @@ async fn main() -> Result<ExitCode, BoxError> {
             healthcheck()?;
             Ok(ExitCode::SUCCESS)
         }
-        _ => Err("usage: server [setup|migrate|healthcheck]".into()),
+        (Some(command), None) if command == "reseal" => {
+            milestones_api::helpers::bootstrap::reseal().await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err("usage: server [setup|migrate|reseal|healthcheck]".into()),
     }
 }
 

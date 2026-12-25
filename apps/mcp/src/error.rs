@@ -13,10 +13,6 @@ pub enum Error {
     )]
     Locked,
     #[error(
-        "The server says that this account is no longer encrypted, so nothing was read or sent. If you turned encryption off, run `milestones-mcp login --encryption-off` in a terminal."
-    )]
-    NotEncrypted,
-    #[error(
         "The server sent older keys than this computer has seen, so nothing was read or sent. If its administrator says that a backup was restored, run `milestones-mcp unlock --server-restored` in a terminal."
     )]
     Older,

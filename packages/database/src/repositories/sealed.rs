@@ -16,10 +16,10 @@ use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::reserved;
 use crate::repositories::sharing::reserve_invitation;
 
-mod convert;
+mod cleanup;
 mod quota;
 
-pub use convert::{Conversion, PgConversionRepository, SealedInput, Tables};
+pub use cleanup::PgVaultCleanup;
 
 pub(super) const IS_ENCRYPTED: &str =
     "SELECT EXISTS (SELECT FROM sealed_accounts WHERE owner_id = $1)";
@@ -86,7 +86,7 @@ const UNKNOWN_FILE: &str = concat!(
     "SELECT EXISTS (SELECT FROM ",
     changes!(),
     " JOIN sealed_spaces s ON s.id = c.space_id
-     LEFT JOIN sealed_files f ON f.id = c.file_id AND f.owner_id = s.owner_id AND NOT f.plain
+     LEFT JOIN sealed_files f ON f.id = c.file_id AND f.owner_id = s.owner_id
      WHERE c.file_id IS NOT NULL AND f.id IS NULL)"
 );
 
@@ -157,11 +157,10 @@ const DECLINE: &str = "DELETE FROM sealed_members m USING sealed_spaces s
 
 const STORED: &str = "SELECT (COALESCE(SUM(byte_size), 0) +
         COALESCE((SELECT SUM(byte_size) FROM attachment_uploads
-            WHERE owner_id=$1 AND purpose=CASE WHEN $2 THEN 'plain' ELSE 'sealed' END), 0))::bigint
-     FROM sealed_files WHERE owner_id = $1 AND plain = $2";
+            WHERE owner_id=$1 AND purpose='sealed'), 0))::bigint
+     FROM sealed_files WHERE owner_id = $1";
 
-const ADD_FILE: &str =
-    "INSERT INTO sealed_files (id, owner_id, byte_size, plain) VALUES ($1, $2, $3, $4)";
+const ADD_FILE: &str = "INSERT INTO sealed_files (id, owner_id, byte_size) VALUES ($1, $2, $3)";
 
 const FILE: &str = "SELECT f.owner_id, f.byte_size FROM sealed_files f WHERE f.id = $2 AND EXISTS (
        SELECT FROM sealed_records r JOIN sealed_access a ON a.space_id = r.space_id
@@ -173,11 +172,9 @@ const BACKUP_COLLISIONS: &str = "SELECT id FROM record_reservations
 const LOCK_BACKUP_IDENTITIES: &str = "SELECT id FROM record_reservations
     WHERE (owner_id <> $1 AND id = ANY($2)) OR id = ANY($3) ORDER BY id FOR SHARE";
 
-const RETIRE_FILES: &str = "WITH unused AS (
-       DELETE FROM sealed_files f WHERE f.created_at < now() - interval '1 day'
-         AND NOT EXISTS (SELECT FROM sealed_records r WHERE r.file_id = f.id)
-       RETURNING f.id, f.owner_id)
-     INSERT INTO retired_attachments (file_id, owner_id) SELECT id, owner_id FROM unused";
+const RETIRE_FILES: &str =
+    "DELETE FROM sealed_files f WHERE f.created_at < now() - interval '1 day'
+    AND NOT EXISTS (SELECT FROM sealed_records r WHERE r.file_id = f.id)";
 
 fn failed(error: sqlx::Error) -> DomainError {
     if reserved(&error) {
@@ -755,50 +752,31 @@ impl SealedRepository for PgSealedRepository {
 
     async fn add_file(
         &self,
-        caller: Option<ObservedAccount>,
+        caller: ObservedAccount,
         space: Uuid,
         id: Uuid,
         file: SealedFile,
-        plain: bool,
     ) -> DomainResult<()> {
-        let mut tx = if let Some(caller) = caller {
-            let mut tx = self.begin_observed(caller, space).await?;
-            let allowed: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM sealed_access
-                 WHERE account_id=$1 AND space_id=$2 AND owner_id=$3 AND role IN ('editor','owner'))",
-            )
-            .bind(caller.id)
-            .bind(space)
-            .bind(file.owner)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(failed)?;
-            if !allowed {
-                return Err(DomainError::forbidden(
-                    "You can no longer upload to this space.",
-                ));
-            }
-            tx
-        } else {
-            // The first conversion stages private files before the space exists.
-            let mut tx = self.pool.begin_write(file.owner).await?;
-            if plain
-                || space != file.owner
-                || sqlx::query_scalar::<_, bool>(IS_ENCRYPTED)
-                    .bind(file.owner)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(failed)?
-            {
-                return Err(history_changed());
-            }
-            tx
-        };
+        let mut tx = self.begin_observed(caller, space).await?;
+        let allowed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM sealed_access
+             WHERE account_id=$1 AND space_id=$2 AND owner_id=$3 AND role IN ('editor','owner'))",
+        )
+        .bind(caller.id)
+        .bind(space)
+        .bind(file.owner)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if !allowed {
+            return Err(DomainError::forbidden(
+                "You can no longer upload to this space.",
+            ));
+        }
         release(&mut tx, file.owner, id).await?;
         if let Some(limit) = self.owner_max_bytes {
             let stored: i64 = sqlx::query_scalar(STORED)
                 .bind(file.owner)
-                .bind(plain)
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(failed)?;
@@ -810,7 +788,6 @@ impl SealedRepository for PgSealedRepository {
             .bind(id)
             .bind(file.owner)
             .bind(file.size)
-            .bind(plain)
             .execute(&mut *tx)
             .await
             .map_err(failed)?;

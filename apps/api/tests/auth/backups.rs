@@ -576,6 +576,10 @@ async fn wait_for_export(
         .ports(Fakes::new().ports())
         .config(
             AuthConfig::builder()
+                .encryption(
+                    rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                        .expect("test encryption key"),
+                )
                 .public_url(crate::SERVER)
                 .opaque_setup(Fakes::SETUP)
                 .setup_token("test-only-setup-token")
@@ -584,7 +588,7 @@ async fn wait_for_export(
         .build()
         .await?;
     let (_stop, shutdown) = tokio::sync::watch::channel(false);
-    let runner = Runner::start(pool, auth.service().clone(), Some(storage), 90, shutdown);
+    let runner = Runner::start(pool, &auth, Some(storage), 90, shutdown);
     timeout(deadline, async {
         loop {
             let job = owner.get(path).await;

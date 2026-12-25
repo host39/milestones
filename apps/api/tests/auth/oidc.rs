@@ -29,6 +29,10 @@ fn issuer() -> OidcConfig {
 async fn app() -> (Router, String, Fakes) {
     let setup = RandomTokens.issue().0;
     let config = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url(SITE)
         .setup_token(setup.expose())
         .opaque_setup(Fakes::SETUP)
@@ -165,6 +169,10 @@ async fn postgres_shares_subject_and_single_use_exchange_across_replicas(pool: D
     let setup = RandomTokens.issue().0;
     let key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url(SITE)
         .setup_token(setup.expose())
         .opaque_setup(generate_setup())

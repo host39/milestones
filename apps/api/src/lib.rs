@@ -59,6 +59,15 @@ pub struct AppDependencies {
     pub attachments: Option<Arc<LocalAttachments>>,
 }
 
+pub(crate) fn operator_sealer(auth: &RsAuth) -> rsauth::Sealer {
+    rsauth::sealer(
+        auth.config()
+            .encryption()
+            .expect("Milestones requires a server encryption key"),
+        "milestones",
+    )
+}
+
 pub fn create_app(dependencies: AppDependencies) -> Router {
     let AppDependencies {
         stream_shutdown,
@@ -78,18 +87,17 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         config.attachment_owner_max_bytes,
         config.sealed_owner_max_bytes,
     ));
-    let backups = attachments
-        .clone()
-        .map(|storage| crate::storage::backups::Exporter::new(storage, db.clone()));
     let mcp = Arc::new(routes::mcp::Mcp::new(
-        McpService::new(Arc::new(PgMcpRepository::new(db.clone()))),
+        McpService::new(Arc::new(PgMcpRepository::new(
+            db.clone(),
+            operator_sealer(&auth),
+        ))),
         Arc::clone(&encryption),
-        tools(&config, &planning, attachments.as_ref(), backups.clone()),
+        tools(&config, &planning, attachments.as_ref()),
         &auth,
     ));
     let state = AppState {
         encryption: Arc::clone(&encryption),
-        backups,
         attachments,
         audit: PgAuditRepository::new(db.clone()),
         jobs: PgJobRepository::new(db.clone()),
@@ -227,7 +235,6 @@ fn tools(
     config: &AppConfig,
     planning: &Planning,
     attachments: Option<&Arc<LocalAttachments>>,
-    backups: Option<crate::storage::backups::Exporter>,
 ) -> milestones_tools::Services {
     milestones_tools::Services {
         sharing: Arc::clone(&planning.sharing),
@@ -253,7 +260,6 @@ fn tools(
             }) as Arc<dyn milestones_tools::Files>
         }),
         taskies: Arc::clone(&planning.taskies),
-        backups: backups.map(|exporter| Arc::new(exporter) as Arc<dyn milestones_tools::Backups>),
     }
 }
 
