@@ -127,6 +127,17 @@ impl Held {
         self.records.values().any(|kept| !kept.removed)
     }
 
+    /// A shared space has one goal or project: its target.
+    fn may_hold(&self, (kind, id): &RecordKey) -> bool {
+        let target = self.info.target.map(shared);
+        let expected = match *kind {
+            "goal" => Shared::Goal(*id),
+            "project" | "progress" => Shared::Project(*id),
+            _ => return true,
+        };
+        target.is_none_or(|target| target == expected)
+    }
+
     /// Whether somebody else has the key.
     fn is_open_to_others(&self) -> bool {
         let group = self.group.as_ref();

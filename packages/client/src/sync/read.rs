@@ -294,6 +294,7 @@ impl State {
                 return Err(Fault::Answer("invalid record version".to_owned()));
             }
             let key = (kind.as_str(), record.id);
+            let is_planted = !held.may_hold(&key);
             if let Some(found) = &mut held.again {
                 found.insert(key);
             }
@@ -314,9 +315,13 @@ impl State {
                 version: record.version,
                 kid: record.content.kid.clone(),
                 removed: record.removed,
-                usable: content.is_ok(),
+                usable: content.is_ok() && !is_planted,
             };
             held.records.insert(key, kept);
+            if is_planted {
+                tracing::warn!(kind = key.0, record_id = %key.1, "client.record.planted");
+                continue;
+            }
             match content {
                 Ok(content) => self.unapplied.push(Opened {
                     space,

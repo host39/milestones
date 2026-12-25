@@ -9,6 +9,8 @@ mod bridge;
 mod editor;
 #[path = "encrypted/lies.rs"]
 mod lies;
+#[path = "encrypted/planted.rs"]
+mod planted;
 #[path = "encrypted/privacy.rs"]
 mod privacy;
 #[path = "encrypted/recovery.rs"]
