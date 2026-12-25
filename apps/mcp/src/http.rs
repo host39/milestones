@@ -14,6 +14,7 @@ use milestones_client::{Call, Payload, Reply, Server};
 use rustls::{ClientConfig, RootCertStore};
 use serde_json::Value;
 use url::{Host, Url};
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::{Error, Result};
@@ -97,6 +98,23 @@ impl Http {
         Err(Error::Refused(message.unwrap_or_else(|| {
             format!("The server answered with status {status}.")
         })))
+    }
+
+    pub async fn disconnect(&self, token: Uuid) -> Result<()> {
+        let call = Call {
+            method: "DELETE".to_owned(),
+            path: format!("/api/v1/mcp/connections/{token}"),
+            headers: Vec::new(),
+            payload: Payload::Empty,
+        };
+        let reply = self.send(call).await.ok_or(Error::Offline)?;
+        match reply.status {
+            204 | 404 => Ok(()),
+            401 => Err(Error::Expired),
+            status => Err(Error::refused(format!(
+                "The server answered with status {status}."
+            ))),
+        }
     }
 
     async fn exchange(&self, call: Call) -> std::result::Result<Reply, String> {

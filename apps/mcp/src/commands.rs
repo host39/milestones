@@ -171,6 +171,7 @@ impl<T: Terminal> Commands<T> {
     }
 
     async fn login(&mut self, options: Options) -> Result<()> {
+        let _login = self.location.lock_login()?;
         let known = self.location.load()?;
         let server = match (options.server.clone(), &known) {
             (Some(server), _) => server,
@@ -202,6 +203,8 @@ impl<T: Terminal> Commands<T> {
             seen: known.as_ref().and_then(|known| known.seen.clone()),
             account: Some(signed.account.clone()),
             token: None,
+            access_token_id: None,
+            retire_access_tokens: Vec::new(),
             keys: None,
             access: options.access.clone(),
         };
@@ -212,9 +215,19 @@ impl<T: Terminal> Commands<T> {
             profile.token = Some(signed.token.to_string());
             // From here on this computer knows that the account is encrypted, also when it is not
             // unlocked.
-            self.location.save(&profile)?;
-            self.open_vault(&http, &mut profile, Some(&signed), &options)
-                .await?;
+            let keep_previous = known
+                .as_ref()
+                .is_some_and(|known| known.token.is_some() && known.keys.is_some());
+            if !keep_previous {
+                self.location.save(&profile)?;
+            }
+            let opened = self
+                .open_vault(&http, &mut profile, Some(&signed), &options)
+                .await;
+            if keep_previous && opened.is_err() {
+                self.end_login_session(&http).await;
+            }
+            opened?;
         } else {
             if profile.encrypted {
                 if !options.encryption_off {
@@ -229,7 +242,11 @@ impl<T: Terminal> Commands<T> {
                 profile.encrypted = false;
                 profile.seen = None;
             }
-            self.connect_plain(&http, &mut profile).await?;
+            let connected = self
+                .connect_plain(&http, &mut profile, known.as_ref())
+                .await;
+            self.end_login_session(&http).await;
+            connected?;
         }
         self.terminal
             .say("Signed in. Add this to your AI client:\n");
@@ -239,7 +256,12 @@ impl<T: Terminal> Commands<T> {
     }
 
     /// The server runs the tools and enforces the access, so all that is needed is a token.
-    async fn connect_plain(&mut self, http: &Http, profile: &mut Profile) -> Result<()> {
+    async fn connect_plain(
+        &mut self,
+        http: &Http,
+        profile: &mut Profile,
+        known: Option<&Profile>,
+    ) -> Result<()> {
         let access = &profile.access;
         let request = json!({
             "name": "Local AI apps (MCP)",
@@ -250,12 +272,82 @@ impl<T: Terminal> Commands<T> {
         let (_, issued) = http
             .json("POST", "/api/v1/mcp/connections", &request)
             .await?;
-        let token = issued["data"]["token"].as_str().ok_or(Error::Answer)?;
-        profile.token = Some(token.to_owned());
-        self.location.save(profile)?;
-        // The token is enough from now on.
-        http.json("POST", "/api/auth/logout", &Value::Null).await?;
+        let id = issued["data"]["accessToken"]["id"]
+            .as_str()
+            .and_then(|id| Uuid::try_parse(id).ok())
+            .ok_or(Error::Answer)?;
+        profile.token = issued["data"]["token"].as_str().map(str::to_owned);
+        profile.access_token_id = Some(id);
+        let previous = known.filter(|known| {
+            known.server == profile.server
+                && !known.encrypted
+                && known.account.as_ref().map(|account| account.id)
+                    == profile.account.as_ref().map(|account| account.id)
+        });
+        if let Some(previous) = previous {
+            profile.retire_access_tokens = previous.retire_access_tokens.clone();
+            profile
+                .retire_access_tokens
+                .extend(previous.access_token_id);
+        }
+        let save = self.location.load().and_then(|current| {
+            if profile.token.is_none() {
+                return Err(Error::Answer);
+            }
+            if current.as_ref() != known {
+                return Err(Error::refused(
+                    "This profile changed during login. Start again.",
+                ));
+            }
+            self.location.save(profile)
+        });
+        if let Err(error) = save {
+            if let Err(cleanup) = http.disconnect(id).await {
+                tracing::warn!(error = %cleanup, "mcp.login.replacement_cleanup.failed");
+            }
+            return Err(error);
+        }
+        if previous.is_some_and(|known| known.token.is_some() && known.access_token_id.is_none()) {
+            self.terminal.say("This profile did not record its previous token ID. Use the server’s RSAuth token list to find and revoke it.");
+        }
+        self.retire_previous(http, profile).await;
         Ok(())
+    }
+
+    async fn retire_previous(&mut self, http: &Http, profile: &mut Profile) {
+        if profile.retire_access_tokens.is_empty() {
+            return;
+        }
+        let mut pending = Vec::new();
+        for id in profile.retire_access_tokens.iter().copied() {
+            if let Err(error) = http.disconnect(id).await {
+                tracing::warn!(%error, "mcp.login.previous_token_revoke.failed");
+                pending.push(id);
+            }
+        }
+        if !pending.is_empty() {
+            self.terminal
+                .say("Couldn’t remove an earlier connection. The next sign-in will retry.");
+        }
+        if pending != profile.retire_access_tokens {
+            let mut updated = profile.clone();
+            updated.retire_access_tokens = pending;
+            if let Err(error) = self.location.load().and_then(|current| {
+                if current.as_ref() == Some(&*profile) {
+                    self.location.save(&updated)?;
+                }
+                Ok(())
+            }) {
+                tracing::warn!(%error, "mcp.login.previous_token_save.failed");
+            }
+        }
+    }
+
+    async fn end_login_session(&mut self, http: &Http) {
+        match http.json("POST", "/api/auth/logout", &Value::Null).await {
+            Ok(_) | Err(Error::Expired) => {}
+            Err(error) => tracing::warn!(%error, "mcp.login.session_end.failed"),
+        }
     }
 
     async fn unlock(&mut self, options: Options) -> Result<()> {
@@ -350,10 +442,13 @@ impl<T: Terminal> Commands<T> {
     }
 
     async fn logout(&mut self) -> Result<()> {
+        let _login = self.location.lock_login()?;
         let mut profile = self.profile()?;
         let token = profile.token.take().ok_or(Error::SignedOut)?;
         profile.keys = None;
         profile.account = None;
+        profile.access_token_id = None;
+        profile.retire_access_tokens.clear();
         self.location.save(&profile)?;
         if profile.encrypted {
             let http = Http::new(&profile.server, Some(&token))?;

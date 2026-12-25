@@ -44,6 +44,11 @@ pub struct Profile {
     pub account: Option<Account>,
     /// A session for an encrypted account, and a personal access token for others.
     pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_token_id: Option<Uuid>,
+    /// Superseded IDs which still need a session to revoke them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retire_access_tokens: Vec<Uuid>,
     pub keys: Option<String>,
     pub access: Access,
 }
@@ -86,6 +91,26 @@ impl Location {
 
     fn entry(name: &str) -> Result<keyring::Entry> {
         keyring::Entry::new(SERVICE, name).map_err(|error| Error::Store(error.to_string()))
+    }
+
+    /// Keep a second login or logout from replacing credentials during this login.
+    pub fn lock_login(&self) -> Result<std::fs::File> {
+        let path = match self {
+            Self::SecretStore(name) => folder()?.join(format!("{name}.login.lock")),
+            Self::File(path) => path.with_extension("login.lock"),
+        };
+        if let Some(folder) = path.parent() {
+            private_folder(folder)?;
+        }
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        lock.try_lock()
+            .map_err(|error| Error::refused(format!("Could not lock this profile. {error}")))?;
+        Ok(lock)
     }
 
     pub fn load(&self) -> Result<Option<Profile>> {

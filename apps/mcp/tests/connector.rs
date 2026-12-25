@@ -484,6 +484,8 @@ fn what_a_program_saw_does_not_undo_a_lock() {
         seen: None,
         account: None,
         token: None,
+        access_token_id: None,
+        retire_access_tokens: Vec::new(),
         keys: Some("key".to_owned()),
         access: Access::default(),
     };
@@ -501,4 +503,71 @@ fn what_a_program_saw_does_not_undo_a_lock() {
     location.save_seen(&mut locked, seen).expect("saved");
     assert!(location.load().expect("profile") == Some(locked));
     std::fs::remove_file(file).expect("removed");
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_plain_login_replaces_only_the_previous_token_of_its_profile(pool: DbPool) {
+    let world = World::new(pool).await;
+    world
+        .login("--write", &[PASSWORD])
+        .await
+        .expect("first login");
+    let original = world.location().load().unwrap().unwrap();
+    let first = original.access_token_id.expect("saved token ID");
+    let unrelated = send(
+        &world.http(),
+        "POST",
+        "/api/v1/mcp/connections",
+        json!({
+            "name":"Local AI apps (MCP)", "write":false, "allowDestructive":false, "projectIds":null
+        }),
+    )
+    .await;
+    let unrelated_id = unrelated["data"]["accessToken"]["id"].as_str().unwrap();
+    let status = async |token: &str| {
+        let http = Http::new(&world.url, Some(token)).unwrap();
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
+        http.send(Call {
+            method: "POST".to_owned(),
+            path: "/mcp".to_owned(),
+            headers: vec![(
+                "accept".to_owned(),
+                "application/json, text/event-stream".to_owned(),
+            )],
+            payload: Payload::Json(request.to_string()),
+        })
+        .await
+        .unwrap()
+        .status
+    };
+    assert_eq!(status(original.token.as_deref().unwrap()).await, 200);
+    let nonexistent = format!("--project {}", Uuid::now_v7());
+    world
+        .login(&nonexistent, &[PASSWORD])
+        .await
+        .expect_err("issuance for an unknown project fails");
+    let still_original = world.location().load().unwrap().unwrap();
+    assert_eq!(still_original.access_token_id, Some(first));
+    assert_eq!(status(still_original.token.as_deref().unwrap()).await, 200);
+
+    world
+        .login("", &[PASSWORD])
+        .await
+        .expect("replacement login");
+    let replacement = world.location().load().unwrap().unwrap();
+    let second = replacement.access_token_id.expect("replacement ID");
+    assert_ne!(first, second);
+    assert!(replacement.retire_access_tokens.is_empty());
+    assert_eq!(status(original.token.as_deref().unwrap()).await, 401);
+    assert_eq!(status(replacement.token.as_deref().unwrap()).await, 200);
+    assert_eq!(
+        status(unrelated["data"]["token"].as_str().unwrap()).await,
+        200
+    );
+    let tokens = send(&world.http(), "GET", "/api/v1/mcp/connections", Value::Null).await;
+    assert_eq!(tokens["total"], 2);
+    let ids = tokens["items"].as_array().unwrap();
+    assert!(ids.iter().any(|token| token["id"] == unrelated_id));
+    assert!(ids.iter().any(|token| token["id"] == second.to_string()));
 }

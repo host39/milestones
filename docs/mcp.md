@@ -77,9 +77,11 @@ Without `--write`, clients can only read. `--destructive` adds the tools that de
 | | Without encryption | Encrypted |
 | --- | --- | --- |
 | Where the tools run | On the server. The program creates its own connection and passes messages on | On your computer |
-| Change the access later | Create a connection with the new limits and disconnect the old one in Connected AI Apps | `milestones-mcp access`, with the same options |
+| Change the access later | Run `milestones-mcp login` again with the new limits | `milestones-mcp access`, with the same options |
 | Changes and undo | In Connected AI Apps and the API, as below | `milestones-mcp changes` and `milestones-mcp undo CHANGE-ID` |
 | Disconnect | In Connected AI Apps | `milestones-mcp logout`, or `lock` to forget only the key |
+
+Signing in again to the same unencrypted account from the same profile retires that profile’s previous token once the replacement has been saved. A failed sign-in retains the working token. Older profiles did not record the token ID. If the CLI reports a missing ID, use the server’s RSAuth token list to identify the earlier token and revoke it with `DELETE /api/auth/tokens/{id}`.
 
 **What the tools return goes to your AI client and the company behind it, also from an encrypted account.** The server learns nothing new.
 
