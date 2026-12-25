@@ -113,11 +113,17 @@ Use the proxy’s actual socket address as seen by Milestones. Put the API and p
 
 The [Caddyfile](../deploy/Caddyfile) sends the portal to `authelia:9091` and Milestones to `api:3000`. It copies `Remote-User` and `Remote-Name` from Authelia only for `POST /web/api/auth/forward/session`.
 
-For Traefik or nginx, use the same route order. Strip the identity headers from every incoming request, then set the user and name only from the successful Authelia response on the exchange route. Preserve the request path and `Origin` header. Keep the native API, MCP and OAuth client paths, the Android callback, and the browser live-update stream outside the portal redirect. API and stream requests use Milestones credentials. Android and MCP clients use their own supported sign-in or tokens. The consent page at `/oauth/authorize` stays behind the portal, because a person opens it in the browser.
+When configuring another reverse proxy, use the same route order. Strip the identity headers from every incoming request, then set the user and name only from the successful Authelia response on the exchange route. Preserve the request path and `Origin` header. Keep the native API, MCP and OAuth client paths, the Android callback, and the browser live-update stream outside the portal redirect. API and stream requests use Milestones credentials. Android and MCP clients use their own supported sign-in or tokens. The consent page at `/oauth/authorize` stays behind the portal, because a person opens it in the browser.
 
 After Authelia signs you in, select **Sign In with Reverse Proxy** in Milestones. On first setup, review the displayed account and enter the server’s setup token to create the first administrator. Later new accounts wait for approval by default. RSAuth uses `Remote-User` and optional `Remote-Name`. Apply group restrictions in Authelia, and manage roles and approvals in Milestones. RSAuth does not use `Remote-Email` or `Remote-Groups`. A proxy identity creates its own account, so choose either OIDC or forward auth for the same people when you want a single identity.
 
 Signing out in Milestones revokes its session cookie. Ending the Authelia session alone does not revoke a Milestones session. Disable the account in Milestones when you need to revoke access there.
+
+### Use an Existing Traefik Deployment
+
+Load the [Traefik file-provider example](../deploy/traefik.authelia.yml) as dynamic configuration. The example uses Traefik 3.8. Replace both hostnames, point each service at its private upstream, and provide certificates for the two HTTPS origins on the `websecure` entrypoint. Keep `forwardedHeaders.insecure` disabled on the public entrypoint. When another trusted proxy is in front of Traefik, set `forwardedHeaders.trustedIPs` to that proxy’s addresses. Traefik sanitizes forwarded headers at the entrypoint before the ForwardAuth middleware uses them. [Traefik ForwardAuth](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/forwardauth/) and [Authelia’s Traefik guide](https://www.authelia.com/integration/proxies/traefik/) describe these settings.
+
+For browser and Android sign-in with OIDC only, use the [OIDC settings](#browser-sign-in-with-authelia), remove the `milestones-exchange` router, and remove `authelia-browser` from the browser router’s middleware list. Keep `strip-identity` on all routes.
 
 ### Run Caddy and Authelia With Compose
 
