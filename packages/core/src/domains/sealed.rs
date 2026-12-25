@@ -125,13 +125,17 @@ impl RecordKind {
             | Self::Comment
             | Self::StatusUpdate
             | Self::Activity => true,
-            // Progress moves the revision of the project.
-            Self::Goal | Self::Project => change == Action::Update,
+            // Task progress advances the project revision and leaves the goal unchanged.
+            Self::Project => change == Action::Update,
             // Deleting a task deletes its dependencies.
             Self::Dependency => change == Action::Delete,
-            Self::Field | Self::View | Self::Label | Self::Chat | Self::Inbox | Self::WorkLinks => {
-                false
-            }
+            Self::Goal
+            | Self::Field
+            | Self::View
+            | Self::Label
+            | Self::Chat
+            | Self::Inbox
+            | Self::WorkLinks => false,
         }
     }
 }

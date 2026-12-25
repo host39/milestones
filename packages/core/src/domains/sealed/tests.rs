@@ -49,6 +49,9 @@ fn an_editor_changes_work_but_not_the_project_around_it() {
     assert!(may(RecordKind::Project, 2, Some(sealed())));
     assert!(!may(RecordKind::Project, 1, Some(sealed())));
     assert!(!may(RecordKind::Project, 2, None));
+    for action in [Action::Create, Action::Update, Action::Delete] {
+        assert!(!RecordKind::Goal.editable(action));
+    }
     assert!(may(RecordKind::Dependency, 2, None));
     assert!(!may(RecordKind::Dependency, 1, Some(sealed())));
     for kind in [
