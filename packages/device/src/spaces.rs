@@ -60,9 +60,17 @@ impl Data {
     }
 
     fn home_of_record(&self, id: Uuid) -> Option<Uuid> {
-        self.home_of_work(id)
-            .or_else(|| self.home(Shared::Project(id)))
-            .or_else(|| self.home(Shared::Goal(id)))
+        // Older activity rows have only an ID. Keep their history in place if
+        // that ID has more than one possible home.
+        let mut homes = [
+            self.home_of_work(id),
+            self.home(Shared::Project(id)),
+            self.home(Shared::Goal(id)),
+        ]
+        .into_iter()
+        .flatten();
+        let home = homes.next()?;
+        homes.all(|other| other == home).then_some(home)
     }
 
     fn home_of_work_row(&self, row: &WorkRow) -> Option<Uuid> {
