@@ -226,7 +226,17 @@ async function sealedRecords(page: Page, server: { encrypted: boolean }) {
     const request = route.request();
     const path = new URL(request.url()).pathname.split("/sealed/")[1];
     const owner = { id: account, name: "Casey Chen", username: "casey" };
-    const space = { id: account, owner, target: null, role: "owner", seq, members: [] };
+    const space = {
+      id: account,
+      owner,
+      target: null,
+      role: "owner",
+      seq,
+      history: account,
+      previousHistory: null,
+      restoreSeq: 0,
+      members: [],
+    };
     switch (path) {
       case "plain":
         return route.fulfill({ json: { data: { fingerprint: "empty", records: [] } } });

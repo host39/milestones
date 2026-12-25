@@ -138,7 +138,7 @@ The server decides what a device gets to read, so a device checks each answer th
 | A shared space is for another goal or project | compares it with the records in the space. A space of somebody else that names something private, or something that is in another space, is closed. An own space ends |
 | The account's own space belongs to somebody else | stops |
 | A record under a replaced key, after everything was sealed again | refuses it |
-| Fewer or older records than before | keeps its own newer ones and sends them again. In a space of somebody else it takes the older ones. It says so either way |
+| Fewer or older records than before | compares the space’s history ID and position with the saved copy. When an installation is restored, each space records the previous history ID and the position in the backup, then gets a fresh ID. A device on that previous history may resend missing private work before other edits arrive. When the histories diverge it reads the restored space from the beginning and preserves the older encrypted copy for recovery. The notice asks the person to check the result |
 
 A security review found these cases ([OWASP severity](https://owasp.org/www-community/OWASP_Risk_Rating_Methodology) assumes that somebody controls the server):
 

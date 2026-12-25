@@ -387,6 +387,96 @@ async fn restore(pool: &DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_missing_file_keeps_its_local_record_without_blocking_other_work(pool: DbPool) {
+    let (_folder, files) = storage(&pool).await;
+    let (router, user, _) = sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
+    let wire = line(&router, &user, false);
+    let (engine, keys) = start(&wire, &user).await;
+    let account = me(&user).id;
+    back_up(&pool).await;
+    let (project, tasks) = project(&engine, "Beds", "Plant").await;
+    let work = get(&engine, &tasks).await;
+    let task = work["items"][0]["id"].as_str().expect("task");
+    let list = format!("{tasks}/{task}/attachments");
+    let mut ids = Vec::new();
+    for name in ["lost.txt", "safe.txt"] {
+        let reply = engine
+            .upload(&list, name, "text/plain", name.as_bytes())
+            .await;
+        assert_eq!(reply.status, 201);
+        let item: Value = serde_json::from_slice(&reply.body).expect("attachment");
+        ids.push(data(&item, "id").parse::<Uuid>().expect("ID"));
+    }
+    engine.sync().await.expect("kept");
+    let before = wire.kept(account).await;
+    let file: Uuid =
+        sqlx::query_scalar("SELECT file_id FROM sealed_records WHERE space_id=$1 AND id=$2")
+            .bind(account)
+            .bind(ids[0])
+            .fetch_one(&pool)
+            .await
+            .expect("file");
+    restore(&pool).await;
+    // The recovered file store contains one of the files.
+    sqlx::query("DELETE FROM sealed_files WHERE owner_id=$1 AND id=$2")
+        .bind(account)
+        .bind(file)
+        .execute(&pool)
+        .await
+        .expect("older file store");
+    wire.left.set(Some(1));
+    assert_eq!(code(engine.sync().await), "OFFLINE");
+    wire.left.set(None);
+    engine.sync().await.expect("retries after disconnection");
+    assert_eq!(wire.kept(account).await, before);
+    let reopened = Engine::open(wire.clone(), me(&user), keys.clone(), None)
+        .await
+        .expect("opens");
+    for device in [&engine, &reopened] {
+        device.sync().await.expect("can still synchronize");
+        let problems = device.problems().await;
+        assert!(problems.iter().any(
+            |issue| issue.code == "FILE_MISSING" && issue.title.as_deref() == Some("lost.txt")
+        ));
+        assert_eq!(code(device.disable().await), "RECOVERY_PENDING");
+    }
+    assert_eq!(wire.kept(account).await, before);
+    let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("new device");
+    assert_eq!(titles(&fresh, &tasks).await, ["Plant"]);
+    assert!(sealed_in(&pool, account).await.contains(&project));
+    let safe = fresh
+        .download(&format!("{list}/{}", ids[1]))
+        .await
+        .expect("healthy file");
+    assert_eq!(safe.bytes, b"safe.txt");
+    let missing = format!("{list}/{}", ids[0]);
+    wire.left.set(Some(0));
+    let lost = try_ask(&reopened, "DELETE", &missing, "1", Value::Null).await;
+    wire.left.set(None);
+    assert_eq!(lost.code(), Some("OFFLINE"));
+    assert_eq!(wire.kept(account).await, before);
+    ask(&reopened, "DELETE", &missing, "1", Value::Null).await;
+    reopened.sync().await.expect("deletion acknowledged");
+    assert!(
+        !reopened
+            .problems()
+            .await
+            .iter()
+            .any(|issue| issue.code == "FILE_MISSING")
+    );
+    assert!(
+        !wire
+            .kept(account)
+            .await
+            .iter()
+            .any(|item| item.id == ids[0] && item.content.is_some())
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_restored_server_gets_back_what_it_lost(pool: DbPool) {
     let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
     let line = line(&router, &user, false);
@@ -441,6 +531,101 @@ async fn a_restored_server_gets_back_what_it_lost(pool: DbPool) {
             assert_eq!(next.problems().await, []);
         }
     }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn another_device_recognizes_new_history_even_after_the_old_cursor_is_passed(pool: DbPool) {
+    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
+    let wire = line(&router, &user, false);
+    let (phone, keys) = start(&wire, &user).await;
+    let (beds, tasks) = project(&phone, "Beds", "Dig").await;
+    let path = format!("{PROJECTS}/{beds}");
+    phone.sync().await.expect("snapshot");
+    back_up(&pool).await;
+
+    let rename = async |device: &Engine<Line>, title: &str| {
+        let tag = data(&get(device, &path).await, "revision").to_owned();
+        ask(device, "PATCH", &path, &tag, json!({"title":title})).await;
+    };
+    let add = async |device: &Engine<Line>, title: &str| {
+        let tag = data(&get(device, &path).await, "revision").to_owned();
+        ask(device, "POST", &tasks, &tag, json!({"title":title})).await;
+    };
+    rename(&phone, "Phone edit").await;
+    add(&phone, "Old work").await;
+    phone.sync().await.expect("phone kept the later state");
+    let old = wire.kept(me(&user).id).await;
+    restore(&pool).await;
+    run(&pool, "UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq").await;
+
+    let laptop = Engine::open(line(&router, &user, false), me(&user), keys.clone(), None)
+        .await
+        .expect("restored account");
+    rename(&laptop, "New edit").await;
+    add(&laptop, "First new task").await;
+    add(&laptop, "Second new task").await;
+    let current = titles(&laptop, &tasks).await;
+    phone.sync().await.expect("fresh read");
+    let restarted = Engine::open(wire.clone(), me(&user), keys, None)
+        .await
+        .expect("reconnect");
+    for device in [&phone, &restarted] {
+        assert_eq!(titles(device, &tasks).await, current);
+        assert_eq!(data(&get(device, &path).await, "title"), "New edit");
+        assert!(
+            device
+                .problems()
+                .await
+                .iter()
+                .any(|issue| issue.code == "WENT_BACK")
+        );
+    }
+    assert_eq!(wire.kept(me(&user).id).await, old);
+    add(&restarted, "After the restore").await;
+    laptop.sync().await.expect("latest edit");
+    assert_eq!(
+        titles(&laptop, &tasks).await,
+        titles(&restarted, &tasks).await
+    );
+    assert_eq!(data(&get(&laptop, &path).await, "title"), "New edit");
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_removed_shared_space_is_not_recreated_by_the_owners_old_copy(pool: DbPool) {
+    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let lines = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, _), (editor, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let (beds, tasks) = project(&owner, "Beds", "Dig").await;
+    owner.sync().await.expect("snapshot");
+    back_up(&pool).await;
+    share(&owner, beds, "root", &editor).await;
+    owner.sync().await.expect("shared");
+    editor.sync().await.expect("joined");
+    let shared = space_of(&pool, beds).await;
+    let kept = lines[0].kept(shared).await;
+    assert!(!kept.is_empty());
+    restore(&pool).await;
+    run(&pool, "DELETE FROM sealed_spaces WHERE id NOT IN (SELECT id FROM old_spaces);
+        UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq").await;
+    owner.sync().await.expect("owner sees restore");
+    editor.sync().await.expect("member sees restore");
+    assert_eq!(lines[0].kept(shared).await, kept);
+    assert!(lines[1].kept(shared).await.is_empty());
+    assert_eq!(titles(&owner, &tasks).await, ["Dig"]);
+    assert_eq!(
+        try_ask(&editor, "GET", &tasks, "", Value::Null)
+            .await
+            .status,
+        404
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sealed_spaces WHERE record_id=$1")
+        .bind(beds)
+        .fetch_one(&pool)
+        .await
+        .expect("spaces");
+    assert_eq!(count, 0);
 }
 
 #[sqlx::test(migrations = false)]

@@ -84,4 +84,4 @@ A browser or phone remembers that it saw your account encrypted, also after you 
 | **The Server Is Behind** | The server sent older keys than this device has seen. Continue only if its administrator restored a backup. |
 | **Let Them In** | The server names someone in a shared project whom none of your devices let in. Compare the code of their key first. |
 
-If a restored server lost changes, a device that still has them sends them again.
+After a server restore, check tasks, files and sharing on each device before clearing its saved records. A device can resend changes from a private account when no one has edited the restored copy yet. If two histories have diverged, the device shows the server’s current records and preserves its older encrypted copy. Matching version numbers do not prove the contents match. Keep that device’s storage until you have checked what is missing. Files uploaded after the backup may need to be attached again from the originals.

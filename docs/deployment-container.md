@@ -227,12 +227,12 @@ curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:13000/h
 
 The restore starts PostgreSQL with an empty database and restores the dump and attachment volume before starting the API. Avoid `pg_restore --clean` against a live database because it drops existing objects. A database backup includes the memberships, invitations, sessions, and access tokens that existed when it was taken. The restore command ends all restored sessions and access tokens before starting the API. Review restored memberships and invitations, and disconnect clients that should stay disconnected before putting the recovered service back online.
 
-To end all restored sessions and tokens manually, keep the restored API stopped and run this against the recovery project:
+The restore also starts a new history for each encrypted space. This lets a returning device recognize the restore even after other devices have made changes. When restoring manually, keep the restored API stopped. Run this once against the recovery project after loading the dump to start the new histories and end all restored sessions and tokens.
 
 ```bash
 docker compose --env-file "$HOME/.config/milestones/.env" -p milestones-recovery -f deploy/compose.yml \
   exec -T postgres psql -X -U milestones -d milestones -v ON_ERROR_STOP=1 \
-  -c 'BEGIN; DELETE FROM auth.sessions; DELETE FROM auth.access_tokens; COMMIT;'
+  -c 'BEGIN; DELETE FROM auth.sessions; DELETE FROM auth.access_tokens; UPDATE sealed_spaces SET previous_history = history, history = gen_random_uuid(), restore_seq = seq; COMMIT;'
 ```
 
 Use the restored instance to sign in, open a project, and download an attachment before switching the public origin to it.

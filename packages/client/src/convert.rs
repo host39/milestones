@@ -164,6 +164,7 @@ impl<S: Server> Engine<S> {
     ) -> Result<(), Fault> {
         let api = self.api();
         self.update(state).await?;
+        state.require_recovered()?;
         if state.spaces.values().any(|held| held.is_shared()) || !state.closed.is_empty() {
             return Err(Fault::rule(
                 "Stop sharing and leave everything that others share with you first.",
@@ -253,6 +254,7 @@ impl<S: Server> Engine<S> {
         let api = self.api();
         let mut state = self.lock().await;
         self.update(&mut state).await?;
+        state.require_recovered()?;
         let header = self.read_vault(&mut state).await?;
         let (request, header) = keys.rotate(
             &mut random,

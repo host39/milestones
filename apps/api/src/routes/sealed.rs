@@ -123,6 +123,7 @@ fn target(scope: SpaceScope) -> Option<SpaceTargetDto> {
 
 fn record(record: SealedRecord) -> SealedRecordDto {
     SealedRecordDto {
+        cached_history: None,
         kind: record.kind.as_str().to_owned(),
         id: record.id,
         version: record.version,
@@ -192,6 +193,9 @@ async fn spaces(
                 owner: person(&people, space.owner),
                 target: target(space.scope),
                 role: role_dto(space.role),
+                history: space.history,
+                previous_history: space.previous_history,
+                restore_seq: space.restore_seq,
                 seq: space.seq,
                 members: Vec::new(),
             })

@@ -81,6 +81,13 @@ impl Problem {
         })
     }
 
+    pub(crate) fn missing_file(name: String) -> Self {
+        Self {
+            title: Some(name),
+            ..Self::plain("FILE_MISSING")
+        }
+    }
+
     fn plain(code: &'static str) -> Self {
         Self {
             code,
