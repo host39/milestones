@@ -185,10 +185,8 @@ function describe({ account, code, count, name, target, title }: Problem) {
       return `${name} gave up the key of ${place}. They get it again after they open Milestones, or you can remove them there`;
     case "MEMBER_NEW":
       return `Check whether ${name} should have direct access to ${named}. If they shouldn’t, remove them there`;
-    case "TASKS_RECOVERED":
-      return `An interrupted deletion left ${count === 1 ? "one task" : `${count} tasks`}. Find them in the private archived project “Recovered tasks”`;
     case "TASKS_ORPHANED":
-      return `${count === 1 ? "One task has" : `${count} tasks have`} no readable project. They’re still encrypted. Recover them before making a full backup or turning encryption off`;
+      return `${count === 1 ? "One task has" : `${count} tasks have`} no readable project. They’re still encrypted. Check them on another device before making a full backup or turning encryption off`;
     case "ASSIGNMENTS_PENDING":
       return `Couldn’t remove former members from ${count === 1 ? "1 task" : `${count} tasks`} in ${named}. Assignments do not grant access`;
     case "WENT_BACK":

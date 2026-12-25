@@ -394,7 +394,6 @@ const problem = z.object({
     "MEMBER_NEW",
     "MEMBER_LEFT",
     "UNFINISHED",
-    "TASKS_RECOVERED",
     "TASKS_ORPHANED",
     "ASSIGNMENTS_PENDING",
     "FILE_MISSING",

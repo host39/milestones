@@ -130,22 +130,6 @@ impl<S: Server> Engine<S> {
                 .catch_up(self.account, Timestamp::now(), &paused)?)
         })
         .await?;
-        if state.spaces.len() == 1
-            && !state.went_back
-            && state.closed.is_empty()
-            && !state.has_unreadable()
-        {
-            // A refused repair must never prevent an account from opening.
-            let repair = self
-                .commit(&mut state, async || {
-                    Ok(self.store.recover_tasks(self.account, Timestamp::now())?)
-                })
-                .await;
-            match repair {
-                Ok(count) => state.recovered = count,
-                Err(error) => tracing::warn!(code = error.code(), "client.recovery.deferred"),
-            }
-        }
         Ok(())
     }
 
@@ -412,7 +396,6 @@ impl<S: Server> Engine<S> {
             .unreadable()
             .map(|(space, count)| Problem::unreadable(space, count));
         unreadable
-            .chain(Problem::tasks("TASKS_RECOVERED", state.recovered))
             .chain(Problem::tasks(
                 "TASKS_ORPHANED",
                 self.store.orphaned_tasks(self.account),

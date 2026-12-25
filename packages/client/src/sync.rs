@@ -68,10 +68,9 @@ impl Upload {
 #[derive(Debug)]
 struct Kept {
     version: i64,
-    /// The key it is sealed with. `None` when it was removed.
-    kid: Option<String>,
-    /// A valid removal must also be resealed before retiring a private key.
-    removal_kid: Option<String>,
+    /// The key it is sealed with. The proof of a removal has one too.
+    kid: String,
+    removed: bool,
     /// `false` when it does not open, or claims to be something that is not in this space. It is
     /// neither shown nor touched.
     usable: bool,
@@ -120,11 +119,11 @@ enum Copy {
 
 /// A position before the backup belongs to both histories. A position after the backup
 /// can only use the normal rewind when no device has written on the new history yet.
-fn diverged(info: &SpaceDto, previous: Option<Uuid>, seq: i64, private: bool) -> bool {
-    if previous == Some(info.history) || (previous.is_none() && info.previous_history.is_none()) {
+fn diverged(info: &SpaceDto, previous: Uuid, seq: i64, private: bool) -> bool {
+    if previous == info.history {
         return false;
     }
-    if previous.is_none() || previous != info.previous_history {
+    if Some(previous) != info.previous_history {
         return true;
     }
     seq > info.restore_seq && (!private || info.seq > info.restore_seq)
@@ -180,7 +179,7 @@ impl Held {
     }
 
     pub fn has_live_records(&self) -> bool {
-        self.records.values().any(|kept| kept.kid.is_some())
+        self.records.values().any(|kept| !kept.removed)
     }
 
     /// Projects may move between goals, but a group never changes owner or target.
@@ -202,24 +201,15 @@ impl Held {
     }
 
     /// Never publish a stale shared copy. Only a known private record can be
-    /// restored automatically, and a bare historical absence at startup cannot
-    /// distinguish an old deletion from a move.
-    fn unverified_removal(
-        &mut self,
-        key: RecordKey,
-        record: &SealedRecordDto,
-        starting: bool,
-    ) -> Option<Resent> {
-        let historical = record.content.is_none() && record.removal.is_none();
+    /// restored automatically.
+    fn unverified_removal(&mut self, key: RecordKey, record: &SealedRecordDto) -> Option<Resent> {
         let private = !self.is_shared();
-        if self.copy == Copy::Whole && (!historical || self.records.contains_key(&key)) {
+        if self.copy == Copy::Whole {
             self.copy = Copy::Dropped;
         }
-        if !(historical && starting)
-            && let Some(known) = self.records.get_mut(&key).filter(|kept| kept.usable)
-        {
+        if let Some(known) = self.records.get_mut(&key).filter(|kept| kept.usable) {
             known.version = record.version;
-            if known.kid.is_some() {
+            if !known.removed {
                 if private {
                     return Some(Resent {
                         space: self.info.id,
@@ -237,8 +227,8 @@ impl Held {
             key,
             Kept {
                 version: record.version,
-                kid: None,
-                removal_kid: record.removal.as_ref().map(|value| value.kid.clone()),
+                kid: record.content.kid.clone(),
+                removed: true,
                 usable: false,
             },
         );
@@ -296,7 +286,7 @@ impl Held {
     }
 
     fn live(&self, key: &RecordKey) -> Option<&Kept> {
-        self.records.get(key).filter(|kept| kept.kid.is_some())
+        self.records.get(key).filter(|kept| !kept.removed)
     }
 }
 
@@ -730,7 +720,7 @@ impl State {
             return Ok(());
         }
         let mut held = match self.spaces.remove(&id) {
-            Some(held) if diverged(&info, Some(held.info.history), held.seq, private) => {
+            Some(held) if diverged(&info, held.info.history, held.seq, private) => {
                 // A competing edit might have the same version as the old one. Read the
                 // current server state from zero and never replay the old queue over it.
                 self.resent.retain(|lost| lost.space != id);
@@ -799,16 +789,15 @@ impl State {
         file_budget: &mut usize,
     ) -> Result<(), Fault> {
         let id = held.info.id;
-        let starting = held.seq == 0 && held.records.is_empty() && held.again.is_none();
         let mut earlier = None;
         if held.seq == 0 && held.copy == Copy::Whole {
             let kept = api.0.kept(id).await;
             let is_ahead = kept.last().is_some_and(|last| last.seq > held.info.seq);
             let fork = kept.last().is_some_and(|last| {
-                self.went_back |= last
-                    .cached_history
-                    .is_some_and(|history| history != held.info.history);
-                diverged(&held.info, last.cached_history, last.seq, private)
+                last.cached_history.is_some_and(|history| {
+                    self.went_back |= history != held.info.history;
+                    diverged(&held.info, history, last.seq, private)
+                })
             });
             if fork {
                 self.went_back = true;
@@ -818,7 +807,7 @@ impl State {
                 self.went_back = true;
                 api.0.drop_kept(id).await;
             } else if held.again.is_none() {
-                self.open_page(api, held, &kept, starting).await?;
+                self.open_page(api, held, &kept).await?;
                 if is_ahead {
                     held.start_again();
                 }
@@ -833,15 +822,15 @@ impl State {
             }
             if held.copy == Copy::Whole
                 && id == self.account
-                && page.iter().any(|record| {
-                    record.kind == RecordKind::Inbox.as_str() && record.content.is_none()
-                })
+                && page
+                    .iter()
+                    .any(|record| record.kind == RecordKind::Inbox.as_str() && record.removed)
             {
                 // Keep the last sealed copy until the account can be read again.
                 held.copy = Copy::Dropped;
             }
             // Verify removals before overwriting the last local copy.
-            self.open_page(api, held, &page, starting).await?;
+            self.open_page(api, held, &page).await?;
             if held.copy == Copy::Whole {
                 for record in &mut page {
                     record.cached_history = Some(held.info.history);
@@ -922,7 +911,6 @@ impl State {
         api: &Api<'_, S>,
         held: &mut Held,
         page: &[SealedRecordDto],
-        starting: bool,
     ) -> Result<(), Fault> {
         let space = held.info.id;
         for record in page {
@@ -944,12 +932,11 @@ impl State {
             if let Some(found) = &mut held.again {
                 found.insert(key);
             }
-            let removing = record.content.is_none() || record.removal.is_some();
             if let Some(known) = held.records.get_mut(&key) {
                 // A local write has already been checked. An unconfirmed removal still
                 // needs verification before it can replace the cached envelope.
-                if known.version == record.version && !removing {
-                    if known.kid.is_none() {
+                if known.version == record.version && !record.removed {
+                    if known.removed {
                         self.went_back = true;
                         if held.copy == Copy::Whole {
                             held.copy = Copy::Dropped;
@@ -974,12 +961,12 @@ impl State {
                     }
                 }
             }
-            if kind == RecordKind::Inbox && removing {
+            if kind == RecordKind::Inbox && record.removed {
                 // An inbox is updated in place and never removed while encryption is on.
                 if let Some(known) = held
                     .records
                     .get_mut(&key)
-                    .filter(|kept| kept.usable && kept.kid.is_some())
+                    .filter(|kept| kept.usable && !kept.removed)
                 {
                     known.version = record.version;
                     self.resent.push(Resent {
@@ -994,8 +981,8 @@ impl State {
                         key,
                         Kept {
                             version: record.version,
-                            kid: None,
-                            removal_kid: None,
+                            kid: record.content.kid.clone(),
+                            removed: true,
                             usable: false,
                         },
                     );
@@ -1003,35 +990,33 @@ impl State {
                 held.seq = held.seq.max(record.seq);
                 continue;
             }
-            let content = match (&record.content, &record.removal) {
-                (Some(envelope), None) | (None, Some(envelope)) => self
-                    .find_key(api, held, &envelope.kid)
-                    .await?
-                    .and_then(|keys| {
-                        if held.is_shared() && held.has_former_key(self, &envelope.kid) {
-                            return Err(VaultError::OtherKey);
-                        }
-                        open_record(&keys, space, record)
-                    })
-                    .and_then(|plain| match (removing, plain.as_str()) {
-                        (true, "null") => Ok(None),
-                        (true, _) | (false, "null") => Err(VaultError::Damaged),
-                        (false, _) => Ok(Some(plain)),
-                    }),
-                _ => Err(VaultError::Damaged),
-            };
+            let kid = &record.content.kid;
+            let content = self
+                .find_key(api, held, kid)
+                .await?
+                .and_then(|keys| {
+                    if held.is_shared() && held.has_former_key(self, kid) {
+                        return Err(VaultError::OtherKey);
+                    }
+                    open_record(&keys, space, record)
+                })
+                .and_then(|plain| match (record.removed, plain.as_str()) {
+                    (true, "null") => Ok(None),
+                    (true, _) | (false, "null") => Err(VaultError::Damaged),
+                    (false, _) => Ok(Some(plain)),
+                });
             held.seq = held.seq.max(record.seq);
-            if removing && content.is_err() {
+            if record.removed && content.is_err() {
                 self.went_back = true;
-                if let Some(repair) = held.unverified_removal(key, record, starting) {
+                if let Some(repair) = held.unverified_removal(key, record) {
                     self.resent.push(repair);
                 }
                 continue;
             }
             let kept = Kept {
                 version: record.version,
-                kid: record.content.as_ref().map(|content| content.kid.clone()),
-                removal_kid: record.removal.as_ref().map(|content| content.kid.clone()),
+                kid: kid.clone(),
+                removed: record.removed,
                 usable: content.is_ok(),
             };
             held.records.insert(key, kept);
@@ -1095,19 +1080,6 @@ impl State {
             if item.owner != self.account && owned.contains(&item.key) {
                 continue;
             }
-            // A cached row can predate a legitimate deletion or move made before
-            // removal envelopes were required. Keep its sealed copy out of the replay.
-            if item.content.is_some()
-                && self
-                    .spaces
-                    .get(&item.space)
-                    .and_then(|held| held.records.get(&item.key))
-                    .is_some_and(|kept| {
-                        !kept.usable && kept.kid.is_none() && kept.removal_kid.is_none()
-                    })
-            {
-                continue;
-            }
             order.push((item.space, item.owner, item.key));
             last.insert((item.space, item.key), item.content);
         }
@@ -1155,7 +1127,7 @@ impl State {
         let mut strangers = Vec::new();
         for (space, held) in self.spaces.iter().filter(|(_, held)| held.is_shared()) {
             for (key, kept) in &held.records {
-                if kept.kid.is_some()
+                if !kept.removed
                     && kept.usable
                     && !self.is_elsewhere(*space, held.info.owner.id, key)
                     && !self.is_at_home(store, *space, key)
@@ -1278,7 +1250,7 @@ impl State {
             let removed = shared
                 .flat_map(|held| &held.records)
                 .filter_map(|(key, kept)| {
-                    (key.0 == RecordKind::Work.as_str() && kept.kid.is_none()).then_some(key.1)
+                    (key.0 == RecordKind::Work.as_str() && kept.removed).then_some(key.1)
                 });
             store.separate_links(self.account, removed)?;
         }
@@ -1369,7 +1341,7 @@ impl State {
                 continue;
             };
             let kept = held.records.get(&lost.key);
-            let keep = kept.is_some_and(|kept| kept.kid.is_some());
+            let keep = kept.is_some_and(|kept| !kept.removed);
             if !kept.is_some_and(|kept| kept.usable && kept.version == lost.version)
                 || (keep && (!store.has(lost.key.0, lost.key.1) || !shareable || elsewhere))
             {
@@ -1471,7 +1443,7 @@ impl State {
     }
 
     fn earlier_file(&self, held: &Held, row: &SealedRecordDto) -> Option<(Uuid, String)> {
-        let keys = held.key(self, &row.content.as_ref()?.kid).ok()?;
+        let keys = held.key(self, &row.content.kid).ok()?;
         let plain = open_record(&keys, held.info.id, row).ok()?;
         let previous = Store::default();
         previous
@@ -1599,7 +1571,7 @@ impl State {
         for (id, held) in &self.spaces {
             let owns = shares && held.info.role == RoleDto::Owner;
             let gone = held.records.iter().filter(|(key, kept)| {
-                kept.kid.is_some()
+                !kept.removed
                     && kept.usable
                     && !seen.contains(*key)
                     && (owns || dirty.contains(*key))
@@ -1650,7 +1622,7 @@ impl State {
             return Err(Fault::Answer(format!("the {kind} {id} is missing")));
         }
         let file_id = row.as_ref().and_then(|row| row.file);
-        let removing = row.is_none();
+        let removed = row.is_none();
         let plain = match row {
             Some(row) => {
                 String::from_utf8(row.bytes).map_err(|error| Fault::Answer(error.to_string()))?
@@ -1659,12 +1631,6 @@ impl State {
         };
         let Envelope { kid, sealed } =
             seal(held.current(self), change.space, kind, id, version, &plain)?;
-        let envelope = EnvelopeDto { kid, sealed };
-        let (content, removal) = if removing {
-            (None, Some(envelope))
-        } else {
-            (Some(envelope), None)
-        };
         Ok(Some(SealedChangeDto {
             space_id: change.space,
             expected_seq: self.expected_position(change),
@@ -1672,8 +1638,8 @@ impl State {
             kind: kind.to_owned(),
             id,
             version,
-            content,
-            removal,
+            content: EnvelopeDto { kid, sealed },
+            removed,
             file_id,
         }))
     }
@@ -1692,9 +1658,7 @@ impl State {
             let removed: HashSet<_> = request
                 .changes
                 .iter()
-                .filter(|change| {
-                    change.kind == RecordKind::Attachment.as_str() && change.content.is_none()
-                })
+                .filter(|change| change.kind == RecordKind::Attachment.as_str() && change.removed)
                 .map(|change| (change.space_id, change.id))
                 .collect();
             self.resent.retain(|lost| {
@@ -1715,8 +1679,8 @@ impl State {
                     Kept {
                         // Maintenance can span requests. See `distrust_sent`.
                         version: -change.version,
-                        kid: change.content.map(|content| content.kid),
-                        removal_kid: change.removal.map(|content| content.kid),
+                        kid: change.content.kid,
+                        removed: change.removed,
                         usable: true,
                     },
                 );
@@ -1742,18 +1706,11 @@ impl State {
         let old: Vec<Outgoing> = held
             .records
             .iter()
-            .filter(|(_, kept)| {
-                kept.usable
-                    && kept
-                        .kid
-                        .as_ref()
-                        .or(kept.removal_kid.as_ref())
-                        .is_some_and(|kid| *kid != current)
-            })
+            .filter(|(_, kept)| kept.usable && kept.kid != current)
             .map(|(key, kept)| Outgoing {
                 space: self.account,
                 key: *key,
-                keep: kept.kid.is_some(),
+                keep: !kept.removed,
             })
             .collect();
         self.send_all(api, store, &old, Upload::Maintenance).await?;
@@ -1768,7 +1725,7 @@ impl State {
         let held = self.spaces.get(&self.account);
         held.into_iter()
             .flat_map(|held| &held.records)
-            .filter(|(_, kept)| kept.kid.is_some())
+            .filter(|(_, kept)| !kept.removed)
             .map(|(key, _)| *key)
             .collect()
     }
@@ -1789,16 +1746,7 @@ impl State {
     /// How many records of a space cannot be shown.
     pub fn unreadable(&self) -> impl Iterator<Item = (&SpaceDto, usize)> {
         self.spaces.values().filter_map(|held| {
-            let count = held
-                .records
-                .iter()
-                .filter(|((kind, _), kept)| {
-                    !kept.usable
-                        && (*kind == RecordKind::Inbox.as_str()
-                            || kept.kid.is_some()
-                            || kept.removal_kid.is_some())
-                })
-                .count();
+            let count = held.records.values().filter(|kept| !kept.usable).count();
             (count > 0).then_some((&held.info, count))
         })
     }
@@ -1818,7 +1766,7 @@ impl State {
         let mut missing = std::collections::BTreeSet::new();
         for held in own.clone() {
             for (&key, kept) in &held.records {
-                if kept.kid.is_some() && !kept.usable {
+                if !kept.removed && !kept.usable {
                     missing.insert(key);
                 }
             }
@@ -1837,7 +1785,7 @@ impl State {
         if !missing.is_empty() {
             for held in own {
                 for (key, kept) in &held.records {
-                    if kept.kid.is_some() && kept.usable {
+                    if !kept.removed && kept.usable {
                         missing.remove(key);
                     }
                 }
@@ -1874,14 +1822,9 @@ pub(crate) fn open_record(
     space: Uuid,
     record: &SealedRecordDto,
 ) -> Result<String, VaultError> {
-    let content = record
-        .content
-        .as_ref()
-        .or(record.removal.as_ref())
-        .ok_or(VaultError::Damaged)?;
     let envelope = Envelope {
-        kid: content.kid.clone(),
-        sealed: content.sealed.clone(),
+        kid: record.content.kid.clone(),
+        sealed: record.content.sealed.clone(),
     };
     open(
         keys,
@@ -1953,8 +1896,8 @@ mod tests {
                 key,
                 Kept {
                     version: 1,
-                    kid: Some(space.to_string()),
-                    removal_kid: None,
+                    kid: space.to_string(),
+                    removed: false,
                     usable: true,
                 },
             );
@@ -2039,31 +1982,10 @@ mod tests {
     fn live_record() -> Kept {
         Kept {
             version: 1,
-            kid: Some("current".to_owned()),
-            removal_kid: None,
+            kid: "current".to_owned(),
+            removed: false,
             usable: true,
         }
-    }
-
-    #[test]
-    fn a_legacy_removal_keeps_an_earlier_copy_available_for_review() {
-        let mut held = project();
-        held.copy = Copy::Preserved;
-        let key = ("work", Uuid::from_u128(4));
-        held.records.insert(key, live_record());
-        let marker = SealedRecordDto {
-            cached_history: None,
-            kind: key.0.to_owned(),
-            id: key.1,
-            version: 2,
-            seq: 2,
-            content: None,
-            removal: None,
-            file_id: None,
-        };
-        assert!(held.unverified_removal(key, &marker, false).is_none());
-        assert!(held.has_preserved_copy());
-        assert!(!held.records[&key].usable);
     }
 
     #[test]
@@ -2135,9 +2057,9 @@ mod tests {
         held.records.insert(project, live_record());
         held.records.insert(task, live_record());
         held.records.get_mut(&task).expect("task").usable = false;
-        held.records.get_mut(&project).expect("moved").kid = None;
+        held.records.get_mut(&project).expect("moved").removed = true;
         assert!(held.has_live_records());
-        held.records.get_mut(&task).expect("removed").kid = None;
+        held.records.get_mut(&task).expect("removed").removed = true;
         assert!(!held.has_live_records());
     }
 
@@ -2171,7 +2093,7 @@ mod tests {
         state.spaces.insert(id, held);
         state.check_targets();
         let held = state.spaces.get_mut(&id).expect("shared project");
-        held.records.get_mut(&key).expect("moved").kid = None;
+        held.records.get_mut(&key).expect("moved").removed = true;
         state.check_targets();
         assert!(state.spaces.contains_key(&id));
         assert!(state.closed.is_empty());
@@ -2220,14 +2142,17 @@ mod tests {
     fn only_a_known_active_private_record_is_scheduled_for_repair() {
         let account = Uuid::now_v7();
         let key = ("work", Uuid::now_v7());
-        let absent = SealedRecordDto {
+        let forged = SealedRecordDto {
             cached_history: None,
             kind: key.0.to_owned(),
             id: key.1,
             seq: 2,
             version: 2,
-            content: None,
-            removal: None,
+            content: EnvelopeDto {
+                kid: "current".to_owned(),
+                sealed: "forged".to_owned(),
+            },
+            removed: true,
             file_id: None,
         };
         let space = SpaceDto {
@@ -2248,25 +2173,18 @@ mod tests {
         let mut held = Held::new(space, None);
         let live = || Kept {
             version: 1,
-            kid: Some("current".to_owned()),
-            removal_kid: None,
+            kid: "current".to_owned(),
+            removed: false,
             usable: true,
         };
         held.records.insert(key, live());
-        let repair = held
-            .unverified_removal(key, &absent, false)
-            .expect("repair");
+        let repair = held.unverified_removal(key, &forged).expect("repair");
         assert_eq!(
             (repair.space, repair.key, repair.version),
             (account, key, 2)
         );
         assert!(held.live(&key).is_some_and(|kept| kept.usable));
         assert!(held.copy == Copy::Dropped);
-
-        held.records.insert(key, live());
-        assert!(held.unverified_removal(key, &absent, true).is_none());
-        assert!(held.live(&key).is_none());
-        assert_eq!(held.records[&key].version, 2);
 
         held.info.id = Uuid::now_v7();
         held.info.target = Some(SpaceTargetDto {
@@ -2275,7 +2193,7 @@ mod tests {
             goal_id: None,
         });
         held.records.insert(key, live());
-        assert!(held.unverified_removal(key, &absent, false).is_none());
+        assert!(held.unverified_removal(key, &forged).is_none());
         assert!(held.live(&key).is_some_and(|kept| !kept.usable));
     }
 }

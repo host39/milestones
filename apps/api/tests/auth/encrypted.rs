@@ -239,7 +239,7 @@ pub async fn titles(engine: &Engine<Line>, path: &str) -> Vec<String> {
 
 async fn sealed_under(pool: &DbPool, space: &str) -> Vec<String> {
     sqlx::query_scalar(
-        "SELECT DISTINCT kid FROM sealed_records WHERE space_id=$1::uuid AND sealed IS NOT NULL AND NOT removed",
+        "SELECT DISTINCT kid FROM sealed_records WHERE space_id=$1::uuid AND NOT removed",
     )
     .bind(space)
     .fetch_all(pool)
@@ -258,51 +258,6 @@ async fn shown(engine: &Engine<Line>, paths: &[String]) -> Vec<Value> {
         shown.push(get(engine, path).await);
     }
     shown
-}
-
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn historical_removals_keep_their_position_without_recreating_old_work(pool: DbPool) {
-    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
-    let network = line(&router, &user, false);
-    let (owner, keys) = start(&network, &user).await;
-    let (_, tasks) = lies::project(&owner, "Garden", "Keep").await;
-    let account = me(&user).id;
-    let old = uuid::Uuid::now_v7();
-    // The pre-marker schema retained the position and version of an absent record.
-    sqlx::query(
-        "WITH place AS (UPDATE sealed_spaces SET seq=seq+1 WHERE id=$1 RETURNING seq)
-        INSERT INTO sealed_records (space_id,kind,id,version,seq)
-        SELECT $1,'work',$2,3,seq FROM place",
-    )
-    .bind(account)
-    .bind(old)
-    .execute(&pool)
-    .await
-    .expect("historical position");
-    let other = Engine::open(line(&router, &user, false), me(&user), keys, None)
-        .await
-        .expect("open with historical rows");
-    for engine in [&owner, &other] {
-        engine.sync().await.expect("ordinary sync");
-        assert_eq!(titles(engine, &tasks).await, ["Keep"]);
-        assert!(
-            engine
-                .problems()
-                .await
-                .iter()
-                .any(|problem| problem.code == "WENT_BACK")
-        );
-    }
-    let absent: bool = sqlx::query_scalar(
-        "SELECT sealed IS NULL AND version=3 FROM sealed_records WHERE space_id=$1 AND id=$2",
-    )
-    .bind(account)
-    .bind(old)
-    .fetch_one(&pool)
-    .await
-    .expect("old row");
-    assert!(absent);
 }
 
 #[sqlx::test(migrations = false)]
@@ -375,7 +330,7 @@ async fn an_account_is_encrypted_used_and_decrypted_again(pool: DbPool) {
     assert!(first.download(&path).await.is_err());
     assert!(first.problems().await.is_empty());
     let id = data(&attachment, "id");
-    let marker: bool = sqlx::query_scalar("SELECT removed AND sealed IS NOT NULL AND file_id IS NULL FROM sealed_records WHERE space_id=$1 AND id=$2::uuid AND kind='attachment'")
+    let marker: bool = sqlx::query_scalar("SELECT removed AND file_id IS NULL FROM sealed_records WHERE space_id=$1 AND id=$2::uuid AND kind='attachment'")
         .bind(me(&user).id)
         .bind(id)
         .fetch_one(&pool)
@@ -686,7 +641,7 @@ async fn invitations_without_a_title_can_still_be_declined(pool: DbPool) {
     .bind(them)
     .execute(&pool)
     .await
-    .expect("legacy invitation");
+    .expect("no title");
     let inbox = "/api/v1/invitations";
     let list = get(&recipient, inbox).await;
     assert_eq!(list["items"][0]["title"], "An encrypted project");
@@ -875,7 +830,7 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     let current = revision(&get(&owner, &taken).await);
     let to = json!({"projectId":outside});
     ask(&owner, "POST", &format!("{taken}/move"), &current, to).await;
-    let removed = "SELECT removed AND sealed IS NOT NULL FROM sealed_records WHERE space_id=$1::uuid AND id=$2::uuid AND kind='work'";
+    let removed = "SELECT removed FROM sealed_records WHERE space_id=$1::uuid AND id=$2::uuid AND kind='work'";
     let marker = || {
         sqlx::query_scalar::<_, bool>(removed)
             .bind(&space)
