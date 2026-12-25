@@ -1,5 +1,6 @@
 import type { UserResponse } from "@rsauth/contracts";
 import { isEncrypted } from "@web/api/browser";
+import { PasswordSettings } from "@web/auth/password-settings";
 import { SessionSettings } from "@web/auth/sessions";
 import { EncryptionSettings } from "@web/encryption/settings";
 import { saveAppearance } from "@web/planning/appearance";
@@ -52,11 +53,22 @@ export function Settings({
   backup: BackupAccess;
   close: () => void;
 }) {
-  const [screen, setScreen] = useState<"export" | "import" | "apps" | "encryption" | "sessions">();
+  const [screen, setScreen] = useState<
+    "export" | "import" | "apps" | "encryption" | "sessions" | "password"
+  >();
   const verified = backup.connection.phase === "verified";
   const back = () => setScreen(undefined);
   if (screen === "sessions")
     return <SessionSettings owner={account.id} expire={backup.expire} close={back} />;
+  if (screen === "password")
+    return (
+      <PasswordSettings
+        key={account.id}
+        owner={account.id}
+        username={account.username}
+        close={back}
+      />
+    );
   if (screen === "encryption")
     return (
       <EncryptionSettings
@@ -95,9 +107,14 @@ export function Settings({
           </button>
         )}
         {verified && !isEncrypted() && (
-          <button type="button" className="control" onClick={() => setScreen("apps")}>
-            Connected AI Apps
-          </button>
+          <>
+            <button type="button" className="control" onClick={() => setScreen("password")}>
+              Change Password
+            </button>
+            <button type="button" className="control" onClick={() => setScreen("apps")}>
+              Connected AI Apps
+            </button>
+          </>
         )}
         {verified && (
           <>

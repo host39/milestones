@@ -12,6 +12,8 @@ An account can choose that the server stores nothing it can read. It is off by d
 
 Resetting a forgotten sign-in password does not unlock the data. Unlock with another way, then add the new password.
 
+**Change Password** in browser Settings is available for accounts without an encryption vault. RSAuth checks the current password and requires a recent second factor when configured. The change keeps this browser signed in and revokes other sessions and access tokens. Accounts with a vault need an unlock flow that can rewrap the password slot under the new password.
+
 ## Replace an Account Key
 
 **Replace Key** changes the key for your private records. Save the new recovery key, unlock your other devices again and add your security keys again.

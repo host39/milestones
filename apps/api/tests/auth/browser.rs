@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::ConnectInfo;
 use axum::http::StatusCode;
 use axum::http::header::{
@@ -12,12 +12,13 @@ use axum::http::header::{
 };
 use axum::http::request::Builder;
 use milestones_api::{AppDependencies, create_app};
-use milestones_database::{DbPool, operations::migrate};
+use milestones_database::{DbPool, operations::migrate, repositories::lock_credentials};
 use milestones_middleware::REQUEST_ID_HEADER;
 use rsauth::ports::{RandomTokens, TokenIssuer};
 use rsauth::testing::{FakeKeys, FakeOpaque, Fakes, MemoryStore};
 use rsauth::{AuthConfig, MfaConfig, Role, RsAuth, WebAuthnConfig, base64url};
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 
 use crate::resources::sessions_with_config;
 use crate::{
@@ -31,6 +32,8 @@ const PROFILE: &str = "/web/api/auth/me";
 const LOGOUT: &str = "/web/api/auth/logout";
 const LOGIN: &str = "/web/api/auth/opaque/login/start";
 const LOGIN_FINISH: &str = "/web/api/auth/opaque/login/finish";
+const PASSWORD_START: &str = "/web/api/auth/opaque/password/start";
+const PASSWORD_FINISH: &str = "/web/api/auth/opaque/password/finish";
 const PROJECTS: &str = "/web/api/v1/projects?limit=0";
 
 async fn browser(mfa: bool) -> (Router, String, Arc<MemoryStore>) {
@@ -100,6 +103,163 @@ fn post(path: &str) -> Builder {
 
 async fn empty(router: &Router, builder: Builder) -> Reply {
     send(router, builder.body(Body::empty()).expect("request")).await
+}
+
+fn password_start() -> Value {
+    json!({
+        "credentialRequest": base64url::encode(&FakeOpaque::request()),
+        "registrationRequest": base64url::encode(&FakeOpaque::request()),
+    })
+}
+
+fn password_finish(start: &Reply, current: &str, password: &str) -> Value {
+    json!({
+        "change": data(&start.body, "change"),
+        "credentialFinalization": base64url::encode(&FakeOpaque::finalization(current)),
+        "registrationRecord": base64url::encode(&FakeOpaque::upload(password)),
+    })
+}
+
+#[tokio::test]
+async fn browser_password_requires_origin_session_and_one_matching_owner() {
+    let (router, setup, _) = browser(false).await;
+    let signup = register(&router, &setup).await;
+    let (cookie, _) = session(&signup);
+    let owner = signup.body["data"]["user"]["id"].as_str().expect("id");
+    for path in [PASSWORD_START, PASSWORD_FINISH] {
+        unauthorized(&empty(&router, post(path).header(OWNER, owner)).await);
+        let response = empty(&router, request("POST", path).header(COOKIE, cookie)).await;
+        assert_eq!(response.status, StatusCode::FORBIDDEN);
+        for request in [
+            post(path),
+            post(path).header(OWNER, "another account"),
+            post(path).header(OWNER, owner).header(OWNER, owner),
+        ] {
+            let response = empty(&router, request.header(COOKIE, cookie)).await;
+            assert_eq!(response.status, StatusCode::PRECONDITION_FAILED);
+            assert_eq!(response.body["code"], "ACCOUNT_CHANGED");
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn browser_password_defers_to_rsauth_mfa(pool: DbPool) {
+    migrate::prepare(&pool, true).await.expect("migrate");
+    let (router, setup, _) = browser_on(pool, true).await;
+    let signup = register(&router, &setup).await;
+    let (cookie, _) = session(&signup);
+    let owner = signup.body["data"]["user"]["id"].as_str().expect("id");
+    let denied = submit(
+        &router,
+        post(PASSWORD_START)
+            .header(COOKIE, cookie)
+            .header(OWNER, owner),
+        password_start(),
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(denied.body["code"], "MFA_ENROLLMENT_REQUIRED");
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn browser_password_and_vault_creation_share_the_account_lock(pool: DbPool) {
+    migrate::prepare(&pool, true).await.expect("migrate");
+    let fakes = Fakes::new();
+    let setup = RandomTokens.issue().0;
+    let settings = AuthConfig::builder()
+        .setup_token(setup.expose())
+        .opaque_setup(Fakes::SETUP)
+        .vault(true)
+        .build()
+        .expect("test config");
+    let router = browser_with(pool.clone(), settings, &fakes).await;
+    let signup = register(&router, setup.expose()).await;
+    let (cookie, token) = session(&signup);
+    let owner = signup.body["data"]["user"]["id"].as_str().expect("id");
+    let password = |path| post(path).header(COOKIE, cookie).header(OWNER, owner);
+    let start = submit(&router, password(PASSWORD_START), password_start()).await;
+    assert_eq!(start.status, StatusCode::OK, "{}", start.body);
+    let other = login(&router, PASSWORD).await;
+    let (other_cookie, _) = session(&other);
+    let new = "another disposable password";
+    let proof = password_finish(&start, PASSWORD, new);
+    let native =
+        || request("POST", "/api/auth/vault").header(AUTHORIZATION, format!("Bearer {token}"));
+    let web = || post("/web/api/auth/vault").header(COOKIE, cookie);
+    let (polling, reading) = oneshot::channel();
+    let (resume, paused) = oneshot::channel();
+    let body = Body::from_stream(futures_util::stream::once(async move {
+        polling
+            .send(())
+            .expect("tell the race fixture that the body is being read");
+        paused.await.expect("release the body");
+        Ok::<_, std::io::Error>(Bytes::from_static(b"{}"))
+    }));
+    let slow = native()
+        .header(CONTENT_TYPE, "application/json")
+        .body(body)
+        .expect("vault request");
+    let slow_router = router.clone();
+    let slow_request = tokio::spawn(async move { send(&slow_router, slow).await });
+    reading.await.expect("start reading the vault request");
+    let lock = lock_credentials(&pool, owner.parse().expect("account UUID"))
+        .await
+        .expect("lock lookup")
+        .expect("first change owns the lock");
+    resume.send(()).expect("resume the vault request");
+    for response in [
+        submit(&router, password(PASSWORD_FINISH), proof.clone()).await,
+        submit(&router, native(), json!({})).await,
+        submit(&router, web(), json!({})).await,
+        slow_request.await.expect("vault request"),
+    ] {
+        assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
+        assert_eq!(response.body["code"], "ACCOUNT_CHANGE_BUSY");
+    }
+    lock.rollback().await.expect("release account lock");
+    let reply = submit(&router, password(PASSWORD_FINISH), proof).await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+    assert!(!reply.headers.contains_key(SET_COOKIE));
+    assert_eq!(
+        empty(&router, request("GET", PROFILE).header(COOKIE, cookie))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    unauthorized(
+        &empty(
+            &router,
+            request("GET", PROFILE).header(COOKIE, other_cookie),
+        )
+        .await,
+    );
+    assert_eq!(
+        login(&router, PASSWORD).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(login(&router, new).await.status, StatusCode::OK);
+
+    // A real provider vault that precedes the second password finish also blocks it.
+    let next = submit(&router, password(PASSWORD_START), password_start()).await;
+    assert_eq!(next.status, StatusCode::OK, "{}", next.body);
+    let (keys, slots) = crate::device::new_vault();
+    let vault = submit(
+        &router,
+        native(),
+        json!(keys.create(slots, 1).expect("vault header")),
+    )
+    .await;
+    assert_eq!(vault.status, StatusCode::CREATED, "{}", vault.body);
+    let denied = submit(
+        &router,
+        password(PASSWORD_FINISH),
+        password_finish(&next, new, PASSWORD),
+    )
+    .await;
+    assert_eq!(denied.body["code"], "PASSWORD_VAULT_PRESENT");
+    assert_eq!(login(&router, new).await.status, StatusCode::OK);
 }
 
 #[sqlx::test(migrations = false)]
