@@ -26,9 +26,217 @@ const EVERYTHING: BackupChoice = BackupChoice {
 };
 const GOALS: &str = "/api/v1/goals";
 
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_damaged_project_yields_a_merge_only_archive(pool: DbPool) -> Result<(), BoxError> {
+    migrate::prepare(&pool, true).await?;
+    let (_folder, storage) = crate::sealed::storage(&pool).await;
+    let (router, user, admin) = sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
+    let source = line(&router, &user, false);
+    let (engine, keys) = start(&source, &user).await;
+    let projects = "/api/v1/projects";
+    let lost = create(&engine, projects, json!({"title":"Beds"})).await;
+    let kept = create(&engine, projects, json!({"title":"Paths"})).await;
+    let token = engine
+        .preview_backup(written(&engine).await, None)
+        .await
+        .expect("full backup")
+        .replacement_token
+        .expect("full");
+    let changed = sqlx::query(
+        "UPDATE sealed_records a SET sealed=b.sealed FROM sealed_records b
+        WHERE a.kind='project' AND b.kind='project' AND a.id=$1 AND b.id=$2",
+    )
+    .bind(Uuid::parse_str(&lost)?)
+    .bind(Uuid::parse_str(&kept)?)
+    .execute(&pool)
+    .await?;
+    assert_eq!(changed.rows_affected(), 1);
+    let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("unaffected project still opens");
+    let archive = written(&fresh).await;
+    let partial = fresh
+        .preview_backup(archive.clone(), None)
+        .await
+        .expect("preview");
+    assert_eq!(partial.projects, 1);
+    assert_eq!(
+        partial.omissions,
+        Some(vec![format!("1 missing (project), first ID {lost}")])
+    );
+    assert!(partial.replacement_token.is_none());
+    let rejected = fresh
+        .restore_backup(archive.clone(), None, Some(token.clone()))
+        .await;
+    assert_eq!(code(rejected), "FULL_BACKUP_REQUIRED");
+    let destination = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let preview = submit(&destination, "preview", &archive, None).await;
+    assert_eq!(preview.status, StatusCode::OK, "{}", preview.body);
+    assert_eq!(preview.body["data"]["omissions"], json!(partial.omissions));
+    assert!(preview.body["data"].get("replacementToken").is_none());
+    let rejected = submit(&destination, "replace", &archive, Some(&token)).await;
+    assert_eq!(rejected.body["code"], "FULL_BACKUP_REQUIRED");
+    let merged = merge(&destination, &archive).await;
+    assert_eq!(merged.status, StatusCode::OK, "{}", merged.body);
+    assert_eq!(
+        destination.get(&format!("{projects}/{kept}")).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        destination.get(&format!("{projects}/{lost}")).await.status,
+        StatusCode::NOT_FOUND
+    );
+    Ok(())
+}
+
 async fn written(engine: &Engine<Line>) -> Vec<u8> {
     let backup = engine.back_up(&EVERYTHING, None).await;
     backup.expect("the backup is written")
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn crossed_links_converge_and_restore_on_another_device(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    let (router, user, admin) = sessions_with_storage(pool, None).await;
+    let (first, keys) = start(&line(&router, &user, false), &user).await;
+    let projects = "/api/v1/projects";
+    let labels = "/api/v1/labels";
+    let edges = "/api/v1/dependencies";
+    let a = create(&first, projects, json!({"title":"Beds"})).await;
+    let b = create(&first, projects, json!({"title":"Paths"})).await;
+    let c = create(&first, projects, json!({"title":"Pond"})).await;
+    let tasks = format!("{projects}/{a}/tasks");
+    let task = ask(&first, "POST", &tasks, "1", json!({"title":"Plant"})).await;
+    let task = format!("{tasks}/{}", data(&task, "id"));
+    let links = format!("{task}/label-assignments");
+    let named = |name| json!({"name":name, "color":[0,1,2]});
+    let kept = create(&first, labels, named("Keep")).await;
+    let gone = create(&first, labels, named("Remove")).await;
+    let second = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("second device");
+    let link = |id: &str| json!({"labelId":id});
+    let edge = |from: &str, to: &str| {
+        json!({
+            "blocker":{"kind":"project","projectId":from},
+            "blocked":{"kind":"project","projectId":to}
+        })
+    };
+
+    // Neither device sees the other's additions until the next sync.
+    let left = create(&first, &links, link(&kept)).await;
+    let right = create(&second, &links, link(&kept)).await;
+    ask(
+        &first,
+        "DELETE",
+        &format!("{labels}/{gone}"),
+        "1",
+        Value::Null,
+    )
+    .await;
+    create(&second, &links, link(&gone)).await;
+    let one = create(&first, edges, edge(&a, &b)).await;
+    let two = create(&second, edges, edge(&a, &b)).await;
+    let forward = create(&first, edges, edge(&b, &c)).await;
+    let reverse = create(&second, edges, edge(&c, &b)).await;
+    // First comes the duplicate A -> B. Starting there visits B -> C before C -> B.
+    let mut expected = [one.min(two), forward];
+    expected.sort();
+    assert!(!expected.contains(&reverse));
+    second.sync().await.expect("repair");
+    first.sync().await.expect("follow repair");
+    let archive = written(&first).await;
+    let result = rows(&archive)?;
+    assert_eq!(rows(&written(&second).await)?, result);
+    assert_eq!(result["labelAssignments"].as_array().unwrap().len(), 1);
+    assert_eq!(result["labelAssignments"][0]["id"], left.min(right));
+    let ids: Vec<_> = result["dependencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| edge["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, expected);
+    let (destination, _) = start(&line(&router, &admin, false), &admin).await;
+    destination
+        .restore_backup(archive, None, None)
+        .await
+        .expect("restored");
+    assert_eq!(rows(&written(&destination).await)?, result);
+    first.disable().await.expect("back to plain text");
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_move_crossing_labels_keeps_only_account_wide_labels(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    let (router, user, admin) = sessions_with_storage(pool, None).await;
+    let (first, keys) = start(&line(&router, &user, false), &user).await;
+    let projects = "/api/v1/projects";
+    let labels = "/api/v1/labels";
+    let from = create(&first, projects, json!({"title":"Beds"})).await;
+    let to = create(&first, projects, json!({"title":"Paths"})).await;
+    let tasks = format!("{projects}/{from}/tasks");
+    let task = ask(&first, "POST", &tasks, "1", json!({"title":"Plant"})).await;
+    let task = format!("{tasks}/{}", data(&task, "id"));
+    let steps = format!("{task}/subtasks");
+    let step = ask(&first, "POST", &steps, "1", json!({"title":"Dig"})).await;
+    let step = format!("{steps}/{}", data(&step, "id"));
+    let local = create(
+        &first,
+        labels,
+        json!({"name":"Local", "projectId":from, "color":[1,2,3]}),
+    )
+    .await;
+    let global = create(&first, labels, json!({"name":"Shared", "color":[1,2,3]})).await;
+    let second = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("second device");
+    ask(
+        &first,
+        "POST",
+        &format!("{task}/move"),
+        "2",
+        json!({"projectId":to}),
+    )
+    .await;
+    for item in [&task, &step] {
+        for id in [&local, &global] {
+            create(
+                &second,
+                &format!("{item}/label-assignments"),
+                json!({"labelId":id}),
+            )
+            .await;
+        }
+    }
+    first.sync().await.expect("repair");
+    second.sync().await.expect("follow repair");
+    let archive = written(&first).await;
+    let result = rows(&archive)?;
+    assert_eq!(rows(&written(&second).await)?, result);
+    let assignments = result["labelAssignments"].as_array().unwrap();
+    assert_eq!(assignments.len(), 2);
+    for assignment in assignments {
+        assert_eq!(assignment["projectId"], to);
+        assert_eq!(assignment["labelId"], global);
+    }
+    let (destination, _) = start(&line(&router, &admin, false), &admin).await;
+    destination
+        .restore_backup(archive, None, None)
+        .await
+        .expect("restored");
+    assert_eq!(rows(&written(&destination).await)?, result);
+    second.disable().await.expect("back to plain text");
+    Ok(())
 }
 
 /// Whether the archive has these rows. Records without a history go on from the revision of those

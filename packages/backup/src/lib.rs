@@ -17,7 +17,8 @@ use std::io::{Read, Seek};
 
 use jiff::Timestamp;
 use milestones_core::Attachment;
-use serde::Deserialize;
+use milestones_core::domains::sealed::RecordKind;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::data::Fields;
@@ -98,6 +99,8 @@ pub struct Preview {
     pub tasks: u32,
     pub subtasks: u32,
     pub attachments: u32,
+    /// Omitted records by kind, with one example ID from each.
+    pub omissions: Option<Vec<String>>,
     /// Of a full account with its files, which can replace another one.
     pub full_digest: Option<String>,
 }
@@ -116,6 +119,33 @@ struct Manifest {
     #[serde(deserialize_with = "milestones_contracts::object::deserialize")]
     data: Entry,
     attachments: Vec<AttachmentObject>,
+    #[serde(default)]
+    omissions: Vec<Omission>,
+}
+
+/// Bound the manifest and the preview even when an entire space cannot be read.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Omission {
+    kind: String,
+    count: u32,
+    first_id: Uuid,
+}
+
+impl Manifest {
+    fn omissions(&self) -> Option<Vec<String>> {
+        if self.omissions.is_empty() {
+            return None;
+        }
+        let summaries = self.omissions.iter().map(|item| {
+            let kind = item.kind.replace('_', " ");
+            format!(
+                "{} missing ({kind}), first ID {}",
+                item.count, item.first_id
+            )
+        });
+        Some(summaries.collect())
+    }
 }
 
 #[derive(Deserialize)]
@@ -178,6 +208,16 @@ fn manifest(bytes: &[u8]) -> Result<Manifest, PreviewError> {
     }
     if value.version != 1 {
         return Err(PreviewError::Version);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for item in &value.omissions {
+        let kind = item
+            .kind
+            .parse::<RecordKind>()
+            .map_err(|_| PreviewError::Manifest)?;
+        if item.count == 0 || !seen.insert(kind) {
+            return Err(PreviewError::Manifest);
+        }
     }
     if value.data.path != "data.json"
         || (!value.include_attachments && !value.attachments.is_empty())

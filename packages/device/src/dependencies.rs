@@ -24,7 +24,7 @@ impl Data {
     }
 
     /// Live edges between live records, in ID order.
-    fn edges(&self, owner: Uuid) -> impl Iterator<Item = &Dependency> {
+    pub(crate) fn edges(&self, owner: Uuid) -> impl Iterator<Item = &Dependency> {
         self.dependencies.values().filter(move |edge| {
             is_live(edge.record(), owner)
                 && self.is_live_endpoint(owner, edge.blocker())

@@ -69,6 +69,11 @@ pub struct BackupPreviewDto {
     pub tasks: u32,
     pub subtasks: u32,
     pub attachments: u32,
+    // Omitted records by kind with an example ID. A partial archive is merge-only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    #[schema(nullable = false, min_items = 1, max_items = 14)]
+    pub omissions: Option<Vec<String>>,
     // Available only when previewing a full account archive including files.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]

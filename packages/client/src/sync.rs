@@ -1080,6 +1080,46 @@ impl State {
         self.unreadable().any(|(space, _)| space.id == self.account)
     }
 
+    /// Only the owner's records go into a backup. A record replicated across spaces
+    /// is missing only when none of its copies opened.
+    pub fn backup_omissions(&self) -> impl Iterator<Item = (RecordKind, Uuid)> {
+        let own = self
+            .spaces
+            .values()
+            .filter(|held| held.info.owner.id == self.account);
+        let mut missing = std::collections::BTreeSet::new();
+        for held in own.clone() {
+            for (&key, kept) in &held.records {
+                if kept.kid.is_some() && !kept.usable {
+                    missing.insert(key);
+                }
+            }
+        }
+        for problem in &self.closed {
+            if problem.account == Some(self.account)
+                && let Some(target) = problem.target
+            {
+                let kind = match target.kind {
+                    SharedKindDto::Goal => RecordKind::Goal,
+                    SharedKindDto::Project => RecordKind::Project,
+                };
+                missing.insert((kind.as_str(), target.id));
+            }
+        }
+        if !missing.is_empty() {
+            for held in own {
+                for (key, kept) in &held.records {
+                    if kept.kid.is_some() && kept.usable {
+                        missing.remove(key);
+                    }
+                }
+            }
+        }
+        missing
+            .into_iter()
+            .filter_map(|(kind, id)| Some((kind.parse().ok()?, id)))
+    }
+
     pub fn position(&self) -> i64 {
         self.spaces.get(&self.account).map_or(0, |held| held.seq)
     }

@@ -212,6 +212,16 @@ export function Preview({
   return (
     <>
       <h3>Backup Preview</h3>
+      {counts.omissions && (
+        <div role="alert">
+          This backup is incomplete. You can merge the readable records.
+          <ul>
+            {counts.omissions.map((entry) => (
+              <li key={entry}>{entry}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       <dl className="detail-fields">
         {(["projects", "goals", "tasks", "subtasks", "attachments"] as const).map((key) => (
           <div key={key}>
@@ -220,7 +230,7 @@ export function Preview({
           </div>
         ))}
       </dl>
-      {counts.replacementToken ? (
+      {counts.replacementToken && !counts.omissions ? (
         <label>
           <input
             type="checkbox"
@@ -235,7 +245,7 @@ export function Preview({
       ) : (
         <p>Replacement requires a full account backup with attachments.</p>
       )}
-      {replace ? (
+      {replace && counts.replacementToken && !counts.omissions ? (
         <>
           <p role="alert">
             This permanently replaces all goals, projects, tasks, history and attachments for{" "}

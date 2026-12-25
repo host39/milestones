@@ -54,11 +54,14 @@ Encrypted comments retain the author’s account ID after the person leaves. The
 An older device could lose the connection midway through deleting a project. On opening a private account, Milestones moves surviving tasks to a new archived **Recovered tasks** project when it can verify the deletion and preserve the tasks. The project is excluded from the assistant and AI apps. The original project stays deleted. If the device cannot safely move the tasks, for example because a parent is unreadable or they have project-specific values, it leaves them encrypted and warns you. Full backups and turning encryption off wait for recovery. You can still back up individual intact projects.
 
 - The app suggests an archive protected by a password. Without one, anybody who gets the file can read all of it. Nobody can recover the password.
+- The backup preview lists records this device could not read by kind, count and an example ID. You can merge the readable records from an incomplete backup. Keep the original account and any other device copies until you have recovered the rest.
 - **Replace All Planning Data** needs a full backup, and sharing has to end first.
 - Your device holds the whole archive in memory, so it can have at most 512 MiB. Select fewer projects or leave out the attachments of a larger account.
 - A backup does not have your keys. Keep the recovery key as well.
 
 ## Devices
+
+When devices edit the same links at once, an owner's device checks them after synchronization. It keeps one copy of each label assignment and dependency, choosing the lowest ID. A deleted label cannot be applied again. When a task moves, account-wide labels follow the task and its subtasks. Project labels stay in their project. The device checks dependencies in a consistent order and removes links that lead back to a predecessor on the same path.
 
 **Stay Unlocked in This Browser** saves the key across reloads. Scripts running on the Milestones site can use the browser’s saved key to unlock your data. Leave this off on a shared computer.
 

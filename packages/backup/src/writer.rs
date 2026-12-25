@@ -3,6 +3,7 @@ use std::io::{self, Read, Seek, Write};
 
 use jiff::Timestamp;
 use milestones_core::BoxError;
+use milestones_core::domains::sealed::RecordKind;
 use serde::ser::{Error, Serialize, SerializeSeq, Serializer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -10,8 +11,8 @@ use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::attachment_path;
 use crate::data::COLLECTIONS;
+use crate::{Omission, attachment_path};
 
 /// Rows by collection, each one as JSON. Times are in microseconds. A collection without rows can be
 /// left out.
@@ -65,6 +66,7 @@ pub struct Writer<W: Write + Seek> {
     zip: ZipWriter<W>,
     rows: Vec<String>,
     entries: Vec<Value>,
+    omissions: BTreeMap<RecordKind, Omission>,
 }
 
 fn stored() -> SimpleFileOptions {
@@ -77,7 +79,19 @@ impl<W: Write + Seek> Writer<W> {
             zip: ZipWriter::new(output),
             rows: Vec::new(),
             entries: Vec::new(),
+            omissions: BTreeMap::new(),
         }
+    }
+
+    /// The archive can be merged, but cannot stand in for all of the account.
+    pub fn omit(&mut self, kind: RecordKind, id: Uuid) {
+        let item = self.omissions.entry(kind).or_insert_with(|| Omission {
+            kind: kind.to_string(),
+            count: 0,
+            first_id: id,
+        });
+        item.count = item.count.saturating_add(1);
+        item.first_id = item.first_id.min(id);
     }
 
     /// Adds the file of an attachment with its row.
@@ -135,12 +149,15 @@ impl<W: Write + Seek> Writer<W> {
             hash: Sha256::new(),
         };
         serde_json::to_writer_pretty(&mut writer, &rows)?;
-        let manifest = json!({
+        let mut manifest = json!({
             "format":"milestones-backup", "version":1, "app":env!("CARGO_PKG_VERSION"),
             "createdAt":Timestamp::now().to_string(), "projects":projects, "counts":counts,
             "data":{"path":"data.json","size":writer.size,"sha256":hex::encode(writer.hash.finalize())},
             "includeAttachments":include_attachments, "attachments":self.entries,
         });
+        if !self.omissions.is_empty() {
+            manifest["omissions"] = json!(self.omissions.into_values().collect::<Vec<_>>());
+        }
         self.zip.start_file("manifest.json", stored())?;
         serde_json::to_writer_pretty(&mut self.zip, &manifest)?;
         Ok(self.zip.finish()?)
@@ -152,6 +169,22 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+
+    #[test]
+    fn omissions_are_grouped_and_never_qualify_for_replacement() -> Result<(), BoxError> {
+        let mut writer = Writer::new(Cursor::new(Vec::new()));
+        let first = Uuid::now_v7();
+        writer.omit(RecordKind::Project, Uuid::now_v7());
+        writer.omit(RecordKind::Project, first);
+        let bytes = writer.finish(Collections::new(), None, true)?;
+        let preview = crate::preview(bytes).expect("a readable partial backup");
+        assert_eq!(preview.full_digest, None);
+        assert_eq!(
+            preview.omissions,
+            Some(vec![format!("2 missing (project), first ID {first}")])
+        );
+        Ok(())
+    }
 
     #[test]
     fn empty_attachment_lists_preserve_the_export_choice() -> Result<(), BoxError> {
