@@ -300,8 +300,9 @@ impl State {
                 .remove(&id)
                 .or_else(|| self.deferred.remove(&id))
             {
-                let keep =
-                    held.info.owner.id == self.account && (restored || held.has_preserved_copy());
+                // A restored installation can be older than an invitation this device accepted.
+                // Keep its sealed copy separate even though the workspace can no longer open it.
+                let keep = restored || held.has_preserved_copy();
                 self.forget(held);
                 if !keep {
                     api.0.drop_kept(id).await;

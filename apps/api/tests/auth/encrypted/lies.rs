@@ -1956,13 +1956,22 @@ async fn a_removed_shared_space_is_not_recreated_by_the_owners_old_copy(pool: Db
     let shared = space_of(&pool, beds).await;
     let kept = lines[0].kept(shared).await;
     assert!(!kept.is_empty());
+    let earlier_guest = lines[1].kept(shared).await;
+    assert!(!earlier_guest.is_empty());
     restore(&pool).await;
     run(&pool, "DELETE FROM sealed_spaces WHERE id NOT IN (SELECT id FROM old_spaces);
         UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq").await;
     owner.sync().await.expect("owner sees restore");
     editor.sync().await.expect("member sees restore");
     assert_eq!(lines[0].kept(shared).await, kept);
-    assert!(lines[1].kept(shared).await.is_empty());
+    assert_eq!(lines[1].kept(shared).await, earlier_guest);
+    assert!(
+        editor
+            .problems()
+            .await
+            .iter()
+            .any(|issue| issue.code == "WENT_BACK")
+    );
     assert_eq!(titles(&owner, &tasks).await, ["Dig"]);
     assert_eq!(
         try_ask(&editor, "GET", &tasks, "", Value::Null)
