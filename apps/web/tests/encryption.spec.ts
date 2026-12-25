@@ -110,10 +110,21 @@ test("sign-out forgets local key and records before an unreachable logout reques
 
 test("a clock warning can be dismissed without blocking planning", async ({ page }) => {
   await setup(page);
-  await page.route("**/web/api/v1/sealed", (route) =>
+  await page.route("**/web/api/auth/me", (route) =>
     route.fulfill({
       headers: { Date: new Date(Date.now() - 3_600_000).toUTCString() },
-      json: { data: { available: true, encrypted: false } },
+      json: {
+        data: {
+          id: account,
+          username: "casey",
+          displayName: "Casey Chen",
+          role: "administrator",
+          pending: false,
+          disabled: false,
+          createdAt: "2026-03-25T00:00:00Z",
+          updatedAt: "2026-03-25T00:00:00Z",
+        },
+      },
     })
   );
   await page.goto("/");
