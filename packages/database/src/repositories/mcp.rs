@@ -4,8 +4,8 @@ use milestones_core::domains::mcp::{
     McpAction, McpGrant, McpOutcome, McpRepository, McpSettings, McpUndo,
 };
 use milestones_core::{DomainError, DomainResult, PaginatedResult, PaginationOptions};
-use sqlx::PgPool;
 use sqlx::types::{Json, JsonValue};
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::owner::OwnerWrite;
@@ -42,6 +42,22 @@ struct ActionRow {
 fn instant(at: i64) -> DomainResult<Timestamp> {
     Timestamp::from_microsecond(at)
         .map_err(|error| DomainError::internal("database.mcp.time.invalid", error))
+}
+
+/// Serialize issuance against disconnecting every token, even before an account has settings.
+async fn lock_connections(tx: &mut Transaction<'_, Postgres>, owner: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO mcp_settings (owner_id, enabled, allow_destructive)
+         VALUES ($1, false, false) ON CONFLICT DO NOTHING",
+    )
+    .bind(owner)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("SELECT owner_id FROM mcp_settings WHERE owner_id = $1 FOR UPDATE")
+        .bind(owner)
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 impl TryFrom<ActionRow> for McpAction {
@@ -117,6 +133,9 @@ impl McpRepository for PgMcpRepository {
              WHERE $4::uuid[] IS NULL OR cardinality($4) = (
                  SELECT count(*) FROM records
                  WHERE owner_id = $1 AND kind = 'project' AND id = ANY($4) AND deleted_at IS NULL)
+                OR EXISTS (
+                    SELECT FROM mcp_settings
+                    WHERE owner_id = $1 AND project_ids IS NOT DISTINCT FROM $4)
              ON CONFLICT (owner_id) DO UPDATE SET enabled = EXCLUDED.enabled,
                  allow_destructive = EXCLUDED.allow_destructive, project_ids = EXCLUDED.project_ids",
         )
@@ -133,19 +152,21 @@ impl McpRepository for PgMcpRepository {
         Ok(saved.rows_affected() == 1)
     }
 
-    async fn grant(&self, owner: Uuid) -> DomainResult<Option<McpGrant>> {
+    async fn grant(&self, owner: Uuid, token: Uuid) -> DomainResult<Option<McpGrant>> {
         let row = sqlx::query_as::<_, GrantRow>(
-            "SELECT s.allow_destructive, s.project_ids IS NULL AS every_project, ARRAY(
+            "SELECT c.allow_destructive, c.project_ids IS NULL AS every_project, ARRAY(
                  SELECT r.id FROM records r
                  LEFT JOIN assistant_project_preferences a
                      ON a.owner_id = r.owner_id AND a.project_id = r.id
-                 WHERE r.owner_id = s.owner_id AND r.kind = 'project' AND r.deleted_at IS NULL
-                   AND (s.project_ids IS NULL OR r.id = ANY(s.project_ids))
+                 WHERE r.owner_id = c.owner_id AND r.kind = 'project' AND r.deleted_at IS NULL
+                   AND (c.project_ids IS NULL OR r.id = ANY(c.project_ids))
                    AND a.excluded IS NOT TRUE
                  ORDER BY r.id) AS projects
-             FROM mcp_settings s WHERE s.owner_id = $1 AND s.enabled",
+             FROM mcp_connections c JOIN mcp_settings s USING (owner_id)
+             WHERE c.owner_id = $1 AND c.token_id = $2 AND NOT c.disconnected AND s.enabled",
         )
         .bind(owner)
+        .bind(token)
         .fetch_optional(&self.0)
         .await
         .map_err(|error| DomainError::internal("database.mcp.grant.failed", error))?;
@@ -154,6 +175,113 @@ impl McpRepository for PgMcpRepository {
             every_project: row.every_project,
             allow_destructive: row.allow_destructive,
         }))
+    }
+
+    async fn record_connection(
+        &self,
+        owner: Uuid,
+        token: Uuid,
+        expires_at: i64,
+        limits: &McpSettings,
+        resume: bool,
+    ) -> DomainResult<bool> {
+        let failed = |error| DomainError::internal("database.mcp.connection.create.failed", error);
+        let mut tx = self.0.begin().await.map_err(failed)?;
+        lock_connections(&mut tx, owner).await.map_err(failed)?;
+        sqlx::query("DELETE FROM mcp_connections WHERE owner_id = $1 AND expires_at <= now()")
+            .bind(owner)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        sqlx::query(
+            "UPDATE mcp_settings SET enabled = true WHERE owner_id = $1 AND ($2 OR NOT EXISTS (
+                 SELECT FROM mcp_connections WHERE owner_id = $1 AND NOT disconnected))",
+        )
+        .bind(owner)
+        .bind(resume)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        let saved = sqlx::query(
+            "INSERT INTO mcp_connections (owner_id, token_id, expires_at, allow_destructive, project_ids)
+             SELECT $1, $2, to_timestamp($3::bigint / 1000000.0), $4, $5
+             WHERE $5::uuid[] IS NULL OR cardinality($5) = (
+                 SELECT count(*) FROM records
+                 WHERE owner_id = $1 AND kind = 'project' AND id = ANY($5) AND deleted_at IS NULL)",
+        )
+        .bind(owner)
+        .bind(token)
+        .bind(expires_at)
+        .bind(limits.allow_destructive)
+        .bind(&limits.projects)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if saved.rows_affected() != 1 {
+            tx.rollback().await.map_err(failed)?;
+            return Ok(false);
+        }
+        tx.commit().await.map_err(failed)?;
+        Ok(true)
+    }
+
+    async fn connection_ids(&self, owner: Uuid) -> DomainResult<Vec<Uuid>> {
+        sqlx::query_scalar(
+            "SELECT token_id FROM mcp_connections WHERE owner_id = $1 AND NOT disconnected",
+        )
+        .bind(owner)
+        .fetch_all(&self.0)
+        .await
+        .map_err(|error| DomainError::internal("database.mcp.connections.read.failed", error))
+    }
+
+    async fn connected(&self, owner: Uuid, token: Uuid) -> DomainResult<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM mcp_connections
+             WHERE owner_id = $1 AND token_id = $2 AND NOT disconnected)",
+        )
+        .bind(owner)
+        .bind(token)
+        .fetch_one(&self.0)
+        .await
+        .map_err(|error| DomainError::internal("database.mcp.connection.read.failed", error))
+    }
+
+    async fn disconnect(&self, owner: Uuid, token: Option<Uuid>) -> DomainResult<Vec<Uuid>> {
+        let failed =
+            |error| DomainError::internal("database.mcp.connections.disconnect.failed", error);
+        let mut tx = self.0.begin().await.map_err(failed)?;
+        lock_connections(&mut tx, owner).await.map_err(failed)?;
+        if token.is_none() {
+            sqlx::query("UPDATE mcp_settings SET enabled = false WHERE owner_id = $1")
+                .bind(owner)
+                .execute(&mut *tx)
+                .await
+                .map_err(failed)?;
+        }
+        let revoked = sqlx::query_scalar(
+            "UPDATE mcp_connections SET disconnected = true
+             WHERE owner_id = $1 AND ($2::uuid IS NULL OR token_id = $2) RETURNING token_id",
+        )
+        .bind(owner)
+        .bind(token)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
+        Ok(revoked)
+    }
+
+    async fn forget_connection(&self, owner: Uuid, token: Uuid) -> DomainResult<()> {
+        sqlx::query(
+            "DELETE FROM mcp_connections WHERE owner_id = $1 AND token_id = $2 AND disconnected",
+        )
+        .bind(owner)
+        .bind(token)
+        .execute(&self.0)
+        .await
+        .map_err(|error| DomainError::internal("database.mcp.connection.cleanup.failed", error))?;
+        Ok(())
     }
 
     async fn own_projects(&self, owner: Uuid) -> DomainResult<Vec<Uuid>> {

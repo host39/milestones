@@ -23,6 +23,7 @@ use milestones_planning::input::{Page, record_id};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
+        .merge(mcp::connections::router())
         .routes(routes!(get, put))
         .routes(routes!(actions))
         .routes(routes!(undo))
@@ -78,7 +79,7 @@ async fn get(
     }))
 }
 
-/// Replace the settings. Connected clients follow them from their next request.
+/// Pause or resume access, and set the limits for future OAuth connections.
 #[utoipa::path(
     put, path = "/api/v1/mcp/settings", tag = "mcp", operation_id = "setMcpSettings",
     security(("bearerAuth" = [])), request_body = McpSettingsDto,

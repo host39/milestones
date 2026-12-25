@@ -14,7 +14,7 @@ Use this for clients that support OAuth, such as hosted connectors. Milestones m
 
 1. Sign in to Milestones in the browser. If you signed in a while ago, sign out and in again, because connecting an app needs a recent sign-in.
 2. In the client, add `https://<milestones-host>/mcp`. Leave the client ID and secret empty.
-3. The client opens a Milestones page that names the app, the signed-in account, and the callback address. Check that they match the connection you started. Choose whether the app may change items, then allow it. This also turns MCP on for that account.
+3. The client opens a Milestones page that names the app, the signed-in account, and the callback address. Check that they match the connection you started. Choose whether the app may change items, then allow it. If access is paused, the page also names the connections that will resume.
 
 ```sh
 claude mcp add --transport http milestones https://<milestones-host>/mcp
@@ -26,16 +26,12 @@ The connection is a personal access token named after the client with `(MCP)` at
 
 Use this for clients that accept a custom header.
 
-1. In the web app, open Settings, then Connected AI Apps, and turn on Let AI Apps Connect. The same setting is `PUT /api/v1/mcp/settings`.
-2. Create a personal access token with `POST /api/auth/tokens`. The web app cannot do this, because its scripts never receive a token. It needs a recent sign-in, and the response shows the token once in `data.token`.
-3. In the client, add `https://<milestones-host>/mcp` as a Streamable HTTP server with the header `Authorization: Bearer <personal-access-token>`. Keep the token in the client's secret store.
+1. Sign in through the API. Create a dedicated MCP token with `POST /api/v1/mcp/connections` using your recent bearer session. The response shows the token once in `data.token`. Generic RSAuth personal access tokens have no AI project grant. Reconnect any client that used one before.
+2. In the client, add `https://<milestones-host>/mcp` as a Streamable HTTP server with the header `Authorization: Bearer <personal-access-token>`. Keep the token in the client's secret store.
+3. If the account has paused its existing connections, resume them from **Connected AI Apps** when you want them to run again.
 
 ```json
-{"enabled":true,"allowDestructive":false,"projectIds":null}
-```
-
-```json
-{"name":"Planner","scopes":["read","write"],"expiresInDays":30}
+{"name":"Planner","write":true,"allowDestructive":false,"projectIds":null,"expiresInDays":30}
 ```
 
 ```sh
@@ -80,8 +76,8 @@ Without `--write`, clients can only read. `--destructive` adds the tools that de
 
 | | Without encryption | Encrypted |
 | --- | --- | --- |
-| Where the tools run | On the server. The program turns MCP on for the account, gets a token for 90 days and passes messages on | On your computer |
-| Change the access later | In Connected AI Apps | `milestones-mcp access`, with the same options |
+| Where the tools run | On the server. The program creates its own connection and passes messages on | On your computer |
+| Change the access later | Create a connection with the new limits and disconnect the old one in Connected AI Apps | `milestones-mcp access`, with the same options |
 | Changes and undo | In Connected AI Apps and the API, as below | `milestones-mcp changes` and `milestones-mcp undo CHANGE-ID` |
 | Disconnect | In Connected AI Apps | `milestones-mcp logout`, or `lock` to forget only the key |
 
@@ -102,7 +98,9 @@ Accounts that need a second sign-in step or have no password cannot use it. Back
 | `projectIds` | Limits the connection to 1 to 100 projects. Null selects every project, including later ones |
 | `allowDestructive` | Adds the tools that delete records or change many tasks at once |
 
-Projects that are kept out of the Assistant stay out of MCP too. Goals, new projects and shared labels need access to every project. Changed settings apply from the next request. Connected AI Apps in Settings changes all of this, except the scopes of a token. To disconnect one client, select Disconnect there or revoke its token with `DELETE /api/auth/tokens/{id}`. To disconnect all of them, turn MCP off.
+Projects that are kept out of the Assistant stay out of MCP too. Goals, new projects and shared labels need access to every project. Each connection keeps the projects and deletion permission it was given. Changing the defaults in **Connected AI Apps** applies to future OAuth connections.
+
+Turn off **Let AI Apps Connect** and save to pause access while keeping the connections. Select **Disconnect** to revoke one or **Disconnect All** to revoke every AI connection. The API offers `DELETE /api/v1/mcp/connections/{id}` and `DELETE /api/v1/mcp/connections`. Revoked tokens stay unusable when access resumes or a new connection starts.
 
 `tools/list` returns only the tools the connection may use, with a schema for each one. Changes need the `revision` that the client last read, so a client cannot overwrite an edit it has not seen.
 

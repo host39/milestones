@@ -5,11 +5,12 @@ import {
   mcpSettingsSchema,
   mcpUndoSchema,
 } from "@milestones/contracts";
-import { accessTokenListBodySchema, authRoutes } from "@rsauth/contracts";
+import { accessTokenListBodySchema } from "@rsauth/contracts";
 import { ApiError } from "@web/api/errors";
 import { decode, planningResponse, readPage } from "@web/api/planning";
 
 const path = "/v1/mcp/settings";
+const connections = "/v1/mcp/connections";
 const settingsDetails = detailsResponseSchema(mcpSettingsSchema);
 const undone = detailsResponseSchema(mcpUndoSchema);
 
@@ -45,9 +46,9 @@ export async function undoMcpAction(owner: string, id: string, signal: AbortSign
 }
 
 /** Undefined while the server does not offer access tokens. */
-export async function listAccessTokens(owner: string, signal: AbortSignal) {
+export async function listMcpConnections(owner: string, signal: AbortSignal) {
   try {
-    const response = await planningResponse(authRoutes.accessTokens, { owner, signal });
+    const response = await planningResponse(connections, { owner, signal });
     return (await decode(response, accessTokenListBodySchema)).items;
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) return;
@@ -55,6 +56,7 @@ export async function listAccessTokens(owner: string, signal: AbortSignal) {
   }
 }
 
-export async function revokeAccessToken(owner: string, id: string, signal: AbortSignal) {
-  await planningResponse(authRoutes.accessToken(id), { method: "DELETE", owner, signal });
+export async function disconnectMcpConnections(owner: string, signal: AbortSignal, id?: string) {
+  const path = id === undefined ? connections : `${connections}/${encodeURIComponent(id)}`;
+  await planningResponse(path, { method: "DELETE", owner, signal });
 }

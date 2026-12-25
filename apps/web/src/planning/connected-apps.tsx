@@ -2,10 +2,10 @@ import type { McpSettingsDto, ProjectDto } from "@milestones/contracts";
 import type { AccessTokenResponse } from "@rsauth/contracts";
 import { ApiError } from "@web/api/errors";
 import {
-  listAccessTokens,
+  disconnectMcpConnections,
   listMcpActions,
+  listMcpConnections,
   readMcpSettings,
-  revokeAccessToken,
   saveMcpSettings,
   undoMcpAction,
 } from "@web/api/mcp";
@@ -49,7 +49,7 @@ export function ConnectedApps({
       try {
         const [settings, tokens] = await Promise.all([
           readMcpSettings(owner, signal),
-          listAccessTokens(owner, signal),
+          listMcpConnections(owner, signal),
         ]);
         if (!signal.aborted) setLoaded({ settings, tokens });
       } catch (error) {
@@ -109,13 +109,13 @@ export function ConnectedApps({
           busy={busy}
           save={(next) => void run((signal) => saveMcpSettings(owner, next, signal))}
         />
-        {settings.enabled && (
-          <Connections
-            tokens={tokens}
-            busy={busy}
-            revoke={(id) => void run((signal) => revokeAccessToken(owner, id, signal))}
-          />
-        )}
+        <Connections
+          tokens={tokens}
+          enabled={settings.enabled}
+          busy={busy}
+          revoke={(id) => void run((signal) => disconnectMcpConnections(owner, signal, id))}
+          revokeAll={() => void run((signal) => disconnectMcpConnections(owner, signal))}
+        />
         <Changes owner={owner} tokens={tokens} expire={expire} />
       </>
     );
@@ -161,60 +161,59 @@ function Access({
         />
         Let AI Apps Connect
       </label>
-      {enabled && (
-        <>
-          <label className="check-row">
-            <input
-              type="checkbox"
-              checked={allowDestructive}
-              disabled={busy}
-              onChange={(event) =>
-                setDraft({ ...draft, allowDestructive: event.currentTarget.checked })
-              }
-            />
-            Allow Deleting and Bulk Changes
-          </label>
-          <label>
-            Projects
-            <select
-              value={projectIds ? "chosen" : "all"}
-              disabled={busy}
-              onChange={(event) =>
-                setDraft({ ...draft, projectIds: event.currentTarget.value === "all" ? null : [] })
-              }
-            >
-              <option value="all">All Projects</option>
-              <option value="chosen">Chosen Projects</option>
-            </select>
-          </label>
-          {projectIds && (
-            <fieldset className="choice-list" disabled={busy}>
-              <legend className="sr-only">Chosen projects</legend>
-              {active.map(({ id, title }) => {
-                const checked = projectIds.includes(id);
-                return (
-                  <label className="check-row" key={id}>
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={!checked && projectIds.length >= maxProjects}
-                      onChange={() =>
-                        setDraft({
-                          ...draft,
-                          projectIds: checked
-                            ? projectIds.filter((entry) => entry !== id)
-                            : [...projectIds, id],
-                        })
-                      }
-                    />
-                    {title}
-                  </label>
-                );
-              })}
-            </fieldset>
-          )}
-        </>
-      )}
+      <fieldset disabled={busy}>
+        <legend>Defaults for New OAuth Connections</legend>
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={allowDestructive}
+            disabled={busy}
+            onChange={(event) =>
+              setDraft({ ...draft, allowDestructive: event.currentTarget.checked })
+            }
+          />
+          Allow Deleting and Bulk Changes
+        </label>
+        <label>
+          Projects
+          <select
+            value={projectIds ? "chosen" : "all"}
+            disabled={busy}
+            onChange={(event) =>
+              setDraft({ ...draft, projectIds: event.currentTarget.value === "all" ? null : [] })
+            }
+          >
+            <option value="all">All Projects</option>
+            <option value="chosen">Chosen Projects</option>
+          </select>
+        </label>
+        {projectIds && (
+          <fieldset className="choice-list" disabled={busy}>
+            <legend className="sr-only">Chosen projects</legend>
+            {active.map(({ id, title }) => {
+              const checked = projectIds.includes(id);
+              return (
+                <label className="check-row" key={id}>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={!checked && projectIds.length >= maxProjects}
+                    onChange={() =>
+                      setDraft({
+                        ...draft,
+                        projectIds: checked
+                          ? projectIds.filter((entry) => entry !== id)
+                          : [...projectIds, id],
+                      })
+                    }
+                  />
+                  {title}
+                </label>
+              );
+            })}
+          </fieldset>
+        )}
+      </fieldset>
       <div className="form-actions">
         <button
           type="button"
@@ -231,16 +230,21 @@ function Access({
 
 function Connections({
   tokens,
+  enabled,
   busy,
   revoke,
+  revokeAll,
 }: {
   tokens: AccessTokenResponse[];
+  enabled: boolean;
   busy: boolean;
   revoke: (id: string) => void;
+  revokeAll: () => void;
 }) {
   return (
     <section>
       <h3>Connections</h3>
+      {!enabled && tokens.length > 0 && <p>Access is paused. Existing connections are saved.</p>}
       <dl className="detail-fields account-fields">
         <div>
           <dt>Server Address</dt>
@@ -275,6 +279,11 @@ function Connections({
         </ul>
       ) : (
         <p className="empty">No connected apps</p>
+      )}
+      {tokens.length > 0 && (
+        <button type="button" className="control" disabled={busy} onClick={revokeAll}>
+          Disconnect All
+        </button>
       )}
     </section>
   );

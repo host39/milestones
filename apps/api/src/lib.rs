@@ -129,6 +129,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
                 .clone()
                 .map(|exporter| Arc::new(exporter) as Arc<dyn milestones_tools::Backups>),
         },
+        &auth,
     ));
     let planning = Planning {
         assistant_replies: Arc::new(PgAssistantReplies::new(db.clone())),
