@@ -145,7 +145,7 @@ impl Store {
                 view,
                 ViewFilter::Saved {
                     today: date(2028, 2, 29),
-                    account: Uuid::nil(),
+                    account: self.owner,
                 },
                 PaginationOptions::default(),
             )

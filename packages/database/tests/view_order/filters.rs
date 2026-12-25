@@ -8,8 +8,8 @@ use uuid::Uuid;
 use crate::common::TestResult;
 use crate::{Plan, Store, movement};
 
-fn parse(query: &str) -> DomainResult<ViewFilter> {
-    ViewFilter::parse(Some(query), date(2028, 2, 29), Uuid::nil())
+fn parse(query: &str, reader: Uuid) -> DomainResult<ViewFilter> {
+    ViewFilter::parse(Some(query), date(2028, 2, 29), reader)
 }
 
 fn setting(source: &str) -> ViewChange {
@@ -79,7 +79,7 @@ impl Store {
         limit: u32,
         offset: u32,
     ) -> Result<(u64, Vec<Uuid>), BoxError> {
-        let filter = parse(query)?;
+        let filter = parse(query, self.owner)?;
         let (revision, page) = self
             .views
             .tasks(
@@ -209,7 +209,7 @@ impl Store {
 
     async fn check_pages(&self, plan: Plan) -> TestResult {
         let query = "status:inProgress,done";
-        let filter = parse(query)?;
+        let filter = parse(query, self.owner)?;
         let hidden = self
             .views
             .tasks(
