@@ -630,6 +630,7 @@ async fn stale_private_upload_leaves_no_bytes_and_a_fresh_device_can_attach(pool
     let list = format!("{tasks}/{}/attachments", data(&task, "id"));
     tab.sync().await.expect("saved");
     let before = wire.kept(me(&user).id).await;
+    let existing_files = crate::sealed::files(&folder);
     sqlx::query("UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq")
         .execute(&pool).await.expect("restore");
     let reply = tab.upload(&list, "plan.txt", "text/plain", b"Plant").await;
@@ -643,7 +644,7 @@ async fn stale_private_upload_leaves_no_bytes_and_a_fresh_device_can_attach(pool
     .await
     .expect("registered files and reservations");
     assert_eq!(allocated, 0);
-    assert!(crate::sealed::files(&folder).is_empty());
+    assert_eq!(crate::sealed::files(&folder), existing_files);
 
     let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
         .await
