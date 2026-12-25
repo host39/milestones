@@ -8,7 +8,7 @@ use std::io::{Cursor, Write};
 use milestones_backup::protected::{SecretString, decrypt, encryptor, password as accept};
 use milestones_backup::{Files, Preview, PreviewError, Writer, merge};
 use milestones_contracts::{BackupPreviewDto, RoleDto};
-use milestones_core::{DomainError, MergePlan};
+use milestones_core::{DomainError, MAX_BACKUP_ATTACHMENTS, MAX_BACKUP_ROWS, MergePlan};
 use milestones_device::NewFile;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -60,6 +60,37 @@ fn too_large() -> Fault {
          attachments.",
         "BACKUP_TOO_LARGE",
     )
+}
+
+// Check the selected rows before fetching or decrypting a single attachment.
+fn export_size(
+    rows: usize,
+    attachments: usize,
+    sizes: impl ExactSizeIterator<Item = u64>,
+) -> Result<u64, Fault> {
+    if attachments != sizes.len() {
+        return Err(Fault::rule(
+            "The attachment list is incomplete. No backup was created.",
+            "BACKUP_INCOMPLETE",
+        ));
+    }
+    let limit =
+        |message: &str| Fault::Refused(Reply::error(413, message.to_owned(), "PAYLOAD_TOO_LARGE"));
+    if rows > MAX_BACKUP_ROWS {
+        return Err(limit(
+            "This backup includes more than 100,000 records. Select fewer projects.",
+        ));
+    }
+    if attachments > MAX_BACKUP_ATTACHMENTS {
+        return Err(limit(
+            "This backup includes more than 256 attachments. Export without attachments or select fewer projects.",
+        ));
+    }
+    let size = sizes.fold(0, u64::saturating_add);
+    if size > MAX_BYTES {
+        return Err(too_large());
+    }
+    Ok(size)
 }
 
 fn changed() -> Fault {
@@ -137,10 +168,11 @@ impl<S: Server> Engine<S> {
             choice.projects.as_ref(),
             choice.include_attachments,
         )?;
-        let size: u64 = backup.files.iter().map(|item| item.byte_size()).sum();
-        if size > MAX_BYTES {
-            return Err(too_large());
-        }
+        let size = export_size(
+            backup.rows.values().map(Vec::len).sum(),
+            backup.rows.get("attachments").map_or(0, Vec::len),
+            backup.files.iter().map(|item| item.byte_size()),
+        )?;
         let mut rows = backup.rows;
         let attachments = rows.remove("attachments").unwrap_or_default();
         let mut writer = Writer::new(Cursor::new(Vec::with_capacity(size as usize)));
@@ -265,5 +297,34 @@ impl State {
         self.spaces
             .values()
             .any(|held| held.is_shared() && held.info.role == RoleDto::Owner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::iter::repeat_n;
+
+    use crate::backup::{MAX_BYTES, export_size};
+    use crate::fault::Fault;
+
+    #[test]
+    fn export_checks_selected_rows_and_file_counts_before_reading_the_files() {
+        assert_eq!(export_size(100_000, 256, repeat_n(1, 256)).unwrap(), 256);
+        for (rows, files, hint) in [
+            (100_001, 0, "100,000 records"),
+            (257, 257, "256 attachments"),
+        ] {
+            let sizes =
+                (0..files).map(|_| -> u64 { panic!("over-limit selection read file sizes") });
+            let Err(Fault::Refused(reply)) = export_size(rows, files, sizes) else {
+                panic!("expected an actionable limit error");
+            };
+            assert_eq!(reply.status, 413);
+            assert!(String::from_utf8(reply.body).unwrap().contains(hint));
+        }
+        let missing = export_size(1, 1, std::iter::empty()).unwrap_err();
+        assert_eq!(missing.code(), "BACKUP_INCOMPLETE");
+        let too_large = export_size(2, 2, [u64::MAX, MAX_BYTES].into_iter()).unwrap_err();
+        assert_eq!(too_large.code(), "BACKUP_TOO_LARGE");
     }
 }

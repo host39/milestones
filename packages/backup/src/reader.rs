@@ -1,5 +1,6 @@
 use std::io::{Read, Seek, SeekFrom};
 
+use milestones_core::MAX_BACKUP_ATTACHMENTS;
 use sha2::{Digest, Sha256};
 use zip::{CompressionMethod, ZipArchive};
 
@@ -33,7 +34,7 @@ fn directory(reader: &mut (impl Read + Seek)) -> Result<usize, Error> {
     let entries = u16::from_le_bytes([footer[10], footer[11]]);
     let length = u32::from_le_bytes(footer[12..16].try_into().expect("directory length"));
     let start = u32::from_le_bytes(footer[16..20].try_into().expect("directory offset"));
-    if entries > 258 || length > 64 * 1024 {
+    if usize::from(entries) > MAX_BACKUP_ATTACHMENTS + 2 || length > 64 * 1024 {
         return Err(Error::Limit);
     }
     if entries < 2 || u64::from(start) + u64::from(length) + 22 != size {

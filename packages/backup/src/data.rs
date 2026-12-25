@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use jiff::Timestamp;
+use milestones_core::MAX_BACKUP_ROWS;
 use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, value::RawValue};
@@ -538,7 +539,7 @@ pub(super) fn check<'a>(
     collect: &mut dyn FnMut(&str, Fields) -> bool,
 ) -> Result<Preview, PreviewError> {
     let mut counts = BTreeMap::new();
-    let mut remaining = 100_000u64;
+    let mut remaining = MAX_BACKUP_ROWS as u64;
     if manifest.counts.0.len() != COLLECTIONS.len() {
         return Err(PreviewError::Manifest);
     }

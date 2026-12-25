@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use futures_util::TryStreamExt;
-use milestones_core::BoxError;
+use milestones_core::{BoxError, MAX_BACKUP_ATTACHMENTS, MAX_BACKUP_ROWS};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -268,10 +268,10 @@ impl PgBackupRepository {
                 .fetch(&mut *tx);
             while let Some(row) = rows.try_next().await? {
                 count += 1;
-                if count > 100_000 {
+                if count > MAX_BACKUP_ROWS {
                     return Err(super::BackupFailure::Records.into());
                 }
-                if name == "attachments" && items.len() >= 256 {
+                if name == "attachments" && items.len() >= MAX_BACKUP_ATTACHMENTS {
                     return Err(super::BackupFailure::Files.into());
                 }
                 if name == "attachments" {
