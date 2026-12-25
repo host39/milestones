@@ -48,7 +48,11 @@ Open the public origin and enter `AUTH_SETUP_TOKEN` from the private file when p
 
 `GET /health` checks the process. `GET /health/ready` checks PostgreSQL at most once per second and returns HTTP 503 during a database outage. See [Environment Variables](./env.md) for the host port, upload limit and account quota.
 
-The server closes a connection that has not sent its request headers within 10 seconds, holds at most 1,024 connections at once, and answers `408` when an ordinary API request takes longer than 30 seconds. Uploads, imports and model replies keep their own limits. Keep the proxy's timeouts at least as long.
+The API accepts up to 1,024 connections, with at most 64 per client address. A direct connection counts as soon as it arrives. For a trusted proxy the API allows up to 64 sockets awaiting their first headers, then checks the forwarded client address on every request. It drops excess sockets or returns `429` and closes a reused connection.
+
+Allow 10 seconds to send request headers. Ordinary API requests, OAuth endpoints and static files have 30 seconds to prepare a response. A timeout returns `408`. During a transfer the server closes a connection after 30 seconds without progress. A large download can continue as long as it keeps moving. Processing a received backup, converting an account and waiting for the assistant have their own time limits.
+
+At the public proxy, cap concurrent requests per visitor at 64 or fewer, including streams on a single HTTP/2 connection. Set a 10-second header timeout and 30-second idle limits for receiving request bodies and sending responses to visitors. Allow at least five minutes for upstream processing. Apply the visitor limits before buffering a request or forwarding its headers. Leave room for large backup files and avoid a total time limit on downloads.
 
 ## Browser Sign-In With Authelia
 

@@ -4,6 +4,11 @@
 //!
 //! The deadline for a whole request (handler and body) is the `deadline` middleware.
 
+mod addresses;
+#[cfg(test)]
+mod limits;
+mod progress;
+
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
@@ -11,27 +16,38 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::Body;
 use axum::extract::ConnectInfo;
-use axum::http::Request;
+use axum::http::{Request, StatusCode, header};
+use axum::response::IntoResponse;
 use hyper::body::Incoming;
 use hyper::server::conn::http1::Builder;
+use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::graceful::GracefulShutdown;
-use hyper_util::service::TowerToHyperService;
+use rsauth::IpRange;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tower::ServiceExt;
 
+use crate::helpers::serve::addresses::{Addresses, Lease};
+use crate::helpers::serve::progress::{Activity, Socket};
+
 /// Connection limits of [`serve`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Limits {
     /// Time a client has to send a request's headers, on a new connection and between requests
     /// on a kept-alive one.
     pub header_read: Duration,
     /// Open connections at once. Accepting waits while the server is full.
     pub connections: usize,
+    /// Time without a body frame or a successful response write.
+    pub idle: Duration,
+    /// Connection budget for one resolved address.
+    pub per_address: usize,
+    /// The same proxy boundary that RSAuth uses for sign-in.
+    pub trusted_proxies: Arc<[IpRange]>,
     /// Time open requests have to finish once the server is asked to stop.
     pub shutdown: Duration,
 }
@@ -41,6 +57,9 @@ impl Default for Limits {
         Self {
             header_read: Duration::from_secs(10),
             connections: 1024,
+            idle: Duration::from_secs(30),
+            per_address: 64,
+            trusted_proxies: Arc::default(),
             // Below the 10 seconds `docker stop` waits before it kills the process.
             shutdown: Duration::from_secs(8),
         }
@@ -64,6 +83,10 @@ pub async fn serve(
         .timer(TokioTimer::new())
         .header_read_timeout(limits.header_read);
     let slots = Arc::new(Semaphore::new(limits.connections));
+    let addresses = Addresses::new(
+        limits.trusted_proxies,
+        limits.per_address.min(limits.connections / 2).max(1),
+    );
     let graceful = GracefulShutdown::new();
     let mut connections = JoinSet::new();
     tokio::pin!(shutdown);
@@ -85,21 +108,23 @@ pub async fn serve(
             },
             () = &mut shutdown => break,
         };
-        let service = app.clone().map_request(move |request: Request<Incoming>| {
-            let mut request = request.map(Body::new);
-            request
-                .extensions_mut()
-                .insert(ConnectInfo::<SocketAddr>(peer));
-            request
-        });
-        let service = TowerToHyperService::new(service);
-        let connection = graceful.watch(builder.serve_connection(TokioIo::new(stream), service));
+        let Some(lease) = addresses.accept(peer.ip()) else {
+            // Do not queue excess sockets behind other clients.
+            continue;
+        };
+        let connection = connection(
+            stream,
+            peer,
+            app.clone(),
+            lease,
+            &builder,
+            &graceful,
+            limits.idle,
+        );
         // The set keeps finished tasks until they are joined.
         while connections.try_join_next().is_some() {}
         connections.spawn(async move {
-            if let Err(error) = connection.await {
-                tracing::debug!(error = %error, "api.server.connection.closed");
-            }
+            connection.await;
             drop(slot);
         });
     }
@@ -113,6 +138,59 @@ pub async fn serve(
         connections.shutdown().await;
     }
     Ok(())
+}
+
+fn connection<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    stream: T,
+    peer: SocketAddr,
+    router: Router,
+    lease: Lease,
+    builder: &Builder,
+    graceful: &GracefulShutdown,
+    idle: Duration,
+) -> impl Future<Output = ()> + Send + use<T> {
+    let activity = Activity::default();
+    let requests = activity.clone();
+    let service = service_fn(move |request: Request<Incoming>| {
+        let router = router.clone();
+        let requests = requests.clone();
+        let admitted = lease.admit(request.headers());
+        async move {
+            if !admitted {
+                return Ok((
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(header::CONNECTION, "close")],
+                )
+                    .into_response());
+            }
+            let mut request = request.map(|body| requests.receive(body));
+            // Authentication needs the actual peer for its own trust decision.
+            request
+                .extensions_mut()
+                .insert(ConnectInfo::<SocketAddr>(peer));
+            let response = router.oneshot(request).await;
+            requests.progress();
+            response
+        }
+    });
+    let socket = Socket {
+        io: stream,
+        activity: activity.clone(),
+    };
+    let connection = graceful.watch(builder.serve_connection(TokioIo::new(socket), service));
+    async move {
+        tokio::select! {
+            biased;
+            result = connection => {
+                if let Err(error) = result {
+                    tracing::debug!(error = %error, "api.server.connection.closed");
+                }
+            }
+            () = activity.idle(idle) => {
+                tracing::debug!("api.server.connection.idle");
+            }
+        }
+    }
 }
 
 #[cfg(test)]

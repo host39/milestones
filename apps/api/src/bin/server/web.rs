@@ -11,6 +11,7 @@ use axum::middleware::{Next, from_fn_with_state, map_response};
 use axum::response::{Html, IntoResponse, Response};
 use axum::{Json, Router};
 use milestones_core::BoxError;
+use milestones_middleware::deadline::within;
 use serde::Serialize;
 use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
@@ -177,7 +178,7 @@ async fn serve(State(web): State<Web>, request: Request, next: Next) -> Response
             _ if path.starts_with("/static/js/") && path.ends_with(".js") => WORKER_POLICY,
             _ => ASSET_POLICY,
         };
-        let mut response = respond(web.assets.oneshot(request).await);
+        let mut response = within(async { respond(web.assets.oneshot(request).await) }).await;
         let status = response.status();
         let cache = if immutable && (status.is_success() || status == StatusCode::NOT_MODIFIED) {
             "public, max-age=31536000, immutable"
@@ -227,7 +228,8 @@ async fn serve_page(
             (response, page.policy.clone())
         }
         None => {
-            let response = respond(web.index.clone().oneshot(request).await);
+            let response =
+                within(async { respond(web.index.clone().oneshot(request).await) }).await;
             (response, HeaderValue::from_static(PAGE_POLICY))
         }
     };

@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use milestones_api::helpers::bootstrap::ApiContext;
-use milestones_api::helpers::serve::{Limits, serve as serve_app};
+use milestones_api::helpers::serve::serve as serve_app;
 use milestones_core::BoxError;
 use milestones_database::operations::migrate;
 use tokio::net::TcpListener;
@@ -104,7 +104,7 @@ async fn serve(context: ApiContext) -> Result<(), BoxError> {
     let collector = context.collect_attachments();
     let jobs = context.start_jobs();
     let stream_shutdown = context.stream_shutdown.clone();
-    let result = serve_app(listener, app, Limits::default(), async move {
+    let result = serve_app(listener, app, context.connection_limits(), async move {
         shutdown().await;
         stream_shutdown.send_replace(true);
     })

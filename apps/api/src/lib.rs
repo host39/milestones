@@ -188,7 +188,9 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
             .paths
             .paths
             .retain(|path, _| !milestones_middleware::forward_auth_path(path));
-        router.merge(routes::docs::router(openapi))
+        router.merge(
+            routes::docs::router(openapi).route_layer(from_fn(milestones_middleware::deadline)),
+        )
     } else {
         router
     };

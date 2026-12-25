@@ -14,6 +14,7 @@ use tokio::task::JoinHandle;
 
 use crate::config::AppConfig;
 use crate::helpers::jobs::Runner;
+use crate::helpers::serve::Limits;
 use crate::{AppDependencies, LocalAttachments, create_app};
 
 pub struct ApiContext {
@@ -74,6 +75,13 @@ impl ApiContext {
             auth,
             oidc_issuer,
         })
+    }
+
+    pub fn connection_limits(&self) -> Limits {
+        Limits {
+            trusted_proxies: self.auth.config().trusted_proxies().into(),
+            ..Limits::default()
+        }
     }
 
     pub fn start_jobs(&self) -> Runner {
