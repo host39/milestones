@@ -148,7 +148,7 @@ pub struct PatchProjectRequest {
     #[cfg_attr(test, ts(as = "_"))]
     #[schema(nullable = false)]
     pub status: Option<ProjectStatusDto>,
-    /// Acknowledge that moving content may give new people access.
+    // The request may grant access to more people.
     #[schema(nullable = false)]
     #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "_"))]
