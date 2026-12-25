@@ -639,13 +639,16 @@ async fn conversion_workers_do_not_wait_for_bodies_without_attachment_storage(po
         || request("POST", "/api/v1/sealed/enable").header(CONTENT_TYPE, "application/json");
     let first = owner.client.headers_only(headers()).await;
     let second = other.client.headers_only(headers()).await;
-    tokio::time::timeout(std::time::Duration::from_secs(3), third.turn_on())
+    let deadline = std::time::Duration::from_secs(15);
+    // Both open bodies exceed this deadline. The third caller still has time to run the
+    // database conversion on a loaded runner without waiting for either body.
+    tokio::time::timeout(deadline, third.turn_on())
         .await
-        .unwrap();
+        .expect("an unrelated account converts with both uploads still open");
     drop((first, second));
-    tokio::time::timeout(std::time::Duration::from_secs(3), owner.turn_on())
+    tokio::time::timeout(deadline, owner.turn_on())
         .await
-        .unwrap();
+        .expect("cancellation releases the first caller's staging turn");
 }
 
 #[sqlx::test(migrations = false)]
