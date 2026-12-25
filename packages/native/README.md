@@ -1,13 +1,13 @@
 # Milestones: Native
 
-Shared Rust for the Tauri 2 apps: `apps/dap` (Linux, Windows, macOS; the macOS and Windows package settings are in `apps/dmg` and `apps/exe`) and `apps/apk` (Android). Each app is a thin shell that adds its platform's plugins and calls in here.
+Shared Rust for the Tauri 2 apps: `apps/dca` (Linux, Windows, macOS; the macOS and Windows package settings are in `apps/dmg` and `apps/exe`) and `apps/apk` (Android). Each app is a thin shell that adds its platform's plugins and calls in here.
 
 | Part | Where |
 | --- | --- |
 | Commands | `src/commands.rs`: commands the web app invokes in every shell (`app_info` as an example); register each in every app's `generate_handler!` |
 | App setup | `src/lib.rs`: logging and showing the main window |
 
-Put code every shell needs here (a local store, sync, shared commands) and platform code in its app (a tray in `apps/dap`, widgets in `apps/apk`). This package never depends on an app (`pnpm boundaries`).
+Put code every shell needs here (a local store, sync, shared commands) and platform code in its app (a tray in `apps/dca`, widgets in `apps/apk`). This package never depends on an app (`pnpm boundaries`).
 
 ## Cargo Workspace
 

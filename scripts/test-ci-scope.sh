@@ -56,8 +56,8 @@ expect push "$(git rev-parse HEAD^)" 'false false true false'
 touch Cargo.lock
 commit
 expect push "$(git rev-parse HEAD^)" 'true false false true'
-mkdir -p apps/apk apps/dmg apps/exe packages/native/src packages/tools/src
-touch apps/{apk,dmg,exe}/tauri.conf.json packages/native/src/lib.rs native.mk
+mkdir -p apps/apk apps/dca apps/dmg apps/exe packages/native/src packages/tools/src
+touch apps/{apk,dca,dmg,exe}/tauri.conf.json packages/native/src/lib.rs native.mk
 commit
 expect push "$(git rev-parse HEAD^)" 'false false false false'
 mkdir -p deploy

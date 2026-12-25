@@ -1,4 +1,4 @@
-//! Milestones for Linux, Windows, and macOS (`apps/dap/README.md`): the web app in a Tauri 2
+//! Milestones for Linux, Windows, and macOS (`apps/dca/README.md`): the web app in a Tauri 2
 //! window, with the shared commands and setup from `packages/native`.
 
 // Hides the extra console window on Windows release builds.

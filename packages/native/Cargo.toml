@@ -12,7 +12,7 @@ description = "Shared Rust for the Milestones Tauri apps: commands and app setup
 # compile them. One lock file keeps `tauri` and its plugins in step across shells.
 [workspace]
 resolver = "3"
-members = [".", "../../apps/dap", "../../apps/apk"]
+members = [".", "../../apps/dca", "../../apps/apk"]
 
 [workspace.package]
 version = "0.0.0"
