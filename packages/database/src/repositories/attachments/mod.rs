@@ -16,7 +16,6 @@ use uuid::Uuid;
 
 pub use crate::repositories::attachments::quota::ATTACHMENT_QUOTA_EXCEEDED;
 pub(super) use crate::repositories::attachments::quota::{AttachmentQuota, exceeded};
-pub use crate::repositories::attachments::uploads::FilePurpose;
 pub(super) use crate::repositories::attachments::uploads::release;
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::{stale, validate_create, validate_save};
@@ -254,7 +253,7 @@ impl AttachmentRepository for PgAttachmentRepository {
     ) -> DomainResult<()> {
         validate_create(owner, item.record(), "attachment")?;
         let mut tx = self.begin(owner, scope, item, None).await?;
-        Self::reserve(&mut tx, item.file_id()).await?;
+        lock_file(&mut tx, item.file_id()).await?;
         sqlx::query(sql::INSERT_RECORD)
             .bind(item.id())
             .bind(owner)
@@ -344,10 +343,19 @@ impl AttachmentRepository for PgAttachmentRepository {
 // Dedicated namespace for attachment metadata publication and orphan collection.
 pub(crate) const LOCK_CLASS: i32 = i32::from_be_bytes(*b"matt");
 
+pub(super) async fn lock_file(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> DomainResult<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))")
+        .bind(LOCK_CLASS)
+        .bind(id)
+        .execute(&mut **tx)
+        .await
+        .map_err(write_error)?;
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AttachmentState {
     Live { owner: Uuid, size: u64 },
-    Deleted { owner: Uuid },
     Missing,
 }
 
@@ -380,16 +388,6 @@ impl PgAttachmentRepository {
         Ok(())
     }
 
-    async fn reserve(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> DomainResult<()> {
-        sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))")
-            .bind(LOCK_CLASS)
-            .bind(id)
-            .execute(&mut **tx)
-            .await
-            .map_err(write_error)?;
-        Ok(())
-    }
-
     /// The caller holds the root's reconciliation gate. Retired IDs cannot be
     /// reused by additive restore because their public identities stay reserved.
     pub async fn retire_unused_files(&self) -> DomainResult<()> {
@@ -400,7 +398,6 @@ impl PgAttachmentRepository {
         sqlx::query_as(
             "SELECT owner_id, file_id FROM retired_attachments retired
             WHERE EXISTS (SELECT FROM attachment_storage WHERE id=$1)
-            AND NOT EXISTS (SELECT FROM attachments WHERE file_id=retired.file_id)
             AND NOT EXISTS (SELECT FROM sealed_files WHERE id=retired.file_id)
             ORDER BY file_id LIMIT 256",
         )
@@ -442,13 +439,10 @@ impl PgAttachmentRepository {
         .fetch_all(&mut *tx)
         .await
         .map_err(write_error)?;
-        let rows = sqlx::query_as::<_, (Uuid, Option<Uuid>, bool, Option<i64>)>(
-            "SELECT files.id, COALESCE(a.owner_id, s.owner_id), r.deleted_at IS NOT NULL,
-               COALESCE(a.byte_size, s.byte_size)
+        let rows = sqlx::query_as::<_, (Uuid, Option<Uuid>, Option<i64>)>(
+            "SELECT files.id, s.owner_id, s.byte_size
              FROM unnest($1::uuid[]) AS files(id)
-             LEFT JOIN attachments a ON a.file_id = files.id
              LEFT JOIN sealed_files s ON s.id = files.id
-             LEFT JOIN records r ON r.id = a.id AND r.owner_id = a.owner_id AND r.kind = a.kind
              WHERE EXISTS (SELECT 1 FROM attachment_storage WHERE id = $2)",
         )
         .bind(&locked)
@@ -465,15 +459,14 @@ impl PgAttachmentRepository {
         }
         Ok(rows
             .into_iter()
-            .map(|(id, owner, deleted, size)| {
+            .map(|(id, owner, size)| {
                 (
                     id,
-                    match (owner, deleted, size) {
-                        (Some(owner), false, Some(size)) => AttachmentState::Live {
+                    match (owner, size) {
+                        (Some(owner), Some(size)) => AttachmentState::Live {
                             owner,
                             size: size as u64,
                         },
-                        (Some(owner), true, _) => AttachmentState::Deleted { owner },
                         _ => AttachmentState::Missing,
                     },
                 )

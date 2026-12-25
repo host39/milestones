@@ -103,8 +103,6 @@ pub(super) async fn reserve_invitation(
         .map_err(failed)?;
     let pending: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM (
-            SELECT 1 FROM members WHERE account_id = $1 AND accepted_at IS NULL
-            UNION ALL
             SELECT 1 FROM sealed_members WHERE account_id = $1 AND accepted_at IS NULL
             LIMIT $2
          ) pending",

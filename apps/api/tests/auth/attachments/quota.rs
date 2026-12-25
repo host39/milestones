@@ -7,14 +7,14 @@ use axum::http::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use futures_util::{StreamExt, stream};
 use milestones_api::LocalAttachments;
 use milestones_database::DbPool;
-use milestones_database::repositories::{FilePurpose, PgAttachmentRepository};
+use milestones_database::repositories::PgAttachmentRepository;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
-use crate::attachments::{chunk, part, upload};
-use crate::resources::{Client, failure, sessions_with_config};
-use crate::{config, data, request, send};
+use crate::resources::{failure, sessions_with_config};
+use crate::sealed::{Device, seal_file};
+use crate::{Reply, config, request, send};
 
 fn pending_bytes(root: &Path) -> u64 {
     std::fs::read_dir(root)
@@ -37,10 +37,11 @@ async fn reserved(pool: &DbPool) -> (i64, i64) {
 async fn restart_reclaims_an_unpublished_reservation(pool: DbPool) {
     let (root, storage) = crate::sealed::storage(&pool).await;
     let (router, user, _) = sessions_with_config(pool.clone(), None, config()).await;
-    let account = Uuid::parse_str(crate::sharing::account(&user)).unwrap();
+    let device = Device::new(&router, &user).await;
+    let account = Uuid::parse_str(&device.account).unwrap();
     let file = Uuid::now_v7();
     let repo = PgAttachmentRepository::new(pool.clone());
-    repo.reserve_upload(account, file, FilePurpose::Attachment, Some(10), 10, 10)
+    repo.reserve_upload(account, file, Some(10), 10, 10)
         .await
         .unwrap();
     let partial = root.join(format!("{account}.{file}.pending"));
@@ -61,21 +62,19 @@ async fn thirty_senders_cannot_fill_disk_or_leak_slots(pool: DbPool) {
     settings.attachment_owner_max_bytes = Some(20_000);
     let (router, user, _) =
         sessions_with_config(pool.clone(), Some((storage, 25_000)), settings).await;
-    let owner = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
-    let path = format!(
-        "/api/v1/goals/{}/attachments",
-        crate::projects::goal(&owner).await
-    );
+    let owner = Device::new(&router, &user).await;
+    let path = owner
+        .observed(&format!("/api/v1/sealed/spaces/{}/files", owner.account))
+        .await;
+    let fixture = |bytes: Vec<u8>| seal_file(&owner.keys, &Uuid::now_v7().to_string(), &bytes);
+    let overhead = fixture(vec![0]).len() - 1;
     let mut requests = JoinSet::new();
     for _ in 0..30 {
-        let start = part("file", &[1; 7000]);
+        let start = fixture(vec![1; 7000]);
         let frames = stream::iter([Ok::<_, std::io::Error>(start)]).chain(stream::pending());
         let req = request("POST", &path)
-            .header(AUTHORIZATION, format!("Bearer {}", owner.token))
-            .header(CONTENT_TYPE, "multipart/form-data; boundary=boundary")
+            .header(AUTHORIZATION, format!("Bearer {}", owner.client.token))
+            .header(CONTENT_TYPE, "application/octet-stream")
             .header(CONTENT_LENGTH, "10000")
             .body(Body::from_stream(frames))
             .unwrap();
@@ -106,54 +105,75 @@ async fn thirty_senders_cannot_fill_disk_or_leak_slots(pool: DbPool) {
     // No Content-Length. Grow the charge as each frame arrives and release
     // the whole rejected reservation before a retry at the exact limit.
     failure(
-        &upload(&owner, &path, "large", &vec![0; 20_001]).await,
+        &upload(&owner, &path, fixture(vec![0; 20_001 - overhead])).await,
         StatusCode::UNPROCESSABLE_ENTITY,
         "ATTACHMENT_QUOTA_EXCEEDED",
     );
     assert_eq!(reserved(&pool).await, (0, 0));
     assert_eq!(
-        upload(&owner, &path, "fits", &vec![0; 20_000]).await.status,
+        upload(&owner, &path, fixture(vec![0; 20_000 - overhead]))
+            .await
+            .status,
         StatusCode::CREATED
     );
     assert_eq!(reserved(&pool).await, (0, 0));
     tokio::fs::remove_dir_all(root).await.unwrap();
 }
 
+async fn upload(device: &Device<'_>, path: &str, bytes: Vec<u8>) -> Reply {
+    let frames = stream::iter(
+        bytes
+            .chunks(2400)
+            .map(|part| Ok::<_, std::io::Error>(part.to_vec()))
+            .collect::<Vec<_>>(),
+    );
+    let req = request("POST", path)
+        .header(AUTHORIZATION, format!("Bearer {}", device.client.token))
+        .header(CONTENT_TYPE, "application/octet-stream")
+        .body(Body::from_stream(frames))
+        .unwrap();
+    send(device.client.router, req).await
+}
+
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn editors_share_the_owner_quota_and_resuming_does_not_double_charge(pool: DbPool) {
+async fn editors_share_the_owner_quota_and_stream_growth_does_not_double_charge(pool: DbPool) {
     let (root, storage) = crate::sealed::storage(&pool).await;
     let mut settings = config();
-    settings.attachment_owner_max_bytes = Some(6);
+    settings.attachment_owner_max_bytes = Some(10_000);
     let (router, user, admin) =
-        sessions_with_config(pool.clone(), Some((storage, 100)), settings).await;
-    let owner = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
-    let editor = Client {
-        router: &router,
-        token: data(&admin, "token"),
-    };
-    let goal = format!("/api/v1/goals/{}", crate::projects::goal(&owner).await);
-    crate::sharing::join(&owner, &editor, &goal, "root", "editor").await;
-    let files = format!("{goal}/attachments");
-    let first = chunk(&editor, &files, None, 0, b"abc").await;
-    assert_eq!(first.status, StatusCode::NO_CONTENT);
-    assert_eq!(reserved(&pool).await, (1, 6));
-    failure(
-        &upload(&owner, &files, "new", b"x").await,
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "ATTACHMENT_QUOTA_EXCEEDED",
-    );
-    let id = first.headers["upload-id"].to_str().unwrap();
+        sessions_with_config(pool.clone(), Some((storage, 10_000)), settings).await;
+    let owner = Device::new(&router, &user).await;
+    let editor = Device::new(&router, &admin).await;
+    let owner_id = Uuid::parse_str(&owner.account).unwrap();
+    let editor_id = Uuid::parse_str(&editor.account).unwrap();
+    let group = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO sealed_spaces(id, owner_id, record_id, kind) VALUES ($1,$2,$3,'goal')",
+    )
+    .bind(group)
+    .bind(owner_id)
+    .bind(Uuid::now_v7())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO sealed_members(space_id, account_id, role, invited_as, accepted_at) VALUES ($1,$2,'editor','fixture',now())")
+        .bind(group).bind(editor_id).execute(&pool).await.unwrap();
+
+    let files = format!("/api/v1/sealed/spaces/{group}/files");
+    let editor_path = editor.observed(&files).await;
+    let owner_path = owner.observed(&files).await;
+    let fixture = |size| seal_file(&owner.keys, &Uuid::now_v7().to_string(), &vec![0; size]);
+    let overhead = fixture(1).len() - 1;
+    let bytes = fixture(10_000 - overhead);
+    assert_eq!(bytes.len(), 10_000);
     assert_eq!(
-        chunk(&editor, &files, Some(id), 3, b"def").await.status,
+        upload(&editor, &editor_path, bytes).await.status,
         StatusCode::CREATED
     );
     assert_eq!(reserved(&pool).await, (0, 0));
     failure(
-        &upload(&owner, &files, "new", b"x").await,
+        &upload(&owner, &owner_path, fixture(1)).await,
         StatusCode::UNPROCESSABLE_ENTITY,
         "ATTACHMENT_QUOTA_EXCEEDED",
     );

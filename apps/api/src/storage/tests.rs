@@ -120,10 +120,9 @@ async fn directory_replacement_cannot_redirect_uploads_or_cleanup() {
     fs::write(root.join(&name), b"unrelated")
         .await
         .expect("replacement");
-    let id = upload.id;
     upload.publish().await.expect("promote in original");
     assert_eq!(fs::read(original.join(&name)).await.expect("file"), b"data");
-    storage.remove(owner, id).await;
+    directory::remove(&storage.directory, &name).expect("unlink in original");
     drop(storage);
     assert_eq!(
         fs::read(root.join(&name)).await.expect("other file"),

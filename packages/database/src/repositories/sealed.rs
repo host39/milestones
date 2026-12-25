@@ -11,7 +11,7 @@ use milestones_core::{DomainError, DomainResult, NewMember, Role};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::repositories::attachments::{exceeded, release};
+use crate::repositories::attachments::{exceeded, lock_file, release};
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::reserved;
 use crate::repositories::sharing::reserve_invitation;
@@ -157,7 +157,7 @@ const DECLINE: &str = "DELETE FROM sealed_members m USING sealed_spaces s
 
 const STORED: &str = "SELECT (COALESCE(SUM(byte_size), 0) +
         COALESCE((SELECT SUM(byte_size) FROM attachment_uploads
-            WHERE owner_id=$1 AND purpose='sealed'), 0))::bigint
+            WHERE owner_id=$1), 0))::bigint
      FROM sealed_files WHERE owner_id = $1";
 
 const ADD_FILE: &str = "INSERT INTO sealed_files (id, owner_id, byte_size) VALUES ($1, $2, $3)";
@@ -821,6 +821,7 @@ impl SealedRepository for PgSealedRepository {
                 "You can no longer upload to this space.",
             ));
         }
+        lock_file(&mut tx, id).await?;
         release(&mut tx, file.owner, id).await?;
         if let Some(limit) = self.owner_max_bytes {
             let stored: i64 = sqlx::query_scalar(STORED)

@@ -14,29 +14,18 @@ use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use async_trait::async_trait;
-use jiff::Timestamp;
-use milestones_core::{
-    Attachment, AttachmentFields, AttachmentScope, AttachmentService, DomainError, DomainResult,
-};
+use milestones_core::{DomainError, DomainResult};
 use milestones_database::DbPool;
-use milestones_database::repositories::{
-    ATTACHMENT_QUOTA_EXCEEDED, AttachmentState, PgAttachmentRepository,
-};
-use milestones_planning::attachments::Files;
+use milestones_database::repositories::{AttachmentState, PgAttachmentRepository};
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 use uuid::{Uuid, Variant, Version};
 
-use crate::admission::Queue;
-
 pub struct LocalAttachments {
-    pub(crate) chunks: Queue,
     directory: Arc<std::fs::File>,
     identity: Uuid,
     active: Arc<Mutex<HashSet<Uuid>>>,
     upload_slots: Arc<Mutex<Vec<Uuid>>>,
-    pub(crate) uploads: Mutex<HashMap<Uuid, PartialUpload>>,
     // Serializes restore handoff against stale reconciliation decisions only.
     reconciliation: Arc<tokio::sync::Mutex<()>>,
     repository: Arc<PgAttachmentRepository>,
@@ -96,22 +85,6 @@ fn root_marker(directory: &std::fs::File) -> io::Result<Uuid> {
     Ok(Uuid::from_bytes(bytes))
 }
 
-#[async_trait]
-impl Files for LocalAttachments {
-    async fn remove(&self, owner: Uuid, file: Uuid) {
-        let directory = self.directory.clone();
-        if blocking(move || {
-            directory::remove(&directory, &format!("{owner}.{file}.pending"))?;
-            directory::remove(&directory, &format!("{owner}.{file}"))
-        })
-        .await
-        .is_err()
-        {
-            tracing::warn!("api.attachments.remove.failed");
-        }
-    }
-}
-
 impl LocalAttachments {
     pub async fn open(path: &Path, pool: DbPool) -> DomainResult<Self> {
         let repository = Arc::new(PgAttachmentRepository::new(pool));
@@ -135,32 +108,13 @@ impl LocalAttachments {
             directory: Arc::new(directory),
             identity,
             active: Arc::default(),
-            uploads: Mutex::default(),
             upload_slots: Arc::default(),
-            chunks: Queue::uploads(4, "UPLOAD_BUSY"),
             reconciliation: Arc::default(),
             repository,
         })
     }
 
-    pub(crate) fn metadata(&self, owner_max_bytes: Option<u64>) -> AttachmentService {
-        let repository = match owner_max_bytes {
-            None => self.repository.clone(),
-            Some(_) => Arc::new(
-                self.repository
-                    .as_ref()
-                    .clone()
-                    .with_owner_max_bytes(owner_max_bytes),
-            ),
-        };
-        AttachmentService::new(repository)
-    }
-
     pub(crate) fn reserve_slot(&self, actor: Uuid) -> Option<UploadSlot> {
-        self.uploads
-            .lock()
-            .expect("chunk registry")
-            .retain(|_, s| !s.expired());
         UploadSlot::reserve(&self.upload_slots, actor)
     }
 
@@ -202,11 +156,6 @@ impl LocalAttachments {
         Ok((upload, File::from_std(file)))
     }
 
-    pub(crate) async fn read(&self, item: &Attachment) -> DomainResult<File> {
-        self.read_file(item.record().owner(), item.file_id(), item.byte_size())
-            .await
-    }
-
     pub(crate) async fn read_file(
         &self,
         owner: Uuid,
@@ -232,10 +181,6 @@ impl LocalAttachments {
     }
 
     pub async fn reconcile(&self) -> DomainResult<()> {
-        self.uploads
-            .lock()
-            .expect("chunk registry")
-            .retain(|_, s| !s.expired());
         let guard = Arc::new(self.reconciliation.clone().lock_owned().await);
         self.release_abandoned().await?;
         self.repository.retire_unused_files().await?;
@@ -326,12 +271,6 @@ impl LocalAttachments {
                                 },
                             )
                         }
-                        (Some(AttachmentState::Deleted { owner: expected }), _)
-                            if *expected == owner =>
-                        {
-                            let suffix = if pending { ".pending" } else { "" };
-                            directory::remove(&directory, &format!("{name}{suffix}"))
-                        }
                         (Some(AttachmentState::Missing), true) => {
                             directory::remove(&directory, &format!("{name}.pending"))
                         }
@@ -360,8 +299,7 @@ fn key(name: &str) -> Option<(Uuid, Uuid, bool)> {
     .then_some((owner, id, pending.is_some()))
 }
 
-// Keep the reservation while a chunk is being written outside the registry.
-// Completion, expiry and cancellation all release it through Drop.
+// Keep the reservation while the stream or its cleanup is in progress.
 pub(crate) struct UploadSlot {
     slots: Arc<Mutex<Vec<Uuid>>>,
     pub actor: Uuid,
@@ -392,21 +330,6 @@ impl Drop for UploadSlot {
     }
 }
 
-pub(crate) struct PartialUpload {
-    pub upload: Upload,
-    pub file: File,
-    pub scope: AttachmentScope,
-    pub fields: AttachmentFields,
-    pub offset: u64,
-    pub updated: std::time::Instant,
-}
-
-impl PartialUpload {
-    pub fn expired(&self) -> bool {
-        self.updated.elapsed() >= std::time::Duration::from_secs(30 * 60)
-    }
-}
-
 pub(crate) struct Upload {
     pending: Option<uploads::Pending>,
     directory: Arc<std::fs::File>,
@@ -416,37 +339,6 @@ pub(crate) struct Upload {
 }
 
 impl Upload {
-    pub async fn save(
-        self,
-        file: File,
-        metadata: &AttachmentService,
-        scope: AttachmentScope,
-        fields: AttachmentFields,
-        at: Timestamp,
-    ) -> DomainResult<Attachment> {
-        self.sync(file).await?;
-        let created = metadata
-            .create(self.owner, scope, Some(self.id), at, fields)
-            .await;
-        let item = match created {
-            Ok(item) => item,
-            // Access and quota rejections precede all metadata writes. Other errors can
-            // include an uncertain COMMIT and must leave bytes for reconciliation.
-            Err(error)
-                if matches!(
-                    error.code(),
-                    ATTACHMENT_QUOTA_EXCEEDED | "UNAUTHORIZED" | "FORBIDDEN"
-                ) =>
-            {
-                self.discard().await;
-                return Err(error);
-            }
-            Err(error) => return Err(error.with_field("fileName")),
-        };
-        self.publish().await?;
-        Ok(item)
-    }
-
     pub async fn sync(&self, mut file: File) -> DomainResult<()> {
         file.flush()
             .await
