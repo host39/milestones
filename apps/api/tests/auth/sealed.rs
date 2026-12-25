@@ -1531,7 +1531,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
             token: &token,
         };
         done(&client.write("DELETE", &place, None, Value::Null).await);
-        sealed
+        Ok::<_, std::convert::Infallible>(sealed)
     }));
     let request = request("POST", &upload)
         .header(AUTHORIZATION, format!("Bearer {}", member.client.token))
