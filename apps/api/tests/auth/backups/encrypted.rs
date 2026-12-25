@@ -1,20 +1,97 @@
 use std::io::Write;
+use std::sync::Arc;
 
 use age::scrypt::Recipient;
 use age::secrecy::SecretString;
 use axum::body::Body;
 use axum::http::StatusCode;
-use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, LOCATION};
+use http_body_util::BodyExt;
+use milestones_api::LocalAttachments;
 use milestones_core::BoxError;
+use milestones_database::DbPool;
+use milestones_database::operations::migrate;
 use serde_json::{Value, json};
+use tower::ServiceExt;
 
 use crate::attachments::downloaded;
 use crate::backups::{AUDIT, IMAGE, PASSPHRASE, merge};
-use crate::resources::{Client, FIRST};
-use crate::{Reply, request, send};
+use crate::resources::{Client, FIRST, sessions_with_storage};
+use crate::{Reply, data, request, send};
 
 const MERGE: &str = "/api/v1/backups/merge/encrypted";
 const PATH: &str = "/api/v1/backups/preview/encrypted";
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn published_protected_download_restores_into_an_empty_account(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::prepare(&pool, true).await?;
+    let root = tempfile::tempdir()?;
+    let storage = Arc::new(LocalAttachments::open(&root.path().join("files"), pool.clone()).await?);
+    let (router, user, admin) =
+        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+    let source = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let destination = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    super::fixture(&source).await;
+    assert_eq!(
+        destination.get("/api/v1/projects").await.body,
+        json!({"items":[],"total":0})
+    );
+    let queued = source.write("POST", super::PATH, None, json!({})).await;
+    assert_eq!(queued.status, StatusCode::ACCEPTED);
+    let path = queued.headers[LOCATION].to_str()?;
+    super::run_export(pool, storage, &source, path).await?;
+    let download = format!("{path}/download");
+    let ready_zip = || async {
+        let req = request("GET", &download)
+            .header(AUTHORIZATION, format!("Bearer {}", source.token))
+            .body(Body::empty())?;
+        let response = router.clone().oneshot(req).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        Ok::<_, BoxError>(response.into_body().collect().await?.to_bytes())
+    };
+    let original = ready_zip().await?;
+    let _encryption = super::ENCRYPTION_FIXTURE.lock().await;
+    let req = request("POST", &download)
+        .header(AUTHORIZATION, format!("Bearer {}", source.token))
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({"password": PASSPHRASE}).to_string()))?;
+    let response = router.clone().oneshot(req).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let protected = response.into_body().collect().await?.to_bytes();
+    let transfer = format!("{MERGE}?reassign=foreign");
+    let rejected = upload(&source, &transfer, form(&protected, PASSPHRASE)).await;
+    assert_eq!(rejected.status, StatusCode::CONFLICT, "{}", rejected.body);
+    assert_eq!(rejected.body["code"], "BACKUP_CONFLICT");
+    assert_eq!(ready_zip().await?, original);
+
+    let restored = upload(&destination, &transfer, form(&protected, PASSPHRASE)).await;
+    assert_eq!(restored.status, StatusCode::OK, "{}", restored.body);
+    for field in ["projects", "tasks", "attachments"] {
+        assert_eq!(restored.body["data"][field], 1);
+    }
+    let projects = destination.get("/api/v1/projects").await;
+    let project = projects.body["items"][0]["id"].as_str().expect("project");
+    let tasks = destination
+        .get(&format!("/api/v1/projects/{project}/tasks"))
+        .await;
+    assert_eq!(tasks.body["items"][0]["title"], "Seedlings");
+    let task = tasks.body["items"][0]["id"].as_str().expect("task");
+    let collection = format!("/api/v1/projects/{project}/tasks/{task}/attachments");
+    let attachments = destination.get(&collection).await;
+    let attachment = attachments.body["items"][0]["id"].as_str().expect("file");
+    let path = format!("{collection}/{attachment}");
+    downloaded(&destination, &path, IMAGE, FIRST, "photo%2Epng").await;
+    Ok(())
+}
 
 pub(super) fn form(bytes: &[u8], password: &str) -> Vec<u8> {
     let mut data = format!(
