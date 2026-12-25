@@ -439,6 +439,16 @@ test("Replace Key explains what stays shared before creating a new key", async (
   expect(ended).toBe(1);
 });
 
+test("an unavailable invitation inbox does not block encrypted planning", async ({ page }) => {
+  test.slow();
+  const server = await encryption(page);
+  await sealedRecords(page, server);
+  await page.route("**/web/api/v1/sealed/invitations", (route) => route.fulfill({ status: 503 }));
+  await turnOn(page);
+  await createProject(page, "Rhubarb shed");
+  expect(server.encrypted).toBe(true);
+});
+
 test("an encrypted project keeps its name out of the tab title", async ({ page }) => {
   const server = await encryption(page);
   await sealedRecords(page, server);
