@@ -514,10 +514,12 @@ async fn a_move_crossing_labels_keeps_only_account_wide_labels(
     let to = create(&first, projects, json!({"title":"Paths"})).await;
     let tasks = format!("{projects}/{from}/tasks");
     let task = ask(&first, "POST", &tasks, "1", json!({"title":"Plant"})).await;
-    let task = format!("{tasks}/{}", data(&task, "id"));
+    let task_id = data(&task, "id");
+    let task = format!("{tasks}/{task_id}");
     let steps = format!("{task}/subtasks");
     let step = ask(&first, "POST", &steps, "1", json!({"title":"Dig"})).await;
-    let step = format!("{steps}/{}", data(&step, "id"));
+    let step_id = data(&step, "id");
+    let step = format!("{steps}/{step_id}");
     let local = create(
         &first,
         labels,
@@ -548,6 +550,32 @@ async fn a_move_crossing_labels_keeps_only_account_wide_labels(
     }
     first.sync().await.expect("repair");
     second.sync().await.expect("follow repair");
+    let moved = format!("{projects}/{to}/tasks/{task_id}");
+    let assignment_paths = [
+        (format!("{moved}/label-assignments"), None),
+        (
+            format!("{moved}/subtasks/{step_id}/label-assignments"),
+            Some(step_id),
+        ),
+    ];
+    let check_assignment = |page: &Value, subtask: Option<&str>| {
+        assert_eq!(page["total"], 1);
+        let item = &page["items"][0];
+        assert_eq!(item["labelId"], global);
+        assert_eq!(item["projectId"], to);
+        assert_eq!(item["taskId"], task_id);
+        assert_eq!(item["subtaskId"], json!(subtask));
+    };
+    let local_label = format!("{labels}/{local}");
+    for engine in [&first, &second] {
+        for (path, subtask) in &assignment_paths {
+            let assignments = ask(engine, "GET", path, "", Value::Null).await;
+            check_assignment(&assignments, *subtask);
+        }
+        let label = ask(engine, "GET", &local_label, "", Value::Null).await;
+        assert_eq!(data(&label, "projectId"), from);
+    }
+
     let archive = written(&first).await;
     let result = rows(&archive)?;
     assert_eq!(rows(&written(&second).await)?, result);
@@ -565,6 +593,18 @@ async fn a_move_crossing_labels_keeps_only_account_wide_labels(
         .expect("restored");
     assert_eq!(rows(&written(&destination).await)?, expected);
     second.disable().await.expect("back to plain text");
+    let plaintext = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    for (path, subtask) in &assignment_paths {
+        let assignments = plaintext.get(path).await;
+        assert_eq!(assignments.status, StatusCode::OK, "{}", assignments.body);
+        check_assignment(&assignments.body, *subtask);
+    }
+    let label = plaintext.get(&local_label).await;
+    assert_eq!(label.status, StatusCode::OK, "{}", label.body);
+    assert_eq!(data(&label.body, "projectId"), from);
     Ok(())
 }
 
