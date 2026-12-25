@@ -61,6 +61,7 @@ export function Settings({
     return (
       <EncryptionSettings
         account={{ id: account.id, name: account.displayName, username: account.username }}
+        expire={backup.expire}
         close={back}
       />
     );

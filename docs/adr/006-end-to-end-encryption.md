@@ -100,7 +100,11 @@ Turning encryption on or off is one request that replaces everything in one tran
 
 1. **On**: create the vault with a recovery key. Read every record in plaintext with its fingerprint, seal it, and send all of it. The server reads the account again under a lock, compares the fingerprint and the list of records, and replaces the plaintext, its search index, activity and assistant history.
 2. **Off**: read and open every record, and send the plaintext with the position it was read at. The server checks each record with the rules of `packages/core` and replaces the sealed ones. The device disables the vault last.
-3. **Replace**: rotate the vault, then seal every record of the account's own space again as its next version. RSAuth keeps the old key wrapped under the new one, so any device can continue.
+3. **Replace**: rotate the vault, save the existing sharing identity under the new key, then seal the records of the account's own space again. Shared goals and projects keep their group keys and members see the same code. Ending other sessions is a separate action.
+
+The [pinned RSAuth rotation request](https://github.com/atb00ker/rsauth/blob/348a13664d37b16da2a2e379dc3f78c0151cf07a/crates/rsauth-contracts/src/vault.rs#L218-L232) cannot include the sharing state. If the device stops between rotating the vault and saving that state, another device can resume using the retired key. The stored vault and sharing revisions do not identify the device that started the replacement.
+
+[RSAuth PR 177](https://github.com/atb00ker/rsauth/pull/177) adds an atomic update and requires recreating stored sharing state. [Milestones issue 301](https://github.com/host39/milestones/issues/301) still needs a way to preserve existing access during that upgrade, renew every managed group and have members check the new codes.
 
 A vault without an encrypted account means that turning on or off was interrupted. The settings page offers to finish either way. Both directions need sharing to have ended, because the two kinds of account cannot be in one goal or project.
 
@@ -127,7 +131,7 @@ The server decides what a device gets to read, so a device checks each answer th
 | The server says | The device |
 | --- | --- |
 | The account is not encrypted | asks the person first. The browser and the phone remember encrypted accounts after signing out, by ID and by the name typed at sign-in, so another account under that name is noticed too. Nothing is sent in plaintext while the account is locked |
-| An older vault, an older or missing list of accepted keys, or another sharing key under a replaced key | refuses it. After a restored backup, the person confirms that |
+| An older vault, an older or missing list of accepted keys, or another sharing key under a replaced key | checks against what this device remembers. A new device lacks that history |
 | Somebody is in a shared goal or project | gives them the key only if a device of the owner let them in. The group is signed by the owner's devices and says who that is |
 | A shared space is for another goal or project | compares it with the records in the space. A space of somebody else that names something private, or something that is in another space, is closed. An own space ends |
 | The account's own space belongs to somebody else | stops |
@@ -143,7 +147,7 @@ A security review found these cases ([OWASP severity](https://owasp.org/www-comm
 | A server could point a shared space at a private project, which was then sealed for the people of that space | High | the fourth row |
 | A replaced key could still make records that every device accepted | Medium | the sixth row |
 | An older list of accepted keys was taken after a restart, and a missing one started over | Medium | the second row |
-| After a key was replaced, whoever had the old one could bring a sharing key and accepted people of their own, together with the server | Medium | the second row |
+| After a key was replaced, whoever had the old one could bring a sharing key and accepted people of their own, together with the server | Medium | Partly addressed on devices with saved history. [Issue 301](https://github.com/host39/milestones/issues/301) remains open |
 | A server could swap two projects that others shared, and the device hid their records without a word | Low | the fourth row |
 | A restored server lost changes that devices still had | Low | the last row |
 

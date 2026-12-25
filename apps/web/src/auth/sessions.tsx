@@ -59,15 +59,28 @@ function SessionRow({
 
 type Selection = { kind: "one"; session: SessionResponse } | { kind: "others" };
 
-export function SessionSettings({
-  owner,
-  expire,
-  close,
-}: {
+type SessionProps = {
   owner: string;
   expire: () => void;
   close: () => void;
-}) {
+};
+
+export function SessionSettings(props: SessionProps) {
+  return (
+    <Modal title="Active Sessions" variant="small-dialog" close={props.close}>
+      <div className="dialog-form">
+        <SessionList {...props} backLabel="Back to Settings" />
+      </div>
+    </Modal>
+  );
+}
+
+export function SessionList({
+  owner,
+  expire,
+  close,
+  backLabel,
+}: SessionProps & { backLabel: string }) {
   const read = useCallback((signal: AbortSignal) => activeSessions({ owner, signal }), [owner]);
   const { data, busy, error, change, retry } = useSection(read, expire);
   const [selection, setSelection] = useState<Selection>();
@@ -86,8 +99,8 @@ export function SessionSettings({
   }
 
   return (
-    <Modal title="Active Sessions" variant="small-dialog" close={close}>
-      <div className="dialog-form">
+    <section aria-label="Active Sessions">
+      <div className="dialog-section">
         {data === null && <p>Session management is unavailable on this server.</p>}
         {(data === undefined || data === "failed") && (
           <SectionStatus data={data} name="active sessions" retry={retry} />
@@ -145,11 +158,11 @@ export function SessionSettings({
               End Other Sessions
             </button>
           )}
-          <button type="button" className="control" onClick={close}>
-            Back to Settings
+          <button type="button" className="control" disabled={busy} onClick={close}>
+            {backLabel}
           </button>
         </div>
       </div>
-    </Modal>
+    </section>
   );
 }

@@ -357,6 +357,75 @@ async function createProject(page: Page, title: string) {
   await expect(page.getByRole("heading", { name: title })).toBeVisible();
 }
 
+test("Replace Key explains what stays shared before creating a new key", async ({ page }) => {
+  test.slow();
+  const server = await encryption(page);
+  await sealedRecords(page, server);
+  const enabled = page.waitForResponse(
+    (response) => response.url().endsWith("/sealed/enable") && response.status() === 204,
+    { timeout: 45_000 }
+  );
+  const { dialog } = await turnOn(page);
+  await enabled;
+  await expect(dialog).toHaveCount(0, { timeout: 15_000 });
+  await menu(page).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Encryption", exact: true }).click();
+  await dialog.getByRole("button", { name: "Replace Key" }).click();
+  await expect(dialog).toContainText(
+    "Your sharing code and the keys for shared work stay the same."
+  );
+  await expect(dialog).toContainText("A lost device may still read new shared work.");
+  await expect(dialog.getByLabel("Unlock with")).toBeVisible();
+  await expect(dialog.locator("output")).toHaveCount(0);
+
+  const at = "2026-03-25T00:00:00Z";
+  const current = {
+    id: "01994860-38b2-7123-8316-78234be12290",
+    current: true,
+    methods: ["password"],
+    assurance: "aal1",
+    userAgent: "This browser",
+    createdAt: at,
+    lastUsedAt: at,
+    expiresAt: "2027-01-01T00:00:00Z",
+  };
+  const lost = {
+    ...current,
+    id: "01994860-38b2-7123-8316-78234be12291",
+    current: false,
+    userAgent: "Lost phone",
+  };
+  let ended = 0;
+  await page.route("**/web/api/auth/sessions", (route) => {
+    const items = ended ? [current] : [current, lost];
+    return route.fulfill({ json: { items, total: items.length } });
+  });
+  await page.route("**/web/api/auth/sessions/revoke-others", (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("POST");
+    expect(request.headers()["x-milestones-owner"]).toBe(account);
+    expect(request.headers()["x-milestones-csrf"]).toBe("1");
+    ended++;
+    return route.fulfill({ status: 204 });
+  });
+  const button = (name: string) => dialog.getByRole("button", { name, exact: true });
+  await button("Review and End Sessions").click();
+  await expect(dialog.getByText("Lost phone")).toBeVisible();
+  await button("End Other Sessions").click();
+  await button("Cancel").click();
+  expect(ended).toBe(0);
+  await button("End Other Sessions").click();
+  await button("Confirm End Other Sessions").click();
+  await expect(dialog.getByText("Other sessions ended.")).toBeVisible();
+  await expect(dialog.getByText("Lost phone")).toHaveCount(0);
+  await expect(dialog.getByText("This browser")).toBeVisible();
+  await button("Back to Key Replacement").click();
+  await expect(dialog.getByLabel("Unlock with")).toBeVisible();
+  await expect(dialog.locator("output")).toHaveCount(0);
+  expect(ended).toBe(1);
+});
+
 test("an encrypted project keeps its name out of the tab title", async ({ page }) => {
   const server = await encryption(page);
   await sealedRecords(page, server);

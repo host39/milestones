@@ -1,4 +1,5 @@
 import type { EncryptionDto } from "@milestones/contracts";
+import { SessionList } from "@web/auth/sessions";
 import {
   type Account,
   call,
@@ -25,6 +26,7 @@ import { type ReactNode, type SubmitEvent, useCallback, useEffect, useState } fr
 type Overview = EncryptionDto & { vault?: Vault; staying: boolean };
 type Props = {
   account: Account;
+  expire: () => void;
   close: () => void;
 };
 type Work = (work: () => Promise<void>) => void;
@@ -50,7 +52,7 @@ function useWork() {
   return { busy, error, run };
 }
 
-export function EncryptionSettings({ account, close }: Props) {
+export function EncryptionSettings({ account, expire, close }: Props) {
   const [data, setData] = useState<Overview | "failed">();
   const load = useCallback(
     () => readOverview(account.id).then(setData, () => setData("failed")),
@@ -62,7 +64,15 @@ export function EncryptionSettings({ account, close }: Props) {
     if (!data || data === "failed")
       return <SectionStatus data={data} name="encryption" retry={() => void load()} />;
     if (isUnlocked(account.id) && data.vault)
-      return <Manage account={account} vault={data.vault} staying={data.staying} reload={load} />;
+      return (
+        <Manage
+          account={account}
+          vault={data.vault}
+          staying={data.staying}
+          reload={load}
+          expire={expire}
+        />
+      );
     if (!data.available) return <p>This server doesn’t offer encryption. Ask its administrator.</p>;
     if (data.vault) return <Continue account={account} vault={data.vault} />;
     return <TurnOn account={account} reload={() => void load()} />;
@@ -129,11 +139,13 @@ function NewKey({
   action,
   working,
   save,
+  reviewSessions,
 }: {
   account: Account;
   action: string;
   working: string;
   save: (ways: Way[]) => Promise<void>;
+  reviewSessions?: () => void;
 }) {
   const [kind, setKind] = useState<"password" | "passphrase">("password");
   const [recovery, setRecovery] = useState<{ key: string; way: Way }>();
@@ -197,6 +209,11 @@ function NewKey({
         });
       }}
     >
+      {reviewSessions && (
+        <button type="button" className="control" disabled={busy} onClick={reviewSessions}>
+          Review and End Sessions
+        </button>
+      )}
       <label>
         Unlock with
         <select
@@ -275,27 +292,43 @@ function Manage({
   vault,
   staying,
   reload,
+  expire,
 }: {
   account: Account;
   vault: Vault;
   staying: boolean;
   reload: () => Promise<void>;
+  expire: () => void;
 }) {
-  const [step, setStep] = useState<"replace" | "off" | Adding>();
+  const [step, setStep] = useState<"replace" | "sessions" | "off" | Adding>();
   const { busy, error, run } = useWork();
   const back = () => setStep(undefined);
   const alert = error && <p role="alert">{error}</p>;
 
+  if (step === "sessions")
+    return (
+      <SessionList
+        owner={account.id}
+        expire={expire}
+        close={() => setStep("replace")}
+        backLabel="Back to Key Replacement"
+      />
+    );
   if (step === "replace")
     return (
       <Step back={back}>
         <p>
-          Replace the key when somebody may have learned it. Your other devices lock, your security
-          keys have to be added again, and people you share with see a new code.
+          This replaces your account key. You’ll need to unlock your other devices again and add
+          your security keys again.
+        </p>
+        <p>
+          <strong>Your sharing code and the keys for shared work stay the same.</strong> A lost
+          device may still read new shared work. End its session before you continue.
         </p>
         <NewKey
           account={account}
           action="Replace Key"
+          reviewSessions={() => setStep("sessions")}
           working="Replacing your key… Keep this page open."
           save={async (ways) => {
             await replaceKey(account, ways);
