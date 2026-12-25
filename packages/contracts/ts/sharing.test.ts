@@ -44,7 +44,16 @@ test("people and invitations expose only their documented fields", () => {
   const invitation = { id, kind: "goal", title: "Garden", owner: "Casey", role: "editor" };
   assert.deepEqual(invitationSchema.parse(invitation), invitation);
   assert.equal(invitationSchema.safeParse({ ...invitation, kind: "task" }).success, false);
-  assert.deepEqual(sharedSchema.parse({ goals: [], projects: [] }), { goals: [], projects: [] });
+});
+
+test("unavailable shared items expose only their membership", () => {
+  const item = { id, kind: "project", owner: "Casey", role: "viewer" };
+  const shared = { goals: [], projects: [], unavailable: [item] };
+  assert.deepEqual(sharedSchema.parse(shared), shared);
+  assert.equal(
+    sharedSchema.safeParse({ ...shared, unavailable: [{ ...item, title: "Private" }] }).success,
+    false
+  );
 });
 
 test("a task takes up to ten assignees", () => {
