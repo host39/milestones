@@ -7,6 +7,7 @@ use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, IF_MATCH};
 use milestones_api::LocalAttachments;
 use milestones_core::BoxError;
 use milestones_database::{DbPool, operations::migrate};
+use rsauth::ports::{RandomTokens, TokenIssuer};
 use serde_json::{Value, json};
 use uuid::Uuid;
 use zip::ZipArchive;
@@ -16,7 +17,7 @@ use crate::backups::merge::{export, fixture};
 use crate::backups::{ENCRYPTION_FIXTURE, IMAGE, PASSPHRASE, encrypted, project_id};
 use crate::resources::{Client, FIRST, sessions_with_storage};
 use crate::tasks::{SECOND, THIRD};
-use crate::{Reply, data, request, send};
+use crate::{Reply, app_with_storage, config, data, mcp, register, request, send};
 
 pub(super) async fn submit(
     client: &Client<'_>,
@@ -51,6 +52,100 @@ pub(super) async fn preview(client: &Client<'_>, bytes: &[u8]) -> String {
 pub(super) fn rows(bytes: &[u8]) -> Result<Value, BoxError> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
     Ok(serde_json::from_reader(archive.by_name("data.json")?)?)
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn api_and_mcp_text_limits_survive_export_preview_and_restore(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    let (folder, storage) = crate::sealed::storage(&pool).await;
+    let setup = RandomTokens.issue().0;
+    let auth = mcp::tokens(&pool, setup.expose(), true).await;
+    let app = app_with_storage(
+        pool.clone(),
+        &auth,
+        Some((storage.clone(), 1 << 21)),
+        config(),
+    );
+    let root = register(&app, "root", Some(setup.expose())).await;
+    let owner = Client {
+        router: &app,
+        token: data(&root, "token"),
+    };
+    let settings = json!({"enabled":true, "allowDestructive":false, "projectIds":null});
+    assert_eq!(mcp::settings(&owner, settings).await.status, StatusCode::OK);
+    let (token, _) = mcp::connection(&owner, "Planner", true, false, None).await;
+
+    let readme = "é".repeat(32 * 1024);
+    let project = mcp::call(
+        &app,
+        &token,
+        "create_project",
+        json!({"title":"Launch","readme":readme}),
+    )
+    .await
+    .unwrap();
+    let id = project["id"].as_str().unwrap();
+    let path = format!("/api/v1/projects/{id}");
+    let over = format!("{readme}!");
+    for (tool, arguments, field) in [
+        (
+            "update_project",
+            json!({"projectId":id,"revision":project["revision"],"readme":over}),
+            "readme",
+        ),
+        (
+            "create_goal",
+            json!({"title":"Goal","description":over}),
+            "description",
+        ),
+        (
+            "create_task",
+            json!({"projectId":id,"title":"Task","description":over}),
+            "description",
+        ),
+        ("create_label", json!({"name":over,"color":[1,2,3]}), "name"),
+    ] {
+        let error = mcp::call(&app, &token, tool, arguments).await.unwrap_err();
+        assert_eq!(
+            error,
+            format!("Use at most 64 KiB of UTF-8 text. ({field})")
+        );
+    }
+    // The planning API counts JSON overhead as part of its request budget.
+    let description = "x".repeat(64 * 1024 - json!({"description":""}).to_string().len());
+    let update = owner
+        .write(
+            "PATCH",
+            &path,
+            Some(FIRST),
+            json!({"description":description}),
+        )
+        .await;
+    assert_eq!(update.status, StatusCode::OK);
+    let refused = owner
+        .write(
+            "PATCH",
+            &path,
+            Some(SECOND),
+            json!({"description":format!("{description}!")}),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let archive = export(&pool, &storage, &owner, json!({})).await?;
+    let deleted = owner
+        .write("DELETE", &path, Some(SECOND), Value::Null)
+        .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    let confirmation = preview(&owner, &archive).await;
+    let replaced = submit(&owner, "replace", &archive, Some(&confirmation)).await;
+    assert_eq!(replaced.status, StatusCode::OK, "{}", replaced.body);
+    let restored = owner.get(&path).await;
+    assert_eq!(data(&restored.body, "readme"), readme);
+    assert_eq!(data(&restored.body, "description"), description);
+    tokio::fs::remove_dir_all(folder).await?;
+    Ok(())
 }
 
 #[sqlx::test(migrations = false)]

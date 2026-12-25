@@ -128,6 +128,8 @@ The resources are `milestones://projects`, `milestones://open-tasks`, `milestone
 
 `copy_project` turns any project into a template: the new project gets its description, README, custom fields, views and labels, and on request its tasks and subtasks (at most 500) as new work without dates or people. `move_task` takes the subtasks, comments, files, dependencies and shared labels along. Labels and custom values of the first project are removed.
 
+Each new description, project README and label name can contain up to 64 KiB of UTF-8 text. A rejected edit leaves the previous value in place. Titles and custom fields retain their shorter limits.
+
 `read_attachment` returns PNG, JPEG, GIF and WebP files as images, UTF-8 files as text and everything else as a binary resource. Files over MCP can have up to 1 MiB, and the upload limits of the server apply too.
 
 `list_taskies_links` shows which tasks sync with Taskies and when Taskies last changed each one. `link_task` and `unlink_task` start and stop that. The Taskies app starts every sync, so no tool can start one.

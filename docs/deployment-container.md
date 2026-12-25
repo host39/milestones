@@ -181,6 +181,8 @@ Use **Download Backup** from Settings to export the signed-in account or selecte
 
 An account export can contain up to 100,000 planning and history rows and 256 attachments. The server limits stored planning metadata to 16 MiB per export and caps the archive at 1 GiB. The import reader accepts up to 64 MiB of uncompressed planning rows to allow for formatting and timestamp serialization. An encrypted account’s device caps its archive at 512 MiB. If an export exceeds the file limit, omit attachments or select fewer projects. Keep installation backups for accounts that exceed the limits of an account export.
 
+Planning edits allow up to 64 KiB of UTF-8 per description, README, icon or label name. The planning API also limits the whole JSON request to 64 KiB. Backup restores preserve longer existing values within the archive limits. You can shorten these values or edit other fields without losing them.
+
 | ZIP Entry | Contents |
 | --- | --- |
 | `manifest.json` | The `milestones-backup` format identifier, version, app version, creation time, project selection, record counts, and file sizes and SHA-256 checksums. The current format version is 1. |

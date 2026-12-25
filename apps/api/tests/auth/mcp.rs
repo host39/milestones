@@ -73,7 +73,7 @@ async fn personal_token(client: &Client<'_>, scope: &str) -> (String, String) {
     (data(&issued.body, "token").to_string(), id.to_string())
 }
 
-async fn connection(
+pub(crate) async fn connection(
     client: &Client<'_>,
     name: &str,
     write: bool,
@@ -184,14 +184,19 @@ async fn tools_over_http(app: Router, token: &str, project: Uuid) {
     streaming.abort();
 }
 
-async fn settings(client: &Client<'_>, input: Value) -> Reply {
+pub(crate) async fn settings(client: &Client<'_>, input: Value) -> Reply {
     client
         .write("PUT", "/api/v1/mcp/settings", None, input)
         .await
 }
 
 /// The parsed result of a tool call, or its error text.
-async fn call(app: &Router, token: &str, name: &str, arguments: Value) -> Result<Value, String> {
+pub(crate) async fn call(
+    app: &Router,
+    token: &str,
+    name: &str,
+    arguments: Value,
+) -> Result<Value, String> {
     let message = message("tools/call", json!({"name":name, "arguments":arguments}));
     let reply = rpc(app, Some(token), MCP, message, &[]).await;
     assert_eq!(reply.status, StatusCode::OK);

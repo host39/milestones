@@ -3,7 +3,7 @@ use std::sync::Arc;
 use jiff::{Timestamp, civil::Date};
 use uuid::{Uuid, Variant, Version};
 
-use crate::domains::hierarchy::services::instant;
+use crate::domains::hierarchy::services::{input_text, instant};
 use crate::shared::text::message;
 use crate::{
     Activity, AppLinks, CommentScope, DomainError, DomainResult, Edit, Estimate, LinkChange,
@@ -38,6 +38,7 @@ impl WorkPatch {
     }
 
     fn merge(self, current: &WorkFields) -> DomainResult<WorkFields> {
+        input_text("description", self.description.as_deref())?;
         let details = &current.details;
         Ok(WorkFields {
             title: self.title.unwrap_or_else(|| current.title.clone()),
@@ -189,6 +190,7 @@ impl WorkService {
             edit = edit.following(task.record());
         }
         let record = Record::new(edit.owner, client_id, edit.at)?;
+        input_text("description", Some(&fields.details.description))?;
         let item = WorkHeader::restore(record, fields, status)?;
         self.work.create(parent, edit, &item).await?;
         Ok(item)

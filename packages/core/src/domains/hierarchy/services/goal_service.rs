@@ -3,7 +3,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use crate::domains::hierarchy::services::instant;
+use crate::domains::hierarchy::services::{input_text, instant};
 use crate::{
     Activity, DomainError, DomainResult, Edit, Goal, GoalFilter, GoalRepository, PaginatedResult,
     PaginationOptions, Presentation, Record,
@@ -38,6 +38,8 @@ impl GoalService {
         order: u32,
     ) -> DomainResult<Goal> {
         let record = Record::new(owner, client_id, instant(at)?)?;
+        input_text("description", Some(&presentation.description))?;
+        input_text("icon", Some(&presentation.icon))?;
         let goal = Goal::restore(record, title, presentation, order)?;
         self.goals.create(owner, &goal).await?;
         Ok(goal)
@@ -75,6 +77,8 @@ impl GoalService {
         };
         let mut goal = self.get(edit.owner, edit.id).await?;
         let edit = edit.following(goal.record());
+        input_text("description", patch.description.as_deref())?;
+        input_text("icon", patch.icon.as_deref())?;
         let fields = goal.presentation();
         let presentation = Presentation {
             description: patch
