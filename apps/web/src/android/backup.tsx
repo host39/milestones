@@ -1,15 +1,13 @@
-import type { BackupDto, ExportRequest } from "@milestones/contracts";
+import type { ExportRequest } from "@milestones/contracts";
 import {
   type Account,
   code,
   discardBackup,
   needsSession,
-  prepareBackup,
   previewBackup,
   type Receipt,
   readProjects,
   restoreBackup,
-  resumeBackup,
   saveBackup,
 } from "@web/android/api";
 import { BackupError } from "@web/api/backups";
@@ -35,13 +33,12 @@ type Props = {
 
 type Step =
   | { kind: "export" | "import" }
-  | { kind: "save"; backup: BackupDto }
+  | { kind: "save"; choice: ExportRequest }
   | { kind: "merge"; receipt: Receipt; password?: string }
   | { kind: "done"; message: string }
   | { kind: "stopped" };
 
 const progress = {
-  export: "Preparing backup…",
   save: "Saving backup…",
   import: "Checking backup…",
   merge: "Merging backup… Closing this window won’t undo a merge.",
@@ -53,8 +50,17 @@ function failure(reason: unknown, action: keyof typeof progress) {
   const merging = action === "merge" || action === "replace";
   if (reason instanceof BackupError) return reason.message;
   switch (code(reason)) {
+    case "BACKUP_DECRYPTION_FAILED":
+      return "The password is incorrect or the encrypted backup is damaged.";
+    case "INVALID_ARCHIVE":
     case "INVALID_BACKUP":
       return "Check the backup file and password. The backup may be damaged.";
+    case "BACKUP_TOO_LARGE":
+      return "Choose a backup within the 512 MiB limit.";
+    case "BACKUP_REPLACE_CONFLICT":
+      return "The workspace or backup changed, or records conflict. Preview the backup again.";
+    case "BACKUP_CONFLICT":
+    case "RECORD_ID_RESERVED":
     case "CONFLICT":
       if (action === "replace")
         return "The workspace or backup changed, or records conflict. Preview the backup again.";
@@ -76,7 +82,7 @@ function failure(reason: unknown, action: keyof typeof progress) {
 }
 
 export function Backup({ account, mode, checking, online, recheck, refresh, close }: Props) {
-  const [encrypt, setEncrypt] = useState(false);
+  const [encrypt, setEncrypt] = useState(mode === "export");
   const [step, setStep] = useState<Step>({ kind: mode });
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState<keyof typeof progress>();
@@ -141,29 +147,21 @@ export function Backup({ account, mode, checking, online, recheck, refresh, clos
           <Projects
             account={account}
             recheck={recheck}
-            resume={() =>
-              run("export", async (signal) => ({
-                kind: "save",
-                backup: await resumeBackup(account, signal),
-              }))
-            }
-            prepare={(selection) =>
-              run("export", async (signal) => ({
-                kind: "save",
-                backup: await prepareBackup(account, selection, signal),
-              }))
-            }
+            prepare={(choice) => setStep({ kind: "save", choice })}
           />
         );
       case "save":
         return (
           <Download
-            backup={step.backup}
+            backup={{
+              selectedProjects: step.choice.projectIds?.length ?? null,
+              includeAttachments: step.choice.includeAttachments ?? true,
+            }}
             encrypt={encrypt}
             setEncrypt={setEncrypt}
             save={(password) =>
               run("save", async () => {
-                await saveBackup(account, step.backup, password);
+                await saveBackup(account, step.choice, password);
                 return { kind: "done", message: "Backup saved." };
               })
             }
@@ -188,9 +186,9 @@ export function Backup({ account, mode, checking, online, recheck, refresh, clos
           <Preview
             counts={step.receipt.preview}
             destination={`${account.displayName} on ${origin}`}
-            restore={(action) =>
+            restore={(action, reassign) =>
               run(action, async () => {
-                await restoreBackup(account, step.receipt, action, step.password);
+                await restoreBackup(account, step.receipt, action, step.password, reassign);
                 handle.current = undefined;
                 return {
                   kind: "done",
@@ -252,7 +250,6 @@ function Import({
       </label>
       {encrypt && (
         <>
-          <p>The server uses your password to decrypt the file for preview and again for import.</p>
           <Password label="Backup Password" value={password} change={setPassword} />
           {tooLong && <p role="alert">Use up to 1024 characters.</p>}
         </>
@@ -273,10 +270,8 @@ function Projects({
   account,
   recheck,
   prepare,
-  resume,
 }: Pick<Props, "account" | "recheck"> & {
   prepare: (selection: ExportRequest) => void;
-  resume: () => void;
 }) {
   const [archived, setArchived] = useState(false);
   const [projects, setProjects] = useState<Awaited<ReturnType<typeof readProjects>>>();
@@ -302,7 +297,6 @@ function Projects({
         <Selection
           projects={projects ?? []}
           prepare={prepare}
-          resume={resume}
           filter={
             <>
               <label>

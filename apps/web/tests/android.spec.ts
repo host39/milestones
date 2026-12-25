@@ -3108,14 +3108,7 @@ test("Android drops a visible Board when an interrupted read reports session den
 test.describe("Android backups", () => {
   test.use({ hasTouch: true, isMobile: true });
   const scope = { origin, owner };
-  const job = {
-    id: task.id,
-    status: "ready",
-    sizeBytes: 8192,
-    requestedAt: "2026-03-25T00:00:00Z",
-    selectedProjects: 3,
-    includeAttachments: false,
-  };
+  const unlocked = { ...account, encryption: { state: "unlocked", stay: true } };
   const handle = "7a45fb3e-31ae-47bc-959c-4cbcbf357233";
   const preview = {
     version: 1,
@@ -3132,7 +3125,7 @@ test.describe("Android backups", () => {
     page: Page,
     mode: "Download" | "Import",
     respond: (command: string, args: Record<string, string>) => unknown,
-    restore: () => unknown = () => account
+    restore: () => unknown = () => unlocked
   ) {
     const rows = Array.from({ length: 101 }, (_, i) => ({
       ...project,
@@ -3140,17 +3133,24 @@ test.describe("Android backups", () => {
       title: `Project ${i + 1}`,
     }));
     await bridge(page, (name, args) => {
-      if (name === "plugin:reader|restore") return restore();
-      if (name === "plugin:reader|projects") {
-        if (args.archived) {
-          expect(args).toEqual({ ...scope, offset: 0, archived: true });
-          return { items: [{ ...project, title: "Old Project" }], total: 1 };
+      switch (name) {
+        case "plugin:reader|restore":
+          return restore();
+        case "plugin:reader|projects": {
+          if (args.archived) {
+            expect(args).toEqual({ ...scope, offset: 0, archived: true });
+            return { items: [{ ...project, title: "Old Project" }], total: 1 };
+          }
+          const offset = Number(args.offset);
+          return { items: rows.slice(offset, offset + 100), total: rows.length };
         }
-        const offset = Number(args.offset);
-        return { items: rows.slice(offset, offset + 100), total: rows.length };
+        case "plugin:reader|problems":
+          return [];
+        case "plugin:reader|sync":
+          return;
+        default:
+          return blank[name] ?? respond(name.replace("plugin:reader|backup_", ""), args);
       }
-      if (name in blank) return blank[name];
-      return respond(name.replace("plugin:reader|backup_", ""), args);
     });
     await page.goto("/");
     await accountMenu(page).tap();
@@ -3159,28 +3159,27 @@ test.describe("Android backups", () => {
     return rows;
   }
 
-  test("selects across pages and saves a password-protected download after polling the same job", async ({
-    page,
-  }) => {
+  test("saves selected projects across pages in one device-encrypted export", async ({ page }) => {
     const calls: unknown[] = [];
     const rows = await open(page, "Download", (name, args) => {
       calls.push([name, args]);
-      if (name === "start") return { ...job, status: "queued", sizeBytes: null };
-      if (name === "status") return job;
       return {};
     });
     await expect(page.getByLabel("Include Attachments")).toBeChecked();
     await page.getByLabel("Include Attachments").uncheck();
     await page.getByLabel("Scope").selectOption("selected");
-    await expect(page.getByText("Prepare Backup")).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Next" })).toBeDisabled();
     await page.getByLabel("Project 1", { exact: true }).check();
     await page.getByLabel("Project 101", { exact: true }).check();
     await page.getByLabel("Show Archived Projects").check();
     await page.getByLabel("Old Project").check();
     await expect(page.getByText("Projects (3/100)")).toBeVisible();
-    await expect(page.getByText(/unencrypted ZIP replaces/)).toBeVisible();
-    await page.getByText("Prepare Backup").tap();
-    await page.getByLabel("Encrypt Download").check();
+    await page.getByRole("button", { name: "Next" }).tap();
+    await expect(page.getByText("Selected Projects (3)", { exact: true })).toBeVisible();
+    await expect(page.getByText("Excluded", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Open Existing Backup" })).toHaveCount(0);
+    expect(calls).toEqual([]);
+    await expect(page.getByLabel("Encrypt Download")).toBeChecked();
     await page.getByLabel("Backup Password").fill(password);
     await expect(page.getByText("Download Encrypted ZIP")).toBeDisabled();
     await page.getByLabel("Confirm Password").fill(password);
@@ -3188,55 +3187,47 @@ test.describe("Android backups", () => {
     await expect(page.getByText("Backup saved.")).toBeVisible();
     expect(calls).toEqual([
       [
-        "start",
+        "save",
         {
           ...scope,
           selection: {
             projectIds: [rows[0].id, rows[100].id, project.id],
             includeAttachments: false,
           },
+          password,
         },
       ],
-      ["status", { ...scope, id: job.id }],
-      ["save", { ...scope, id: job.id, sizeBytes: job.sizeBytes, password }],
     ]);
   });
 
-  test("never follows a mismatched status response", async ({ page }) => {
+  test("rejects a malformed save result from the device", async ({ page }) => {
     const calls: unknown[] = [];
     await open(page, "Download", (name, args) => {
       calls.push([name, args]);
-      if (name === "start") return { ...job, status: "running", sizeBytes: null };
-      return { ...job, id: project.id };
+      return { id: project.id };
     });
-    await page.getByText("Prepare Backup").tap();
-    await expect(page.getByRole("alert")).toContainText("Couldn’t complete");
-    expect(calls).toEqual([
-      ["start", { ...scope, selection: { includeAttachments: true } }],
-      ["status", { ...scope, id: job.id }],
-    ]);
-    await expect(page.getByText("Download ZIP")).toHaveCount(0);
+    await page.getByRole("button", { name: "Next" }).tap();
+    await page.getByLabel("Encrypt Download").uncheck();
+    await page.getByRole("button", { name: "Download ZIP" }).tap();
+    await expect(page.getByRole("alert")).toContainText("Couldn’t confirm the download");
+    expect(calls).toEqual([["save", { ...scope, selection: { includeAttachments: true } }]]);
+    await expect(page.getByText("Backup saved.")).toHaveCount(0);
   });
 
-  test("resumes an existing export through the verified native account", async ({ page }) => {
+  test("writes a full unprotected backup through the verified native account", async ({ page }) => {
     const calls: unknown[] = [];
     await open(page, "Download", (name, args) => {
       calls.push([name, args]);
-      if (name === "current") return { data: { ...job, status: "running", sizeBytes: null } };
-      if (name === "status") return job;
       return {};
     });
-    await page.getByRole("button", { name: "Open Existing Backup" }).tap();
-    await expect(page.getByText("Selected Projects (3)", { exact: true })).toBeVisible();
-    await expect(page.getByText("Excluded", { exact: true })).toBeVisible();
-    await expect(page.locator("time")).toHaveAttribute("datetime", job.requestedAt);
+    await page.getByRole("button", { name: "Next" }).tap();
+    await expect(page.getByText("Full Account", { exact: true })).toBeVisible();
+    await expect(page.getByText("Included", { exact: true })).toBeVisible();
+    await page.getByLabel("Encrypt Download").uncheck();
+    await expect(page.getByRole("alert")).toContainText("Anyone who gets this file");
     await page.getByRole("button", { name: "Download ZIP" }).tap();
     await expect(page.getByText("Backup saved.")).toBeVisible();
-    expect(calls).toEqual([
-      ["current", scope],
-      ["status", { ...scope, id: job.id }],
-      ["save", { ...scope, id: job.id, sizeBytes: job.sizeBytes }],
-    ]);
+    expect(calls).toEqual([["save", { ...scope, selection: { includeAttachments: true } }]]);
   });
 
   test("waits for foreground verification and confirmation before merging the exact preview", async ({
@@ -3253,7 +3244,7 @@ test.describe("Android backups", () => {
         calls.push([name, args]);
         return name === "preview" ? picked.promise : preview;
       },
-      () => (checking ? restored.promise : account)
+      () => (checking ? restored.promise : unlocked)
     );
     await page.getByLabel("Encrypted Backup").check();
     await expect(page.getByText(pick)).toBeDisabled();
@@ -3272,7 +3263,7 @@ test.describe("Android backups", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
     await expect(page.getByText("Backup Preview")).toHaveCount(0);
-    restored.resolve(account);
+    restored.resolve(unlocked);
     await expect(page.getByText("Backup Preview")).toBeVisible();
     await expect(page.getByRole("definition")).toHaveText(["2", "1", "31", "4", "7"]);
     await expect(page.getByText(/Merge into Casey Chen/)).toContainText(origin);
@@ -3282,6 +3273,28 @@ test.describe("Android backups", () => {
     await expect(page.getByText("Backup merged.")).toBeVisible();
     expect(calls[1]).toEqual(["merge", { ...scope, handle, password }]);
     expect(calls).toHaveLength(2);
+  });
+
+  test("requires confirmation before transferring colliding record identities", async ({
+    page,
+  }) => {
+    const calls: unknown[] = [];
+    const transferToken = "a".repeat(64);
+    await open(page, "Import", (name, args) => {
+      calls.push([name, args]);
+      return name === "preview" ? { handle, preview: { ...preview, transferToken } } : preview;
+    });
+    await page.getByText(pick).tap();
+    await expect(page.getByRole("button", { name: "Merge Backup" })).toBeVisible();
+    await page.getByLabel("Use new IDs only where another account already uses them").check();
+    await expect(page.getByText(/External Taskies IDs stay unchanged/)).toBeVisible();
+    expect(calls).toEqual([["preview", scope]]);
+    await page.getByRole("button", { name: "Confirm Transfer" }).tap();
+    await expect(page.getByText("Backup merged.")).toBeVisible();
+    expect(calls).toEqual([
+      ["preview", scope],
+      ["merge", { ...scope, handle, transferToken }],
+    ]);
   });
 
   test("discards a plain preview on cancel and never exposes a file path", async ({ page }) => {
@@ -3341,7 +3354,7 @@ test.describe("Android backups", () => {
       page,
       "Import",
       () => result.promise,
-      () => (signedOut ? { origin } : account)
+      () => (signedOut ? { origin } : unlocked)
     );
     await page.getByText(pick).tap();
     await page.getByText("Stop Waiting").tap();
@@ -3361,7 +3374,7 @@ test.describe("Android backups", () => {
       (name) => (name === "plugin:reader|logout" ? { origin } : result.promise),
       () => {
         restores++;
-        return account;
+        return unlocked;
       }
     );
     await page.getByText(pick).tap();
@@ -3380,8 +3393,9 @@ test.describe("Android backups", () => {
   });
 
   test("distinguishes an interrupted save from a successful download", async ({ page }) => {
-    await open(page, "Download", (name) => (name === "start" ? job : { code: "UNAVAILABLE" }));
-    await page.getByText("Prepare Backup").tap();
+    await open(page, "Download", () => ({ code: "UNAVAILABLE" }));
+    await page.getByRole("button", { name: "Next" }).tap();
+    await page.getByLabel("Encrypt Download").uncheck();
     await page.getByText("Download ZIP").tap();
     await expect(page.getByRole("alert")).toContainText("file may be incomplete");
     await expect(page.getByText("Backup saved.")).toHaveCount(0);
@@ -3391,8 +3405,8 @@ test.describe("Android backups", () => {
     page,
   }) => {
     const file = Promise.withResolvers<unknown>();
-    await open(page, "Download", (name) => (name === "start" ? job : file.promise));
-    await page.getByText("Prepare Backup").tap();
+    await open(page, "Download", () => file.promise);
+    await page.getByRole("button", { name: "Next" }).tap();
     await page.getByLabel("Encrypt Download").check();
     await page.getByLabel("Backup Password").fill(password);
     await page.getByLabel("Confirm Password").fill(password);

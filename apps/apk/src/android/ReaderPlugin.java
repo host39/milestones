@@ -1355,22 +1355,7 @@ public final class ReaderPlugin extends Plugin {
 
     private Backup backup(JSONObject args) throws Exception {
         Server server = selected(args);
-        return new Backup(server, session(server, args));
-    }
-
-    @Command
-    public void backupStart(Invoke invoke) {
-        run(invoke, args -> BackupRequest.job(backup(args), null, BackupRequest.selection(args)));
-    }
-
-    @Command
-    public void backupStatus(Invoke invoke) {
-        run(invoke, args -> BackupRequest.job(backup(args), text(args, "id", 36), null));
-    }
-
-    @Command
-    public void backupCurrent(Invoke invoke) {
-        run(invoke, args -> BackupRequest.current(backup(args)));
+        return new Backup(server, session(server, args), BackupDocument::scratch);
     }
 
     @Command
@@ -1391,8 +1376,7 @@ public final class ReaderPlugin extends Plugin {
             Intent intent = new Intent(save ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE);
             if (save) {
-                Server.record(text(args, "id", 36));
-                BackupRequest.size(args);
+                BackupRequest.selection(args);
                 intent.setType(encrypted ? "application/octet-stream" : "application/zip");
                 intent.putExtra(Intent.EXTRA_TITLE, "milestones-backup.zip" + (encrypted ? ".age" : ""));
             } else {
@@ -1448,14 +1432,13 @@ public final class ReaderPlugin extends Plugin {
             JSONObject args = invoke.getArgs();
             String password = BackupRequest.password(args);
             if (save) {
-                backup.save(text(args, "id", 36), BackupRequest.size(args),
-                        password == null ? null : new JSONObject().put("password", password).toString(),
+                backup.save(activity.getCacheDir(), BackupRequest.selection(args).toString(), password,
                         document::write);
                 return new JSObject();
             }
             try (InputStream input = document.read()) {
                 return backup.preview(activity.getCacheDir(), input, password, (handle, body) ->
-                        new JSObject().put("handle", handle).put("preview", BackupRequest.summary(body)));
+                        new JSObject().put("handle", handle).put("preview", BackupRequest.summary(new JSONObject(body))));
             }
         });
     }
@@ -1504,11 +1487,13 @@ public final class ReaderPlugin extends Plugin {
         run(invoke, args -> {
             Backup backup = backup(args);
             String handle = text(args, "handle", 36);
-            String token = replace ? BackupRequest.replacementToken(args) : null;
+            String replacement = replace ? BackupRequest.token(args, "replacementToken") : null;
+            String transferToken = !replace && args.has("transferToken")
+                    ? BackupRequest.token(args, "transferToken") : null;
             String password = BackupRequest.password(args);
             transfer(invoke, backup, null, () -> {
                 if (paused || started != lifecycle) throw new Server.Failure("BUSY");
-                return BackupRequest.summary(backup.restore(handle, password, token));
+                return BackupRequest.summary(new JSONObject(backup.restore(handle, password, replacement, transferToken)));
             });
             return null;
         });
