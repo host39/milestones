@@ -48,11 +48,11 @@ A record is in a **space**, which is everything that one key opens. The server k
 A shared goal or project gets a space and an RSAuth group ([ADR-024 of RSAuth](https://github.com/atb00ker/rsauth/blob/main/docs/adr/024-sharing-between-encrypted-accounts.md)). Each project of a shared goal has a space of its own, which names the goal.
 
 - Access needs both: a membership in Milestones, which has the role and the open invitation, and a seat in the group, which has the key. The server refuses someone who was removed at once. The owner's device then replaces the key.
-- The owner has the group's only managing seat, and checks a person's key code before the invitation.
-- The owner's labels and dependencies that a shared project uses are copied into its space.
+- The owner has the group's only managing seat. The app asks the owner to check the invitee's key code and uses the identity and trust available on that device. A fresh device may have to verify the person's identity again.
+- The owner's account-wide labels are copied to their shared project spaces. Project labels stay in their project. A dependency can appear in the shared spaces it touches. Access to an endpoint still depends on access to its project.
 - The server enforces roles by kind of record: a viewer reads, an editor changes tasks, comments, files, status updates and label assignments, and only the owner adds or removes goals, projects, fields, views and labels. Work changes the revision of its project, so an editor may update the sealed project record. The server cannot see if that update also renames the project, and a member's device cannot tell who sealed a record. The app refuses such an edit, but an editor with a changed app could make it.
 - A device takes from a shared space only what belongs there: records of the owner that hang on the shared goal or project. Everything else is reported and never replaces a record from another space.
-- Names come from the server. It answers with the name of an account whose ID a device found in a record, for authors who left.
+- Names come from the server. It looks up people in the account's sharing context. A comment stays with its project when its author leaves, and the app can show a generic author when it has no display name.
 - Encrypted accounts share only with encrypted accounts.
 
 ### Where Each Feature Runs
@@ -145,13 +145,13 @@ A security review found these cases ([OWASP severity](https://owasp.org/www-comm
 | Finding | Severity | Fixed by |
 | --- | --- | --- |
 | After unlocking, a server that changed its answer to "not encrypted" got everything in plaintext | High | the first row above |
-| A server could seat a person whose key the owner had accepted earlier in any shared project | High | the third row |
+| A server could seat a person whose key the owner had accepted earlier in any shared project | High | the device verifies the group state as described above. Pending invitations and a device's locally saved trust still need separate checks |
 | A server could point a shared space at a private project, which was then sealed for the people of that space | High | the fourth row |
 | A replaced key could still make records that every device accepted | Medium | the sixth row |
 | An older list of accepted keys was taken after a restart, and a missing one started over | Medium | the second row |
 | After a key was replaced, whoever had the old one could bring a sharing key and accepted people of their own, together with the server | Medium | Partly addressed on devices with saved history. [Issue 301](https://github.com/host39/milestones/issues/301) remains open |
 | A server could swap two projects that others shared, and the device hid their records without a word | Low | the fourth row |
-| A restored server lost changes that devices still had | Low | the last row |
+| A restored server lost changes that devices still had | Low | the last row describes the existing resend path. Recovery across diverging histories remains open ([#294](https://github.com/host39/milestones/issues/294)) |
 
 What stays possible:
 
