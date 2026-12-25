@@ -7,13 +7,21 @@ const origin = "https://planner.example.com";
 const username = "planner";
 const password = "test planner password";
 const owner = "01994860-38b2-7123-8316-78234be12230";
+const defaultVault = { state: "unlocked", access: "server", stay: false, renewing: false };
+const privateVault = { ...defaultVault, access: "only_my_devices", stay: true };
+const kid = "AbCdEfGhIjKlMnOpQrStUv";
+
+function lockedVault(ways: string[]) {
+  return { state: "locked", ways, rollback: false, keyLost: false, kid, epoch: 1 };
+}
+
 const account = {
   origin,
   owner,
   username: "casey",
   displayName: "Casey Chen",
   expires: Date.now() + 600000,
-  encryption: { state: "none" } as object,
+  encryption: defaultVault as object,
 };
 type Fields = "id" | "title" | "status" | "end";
 const project: Pick<ProjectDto, Fields | "start" | "goalId" | "archived"> = {
@@ -36,6 +44,8 @@ const task: Pick<TaskDto, Fields | "revision"> = {
 // Every page also reads these. A test that says nothing about them has none.
 const blank: Record<string, object> = {
   "plugin:reader|goals": { items: [], total: 0 },
+  "plugin:reader|sync": {},
+  "plugin:reader|problems": { items: [] },
   "plugin:reader|planning_progress": { items: [], total: 0 },
   "plugin:reader|open_tasks": { items: [], total: 0 },
   "plugin:reader|views": { items: [], hidden: 0 },
@@ -194,6 +204,7 @@ test("changes a phone password through the guarded native bridge", async ({ page
   let stepUp = true;
   let pending: string;
   let changed = 0;
+  let slotUpdates = 0;
   await bridge(page, (name, args) => {
     switch (name) {
       case "plugin:reader|restore":
@@ -243,6 +254,12 @@ test("changes a phone password through the guarded native bridge", async ({ page
         expect(args.registrationRecord).not.toBe(stored);
         changed += 1;
         return {};
+      case "plugin:reader|password_slot":
+        expect(args).toEqual({ origin, owner, exportKey: expect.any(String) });
+        expect(args.exportKey).not.toBe(replacement);
+        expect(changed).toBe(1);
+        slotUpdates += 1;
+        return {};
       default:
         throw new Error(name);
     }
@@ -265,6 +282,7 @@ test("changes a phone password through the guarded native bridge", async ({ page
   await submit();
   await expect(form.getByRole("status")).toContainText("Password changed.");
   expect(changed).toBe(1);
+  expect(slotUpdates).toBe(1);
 });
 
 const savedTable = {
@@ -821,7 +839,7 @@ test("Android unlocks an encrypted account with the sign-in password it just typ
     clientRegistrationState: registration.clientRegistrationState,
     password,
   });
-  const locked = { ...account, encryption: { state: "locked", ways: ["password"] } };
+  const locked = { ...account, encryption: lockedVault(["password"]) };
   await bridge(page, (name, args) => {
     expect(JSON.stringify(args ?? {})).not.toContain(password);
     switch (name) {
@@ -847,7 +865,7 @@ test("Android unlocks an encrypted account with the sign-in password it just typ
           secret: { kind: "password", exportKey },
           stay: true,
         });
-        return { ...account, encryption: { state: "unlocked", stay: true } };
+        return { ...account, encryption: privateVault };
       case "plugin:reader|problems":
         return { items: [] };
       case "plugin:reader|sync":
@@ -868,7 +886,7 @@ test("Android unlocks an encrypted account with the sign-in password it just typ
 
 test("Android asks to unlock an encrypted account and reads nothing before", async ({ page }) => {
   const ways = ["passphrase", "recovery_key"];
-  let encryption: object = { state: "locked", ways };
+  let encryption: object = lockedVault(ways);
   let stay = true;
   let answer: object | undefined = { code: "WRONG_SECRET", message: "private details" };
   const asked: string[] = [];
@@ -881,14 +899,11 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
       case "plugin:reader|unlock":
         secrets.push(args);
         if (answer) return answer;
-        encryption = { state: "unlocked", stay };
-        return { ...account, encryption };
-      case "plugin:reader|encryption_restored":
-        encryption = { state: "unlocked", stay };
+        encryption = { ...privateVault, stay };
         return { ...account, encryption };
       case "plugin:reader|stay":
         stay = (args as { stay?: boolean }).stay ?? stay;
-        encryption = { state: "unlocked", stay };
+        encryption = { ...privateVault, stay };
         return {};
       case "plugin:reader|problems":
         return {
@@ -942,8 +957,13 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
   ]);
   expect(new Set(asked)).toEqual(new Set(["plugin:reader|restore", "plugin:reader|unlock"]));
 
-  await page.locator("main").getByRole("button").first().click();
+  await page.getByRole("button", { name: "A Backup Was Restored" }).click();
+  await expect(page.getByRole("link", { name: /Lisbon/ })).toHaveCount(0);
+  await page.getByLabel("Recovery Key").fill("AAAA-BBBB");
+  answer = undefined;
+  await unlock.click();
   await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
+  expect(secrets.at(-1)).toMatchObject({ reviewedKey: kid, reviewedEpoch: 1 });
   await expect(
     page.getByText(
       `Couldn’t load a shared project from Robin Diaz (${task.id}). Refresh to try again`
@@ -957,7 +977,7 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
   await accountMenu(page).click();
   await page.getByRole("button", { name: "Settings" }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
-  await expect(settings.getByRole("button", { name: /Backup/ })).toHaveCount(0);
+  await expect(settings.getByRole("button", { name: /Backup/ })).toHaveCount(2);
   const toggle = settings.getByLabel("Stay Unlocked on This Phone");
   await expect(toggle).toBeChecked();
   await toggle.click();
@@ -965,16 +985,16 @@ test("Android asks to unlock an encrypted account and reads nothing before", asy
   expect(stay).toBe(false);
 });
 
-test("Android asks the person before it believes that encryption is off", async ({ page }) => {
-  let off = false;
+test("Android asks before accepting that an account started over", async ({ page }) => {
+  let confirmed = false;
   const asked: string[] = [];
   await bridge(page, (name) => {
     asked.push(name);
     switch (name) {
       case "plugin:reader|restore":
-        return off ? account : { ...account, encryption: { state: "off" } };
-      case "plugin:reader|encryption_off":
-        off = true;
+        return confirmed ? account : { ...account, encryption: { state: "started_over" } };
+      case "plugin:reader|acknowledge_start_over":
+        confirmed = true;
         return account;
       case "plugin:reader|projects":
         return { items: [project], total: 1 };
@@ -983,9 +1003,9 @@ test("Android asks the person before it believes that encryption is off", async 
     }
   });
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Encryption Is Off" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Account Started Over" })).toBeVisible();
   expect(new Set(asked)).toEqual(new Set(["plugin:reader|restore"]));
-  await page.getByRole("button", { name: "I Turned It Off" }).click();
+  await page.getByRole("button", { name: "I Started Over" }).click();
   await expect(page.getByRole("link", { name: /Lisbon/ })).toBeVisible();
 });
 
@@ -997,7 +1017,7 @@ test("Android goes back to the unlock screen when the phone lost the key", async
       case "plugin:reader|restore":
         return {
           ...account,
-          encryption: locked ? { state: "locked", ways } : { state: "unlocked", stay: false },
+          encryption: locked ? lockedVault(ways) : { ...privateVault, stay: false },
         };
       case "plugin:reader|problems":
         return { items: [] };
@@ -3108,7 +3128,7 @@ test("Android drops a visible Board when an interrupted read reports session den
 test.describe("Android backups", () => {
   test.use({ hasTouch: true, isMobile: true });
   const scope = { origin, owner };
-  const unlocked = { ...account, encryption: { state: "unlocked", stay: true } };
+  const unlocked = { ...account, encryption: privateVault };
   const handle = "7a45fb3e-31ae-47bc-959c-4cbcbf357233";
   const preview = {
     version: 1,
