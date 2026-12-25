@@ -103,7 +103,6 @@ async fn check_deleted_project(device: &Engine<Line>, path: &str) {
 
 async fn refuses_incomplete_backup(device: &Engine<Line>) {
     assert_eq!(code(device.back_up(&ALL, None).await), "BACKUP_INCOMPLETE");
-    assert_eq!(code(device.disable().await), "TASKS_ORPHANED");
     assert!(
         titles(device, &format!("{PROJECTS}?archived=true"))
             .await

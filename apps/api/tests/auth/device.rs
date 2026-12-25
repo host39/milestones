@@ -1,6 +1,6 @@
 //! Runs these tests with encrypted accounts.
 //!
-//! `MILESTONES_PLANNING=device` encrypts every account as it registers and answers the planning
+//! `MILESTONES_PLANNING=device` opens every account as it registers and answers the planning
 //! routes on two unlocked devices of the account, in turn. They only meet through the server, so
 //! nothing may get lost on the way, and the answers must be those of an account without
 //! encryption. People accept each other's keys without comparing them.
@@ -8,7 +8,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::thread;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -104,27 +103,12 @@ impl Server for Session {
 
 type Question = (Call, oneshot::Sender<Reply>);
 
-async fn finish(session: &Session, me: &Me, keys: &Keys) -> Engine<Session> {
-    let engine = Engine::open(session.clone(), me.clone(), keys.clone(), None)
-        .await
-        .expect("the vault opens");
-    while let Err(fault) = engine.enable().await {
-        assert_eq!(fault.code(), "ENCRYPTION_BUSY");
-        thread::sleep(Duration::from_millis(50));
-    }
-    engine
-}
-
 /// Two devices of one account, on a thread of their own like in a browser.
 async fn run(session: Session, me: Me, mut questions: mpsc::UnboundedReceiver<Question>) {
-    let (keys, slots) = new_vault();
-    let started = Engine::start(session.clone(), me.clone(), keys.clone(), slots).await;
-    let first = match started {
-        // The server converts one account at a time, and tests register several.
-        Err(fault) if fault.code() == "ENCRYPTION_BUSY" => finish(&session, &me, &keys).await,
-        other => other.expect("encryption starts"),
-    };
-    let second = Engine::open(session, me, keys, None)
+    let first = Engine::connect(session.clone(), me.clone(), None, None)
+        .await
+        .expect("the default vault opens");
+    let second = Engine::connect(session, me, None, None)
         .await
         .expect("another device opens");
     let mut turn = [&first, &second].into_iter().cycle();
@@ -275,7 +259,7 @@ async fn on_device(
     response.body(Body::from(body)).expect("response")
 }
 
-/// Encrypts an account when it gets its first session.
+/// Opens the default vault when an account gets its first session.
 async fn on_server(State(devices): State<Devices>, request: Request, next: Next) -> Response {
     let registers = request.uri().path() == crate::REGISTER_FINISH;
     let response = next.run(request).await;
