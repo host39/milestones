@@ -27,6 +27,7 @@ mod search;
 mod sharing;
 mod status_updates;
 mod taskies;
+mod undo;
 mod views;
 mod work;
 mod work_scope;

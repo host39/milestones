@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::{
@@ -100,5 +101,18 @@ pub trait ProjectRepository: Send + Sync {
         previous_goal_id: Option<Uuid>,
         project: &ProjectHeader,
         confirm_sharing: bool,
+    ) -> DomainResult<()> {
+        self.save_checked(edit, previous_goal_id, project, confirm_sharing, None)
+            .await
+    }
+
+    /// When undoing a creation, reject new content under the same lock as deletion.
+    async fn save_checked(
+        &self,
+        edit: Edit,
+        previous_goal_id: Option<Uuid>,
+        project: &ProjectHeader,
+        confirm_sharing: bool,
+        unchanged_since: Option<Timestamp>,
     ) -> DomainResult<()>;
 }

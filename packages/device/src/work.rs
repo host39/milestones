@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
+use jiff::Timestamp;
 use milestones_core::{
     Activity, AppLinks, CommentScope, DomainError, DomainResult, Edit, LabelAssignment, LabelScope,
     LinkChange, PaginatedResult, PaginationOptions, PlanningScope, Progress, ProjectHeader, Record,
@@ -584,9 +585,24 @@ impl WorkRepository for Store {
         })
     }
 
-    async fn save(&self, parent: WorkParent, edit: Edit, item: &WorkHeader) -> DomainResult<()> {
+    async fn save_checked(
+        &self,
+        parent: WorkParent,
+        edit: Edit,
+        item: &WorkHeader,
+        unchanged_since: Option<Timestamp>,
+    ) -> DomainResult<()> {
         validate_save(edit, item.record(), "work item")?;
-        self.write(|data| data.save_item(parent, edit, item))
+        self.write(|data| {
+            if let Some(since) = unchanged_since {
+                let kind = match parent {
+                    WorkParent::Project(_) => "task",
+                    WorkParent::Task { .. } => "subtask",
+                };
+                data.check_creation(edit, kind, since)?;
+            }
+            data.save_item(parent, edit, item)
+        })
     }
 
     async fn relocate(

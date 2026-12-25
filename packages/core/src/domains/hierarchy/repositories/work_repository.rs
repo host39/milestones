@@ -94,7 +94,18 @@ pub trait WorkRepository: Send + Sync {
     ) -> DomainResult<PaginatedResult<(WorkParent, WorkHeader)>>;
     async fn progress(&self, owner: Uuid, parent: WorkParent) -> DomainResult<Progress>;
     async fn patch_tasks(&self, project: Uuid, batch: TaskBatch) -> DomainResult<Vec<WorkHeader>>;
-    async fn save(&self, parent: WorkParent, edit: Edit, item: &WorkHeader) -> DomainResult<()>;
+    async fn save(&self, parent: WorkParent, edit: Edit, item: &WorkHeader) -> DomainResult<()> {
+        self.save_checked(parent, edit, item, None).await
+    }
+
+    /// When undoing a creation, reject new content under the same lock as deletion.
+    async fn save_checked(
+        &self,
+        parent: WorkParent,
+        edit: Edit,
+        item: &WorkHeader,
+        unchanged_since: Option<Timestamp>,
+    ) -> DomainResult<()>;
     /// Moves a task with its subtasks, comments, files, links, dependencies and shared labels to
     /// another project of the owner. What belongs to the first project stays behind: labels and
     /// field values of the project, places in its views, and people who cannot open the new one.

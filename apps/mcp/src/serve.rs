@@ -86,6 +86,26 @@ impl Bridge {
         answer
     }
 
+    pub async fn undo(&self, change: Uuid) -> Result<u64> {
+        let mut profile = self.location.load()?.ok_or(Error::SignedOut)?;
+        let token = profile.token.clone().ok_or(Error::SignedOut)?;
+        if !profile.encrypted {
+            return Err(Error::refused(
+                "Open Settings and Connected AI Apps in Milestones to undo a change on the server.",
+            ));
+        }
+        let device = self.open(&profile, &token).await?;
+        let result = device.undo(change).await;
+        let saved = device
+            .seen()
+            .await
+            .and_then(|seen| self.location.save_seen(&mut profile, seen));
+        if let Err(error) = saved {
+            tracing::error!(%error, "mcp.profile.save.failed");
+        }
+        result
+    }
+
     async fn open(&self, profile: &Profile, token: &str) -> Result<Device<Http>> {
         let keys = profile.unlocked()?;
         let account = profile.account.clone().ok_or(Error::SignedOut)?;

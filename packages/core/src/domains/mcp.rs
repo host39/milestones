@@ -60,6 +60,20 @@ pub struct McpGrant {
     pub allow_destructive: bool,
 }
 
+pub fn guard_creation_undo(blockers: &[impl AsRef<str>]) -> DomainResult<()> {
+    if blockers.is_empty() {
+        return Ok(());
+    }
+    let blockers: Vec<_> = blockers.iter().map(AsRef::as_ref).collect();
+    Err(DomainError::business_rule(
+        format!(
+            "Undo would affect {} added or changed since creation. Review the content before deleting.",
+            blockers.join(", ")
+        ),
+        "CHANGED_SINCE",
+    ))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum McpOutcome {
     /// The process stopped, or the log could not be updated, before the result was known.

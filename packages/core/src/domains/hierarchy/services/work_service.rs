@@ -402,11 +402,22 @@ impl WorkService {
     }
 
     pub async fn delete(&self, parent: WorkParent, edit: Edit) -> DomainResult<()> {
+        self.delete_checked(parent, edit, None).await
+    }
+
+    pub async fn delete_checked(
+        &self,
+        parent: WorkParent,
+        edit: Edit,
+        unchanged_since: Option<Timestamp>,
+    ) -> DomainResult<()> {
         let edit = normalized(edit)?;
         let mut item = self.get(edit.owner, parent, edit.id).await?;
         let edit = edit.following(item.record());
         item.delete(edit)?;
-        self.work.save(parent, edit, &item).await
+        self.work
+            .save_checked(parent, edit, &item, unchanged_since)
+            .await
     }
 }
 

@@ -335,8 +335,27 @@ async fn an_encrypted_account_is_used_on_this_computer_only(pool: DbPool) {
     call(&mut bridge, "update_task", rename)
         .await
         .expect_err("an old revision");
+    let restricted = format!("access --project {}", Uuid::now_v7());
+    world
+        .run(&restricted, &[])
+        .await
+        .expect("read-only access for another project");
+    let argument = json!({"changeId":renamed["changeId"]});
+    assert_eq!(
+        call(&mut bridge, "undo_change", argument)
+            .await
+            .unwrap_err(),
+        "Unknown tool."
+    );
     let undo = format!("undo {}", renamed["changeId"].as_str().expect("change"));
-    world.run(&undo, &[]).await.expect("undone");
+    world
+        .run(&undo, &[])
+        .await
+        .expect("owner can undo without restoring AI access");
+    world
+        .run("access --write", &[])
+        .await
+        .expect("restore fixture access");
     world.run(&undo, &[]).await.expect_err("undone already");
     let current = call(&mut bridge, "get_task", read.clone())
         .await

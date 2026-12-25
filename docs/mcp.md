@@ -143,7 +143,8 @@ Text inside records and files comes from people, so a client should treat it as 
 The result of a change has a `changeId` when it can be undone. `undo_change` takes it back, for the client that made it. The account owner can take back any of them, also while MCP is off: open **Settings**, then **Connected AI Apps**, and choose **Undo** under Recent Changes. The API has `POST /api/v1/mcp/actions/{id}/undo`, and `canUndo` in the list of changes shows which.
 
 - An undo needs the record as the change left it. After a later edit it is refused, so it never overwrites one.
-- A created project or task is deleted again, unless someone added or changed something in it since.
+- Undoing a creation removes the goal, project, task or subtask when it has no protected additions. When new content blocks the undo, the message names what would be affected, such as comments, files, status updates, linked projects, members or invitations.
+- For an encrypted account, `milestones-mcp undo CHANGE-ID` uses the unlocked owner's session, including after the AI app's access is made read-only.
 - After an undone `move_task`, the labels and custom values that the move removed stay removed.
 - An undo of `update_tasks` skips the tasks that have changed since and returns their number as `skipped`.
 - Deletions, comments, files and backups cannot be undone.

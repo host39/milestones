@@ -1,3 +1,6 @@
+#[path = "mcp/undo.rs"]
+mod undo;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::StatusCode;

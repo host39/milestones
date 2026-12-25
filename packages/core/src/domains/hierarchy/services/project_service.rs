@@ -213,6 +213,14 @@ impl ProjectService {
     }
 
     pub async fn delete(&self, edit: Edit) -> DomainResult<()> {
+        self.delete_checked(edit, None).await
+    }
+
+    pub async fn delete_checked(
+        &self,
+        edit: Edit,
+        unchanged_since: Option<Timestamp>,
+    ) -> DomainResult<()> {
         let edit = Edit {
             at: instant(edit.at)?,
             ..edit
@@ -221,7 +229,7 @@ impl ProjectService {
         let edit = edit.following(project.record());
         project.delete(edit)?;
         self.projects
-            .save(edit, project.goal_id(), &project, false)
+            .save_checked(edit, project.goal_id(), &project, false, unchanged_since)
             .await
     }
 }

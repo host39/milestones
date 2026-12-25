@@ -4,10 +4,10 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use jiff::Timestamp;
 use milestones_core::{
-    AppLink, Attachment, AttachmentService, BackupProjects, CommentScope, DependencyScope,
-    DomainError, Estimate, FieldType, FieldValue, GoalPatch, LabelFields, LabelScope, LinkChange,
-    NewView, PaginationOptions, Presentation, ProjectCopy, ProjectFields, ProjectPatch, Schedule,
-    TaskBatch, TaskDetails, TaskStatus, ViewChange, WorkFields, WorkParent, WorkPatch, WorkScope,
+    AppLink, Attachment, AttachmentService, BackupProjects, DependencyScope, DomainError, Estimate,
+    FieldType, FieldValue, GoalPatch, LabelFields, LabelScope, LinkChange, NewView, Presentation,
+    ProjectCopy, ProjectFields, ProjectPatch, Schedule, TaskBatch, TaskDetails, TaskStatus,
+    ViewChange, WorkFields, WorkParent, WorkPatch,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -16,7 +16,7 @@ use crate::args::{self, FieldInput, Item};
 use crate::read::{TASK_LABELS, parent, unavailable};
 use crate::{
     Answer, CallError, CallResult, ChangeResult, FileContent, Files, NewFile, Step, Toolbox,
-    Undone, id, record,
+    Undone, parse, record,
 };
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -107,6 +107,7 @@ impl Toolbox<'_> {
             record::goal_details(&goal),
             "delete_goal",
             "goalId",
+            goal.record().created_at(),
         ))
     }
 
@@ -150,6 +151,7 @@ impl Toolbox<'_> {
             record::project_details(&project),
             "delete_project",
             "projectId",
+            project.record().created_at(),
         ))
     }
 
@@ -168,6 +170,7 @@ impl Toolbox<'_> {
             record::project_details(&project),
             "delete_project",
             "projectId",
+            Timestamp::now(),
         ))
     }
 
@@ -243,6 +246,7 @@ impl Toolbox<'_> {
             record::task_details(parent, &task),
             "delete_task",
             "taskId",
+            task.record().created_at(),
         ))
     }
 
@@ -374,6 +378,7 @@ impl Toolbox<'_> {
             record::label(&label),
             "delete_label",
             "labelId",
+            label.record().created_at(),
         ))
     }
 
@@ -426,6 +431,7 @@ impl Toolbox<'_> {
             record::dependency(&dependency),
             "remove_dependency",
             "dependencyId",
+            dependency.record().created_at(),
         ))
     }
 
@@ -472,7 +478,12 @@ impl Toolbox<'_> {
         };
         let edit = self.edit(project.id(), project.record().revision());
         let view = self.services.views.create(edit, None, new).await?;
-        let mut answer = Answer::created(record::view(&view), "delete_view", "viewId");
+        let mut answer = Answer::created(
+            record::view(&view),
+            "delete_view",
+            "viewId",
+            view.record().created_at(),
+        );
         if let Some(step) = answer.undo.first_mut() {
             step.arguments["projectId"] = json!(input.project_id);
         }
@@ -603,79 +614,23 @@ impl Toolbox<'_> {
     }
 
     async fn step(&self, step: &Step) -> Result<(), CallError> {
-        if let Some(since) = step.untouched_since
-            && !self.untouched(step, since).await?
-        {
-            return Err(DomainError::business_rule(
-                "Something was added or changed inside since. Delete it yourself if you do not need it.",
-                "CHANGED_SINCE",
-            )
-            .into());
-        }
-        Box::pin(self.run(&step.tool, step.arguments.clone())).await?;
+        let arguments = step.arguments.clone();
+        match (step.tool.as_str(), step.untouched_since) {
+            ("delete_goal", Some(since)) => {
+                self.delete_goal_checked(parse(arguments)?, Some(since))
+                    .await?
+            }
+            ("delete_project", Some(since)) => {
+                self.delete_project_checked(parse(arguments)?, Some(since))
+                    .await?
+            }
+            ("delete_task", Some(since)) => {
+                self.delete_task_checked(parse(arguments)?, Some(since))
+                    .await?
+            }
+            _ => Box::pin(self.run(&step.tool, arguments)).await?.record,
+        };
         Ok(())
-    }
-
-    async fn untouched(&self, step: &Step, since: Timestamp) -> Result<bool, CallError> {
-        if let Some(task) = id(&step.arguments["taskId"]) {
-            let (scope, _) = self.task(task).await?;
-            return self.empty(scope).await;
-        }
-        let Some(project) =
-            id(&step.arguments["projectId"]).filter(|_| step.tool == "delete_project")
-        else {
-            return Ok(true);
-        };
-        let mut page = PaginationOptions {
-            limit: 100,
-            offset: 0,
-        };
-        loop {
-            let work = &self.services.work;
-            let found = work
-                .planning_tasks(self.owner, &[project], &[], page)
-                .await?;
-            for (parent, task) in &found.items {
-                let scope = WorkScope {
-                    parent: *parent,
-                    item_id: task.id(),
-                };
-                if task.record().updated_at() > since || !self.empty(scope).await? {
-                    return Ok(false);
-                }
-            }
-            page.offset += page.limit;
-            if u64::from(page.offset) >= found.total {
-                return Ok(true);
-            }
-        }
-    }
-
-    /// Whether a task has neither comments nor files.
-    async fn empty(&self, scope: WorkScope) -> Result<bool, CallError> {
-        let first = PaginationOptions {
-            limit: 1,
-            offset: 0,
-        };
-        let comments = CommentScope {
-            owner: self.owner,
-            project: scope.parent.project_id(),
-            task: scope.item_id,
-        };
-        if self
-            .services
-            .work
-            .list_comments(comments, first)
-            .await?
-            .total
-            > 0
-        {
-            return Ok(false);
-        }
-        let Some(attachments) = &self.services.attachments else {
-            return Ok(true);
-        };
-        Ok(attachments.list(self.owner, scope, first).await?.total == 0)
     }
 
     pub(crate) async fn create_backup(&self, input: args::CreateBackup) -> CallResult {
@@ -729,23 +684,56 @@ impl Toolbox<'_> {
     }
 
     pub(crate) async fn delete_goal(&self, input: args::GoalEdit) -> CallResult {
+        self.delete_goal_checked(input, None).await
+    }
+
+    async fn delete_goal_checked(
+        &self,
+        input: args::GoalEdit,
+        unchanged_since: Option<Timestamp>,
+    ) -> CallResult {
         self.every_project()?;
         let edit = self.edit(input.goal_id, input.revision);
-        self.services.goals.delete(edit).await?;
+        self.services
+            .goals
+            .delete_checked(edit, unchanged_since)
+            .await?;
         Ok(deleted(input.goal_id))
     }
 
     pub(crate) async fn delete_project(&self, input: args::ProjectEdit) -> CallResult {
+        self.delete_project_checked(input, None).await
+    }
+
+    async fn delete_project_checked(
+        &self,
+        input: args::ProjectEdit,
+        unchanged_since: Option<Timestamp>,
+    ) -> CallResult {
         self.reach(input.project_id)?;
         let edit = self.edit(input.project_id, input.revision);
-        self.services.projects.delete(edit).await?;
+        self.services
+            .projects
+            .delete_checked(edit, unchanged_since)
+            .await?;
         Ok(deleted(input.project_id))
     }
 
     pub(crate) async fn delete_task(&self, input: args::TaskEdit) -> CallResult {
+        self.delete_task_checked(input, None).await
+    }
+
+    async fn delete_task_checked(
+        &self,
+        input: args::TaskEdit,
+        unchanged_since: Option<Timestamp>,
+    ) -> CallResult {
         let (scope, _) = self.task(input.task_id).await?;
         let edit = self.edit(input.task_id, input.revision);
-        self.services.work.delete(scope.parent, edit).await?;
+        self.services
+            .work
+            .delete_checked(scope.parent, edit, unchanged_since)
+            .await?;
         Ok(deleted(input.task_id))
     }
 

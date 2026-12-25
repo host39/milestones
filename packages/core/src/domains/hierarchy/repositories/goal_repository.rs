@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::{Activity, DomainResult, Edit, Goal, GoalFilter, PaginatedResult, PaginationOptions};
@@ -23,5 +24,15 @@ pub trait GoalRepository: Send + Sync {
 
     /// Persist exactly one revision after the supplied precondition. When the new revision
     /// is a tombstone, detach the owner's live projects in the same transaction.
-    async fn save(&self, edit: Edit, goal: &Goal) -> DomainResult<()>;
+    async fn save(&self, edit: Edit, goal: &Goal) -> DomainResult<()> {
+        self.save_checked(edit, goal, None).await
+    }
+
+    /// When undoing a creation, reject new content under the same lock as deletion.
+    async fn save_checked(
+        &self,
+        edit: Edit,
+        goal: &Goal,
+        unchanged_since: Option<Timestamp>,
+    ) -> DomainResult<()>;
 }

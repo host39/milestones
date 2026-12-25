@@ -33,6 +33,7 @@ use crate::repositories::owner::OwnerWrite;
 use crate::repositories::read::snapshot;
 use crate::repositories::record::{HeaderRow, stale, validate_create, validate_save};
 use crate::repositories::search::SearchWriter;
+use crate::repositories::undo::check_creation;
 use crate::repositories::work::row::{PlanningRow, ProjectProgress, Totals};
 pub(crate) use crate::repositories::work::row::{
     WorkRow, parse_priority, parse_status, priority, status,
@@ -947,10 +948,27 @@ impl WorkRepository for PgWorkRepository {
         Ok(items)
     }
 
-    async fn save(&self, parent: WorkParent, edit: Edit, item: &WorkHeader) -> DomainResult<()> {
+    async fn save_checked(
+        &self,
+        parent: WorkParent,
+        edit: Edit,
+        item: &WorkHeader,
+        unchanged_since: Option<Timestamp>,
+    ) -> DomainResult<()> {
         let record = item.record();
         validate_save(edit, record, "work item")?;
-        let (mut tx, row) = self.begin(edit.owner, parent).await?;
+        let (mut tx, row) = if let Some(since) = unchanged_since {
+            let mut tx = self.pool.begin_exclusive_write(edit.owner).await?;
+            let row = Self::lock_parent(&mut tx, edit.owner, parent).await?;
+            let kind = match parent {
+                WorkParent::Project(_) => "task",
+                WorkParent::Task { .. } => "subtask",
+            };
+            check_creation(&mut tx, edit, kind, since).await?;
+            (tx, row)
+        } else {
+            self.begin(edit.owner, parent).await?
+        };
         Self::save_locked(&mut tx, parent, &row, edit, item, None).await?;
         tx.commit().await.map_err(write_error)
     }
