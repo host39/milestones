@@ -94,6 +94,7 @@ mod tests {
 
     fn record(id: Uuid, seq: i64) -> SealedRecordDto {
         SealedRecordDto {
+            cached_history: None,
             kind: "task".to_owned(),
             id,
             version: seq,

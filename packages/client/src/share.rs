@@ -283,6 +283,10 @@ impl State {
             },
             target: Some(target),
             role: RoleDto::Owner,
+            // Until the first response from the server there is no position to compare.
+            history: Uuid::nil(),
+            previous_history: None,
+            restore_seq: 0,
             seq: 0,
             members: Vec::new(),
         };

@@ -25,7 +25,7 @@ pub(super) const IS_ENCRYPTED: &str =
 
 // Someone in both a project and its goal has the higher of the two roles.
 const SPACES: &str = "SELECT DISTINCT ON (s.id) s.seq, s.id, s.owner_id, s.record_id, s.goal_id,
-       s.kind, a.role
+       s.kind, a.role, s.history, s.previous_history, s.restore_seq
      FROM sealed_access a JOIN sealed_spaces s ON s.id = a.space_id
      WHERE a.account_id = $1
      ORDER BY s.id, array_position(ARRAY['owner', 'editor', 'viewer'], a.role)";
@@ -47,7 +47,7 @@ const VISIBLE_NAMES: &str = "SELECT DISTINCT candidate.id FROM unnest($2::uuid[]
      )";
 
 const INVITATIONS: &str = "SELECT s.seq, s.id, s.owner_id, s.record_id, s.goal_id, s.kind, m.role,
-       m.title_kid, m.sealed_title
+       m.title_kid, m.sealed_title, s.history, s.previous_history, s.restore_seq
      FROM sealed_members m JOIN sealed_spaces s ON s.id = m.space_id
      WHERE m.account_id = $1 AND m.accepted_at IS NULL ORDER BY m.created_at, s.id LIMIT $2";
 
@@ -183,6 +183,9 @@ fn invalid(error: impl Into<milestones_core::BoxError>) -> DomainError {
 #[derive(sqlx::FromRow)]
 struct SpaceRow {
     seq: i64,
+    restore_seq: i64,
+    history: Uuid,
+    previous_history: Option<Uuid>,
     id: Uuid,
     owner_id: Uuid,
     record_id: Option<Uuid>,
@@ -215,6 +218,9 @@ impl TryFrom<SpaceRow> for Space {
         Ok(Self {
             id: row.id,
             owner: row.owner_id,
+            history: row.history,
+            previous_history: row.previous_history,
+            restore_seq: row.restore_seq,
             scope,
             role: row.role.parse::<Role>().map_err(invalid)?,
             seq: row.seq,
@@ -531,9 +537,9 @@ impl SealedRepository for PgSealedRepository {
             .map(Space::try_from)
             .collect::<DomainResult<Vec<_>>>()?;
         let same = |space: &Space| {
-            current
-                .iter()
-                .any(|now| now.id == space.id && now.role == space.role)
+            current.iter().any(|now| {
+                now.id == space.id && now.role == space.role && now.history == space.history
+            })
         };
         if !spaces.iter().all(same)
             || !write(&mut tx, &columns, Some(self.sealed_max_bytes)).await?

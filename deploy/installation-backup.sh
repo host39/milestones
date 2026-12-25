@@ -59,6 +59,7 @@ compose exec -T postgres psql -X -U milestones -d milestones -v ON_ERROR_STOP=1 
 BEGIN;
 DELETE FROM auth.sessions;
 DELETE FROM auth.access_tokens;
+UPDATE sealed_spaces SET previous_history = history, history = gen_random_uuid(), restore_seq = seq;
 COMMIT;
 SQL
 compose create --no-build --pull never api

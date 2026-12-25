@@ -61,6 +61,10 @@ pub struct SpaceDto {
     /// Null for the account's own space.
     pub target: Option<SpaceTargetDto>,
     pub role: RoleDto,
+    /// A restore starts a new history at the position of the backup.
+    pub history: Uuid,
+    pub previous_history: Option<Uuid>,
+    pub restore_seq: i64,
     /// The position of the newest change.
     pub seq: i64,
     pub members: Vec<SpaceMemberDto>,
@@ -101,6 +105,9 @@ pub struct EnvelopeDto {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SealedRecordDto {
+    /// The device records which space history this position came from when caching a page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_history: Option<Uuid>,
     pub kind: String,
     pub id: Uuid,
     /// Counts up from 1 and is part of what the content is sealed with.

@@ -101,6 +101,14 @@ impl AttachmentRepository for Store {
 }
 
 impl Store {
+    /// Identify a lost attachment after an installation restore, without logging its name.
+    pub fn attachment_name(&self, id: Uuid) -> Option<String> {
+        self.read(|data| {
+            let row = data.attachments.get(id)?;
+            (!row.record().is_deleted()).then(|| row.item.file_name().to_owned())
+        })
+    }
+
     /// Call it before the attachment of an encrypted file is created.
     pub fn add_file_key(&self, file: Uuid, key: String) {
         self.lock().files.insert(file, key);

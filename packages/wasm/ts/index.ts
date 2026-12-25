@@ -92,6 +92,7 @@ export type Problem = {
     | "UNFINISHED"
     | "TASKS_RECOVERED"
     | "TASKS_ORPHANED"
+    | "FILE_MISSING"
     | "WENT_BACK";
   target: { kind: "goal" | "project"; id: string } | null;
   account: string | null;

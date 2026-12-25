@@ -129,12 +129,14 @@ function describe({ code, count, name, target, title }: Problem) {
       return `The key of ${name} changed. Check it to go on sharing with them`;
     case "MEMBER_NEW":
       return `The server says that ${name} may open ${title ? `“${title}”` : place}, but no device of yours let them in. If you didn’t either, remove them there`;
-    case "WENT_BACK":
-      return "The server went back to an older state, as after restoring a backup. What this device still had was sent again";
     case "TASKS_RECOVERED":
       return `An interrupted deletion left ${count === 1 ? "one task" : `${count} tasks`}. Find them in the private archived project “Recovered tasks”`;
     case "TASKS_ORPHANED":
       return `${count === 1 ? "One task has" : `${count} tasks have`} no readable project. They’re still encrypted. Recover them before making a full backup or turning encryption off`;
+    case "WENT_BACK":
+      return "The server’s history changed, as after a backup restore. Check your tasks, files and sharing before clearing this device’s saved records. Some changes may need manual recovery";
+    case "FILE_MISSING":
+      return `The restored server no longer has “${title}”. This device kept the attachment details. Upload the original file again if you have it, then remove the missing attachment`;
     case "UNFINISHED":
       return "A change to who can read something isn’t finished yet. Refresh to try again";
   }

@@ -29,6 +29,8 @@ pub(crate) const INVITATION: &str = "invitation";
 const PAGE: usize = 1000;
 /// A larger request takes the slower route, with the budget for a whole backup.
 const MAX_UPLOAD: usize = 8 * 1024 * 1024;
+/// Recovery attempts each file independently. Bound the work on one synchronization.
+const FILES_PER_SYNC: usize = 16;
 
 /// How changes reach the server.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -94,15 +96,32 @@ enum Copy {
     Whole,
     /// Older than what the server has now. It stays until the server has all that is in it.
     Outdated,
+    /// There are two histories. Keep the old sealed copy separate from the current view.
+    Preserved,
     /// Has a gap or nothing, so nothing is added.
     Dropped,
 }
 
+/// A position before the backup belongs to both histories. A position after the backup
+/// can only use the normal rewind when no device has written on the new history yet.
+fn diverged(info: &SpaceDto, previous: Option<Uuid>, seq: i64, private: bool) -> bool {
+    if previous == Some(info.history) || (previous.is_none() && info.previous_history.is_none()) {
+        return false;
+    }
+    if previous.is_none() || previous != info.previous_history {
+        return true;
+    }
+    seq > info.restore_seq && (!private || info.seq > info.restore_seq)
+}
+
 /// A record that this device has and the server lost, with the version that the server has instead.
+#[derive(Clone, Copy)]
 pub(crate) struct Resent {
     space: Uuid,
     key: RecordKey,
     version: i64,
+    /// The server no longer has the file bytes. Keep the metadata for the next unlock.
+    missing: bool,
 }
 
 /// A record to seal, or to remove from a space.
@@ -210,17 +229,27 @@ impl State {
         // The account's own records come first: nothing from elsewhere takes their place.
         spaces.sort_by_key(|space| space_order(self.account, space.owner.id, space.id));
 
+        let private = spaces.len() == 1 && self.spaces.len() <= 1;
+        let restored = spaces.iter().any(|info| {
+            self.spaces.get(&info.id).is_some_and(|held| {
+                !held.info.history.is_nil() && held.info.history != info.history
+            })
+        });
+        self.went_back |= restored;
         let current: HashSet<Uuid> = spaces.iter().map(|space| space.id).collect();
         let gone = |id: &Uuid| !current.contains(id);
         let gone: Vec<Uuid> = self.spaces.keys().copied().filter(gone).collect();
         for id in gone {
             if let Some(held) = self.spaces.remove(&id) {
+                let keep = restored && held.info.owner.id == self.account;
                 self.forget(held);
+                if !keep {
+                    api.0.drop_kept(id).await;
+                }
             }
-            api.0.drop_kept(id).await;
         }
         for info in spaces {
-            self.read_space(api, info).await?;
+            self.read_space(api, info, private).await?;
         }
         self.check_targets();
         self.show_spaces(store);
@@ -238,6 +267,8 @@ impl State {
             let is_own = space.owner.id == self.account;
             let is_private = space.id == self.account;
             is_private == space.target.is_none()
+                && !space.history.is_nil()
+                && (0..=space.seq).contains(&space.restore_seq)
                 && is_own == (space.role == RoleDto::Owner)
                 && (is_own || !is_private)
         };
@@ -448,9 +479,22 @@ impl State {
         &mut self,
         api: &Api<'_, S>,
         info: SpaceDto,
+        private: bool,
     ) -> Result<(), Fault> {
         let id = info.id;
         let mut held = match self.spaces.remove(&id) {
+            Some(held)
+                if !held.info.history.is_nil()
+                    && diverged(&info, Some(held.info.history), held.seq, private) =>
+            {
+                // A competing edit might have the same version as the old one. Read the
+                // current server state from zero and never replay the old queue over it.
+                self.resent.retain(|lost| lost.space != id);
+                self.forget(held);
+                let mut fresh = Held::new(info, None);
+                fresh.copy = Copy::Preserved;
+                fresh
+            }
             // The server lost changes, for example with a restored database.
             Some(mut held) if held.seq > info.seq && info.owner.id == self.account => {
                 held.start_again();
@@ -487,7 +531,7 @@ impl State {
         let result = if held.is_shared() && held.group.is_none() {
             Ok(())
         } else {
-            self.read_records(api, &mut held).await
+            self.read_records(api, &mut held, private).await
         };
         if result.is_ok() && known.is_some() && known == kid(&held) {
             held.settled = known;
@@ -502,12 +546,22 @@ impl State {
         &mut self,
         api: &Api<'_, S>,
         held: &mut Held,
+        private: bool,
     ) -> Result<(), Fault> {
         let id = held.info.id;
-        if held.seq == 0 {
+        if held.seq == 0 && held.copy == Copy::Whole {
             let kept = api.0.kept(id).await;
             let is_ahead = kept.last().is_some_and(|last| last.seq > held.info.seq);
-            if is_ahead && held.info.owner.id != self.account {
+            let fork = kept.last().is_some_and(|last| {
+                self.went_back |= last
+                    .cached_history
+                    .is_some_and(|history| history != held.info.history);
+                diverged(&held.info, last.cached_history, last.seq, private)
+            });
+            if fork {
+                self.went_back = true;
+                held.copy = Copy::Preserved;
+            } else if is_ahead && held.info.owner.id != self.account {
                 self.went_back = true;
                 api.0.drop_kept(id).await;
             } else if held.again.is_none() {
@@ -520,11 +574,14 @@ impl State {
         while held.seq < held.info.seq {
             let after = held.seq;
             let path = format!("{SEALED}/spaces/{id}/records?after={after}&limit={PAGE}");
-            let page: Vec<SealedRecordDto> = api.list(path).await?;
+            let mut page: Vec<SealedRecordDto> = api.list(path).await?;
             if page.is_empty() {
                 break;
             }
             if held.copy == Copy::Whole {
+                for record in &mut page {
+                    record.cached_history = Some(held.info.history);
+                }
                 api.0.keep(id, &page).await;
             }
             self.open_page(api, held, page).await?;
@@ -542,6 +599,7 @@ impl State {
                         space: id,
                         key: *key,
                         version: 0,
+                        missing: false,
                     });
                 }
                 is_lost
@@ -612,6 +670,7 @@ impl State {
                             space,
                             key,
                             version: record.version,
+                            missing: false,
                         });
                         held.seq = held.seq.max(record.seq);
                         continue;
@@ -888,31 +947,66 @@ impl State {
         api: &Api<'_, S>,
         store: &Store,
     ) -> Result<(), Fault> {
-        // Another device may have been faster.
-        let outgoing: Vec<Outgoing> = self
-            .resent
-            .iter()
-            .filter(|lost| {
-                let held = self.spaces.get(&lost.space);
-                let kept = held.and_then(|held| held.records.get(&lost.key));
-                kept.is_some_and(|kept| kept.usable && kept.version == lost.version)
-                    && store.has(lost.key.0, lost.key.1)
-                    && (!self.is_shared(lost.space)
-                        || store.may_reshare(lost.key.0, lost.key.1, lost.space))
-            })
-            .map(|lost| Outgoing {
+        let mut outgoing = Vec::new();
+        let mut files = Vec::new();
+        let mut pending = Vec::new();
+        let mut seen = HashSet::new();
+        for lost in &self.resent {
+            if !seen.insert((lost.space, lost.key, lost.version)) {
+                continue;
+            }
+            let shareable = !self.is_shared(lost.space)
+                || store.may_reshare(lost.key.0, lost.key.1, lost.space);
+            let Some(held) = self.spaces.get_mut(&lost.space) else {
+                continue;
+            };
+            let kept = held.records.get(&lost.key);
+            if !kept.is_some_and(|kept| kept.usable && kept.version == lost.version)
+                || !store.has(lost.key.0, lost.key.1)
+                || !shareable
+            {
+                // A competing edit, or an answer lost on this device. A version alone does
+                // not prove that the server has the bytes in the old copy.
+                held.copy = Copy::Preserved;
+                continue;
+            }
+            let change = Outgoing {
                 space: lost.space,
                 key: lost.key,
                 keep: true,
-            })
-            .collect();
+            };
+            if lost.key.0 == RecordKind::Attachment.as_str() {
+                if !lost.missing && files.len() < FILES_PER_SYNC {
+                    files.push((*lost, change));
+                } else {
+                    pending.push(*lost);
+                }
+            } else {
+                outgoing.push(change);
+            }
+        }
         if !outgoing.is_empty() {
             self.send_all(api, store, &outgoing, Upload::Maintenance)
                 .await?;
         }
-        self.resent.clear();
+        for (mut lost, file) in files {
+            match self
+                .send_all(api, store, &[file], Upload::Maintenance)
+                .await
+            {
+                Ok(()) => {}
+                Err(error) if error.code() == "FILE_MISSING" => {
+                    lost.missing = true;
+                    pending.push(lost);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        self.resent = pending;
         for held in self.spaces.values_mut() {
-            if held.copy == Copy::Outdated {
+            if held.copy == Copy::Outdated
+                && !self.resent.iter().any(|lost| lost.space == held.info.id)
+            {
                 api.0.drop_kept(held.info.id).await;
                 held.copy = Copy::Dropped;
             }
@@ -923,8 +1017,33 @@ impl State {
     /// Forgets which records this device sent, so that the next pull reads them again.
     pub fn distrust_sent(&mut self) {
         for held in self.spaces.values_mut() {
-            held.records.retain(|_, kept| kept.version > 0);
+            // Version zero is a recovery candidate whose first upload has not been acknowledged.
+            held.records.retain(|_, kept| kept.version >= 0);
         }
+    }
+
+    pub fn missing_files(&self, store: &Store) -> Vec<Problem> {
+        self.resent
+            .iter()
+            .filter(|lost| lost.missing)
+            .filter_map(|lost| store.attachment_name(lost.key.1))
+            .map(Problem::missing_file)
+            .collect()
+    }
+
+    pub fn require_recovered(&self) -> Result<(), Fault> {
+        if !self.resent.is_empty()
+            || self
+                .spaces
+                .values()
+                .any(|held| held.copy == Copy::Preserved)
+        {
+            return Err(Fault::rule(
+                "Some records still need recovery. Keep this device’s copy before changing encryption.",
+                "RECOVERY_PENDING",
+            ));
+        }
+        Ok(())
     }
 
     fn outgoing(&self, store: &Store) -> Result<Vec<Outgoing>, Fault> {
@@ -1050,6 +1169,22 @@ impl State {
     ) -> Result<(), Fault> {
         api.send("POST", format!("{SEALED}/{route}"), &request)
             .await?;
+        if !self.resent.is_empty() {
+            // A person may remove a missing attachment. Acknowledge that choice only once
+            // the tombstone has committed, never on a refused write or a lost response.
+            let removed: HashSet<_> = request
+                .changes
+                .iter()
+                .filter(|change| {
+                    change.kind == RecordKind::Attachment.as_str() && change.content.is_none()
+                })
+                .map(|change| (change.space_id, change.id))
+                .collect();
+            self.resent.retain(|lost| {
+                lost.key.0 != RecordKind::Attachment.as_str()
+                    || !removed.contains(&(lost.space, lost.key.1))
+            });
+        }
         for change in request.changes {
             let Ok(kind) = change.kind.parse::<RecordKind>() else {
                 continue;
@@ -1075,6 +1210,10 @@ impl State {
         api: &Api<'_, S>,
         store: &Store,
     ) -> Result<(), Fault> {
+        // A missing file may still depend on a previous key. Never retire it during recovery.
+        if self.require_recovered().is_err() {
+            return Ok(());
+        }
         let current = self.ring.current.kid().to_string();
         let Some(held) = self.spaces.get(&self.account) else {
             return Ok(());

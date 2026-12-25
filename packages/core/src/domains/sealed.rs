@@ -160,6 +160,10 @@ pub struct Space {
     pub owner: Uuid,
     pub scope: SpaceScope,
     pub role: Role,
+    /// Only positions in the same history are directly comparable.
+    pub history: Uuid,
+    pub previous_history: Option<Uuid>,
+    pub restore_seq: i64,
     /// The position of the newest change.
     pub seq: i64,
 }
