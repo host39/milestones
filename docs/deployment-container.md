@@ -31,6 +31,10 @@ Keep the database password and RSAuth keys stable across restarts. Store a secur
 
 Forward that origin through your reverse proxy to `http://127.0.0.1:3000`. Terminate TLS at the proxy, preserve the `Origin` header and request paths, and disable buffering for event streams.
 
+Have the proxy replace `X-Forwarded-For` with the visitor's address at the public edge. For example, with nginx on the Docker host, use `proxy_set_header X-Forwarded-For $remote_addr;`. The Compose bridge uses `172.30.0.1` as its gateway, and `AUTH_TRUSTED_PROXIES` defaults to that exact address. If the API sees the proxy at a different socket address, set `AUTH_TRUSTED_PROXIES` to that address. Keep the published port on loopback and trust only the actual proxy peers. A proxy on a private container network should have a dedicated address and connect directly to the API. Forward-auth identity headers are configured separately with `AUTH_FORWARD_PROXIES`.
+
+The API logs `api.proxy.forwarded-for.untrusted` once if it sees forwarded addresses from an untrusted peer. Check the logged peer against your proxy configuration before adding it. Set `AUTH_TRUSTED_PROXIES=` in the Compose environment file if you intentionally run without a reverse proxy.
+
 ```bash
 docker compose --env-file "$HOME/.config/milestones/.env" \
   -f deploy/compose.yml up -d

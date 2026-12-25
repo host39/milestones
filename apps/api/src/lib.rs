@@ -11,10 +11,13 @@ mod sealed;
 mod storage;
 pub use crate::storage::LocalAttachments;
 
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::{HeaderValue, STRICT_TRANSPORT_SECURITY};
-use axum::middleware::{from_fn, from_fn_with_state, map_response};
+use axum::middleware::{Next, from_fn, from_fn_with_state, map_response};
 use axum::response::Response;
 use axum::{Extension, Router};
 use milestones_core::domains::mcp::McpService;
@@ -36,7 +39,7 @@ use milestones_middleware::{
 };
 use milestones_planning::Planning;
 use milestones_planning::attachments::Attachments;
-use rsauth::RsAuth;
+use rsauth::{IpRange, RsAuth};
 use tokio::sync::watch;
 
 pub use crate::config::{AppConfig, AppState};
@@ -226,7 +229,30 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         }
         app = app.merge(logged(mcp));
     }
-    app.with_state(state).layer(from_fn(security_headers))
+    let trusted_proxies: Arc<[IpRange]> = auth.config().trusted_proxies().into();
+    app.with_state(state)
+        .layer(from_fn_with_state(trusted_proxies, warn_untrusted_proxy))
+        .layer(from_fn(security_headers))
+}
+
+async fn warn_untrusted_proxy(
+    State(proxies): State<Arc<[IpRange]>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+
+    if request.headers().contains_key("x-forwarded-for")
+        && let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<SocketAddr>>()
+        && !proxies
+            .iter()
+            .any(|range| range.contains(peer.ip().to_canonical()))
+        && !WARNED.swap(true, Ordering::Relaxed)
+    {
+        tracing::warn!(peer = %peer.ip(), "api.proxy.forwarded-for.untrusted");
+    }
+
+    next.run(request).await
 }
 
 /// Send a browser policy when the response is served through the HTTPS reverse proxy.

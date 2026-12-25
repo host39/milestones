@@ -4,18 +4,24 @@ on:
   pull_request:
     paths:
       - deploy/compose.yml
+      - docs/env.md
       - apps/api/Dockerfile
+      - apps/api/src/lib.rs
       - packages/wasm/**
       - apps/api/src/bin/server/setup.rs
+      - scripts/check-compose-*
       - .dockerignore
       - .github/workflows/self-host-image.yml
   push:
     branches: [main]
     paths:
       - deploy/compose.yml
+      - docs/env.md
       - apps/api/Dockerfile
+      - apps/api/src/lib.rs
       - packages/wasm/**
       - apps/api/src/bin/server/setup.rs
+      - scripts/check-compose-*
       - .dockerignore
       - .github/workflows/self-host-image.yml
   workflow_dispatch:
@@ -31,6 +37,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Check documented Compose settings
+        run: bash scripts/check-compose-settings.sh
 
       - name: Check Compose and build the image
         env:
@@ -65,13 +79,26 @@ jobs:
             docker compose --env-file "$config/.env" \
               --project-name "$project" -f deploy/compose.yml "$@"
           }
-          trap 'compose down --volumes --timeout 10; rm -f "$config/.env" && rmdir "$config"' EXIT
+          trap 'compose down --volumes --timeout 10; rm -rf -- "$config/client"; rm -f "$config/.env" && rmdir "$config"' EXIT
 
           compose up --detach --no-build
           curl --fail --silent --show-error --max-time 5 \
             --retry 30 --retry-delay 2 --retry-max-time 60 --retry-all-errors \
             "$base_url/health/ready" | jq -e '.status == "healthy" and .database == "up"'
           docker cp "$(compose ps -q api):/attachments/.milestones" - | tar -xO | wc -c | grep -x 16
+
+          opaque_version="$(node -p 'require("./apps/web/package.json").dependencies["@serenity-kit/opaque"]')"
+          npm install --prefix "$config/client" --no-audit --no-fund --no-package-lock --ignore-scripts "@serenity-kit/opaque@$opaque_version"
+          NODE_PATH="$config/client/node_modules" node --env-file "$config/.env" scripts/check-compose-sign-in.cjs "$base_url"
+
+          # A container on the bridge is not the reverse proxy.
+          compose exec -T postgres bash -s <<'CHECK_PEER'
+          set -e
+          exec 3<>/dev/tcp/api/3000
+          printf 'GET /health HTTP/1.1\r\nHost: api\r\nX-Forwarded-For: 192.0.2.10\r\nConnection: close\r\n\r\n' >&3
+          head -1 <&3 | grep 'HTTP/1.1 200'
+          CHECK_PEER
+          compose logs --no-color api | grep 'api.proxy.forwarded-for.untrusted'
 
           html=$(curl --fail --silent --show-error --max-time 5 -H 'Accept: text/html' "$base_url/")
           [[ "$html" == *'<div id="root"></div>'* ]]

@@ -50,6 +50,10 @@ With SSL on, connections use `verify-full`: the certificate must chain to a trus
 
 The [homelab Compose deployment](./deployment-container.md) uses `MILESTONES_API_PORT` for the host loopback port (default `3000`). Its PostgreSQL service sets `POSTGRES_DB` and `POSTGRES_USER` to `milestones` and takes `POSTGRES_PASSWORD` from `DB_PASSWORD`. The app uses the same credentials on the private Compose network.
 
+Put API and authentication settings in the same private file you pass to Compose with `--env-file`. The base stack sets `ENVIRONMENT`, `HOST`, `PORT`, `WEB_ROOT`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_SSL`, and `ATTACHMENT_STORAGE_ROOT` to its image or service defaults. Change those through a deployment override if you are changing the stack itself. For an external PostgreSQL server with a private CA, mount the CA and set `DB_SSL_ROOT_CERT` in that override. The `DB_READONLY_USER` and `DB_READONLY_PASSWORD` settings apply to the standalone migration command.
+
+The bridge defaults to `MILESTONES_NETWORK_SUBNET=172.30.0.0/24` and `MILESTONES_NETWORK_GATEWAY=172.30.0.1`. Set both to unused addresses for a second stack on the same host. Compose uses the gateway as its default `AUTH_TRUSTED_PROXIES` value. An explicit empty value disables trust.
+
 ## AI Provider
 
 Leave `AI_PROVIDER_CONFIG_FILE` unset to hide Ask AI on both web and Android. To enable it, create a private JSON file and set this variable to its path. Restart the API after changing the file.
@@ -108,6 +112,10 @@ Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every envi
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `AUTH_METHODS` | No | `password` | Add `oidc` for [browser sign-in through an identity provider](./deployment-container.md#browser-sign-in-with-authelia). Add `forward` for [web reverse-proxy sign-in](./deployment-container.md#web-forward-auth-with-authelia). The container includes both features. Local Cargo builds require the respective `oidc` or `forward` feature |
+| `AUTH_OIDC_ISSUER` | With `oidc` | none | Provider's published issuer URL |
+| `AUTH_OIDC_CLIENT_ID` | With `oidc` | none | Public client ID registered with the provider |
+| `AUTH_OIDC_NAME` | No | `OpenID Connect` | Provider name displayed on the sign-in page |
+| `AUTH_OIDC_NEW_ACCOUNTS` | No | `pending` | First sign-in waits for approval. `active` permits immediate use |
 | `AUTH_FORWARD_PROVIDER` | With `forward` | none | Stable provider name. Keep it unchanged so the same proxy users retain their Milestones accounts |
 | `AUTH_FORWARD_PROXIES` | With `forward` | none | One to sixteen addresses or CIDR ranges for the direct reverse proxy peers. Set only addresses controlled by the proxy |
 | `AUTH_FORWARD_USER_HEADER` | No | `Remote-User` | Trusted header containing the stable proxy-user identity |
@@ -117,7 +125,9 @@ Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every envi
 | `AUTH_OPAQUE_SETUP` | Yes | none | rsauth's OPAQUE server setup, beginning with `opaque-v1:`. Keep it stable across deployments |
 | `AUTH_ENCRYPTION_KEY` | Yes | none | 32 random bytes encoded as unpadded base64url. rsauth uses this key to encrypt account display names at rest |
 | `AUTH_SETUP_TOKEN` | Yes | none | Private token for first-administrator registration. Use a random value with at least 16 characters and no whitespace |
-| `AUTH_TRUSTED_PROXIES` | No | empty | Comma-separated IP addresses or CIDR ranges of proxies trusted to supply `X-Forwarded-For` |
+| `AUTH_SESSION_TTL_DAYS` | No | `30` | Idle lifetime of an RSAuth session |
+| `AUTH_SESSION_MAX_DAYS` | No | `90` | Maximum age of an RSAuth session |
+| `AUTH_TRUSTED_PROXIES` | No | empty outside Compose | Comma-separated IP addresses or CIDR ranges of proxies trusted to supply `X-Forwarded-For`. Set only peers you control |
 | `AUTH_LOCKOUT_THRESHOLD` | No | `5` | Failed sign-in attempts within the failure window before the account locks |
 | `AUTH_LOCKOUT_MINUTES` | No | `15` | First account lockout in minutes |
 | `AUTH_LOCKOUT_MAX_MINUTES` | No | `1440` | Maximum lockout in minutes as repeated lockouts double in length |

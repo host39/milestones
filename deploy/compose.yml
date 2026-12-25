@@ -23,6 +23,7 @@ services:
       dockerfile: apps/api/Dockerfile
     environment:
       ENVIRONMENT: production
+      LOG_LEVEL:
       DB_HOST: postgres
       DB_PORT: "5432"
       DB_NAME: milestones
@@ -30,6 +31,7 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
       DB_SSL: "false"
       AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
+      AUDIT_RETENTION_DAYS:
       TASKIES_LINKS_ENABLED: ${TASKIES_LINKS_ENABLED:-false}
       TASKIES_REFERENCE_WRITES_ENABLED: ${TASKIES_REFERENCE_WRITES_ENABLED:-false}
       TASKIES_TASK_CREATES_ENABLED: ${TASKIES_TASK_CREATES_ENABLED:-false}
@@ -40,6 +42,15 @@ services:
       AUTH_OPAQUE_SETUP: ${AUTH_OPAQUE_SETUP:?Set AUTH_OPAQUE_SETUP}
       AUTH_SETUP_TOKEN: ${AUTH_SETUP_TOKEN:?Set AUTH_SETUP_TOKEN}
       AUTH_METHODS: ${AUTH_METHODS:-password}
+      AUTH_REGISTRATION:
+      AUTH_SESSION_TTL_DAYS:
+      AUTH_SESSION_MAX_DAYS:
+      AUTH_TRUSTED_PROXIES: ${AUTH_TRUSTED_PROXIES-${MILESTONES_NETWORK_GATEWAY:-172.30.0.1}}
+      AUTH_LOCKOUT_THRESHOLD:
+      AUTH_LOCKOUT_MINUTES:
+      AUTH_LOCKOUT_MAX_MINUTES:
+      AUTH_IP_FAILURE_LIMIT:
+      AUTH_RATE_LIMIT_PER_MINUTE:
       AUTH_OIDC_ISSUER: ${AUTH_OIDC_ISSUER:-}
       AUTH_OIDC_CLIENT_ID: ${AUTH_OIDC_CLIENT_ID:-}
       AUTH_OIDC_NAME: ${AUTH_OIDC_NAME:-OpenID Connect}
@@ -56,6 +67,7 @@ services:
       ATTACHMENT_STORAGE_ROOT: /attachments
       ATTACHMENT_MAX_BYTES: ${ATTACHMENT_MAX_BYTES:-26214400}
       ATTACHMENT_OWNER_MAX_BYTES: ${ATTACHMENT_OWNER_MAX_BYTES:-}
+      AI_PROVIDER_CONFIG_FILE:
     depends_on:
       postgres:
         condition: service_healthy
@@ -68,3 +80,10 @@ services:
 volumes:
   postgres_data:
   attachments:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${MILESTONES_NETWORK_SUBNET:-172.30.0.0/24}
+          gateway: ${MILESTONES_NETWORK_GATEWAY:-172.30.0.1}
