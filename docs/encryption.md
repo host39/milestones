@@ -12,6 +12,12 @@ An account can choose that the server stores nothing it can read. It is off by d
 
 Resetting a forgotten sign-in password does not unlock the data. Unlock with another way, then add the new password.
 
+## Replace an Account Key
+
+**Replace Key** changes the key for your private records. Save the new recovery key, unlock your other devices again and add your security keys again.
+
+Your sharing code and the keys for shared goals and projects stay the same. **A lost device may still read new shared work.** Choose **Review and End Sessions** before you create the key. End the lost device’s session or choose **End Other Sessions** to keep only your current session. If the server does not offer session management, contact its administrator. Signing a device out cannot erase copies it already has.
+
 ## What the Server Still Sees
 
 Your name and username, how many records of which kind you have, their sizes, when they change, and who you share with. One of these records remembers which notifications you read, so the server sees when you read them, but not when you are told something or what it is about. Questions to the assistant pass through the server to the AI provider, and both can read them with the summary that is sent along.
