@@ -20,13 +20,24 @@ async function choices(field: FieldDto, signal: AbortSignal) {
 }
 
 export async function readTaskValue(task: TaskDto, field: FieldDto, signal: AbortSignal) {
-  const [current, options] = await Promise.all([
+  const [{ current, earlierText }, options] = await Promise.all([
     getFieldValue(task, field, signal),
     choices(field, signal),
   ]);
-  if (current && options && !options.some((option) => option.id === current.value))
-    throw new PlanningDataError();
-  return { current, options };
+  let earlierChoice = false;
+  if (
+    earlierText === undefined &&
+    current &&
+    options &&
+    !options.some((option) => option.id === current.value)
+  ) {
+    if (field.type !== "singleSelect" || current.type !== "singleSelect")
+      throw new PlanningDataError();
+    const saved = current.value.toLowerCase();
+    if (options.some((option) => option.id.toLowerCase() === saved)) throw new PlanningDataError();
+    earlierChoice = true;
+  }
+  return { current, options, earlierText, earlierChoice };
 }
 
 export function TaskValue({ task, field, save, failed }: FieldEdit & { task: TaskDto }) {
@@ -57,7 +68,33 @@ export function TaskValueForm({
   apply: (value: FieldValueDto | null) => void;
 }) {
   if (!data) return <p role="status">Loading value…</p>;
-  const { options, current } = data;
+  const { options, current, earlierText, earlierChoice } = data;
+  if (earlierText !== undefined || earlierChoice)
+    return (
+      <>
+        {earlierText !== undefined ? (
+          <>
+            <p>
+              This text was saved while the field changed to single select. Copy it before clearing
+              it.
+            </p>
+            <label>
+              Earlier Text
+              <textarea readOnly value={earlierText} rows={4} />
+            </label>
+          </>
+        ) : (
+          <p>
+            The saved choice is no longer available for this field. You can clear the saved value.
+          </p>
+        )}
+        <div className="form-actions">
+          <button type="button" className="control" onClick={() => apply(null)}>
+            {earlierChoice ? "Clear Earlier Choice" : "Clear Earlier Text"}
+          </button>
+        </div>
+      </>
+    );
   const value = draft ?? String(current?.value ?? "");
   const { type, unit } = field;
   const input = fieldValueSchema.safeParse({

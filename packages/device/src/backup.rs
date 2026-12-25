@@ -263,13 +263,17 @@ impl<'a> Reader<'a> {
                 else {
                     continue;
                 };
-                // A formerly blank task may receive its first text value after
-                // another device converted the field. Keep the original value
-                // on the device and mark the task's archive entry as partial.
-                if work.is_task()
+                // An option removal or field conversion can cross a value written
+                // on another device. Keep the live value and mark the backup as partial.
+                let unavailable = match value {
+                    FieldValue::Text(_) => true,
+                    FieldValue::SingleSelect(option) => !definition.has_option(*option),
+                    _ => false,
+                };
+                if unavailable
+                    && work.is_task()
                     && definition.field.project_id() == project
                     && definition.field.field_type() == FieldType::SingleSelect
-                    && matches!(value, FieldValue::Text(_))
                 {
                     self.omissions.insert((RecordKind::Work, id));
                     continue;
