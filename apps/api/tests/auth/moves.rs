@@ -184,7 +184,7 @@ async fn a_task_moves_with_what_belongs_to_it(pool: DbPool) {
     let path = format!("{from}/fields/{}/impact", id(&field));
     assert_eq!(owner.get(&path).await.body["data"]["taskCount"], 0);
     let action = format!("{new}/move");
-    let back = json!({"projectId":project_id(&from)});
+    let back = json!({"projectId":project_id(&from),"confirmSharing":true});
     let back = write(&owner, "POST", &new, &action, back).await;
     assert_eq!(back["title"], "Plant trees");
 }
