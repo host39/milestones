@@ -7,17 +7,18 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use milestones_api::LocalAttachments;
 use milestones_client::{BackupChoice, Call, Engine, Payload};
-use milestones_core::BoxError;
+use milestones_core::{AttachmentScope, BoxError};
 use milestones_database::{DbPool, operations::migrate};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::attachments::downloaded;
 use crate::backups::merge::{export, fixture, independent, merge};
 use crate::backups::replace::{preview, rows, submit};
 use crate::backups::{IMAGE, PASSPHRASE};
 use crate::data;
 use crate::encrypted::{Line, ask, code, create, line, me, start, titles};
-use crate::resources::{Client, sessions_with_storage};
+use crate::resources::{Client, FIRST, sessions_with_storage};
 use crate::sealed::tables_with;
 
 const EVERYTHING: BackupChoice = BackupChoice {
@@ -498,6 +499,145 @@ async fn projects_stay_when_their_new_goal_was_deleted(pool: DbPool) -> Result<(
         .expect("archive restores");
     assert_eq!(rows(&written(&destination).await)?, expected);
     first.disable().await.expect("back to plain text");
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::prepare(&pool, true).await?;
+    let temp = tempfile::tempdir()?;
+    let storage = LocalAttachments::open(&temp.path().join("files"), pool.clone()).await?;
+    let (router, user, admin) = sessions_with_storage(pool, Some((Arc::new(storage), 1024))).await;
+    let (first, keys) = start(&line(&router, &user, false), &user).await;
+    let deleted = create(&first, GOALS, json!({"title":"Spring"})).await;
+    let kept = create(&first, GOALS, json!({"title":"Summer"})).await;
+    let original = first
+        .upload(
+            &format!("{GOALS}/{kept}/attachments"),
+            "photo.png",
+            "image/png",
+            IMAGE,
+        )
+        .await;
+    assert_eq!(original.status, StatusCode::CREATED.as_u16());
+    let original: Value = serde_json::from_slice(&original.body)?;
+    let original = data(&original, "id");
+    let token = first
+        .preview_backup(written(&first).await, None)
+        .await
+        .expect("full backup before deletion")
+        .replacement_token
+        .expect("full");
+    let second = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("second device");
+
+    ask(
+        &first,
+        "DELETE",
+        &format!("{GOALS}/{deleted}"),
+        "1",
+        Value::Null,
+    )
+    .await;
+    let late = second
+        .upload(
+            &format!("{GOALS}/{deleted}/attachments"),
+            "late.txt",
+            "text/plain",
+            b"late file",
+        )
+        .await;
+    assert_eq!(late.status, StatusCode::CREATED.as_u16());
+    let late: Value = serde_json::from_slice(&late.body)?;
+    let late_id = data(&late, "id");
+    let scope = AttachmentScope::Goal(deleted.parse()?);
+    let saved = second
+        .services()
+        .attachments
+        .as_ref()
+        .expect("attachments")
+        .service
+        .get(me(&user).id, scope, late_id.parse()?)
+        .await?;
+    first.sync().await.expect("first device sees the late file");
+    second
+        .sync()
+        .await
+        .expect("second device sees the deletion");
+
+    let archive = written(&first).await;
+    let second_archive = written(&second).await;
+    let archived = rows(&archive)?;
+    assert!(rows(&second_archive)? == archived, "device archives differ");
+    assert_eq!(archived["attachments"].as_array().expect("files").len(), 1);
+    assert_eq!(archived["attachments"][0]["id"], original);
+    assert_eq!(archived["tombstones"][0]["id"], deleted);
+    for (engine, bytes) in [(&first, archive.clone()), (&second, second_archive)] {
+        let preview = engine
+            .preview_backup(bytes, None)
+            .await
+            .expect("partial backup");
+        assert_eq!((preview.goals, preview.attachments), (1, 1));
+        assert_eq!(
+            preview.omissions,
+            Some(vec![format!("1 missing (attachment), first ID {late_id}")])
+        );
+        assert!(preview.replacement_token.is_none());
+    }
+    let replace = first
+        .restore_backup(archive.clone(), None, Some(token))
+        .await;
+    assert_eq!(code(replace), "FULL_BACKUP_REQUIRED");
+    for engine in [&first, &second] {
+        let file = engine
+            .read_attachment(&saved)
+            .await
+            .expect("late file remains");
+        assert!(file == b"late file");
+    }
+
+    let no_files = BackupChoice {
+        projects: None,
+        include_attachments: false,
+    };
+    let archive_without_files = first
+        .back_up(&no_files, None)
+        .await
+        .expect("backup without files");
+    let preview_without_files = first
+        .preview_backup(archive_without_files, None)
+        .await
+        .expect("preview without files");
+    assert_eq!(preview_without_files.attachments, 0);
+    assert!(preview_without_files.omissions.is_none());
+
+    let destination = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let restored = submit(&destination, "merge?reassign=foreign", &archive, None).await;
+    assert_eq!(restored.status, StatusCode::OK);
+    let goals = destination.get(GOALS).await;
+    let goal = goals.body["items"][0]["id"]
+        .as_str()
+        .expect("restored goal");
+    let files = format!("{GOALS}/{goal}/attachments");
+    let attachments = destination.get(&files).await;
+    let file = attachments.body["items"][0]["id"]
+        .as_str()
+        .expect("restored file");
+    downloaded(
+        &destination,
+        &format!("{files}/{file}"),
+        IMAGE,
+        FIRST,
+        "photo%2Epng",
+    )
+    .await;
     Ok(())
 }
 
