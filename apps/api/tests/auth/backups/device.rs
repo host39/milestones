@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use milestones_api::LocalAttachments;
-use milestones_client::{BackupChoice, Engine};
+use milestones_client::{BackupChoice, Call, Engine, Payload};
 use milestones_core::BoxError;
 use milestones_database::{DbPool, operations::migrate};
 use serde_json::{Value, json};
@@ -176,6 +176,133 @@ async fn crossed_links_converge_and_restore_on_another_device(
         .restore_backup(archive, None, None)
         .await
         .expect("restored");
+    assert_eq!(rows(&written(&destination).await)?, expected);
+    first.disable().await.expect("back to plain text");
+    Ok(())
+}
+
+async fn select_option(engine: &Engine<Line>, task: &str, field: &str, option: &Value) {
+    let reply = engine
+        .request(Call {
+            method: "PUT".to_owned(),
+            path: format!("{task}/fields/{field}"),
+            headers: vec![
+                ("if-match".to_owned(), "\"1\"".to_owned()),
+                ("x-field-revision".to_owned(), "2".to_owned()),
+            ],
+            payload: Payload::Json(json!({"type":"singleSelect","value":option}).to_string()),
+        })
+        .await;
+    assert!(
+        reply.is_success(),
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn retired_option_crosses_task_choices_and_board_limits(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    let (router, user, admin) = sessions_with_storage(pool, None).await;
+    let (first, keys) = start(&line(&router, &user, false), &user).await;
+    let projects = "/api/v1/projects";
+    let project = create(&first, projects, json!({"title":"Beds"})).await;
+    let root = format!("{projects}/{project}");
+    let created = ask(
+        &first,
+        "POST",
+        &format!("{root}/fields"),
+        "1",
+        json!({"title":"Lane","type":"singleSelect"}),
+    )
+    .await;
+    let field = data(&created, "id");
+    let options = format!("{root}/fields/{field}/options");
+    let choices = ask(
+        &first,
+        "PUT",
+        &options,
+        "1",
+        json!({
+            "options":[{"name":"Review","color":[255,0,0],"description":""},
+                       {"name":"Later","color":[0,0,0],"description":""}]
+        }),
+    )
+    .await;
+    let (retired, active) = (
+        &choices["data"]["options"][0],
+        &choices["data"]["options"][1],
+    );
+    let tasks = format!("{root}/tasks");
+    let plant = ask(&first, "POST", &tasks, "2", json!({"title":"Plant"})).await;
+    let water = ask(&first, "POST", &tasks, "3", json!({"title":"Water"})).await;
+    let plant = format!("{tasks}/{}", data(&plant, "id"));
+    let water = format!("{tasks}/{}", data(&water, "id"));
+    let views = format!("{root}/views");
+    let existing = ask(&first, "GET", &views, "", Value::Null).await;
+    let board = existing["items"]
+        .as_array()
+        .expect("views")
+        .iter()
+        .find(|view| view["layout"] == "board")
+        .expect("Board");
+    let board = format!("{views}/{}", board["id"].as_str().expect("view ID"));
+    ask(
+        &first,
+        "PATCH",
+        &board,
+        "1",
+        json!({"boardColumnFieldId":field}),
+    )
+    .await;
+    let second = Engine::open(line(&router, &user, false), me(&user), keys.clone(), None)
+        .await
+        .expect("second device");
+
+    // The second device keeps the original field until it syncs. Its compatible choices stay.
+    ask(&first, "PUT", &options, "2", json!({"options":[active]})).await;
+    select_option(&second, &plant, field, &retired["id"]).await;
+    select_option(&second, &water, field, &active["id"]).await;
+    let limits = format!("{board}/wip-limits");
+    let lane = |option: &Value| json!({"lane":{"kind":"singleSelect","id":option},"maxItems":2});
+    ask(
+        &second,
+        "PUT",
+        &limits,
+        "2",
+        json!({"limits":[lane(&retired["id"]),lane(&active["id"])]}),
+    )
+    .await;
+    let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("fresh device opens with no retirement evidence");
+    let unknown = ask(
+        &fresh,
+        "GET",
+        &format!("{plant}/fields/{field}"),
+        "",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(unknown["data"]["value"], retired["id"]);
+    second.sync().await.expect("reconcile retired references");
+    first.sync().await.expect("see repaired references");
+
+    let archive = written(&first).await;
+    let result = rows(&archive)?;
+    assert_eq!(rows(&written(&second).await)?, result);
+    assert_eq!(result["fieldValues"].as_array().expect("values").len(), 1);
+    assert_eq!(result["fieldValues"][0]["optionId"], active["id"]);
+    assert_eq!(result["viewWipLimits"].as_array().expect("limits").len(), 1);
+    assert_eq!(result["viewWipLimits"][0]["laneId"], active["id"]);
+    let (archive, expected) = independent(&archive, |_| {})?;
+    let (destination, _) = start(&line(&router, &admin, false), &admin).await;
+    destination
+        .restore_backup(archive, None, None)
+        .await
+        .expect("archive restores");
     assert_eq!(rows(&written(&destination).await)?, expected);
     first.disable().await.expect("back to plain text");
     Ok(())

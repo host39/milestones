@@ -9,7 +9,7 @@ use axum::http::{HeaderName, HeaderValue, Method, Request, Uri};
 use futures_util::lock::{Mutex, MutexGuard};
 use jiff::Timestamp;
 use milestones_contracts::EncryptionDto;
-use milestones_device::{Store, planning};
+use milestones_device::{ObservedOptions, Store, planning};
 use milestones_middleware::{Caller, People};
 use milestones_planning::Planning;
 use rsauth::vault::{Changes, Header, Keys, SlotKind};
@@ -146,8 +146,9 @@ impl<S: Server> Engine<S> {
 
     /// Pulls, and does the part of the owner until nothing is left to do.
     pub(crate) async fn update(&self, state: &mut State) -> Result<(), Fault> {
+        let observed = self.store.observed_options(self.account);
         for attempt in 1.. {
-            match self.update_once(state).await {
+            match self.update_once(state, &observed).await {
                 Ok(true) if attempt < ATTEMPTS => {}
                 Ok(_) => break,
                 Err(fault) => {
@@ -161,7 +162,11 @@ impl<S: Server> Engine<S> {
         Ok(())
     }
 
-    async fn update_once(&self, state: &mut State) -> Result<bool, Fault> {
+    async fn update_once(
+        &self,
+        state: &mut State,
+        observed: &ObservedOptions,
+    ) -> Result<bool, Fault> {
         let api = self.api();
         state.refresh_keys(&api).await?;
         state.pull(&api, &self.store).await?;
@@ -173,7 +178,7 @@ impl<S: Server> Engine<S> {
         if !state.went_back
             && state.closed.is_empty()
             && state.unreadable().next().is_none()
-            && self.store.reconcile_links(self.account)?
+            && self.store.reconcile_crossed_edits(self.account, observed)?
         {
             state.push(&api, &self.store, Upload::Whole).await?;
         }
