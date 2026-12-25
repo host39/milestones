@@ -256,6 +256,20 @@ async fn device_password_and_vault_creation_share_the_account_lock(pool: DbPool)
     password_and_vault_creation_share_the_account_lock(pool, true).await;
 }
 
+fn password_request(
+    [browser, native]: [&str; 2],
+    device: bool,
+    cookie: &str,
+    token: &str,
+    owner: &str,
+) -> Builder {
+    if device {
+        device_password(native, token, owner)
+    } else {
+        post(browser).header(COOKIE, cookie).header(OWNER, owner)
+    }
+}
+
 async fn password_and_vault_creation_share_the_account_lock(pool: DbPool, device: bool) {
     migrate::prepare(&pool, true).await.expect("migrate");
     let fakes = Fakes::new();
@@ -270,19 +284,13 @@ async fn password_and_vault_creation_share_the_account_lock(pool: DbPool, device
     let signup = register(&router, setup.expose()).await;
     let (cookie, token) = session(&signup);
     let owner = signup.body["data"]["user"]["id"].as_str().expect("id");
-    let password = |path| {
-        if device {
-            let path = if path == PASSWORD_START {
-                DEVICE_START
-            } else {
-                DEVICE_FINISH
-            };
-            device_password(path, token, owner)
-        } else {
-            post(path).header(COOKIE, cookie).header(OWNER, owner)
-        }
-    };
-    let start = submit(&router, password(PASSWORD_START), password_start()).await;
+    let password = |paths| password_request(paths, device, cookie, token, owner);
+    let start = submit(
+        &router,
+        password([PASSWORD_START, DEVICE_START]),
+        password_start(),
+    )
+    .await;
     assert_eq!(start.status, StatusCode::OK, "{}", start.body);
     let other = login(&router, PASSWORD).await;
     let (other_cookie, _) = session(&other);
@@ -313,7 +321,12 @@ async fn password_and_vault_creation_share_the_account_lock(pool: DbPool, device
         .expect("first change owns the lock");
     resume.send(()).expect("resume the vault request");
     for response in [
-        submit(&router, password(PASSWORD_FINISH), proof.clone()).await,
+        submit(
+            &router,
+            password([PASSWORD_FINISH, DEVICE_FINISH]),
+            proof.clone(),
+        )
+        .await,
         submit(&router, native(), json!({})).await,
         submit(&router, web(), json!({})).await,
         slow_request.await.expect("vault request"),
@@ -322,7 +335,7 @@ async fn password_and_vault_creation_share_the_account_lock(pool: DbPool, device
         assert_eq!(response.body["code"], "ACCOUNT_CHANGE_BUSY");
     }
     lock.rollback().await.expect("release account lock");
-    let reply = submit(&router, password(PASSWORD_FINISH), proof).await;
+    let reply = submit(&router, password([PASSWORD_FINISH, DEVICE_FINISH]), proof).await;
     assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
     assert!(!reply.headers.contains_key(SET_COOKIE));
     assert_eq!(
@@ -345,7 +358,12 @@ async fn password_and_vault_creation_share_the_account_lock(pool: DbPool, device
     assert_eq!(login(&router, new).await.status, StatusCode::OK);
 
     // A real provider vault that precedes the second password finish also blocks it.
-    let next = submit(&router, password(PASSWORD_START), password_start()).await;
+    let next = submit(
+        &router,
+        password([PASSWORD_START, DEVICE_START]),
+        password_start(),
+    )
+    .await;
     assert_eq!(next.status, StatusCode::OK, "{}", next.body);
     let (keys, slots) = crate::device::new_vault();
     let vault = submit(
@@ -357,7 +375,7 @@ async fn password_and_vault_creation_share_the_account_lock(pool: DbPool, device
     assert_eq!(vault.status, StatusCode::CREATED, "{}", vault.body);
     let denied = submit(
         &router,
-        password(PASSWORD_FINISH),
+        password([PASSWORD_FINISH, DEVICE_FINISH]),
         password_finish(&next, new, PASSWORD),
     )
     .await;
