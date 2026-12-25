@@ -1161,7 +1161,7 @@ async fn a_missing_file_keeps_its_local_record_without_blocking_other_work(pool:
     let task = work["items"][0]["id"].as_str().expect("task");
     let list = format!("{tasks}/{task}/attachments");
     let mut ids = Vec::new();
-    for name in ["lost.txt", "safe.txt"] {
+    for name in ["lost.txt", "also-lost.txt", "safe.txt"] {
         let reply = engine
             .upload(&list, name, "text/plain", name.as_bytes())
             .await;
@@ -1171,26 +1171,56 @@ async fn a_missing_file_keeps_its_local_record_without_blocking_other_work(pool:
     }
     engine.sync().await.expect("kept");
     let before = wire.kept(account).await;
-    let file: Uuid =
-        sqlx::query_scalar("SELECT file_id FROM sealed_records WHERE space_id=$1 AND id=$2")
+    let files: Vec<Uuid> =
+        sqlx::query_scalar("SELECT file_id FROM sealed_records WHERE space_id=$1 AND id=ANY($2)")
             .bind(account)
-            .bind(ids[0])
-            .fetch_one(&pool)
+            .bind(&ids[..2])
+            .fetch_all(&pool)
             .await
-            .expect("file");
+            .expect("files");
+    assert_eq!(files.len(), 2);
     restore(&pool).await;
     // The recovered file store contains one of the files.
     run(&pool, "UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq").await;
-    sqlx::query("DELETE FROM sealed_files WHERE owner_id=$1 AND id=$2")
+    sqlx::query("DELETE FROM sealed_files WHERE owner_id=$1 AND id=ANY($2)")
         .bind(account)
-        .bind(file)
+        .bind(&files)
         .execute(&pool)
         .await
         .expect("older file store");
-    wire.left.set(Some(1));
+    let left = wire.left.clone();
+    wire.lie.replace(Some(Rc::new(move |_, reply| {
+        if reply["code"] == "FILE_MISSING" {
+            left.set(Some(0));
+        }
+    })));
     assert_eq!(code(engine.sync().await), "OFFLINE");
+    wire.lie.replace(None);
+    assert_eq!(
+        engine
+            .problems()
+            .await
+            .iter()
+            .filter(|problem| problem.code == "FILE_MISSING")
+            .count(),
+        1,
+        "a later network failure leaves the confirmed missing file visible"
+    );
     wire.left.set(None);
+    let missing_replies = Rc::new(Cell::new(0));
+    let replies = missing_replies.clone();
+    wire.lie.replace(Some(Rc::new(move |_, reply| {
+        if reply["code"] == "FILE_MISSING" {
+            replies.set(replies.get() + 1);
+        }
+    })));
     engine.sync().await.expect("retries after disconnection");
+    wire.lie.replace(None);
+    assert_eq!(
+        missing_replies.get(),
+        1,
+        "only the unchecked file is retried"
+    );
     assert_eq!(wire.kept(account).await, before);
     let reopened = Engine::open(wire.clone(), me(&user), keys.clone(), None)
         .await
@@ -1203,7 +1233,7 @@ async fn a_missing_file_keeps_its_local_record_without_blocking_other_work(pool:
                 .iter()
                 .filter(|issue| issue.code == "FILE_MISSING")
                 .count(),
-            1
+            2
         );
         assert!(problems.iter().any(
             |issue| issue.code == "FILE_MISSING" && issue.title.as_deref() == Some("lost.txt")
@@ -1217,20 +1247,21 @@ async fn a_missing_file_keeps_its_local_record_without_blocking_other_work(pool:
     assert_eq!(titles(&fresh, &tasks).await, ["Plant"]);
     assert!(sealed_in(&pool, account).await.contains(&project));
     let safe = fresh
-        .download(&format!("{list}/{}", ids[1]))
+        .download(&format!("{list}/{}", ids[2]))
         .await
         .expect("healthy file");
     assert_eq!(safe.bytes, b"safe.txt");
     let missing = format!("{list}/{}", ids[0]);
-    // The restarted device sees a fork after the first device's successful
-    // replays. Only the original session still lists the missing attachment.
+    // The restarted device keeps the earlier copy separate from the current view.
     assert_eq!(titles(&reopened, &tasks).await, ["Plant"]);
     wire.left.set(Some(0));
     let lost = try_ask(&engine, "DELETE", &missing, "1", Value::Null).await;
     wire.left.set(None);
     assert_eq!(lost.code(), Some("OFFLINE"));
     assert_eq!(wire.kept(account).await, before);
-    ask(&engine, "DELETE", &missing, "1", Value::Null).await;
+    for id in &ids[..2] {
+        ask(&engine, "DELETE", &format!("{list}/{id}"), "1", Value::Null).await;
+    }
     engine.sync().await.expect("deletion acknowledged");
     reopened.sync().await.expect("acknowledgment is visible");
     for device in [&engine, &reopened] {
@@ -1242,13 +1273,17 @@ async fn a_missing_file_keeps_its_local_record_without_blocking_other_work(pool:
                 .any(|issue| issue.code == "FILE_MISSING")
         );
     }
-    assert!(
-        !wire
-            .kept(account)
-            .await
-            .iter()
-            .any(|item| item.id == ids[0] && item.content.is_some())
-    );
+    let removals: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sealed_records WHERE space_id=$1 AND id=ANY($2) AND removed",
+    )
+    .bind(account)
+    .bind(&ids[..2])
+    .fetch_one(&pool)
+    .await
+    .expect("committed removals");
+    assert_eq!(removals, 2);
+    fresh.sync().await.expect("current copy");
+    assert_eq!(get(&fresh, &list).await["total"], 1);
 }
 
 #[sqlx::test(migrations = false)]
