@@ -3,6 +3,7 @@ package app.milestones;
 import app.tauri.plugin.Invoke;
 import app.tauri.plugin.JSObject;
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -23,7 +24,7 @@ import org.json.JSONObject;
  * The unlocked account, which `src/engine.rs` holds. That side fetches one request after the other
  * and sends its own requests to the server through here.
  */
-final class Engine implements Server.Device {
+final class Engine implements Backup.Device {
     private static final long TIMEOUT = TimeUnit.MINUTES.toNanos(5);
     /** The device has to be unlocked again, or encryption is off now. */
     private static final List<String> LOCKING = Arrays.asList(
@@ -162,6 +163,20 @@ final class Engine implements Server.Device {
         call("acceptKey", args);
     }
 
+    public String backup(Session expected, String name, Backup.Archive archive, String selection,
+            String password, String replacement, String transfer) throws Exception {
+        BackupDocument.Archive file = (BackupDocument.Archive) archive;
+        JSONObject args = new JSONObject().put("password", password)
+                .put("replacement", replacement).put("transfer", transfer);
+        if (selection != null) args.put("selection", new JSONObject(selection));
+        synchronized (turn) {
+            Session latest = session();
+            if (!latest.origin.equals(expected.origin) || !latest.owner.equals(expected.owner)
+                    || !latest.token.equals(expected.token)) throw new Server.Failure("STALE");
+            return call(name, args.put("owner", expected.owner).put("file", file.file.getFd())).toString();
+        }
+    }
+
     @Override
     public Server.Answer request(String method, String path, String condition, String body)
             throws Server.Failure {
@@ -236,8 +251,15 @@ final class Engine implements Server.Device {
                 HttpsURLConnection http = server.sealedConnection(args.getString("path"));
                 connection = http;
                 try {
-                    String text = server.sealed(http, session(), args.getString("method"),
-                            args.isNull("body") ? null : args.getString("body"));
+                    String method = args.getString("method");
+                    String text;
+                    if (args.isNull("file")) {
+                        text = server.sealed(http, session(), method,
+                                args.isNull("body") ? null : args.getString("body"));
+                    } else {
+                        File file = new File("/proc/self/fd/" + args.getInt("file"));
+                        text = server.sealedFile(http, session(), method, args.getString("path"), file);
+                    }
                     invoke.resolve(new JSObject().put("status", http.getResponseCode()).put("body", text));
                 } finally {
                     connection = null;

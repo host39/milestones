@@ -4,6 +4,7 @@ import android.content.ContentResolver;
 import android.net.Uri;
 import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -57,5 +58,51 @@ final class BackupDocument {
                 throw failed;
             }
         }
+    }
+    /** The staging file is unlinked before any archive data is written. */
+    static final class Archive implements Backup.Archive {
+        final ParcelFileDescriptor file;
+
+        Archive(ParcelFileDescriptor file) {
+            this.file = file;
+        }
+
+        public InputStream read() throws IOException {
+            ParcelFileDescriptor duplicate = ParcelFileDescriptor.dup(file.getFileDescriptor());
+            ParcelFileDescriptor.AutoCloseInputStream input = new ParcelFileDescriptor.AutoCloseInputStream(duplicate);
+            try {
+                input.getChannel().position(0);
+                return input;
+            } catch (IOException failed) {
+                input.close();
+                throw failed;
+            }
+        }
+
+        public OutputStream write() throws IOException {
+            return new ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(file.getFileDescriptor()));
+        }
+
+        public long size() {
+            return file.getStatSize();
+        }
+
+        public void close() throws IOException {
+            file.close();
+        }
+    }
+
+    static Archive scratch(File directory) throws IOException {
+        File path = File.createTempFile("backup", null, directory);
+        ParcelFileDescriptor file = null;
+        try {
+            file = ParcelFileDescriptor.open(path, ParcelFileDescriptor.MODE_READ_WRITE);
+        } finally {
+            if (!path.delete()) {
+                if (file != null) file.close();
+                throw new IOException("Could not unlink backup scratch file");
+            }
+        }
+        return new Archive(file);
     }
 }

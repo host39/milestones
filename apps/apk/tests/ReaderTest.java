@@ -32,7 +32,9 @@ public final class ReaderTest {
         // Capture the Android method without relying on the desktop JDK's method allowlist.
         public void setRequestMethod(String value) { method = value; }
         public OutputStream getOutputStream() { return output; }
-        boolean complete() { return fixedContentLength == output.size(); }
+        boolean complete() {
+            return (fixedContentLengthLong >= 0 ? fixedContentLengthLong : fixedContentLength) == output.size();
+        }
         public void connect() {}
         public void disconnect() {}
         public boolean usingProxy() { return false; }
@@ -567,145 +569,135 @@ public final class ReaderTest {
         body = "{}";
     }
 
-    private static void backupRequest(String path, String method) {
-        assert connection.getURL().toString().equals(ORIGIN + "/api/v1/backups" + path);
-        assert connection.getRequestMethod().equals(method);
-        assert !connection.getInstanceFollowRedirects() && !connection.getUseCaches();
-        assert connection.getConnectTimeout() > 0 && connection.getReadTimeout() > 0;
-        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
-        assert connection.getRequestProperty("X-Milestones-Owner").equals(OWNER);
-        if ("POST".equals(method)) assert connection.complete();
+    private static final class TestArchive implements Backup.Archive {
+        final ByteArrayOutputStream stored = new ByteArrayOutputStream();
+        boolean closed;
+
+        public InputStream read() {
+            assert !closed;
+            return new ByteArrayInputStream(stored.toByteArray());
+        }
+
+        public OutputStream write() {
+            assert !closed;
+            return stored;
+        }
+
+        public long size() { return stored.size(); }
+
+        public void close() { closed = true; }
+    }
+
+    private static final class BackupDevice implements Backup.Device {
+        byte[] reviewed;
+        String password;
+        String replacement;
+        String transfer;
+        String selection;
+        boolean refuse;
+
+        public String backup(Session expected, String name, Backup.Archive archive, String selection,
+                String password, String replacement, String transfer) throws Exception {
+            assert OWNER.equals(expected.owner) && TOKEN.equals(expected.token);
+            this.password = password;
+            this.replacement = replacement;
+            this.transfer = transfer;
+            if (refuse) throw new Server.Failure("INVALID_BACKUP");
+            switch (name) {
+                case "writeBackup":
+                    this.selection = selection;
+                    try (OutputStream output = archive.write()) {
+                        output.write(new byte[]{1, 2, 3});
+                    }
+                    break;
+                case "previewBackup":
+                    try (InputStream input = archive.read()) {
+                        reviewed = input.readAllBytes();
+                    }
+                    break;
+                case "restoreBackup":
+                    try (InputStream input = archive.read()) {
+                        assert Arrays.equals(input.readAllBytes(), reviewed);
+                    }
+                    break;
+                default:
+                    throw new AssertionError(name);
+            }
+            return "{}";
+        }
+
+        public Server.Answer request(String method, String path, String condition, String input) {
+            throw new AssertionError("Unexpected planning request");
+        }
+
+        public String chat(String path, String input) { throw new AssertionError(); }
     }
 
     private static void backups(Server server, Session session) throws Exception {
-        Backup backup = new Backup(server, session);
-        String id = "018f6b9d-d988-7481-b11f-b62224807b77";
-        String path = "/" + id + "/download";
-        String selection = "{\"includeAttachments\":false,\"projectIds\":[\"" + id + "\"]}";
-        status = 202;
-        type = "application/json";
-        assert backup.job(null, selection).equals("{}");
-        backupRequest("", "POST");
-        assert connection.output.toString("UTF-8").equals(selection);
-        assert connection.getRequestProperty("Content-Type").equals(type);
-        status = 200;
-        backup.job(id, null);
-        backupRequest("/" + id, "GET");
-        assert backup.current().equals("{}");
-        backupRequest("/current", "GET");
-        assert connection.output.size() == 0;
-        rejects(() -> new Backup(new Server("https://other.example.com"), session).current());
-        rejects(() -> backup.job("../auth/logout", null));
-        rejects(() -> backup.job(id, selection));
-        rejects(() -> backup.job(null, null));
-        rejects(() -> new Backup(new Server("https://other.example.com"), session).job(id, null));
-        rejects(() -> Backup.size(0));
-        rejects(() -> Backup.size(1073741825));
-        assert Backup.size(1073741824) == 1073741824;
-        body = "x".repeat(65537);
-        rejects(() -> backup.job(id, null));
-        rejects(backup::current);
-        body = "archive";
-        type = "application/zip";
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        backup.save(id, 7, null, download -> download.copy(output));
-        backupRequest(path, "GET");
-        assert output.toString("UTF-8").equals(body);
-        rejects(() -> backup.save(id, 8, null, download -> download.copy(output)));
-        rejects(() -> backup.save(id, 6, null, download -> download.copy(output)));
-        String secret = "{\"password\":\"test\"}";
-        rejects(() -> backup.save(id, 6, secret, download -> { throw new AssertionError(); }));
-        type = "application/octet-stream";
-        output.reset();
-        Runnable unexpected = () -> { throw new AssertionError("Unexpected cancellation"); };
-        backup.transfer(() -> {
-            backup.save(id, 6, secret, download -> download.copy(output));
-            return null;
-        }, unexpected);
-        backupRequest(path, "POST");
-        assert connection.output.toString("UTF-8").equals(secret);
-        assert output.toString("UTF-8").equals(body);
-        rejects(() -> backup.save(id, 7, secret, download -> download.copy(output)));
-        body = "x".repeat(1024 * 1024 + 2);
-        rejects(() -> backup.save(id, 1, secret, download -> download.copy(output)));
-        for (int failure : new int[]{301, 307, 401, 403, 404, 409, 413, 429, 500}) {
-            status = failure;
-            try {
-                backup.save(id, 6, secret, download -> { throw new AssertionError(); });
-                throw new AssertionError("accepted failed download");
-            } catch (Server.Failure error) {
-                assert error.code.equals("DENIED") == (failure == 401 || failure == 403);
-                assert !error.toString().contains(secret);
-            }
-        }
-        status = 200;
-        type = "application/json";
-        body = "{}";
         File directory = java.nio.file.Files.createTempDirectory("preview").toFile();
+        BackupDevice device = new BackupDevice();
+        Session unlocked = session.with(device);
+        Backup.Scratch scratch = folder -> {
+            assert folder.equals(directory);
+            return new TestArchive();
+        };
+        Backup backup = new Backup(server, unlocked, scratch);
         Backup.Result<String> receipt = (handle, summary) -> {
             assert directory.list().length == 0;
-            assert summary.equals(body);
+            assert summary.equals("{}");
             return handle;
         };
+        String selection = "{\"includeAttachments\":false}";
+        String password = "ñ\r\n🎵";
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        rejects(() -> new Backup(server, session, scratch)
+                .save(directory, selection, null, copy -> copy.copy(output)));
+        rejects(() -> new Backup(new Server("https://other.example.com"), unlocked, scratch)
+                .save(directory, selection, null, copy -> copy.copy(output)));
+        backup.save(directory, selection, password, copy -> copy.copy(output));
+        assert Arrays.equals(output.toByteArray(), new byte[]{1, 2, 3});
+        assert selection.equals(device.selection) && password.equals(device.password);
         rejects(() -> backup.preview(directory, new ByteArrayInputStream(new byte[0]), null, receipt));
         byte[] original = {0, 1, 2, 3, -1};
         byte[] selected = original.clone();
+        Runnable unexpected = () -> { throw new AssertionError("Unexpected cancellation"); };
         String handle = backup.transfer(() -> backup.preview(
                 directory, new ByteArrayInputStream(selected), null, receipt), unexpected);
-        backupRequest("/preview", "POST");
-        assert Arrays.equals(connection.output.toByteArray(), original);
-        assert connection.getRequestProperty("Content-Type").equals("application/zip");
+        assert Arrays.equals(device.reviewed, original);
         selected[0] = 1;
-        rejects(() -> backup.restore(UUID.randomUUID().toString(), null, null));
-        Session other = new Session(ORIGIN, UUID.randomUUID().toString(), Long.MAX_VALUE, TOKEN);
-        rejects(() -> new Backup(server, other).restore(handle, null, null));
-        Session renewed = new Session(ORIGIN, OWNER, Long.MAX_VALUE, "Z" + TOKEN.substring(1));
-        rejects(() -> new Backup(server, renewed).restore(handle, null, null));
-        assert new Backup(server, session).restore(handle, null, null).equals(body);
-        backupRequest("/merge", "POST");
-        assert Arrays.equals(connection.output.toByteArray(), original);
-        rejects(() -> backup.restore(handle, null, null));
-        String password = "ñ\r\n🎵";
-        String encrypted = backup.preview(directory, new ByteArrayInputStream(selected), password, receipt);
-        for (String stage : new String[]{"/preview/encrypted", "/merge/encrypted"}) {
-            if (stage.startsWith("/merge")) backup.restore(encrypted, password, null);
-            backupRequest(stage, "POST");
-            String header = connection.getRequestProperty("Content-Type");
-            assert header.startsWith("multipart/form-data; boundary=");
-            String boundary = header.substring(header.indexOf('=') + 1);
-            String request = connection.output.toString("UTF-8");
-            assert request.contains("name=\"password\"\r\n\r\n" + password + "\r\n--" + boundary);
-            assert request.contains("name=\"file\"; filename=\"backup.zip.age\"");
-            assert request.endsWith("\r\n--" + boundary + "--\r\n");
-            assert !header.contains(password);
-        }
+        rejects(() -> backup.restore(UUID.randomUUID().toString(), null, null, null));
+        Session other = new Session(ORIGIN, UUID.randomUUID().toString(), Long.MAX_VALUE, TOKEN).with(device);
+        rejects(() -> new Backup(server, other, scratch).restore(handle, null, null, null));
+        Session renewed = new Session(ORIGIN, OWNER, Long.MAX_VALUE, "Z" + TOKEN.substring(1)).with(device);
+        rejects(() -> new Backup(server, renewed, scratch).restore(handle, null, null, null));
+        assert new Backup(server, unlocked, scratch).restore(handle, null, null, null).equals("{}");
+        rejects(() -> backup.restore(handle, null, null, null));
+
         String confirmation = "ab".repeat(32);
         for (String credential : new String[]{null, password}) {
             String replacement = backup.preview(
                     directory, new ByteArrayInputStream(selected), credential, receipt);
-            assert backup.restore(replacement, credential, confirmation).equals(body);
-            backupRequest(credential == null ? "/replace" : "/replace/encrypted", "POST");
-            assert connection.getRequestProperty("If-Match").equals("\"REPLACE-" + confirmation + "\"");
+            assert backup.restore(replacement, credential, confirmation, null).equals("{}");
+            assert confirmation.equals(device.replacement) && device.transfer == null;
         }
+        String transfer = backup.preview(directory, new ByteArrayInputStream(selected), null, receipt);
+        assert backup.restore(transfer, null, null, confirmation).equals("{}");
+        assert confirmation.equals(device.transfer) && device.replacement == null;
+
         String discarded = backup.preview(directory, new ByteArrayInputStream(selected), null, receipt);
         backup.discard(discarded);
-        rejects(() -> backup.restore(discarded, null, null));
+        rejects(() -> backup.restore(discarded, null, null, null));
         String failed = backup.preview(directory, new ByteArrayInputStream(selected), password, receipt);
-        status = 400;
-        try {
-            backup.restore(failed, "wrong", null);
-            throw new AssertionError("accepted rejected password");
-        } catch (Server.Failure invalid) {
-            assert invalid.code.equals("INVALID_BACKUP");
-        }
-        status = 200;
-        rejects(() -> backup.restore(failed, password, null));
+        device.refuse = true;
+        fails("INVALID_BACKUP", () -> backup.restore(failed, "wrong", null, null));
+        device.refuse = false;
+        rejects(() -> backup.restore(failed, password, null, null));
         String stale = backup.preview(directory, new ByteArrayInputStream(selected), null, receipt);
         Backup.reset();
-        rejects(() -> backup.save(id, 1, null, download -> download.copy(output)));
-        rejects(() -> new Backup(server, session).restore(stale, null, null));
+        rejects(() -> backup.save(directory, selection, null, copy -> copy.copy(output)));
+        rejects(() -> new Backup(server, unlocked, scratch).restore(stale, null, null, null));
         assert directory.delete();
-        Backup interrupted = new Backup(server, session);
+        Backup interrupted = new Backup(server, unlocked, scratch);
         java.util.concurrent.CountDownLatch aborted = new java.util.concurrent.CountDownLatch(1);
         rejects(() -> interrupted.transfer(() -> {
             Backup.reset();
@@ -713,6 +705,46 @@ public final class ReaderTest {
             return null;
         }, aborted::countDown));
         assert interrupted.cancelled();
+    }
+
+    private static void sealedFiles(Server server, Session session) throws Exception {
+        String id = "018f6b9d-d988-7481-b11f-b62224807b77";
+        String upload = "/api/v1/sealed/spaces/" + OWNER + "/files?accountHistory=" + id;
+        String download = "/api/v1/sealed/files/" + id;
+        File archive = File.createTempFile("sealed-file", null);
+        try {
+            java.nio.file.Files.write(archive.toPath(), new byte[]{1, 2, 3});
+            status = 201;
+            assert server.sealedFile(server.sealedConnection(upload), session, "POST", upload, archive)
+                    .equals("{}");
+            assert connection.complete();
+            assert Arrays.equals(connection.output.toByteArray(), new byte[]{1, 2, 3});
+            assert connection.getRequestProperty("Content-Type").equals("application/octet-stream");
+            assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+            assert connection.getRequestProperty("X-Milestones-Owner").equals(OWNER);
+            assert !connection.getInstanceFollowRedirects() && !connection.getUseCaches();
+
+            status = 200;
+            type = "application/octet-stream";
+            body = "encrypted sample";
+            assert server.sealedFile(server.sealedConnection(download), session, "GET", download, archive)
+                    .isEmpty();
+            assert java.nio.file.Files.readString(archive.toPath()).equals(body);
+            assert connection.getRequestProperty("Accept").equals(type);
+            rejects(() -> server.sealedFile(server.sealedConnection(download), session, "POST", download, archive));
+            rejects(() -> server.sealedFile(server.sealedConnection(upload), session, "GET", upload, archive));
+            status = 307;
+            rejects(() -> server.sealedFile(server.sealedConnection(download), session, "GET", download, archive));
+            status = 404;
+            body = "{}";
+            type = "application/json";
+            assert server.sealedFile(server.sealedConnection(download), session, "GET", download, archive)
+                    .equals("{}");
+            assert java.nio.file.Files.readString(archive.toPath()).equals("encrypted sample");
+        } finally {
+            assert archive.delete();
+            status = 200;
+        }
     }
 
     private static void assistant(Server server, Session session) throws Exception {
@@ -838,7 +870,9 @@ public final class ReaderTest {
         fails("LOCKED", () -> server.entry(Server.Route.PROJECT, locked, project, "1", patch));
         fails("LOCKED", () -> server.create(locked, project, patch, "1"));
         fails("LOCKED", () -> server.assistantPrivacy(locked, project, true));
-        fails("INVALID", () -> new Backup(server, locked).current());
+        fails("LOCKED", () -> new Backup(server, locked, directory -> {
+            throw new AssertionError("A locked account opened backup staging");
+        }).check());
         assert connection == null : "a locked account reached the server";
 
         Unlocked device = new Unlocked();
@@ -850,7 +884,9 @@ public final class ReaderTest {
                 "PATCH /api/v1/projects/" + project + " \"3\" " + patch));
         device.answer = 412;
         fails("CONFLICT", () -> server.entry(Server.Route.PROJECT, session, project, "3", patch));
-        fails("INVALID", () -> new Backup(server, session).current());
+        fails("LOCKED", () -> new Backup(server, session, directory -> {
+            throw new AssertionError("A backup tried to use the server instead of the device");
+        }).check());
         Session ended = new Session(ORIGIN, OWNER, 1, TOKEN).with(device);
         fails("DENIED", () -> server.search(ended, "Rhubarb", 0));
         assert connection == null : "an unlocked account reached the server";
@@ -989,6 +1025,7 @@ public final class ReaderTest {
         changes(server, session);
         assistant(server, session);
         backups(server, session);
+        sealedFiles(server, session);
         encrypted(server, session);
         memory();
         owner = id;

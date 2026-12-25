@@ -358,7 +358,7 @@ function AccountSettings({
       account={account}
       appearance={draft}
       online={online}
-      backup={ordinary ? backup : undefined}
+      backup={online && account.encryption.state === "unlocked" ? backup : undefined}
       password={ordinary ? () => open({ kind: "password", draft }) : undefined}
       sessions={() => open({ kind: "sessions", draft })}
       stay={stay}

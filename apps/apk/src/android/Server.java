@@ -2,6 +2,9 @@ package app.milestones;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -550,6 +553,7 @@ final class Server {
     /** Answers the body, also of an error. */
     String sealed(HttpsURLConnection http, Session session, String method, String body) throws IOException {
         configure(http, session, false);
+        http.setRequestProperty("X-Milestones-Owner", session.owner);
         http.setReadTimeout(60000);
         http.setRequestMethod(method);
         if (body != null) write(http, body.getBytes(StandardCharsets.UTF_8));
@@ -558,6 +562,61 @@ final class Server {
         try (InputStream input = answer(http).body()) {
             return input == null ? "" : read(input, 64 * 1024 * 1024, 300);
         }
+    }
+
+    /** Streams only opaque sealed attachment bodies through the engine's anonymous descriptor. */
+    String sealedFile(HttpsURLConnection http, Session session, String method, String path,
+            File file) throws IOException {
+        String uuid = "[a-f0-9-]{36}";
+        boolean upload = "POST".equals(method);
+        if (!(upload && path.matches("/api/v1/sealed/spaces/" + uuid + "/files\\?accountHistory=" + uuid))
+                && !("GET".equals(method) && path.matches("/api/v1/sealed/files/" + uuid))) {
+            throw new Failure("INVALID");
+        }
+        String binary = "application/octet-stream";
+        long limit = 513L * 1024 * 1024;
+        configure(http, session, false);
+        http.setRequestProperty("X-Milestones-Owner", session.owner);
+        http.setReadTimeout(60000);
+        http.setRequestMethod(method);
+        if (upload) {
+            long length = file.length();
+            if (length <= 0 || length > limit) throw new Failure("INVALID_BACKUP");
+            http.setDoOutput(true);
+            http.setRequestProperty("Content-Type", binary);
+            http.setFixedLengthStreamingMode(length);
+            try (InputStream input = new FileInputStream(file);
+                    OutputStream output = http.getOutputStream()) {
+                copySealedFile(input, output, length);
+            }
+        } else {
+            http.setRequestProperty("Accept", binary);
+        }
+        int status = http.getResponseCode();
+        if (status >= 300 && status < 400) throw new Failure("RESPONSE");
+        try (InputStream input = answer(http).body()) {
+            if (!upload && status == 200) {
+                if (input == null || !binary.equals(http.getContentType())) throw new Failure("RESPONSE");
+                try (OutputStream output = new FileOutputStream(file)) {
+                    if (copySealedFile(input, output, limit) == 0) throw new Failure("RESPONSE");
+                }
+                return "";
+            }
+            return input == null ? "" : read(input, 64 * 1024, 300);
+        }
+    }
+
+    private static long copySealedFile(InputStream input, OutputStream output, long limit)
+            throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        long total = 0;
+        int count;
+        while ((count = input.read(buffer)) != -1) {
+            total += count;
+            if (count == 0 || total > limit) throw new Failure("RESPONSE");
+            output.write(buffer, 0, count);
+        }
+        return total;
     }
 
     private static Answer answer(HttpsURLConnection http) {

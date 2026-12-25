@@ -3,6 +3,8 @@
 //! command that the web view could send.
 
 use std::cell::Cell;
+use std::io::{Read, Seek, Write};
+use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 
 use async_trait::async_trait;
@@ -20,6 +22,7 @@ use uuid::Uuid;
 struct Phone<R: Runtime> {
     java: PluginHandle<R>,
     folder: Folder,
+    scratch: PathBuf,
     /// A record was not kept, so nothing newer may be kept after it.
     broken: Cell<bool>,
 }
@@ -33,23 +36,45 @@ struct Answer {
 #[async_trait(?Send)]
 impl<R: Runtime> Server for Phone<R> {
     async fn send(&self, call: Call) -> Option<Reply> {
+        let download = call.method == "GET" && call.path.starts_with("/api/v1/sealed/files/");
+        let mut file = None;
         let body = match call.payload {
             Payload::Empty => None,
             Payload::Json(body) => Some(body),
-            Payload::Bytes(_) => {
-                tracing::error!("android.engine.file.unsupported");
-                return None;
+            Payload::Bytes(bytes) => {
+                let mut upload = tempfile::tempfile_in(&self.scratch).ok()?;
+                upload.write_all(&bytes).ok()?;
+                file = Some(upload);
+                None
             }
         };
-        let request = json!({ "method": call.method, "path": call.path, "body": body });
+        if download {
+            file = Some(tempfile::tempfile_in(&self.scratch).ok()?);
+        }
+        let request = json!({
+            "method": call.method,
+            "path": call.path,
+            "body": body,
+            "file": file.as_ref().map(AsRawFd::as_raw_fd),
+        });
         let answer: Result<Answer, _> = self
             .java
             .run_mobile_plugin_async("engineSend", request)
             .await;
-        answer.ok().map(|answer| Reply {
+        let answer = answer.ok()?;
+        let body = if download && answer.status == 200 {
+            let mut input = file?;
+            input.rewind().ok()?;
+            let mut bytes = Vec::new();
+            input.read_to_end(&mut bytes).ok()?;
+            bytes
+        } else {
+            answer.body.into_bytes()
+        };
+        Some(Reply {
             status: answer.status,
             headers: Vec::new(),
-            body: answer.body.into_bytes(),
+            body,
         })
     }
 
@@ -79,10 +104,12 @@ fn work<R: Runtime>(java: &PluginHandle<R>) -> Result<(), PluginInvokeError> {
         folder: PathBuf,
     }
     let Started { folder } = java.run_mobile_plugin("engineStart", ())?;
+    let scratch = folder.parent().unwrap_or(&folder).to_owned();
     let phone = java.clone();
     let mut bridge = Bridge::new(move |account| Phone {
         java: phone.clone(),
         folder: Folder::new(folder.join(account.id.to_string())),
+        scratch: scratch.clone(),
         broken: Cell::new(false),
     });
     let mut answer = Value::Null;

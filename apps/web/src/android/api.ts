@@ -1,8 +1,6 @@
 import {
-  type BackupDto,
   backupPasswordRequestSchema,
   backupPreviewSchema,
-  backupSchema,
   createGoalRequestSchema,
   createProjectRequestSchema,
   createTaskRequestSchema,
@@ -37,7 +35,7 @@ import {
   sessionResponseSchema,
   userResponseSchema,
 } from "@rsauth/contracts";
-import { awaitBackup, checkRestore } from "@web/api/backups";
+import { checkRestore } from "@web/api/backups";
 import { type AggregateGrouping, iterationProgressPageSize } from "@web/api/planning";
 import { taskiesTimeEntriesSchema, taskiesTimeLinkSchema } from "@web/api/task-links";
 import {
@@ -97,9 +95,6 @@ type Command =
   | "bind"
   | "watch"
   | "stop"
-  | "backup_start"
-  | "backup_status"
-  | "backup_current"
   | "backup_save"
   | "backup_preview"
   | "backup_merge"
@@ -980,49 +975,16 @@ function protection(password?: string) {
   return password === undefined ? {} : backupPasswordRequestSchema.parse({ password });
 }
 
-export async function prepareBackup(
-  { origin, owner }: Account,
-  selection: ExportRequest,
-  signal: AbortSignal
-) {
-  const started = backupSchema.parse(
-    await invoke("plugin:reader|backup_start", {
-      origin,
-      owner,
-      selection: exportRequestSchema.parse(selection),
-    })
-  );
-  return waitForBackup({ origin, owner }, started, signal);
-}
-
-export async function resumeBackup({ origin, owner }: Account, signal: AbortSignal) {
-  const result = z
-    .strictObject({ data: backupSchema.nullable() })
-    .parse(await invoke("plugin:reader|backup_current", { origin, owner }));
-  return waitForBackup({ origin, owner }, result.data, signal);
-}
-
-function waitForBackup(
-  { origin, owner }: Pick<Account, "origin" | "owner">,
-  started: BackupDto | null,
-  signal: AbortSignal
-) {
-  return awaitBackup(signal, started, async (id) =>
-    backupSchema.parse(await invoke("plugin:reader|backup_status", { origin, owner, id }))
-  );
-}
-
 export async function saveBackup(
   { origin, owner }: Account,
-  { id, sizeBytes }: BackupDto,
+  selection: ExportRequest,
   password?: string
 ) {
   z.strictObject({}).parse(
     await invoke("plugin:reader|backup_save", {
       origin,
       owner,
-      id,
-      sizeBytes,
+      selection: exportRequestSchema.parse(selection),
       ...protection(password),
     })
   );
@@ -1045,15 +1007,18 @@ export async function restoreBackup(
   { origin, owner }: Account,
   { handle, preview }: Receipt,
   action: "merge" | "replace",
-  password?: string
+  password?: string,
+  reassign = false
 ) {
   if (action === "replace" && !preview.replacementToken)
     throw new Error("Missing replacement token");
+  if (reassign && !preview.transferToken) throw new Error("Missing transfer token");
   const merged = backupPreviewSchema.parse(
     await invoke(
       action === "replace" ? "plugin:reader|backup_replace" : "plugin:reader|backup_merge",
       {
         ...(action === "replace" && { replacementToken: preview.replacementToken }),
+        ...(reassign && { transferToken: preview.transferToken }),
         origin,
         owner,
         handle,
