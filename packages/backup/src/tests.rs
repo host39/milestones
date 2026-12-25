@@ -21,6 +21,15 @@ fn empty() -> Value {
 
 fn package(data: &Value, change: impl FnOnce(&mut Value), extra: Option<&str>) -> Vec<u8> {
     let bytes = serde_json::to_vec_pretty(data).unwrap();
+    package_bytes(data, &bytes, change, extra)
+}
+
+fn package_bytes(
+    data: &Value,
+    bytes: &[u8],
+    change: impl FnOnce(&mut Value),
+    extra: Option<&str>,
+) -> Vec<u8> {
     let mut counts = json!({});
     for &(name, _) in data::COLLECTIONS {
         counts[name] = json!(data[name].as_array().map_or(0, Vec::len));
@@ -28,7 +37,7 @@ fn package(data: &Value, change: impl FnOnce(&mut Value), extra: Option<&str>) -
     let mut manifest = json!({
         "format":"milestones-backup", "version":1, "app":"0.0.0",
         "createdAt":"2026-06-01T00:00:00Z", "projects":null,
-        "data":{"path":"data.json","size":bytes.len(),"sha256":hex::encode(Sha256::digest(&bytes))},
+        "data":{"path":"data.json","size":bytes.len(),"sha256":hex::encode(Sha256::digest(bytes))},
         "counts":counts, "includeAttachments":true, "attachments":[],
     });
     change(&mut manifest);
@@ -37,7 +46,7 @@ fn package(data: &Value, change: impl FnOnce(&mut Value), extra: Option<&str>) -
     zip.start_file("manifest.json", options).unwrap();
     serde_json::to_writer_pretty(&mut zip, &manifest).unwrap();
     zip.start_file("data.json", options).unwrap();
-    zip.write_all(&bytes).unwrap();
+    zip.write_all(bytes).unwrap();
     if let Some(name) = extra {
         if name == "symlink" {
             zip.add_symlink(name, "data.json", options).unwrap();
@@ -133,6 +142,34 @@ fn refuses_invalid_counts_versions_and_integrity() {
         preview(Cursor::new(package(&invalid, |_| {}, None))),
         Err(PreviewError::Data)
     );
+}
+
+#[test]
+fn checks_the_whole_data_entry_before_reporting_an_invalid_collection() {
+    let rows = empty();
+    let mut bytes = br#"{"projects":null}"#.to_vec();
+    // Invalid collection syntax is evident before the reader reaches the end.
+    bytes.extend(std::iter::repeat_n(b' ', 96 * 1024));
+    for (digest, expected) in [(true, PreviewError::Data), (false, PreviewError::Integrity)] {
+        let archive = package_bytes(
+            &rows,
+            &bytes,
+            |manifest| {
+                if !digest {
+                    manifest["data"]["sha256"] = json!("0".repeat(64));
+                }
+            },
+            None,
+        );
+        assert_eq!(preview(Cursor::new(archive)), Err(expected));
+    }
+    let archive = package_bytes(
+        &rows,
+        &bytes,
+        |manifest| manifest["counts"]["goals"] = json!(100_001),
+        None,
+    );
+    assert_eq!(preview(Cursor::new(archive)), Err(PreviewError::Limit));
 }
 
 #[test]
@@ -244,6 +281,44 @@ fn scoped_fields() -> Value {
          "textValue":null,"dateValue":null,"numberValue":null,"optionId":null,"iterationId":key(9)}
     ]);
     rows
+}
+
+#[test]
+fn streams_reordered_collections_with_multibyte_legacy_text() {
+    let mut rows = scoped_fields();
+    let planning = merge_rows();
+    rows["activity"] = planning["activity"].clone();
+    rows["views"] = planning["views"].clone();
+    rows["views"][0]["id"] = json!(key(20));
+    let text = "Plant 🌱 after the \"late\u{a0}frost\".\n".repeat(5_000);
+    rows["tasks"][0]["description"] = json!(&text);
+    let mut bytes = Vec::new();
+    bytes.write_all(b" \r\n{").unwrap();
+    for (index, &(name, _)) in data::COLLECTIONS.iter().rev().enumerate() {
+        if index != 0 {
+            bytes.write_all(b",").unwrap();
+        }
+        let escaped = if name == "fieldValues" {
+            r"field\u0056alues"
+        } else {
+            name
+        };
+        write!(&mut bytes, "\n \"{escaped}\" \t: \r\n").unwrap();
+        serde_json::to_writer(&mut bytes, &rows[name]).unwrap();
+        bytes.write_all(b" \n").unwrap();
+    }
+    bytes.write_all(b"}\t \r\n").unwrap();
+
+    let archive = package_bytes(&rows, &bytes, |_| {}, None);
+    let summary = preview(Cursor::new(&archive)).unwrap();
+    assert_eq!((summary.projects, summary.tasks), (1, 1));
+    let (merged, plan) =
+        merge::plan(Cursor::new(archive), Uuid::now_v7(), |_, _| Ok(None)).unwrap();
+    assert_eq!(merged, summary);
+    assert_eq!(plan.data().work[0].1.fields().details.description, text);
+    let field = Uuid::parse_str(&key(3)).unwrap();
+    assert_eq!(plan.data().fields[&field].options.len(), 2);
+    assert_eq!(plan.data().fields[&field].values.len(), 1);
 }
 
 #[test]
