@@ -180,7 +180,7 @@ impl Device {
 
     /// What to keep for the next [`Device::open`].
     pub async fn seen(&self) -> Result<String, JsValue> {
-        write(&done(self.engine.seen().await).await?)
+        write(&self.engine.seen().await)
     }
 
     pub async fn sync(&self) -> Result<(), JsValue> {

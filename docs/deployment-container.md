@@ -20,7 +20,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
   -v "$HOME/.config/milestones:/config" -w /config milestones-api:self-host setup
 ```
 
-Open `~/.config/milestones/.env` in a private editor. Add `WEB_ORIGIN=https://milestones.example.com` using your public origin. Keep these values private.
+Open `~/.config/milestones/.env` in a private editor. Add `WEB_ORIGIN=https://milestones.example.com` using your public origin. Compose also uses it as [`AUTH_PUBLIC_URL`](./env.md#authentication), the address that every sign-in is made for. People can sign in only at this address. Keep these values private.
 
 | Setting | Purpose |
 | --- | --- |
@@ -99,7 +99,7 @@ On Android, connect to the same Milestones HTTPS origin that you registered. Tap
 
 ## Web Forward Auth With Authelia
 
-Enable this mode when Authelia already authenticates visitors through your reverse proxy. Password sign-in remains available with `AUTH_METHODS=password,forward`. To offer only proxy sign-in on the web, set `AUTH_METHODS=forward`. For a local API build, include the Cargo feature `forward`.
+Enable this mode when Authelia already authenticates visitors through your reverse proxy. Password sign-in remains available with `AUTH_METHODS=password,forward`. To offer only proxy sign-in on the web, set `AUTH_METHODS=forward` and remove `AUTH_OPAQUE_SETUP` and the other [password settings](./env.md#authentication). For a local API build, include the Cargo feature `forward`.
 
 ```dotenv
 WEB_ORIGIN=https://milestones.example.com

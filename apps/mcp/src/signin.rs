@@ -1,4 +1,5 @@
 use rsauth::base64url::{decode, encode};
+use rsauth::bind_to_server;
 use rsauth::opaque::Login;
 use rsauth::vault::{Header, Keys, RecoveryKey, Secret, SlotKind, VaultError, unlock};
 use serde_json::{Value, json};
@@ -13,17 +14,29 @@ pub struct SignedIn {
     pub account: Account,
     /// Opens a vault that unlocks with the password. It never leaves this process.
     pub export_key: Zeroizing<Vec<u8>>,
+    /// What this computer sends with its next sign-in, so that wrong passwords from elsewhere do
+    /// not lock it out.
+    pub device: Option<String>,
 }
 
 fn text(value: &Value) -> Result<&str> {
     value.as_str().ok_or(Error::Answer)
 }
 
-/// Signs in with OPAQUE, so the server never sees the password.
-pub async fn sign_in(http: &Http, username: &str, password: &str) -> Result<SignedIn> {
+/// Signs in with OPAQUE, so the server never sees the password. The proof is for this server only.
+pub async fn sign_in(
+    http: &Http,
+    username: &str,
+    password: &str,
+    device: Option<&str>,
+) -> Result<SignedIn> {
     let wrong = |_| Error::refused("Wrong username or password.");
     let (login, request) = Login::start(password).map_err(wrong)?;
-    let body = json!({"username": username, "credentialRequest": encode(&request)});
+    let body = json!({
+        "username": username,
+        "credentialRequest": encode(&request),
+        "device": device,
+    });
     let (_, started) = http
         .json("POST", "/api/auth/opaque/login/start", &body)
         .await?;
@@ -33,6 +46,7 @@ pub async fn sign_in(http: &Http, username: &str, password: &str) -> Result<Sign
     let body = json!({
         "login": text(&started["login"])?,
         "credentialFinalization": encode(&finished.finalization),
+        "serverProof": bind_to_server(&http.origin(), &encode(&finished.session_key)),
     });
     let (status, session) = http
         .json("POST", "/api/auth/opaque/login/finish", &body)
@@ -53,6 +67,7 @@ pub async fn sign_in(http: &Http, username: &str, password: &str) -> Result<Sign
             name: text(&user["displayName"])?.to_owned(),
         },
         export_key: finished.export_key,
+        device: session["device"].as_str().map(str::to_owned),
     })
 }
 

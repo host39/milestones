@@ -61,7 +61,7 @@ export function PasswordSettings({
     setError("");
     setBusy(true);
     try {
-      await changePassword(owner, current, chosen.data, transport);
+      await changePassword(owner, username, current, chosen.data, transport);
       setChanged(true);
     } catch (failure) {
       setError(explainFailure?.(failure) ?? explain(failure));

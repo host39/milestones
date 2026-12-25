@@ -77,7 +77,7 @@ impl Bridge {
         };
         let answer = device.answer(request).await;
         let seen = device.seen().await;
-        let saved = seen.and_then(|seen| self.location.save_seen(&mut profile, seen));
+        let saved = self.location.save_seen(&mut profile, seen);
         if let Err(error) = saved {
             // The change is made, so the client has to get its answer.
             tracing::error!(%error, "mcp.profile.save.failed");
@@ -96,10 +96,8 @@ impl Bridge {
         }
         let device = self.open(&profile, &token).await?;
         let result = device.undo(change).await;
-        let saved = device
-            .seen()
-            .await
-            .and_then(|seen| self.location.save_seen(&mut profile, seen));
+        let seen = device.seen().await;
+        let saved = self.location.save_seen(&mut profile, seen);
         if let Err(error) = saved {
             tracing::error!(%error, "mcp.profile.save.failed");
         }

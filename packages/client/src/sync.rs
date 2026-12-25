@@ -323,6 +323,7 @@ impl State {
         self.closed.clear();
         let SpacesDto { mut spaces } = api.get(format!("{SEALED}/spaces")).await?;
         self.check_spaces(&spaces)?;
+        self.take_seats(api, &spaces).await?;
         // The account's own records come first: nothing from elsewhere takes their place.
         spaces.sort_by_key(|space| space_order(self.account, space.owner.id, space.id));
 
@@ -2084,6 +2085,7 @@ mod tests {
             .identity
             .create_group(
                 &mut crate::random,
+                &ring.current,
                 &mut circle.trust,
                 &held.info.id.to_string(),
                 &seats,

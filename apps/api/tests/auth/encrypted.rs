@@ -44,6 +44,8 @@ const SECRET: &str = "Rhubarb";
 
 /// Changes the answer to a request for a path.
 type Lie = Rc<dyn Fn(&str, &mut Value)>;
+/// Answers a request in place of the server.
+type Impostor = Rc<dyn Fn(&Call) -> Option<Reply>>;
 type Copies = BTreeMap<uuid::Uuid, BTreeMap<(String, uuid::Uuid), SealedRecordDto>>;
 
 /// A connection that can break: after `left` requests the server either gets nothing or its answer
@@ -54,6 +56,7 @@ pub struct Line {
     pub left: Rc<Cell<Option<usize>>>,
     is_answer_lost: bool,
     lie: Rc<RefCell<Option<Lie>>>,
+    impostor: Rc<RefCell<Option<Impostor>>>,
     unavailable_once: Rc<RefCell<Option<(String, u16)>>>,
     sharing_write_error: Rc<Cell<Option<u16>>>,
     /// What the device keeps for its next start.
@@ -63,6 +66,10 @@ pub struct Line {
 #[async_trait(?Send)]
 impl Server for Line {
     async fn send(&self, call: Call) -> Option<Reply> {
+        let answer = self.impostor.borrow().as_ref().and_then(|asks| asks(&call));
+        if answer.is_some() {
+            return answer;
+        }
         if call.method == "PUT"
             && call.path.starts_with("/api/auth/sharing/groups/")
             && let Some(status) = self.sharing_write_error.take()
@@ -147,6 +154,7 @@ pub fn line(router: &axum::Router, session: &Value, is_answer_lost: bool) -> Lin
         left: Rc::new(Cell::new(None)),
         is_answer_lost,
         lie: Rc::default(),
+        impostor: Rc::default(),
         unavailable_once: Rc::default(),
         sharing_write_error: Rc::default(),
         copies: Rc::default(),
@@ -451,7 +459,7 @@ async fn start_interrupted(
         line.left.set(Some(limit));
         let me = me(session);
         let opened = match Engine::open(line.clone(), me.clone(), keys.clone(), None).await {
-            Err(fault) if fault.code() == "VAULT_MISSING" => {
+            Err(fault) if fault.code() == "ENCRYPTION_OFF" => {
                 Engine::start(line.clone(), me, keys.clone(), slots.to_vec()).await
             }
             other => other,
@@ -521,9 +529,10 @@ async fn interrupted(pool: DbPool, is_answer_lost: bool) {
     let engine = replace_interrupted(&pool, &line, &session, engine, keys).await;
     for limit in 0.. {
         line.left.set(Some(limit));
-        if engine.disable().await.is_ok() {
+        let Err(fault) = engine.disable().await else {
             break;
-        }
+        };
+        assert!(limit < 100, "{fault:?}");
     }
     assert_eq!(answers(&client, &content).await, before);
 }
@@ -784,10 +793,10 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
         .accept_key(us, &theirs.code, false)
         .await
         .expect("accepted");
-    let before_join = member.seen().await.expect("accepted contact").sharing;
+    let before_join = member.seen().await.sharing;
     let open = get(&member, "/api/v1/invitations").await;
     assert_eq!(open["items"][0]["title"], "Garden");
-    assert_eq!(member.seen().await.expect("preview").sharing, before_join);
+    assert_eq!(member.seen().await.sharing, before_join);
     let id = open["items"][0]["id"].as_str().expect("invitation");
     assert_eq!(
         try_ask(&member, "GET", &tasks, "", Value::Null)
@@ -805,7 +814,7 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     .await;
 
     // The member reads, downloads and writes, and sees nothing else.
-    assert_ne!(member.seen().await.expect("joined").sharing, before_join);
+    assert_ne!(member.seen().await.sharing, before_join);
     let people = get(&member, &members).await;
     assert_eq!(people["items"][0]["savedName"], "gardener");
     assert_eq!(people["items"][0]["username"], "gardener");
@@ -953,6 +962,7 @@ async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
         .write("POST", &accept, None, Value::Null)
         .await;
     assert_eq!(joined.status, StatusCode::NO_CONTENT);
+    editor.take_seat(&space).await;
     let us = account(&user);
     let reply = editor
         .client
@@ -1017,14 +1027,9 @@ async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
         "content":content,"fileId":null}]);
     let saved = editor.save(changes).await;
     assert_eq!(saved.status, StatusCode::NO_CONTENT, "{}", saved.body);
-    let known = Engine::open(
-        device,
-        me(&user),
-        keys.clone(),
-        Some(owner.seen().await.expect("seen")),
-    )
-    .await
-    .expect("known device");
+    let known = Engine::open(device, me(&user), keys.clone(), Some(owner.seen().await))
+        .await
+        .expect("known device");
     let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
         .await
         .expect("new device");

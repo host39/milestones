@@ -162,6 +162,8 @@ async function encryption(
     route.fulfill({ json: { data: { epoch: server.epoch } } })
   );
   await page.route("**/web/api/auth/vault/disable", (route) => {
+    // The question before the end changes nothing.
+    if (route.request().method() === "GET") return route.fulfill({ status: 204 });
     server.vault = undefined;
     server.sharing = undefined;
     server.epoch++;
@@ -415,7 +417,9 @@ async function createProject(page: Page, title: string) {
   await expect(page.getByRole("heading", { name: title })).toBeVisible();
 }
 
-test("Replace Key explains what stays shared before creating a new key", async ({ page }) => {
+test("Replace Key says that the sharing code changes before creating a new key", async ({
+  page,
+}) => {
   test.slow();
   const server = await encryption(page);
   await sealedRecords(page, server);
@@ -430,10 +434,8 @@ test("Replace Key explains what stays shared before creating a new key", async (
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("button", { name: "Encryption", exact: true }).click();
   await dialog.getByRole("button", { name: "Replace Key" }).click();
-  await expect(dialog).toContainText(
-    "Your sharing code and the keys for shared work stay the same."
-  );
-  await expect(dialog).toContainText("A lost device may still read new shared work.");
+  await expect(dialog).toContainText("Your sharing code changes.");
+  await expect(dialog).toContainText("Everybody you share with has to compare it with you again.");
   await expect(dialog.getByLabel("Unlock with")).toBeVisible();
   await expect(dialog.locator("output")).toHaveCount(0);
 

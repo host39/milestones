@@ -2,6 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page } from "@playwright/test";
 import { client, ready, server } from "@serenity-kit/opaque";
 import { calculatePKCECodeChallenge } from "oauth4webapi";
+import { bound } from "./fixtures/server";
 import { test, unshared } from "./fixtures/test";
 
 const username = "planner";
@@ -60,6 +61,7 @@ test("signs in with a confined OIDC provider and rejects a mismatched callback",
   const provider = { name: "Authelia", issuer, clientId: "milestones" };
   const signin = { ...user, pending: true };
   let authorization: URLSearchParams | undefined;
+  let nonce = "";
   let issuedToken = "";
   let sessionExchanges = 0;
   let tokenExchanges = 0;
@@ -94,10 +96,9 @@ test("signs in with a confined OIDC provider and rejects a mismatched callback",
     }
     expect(endpoint).toBe("/web/api/auth/oidc/session");
     expect(request.headers()["x-milestones-csrf"]).toBe("1");
-    expect(request.postDataJSON()).toEqual({
-      idToken: issuedToken,
-      nonce: authorization?.get("nonce"),
-    });
+    expect(request.postDataJSON()).toEqual({ idToken: issuedToken, nonce: expect.any(String) });
+    ({ nonce } = request.postDataJSON());
+    expect(bound(origin, nonce)).toBe(authorization?.get("nonce"));
     sessionExchanges++;
     return route.fulfill({ json: { data: { user: signin, expiresAt: "2027-01-01T00:00:00Z" } } });
   });
@@ -198,6 +199,7 @@ test("first administrator setup, session restoration and logout stay on the cook
   let signedIn = false;
   let acceptCookie = true;
   let logoutFailed = true;
+  const devices: (string | undefined)[] = [];
   const expiresAt = new Date(Date.now() + 120000).toISOString();
   const calls: string[] = [];
   const origins = new Set<string>();
@@ -249,6 +251,7 @@ test("first administrator setup, session restoration and logout stay on the cook
         signedIn = false;
         return route.fulfill({ status: 204 });
       case "opaque/login/start": {
+        devices.push(body.device);
         const login = server.startLogin({
           serverSetup,
           userIdentifier: username,
@@ -259,12 +262,17 @@ test("first administrator setup, session restoration and logout stay on the cook
         return reply({ login: "login", credentialResponse: login.loginResponse, expiresAt });
       }
       case "opaque/login/finish":
-        expect(
-          server.finishLogin({ serverLoginState, finishLoginRequest: body.credentialFinalization })
-            .sessionKey
-        ).toBeTruthy();
+        expect(body.serverProof).toBe(
+          bound(
+            new URL(page.url()).origin,
+            server.finishLogin({
+              serverLoginState,
+              finishLoginRequest: body.credentialFinalization,
+            }).sessionKey
+          )
+        );
         signedIn = acceptCookie;
-        return reply({ user, expiresAt });
+        return reply({ user, expiresAt, device: devices.at(-1) ? undefined : "known-device" });
       default:
         throw new Error(endpoint);
     }
@@ -301,7 +309,11 @@ test("first administrator setup, session restoration and logout stay on the cook
   expect(calls).not.toContain("opaque/login/finish");
   await signIn(page);
   await expect(account).toBeVisible();
-  expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
+  const deviceKey = `milestones.device:${new URL(page.url()).origin}:${username}`;
+  expect(await page.evaluate(() => [{ ...localStorage }, sessionStorage.length])).toEqual([
+    { [deviceKey]: "known-device" },
+    0,
+  ]);
 
   signedIn = false;
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
@@ -310,6 +322,7 @@ test("first administrator setup, session restoration and logout stay on the cook
   await signIn(page);
   await expect(page.getByRole("alert")).toContainText("Allow cookies");
   await expect(account).toHaveCount(0);
+  expect(devices).toEqual([undefined, undefined, "known-device"]);
   const origin = new URL(page.url()).origin;
   expect([...origins]).toEqual([origin]);
   expect(workers).toEqual([origin, origin, origin, origin]);

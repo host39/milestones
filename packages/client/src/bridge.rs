@@ -122,7 +122,7 @@ impl<S: Server> Bridge<S> {
             Ask::Sync => {
                 let engine = self.engine()?;
                 engine.sync().await?;
-                Ok(json!(engine.seen().await?))
+                Ok(json!(engine.seen().await))
             }
             Ask::Request {
                 method,
@@ -180,7 +180,7 @@ impl<S: Server> Bridge<S> {
                 "ACCOUNT_NOT_ENCRYPTED",
             ));
         }
-        let seen = engine.seen().await?;
+        let seen = engine.seen().await;
         self.engine = Some(engine);
         Ok(json!({ "keys": exported, "seen": seen }))
     }

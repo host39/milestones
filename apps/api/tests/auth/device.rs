@@ -136,7 +136,9 @@ async fn run(session: Session, me: Me, mut questions: mpsc::UnboundedReceiver<Qu
             Ok(()) => trusting(device, call).await,
             Err(fault) => fault.into_reply().await,
         };
-        let problems = device.problems().await;
+        let mut problems = device.problems().await;
+        // Somebody who left has to accept again before the owner can give them a key.
+        problems.retain(|problem| problem.code != "MEMBER_LEFT");
         assert!(problems.is_empty(), "{problems:?}");
         // The test may have stopped waiting.
         answer.send(reply).unwrap_or_default();

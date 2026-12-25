@@ -71,7 +71,7 @@ On other systems, build it with `cargo build --release -p milestones-mcp` in a c
 milestones-mcp login --server https://<milestones-host> --write
 ```
 
-It asks for your username, your password and, for an encrypted account, your encryption passphrase. Add `--recovery` to use the recovery key instead. Then it prints the settings for your AI client. The server needs a certificate from a public authority, such as Let's Encrypt. The program does not read the certificates that you added to your system. For Claude Code, the command is:
+Use the address you open Milestones at. A sign-in at another address of the same server is refused. It asks for your username, your password and, for an encrypted account, your encryption passphrase. Add `--recovery` to use the recovery key instead. Then it prints the settings for your AI client. The server needs a certificate from a public authority, such as Let's Encrypt. The program does not read the certificates that you added to your system. For Claude Code, the command is:
 
 ```sh
 claude mcp add milestones -- ~/.local/bin/milestones-mcp serve

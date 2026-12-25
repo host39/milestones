@@ -37,7 +37,7 @@ hyper = "1.13.1"
 hyper-util = "0.1.22"
 jiff = { version = "1.1.0", default-features = false, features = ["std"] }
 js-sys = "0.3"
-rsauth = { git = "https://github.com/atb00ker/rsauth", rev = "348a13664d37b16da2a2e379dc3f78c0151cf07a", default-features = false }
+rsauth = { git = "https://github.com/atb00ker/rsauth", rev = "464cad149e5474587b33d5fb9c17f8f2bb41eddb", default-features = false }
 schemars = "1.2.3"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"

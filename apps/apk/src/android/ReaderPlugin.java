@@ -470,6 +470,7 @@ public final class ReaderPlugin extends Plugin {
             JSONObject body = new JSONObject()
                     .put("username", username)
                     .put("credentialRequest", text(args, "credentialRequest", 4096));
+            putDevice(body, args);
             JSONObject data = new JSONObject(server.request(Server.Route.START, null,
                     body.toString(), null, 0)).getJSONObject("data");
             pending = text(data, "login", 128);
@@ -488,7 +489,8 @@ public final class ReaderPlugin extends Plugin {
             Server server = selected(args);
             if (login == null || !login.equals(args.get("login"))) throw new Server.Failure("STALE");
             JSONObject body = new JSONObject().put("login", login)
-                    .put("credentialFinalization", text(args, "credentialFinalization", 4096));
+                    .put("credentialFinalization", text(args, "credentialFinalization", 4096))
+                    .put("serverProof", text(args, "serverProof", 128));
             JSONObject data = new JSONObject(server.request(Server.Route.FINISH, null,
                     body.toString(), null, 0)).getJSONObject("data");
             Session previous = store.read(server);
@@ -497,11 +499,18 @@ public final class ReaderPlugin extends Plugin {
                 throw new Server.Failure("STALE");
             }
             try {
-                return saveSession(server, data, null);
+                JSObject answer = saveSession(server, data, null);
+                putDevice(answer, data);
+                return answer;
             } finally {
                 if (previous != null) revoke(server, previous);
             }
         });
+    }
+
+    /** The token by which the server knows this phone. The page keeps it, also after signing out. */
+    private static void putDevice(JSONObject to, JSONObject from) throws Exception {
+        if (from.has("device")) to.put("device", text(from, "device", 128));
     }
 
     private static Session newSession(Server server, JSONObject data) throws Exception {
@@ -720,6 +729,7 @@ public final class ReaderPlugin extends Plugin {
             JSONObject body = new JSONObject()
                     .put("credentialRequest", text(args, "credentialRequest", 4096))
                     .put("registrationRequest", text(args, "registrationRequest", 4096));
+            putDevice(body, args);
             JSONObject data = new JSONObject(server.request(Server.Route.PASSWORD_START,
                     session, body.toString(), null, 0)).getJSONObject("data");
             return new JSObject().put("change", session.display(text(data, "change", 128)))
@@ -736,6 +746,7 @@ public final class ReaderPlugin extends Plugin {
             Session session = session(server, args);
             JSONObject body = new JSONObject().put("change", text(args, "change", 128))
                     .put("credentialFinalization", text(args, "credentialFinalization", 4096))
+                    .put("serverProof", text(args, "serverProof", 128))
                     .put("registrationRecord", text(args, "registrationRecord", 4096));
             server.request(Server.Route.PASSWORD_FINISH, session, body.toString(), null, 0);
             return new JSObject();

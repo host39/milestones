@@ -576,6 +576,7 @@ async fn wait_for_export(
         .ports(Fakes::new().ports())
         .config(
             AuthConfig::builder()
+                .public_url(crate::SERVER)
                 .opaque_setup(Fakes::SETUP)
                 .setup_token("test-only-setup-token")
                 .build()?,

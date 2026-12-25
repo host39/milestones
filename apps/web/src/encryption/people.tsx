@@ -179,6 +179,8 @@ function describe({ account, code, count, name, target, title }: Problem) {
       return `Sharing with ${name} waits until you check their key`;
     case "KEY_CHANGED":
       return `The key of ${name} changed. Check it to go on sharing with them`;
+    case "MEMBER_LEFT":
+      return `${name} gave up the key of ${place}. They get it again after they open Milestones, or you can remove them there`;
     case "MEMBER_NEW":
       return `Check whether ${name} should have direct access to ${named}. If they shouldn’t, remove them there`;
     case "TASKS_RECOVERED":

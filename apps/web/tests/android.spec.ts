@@ -231,6 +231,7 @@ test("changes a phone password through the guarded native bridge", async ({ page
           owner,
           change: owner,
           credentialFinalization: expect.any(String),
+          serverProof: expect.any(String),
           registrationRecord: expect.any(String),
         });
         expect(
@@ -707,6 +708,7 @@ test("Android signs in with the password worker and reads projects and tasks onl
   let signedIn = false;
   let guest: { origin?: string } = {};
   let mfa = true;
+  let known: string | undefined;
   await bridge(page, (name, args) => {
     expect(JSON.stringify(args ?? {})).not.toContain(password);
     switch (name) {
@@ -717,7 +719,12 @@ test("Android signs in with the password worker and reads projects and tasks onl
         guest = { origin };
         return { origin };
       case "plugin:reader|start": {
-        expect(args).toEqual({ origin, username, credentialRequest: expect.any(String) });
+        expect(args).toEqual({
+          origin,
+          username,
+          credentialRequest: expect.any(String),
+          device: known,
+        });
         const login = server.startLogin({
           serverSetup,
           userIdentifier: username,
@@ -732,14 +739,19 @@ test("Android signs in with the password worker and reads projects and tasks onl
         };
       }
       case "plugin:reader|finish":
-        expect(args).toEqual({ origin, login: "step", credentialFinalization: expect.any(String) });
+        expect(args).toEqual({
+          origin,
+          login: "step",
+          credentialFinalization: expect.any(String),
+          serverProof: expect.any(String),
+        });
         expect(
           server.finishLogin({ serverLoginState, finishLoginRequest: args.credentialFinalization })
             .sessionKey
         ).toBeTruthy();
         if (mfa) return { code: "MFA", message: "private details" };
         signedIn = true;
-        return account;
+        return { ...account, device: "known-device" };
       case "plugin:reader|projects":
         expect(signedIn).toBe(true);
         expect(args).toEqual({ origin, owner, offset: 0 });
@@ -788,6 +800,9 @@ test("Android signs in with the password worker and reads projects and tasks onl
   await page.context().setOffline(false);
   await page.reload();
   await expect(page.getByLabel("Password")).toBeVisible();
+  known = "known-device";
+  await login();
+  await expect(card).toBeVisible();
   expect(failures).toEqual([]);
 });
 

@@ -1,5 +1,6 @@
 import {
   authRoutes,
+  bindToServer,
   detailsResponseSchema,
   errorResponseSchema,
   forwardSetupRequestSchema,
@@ -106,7 +107,10 @@ export async function enroll(challenge: string) {
 async function securityKey(challenge: string) {
   const response = await request(authRoutes.webauthnBegin, { challenge });
   const { data } = webauthnRequestBodySchema.parse(await response.json());
-  const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(data);
+  const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON({
+    ...data,
+    challenge: await bindToServer(location.origin, data.challenge),
+  });
   const credential = await navigator.credentials.get({ publicKey });
   if (!(credential instanceof PublicKeyCredential)) throw new Error();
   return webauthnVerifyRequestSchema.parse({ challenge, credential: credential.toJSON() });

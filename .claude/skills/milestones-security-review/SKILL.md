@@ -17,6 +17,9 @@ Use this review when changing data access, account or device state, persistence,
 - Compare results from a limited MCP connection before and after a change outside its approved projects. Check filtered rows, counts, search results, labels, archives, and undo.
 - Run [the Compose settings check](../../../scripts/check-compose-settings.sh) when changing documented environment variables. Verify what arrives for both omitted and explicitly configured values.
 
+- Check that each sign-in is bound to the address the person typed, in every client and for every linked app. Check that the device token stays on its device and out of logs.
+- Check that a device believes the end of encryption without a question only while the person turns it off there, and that replacing the key also replaces the sharing key.
+
 ## Verify the boundaries
 
 Use signed-in fixtures with distinct owners, editors, and viewers. Run only against disposable PostgreSQL databases and separately scoped browser storage. Include a second device for paired edits and a backup, a restored database for recovery, and a damaged sharing fixture for isolation where relevant. Check successful operations and inspect any records, grants, or files whose lifetime is part of the change.

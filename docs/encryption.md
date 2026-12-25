@@ -18,7 +18,7 @@ Resetting a forgotten sign-in password does not unlock the data. Unlock with ano
 
 **Replace Key** changes the key for your private records. Save the new recovery key, unlock your other devices again and add your security keys again.
 
-Your sharing code and the keys for shared goals and projects stay the same. **A lost device may still read new shared work.** Choose **Review and End Sessions** before you create the key. End the lost device’s session or choose **End Other Sessions** to keep only your current session. If the server does not offer session management, contact its administrator. Signing a device out cannot erase copies it already has.
+Your sharing code changes in the same step. Everybody you share with has to compare the new code with you before sharing goes on. Shared goals and projects of yours get a new key when your device next synchronizes, and those of others when their owner accepted your new code. After that, a lost device cannot open new shared work. It can still open what was shared before. Choose **Review and End Sessions** before you create the key. End the lost device’s session or choose **End Other Sessions** to keep only your current session. If the server does not offer session management, contact its administrator. Signing a device out cannot erase copies it already has.
 
 ## What the Server Still Sees
 
@@ -50,6 +50,8 @@ The first name you confirm for a key stays in your encrypted account. **People**
 Removing someone from a goal ends their access through that goal. A separate project invitation can still give them access. For older projects you may need to confirm who has direct access. When someone loses their last way into a project, your device changes its key. They can still have copies of what they read earlier.
 
 If a sharing change is unfinished, refresh and check **People** for a pending key update. If the person you removed is still listed, remove them again. To give them access again later, send a new invitation.
+
+Someone who left a project or goal gets its key again only after they accept a new invitation and open Milestones. Until then the app tells the owner that they gave up the key.
 
 - The encrypted copy contains the project’s labels and any account labels assigned to live tasks or subtasks. The viewer’s label picker shows labels in use.
 - A task’s links to other apps stay private. Deleting a task removes its text and comments from the shared copy. People who already had access may have saved them.
@@ -87,6 +89,8 @@ When devices edit the same links at once, an owner's device checks them after sy
 - Each browser clears its readable Home cache when it learns that encryption is on. Encrypted workspaces use the tab title **Milestones**. Turning on encryption cannot erase titles already saved in your browser’s history.
 
 The Android app opens encrypted accounts too. Signing in with your password unlocks them, or enter your passphrase or recovery key. **Stay Unlocked on This Phone** keeps the key behind the Android Keystore. Turn it off in the app’s settings to be asked at each start. Security keys, turning encryption on or off, replacing keys, backups and sharing need the browser.
+
+Turning encryption off ends it for the device you do it on. Each other device stops and asks once.
 
 A browser or phone remembers that it saw your account encrypted, also after you sign out. It asks you before it continues when:
 
