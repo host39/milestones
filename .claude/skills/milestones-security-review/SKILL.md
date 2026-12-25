@@ -24,6 +24,7 @@ Use signed-in fixtures with distinct owners, editors, and viewers. Run only agai
 ### Existing checks
 
 - Use `apps/api/tests/auth/backups/replace.rs` to check replacement rollback, file handling, and which memberships remain. Include the backup route used by the browser or device under review.
+- Use `apps/api/tests/auth/backups/device.rs` for a file upload that crosses goal deletion. Compare the owner’s recovered copy with the original bytes, check that conversion stops while the file is retained, and verify that a stale confirmation cannot remove the file. After confirmed removal, verify that a full backup and conversion succeed and that the other file is unchanged.
 - Use `packages/backup/src/tests.rs` to check that checksum errors take precedence over collection errors and that reordered collections restore correctly. Use `apps/api/tests/auth/backups/merge.rs` to compare every restored file with its original at the 256-attachment limit.
 - Use `apps/api/tests/auth/encrypted/lies.rs` for two-device conflicts and recovery after restoring an older database. Advance the restored history past the returning device’s old cursor and compare its current work with the preserved copy. Check that only the owner with a retained copy sees missing attachment names from a restored share and that recovery does not publish missing attachment records.
 - In the same suite, interrupt removal between the group seat and app membership changes. Verify that the guest can still sync unrelated projects and the owner can retry the removal.
