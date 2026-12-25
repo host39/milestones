@@ -1,6 +1,6 @@
 //! An account for an app whose other parts cannot hold an [`Engine`]. Everything crosses as JSON.
 
-use rsauth::vault::{Header, Keys, Memory, RecoveryKey};
+use rsauth::vault::{Header, Keys, Memory, RecoveryKey, Secret};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -192,11 +192,14 @@ impl<S: Server> Bridge<S> {
             Ask::OnlyMyDevices { recovery_key } => {
                 let engine = self.engine()?;
                 let keys = Keys::generate(&mut crate::random);
-                let slot = Way::RecoveryKey {
-                    key: recovery_key,
-                    label: "Recovery key".to_owned(),
-                }
-                .slot(&keys, None)?;
+                let recovery = RecoveryKey::parse(&recovery_key)?;
+                let slot = keys.recovery(
+                    &mut crate::random,
+                    &rsauth::vault::new_id(&mut crate::random),
+                    "Recovery key",
+                    &recovery,
+                )?;
+                keys.confirm(&slot, &Secret::RecoveryKey(&recovery))?;
                 engine.only_my_devices(keys, vec![slot]).await?;
                 Ok(json!(engine.keys().await.export()))
             }
