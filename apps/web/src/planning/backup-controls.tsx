@@ -201,12 +201,10 @@ export function Download({
 export function Preview({
   counts,
   destination,
-  allowTransfer = false,
   restore,
 }: {
   counts: BackupPreviewDto;
   destination: string;
-  allowTransfer?: boolean;
   restore: (action: "merge" | "replace", reassign?: boolean) => void;
 }) {
   const [replace, setReplace] = useState(false);
@@ -276,7 +274,7 @@ export function Preview({
         </>
       ) : (
         <>
-          {allowTransfer && (
+          {counts.transferToken && (
             <label>
               <input
                 type="checkbox"

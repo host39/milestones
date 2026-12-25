@@ -255,7 +255,7 @@ impl<S: Server> Engine<S> {
     pub(crate) async fn commit_in<T>(
         &self,
         state: &mut State,
-        upload: Upload,
+        upload: Upload<'_>,
         change: impl AsyncFn(&State) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         for attempt in 1.. {

@@ -1,6 +1,7 @@
 //! Encrypted accounts (ADR-006). The server checks who may change a record and which key sealed
 //! it. Everything else happens on a device that has the key.
 
+mod backup;
 mod convert;
 mod files;
 
@@ -66,6 +67,7 @@ pub fn uploads() -> OpenApiRouter<AppState> {
         .route_layer(DefaultBodyLimit::max(MAX_BODY))
         .route_layer(from_fn(deadline))
         .merge(convert::router())
+        .merge(backup::router())
         .merge(files::router())
         .route_layer(from_fn(check_expected_owner))
 }
@@ -458,6 +460,13 @@ async fn save(
     caller: Caller,
     JsonBody(input): JsonBody<SaveSealedRequest>,
 ) -> Result<StatusCode, HttpError> {
+    if input.transfer.is_some() {
+        return Err(
+            DomainError::validation("Use the backup restore route for a transfer.")
+                .with_field("transfer")
+                .into(),
+        );
+    }
     let changes = input
         .changes
         .into_iter()
