@@ -10,7 +10,7 @@ use sqlx::{AssertSqlSafe, PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::owner::OwnerWrite;
-use crate::repositories::sealed::{Columns, IS_ENCRYPTED, failed, invalid, notify, write};
+use crate::repositories::sealed::{Columns, IS_ENCRYPTED, failed, invalid, notify, quota, write};
 use crate::repositories::search::terms;
 
 const BATCH: usize = 2000;
@@ -187,22 +187,28 @@ fn sharing_active() -> DomainError {
 #[derive(Clone, Debug)]
 pub struct PgConversionRepository {
     pool: PgPool,
+    sealed_max_bytes: u64,
 }
 
 /// Nobody else reads or writes the plaintext of the account until this ends. Dropping it changes
 /// nothing.
 pub struct Conversion {
+    sealed_max_bytes: u64,
     tx: Transaction<'static, Postgres>,
     owner: Uuid,
 }
 
 impl PgConversionRepository {
-    pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: PgPool, sealed_max_bytes: u64) -> Self {
+        Self {
+            pool,
+            sealed_max_bytes,
+        }
     }
 
     pub async fn begin(&self, owner: Uuid) -> DomainResult<Conversion> {
         Ok(Conversion {
+            sealed_max_bytes: self.sealed_max_bytes,
             tx: self.pool.begin_exclusive_write(owner).await?,
             owner,
         })
@@ -275,6 +281,7 @@ impl Conversion {
     /// Puts `records` in the place of the plaintext. The caller has compared the two.
     pub async fn encrypt(mut self, records: &SealedInput) -> DomainResult<()> {
         self.require_ready().await?;
+        quota::conversion(records, self.sealed_max_bytes)?;
         sqlx::query("SELECT set_config('milestones.replace_owner', $1::uuid::text, true)")
             .bind(self.owner)
             .execute(&mut *self.tx)
@@ -298,7 +305,7 @@ impl Conversion {
             .await?;
         for batch in records.chunks(BATCH) {
             let columns: Columns<'_> = batch.iter().collect();
-            if !write(&mut self.tx, &columns).await? {
+            if !write(&mut self.tx, &columns, None).await? {
                 return Err(DomainError::validation("Send each record once.").with_field("records"));
             }
         }

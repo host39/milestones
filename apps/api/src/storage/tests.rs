@@ -120,10 +120,10 @@ async fn directory_replacement_cannot_redirect_uploads_or_cleanup() {
     fs::write(root.join(&name), b"unrelated")
         .await
         .expect("replacement");
+    let id = upload.id;
     upload.publish().await.expect("promote in original");
     assert_eq!(fs::read(original.join(&name)).await.expect("file"), b"data");
-    storage.remove(owner, upload.id).await;
-    drop(upload);
+    storage.remove(owner, id).await;
     drop(storage);
     assert_eq!(
         fs::read(root.join(&name)).await.expect("other file"),
@@ -165,15 +165,15 @@ fn only_incomplete_pending_root_markers_are_replaced() -> io::Result<()> {
 fn pending_uploads_hold_their_slots_while_resuming() {
     let slots = Arc::default();
     let owner = Uuid::new_v4();
-    let first = ChunkSlot::reserve(&slots, owner).unwrap();
-    let second = ChunkSlot::reserve(&slots, owner).unwrap();
+    let first = UploadSlot::reserve(&slots, owner).unwrap();
+    let second = UploadSlot::reserve(&slots, owner).unwrap();
     let mut pending = vec![first, second];
     let resuming = pending.pop().unwrap();
-    assert!(ChunkSlot::reserve(&slots, owner).is_none());
+    assert!(UploadSlot::reserve(&slots, owner).is_none());
     for _ in 2..16 {
-        pending.push(ChunkSlot::reserve(&slots, Uuid::new_v4()).unwrap());
+        pending.push(UploadSlot::reserve(&slots, Uuid::new_v4()).unwrap());
     }
-    assert!(ChunkSlot::reserve(&slots, Uuid::new_v4()).is_none());
+    assert!(UploadSlot::reserve(&slots, Uuid::new_v4()).is_none());
     drop(resuming);
-    assert!(ChunkSlot::reserve(&slots, owner).is_some());
+    assert!(UploadSlot::reserve(&slots, owner).is_some());
 }

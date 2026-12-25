@@ -20,6 +20,7 @@ pub struct AppConfig {
     pub attachment_storage_root: Option<PathBuf>,
     pub attachment_max_bytes: u64,
     pub attachment_owner_max_bytes: Option<u64>,
+    pub sealed_owner_max_bytes: u64,
     pub web_origin: Option<WebOrigin>,
     pub auto_migrate: bool,
     pub taskies_links_enabled: bool,
@@ -92,6 +93,11 @@ impl AppConfig {
         {
             parser.reject("ATTACHMENT_OWNER_MAX_BYTES");
         }
+        let sealed_owner_max_bytes =
+            parser.parse_or("SEALED_OWNER_MAX_BYTES", 128 * 1024 * 1024u64);
+        if !(1..=MAX_SAFE_INTEGER).contains(&sealed_owner_max_bytes) {
+            parser.reject("SEALED_OWNER_MAX_BYTES");
+        }
         let web_origin = parser.optional_parse("WEB_ORIGIN");
         if port == 0 {
             parser.reject("PORT");
@@ -109,6 +115,7 @@ impl AppConfig {
             attachment_storage_root,
             attachment_max_bytes,
             attachment_owner_max_bytes,
+            sealed_owner_max_bytes,
             web_origin,
             auto_migrate,
             taskies_links_enabled,
@@ -155,6 +162,7 @@ mod tests {
         assert_eq!(config.attachment_storage_root, None);
         assert_eq!(config.attachment_max_bytes, 25 * 1024 * 1024);
         assert_eq!(config.attachment_owner_max_bytes, None);
+        assert_eq!(config.sealed_owner_max_bytes, 128 * 1024 * 1024);
         assert_eq!(config.web_origin, None);
     }
 
@@ -168,6 +176,18 @@ mod tests {
             parse("yes").expect_err("invalid setting").fields,
             ["AUTO_MIGRATE"]
         );
+    }
+
+    #[test]
+    fn sealed_quota_requires_a_positive_safe_integer() {
+        for value in ["0", "-1", "4.5", "9007199254740992"] {
+            let error = AppConfig::parse(&env(&[
+                ("ENVIRONMENT", "local"),
+                ("SEALED_OWNER_MAX_BYTES", value),
+            ]))
+            .unwrap_err();
+            assert_eq!(error.fields, ["SEALED_OWNER_MAX_BYTES"]);
+        }
     }
 
     #[test]

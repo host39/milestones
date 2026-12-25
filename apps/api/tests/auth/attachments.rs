@@ -1,3 +1,6 @@
+#[path = "attachments/quota.rs"]
+mod quota;
+
 use std::sync::Arc;
 
 use axum::Router;

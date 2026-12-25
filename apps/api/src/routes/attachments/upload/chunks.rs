@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode};
 use milestones_core::{Access, AttachmentFields, AttachmentScope, DomainError};
+use milestones_database::repositories::FilePurpose;
 use milestones_middleware::HttpError;
 use tokio::fs::File;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -64,8 +65,36 @@ impl Chunk {
         scope: AttachmentScope,
         request: Request,
         boundary: String,
+        quota: Option<u64>,
     ) -> Result<(PartialUpload, Work), HttpError> {
         let turn = storage.chunks.reserve(access.actor).await?;
+        let initial = if let Some(id) = self.id {
+            // Validate ownership and remaining length before using any scratch
+            // space. Keep the acknowledged file in the registry during receipt.
+            let mut sessions = storage.uploads.lock().expect("chunk registry");
+            let session = sessions
+                .get_mut(&id)
+                .filter(|s| owns(s, access, scope))
+                .ok_or_else(|| DomainError::not_found("Upload", id.to_string()))?;
+            if self.offset != session.offset || self.length != session.fields.byte_size {
+                return Err(conflict());
+            }
+            session.updated = Instant::now();
+            None
+        } else {
+            Some(
+                storage
+                    .start(
+                        access.actor,
+                        access.owner,
+                        FilePurpose::Attachment,
+                        quota,
+                        self.length,
+                        self.length,
+                    )
+                    .await?,
+            )
+        };
         let (mut writer, reader) = storage.scratch().await?;
         let mut fields = read_chunk(
             request,
@@ -89,10 +118,8 @@ impl Chunk {
         let mut session = match self.id {
             Some(id) => resume(storage, id, access, scope, self.offset, &fields)?,
             None => {
-                let slot = storage.reserve_chunk_slot(access.actor).ok_or_else(busy)?;
-                let (upload, file) = storage.begin(access.owner).await?;
+                let (upload, file) = initial.expect("first chunk reserved before receive");
                 PartialUpload {
-                    slot,
                     upload,
                     file,
                     scope,
@@ -120,11 +147,18 @@ impl Chunk {
     }
 }
 
-fn busy() -> HttpError {
+fn owns(session: &PartialUpload, access: Access, scope: AttachmentScope) -> bool {
+    session.upload.actor() == access.actor
+        && session.upload.owner == access.owner
+        && session.scope == scope
+        && !session.expired()
+}
+
+fn conflict() -> HttpError {
     HttpError::Status {
-        status: StatusCode::TOO_MANY_REQUESTS,
-        code: "UPLOAD_BUSY",
-        message: "Too many uploads in progress. Try again later.",
+        status: StatusCode::CONFLICT,
+        code: "UPLOAD_CONFLICT",
+        message: "Use the expected offset and the original file details.",
     }
 }
 
@@ -139,19 +173,10 @@ fn resume(
     let mut sessions = storage.uploads.lock().expect("chunk registry");
     let session = sessions
         .get(&id)
-        .filter(|s| {
-            s.slot.actor == access.actor
-                && s.upload.owner == access.owner
-                && s.scope == scope
-                && !s.expired()
-        })
+        .filter(|s| owns(s, access, scope))
         .ok_or_else(|| DomainError::not_found("Upload", id.to_string()))?;
     if session.offset != offset || session.fields != *fields {
-        return Err(HttpError::Status {
-            status: StatusCode::CONFLICT,
-            code: "UPLOAD_CONFLICT",
-            message: "Use the expected offset and the original file details.",
-        });
+        return Err(conflict());
     }
     Ok(sessions.remove(&id).expect("matched upload"))
 }
@@ -165,7 +190,7 @@ async fn read_chunk(
     deadline: Duration,
     writer: &mut (impl AsyncWrite + Unpin),
 ) -> Result<AttachmentFields, HttpError> {
-    tokio::time::timeout(deadline, receive(request, boundary, limit, writer))
+    tokio::time::timeout(deadline, receive(request, boundary, limit, None, writer))
         .await
         .map_err(|_| HttpError::Status {
             status: StatusCode::REQUEST_TIMEOUT,

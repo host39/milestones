@@ -99,6 +99,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         &db,
         &auth,
         config.attachment_owner_max_bytes,
+        config.sealed_owner_max_bytes,
     ));
     let backups = attachments
         .clone()
@@ -123,6 +124,7 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
                     storage: Arc::clone(storage),
                     metadata: storage.metadata(config.attachment_owner_max_bytes),
                     max_bytes: config.attachment_max_bytes,
+                    owner_max_bytes: config.attachment_owner_max_bytes,
                 }) as Arc<dyn milestones_tools::Files>
             }),
             taskies: Arc::new(PgTaskiesPull::new(db.clone())),

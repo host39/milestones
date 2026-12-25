@@ -41,7 +41,8 @@ Invalid or missing variables stop the process with a dotted key and every offend
 | `DB_SSL_ROOT_CERT` | No | bundled Mozilla roots | PEM file with the CA that signed the server certificate (for example a cloud provider bundle) |
 | `DB_READONLY_USER` | No | none | Must be `readonly` when set; used by `make migrate` to create the role |
 | `DB_READONLY_PASSWORD` | No | none | Password for the readonly role; `make migrate` skips the role when both readonly variables are unset |
-| `ATTACHMENT_OWNER_MAX_BYTES` | No | unset | Total live attachment bytes per account. Leave blank for no account quota |
+| `ATTACHMENT_OWNER_MAX_BYTES` | No | unset | Live and reserved attachment bytes per owner. Leave blank for no account quota |
+| `SEALED_OWNER_MAX_BYTES` | No | `134217728` | Encrypted record bytes across all spaces owned by the account, including key IDs |
 | `ATTACHMENT_STORAGE_ROOT` | No | unset | Absolute path to dedicated private local storage for task and subtask files on Unix |
 | `ATTACHMENT_MAX_BYTES` | No | `26214400` | Maximum bytes per file, 25 MiB by default. Accepts integers from 1 through 9007199254740991 |
 | `AI_PROVIDER_CONFIG_FILE` | No | unset | Path to the operator-managed [AI provider file](#ai-provider) |
@@ -90,6 +91,10 @@ Set `ATTACHMENT_STORAGE_ROOT` on a long-running Unix API server to enable file r
 The API binds an initially empty storage root to the database's persistent installation identity. It rejects a root bound to a different installation or a nonempty root without its marker. Keep the database, its installation identity and the storage directory together in backups. Use a fresh root with a fresh pre-1.0 database baseline.
 
 The upload limit applies to a single file. The API allows up to 64 KiB of multipart overhead and rejects oversized uploads with HTTP `413`.
+
+The file quota includes unfinished uploads by all editors. An upload with a known file size reserves that size before receipt. A multipart request reserves room for the file and adjusts for framing. Without a length, the reservation grows as data arrives. During conversion, the plaintext files and their encrypted replacements have separate allowances so that both can exist until commit.
+
+The encrypted record quota counts the stored base64url payload and key ID in bytes. When an operator lowers it below current use, the account can still sync, export, delete and reduce its existing records. Increases over the limit return `422 SEALED_QUOTA_EXCEEDED`. Turning on encryption checks the complete set of records before replacing the plaintext.
 
 The API stages backup uploads, attachment chunks and account conversions in the private storage directory. It accepts up to 16 accounts per [operation](./openapi.md#requests-from-multiple-devices). A conversion body can use up to 128 MiB. Without attachment storage, conversions use the operating system’s temporary directory. If you run the container without attachment storage, provide a writable temporary mount at `/tmp` for the API user.
 

@@ -207,6 +207,14 @@ pub const SCHEMA_TABLES: &[TableDoc] = &[
         }],
     },
     TableDoc {
+        name: "attachment_uploads",
+        summary: "Reserved file bytes for unfinished uploads",
+        omitted_columns: &[OmittedColumn {
+            name: "file_id",
+            reason: "Private pending file key",
+        }],
+    },
+    TableDoc {
         name: "attachments",
         summary: "File metadata for goals, tasks and subtasks",
         omitted_columns: &[OmittedColumn {

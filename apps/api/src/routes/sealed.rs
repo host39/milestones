@@ -376,7 +376,7 @@ async fn records(
         (status = 409, description = "SEALED_CONFLICT when a version is not the next one, ENCRYPTION_KEY_REPLACED for another key than the current one, ENCRYPTION_OFF", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 413, description = "Too large", body = ErrorResponse),
-        (status = 422, description = "FILE_MISSING", body = ErrorResponse),
+        (status = 422, description = "FILE_MISSING or SEALED_QUOTA_EXCEEDED", body = ErrorResponse),
         (status = 503, description = "This server does not offer encryption", body = ErrorResponse)
     )
 )]

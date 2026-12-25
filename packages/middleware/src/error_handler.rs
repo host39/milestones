@@ -102,7 +102,9 @@ pub fn status_code(error: &DomainError) -> StatusCode {
         DomainError::BusinessRule { rule_code, .. } if rule_code == "STALE_REVISION" => {
             StatusCode::PRECONDITION_FAILED
         }
-        DomainError::BusinessRule { rule_code, .. } if rule_code == INVITE_LIMITED => {
+        DomainError::BusinessRule { rule_code, .. }
+            if rule_code == INVITE_LIMITED || rule_code == "UPLOAD_BUSY" =>
+        {
             StatusCode::TOO_MANY_REQUESTS
         }
         DomainError::BusinessRule { rule_code, .. } if CONFLICTS.contains(&rule_code.as_str()) => {

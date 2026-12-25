@@ -29,6 +29,7 @@ pub fn config() -> AppConfig {
         attachment_storage_root: None,
         attachment_max_bytes: 25 * 1024 * 1024,
         attachment_owner_max_bytes: None,
+        sealed_owner_max_bytes: 128 * 1024 * 1024,
         web_origin: None,
         auto_migrate: false,
         taskies_links_enabled: false,
