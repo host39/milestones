@@ -61,7 +61,7 @@ impl AssistantReplyRepository for PgAssistantReplies {
 
     async fn save(&self, owner: Uuid, reply: AssistantReply) -> DomainResult<()> {
         let failed = |error| DomainError::internal("database.assistant-replies.save.failed", error);
-        let mut tx = self.0.begin_exclusive_write(owner).await.map_err(failed)?;
+        let mut tx = self.0.begin_exclusive_write(owner).await?;
         sqlx::query(
             "INSERT INTO assistant_replies (owner_id,id,prompt,reply,created_at)
              VALUES ($1,$2,$3,$4,'epoch'::timestamptz + $5 * interval '1 microsecond')
@@ -92,7 +92,7 @@ impl AssistantReplyRepository for PgAssistantReplies {
     async fn clear(&self, owner: Uuid) -> DomainResult<()> {
         let failed =
             |error| DomainError::internal("database.assistant-replies.clear.failed", error);
-        let mut tx = self.0.begin_exclusive_write(owner).await.map_err(failed)?;
+        let mut tx = self.0.begin_exclusive_write(owner).await?;
         sqlx::query("DELETE FROM assistant_replies WHERE owner_id=$1")
             .bind(owner)
             .execute(&mut *tx)

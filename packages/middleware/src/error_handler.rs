@@ -41,6 +41,10 @@ pub enum HttpError {
 
 impl From<DomainError> for HttpError {
     fn from(error: DomainError) -> Self {
+        #[cfg(feature = "server")]
+        if error.code() == "UNAUTHORIZED" {
+            return rsauth::AuthError::Unauthorized.into();
+        }
         Self::Domain(error)
     }
 }

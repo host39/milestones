@@ -159,11 +159,7 @@ impl PgTaskiesPull {
                 "The sync change must match the selected task.",
             ));
         }
-        let mut tx = self
-            .pool
-            .begin_exclusive_write(owner)
-            .await
-            .map_err(failed)?;
+        let mut tx = self.pool.begin_exclusive_write(owner).await?;
         let head = sqlx::query_scalar::<_, i64>(
             "SELECT coalesce((SELECT revision FROM owner_changes WHERE owner_id = $1), 0)",
         )

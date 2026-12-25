@@ -9,6 +9,8 @@ use milestones_core::{
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+use crate::repositories::owner::OwnerWrite;
+
 // Nobody hears of their own work, of projects they cannot open, or of what they turned off.
 const NOTIFY: &str = "INSERT INTO notifications
        (account_id, actor_id, owner_id, project_id, work_id, kind, created_at)
@@ -203,26 +205,29 @@ impl NotificationRepository for PgNotificationRepository {
     }
 
     async fn set_read(&self, account: Uuid, id: Uuid, read: bool) -> DomainResult<bool> {
+        let mut tx = self.pool.begin_write(account).await?;
         let result =
             sqlx::query("UPDATE notifications SET is_read = $3 WHERE account_id = $1 AND id = $2")
                 .bind(account)
                 .bind(id)
                 .bind(read)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
         Ok(result.rows_affected() == 1)
     }
 
     async fn read_all(&self, account: Uuid) -> DomainResult<()> {
+        let mut tx = self.pool.begin_write(account).await?;
         sqlx::query(
             "UPDATE notifications SET is_read = true WHERE account_id = $1 AND NOT is_read",
         )
         .bind(account)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(failed)?;
-        Ok(())
+        tx.commit().await.map_err(failed)
     }
 
     async fn settings(&self, account: Uuid) -> DomainResult<NotificationSettings> {
@@ -248,7 +253,7 @@ impl NotificationRepository for PgNotificationRepository {
         account: Uuid,
         settings: &NotificationSettings,
     ) -> DomainResult<()> {
-        let mut tx = self.pool.begin().await.map_err(failed)?;
+        let mut tx = self.pool.begin_write(account).await?;
         sqlx::query(
             "INSERT INTO notification_settings (account_id, assigned, mentioned, commented)
              VALUES ($1, $2, $3, $4) ON CONFLICT (account_id) DO UPDATE

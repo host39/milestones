@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 pub use crate::repositories::backups::merge::{PreparedMerge, ReservedMerge};
 pub use crate::repositories::backups::snapshot::Snapshot;
+use crate::repositories::owner::OwnerWrite;
 
 #[derive(Clone)]
 pub struct PgBackupRepository(PgPool);
@@ -66,7 +67,7 @@ impl PgBackupRepository {
         }
         let id = Uuid::now_v7();
         let failed = |err| DomainError::internal("database.backups.enqueue.failed", err);
-        let mut tx = self.0.begin().await.map_err(failed)?;
+        let mut tx = self.0.begin_write(owner).await?;
         let backup = sqlx::query_as::<_, Backup>(
             "INSERT INTO backup_exports (owner_id, id, project_ids, include_attachments) VALUES ($1, $2, $3, $4)
              ON CONFLICT (owner_id) WHERE state <> 'ready' DO UPDATE SET

@@ -170,7 +170,7 @@ impl PgWorkRepository {
         owner: Uuid,
         parent: WorkParent,
     ) -> DomainResult<(Transaction<'static, Postgres>, HeaderRow)> {
-        let mut tx = self.pool.begin_write(owner).await.map_err(write_error)?;
+        let mut tx = self.pool.begin_write(owner).await?;
         let row = Self::lock_parent(&mut tx, owner, parent).await?;
         Ok((tx, row))
     }

@@ -72,11 +72,7 @@ impl PgTaskiesPull {
     ) -> DomainResult<Accepted> {
         input.validate()?;
         let task = input.task;
-        let mut tx = self
-            .pool
-            .begin_exclusive_write(owner)
-            .await
-            .map_err(failed)?;
+        let mut tx = self.pool.begin_exclusive_write(owner).await?;
         let current = read_rows(&mut *tx, owner, 0, 1, &[], &[task], None)
             .await?
             .into_iter()

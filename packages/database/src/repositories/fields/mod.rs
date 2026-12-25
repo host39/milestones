@@ -181,7 +181,7 @@ impl PgFieldRepository {
         owner: Uuid,
         id: Uuid,
     ) -> DomainResult<(Transaction<'static, Postgres>, Record)> {
-        let mut tx = self.pool.begin_write(owner).await.map_err(write_error)?;
+        let mut tx = self.pool.begin_write(owner).await?;
         let header = sqlx::query_as::<_, HeaderRow>(concat!(
             "SELECT id, owner_id, created_at, updated_at, revision FROM records
              WHERE owner_id = $1 AND id = $2 AND kind = 'project' AND deleted_at IS NULL ",

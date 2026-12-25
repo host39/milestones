@@ -110,6 +110,7 @@ impl McpRepository for PgMcpRepository {
     }
 
     async fn save_settings(&self, owner: Uuid, settings: &McpSettings) -> DomainResult<bool> {
+        let mut tx = self.0.begin_write(owner).await?;
         let saved = sqlx::query(
             "INSERT INTO mcp_settings (owner_id, enabled, allow_destructive, project_ids)
              SELECT $1, $2, $3, $4
@@ -123,9 +124,12 @@ impl McpRepository for PgMcpRepository {
         .bind(settings.enabled)
         .bind(settings.allow_destructive)
         .bind(&settings.projects)
-        .execute(&self.0)
+        .execute(&mut *tx)
         .await
         .map_err(|error| DomainError::internal("database.mcp.settings.write.failed", error))?;
+        tx.commit()
+            .await
+            .map_err(|error| DomainError::internal("database.mcp.settings.write.failed", error))?;
         Ok(saved.rows_affected() == 1)
     }
 
@@ -191,7 +195,7 @@ impl McpRepository for PgMcpRepository {
     ) -> DomainResult<()> {
         let failed = |error| DomainError::internal("database.mcp.action.finish.failed", error);
         // The lock keeps the account from becoming encrypted in between.
-        let mut tx = self.0.begin_write(owner).await.map_err(failed)?;
+        let mut tx = self.0.begin_write(owner).await?;
         sqlx::query(
             "UPDATE mcp_actions SET outcome = $3, record_id = COALESCE($4, record_id),
                  undo = CASE WHEN NOT EXISTS (SELECT FROM sealed_accounts WHERE owner_id = $1)

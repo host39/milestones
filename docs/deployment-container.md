@@ -151,7 +151,7 @@ Signing out in Milestones revokes its session cookie. Ending the Authelia sessio
 
 Run `setup` only on first installation. Subsequent starts reuse the private file and volumes. With the default `AUTO_MIGRATE=true`, the server checks the embedded RSAuth and Milestones migrations against PostgreSQL and applies pending versions before listening. Incompatible migration history stops startup.
 
-The first release starts with fresh PostgreSQL and attachment volumes. Startup applies the pinned RSAuth schema first, then the single Milestones baseline. Use `setup` or provide `AUTH_ENCRYPTION_KEY` in the private environment file, then create the first administrator in the browser.
+The first release starts with fresh PostgreSQL and attachment volumes. Startup applies the pinned RSAuth schema first, then the Milestones migrations. Use `setup` or provide `AUTH_ENCRYPTION_KEY` in the private environment file, then create the first administrator in the browser.
 
 For manual control, set `AUTO_MIGRATE=false` in the environment file. Run the following before starting a new version. In this mode the server checks both schemas without applying migrations.
 

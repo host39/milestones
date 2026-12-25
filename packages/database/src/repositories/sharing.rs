@@ -6,7 +6,7 @@ use milestones_core::{
     DomainError, DomainResult, Invitation, Member, NewMember, Role, ShareRepository, Shared,
     SharedItem,
 };
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Executor, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::owner::OwnerWrite;
@@ -150,21 +150,29 @@ impl PgShareRepository {
     }
 }
 
+pub(super) async fn current_role<'a>(
+    db: impl Executor<'a, Database = Postgres>,
+    account: Uuid,
+    target: Shared,
+) -> DomainResult<Option<(Uuid, Role)>> {
+    let query = match target {
+        Shared::Goal(_) => GOAL_ROLE,
+        Shared::Project(_) => PROJECT_ROLE,
+    };
+    sqlx::query_as::<_, (Uuid, String)>(query)
+        .bind(account)
+        .bind(target.id())
+        .fetch_optional(db)
+        .await
+        .map_err(failed)?
+        .map(|(owner, name)| Ok((owner, role(&name)?)))
+        .transpose()
+}
+
 #[async_trait]
 impl ShareRepository for PgShareRepository {
     async fn role(&self, account: Uuid, target: Shared) -> DomainResult<Option<(Uuid, Role)>> {
-        let query = match target {
-            Shared::Goal(_) => GOAL_ROLE,
-            Shared::Project(_) => PROJECT_ROLE,
-        };
-        sqlx::query_as::<_, (Uuid, String)>(query)
-            .bind(account)
-            .bind(target.id())
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(failed)?
-            .map(|(owner, name)| Ok((owner, role(&name)?)))
-            .transpose()
+        current_role(&self.pool, account, target).await
     }
 
     async fn project_of(&self, work: Uuid) -> DomainResult<Option<Uuid>> {
@@ -212,9 +220,10 @@ impl ShareRepository for PgShareRepository {
     }
 
     async fn invite(&self, owner: Uuid, target: Shared, member: &NewMember) -> DomainResult<bool> {
+        let mut tx = self.pool.begin_write(owner).await?;
         let encrypted: bool = sqlx::query_scalar(IS_ENCRYPTED)
             .bind(member.account)
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *tx)
             .await
             .map_err(failed)?;
         if encrypted {
@@ -230,9 +239,10 @@ impl ShareRepository for PgShareRepository {
             .bind(member.account)
             .bind(member.role.as_str())
             .bind(&member.invited_as)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
         Ok(result.rows_affected() == 1)
     }
 
@@ -243,7 +253,7 @@ impl ShareRepository for PgShareRepository {
         account: Uuid,
         role: Role,
     ) -> DomainResult<bool> {
-        let mut tx = self.pool.begin_write(owner).await.map_err(failed)?;
+        let mut tx = self.pool.begin_write(owner).await?;
         let result = sqlx::query(SET_ROLE)
             .bind(owner)
             .bind(target.id())
@@ -258,7 +268,7 @@ impl ShareRepository for PgShareRepository {
     }
 
     async fn remove(&self, owner: Uuid, target: Shared, account: Uuid) -> DomainResult<bool> {
-        let mut tx = self.pool.begin_write(owner).await.map_err(failed)?;
+        let mut tx = self.pool.begin_removal(owner, account).await?;
         let result = sqlx::query(REMOVE)
             .bind(owner)
             .bind(target.id())
@@ -297,7 +307,7 @@ impl ShareRepository for PgShareRepository {
     }
 
     async fn accept(&self, account: Uuid, invitation: Uuid) -> DomainResult<bool> {
-        let mut tx = self.pool.begin().await.map_err(failed)?;
+        let mut tx = self.pool.begin_write(account).await?;
         let owner = sqlx::query_scalar::<_, Uuid>(ACCEPT)
             .bind(account)
             .bind(invitation)
@@ -313,12 +323,14 @@ impl ShareRepository for PgShareRepository {
     }
 
     async fn decline(&self, account: Uuid, invitation: Uuid) -> DomainResult<bool> {
+        let mut tx = self.pool.begin_write(account).await?;
         let result = sqlx::query(DECLINE)
             .bind(account)
             .bind(invitation)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
         Ok(result.rows_affected() == 1)
     }
 }

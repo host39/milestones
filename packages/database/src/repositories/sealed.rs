@@ -10,6 +10,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::attachments::exceeded;
+use crate::repositories::owner::OwnerWrite;
 
 mod convert;
 
@@ -332,7 +333,7 @@ impl PgSealedRepository {
         account: Uuid,
         values: &[&str],
     ) -> DomainResult<bool> {
-        let mut tx = self.pool.begin().await.map_err(failed)?;
+        let mut tx = self.pool.begin_session_write().await?;
         let mut query = sqlx::query(statement).bind(space.id).bind(account);
         for value in values {
             query = query.bind(*value);
@@ -356,7 +357,7 @@ impl PgSealedRepository {
         account: Uuid,
         space: Uuid,
     ) -> DomainResult<bool> {
-        let mut tx = self.pool.begin().await.map_err(failed)?;
+        let mut tx = self.pool.begin_session_write().await?;
         let owner = sqlx::query_scalar::<_, Uuid>(statement)
             .bind(space)
             .bind(account)
@@ -466,7 +467,7 @@ impl SealedRepository for PgSealedRepository {
     ) -> DomainResult<bool> {
         let columns: Columns<'_> = changes.iter().collect();
         let ids: Vec<Uuid> = spaces.iter().map(|space| space.id).collect();
-        let mut tx = self.pool.begin().await.map_err(failed)?;
+        let mut tx = self.pool.begin_session_write().await?;
         sqlx::query(LOCK_SPACES)
             .bind(&ids)
             .execute(&mut *tx)
@@ -495,7 +496,7 @@ impl SealedRepository for PgSealedRepository {
 
     async fn save_space(&self, owner: Uuid, id: Uuid, scope: SpaceScope) -> DomainResult<bool> {
         let (record, goal, kind) = columns(scope);
-        let mut tx = self.pool.begin().await.map_err(failed)?;
+        let mut tx = self.pool.begin_session_write().await?;
         let mut changed = 0;
         for statement in [SAVE_SPACE, MOVE_SPACE] {
             if changed == 0 {
@@ -520,7 +521,7 @@ impl SealedRepository for PgSealedRepository {
     }
 
     async fn delete_space(&self, owner: Uuid, id: Uuid) -> DomainResult<bool> {
-        let mut tx = self.pool.begin().await.map_err(failed)?;
+        let mut tx = self.pool.begin_session_write().await?;
         // A device that is writing to the space holds this lock.
         sqlx::query(LOCK_SPACES)
             .bind([id])
@@ -570,7 +571,7 @@ impl SealedRepository for PgSealedRepository {
     }
 
     async fn add_file(&self, id: Uuid, file: SealedFile, plain: bool) -> DomainResult<()> {
-        let mut tx = self.pool.begin().await.map_err(failed)?;
+        let mut tx = self.pool.begin_session_write().await?;
         if let Some(limit) = self.owner_max_bytes {
             sqlx::query(LOCK_FILES)
                 .bind(i32::from_be_bytes(*b"mquo"))

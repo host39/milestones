@@ -373,11 +373,7 @@ impl TaskiesRepository for PgTaskiesPull {
 
     async fn create_task(&self, owner: Uuid, request: PairedTaskCreate) -> DomainResult<Accepted> {
         let id = request.id;
-        let mut tx = self
-            .pool
-            .begin_exclusive_write(owner)
-            .await
-            .map_err(create_failed)?;
+        let mut tx = self.pool.begin_exclusive_write(owner).await?;
         PgWorkRepository::apply_peer_create(&mut tx, owner, request).await?;
         tx.commit().await.map_err(create_failed)?;
         // The native deferred trigger assigns the sync sequence at commit.

@@ -105,11 +105,7 @@ impl PgWorkRepository {
     ) -> DomainResult<WorkHeader> {
         let owner = edit.owner;
         // Alone, because this locks two projects and rewrites keys that other writers read.
-        let mut tx = self
-            .pool
-            .begin_exclusive_write(owner)
-            .await
-            .map_err(write_error)?;
+        let mut tx = self.pool.begin_exclusive_write(owner).await?;
         let old_project = Self::active_project(&mut tx, owner, source).await?;
         let new_project = Self::active_project(&mut tx, owner, target).await?;
         let row = sqlx::query_as::<_, WorkRow>(Self::GET)

@@ -408,9 +408,14 @@ impl Upload {
             .await;
         let item = match created {
             Ok(item) => item,
-            // Quota rejection precedes all metadata writes. Other errors can
+            // Access and quota rejections precede all metadata writes. Other errors can
             // include an uncertain COMMIT and must leave bytes for reconciliation.
-            Err(error) if error.code() == ATTACHMENT_QUOTA_EXCEEDED => {
+            Err(error)
+                if matches!(
+                    error.code(),
+                    ATTACHMENT_QUOTA_EXCEEDED | "UNAUTHORIZED" | "FORBIDDEN"
+                ) =>
+            {
                 self.discard().await;
                 return Err(error);
             }
