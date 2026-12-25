@@ -3,7 +3,7 @@ name: Desktop apps
 # The Linux, Windows and macOS packages, on demand and when the desktop app changes. Publishing a
 # release adds them to it. There is no cache, which another workflow run could have filled.
 # Nothing is signed or notarized.
-# Windows and macOS run only while the repository variable WINDOWS_AND_MACOS is `true`.
+# ENABLE_EXE enables Windows. ENABLE_DMG enables both macOS architectures.
 # `scripts/create-project.mjs --no-native` removes this workflow.
 on:
   pull_request:
@@ -43,6 +43,10 @@ jobs:
   # Every platform packs the same web build.
   web:
     name: Web build
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'linux'
+      || (inputs.platform == 'windows' && vars.ENABLE_EXE == 'true')
+      || (inputs.platform == 'macos' && vars.ENABLE_DMG == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -153,7 +157,7 @@ jobs:
   windows:
     name: Windows
     needs: web
-    if: vars.WINDOWS_AND_MACOS == 'true' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows')
+    if: vars.ENABLE_EXE == 'true' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows')
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -240,15 +244,17 @@ jobs:
   macos:
     name: ${{ matrix.name }}
     needs: web
-    if: vars.WINDOWS_AND_MACOS == 'true' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos')
+    if: vars.ENABLE_DMG == 'true' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos')
     strategy:
       fail-fast: false
       matrix:
-        # Intel Macs also need the repository variable INTEL_MACS=true.
-        include: >-
-          ${{ fromJSON(vars.INTEL_MACS == 'true'
-          && '[{"name":"macOS","runner":"macos-latest","artifact":"macos"},{"name":"macOS Intel","runner":"macos-15-intel","artifact":"macos-intel"}]'
-          || '[{"name":"macOS","runner":"macos-latest","artifact":"macos"}]') }}
+        include:
+          - name: macOS
+            runner: macos-latest
+            artifact: macos
+          - name: macOS Intel
+            runner: macos-15-intel
+            artifact: macos-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env: *database
