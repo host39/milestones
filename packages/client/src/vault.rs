@@ -290,3 +290,6 @@ fn current<'a>(state: &'a State, header: &'a Header) -> Current<'a> {
         seen: state.memory.seen(),
     }
 }
+
+#[cfg(test)]
+mod tests;
