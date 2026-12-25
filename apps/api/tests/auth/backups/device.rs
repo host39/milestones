@@ -12,12 +12,11 @@ use milestones_database::{DbPool, operations::migrate};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::attachments::downloaded;
-use crate::backups::merge::{export, fixture, independent, merge};
-use crate::backups::replace::{preview, rows, submit};
+use crate::backups::merge::independent;
+use crate::backups::replace::rows;
 use crate::backups::{IMAGE, PASSPHRASE};
 use crate::encrypted::{Line, ask, code, create, line, me, start, titles};
-use crate::resources::{Client, FIRST, sessions_with_storage};
+use crate::resources::sessions_with_storage;
 use crate::sealed::tables_with;
 use crate::{data, register};
 
@@ -71,33 +70,29 @@ async fn a_damaged_project_yields_a_merge_only_archive(pool: DbPool) -> Result<(
         .restore_backup(archive.clone(), None, Some(token.clone()))
         .await;
     assert_eq!(code(rejected), "FULL_BACKUP_REQUIRED");
-    let destination = Client {
-        router: &router,
-        token: data(&admin, "token"),
-    };
-    let preview = submit(&destination, "preview", &archive, None).await;
-    assert_eq!(preview.status, StatusCode::OK, "{}", preview.body);
-    assert_eq!(preview.body["data"]["omissions"], json!(partial.omissions));
-    assert!(preview.body["data"].get("replacementToken").is_none());
-    let rejected = submit(&destination, "replace", &archive, Some(&token)).await;
-    assert_eq!(rejected.body["code"], "FULL_BACKUP_REQUIRED");
-    let overlapping = merge(&destination, &archive).await;
-    assert_eq!(overlapping.body["code"], "BACKUP_CONFLICT");
+    let (destination, _) = start(&line(&router, &admin, false), &admin).await;
+    let shown = destination
+        .preview_backup(archive.clone(), None)
+        .await
+        .expect("preview");
+    assert_eq!(shown.omissions, partial.omissions);
+    assert!(shown.replacement_token.is_none());
+    let rejected = destination
+        .restore_backup(archive.clone(), None, Some(token))
+        .await;
+    assert_eq!(code(rejected), "FULL_BACKUP_REQUIRED");
+    let overlapping = destination
+        .restore_backup(archive.clone(), None, None)
+        .await;
+    assert_eq!(code(overlapping), "RECORD_ID_RESERVED");
     let (archive, independent) = independent(&archive, |_| {})?;
-    let merged = merge(&destination, &archive).await;
-    assert_eq!(merged.status, StatusCode::OK, "{}", merged.body);
-    let restored = independent["projects"][0]["id"].as_str().unwrap();
-    assert_eq!(
-        destination
-            .get(&format!("{projects}/{restored}"))
-            .await
-            .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        destination.get(&format!("{projects}/{lost}")).await.status,
-        StatusCode::NOT_FOUND
-    );
+    destination
+        .restore_backup(archive, None, None)
+        .await
+        .expect("merged");
+    let projects = read(&destination, projects).await;
+    assert_eq!(projects["items"].as_array().expect("projects").len(), 1);
+    assert_eq!(projects["items"][0]["id"], independent["projects"][0]["id"]);
     Ok(())
 }
 
@@ -178,7 +173,6 @@ async fn crossed_links_converge_and_restore_on_another_device(
         .await
         .expect("restored");
     assert_eq!(rows(&written(&destination).await)?, expected);
-    first.disable().await.expect("back to plain text");
     Ok(())
 }
 
@@ -290,20 +284,14 @@ async fn converted_text_crossing_a_new_value_yields_a_merge_only_backup(
         assert_eq!(kept["data"], late);
     }
 
-    let destination = Client {
-        router: &router,
-        token: data(&admin, "token"),
-    };
-    let restored = submit(&destination, "merge?reassign=foreign", &archive, None).await;
-    assert_eq!(restored.status, StatusCode::OK, "{}", restored.body);
-    let projects = destination.get("/api/v1/projects").await;
-    let project = projects.body["items"][0]["id"]
+    let (destination, _) = start(&line(&router, &admin, false), &admin).await;
+    transfer(&destination, archive).await;
+    let projects = read(&destination, "/api/v1/projects").await;
+    let project = projects["items"][0]["id"]
         .as_str()
         .expect("restored project");
-    let tasks = destination
-        .get(&format!("/api/v1/projects/{project}/tasks"))
-        .await;
-    assert_eq!(tasks.body["items"][0]["title"], "Plant");
+    let tasks = read(&destination, &format!("/api/v1/projects/{project}/tasks")).await;
+    assert_eq!(tasks["items"][0]["title"], "Plant");
     let task_value = ask(
         &first,
         "GET",
@@ -355,17 +343,10 @@ async fn converted_text_crossing_a_new_value_yields_a_merge_only_backup(
         .expect("complete backup after clearing the earlier text");
     assert!(complete.omissions.is_none());
     assert!(complete.replacement_token.is_some());
-    first
-        .disable()
+    let fresh = Engine::connect(line(&router, &user, false), me(&user), None, None)
         .await
-        .expect("explicit clear allows turning encryption off");
-    let plain = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
-    let value = plain.get(&value_path).await;
-    assert_eq!(value.status, StatusCode::OK);
-    assert_eq!(value.body, json!({"data":null}));
+        .expect("reopened");
+    assert_eq!(read(&fresh, &value_path).await, json!({"data":null}));
     Ok(())
 }
 
@@ -480,7 +461,6 @@ async fn retired_option_crosses_task_choices_and_board_limits(
         .await
         .expect("archive restores");
     assert_eq!(rows(&written(&destination).await)?, expected);
-    first.disable().await.expect("back to plain text");
     Ok(())
 }
 
@@ -647,34 +627,21 @@ async fn option_retirement_crossing_an_editors_choice_yields_a_merge_only_backup
     }
 
     let target = register(&router, "reader", None).await;
-    let destination = Client {
-        router: &router,
-        token: data(&target, "token"),
-    };
-    let restored = submit(&destination, "merge?reassign=foreign", &archive, None).await;
-    assert_eq!(restored.status, StatusCode::OK, "{}", restored.body);
-    let list = destination.get("/api/v1/projects").await;
-    let project = list.body["items"][0]["id"]
-        .as_str()
-        .expect("restored project");
+    let (destination, _) = start(&line(&router, &target, false), &target).await;
+    transfer(&destination, archive).await;
+    let list = read(&destination, "/api/v1/projects").await;
+    let project = list["items"][0]["id"].as_str().expect("restored project");
     let root = format!("/api/v1/projects/{project}");
-    let fields = destination.get(&format!("{root}/fields")).await;
-    assert_eq!(fields.status, StatusCode::OK);
-    let field = fields.body["items"][0]["id"]
-        .as_str()
-        .expect("restored field");
-    let options = destination
-        .get(&format!("{root}/fields/{field}/options"))
-        .await;
-    assert_eq!(options.status, StatusCode::OK);
-    let options = options.body["data"]["options"]
+    let fields = read(&destination, &format!("{root}/fields")).await;
+    let field = fields["items"][0]["id"].as_str().expect("restored field");
+    let options = read(&destination, &format!("{root}/fields/{field}/options")).await;
+    let options = options["data"]["options"]
         .as_array()
         .expect("restored options");
     assert_eq!(options.len(), 1);
     assert_eq!(options[0]["name"], "Later");
-    let list = destination.get(&format!("{root}/tasks")).await;
-    assert_eq!(list.status, StatusCode::OK);
-    let tasks = list.body["items"].as_array().expect("restored tasks");
+    let list = read(&destination, &format!("{root}/tasks")).await;
+    let tasks = list["items"].as_array().expect("restored tasks");
     assert_eq!(tasks.len(), 2);
     for (name, value) in [("Plant", Value::Null), ("Water", value(&options[0]))] {
         let task = tasks
@@ -682,11 +649,8 @@ async fn option_retirement_crossing_an_editors_choice_yields_a_merge_only_backup
             .find(|task| task["title"] == name)
             .expect("restored task");
         let id = task["id"].as_str().expect("restored task ID");
-        let result = destination
-            .get(&format!("{root}/tasks/{id}/fields/{field}"))
-            .await;
-        assert_eq!(result.status, StatusCode::OK);
-        assert_eq!(result.body["data"], value);
+        let result = read(&destination, &format!("{root}/tasks/{id}/fields/{field}")).await;
+        assert_eq!(result["data"], value);
     }
     let task = ask(&editor, "GET", &plant_task, "", Value::Null).await;
     let definition = ask(&editor, "GET", &field_path, "", Value::Null).await;
@@ -801,7 +765,6 @@ async fn projects_stay_when_their_new_goal_was_deleted(pool: DbPool) -> Result<(
         .await
         .expect("archive restores");
     assert_eq!(rows(&written(&destination).await)?, expected);
-    first.disable().await.expect("back to plain text");
     Ok(())
 }
 
@@ -834,24 +797,9 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
     assert_eq!(original.status, StatusCode::CREATED.as_u16());
     let original: Value = serde_json::from_slice(&original.body)?;
     let original = data(&original, "id");
-    first
-        .disable()
-        .await
-        .expect("healthy files can turn encryption off");
-    let plain = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
-    downloaded(
-        &plain,
-        &format!("{GOALS}/{kept}/attachments/{original}"),
-        IMAGE,
-        FIRST,
-        "photo%2Epng",
-    )
-    .await;
-
     let (first, keys) = start(&line(&router, &user, false), &user).await;
+    check_file(&first, &format!("{GOALS}/{kept}/attachments/{original}")).await;
+
     let token = first
         .preview_backup(written(&first).await, None)
         .await
@@ -919,27 +867,10 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
         .restore_backup(archive.clone(), None, Some(token))
         .await;
     assert_eq!(code(replace), "FULL_BACKUP_REQUIRED");
-    let blocked = first
-        .disable()
-        .await
-        .expect_err("late file blocks turning encryption off");
-    assert_eq!(blocked.code(), "ATTACHMENTS_ORPHANED");
-    assert!(blocked.message().await.contains("Keep encryption on"));
-    assert!(
-        first
-            .is_encrypted()
-            .await
-            .expect("account is still encrypted")
-    );
-    let staged_plaintext: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM sealed_files WHERE owner_id=$1 AND plain)
-             OR EXISTS (SELECT FROM attachment_uploads WHERE owner_id=$1 AND purpose='plain')
-             OR EXISTS (SELECT FROM attachments WHERE owner_id=$1)",
-    )
-    .bind(owner)
-    .fetch_one(&pool)
-    .await?;
-    assert!(!staged_plaintext);
+    let saved_late: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM sealed_records WHERE space_id=$1 AND id=$2 AND kind='attachment' AND NOT removed)"
+    ).bind(owner).bind(saved.id()).fetch_one(&pool).await?;
+    assert!(saved_late);
     let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
         .await
         .expect("fresh owner device");
@@ -1010,29 +941,16 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
     assert_eq!(preview_without_files.attachments, 0);
     assert!(preview_without_files.omissions.is_none());
 
-    let destination = Client {
-        router: &router,
-        token: data(&admin, "token"),
-    };
-    let restored = submit(&destination, "merge?reassign=foreign", &archive, None).await;
-    assert_eq!(restored.status, StatusCode::OK);
-    let goals = destination.get(GOALS).await;
-    let goal = goals.body["items"][0]["id"]
-        .as_str()
-        .expect("restored goal");
+    let (destination, _) = start(&line(&router, &admin, false), &admin).await;
+    transfer(&destination, archive).await;
+    let goals = read(&destination, GOALS).await;
+    let goal = goals["items"][0]["id"].as_str().expect("restored goal");
     let files = format!("{GOALS}/{goal}/attachments");
-    let attachments = destination.get(&files).await;
-    let file = attachments.body["items"][0]["id"]
+    let attachments = read(&destination, &files).await;
+    let file = attachments["items"][0]["id"]
         .as_str()
         .expect("restored file");
-    downloaded(
-        &destination,
-        &format!("{files}/{file}"),
-        IMAGE,
-        FIRST,
-        "photo%2Epng",
-    )
-    .await;
+    check_file(&destination, &format!("{files}/{file}")).await;
     let revision = available[0].revision.parse::<i64>()?;
     let history = available[0].history;
     let active = fresh
@@ -1090,18 +1008,10 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
         .expect("complete backup after removing the retained file");
     assert!(complete.omissions.is_none());
     assert!(complete.replacement_token.is_some());
-    fresh
-        .disable()
+    let reopened = Engine::connect(line(&router, &user, false), me(&user), None, None)
         .await
-        .expect("confirmed removal clears the conversion guard");
-    downloaded(
-        &plain,
-        &format!("{GOALS}/{kept}/attachments/{original}"),
-        IMAGE,
-        FIRST,
-        "photo%2Epng",
-    )
-    .await;
+        .expect("reopened");
+    check_file(&reopened, &format!("{GOALS}/{kept}/attachments/{original}")).await;
     Ok(())
 }
 
@@ -1196,19 +1106,14 @@ async fn a_move_crossing_labels_keeps_only_account_wide_labels(
         .await
         .expect("restored");
     assert_eq!(rows(&written(&destination).await)?, expected);
-    second.disable().await.expect("back to plain text");
-    let plaintext = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
+    let reopened = Engine::connect(line(&router, &user, false), me(&user), None, None)
+        .await
+        .expect("reopened");
     for (path, subtask) in &assignment_paths {
-        let assignments = plaintext.get(path).await;
-        assert_eq!(assignments.status, StatusCode::OK, "{}", assignments.body);
-        check_assignment(&assignments.body, *subtask);
+        check_assignment(&read(&reopened, path).await, *subtask);
     }
-    let label = plaintext.get(&local_label).await;
-    assert_eq!(label.status, StatusCode::OK, "{}", label.body);
-    assert_eq!(data(&label.body, "projectId"), from);
+    let label = read(&reopened, &local_label).await;
+    assert_eq!(data(&label, "projectId"), from);
     Ok(())
 }
 
@@ -1233,14 +1138,49 @@ fn same(bytes: &[u8], expected: &Value) -> Result<bool, BoxError> {
     Ok(written == expected)
 }
 
-/// The archive of a server account, and one with other IDs for the encrypted account.
-async fn archives(
-    pool: &DbPool,
-    storage: &Arc<LocalAttachments>,
-    source: &Client<'_>,
-) -> Result<(Vec<u8>, Vec<u8>, Value), BoxError> {
-    fixture(pool, source).await;
-    let original = export(pool, storage, source, json!({})).await?;
+async fn read(device: &Engine<Line>, path: &str) -> Value {
+    ask(device, "GET", path, "", Value::Null).await
+}
+
+async fn check_file(device: &Engine<Line>, path: &str) {
+    let file = device.download(path).await.expect("attachment");
+    assert_eq!(
+        (file.file_name.as_str(), file.bytes.as_slice()),
+        ("photo.png", IMAGE)
+    );
+}
+
+async fn transfer(destination: &Engine<Line>, archive: Vec<u8>) {
+    let preview = destination
+        .preview_backup(archive.clone(), None)
+        .await
+        .expect("preview");
+    let token = preview
+        .transfer_token
+        .expect("occupied source IDs can be reassigned");
+    destination
+        .transfer_backup(archive, None, token)
+        .await
+        .expect("restored");
+}
+
+/// An archive with an attachment on a subtask, and a distinct copy for another account.
+async fn archives(source: &Engine<Line>) -> Result<(Vec<u8>, Vec<u8>, Value), BoxError> {
+    let goal = create(source, GOALS, json!({"title":"Garden"})).await;
+    let project = create(
+        source,
+        "/api/v1/projects",
+        json!({"title":"Seedlings","goalId":goal}),
+    )
+    .await;
+    let tasks = format!("/api/v1/projects/{project}/tasks");
+    let task = ask(source, "POST", &tasks, "1", json!({"title":"Plant"})).await;
+    let subtasks = format!("{tasks}/{}/subtasks", data(&task, "id"));
+    let leaf = ask(source, "POST", &subtasks, "1", json!({"title":"Water"})).await;
+    let path = format!("{subtasks}/{}/attachments", data(&leaf, "id"));
+    let uploaded = source.upload(&path, "photo.png", "image/png", IMAGE).await;
+    assert_eq!(uploaded.status, StatusCode::CREATED.as_u16());
+    let original = written(source).await;
     let (archive, expected) = independent(&original, |_| {})?;
     Ok((original, archive, expected))
 }
@@ -1263,28 +1203,14 @@ fn file_path(rows: &Value) -> String {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn a_device_restores_what_the_server_wrote_and_the_other_way(
-    pool: DbPool,
-) -> Result<(), BoxError> {
+async fn device_archives_round_trip_without_server_plaintext(pool: DbPool) -> Result<(), BoxError> {
     migrate::prepare(&pool, true).await?;
     let (_folder, storage) = crate::sealed::storage(&pool).await;
-    let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((Arc::clone(&storage), 1 << 20))).await;
-    let source = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
+    let (router, user, admin) = sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
+    let (source, _) = start(&line(&router, &user, false), &user).await;
     let line = line(&router, &admin, false);
     let (engine, keys) = start(&line, &admin).await;
-    let (original, archive, expected) = archives(&pool, &storage, &source).await?;
-
-    // The server cannot do it for the account.
-    let destination = Client {
-        router: &router,
-        token: data(&admin, "token"),
-    };
-    let refused = merge(&destination, &archive).await;
-    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    let (original, archive, expected) = archives(&source).await?;
 
     // The device cannot see IDs owned by another account. The server
     // refuses the whole write, and a distinct archive still works.
@@ -1299,10 +1225,7 @@ async fn a_device_restores_what_the_server_wrote_and_the_other_way(
     restored.expect("restored");
     assert_eq!(rows(&written(&engine).await)?, expected);
     // Nothing of it is readable on the server.
-    assert_eq!(
-        tables_with(&pool, "Seedlings").await,
-        ["public.work_items".to_owned()]
-    );
+    assert!(tables_with(&pool, "Seedlings").await.is_empty());
 
     // Another device reads the same, with the file.
     let second = Engine::open(line.clone(), me(&admin), keys, None).await;
@@ -1319,7 +1242,7 @@ async fn a_device_restores_what_the_server_wrote_and_the_other_way(
     let again = engine.restore_backup(archive, None, None).await;
     assert_eq!(code(again), "BACKUP_CONFLICT");
 
-    // The server restores what the device wrote, protected by a password.
+    // A second device opens the password-protected archive on its own.
     let sealed = second
         .back_up(&EVERYTHING, Some(PASSPHRASE.to_owned()))
         .await;
@@ -1333,11 +1256,17 @@ async fn a_device_restores_what_the_server_wrote_and_the_other_way(
     let opened = second.preview_backup(sealed, Some(PASSPHRASE.to_owned()));
     assert!(opened.await.expect("preview").replacement_token.is_some());
     let (back, _) = independent(&written(&second).await, |_| {})?;
-    let token = preview(&source, &back).await;
-    let replaced = submit(&source, "replace", &back, Some(&token)).await;
-    assert_eq!(replaced.status, StatusCode::OK, "{}", replaced.body);
-    let now = export(&pool, &storage, &source, json!({})).await?;
-    assert_eq!(rows(&now)?, rows(&original)?);
+    let preview = source
+        .preview_backup(back.clone(), None)
+        .await
+        .expect("preview");
+    let token = preview.replacement_token.expect("full backup");
+    source
+        .restore_backup(back, None, Some(token))
+        .await
+        .expect("replaced");
+    assert!(same(&written(&source).await, &rows(&original)?)?);
+    check_file(&source, &file_path(&rows(&original)?)).await;
     Ok(())
 }
 
@@ -1346,17 +1275,13 @@ async fn a_device_restores_what_the_server_wrote_and_the_other_way(
 async fn a_device_replaces_only_what_the_person_saw(pool: DbPool) -> Result<(), BoxError> {
     migrate::prepare(&pool, true).await?;
     let (_folder, storage) = crate::sealed::storage(&pool).await;
-    let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((Arc::clone(&storage), 1 << 20))).await;
-    let source = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
+    let (router, user, admin) = sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
+    let (source, _) = start(&line(&router, &user, false), &user).await;
     let line = line(&router, &admin, false);
     let (engine, keys) = start(&line, &admin).await;
     let second = Engine::open(line.clone(), me(&admin), keys, None).await;
     let second = second.expect("another device opens");
-    let (_, archive, expected) = archives(&pool, &storage, &source).await?;
+    let (_, archive, expected) = archives(&source).await?;
     let token = async || {
         let preview = engine.preview_backup(archive.clone(), None).await;
         preview.expect("preview").replacement_token
@@ -1410,7 +1335,7 @@ async fn a_device_replaces_only_what_the_person_saw(pool: DbPool) -> Result<(), 
     );
 
     // Others would lose what is shared with them.
-    let (them, _) = start(&self::line(&router, &user, false), &user).await;
+    let them = source;
     let goal = expected["goals"][0]["id"].as_str().expect("ID").to_owned();
     let their = them.key_of(me(&admin).id).await.expect("key").expect("key");
     let own = engine
@@ -1443,14 +1368,9 @@ async fn interrupted(pool: DbPool, is_answer_lost: bool) -> Result<(), BoxError>
     const MORE: u64 = 1200;
     migrate::prepare(&pool, true).await?;
     let (_folder, storage) = crate::sealed::storage(&pool).await;
-    let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((Arc::clone(&storage), 1 << 20))).await;
-    let source = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
-    fixture(&pool, &source).await;
-    let original = export(&pool, &storage, &source, json!({})).await?;
+    let (router, user, admin) = sessions_with_storage(pool.clone(), Some((storage, 1 << 20))).await;
+    let (source, _) = start(&line(&router, &user, false), &user).await;
+    let (original, _, _) = archives(&source).await?;
     let (archive, _) = independent(&original, |rows| {
         let goal = rows["goals"][0].clone();
         let activity = rows["activity"].as_array_mut().expect("activity");

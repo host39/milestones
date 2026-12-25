@@ -36,7 +36,7 @@ use milestones_contracts::sealed::SealedRecordDto;
 use milestones_core::domains::mcp::{McpOutcome, McpService};
 use milestones_database::DbPool;
 use milestones_database::repositories::PgMcpRepository;
-use rsauth::vault::{Group, Keys, PublicKey, Slot};
+use rsauth::vault::{Group, Keys, PublicKey};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
@@ -47,7 +47,7 @@ use crate::providers::chat::{consent, exchange};
 use crate::providers::configured;
 use crate::resources::{Client, sessions_with_config, sessions_with_storage};
 use crate::sealed::{
-    Device, answers, files as stored, fill, has, open, seal, storage, tables_with,
+    Device, DeviceFixture, files as stored, fill, has, open, seal, storage, tables_with,
 };
 use crate::sharing::account;
 
@@ -188,12 +188,12 @@ pub fn me(session: &Value) -> Me {
     }
 }
 
-/// A device that turned encryption on, and its keys.
+/// A device that silently opened or created the default vault, and its current keys.
 pub async fn start(line: &Line, session: &Value) -> (Engine<Line>, Keys) {
-    let (keys, slots) = new_vault();
-    let engine = Engine::start(line.clone(), me(session), keys.clone(), slots)
+    let engine = Engine::connect(line.clone(), me(session), None, None)
         .await
-        .expect("encryption starts");
+        .expect("the default vault opens");
+    let keys = engine.keys().await;
     (engine, keys)
 }
 
@@ -257,7 +257,6 @@ async fn join(
     member: &mut Device<'_>,
     role: &str,
 ) -> (String, Group) {
-    member.turn_on().await;
     let them = member.account.parse().expect("account ID");
     let key = owner.key_of(them).await.expect("key").expect("key");
     let accepted = owner.accept_key(them, &key.code, true).await;
@@ -314,7 +313,7 @@ async fn shown(engine: &Engine<Line>, paths: &[String]) -> Vec<Value> {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn an_account_is_encrypted_used_and_decrypted_again(pool: DbPool) {
+async fn the_default_vault_keeps_planning_private_and_reopens(pool: DbPool) {
     let (folder, files) = storage(&pool).await;
     let limit = Some((Arc::clone(&files), 1 << 20));
     let (router, user, _) = sessions_with_storage(pool.clone(), limit).await;
@@ -322,8 +321,13 @@ async fn an_account_is_encrypted_used_and_decrypted_again(pool: DbPool) {
         router: &router,
         token: data(&user, "token"),
     };
-    let content = fill(&client).await;
-    let before = answers(&client, &content).await;
+    let line = line(&router, &user, false);
+    let (first, keys) = start(&line, &user).await;
+    let content = fill(&DeviceFixture {
+        device: &first,
+        session: &user,
+    })
+    .await;
     let access = PgMcpRepository::new(
         pool.clone(),
         rsauth::sealer(
@@ -346,14 +350,8 @@ async fn an_account_is_encrypted_used_and_decrypted_again(pool: DbPool) {
         )
         .await
         .expect("logged");
-    assert!(
-        tables_with(&pool, SECRET)
-            .await
-            .contains(&"public.mcp_actions".to_owned())
-    );
+    assert_eq!(tables_with(&pool, SECRET).await, Vec::<String>::new());
 
-    let line = line(&router, &user, false);
-    let (first, keys) = start(&line, &user).await;
     assert_eq!(tables_with(&pool, SECRET).await, Vec::<String>::new());
     let on_device = shown(&first, &content.paths).await;
     let second = Engine::open(line.clone(), me(&user), keys, None)
@@ -379,7 +377,10 @@ async fn an_account_is_encrypted_used_and_decrypted_again(pool: DbPool) {
     assert_eq!(file.media_type, "text/plain");
     assert!(file.bytes == plan);
     assert_eq!(tables_with(&pool, SECRET).await, Vec::<String>::new());
-    files.reconcile().await.expect("removes the plain files");
+    files
+        .reconcile()
+        .await
+        .expect("reconcile attachment storage");
     assert!(stored(&folder).iter().all(|file| !has(file, SECRET)));
     ask(&second, "DELETE", &path, "1", Value::Null).await;
     first
@@ -397,16 +398,21 @@ async fn an_account_is_encrypted_used_and_decrypted_again(pool: DbPool) {
         .expect("attachment marker");
     assert!(marker);
 
-    // The server refuses the ordinary routes, and serves them again with the same answers.
+    // Planning can be read on a device with the key. Its server routes are absent.
     let refused = client.get(PROJECTS).await;
-    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert_eq!(refused.status, StatusCode::NOT_FOUND);
     let project = format!("{PROJECTS}/{project}");
     let revision = data(&get(&second, &project).await, "revision").to_owned();
     ask(&second, "DELETE", &project, &revision, Value::Null).await;
-    second.disable().await.expect("encryption stops");
-    assert!(!first.is_encrypted().await.expect("answer"));
-    assert_eq!(answers(&client, &content).await, before);
-    assert_eq!(code(first.sync().await), "ACCOUNT_NOT_ENCRYPTED");
+    first
+        .sync()
+        .await
+        .expect("the first device follows the deletion");
+    assert_eq!(
+        shown(&first, &content.paths).await,
+        shown(&second, &content.paths).await
+    );
+    assert_eq!(tables_with(&pool, SECRET).await, Vec::<String>::new());
 }
 
 #[sqlx::test(migrations = false)]
@@ -468,34 +474,17 @@ async fn the_assistant_gets_only_what_the_device_sends(pool: DbPool) {
     assert_eq!(excluded.code(), Some("PROJECT_ASSISTANT_EXCLUDED"));
 }
 
-/// Turns encryption on over a connection that gets one request further each time.
-async fn start_interrupted(
-    line: &Line,
-    session: &Value,
-    keys: &Keys,
-    slots: &[Slot],
-) -> Engine<Line> {
-    for limit in 0.. {
+/// Creates or opens the default vault through a connection that gets one request further each time.
+async fn start_interrupted(line: &Line, session: &Value) -> Engine<Line> {
+    for limit in 0..100 {
         line.left.set(Some(limit));
-        let me = me(session);
-        let opened = match Engine::open(line.clone(), me.clone(), keys.clone(), None).await {
-            Err(fault) if fault.code() == "ENCRYPTION_OFF" => {
-                Engine::start(line.clone(), me, keys.clone(), slots.to_vec()).await
-            }
-            other => other,
-        };
-        let Ok(engine) = opened else { continue };
-        let is_on = match engine.is_encrypted().await {
-            Ok(false) => engine.enable().await.is_ok(),
-            other => other.is_ok(),
-        };
-        if is_on {
-            assert!(limit > 5, "{limit}");
+        if let Ok(engine) = Engine::connect(line.clone(), me(session), None, None).await {
+            assert!(limit > 0);
             line.left.set(None);
             return engine;
         }
     }
-    unreachable!("some limit is enough")
+    panic!("the default vault failed to open after the connection recovered");
 }
 
 /// Replaces the key in the same way. Whatever the vault says then is the key of every record.
@@ -535,37 +524,25 @@ async fn replace_interrupted(
 async fn interrupted(pool: DbPool, is_answer_lost: bool) {
     let (_folder, files) = storage(&pool).await;
     let (router, session, _) = sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
-    let client = Client {
-        router: &router,
-        token: data(&session, "token"),
-    };
-    let content = fill(&client).await;
-    let before = answers(&client, &content).await;
     let line = line(&router, &session, is_answer_lost);
-
-    let (keys, slots) = new_vault();
-    let engine = start_interrupted(&line, &session, &keys, &slots).await;
+    let engine = start_interrupted(&line, &session).await;
+    create(&engine, PROJECTS, json!({"title":"Rhubarb bed"})).await;
     assert_eq!(tables_with(&pool, SECRET).await, Vec::<String>::new());
+    let keys = engine.keys().await;
     let engine = replace_interrupted(&pool, &line, &session, engine, keys).await;
-    for limit in 0.. {
-        line.left.set(Some(limit));
-        let Err(fault) = engine.disable().await else {
-            break;
-        };
-        assert!(limit < 100, "{fault:?}");
-    }
-    assert_eq!(answers(&client, &content).await, before);
+    assert_eq!(titles(&engine, PROJECTS).await, ["Rhubarb bed"]);
+    assert_eq!(tables_with(&pool, SECRET).await, Vec::<String>::new());
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn conversions_survive_requests_that_never_arrive(pool: DbPool) {
+async fn vault_creation_and_renewal_survive_requests_that_never_arrive(pool: DbPool) {
     interrupted(pool, false).await;
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn conversions_survive_answers_that_never_arrive(pool: DbPool) {
+async fn vault_creation_and_renewal_survive_answers_that_never_arrive(pool: DbPool) {
     interrupted(pool, true).await;
 }
 
@@ -618,7 +595,7 @@ async fn edits_survive_conflicts_and_a_broken_connection(pool: DbPool) {
     first.sync().await.expect("sync");
     assert_eq!(titles(&first, PROJECTS).await.len(), 4);
     let opened = Engine::open(line.clone(), me(&user), keys, None).await;
-    assert_eq!(code(opened), "ENCRYPTION_FAILED");
+    assert_eq!(code(opened), "ENCRYPTION_LOCKED");
 
     // A record that the server puts in the place of another one does not open, and nothing that
     // would lose it goes on.
@@ -637,7 +614,19 @@ async fn edits_survive_conflicts_and_a_broken_connection(pool: DbPool) {
     assert_eq!(titles(&third, PROJECTS).await.len(), 3);
     let problems = third.problems().await;
     assert_eq!((problems[0].code, problems[0].count), ("UNREADABLE", 1));
-    assert_eq!(code(third.disable().await), "RECORDS_UNREADABLE");
+    let archive = third
+        .back_up(
+            &milestones_client::BackupChoice {
+                projects: None,
+                include_attachments: true,
+            },
+            None,
+        )
+        .await
+        .expect("partial backup");
+    let preview = third.preview_backup(archive, None).await.expect("preview");
+    assert!(preview.omissions.is_some());
+    assert!(preview.replacement_token.is_none());
 }
 
 #[sqlx::test(migrations = false)]
@@ -933,13 +922,14 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     let listed = get(&owner, &list).await;
     assert_eq!(listed["total"], 2);
 
-    owner.disable().await.expect("encryption stops");
-    member.disable().await.expect("encryption stops");
-    let client = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
-    assert_eq!(client.get(&tasks).await.body["total"], 2);
+    let reopened = Engine::connect(line(&router, &user, false), me(&user), None, None)
+        .await
+        .expect("default vault reopens");
+    assert_eq!(titles(&reopened, &tasks).await, ["Dig", "Water"]);
+    assert_eq!(
+        reopened.download(&file).await.expect("file").bytes,
+        b"North"
+    );
 }
 
 /// The server lets an editor write to the space, and cannot see what is in it. The owner's device
@@ -959,7 +949,6 @@ async fn an_editor_cannot_replace_what_was_not_shared(pool: DbPool) {
     ask(&owner, "POST", &shared_tasks, "1", json!({"title":"Dig"})).await;
 
     let mut editor = Device::new(&router, &root).await;
-    editor.turn_on().await;
     let them = me(&root).id;
     let key = owner.key_of(them).await.expect("key").expect("key");
     owner

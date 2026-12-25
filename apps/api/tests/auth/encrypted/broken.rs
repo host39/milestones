@@ -84,13 +84,13 @@ fn mutations(value: &Value) -> Vec<Value> {
 async fn thousands_of_broken_records_do_not_keep_the_app_from_opening(pool: DbPool) {
     let (_folder, files) = storage(&pool).await;
     let (router, user, root) = sessions_with_storage(pool, Some((files, 1 << 20))).await;
-    let client = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
-    let content = fill(&client).await;
-    let shared = &content.paths[7];
     let (owner, keys) = start(&line(&router, &user, false), &user).await;
+    let content = fill(&DeviceFixture {
+        device: &owner,
+        session: &user,
+    })
+    .await;
+    let shared = &content.paths[7];
     let (_, private) = project(&owner, "Diary", "Secret").await;
     let mut device = Device::new(&router, &root).await;
     let (space, group) = join(&owner, &user, shared, &mut device, "editor").await;
