@@ -1,7 +1,8 @@
 use std::io::{BufRead, Write};
 
+use milestones_client::{Engine, Me};
 use rsauth::vault::{Header, Keys, Secret, SlotKind, VaultError};
-use serde_json::{Value, json};
+use serde_json::Value;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -29,7 +30,6 @@ ACCESS is read-only access to every project, unless you add
   --project ID       only this project. Repeat it for more
 
 Only after you checked that it is true:
-  login --encryption-off     You turned encryption off yourself
   login --server-restored    The administrator restored a backup. Also for unlock
 
 Add --profile NAME to any command to use more than one account.
@@ -43,7 +43,6 @@ struct Options {
     server: Option<String>,
     username: Option<String>,
     recovery: bool,
-    encryption_off: bool,
     server_restored: bool,
     access: Access,
 }
@@ -64,7 +63,6 @@ impl Options {
                 "--server" => options.server = Some(value()?),
                 "--username" => options.username = Some(value()?),
                 "--recovery" => options.recovery = true,
-                "--encryption-off" => options.encryption_off = true,
                 "--server-restored" => options.server_restored = true,
                 "--write" => access.write = true,
                 "--destructive" => {
@@ -196,7 +194,6 @@ impl<T: Terminal> Commands<T> {
 
         // Another account in this place would make this computer forget what it knows.
         if let Some(known) = &known
-            && known.encrypted
             && !known.is_for(http.base(), &username)
         {
             return Err(Error::refused(
@@ -206,148 +203,26 @@ impl<T: Terminal> Commands<T> {
         let mut profile = Profile {
             server: http.base().to_owned(),
             username,
-            encrypted: known.as_ref().is_some_and(|known| known.encrypted),
             seen: known.as_ref().and_then(|known| known.seen.clone()),
             account: Some(signed.account.clone()),
-            token: None,
-            access_token_id: None,
-            retire_access_tokens: Vec::new(),
+            token: Some(signed.token.to_string()),
             keys: None,
             access: options.access.clone(),
         };
-        let (_, state) = http.json("GET", "/api/v1/sealed", &Value::Null).await?;
-        let is_encrypted = state["data"]["encrypted"].as_bool().ok_or(Error::Answer)?;
-        if is_encrypted {
-            profile.encrypted = true;
-            profile.token = Some(signed.token.to_string());
-            // From here on this computer knows that the account is encrypted, also when it is not
-            // unlocked.
-            let keep_previous = known
-                .as_ref()
-                .is_some_and(|known| known.token.is_some() && known.keys.is_some());
-            if !keep_previous {
-                self.location.save(&profile)?;
-            }
-            let opened = self
-                .open_vault(&http, &mut profile, Some(&signed), &options)
-                .await;
-            if keep_previous && opened.is_err() {
-                self.end_login_session(&http).await;
-            }
-            opened?;
-        } else {
-            if profile.encrypted {
-                if !options.encryption_off {
-                    return Err(Error::NotEncrypted);
-                }
-                let typed = self.terminal.ask(
-                    "The server will be able to read this account. Type OFF if you turned encryption off yourself",
-                )?;
-                if typed != "OFF" {
-                    return Err(Error::refused("Nothing changed."));
-                }
-                profile.encrypted = false;
-                profile.seen = None;
-            }
-            let connected = self
-                .connect_plain(&http, &mut profile, known.as_ref())
-                .await;
-            self.end_login_session(&http).await;
-            connected?;
+        let keep_previous = known.as_ref().is_some_and(|known| known.token.is_some());
+        if !keep_previous {
+            self.location.save(&profile)?;
         }
+        let opened = self.open_vault(&mut profile, Some(&signed), &options).await;
+        if keep_previous && opened.is_err() {
+            self.end_login_session(&http).await;
+        }
+        opened?;
         self.terminal
             .say("Signed in. Add this to your AI client:\n");
         let config = self.config();
         self.terminal.say(&config);
         Ok(())
-    }
-
-    /// The server runs the tools and enforces the access, so all that is needed is a token.
-    async fn connect_plain(
-        &mut self,
-        http: &Http,
-        profile: &mut Profile,
-        known: Option<&Profile>,
-    ) -> Result<()> {
-        let access = &profile.access;
-        let request = json!({
-            "name": "Local AI apps (MCP)",
-            "write": access.write,
-            "allowDestructive": access.destructive,
-            "projectIds": access.projects,
-        });
-        let (_, issued) = http
-            .json("POST", "/api/v1/mcp/connections", &request)
-            .await?;
-        let id = issued["data"]["accessToken"]["id"]
-            .as_str()
-            .and_then(|id| Uuid::try_parse(id).ok())
-            .ok_or(Error::Answer)?;
-        profile.token = issued["data"]["token"].as_str().map(str::to_owned);
-        profile.access_token_id = Some(id);
-        let previous = known.filter(|known| {
-            known.server == profile.server
-                && !known.encrypted
-                && known.account.as_ref().map(|account| account.id)
-                    == profile.account.as_ref().map(|account| account.id)
-        });
-        if let Some(previous) = previous {
-            profile.retire_access_tokens = previous.retire_access_tokens.clone();
-            profile
-                .retire_access_tokens
-                .extend(previous.access_token_id);
-        }
-        let save = self.location.load().and_then(|current| {
-            if profile.token.is_none() {
-                return Err(Error::Answer);
-            }
-            if current.as_ref() != known {
-                return Err(Error::refused(
-                    "This profile changed during login. Start again.",
-                ));
-            }
-            self.location.save(profile)
-        });
-        if let Err(error) = save {
-            if let Err(cleanup) = http.disconnect(id).await {
-                tracing::warn!(error = %cleanup, "mcp.login.replacement_cleanup.failed");
-            }
-            return Err(error);
-        }
-        if previous.is_some_and(|known| known.token.is_some() && known.access_token_id.is_none()) {
-            self.terminal.say("This profile did not record its previous token ID. Use the server’s RSAuth token list to find and revoke it.");
-        }
-        self.retire_previous(http, profile).await;
-        Ok(())
-    }
-
-    async fn retire_previous(&mut self, http: &Http, profile: &mut Profile) {
-        if profile.retire_access_tokens.is_empty() {
-            return;
-        }
-        let mut pending = Vec::new();
-        for id in profile.retire_access_tokens.iter().copied() {
-            if let Err(error) = http.disconnect(id).await {
-                tracing::warn!(%error, "mcp.login.previous_token_revoke.failed");
-                pending.push(id);
-            }
-        }
-        if !pending.is_empty() {
-            self.terminal
-                .say("Couldn’t remove an earlier connection. The next sign-in will retry.");
-        }
-        if pending != profile.retire_access_tokens {
-            let mut updated = profile.clone();
-            updated.retire_access_tokens = pending;
-            if let Err(error) = self.location.load().and_then(|current| {
-                if current.as_ref() == Some(&*profile) {
-                    self.location.save(&updated)?;
-                }
-                Ok(())
-            }) {
-                tracing::warn!(%error, "mcp.login.previous_token_save.failed");
-            }
-        }
     }
 
     async fn end_login_session(&mut self, http: &Http) {
@@ -359,32 +234,61 @@ impl<T: Terminal> Commands<T> {
 
     async fn unlock(&mut self, options: Options) -> Result<()> {
         let mut profile = self.profile()?;
-        if !profile.encrypted {
-            return Err(Error::refused("This account is not encrypted."));
-        }
-        let token = profile.token.clone().ok_or(Error::SignedOut)?;
-        let http = Http::new(&profile.server, Some(&token))?;
-        self.open_vault(&http, &mut profile, None, &options).await?;
+        self.open_vault(&mut profile, None, &options).await?;
         self.terminal.say("Unlocked.");
         Ok(())
     }
 
     async fn open_vault(
         &mut self,
-        http: &Http,
         profile: &mut Profile,
         signed: Option<&SignedIn>,
         options: &Options,
     ) -> Result<()> {
-        let header = signin::vault(http).await?;
-        if options.server_restored {
-            return Err(Error::refused(
-                "Use the app to review this server’s restored vault.",
-            ));
-        }
-        let epoch = profile.seen.as_ref().and_then(|seen| seen.memory.seen());
-        let keys = self.keys(&header, epoch, signed, options.recovery)?;
-        profile.keys = Some(keys.export().to_string());
+        let token = profile.token.as_deref().ok_or(Error::SignedOut)?;
+        let account = profile.account.as_ref().ok_or(Error::SignedOut)?;
+        let me = Me {
+            id: account.id,
+            name: account.name.clone(),
+            username: profile.username.clone(),
+        };
+        let http = || {
+            Http::new(&profile.server, Some(token))?.observing(
+                self.location
+                    .vault_memory(&profile.server, &profile.username),
+            )
+        };
+        let (server, seen) = http()?;
+        let engine = if options.server_restored {
+            let reviewed = signin::vault(&server).await?;
+            let previous = seen.ok_or(Error::Older)?;
+            if self
+                .terminal
+                .ask("Type RESTORED after the administrator confirms the backup was restored")?
+                != "RESTORED"
+            {
+                return Err(Error::refused("The vault is still locked."));
+            }
+            let keys = self.keys(&reviewed, None, signed, options.recovery)?;
+            Engine::review_private_restore(server, me, keys, previous, &reviewed).await
+        } else {
+            match Engine::connect(server, me.clone(), profile.unlocked().ok(), seen).await {
+                Err(fault) if fault.code() == "ENCRYPTION_LOCKED" => {
+                    let (server, seen) = http()?;
+                    let header = signin::vault(&server).await?;
+                    let epoch = seen.as_ref().and_then(|seen| seen.memory.seen());
+                    let keys = self.keys(&header, epoch, signed, options.recovery)?;
+                    Engine::open(server, me, keys, seen).await
+                }
+                result => result,
+            }
+        };
+        let engine = match engine {
+            Ok(engine) => engine,
+            Err(fault) => return Err(crate::device::refused(fault).await),
+        };
+        profile.keys = Some(engine.keys().await.export().to_string());
+        profile.seen = Some(engine.seen().await);
         self.location.save(profile)
     }
 
@@ -424,11 +328,6 @@ impl<T: Terminal> Commands<T> {
 
     async fn access(&mut self, access: Access) -> Result<()> {
         let mut profile = self.profile()?;
-        if !profile.encrypted {
-            return Err(Error::refused(
-                "Run `milestones-mcp login` to create a connection with the new limits. Disconnect the previous one in Milestones under Settings and Connected AI Apps.",
-            ));
-        }
         profile.access = access;
         self.location.save(&profile)?;
         self.terminal.say(&describe(&profile.access));
@@ -449,43 +348,28 @@ impl<T: Terminal> Commands<T> {
         let token = profile.token.take().ok_or(Error::SignedOut)?;
         profile.keys = None;
         profile.account = None;
-        profile.access_token_id = None;
-        profile.retire_access_tokens.clear();
         self.location.save(&profile)?;
-        if profile.encrypted {
-            let http = Http::new(&profile.server, Some(&token))?;
-            match http.json("POST", "/api/auth/logout", &Value::Null).await {
-                Ok(_) | Err(Error::Expired) => {}
-                Err(error) => {
-                    let text = format!(
-                        "Signed out here. The server did not end the session: {error} End it in the settings of Milestones."
-                    );
-                    self.terminal.say(&text);
-                    return Ok(());
-                }
-            }
-            self.terminal.say("Signed out.");
-        } else {
-            self.terminal.say(
-                "Signed out here. Also select Disconnect in Milestones, under Settings and Connected AI Apps.",
-            );
+        let http = Http::new(&profile.server, Some(&token))?;
+        match http.json("POST", "/api/auth/logout", &Value::Null).await {
+            Ok(_) | Err(Error::Expired) => self.terminal.say("Signed out."),
+            Err(error) => self.terminal.say(&format!(
+                "Signed out here. End the session in Milestones settings if needed. {error}"
+            )),
         }
+
         Ok(())
     }
 
     async fn status(&mut self) -> Result<()> {
         let profile = self.profile()?;
-        let state = match (&profile.token, profile.encrypted, &profile.keys) {
-            (None, ..) => "signed out",
-            (_, false, _) => "signed in, not encrypted",
-            (_, true, None) => "signed in, encrypted, locked",
-            (_, true, Some(_)) => "signed in, encrypted, unlocked",
+        let state = match (&profile.token, &profile.keys) {
+            (None, _) => "signed out",
+            (_, None) => "signed in, locked",
+            (_, Some(_)) => "signed in, unlocked",
         };
         let text = format!("{} on {}: {state}", profile.username, profile.server);
         self.terminal.say(&text);
-        if profile.encrypted {
-            self.terminal.say(&describe(&profile.access));
-        }
+        self.terminal.say(&describe(&profile.access));
         Ok(())
     }
 

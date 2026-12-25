@@ -38,6 +38,10 @@ async fn forward_sign_in_is_browser_only_and_binds_setup_to_the_cookie_account()
     let router = browser_with(
         unreachable(),
         AuthConfig::builder()
+            .encryption(
+                rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                    .expect("test encryption key"),
+            )
             .public_url(crate::SERVER)
             .methods(vec![AuthMethod::Forward])
             .forward(config)

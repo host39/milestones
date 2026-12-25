@@ -324,14 +324,6 @@ impl Toolbox<'_> {
         Ok(listing(items, page, found.total))
     }
 
-    pub(crate) async fn get_backup(&self, _: args::Empty) -> CallResult {
-        let Some(backups) = &self.services.backups else {
-            return Err(unavailable("Backup storage").into());
-        };
-        let backup = backups.current(self.owner, &self.grant.projects).await?;
-        Ok(json!({"backup": backup}))
-    }
-
     pub(crate) async fn comments(&self, task: Uuid) -> Result<CommentScope, CallError> {
         let (scope, _) = self.task(task).await?;
         Ok(CommentScope {

@@ -47,13 +47,11 @@ pub use crate::repositories::fields::PgFieldRepository;
 pub use crate::repositories::goals::PgGoalRepository;
 pub use crate::repositories::jobs::{JobClaim, JobStatus, PgJobRepository};
 pub use crate::repositories::labels::PgLabelRepository;
-pub use crate::repositories::mcp::PgMcpRepository;
+pub use crate::repositories::mcp::{MCP_UNDO_FIELD, PgMcpRepository};
 pub use crate::repositories::notifications::PgNotificationRepository;
 pub use crate::repositories::owner::{WriteSession, lock_credentials, with_write_session};
 pub use crate::repositories::projects::PgProjectRepository;
-pub use crate::repositories::sealed::{
-    Conversion, PgConversionRepository, PgSealedRepository, SealedInput, Tables,
-};
+pub use crate::repositories::sealed::{PgSealedRepository, PgVaultCleanup};
 pub use crate::repositories::search::PgSearchRepository;
 pub use crate::repositories::sharing::PgShareRepository;
 pub use crate::repositories::status_updates::PgStatusUpdateRepository;
