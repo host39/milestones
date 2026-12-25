@@ -148,8 +148,7 @@ pub trait ShareRepository: Send + Sync {
     /// Everything of others that the account can open: goals, their projects, and projects.
     async fn shared(&self, account: Uuid) -> DomainResult<Vec<SharedItem>>;
 
-    /// The other accounts, open invitations included, oldest first. Those a project gets from its
-    /// goal come first, unless the project's own invitation gives them more.
+    /// Direct grants and invitations, and each accepted grant through the project's goal.
     async fn members(&self, owner: Uuid, target: Shared) -> DomainResult<Vec<Member>>;
 
     /// Stores an open invitation. `false` when the account is a member already or the target is
@@ -224,7 +223,7 @@ impl SharingService {
         self.shares.shared(account).await
     }
 
-    /// Everyone, the owner first. Only the owner sees open invitations.
+    /// Owners manage each grant and invitation. Other people see one effective role per account.
     pub async fn members(&self, caller: Uuid, target: Shared) -> DomainResult<Vec<Member>> {
         let access = self.access(caller, target, Role::Viewer).await?;
         let mut members = vec![Member {
@@ -233,13 +232,26 @@ impl SharingService {
             invited_as: None,
             inherited: false,
         }];
-        members.extend(
-            self.shares
-                .members(access.owner, target)
-                .await?
-                .into_iter()
-                .filter(|member| access.role == Role::Owner || member.invited_as.is_none()),
-        );
+        let grants = self.shares.members(access.owner, target).await?;
+        if access.role == Role::Owner {
+            members.extend(grants);
+            return Ok(members);
+        }
+        for grant in grants
+            .into_iter()
+            .filter(|grant| grant.invited_as.is_none())
+        {
+            if let Some(person) = members
+                .iter_mut()
+                .find(|person| person.account == grant.account)
+            {
+                if grant.role > person.role || (grant.role == person.role && !grant.inherited) {
+                    *person = grant;
+                }
+            } else {
+                members.push(grant);
+            }
+        }
         Ok(members)
     }
 

@@ -114,22 +114,60 @@ test("the owner invites, changes and removes people", async ({ page }) => {
   await expect(rows).toHaveCount(1);
 });
 
+const goal: GoalDto = {
+  id: "01994860-38b2-7123-8316-78234be12298",
+  title: "Garden",
+  description: "",
+  icon: "",
+  color: null,
+  order: 0,
+  revision: "1",
+  createdAt: project.createdAt,
+  updatedAt: project.updatedAt,
+};
+test("the owner removes inherited and direct project access separately", async ({ page }) => {
+  await setup(page, "table");
+  await page.route("**/web/api/v1/goals?*", (route) => route.fulfill(list([goal])));
+  await page.route("**/web/api/v1/projects?*", (route) => {
+    const archived = new URL(route.request().url()).searchParams.get("archived") === "true";
+    return route.fulfill(list(archived ? [] : [{ ...project, goalId: goal.id }]));
+  });
+  let members = [
+    member(casey, "Casey Chen", "owner"),
+    member(robin, "Robin Diaz", "viewer"),
+    member(robin, "Robin Diaz", "editor", { inherited: true }),
+  ];
+  await page.route(`${projectPath}/members`, (route) => route.fulfill(list(members)));
+  await page.route(`/web/api/v1/goals/${goal.id}/members/${robin}`, (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    members = members.filter((person) => !person.inherited);
+    return route.fulfill({ status: 204 });
+  });
+  await page.route(`${projectPath}/members/${robin}`, (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    members = members.filter((person) => person.id !== robin || person.inherited);
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto(table);
+  await page.getByRole("button", { name: "Share", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Share Lisbon" });
+  const rows = dialog.getByRole("list", { name: "People" }).getByRole("listitem");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.filter({ hasText: "Through the Goal" })).toContainText("Can Edit");
+  await dialog.getByRole("button", { name: "Remove Robin Diaz from Goal Garden" }).click();
+  await expect(dialog.getByText(/every project in it/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Remove from Goal", exact: true }).click();
+  await expect(rows).toHaveCount(2);
+  await expect(dialog.getByLabel("What Robin Diaz can do")).toHaveValue("viewer");
+  await dialog.getByRole("button", { name: "Remove Robin Diaz", exact: true }).click();
+  await expect(rows).toHaveCount(1);
+});
+
 test("an invitation is joined or declined on Home", async ({ page }) => {
   const open: InvitationDto[] = [
     { id: robin, kind: "goal", title: "Garden", owner: "Robin Diaz", role: "editor" },
     { id: companion.id, kind: "project", title: "Attic", owner: "Robin Diaz", role: "viewer" },
   ];
-  const goal: GoalDto = {
-    id: "01994860-38b2-7123-8316-78234be12298",
-    title: "Garden",
-    description: "",
-    icon: "",
-    color: null,
-    order: 0,
-    revision: "1",
-    createdAt: project.createdAt,
-    updatedAt: project.updatedAt,
-  };
   const data: SharedDto = { goals: [], projects: [] };
   await setup(page);
   await page.route("**/web/api/v1/planning/open-tasks?*", (route) =>

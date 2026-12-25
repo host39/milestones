@@ -14,7 +14,8 @@ pub fn router() -> OpenApiRouter<Planning> {
 
 /// Read the signed-in owner's planning cursor before loading data.
 /// Refetch when it changes and discard the cursor when switching accounts.
-/// Several record changes can belong to a single edit.
+/// Several record changes can belong to a single edit. Shared owners' private edits
+/// can move this cursor too, revealing activity without identifying the record.
 #[utoipa::path(
     get, path = "/api/v1/changes", tag = "changes",
     operation_id = "getChanges",

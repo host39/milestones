@@ -108,9 +108,14 @@ impl PgProjectRepository {
             &mut query,
             filter.clauses(),
             |query, predicate| match predicate {
-                ProjectPredicate::Goal(test) => {
-                    association(query, sql::GOAL_LOOKUP, "g.title", test)
-                }
+                ProjectPredicate::Goal(test) => association(
+                    query,
+                    |query| {
+                        query.push(sql::GOAL_LOOKUP);
+                    },
+                    "g.title",
+                    test,
+                ),
                 ProjectPredicate::Status(value) => {
                     query.push("p.status = ").push_bind(status(*value));
                 }

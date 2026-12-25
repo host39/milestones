@@ -48,20 +48,14 @@ const SHARED: &str = concat!(
     ") projects"
 );
 
-// A project also lists the people of its goal, once each and with their highest role.
-const MEMBERS: &str = concat!(
-    "SELECT account_id, role, invited_as, inherited FROM (
-       SELECT DISTINCT ON (m.account_id, m.accepted_at IS NULL)
-         m.account_id, m.role, m.created_at, m.record_id <> $2 AS inherited,
-         CASE WHEN m.accepted_at IS NULL THEN m.invited_as END AS invited_as
-       FROM members m
-       WHERE m.owner_id = $1 AND (m.record_id = $2 OR (m.accepted_at IS NOT NULL
-         AND m.record_id = (SELECT p.goal_id FROM projects p WHERE p.owner_id = $1 AND p.id = $2)))
-       ORDER BY m.account_id, m.accepted_at IS NULL, ",
-    highest_first!(),
-    ", m.record_id <> $2
-     ) people ORDER BY created_at, account_id"
-);
+// The owner can change a direct grant independently of the role inherited from the goal.
+const MEMBERS: &str = "SELECT m.account_id, m.role,
+       CASE WHEN m.accepted_at IS NULL THEN m.invited_as END AS invited_as,
+       m.record_id <> $2 AS inherited
+     FROM members m
+     WHERE m.owner_id = $1 AND (m.record_id = $2 OR (m.accepted_at IS NOT NULL
+       AND m.record_id = (SELECT p.goal_id FROM projects p WHERE p.owner_id = $1 AND p.id = $2)))
+     ORDER BY m.created_at, m.account_id, inherited";
 
 // A concurrent tombstone must see this grant or finish first and exclude the invitation.
 // FOR KEY SHARE would allow the non-key update of deleted_at.

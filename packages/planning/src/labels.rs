@@ -116,7 +116,7 @@ async fn list(
     security(("bearerAuth" = [])),
     params(("projectId" = String, Path, format = "uuid"), Page),
     responses(
-        (status = 200, description = "Shared and project labels ordered by ID", body = ListResponse<LabelDto>),
+        (status = 200, description = "Shared and project labels ordered by ID. Viewers see only labels in use in this project.", body = ListResponse<LabelDto>),
         (status = 400, description = "Invalid ID or pagination", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse, headers(("WWW-Authenticate" = String))),
         (status = 403, description = "Account pending approval", body = ErrorResponse),
@@ -134,7 +134,7 @@ async fn available(
         query.map_err(|_| DomainError::validation("Use unsigned limit and offset parameters."))?;
     let page = state
         .labels
-        .available(access.owner, id, page.options()?)
+        .available(access.owner, id, access.role, page.options()?)
         .await?;
     Ok(response(page))
 }

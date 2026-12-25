@@ -1,7 +1,7 @@
 use jiff::tz::Offset;
 use milestones_core::{
     CommentScope, DomainError, FieldType, GoalFilter, PaginationOptions, ProjectFilter,
-    ProjectScope, SearchTarget, TaskFilter, ViewFilter, WorkParent,
+    ProjectScope, Role, SearchTarget, TaskFilter, ViewFilter, WorkParent,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -244,7 +244,9 @@ impl Toolbox<'_> {
         self.reach(input.project_id)?;
         let page = page(input.limit, input.offset)?;
         let labels = &self.services.labels;
-        let found = labels.available(self.owner, input.project_id, page).await?;
+        let found = labels
+            .available(self.owner, input.project_id, Role::Owner, page)
+            .await?;
         let items = found.items.iter().map(record::label).collect();
         Ok(listing(items, page, found.total))
     }

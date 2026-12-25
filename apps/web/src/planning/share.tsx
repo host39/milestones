@@ -1,9 +1,9 @@
-import type { MemberDto, RoleDto } from "@milestones/contracts";
+import type { GoalDto, MemberDto, RoleDto } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import {
   changeRole,
   inviteMember,
-  listMembers,
+  listMemberships,
   removeMember,
   type SharedItem,
 } from "@web/api/sharing";
@@ -19,6 +19,7 @@ import { type FormEvent, useCallback, useState } from "react";
 type MemberRole = Exclude<RoleDto, "owner">;
 type Props = {
   item: SharedItem;
+  parentGoal?: Pick<GoalDto, "id" | "title">;
   role: RoleDto;
   owner: string;
   access: PlanningWriteAccess;
@@ -63,10 +64,10 @@ function explain(error: unknown) {
   if (error instanceof ApiError && [400, 422].includes(error.status)) return error.message;
 }
 
-function People({ item, role, owner, access, expire, left }: Props) {
+function People({ item, parentGoal, role, owner, access, expire, left }: Props) {
   const { kind, id } = item;
   const read = useCallback(
-    (signal: AbortSignal) => listMembers({ kind, id }, { owner, signal }),
+    (signal: AbortSignal) => listMemberships({ kind, id }, { owner, signal }),
     [kind, id, owner]
   );
   const { data, busy, error, change, retry } = useSection(read, expire, explain);
@@ -100,7 +101,7 @@ function People({ item, role, owner, access, expire, left }: Props) {
       {keys.pending && <KeyPrompt key={keys.pending.check.code} {...keys.pending} busy={busy} />}
       <ul className="people-list" aria-label="People">
         {data.map((member) => (
-          <li key={member.id}>
+          <li key={`${member.id}-${member.inherited ? "goal" : "direct"}`}>
             <span>
               <strong dir="auto">{member.name}</strong>
               {memberNote(member) && <small>{memberNote(member)}</small>}
@@ -131,7 +132,22 @@ function People({ item, role, owner, access, expire, left }: Props) {
                 </button>
               </>
             ) : (
-              <small>{roleNames[member.role]}</small>
+              <>
+                <small>{roleNames[member.role]}</small>
+                {owns && member.inherited && parentGoal && (
+                  <RemoveFromGoal
+                    key={parentGoal.id}
+                    name={member.name}
+                    goal={parentGoal.title}
+                    busy={busy}
+                    remove={() =>
+                      change((signal) =>
+                        removeMember({ kind: "goal", ...parentGoal }, member.id, { owner, signal })
+                      )
+                    }
+                  />
+                )}
+              </>
             )}
           </li>
         ))}
@@ -160,6 +176,46 @@ function People({ item, role, owner, access, expire, left }: Props) {
           Leave {kind === "goal" ? "Goal" : "Project"}
         </button>
       )}
+    </div>
+  );
+}
+
+function RemoveFromGoal({
+  name,
+  goal,
+  busy,
+  remove,
+}: {
+  name: string;
+  goal: string;
+  busy: boolean;
+  remove: () => Promise<boolean>;
+}) {
+  const [confirm, setConfirm] = useState(false);
+  if (!confirm)
+    return (
+      <button
+        type="button"
+        className="icon-button"
+        aria-label={`Remove ${name} from Goal ${goal}`}
+        title="Remove from Goal"
+        disabled={busy}
+        onClick={() => setConfirm(true)}
+      >
+        <UserMinus size={16} aria-hidden />
+      </button>
+    );
+  return (
+    <div className="dialog-form">
+      <p>
+        Remove {name} from {goal} and every project in it? Direct project access stays.
+      </p>
+      <button type="button" className="danger" disabled={busy} onClick={() => void remove()}>
+        Remove from Goal
+      </button>
+      <button type="button" className="control" disabled={busy} onClick={() => setConfirm(false)}>
+        Cancel
+      </button>
     </div>
   );
 }

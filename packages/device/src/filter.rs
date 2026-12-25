@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use jiff::civil::Date;
 use milestones_core::{
     AssigneeTest, DomainError, DomainResult, FieldType, FieldValue, FilterClause, Iteration,
-    TaskComparison, TaskDateField, TaskDateTest, TaskFilter, TaskFilterPredicate, TaskIteration,
-    TaskNameTest,
+    Shared, TaskComparison, TaskDateField, TaskDateTest, TaskFilter, TaskFilterPredicate,
+    TaskIteration, TaskNameTest,
 };
 use uuid::Uuid;
 
@@ -112,6 +112,11 @@ impl Data {
             goal: self
                 .live_project(owner, project)
                 .and_then(|row| row.header.goal_id())
+                .filter(|&id| {
+                    filter
+                        .reader()
+                        .is_none_or(|reader| self.access(reader, Shared::Goal(id)).is_some())
+                })
                 .and_then(|id| self.live_goal(owner, id))
                 .map(|goal| goal.title()),
             labels,

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 use milestones_core::{
     DomainError, DomainResult, Edit, Label, LabelAssignment, LabelRepository, LabelScope,
@@ -29,15 +31,28 @@ impl Data {
         &self,
         owner: Uuid,
         scopes: &[LabelScope],
+        used_in: Option<Uuid>,
         options: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Label>> {
         for &scope in scopes {
             self.require_label_scope(owner, scope)?;
         }
+        let used = used_in.map(|project| {
+            self.assignments
+                .values()
+                .filter(|row| {
+                    row.scope().parent.project_id() == project
+                        && is_live(row.record(), owner)
+                        && self.live_work(owner, row.scope()).is_some()
+                })
+                .map(LabelAssignment::label_id)
+                .collect::<HashSet<_>>()
+        });
         let labels = self
             .labels
             .values()
             .filter(|label| is_live(label.record(), owner) && scopes.contains(&label.scope()))
+            .filter(|label| used.as_ref().is_none_or(|ids| ids.contains(&label.id())))
             .collect();
         Ok(page(labels, options, Label::clone))
     }
@@ -79,17 +94,18 @@ impl LabelRepository for Store {
         scope: LabelScope,
         options: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Label>> {
-        self.read(|data| data.label_page(owner, &[scope], options))
+        self.read(|data| data.label_page(owner, &[scope], None, options))
     }
 
     async fn available(
         &self,
         owner: Uuid,
         project_id: Uuid,
+        used_only: bool,
         options: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Label>> {
         let scopes = [LabelScope::Project(project_id), LabelScope::Shared];
-        self.read(|data| data.label_page(owner, &scopes, options))
+        self.read(|data| data.label_page(owner, &scopes, used_only.then_some(project_id), options))
     }
 
     async fn save(&self, edit: Edit, label: &Label) -> DomainResult<()> {

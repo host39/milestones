@@ -546,6 +546,7 @@ function Page({
         {item && (
           <ShareAction
             item={{ kind: project ? "project" : "goal", id: item.id, title: item.title }}
+            parentGoal={project ? goal : undefined}
             role={role}
             owner={account.id}
             access={writeAccess}

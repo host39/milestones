@@ -13,14 +13,14 @@ pub(super) fn comparison(value: TaskComparison) -> &'static str {
 
 pub(super) fn association(
     query: &mut QueryBuilder<Postgres>,
-    lookup: &'static str,
+    lookup: impl FnOnce(&mut QueryBuilder<Postgres>),
     column: &'static str,
     test: &TaskNameTest,
 ) {
     if matches!(test, TaskNameTest::Present(false)) {
         query.push("NOT ");
     }
-    query.push(lookup);
+    lookup(query);
     if let TaskNameTest::Any(values) = test {
         query.push(" AND ");
         names(query, column, values);

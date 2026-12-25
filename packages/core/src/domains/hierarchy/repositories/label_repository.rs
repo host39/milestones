@@ -20,6 +20,7 @@ pub trait LabelRepository: Send + Sync {
         &self,
         owner: Uuid,
         project_id: Uuid,
+        used_only: bool,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Label>>;
     async fn save(&self, edit: Edit, label: &Label) -> DomainResult<()>;

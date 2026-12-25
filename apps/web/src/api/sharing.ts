@@ -4,6 +4,7 @@ import {
   invitationSchema,
   inviteMemberSchema,
   listResponseSchema,
+  type MemberDto,
   type MemberRoleRequest,
   memberRoleSchema,
   memberSchema,
@@ -30,8 +31,20 @@ function membersPath({ kind, id }: Pick<SharedItem, "kind" | "id">) {
   return `/v1/${kind}s/${encodeURIComponent(id)}/members`;
 }
 
-export async function listMembers(item: Pick<SharedItem, "kind" | "id">, request: Request) {
+/** Includes separate grants through a goal and project for their owner. */
+export async function listMemberships(item: Pick<SharedItem, "kind" | "id">, request: Request) {
   return (await decode(await planningResponse(membersPath(item), request), memberList)).items;
+}
+
+/** Pickers and mentions need each person who joined once. */
+export async function listMembers(item: Pick<SharedItem, "kind" | "id">, request: Request) {
+  const people = new Map<string, MemberDto>();
+  for (const member of await listMemberships(item, request)) {
+    if (!member.joined) continue;
+    const previous = people.get(member.id);
+    if (!previous || previous.role === "viewer") people.set(member.id, member);
+  }
+  return [...people.values()];
 }
 
 export async function inviteMember(item: SharedItem, input: InviteMemberRequest, request: Request) {
