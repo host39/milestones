@@ -183,6 +183,12 @@ impl<S: Server> Engine<S> {
                 "TASKS_ORPHANED",
             ));
         }
+        if self.store.has_retained_goal_attachments(self.account()) {
+            return Err(Fault::rule(
+                "Some files belong to deleted goals. Keep encryption on and preserve this account until you recover those files.",
+                "ATTACHMENTS_ORPHANED",
+            ));
+        }
         let mut records = Vec::new();
         for (kind, id) in state.own_records() {
             // The server already has its own inbox. Device-only state stays private.

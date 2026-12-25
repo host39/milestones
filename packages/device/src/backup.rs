@@ -486,11 +486,7 @@ impl<'a> Reader<'a> {
             let (goal, work) = match item.target() {
                 // The server leaves the files of goals out of a selection.
                 AttachmentTarget::Goal(id) if self.selected.is_none() => {
-                    if data.goals.get(id).is_some_and(|goal| {
-                        goal.id() == id
-                            && goal.record().owner() == self.owner
-                            && goal.record().is_deleted()
-                    }) {
+                    if data.retained_goal_attachment(self.owner, item) {
                         // Keep a file that arrived after a different device deleted
                         // its goal. The archive cannot restore it to that target.
                         self.omissions.insert((RecordKind::Attachment, item.id()));
