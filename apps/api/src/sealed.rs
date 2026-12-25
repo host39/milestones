@@ -2,16 +2,11 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Request, State};
-use axum::middleware::Next;
-use axum::response::Response;
-use milestones_core::domains::sealed::{
-    ACCOUNT_ENCRYPTED, SealedChange, SealedService, Space, SpaceScope,
-};
-use milestones_core::{DomainError, DomainResult};
+use milestones_core::DomainError;
+use milestones_core::domains::sealed::{SealedChange, SealedService, Space, SpaceScope};
 use milestones_database::DbPool;
 use milestones_database::repositories::PgSealedRepository;
-use milestones_middleware::{Caller, HttpError};
+use milestones_middleware::HttpError;
 use rsauth::{Refusal, RsAuth, SharingService, VaultService, VaultStatus, admit};
 use uuid::Uuid;
 
@@ -115,41 +110,8 @@ impl Encryption {
         self.keys.sharing.remove(group.into()).await?;
         Ok(())
     }
-
-    /// The routes and tools that work with plaintext are closed to an encrypted account.
-    pub async fn require_plaintext(&self, account: Uuid) -> DomainResult<()> {
-        if self.service.is_encrypted(account).await? {
-            return Err(DomainError::business_rule(
-                "This account is encrypted. Open it in an app that has its key.",
-                ACCOUNT_ENCRYPTED,
-            ));
-        }
-        Ok(())
-    }
 }
 
 pub(crate) fn refused(refusal: Refusal) -> HttpError {
     DomainError::business_rule(refusal.to_string(), refusal.code()).into()
-}
-
-/// These neither read nor store a record. The cursor says only that something changed, and a chat
-/// gets what the device sends with it.
-const OPEN: [&str; 5] = [
-    "/api/v1/changes",
-    "/api/v1/changes/stream",
-    "/api/v1/ai/provider",
-    "/api/v1/ai/chat",
-    "/api/v1/ai/context/chat",
-];
-
-pub(crate) async fn plaintext_only(
-    State(encryption): State<Arc<Encryption>>,
-    caller: Caller,
-    request: Request,
-    next: Next,
-) -> Result<Response, HttpError> {
-    if !OPEN.contains(&request.uri().path()) {
-        encryption.require_plaintext(caller.user_id).await?;
-    }
-    Ok(next.run(request).await)
 }

@@ -1,5 +1,7 @@
 //! Encrypted records in their spaces. What an account may do is decided in `SealedService`.
 
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
 use milestones_core::domains::sealed::{
     BackupTransfer, ObservedAccount, Sealed, SealedChange, SealedFile, SealedRecord,
@@ -597,6 +599,40 @@ impl SealedRepository for PgSealedRepository {
         let columns: Columns<'_> = changes.iter().collect();
         let ids: Vec<Uuid> = spaces.iter().map(|space| space.id).collect();
         let mut tx = self.pool.begin_session_write().await?;
+        // A start-over holds the vault before deleting its spaces. Use the same lock order and
+        // hold each current key through commit, including when a group member is removed.
+        let account_spaces: Vec<_> = spaces
+            .iter()
+            .filter(|space| space.scope == SpaceScope::Account)
+            .map(|space| space.id)
+            .collect();
+        let group_spaces: Vec<_> = spaces
+            .iter()
+            .filter(|space| space.scope != SpaceScope::Account)
+            .map(|space| space.id)
+            .collect();
+        let account_keys = sqlx::query_as::<_, (Uuid, String)>(
+            "SELECT user_id, kid FROM auth.vaults WHERE user_id = ANY($1)
+             ORDER BY user_id FOR SHARE",
+        )
+        .bind(&account_spaces)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(failed)?;
+        let group_keys = sqlx::query_as::<_, (Uuid, String)>(
+            "SELECT g.id, g.kid FROM auth.sharing_groups g JOIN auth.sharing_members m ON m.group_id=g.id
+             WHERE g.id = ANY($1) AND m.user_id=$2 AND m.accepted ORDER BY g.id FOR SHARE OF g,m",
+        ).bind(&group_spaces).bind(account).fetch_all(&mut *tx).await.map_err(failed)?;
+        let keys: BTreeMap<_, _> = account_keys.into_iter().chain(group_keys).collect();
+        if changes
+            .iter()
+            .any(|change| keys.get(&change.space) != Some(&change.content.kid))
+        {
+            return Err(DomainError::business_rule(
+                "The key or membership changed before the write. Reload the records and try again.",
+                "ENCRYPTION_KEY_REPLACED",
+            ));
+        }
         sqlx::query(LOCK_SPACES)
             .bind(&ids)
             .execute(&mut *tx)

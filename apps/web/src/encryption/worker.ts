@@ -116,6 +116,7 @@ const calls = {
         account,
         vault,
         given,
+        seen,
         reviewRestore
       );
       await session.save(await next.keys());

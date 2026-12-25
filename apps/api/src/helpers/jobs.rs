@@ -152,15 +152,13 @@ async fn clean_vaults(maintenance: &Maintenance, auth: &AuthService) -> Result<(
         auth.sharing().remove(id.into()).await?;
         cleanup.forget_group(id).await?;
     }
-    let events = auth
-        .vault()
-        .started_over(cleanup.observed_at().await?)
-        .await?;
+    let since = jiff_rsauth::Timestamp::from_microsecond(cleanup.observed_at().await?)?;
+    let events = auth.vault().started_over(since).await?;
     if let Some(last) = events.last() {
         if let Some(storage) = &maintenance.storage {
             storage.reconcile().await?;
         }
-        cleanup.observe(last.at).await?;
+        cleanup.observe(last.at.as_microsecond()).await?;
     }
     Ok(())
 }

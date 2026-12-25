@@ -49,7 +49,9 @@ pub use crate::repositories::jobs::{JobClaim, JobStatus, PgJobRepository};
 pub use crate::repositories::labels::PgLabelRepository;
 pub use crate::repositories::mcp::{MCP_UNDO_FIELD, PgMcpRepository};
 pub use crate::repositories::notifications::PgNotificationRepository;
-pub use crate::repositories::owner::{WriteSession, lock_credentials, with_write_session};
+pub use crate::repositories::owner::{
+    WriteSession, lock_credentials, with_mcp_write, with_write_session,
+};
 pub use crate::repositories::projects::PgProjectRepository;
 pub use crate::repositories::sealed::{PgSealedRepository, PgVaultCleanup};
 pub use crate::repositories::search::PgSearchRepository;

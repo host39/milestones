@@ -134,8 +134,8 @@ impl McpRepository for PgMcpRepository {
             "INSERT INTO mcp_settings (owner_id, enabled, allow_destructive, project_ids)
              SELECT $1, $2, $3, $4
              WHERE $4::uuid[] IS NULL OR cardinality($4) = (
-                 SELECT count(*) FROM records
-                 WHERE owner_id = $1 AND kind = 'project' AND id = ANY($4) AND deleted_at IS NULL)
+                 SELECT count(*) FROM record_reservations
+                 WHERE owner_id = $1 AND kind = 'project' AND id = ANY($4))
                 OR EXISTS (
                     SELECT FROM mcp_settings
                     WHERE owner_id = $1 AND project_ids IS NOT DISTINCT FROM $4)
@@ -157,16 +157,11 @@ impl McpRepository for PgMcpRepository {
 
     async fn grant(&self, owner: Uuid, token: Uuid) -> DomainResult<Option<McpGrant>> {
         let row = sqlx::query_as::<_, GrantRow>(
-            "SELECT c.allow_destructive, c.project_ids IS NULL AS every_project, ARRAY(
-                 SELECT r.id FROM records r
-                 LEFT JOIN assistant_project_preferences a
-                     ON a.owner_id = r.owner_id AND a.project_id = r.id
-                 WHERE r.owner_id = c.owner_id AND r.kind = 'project' AND r.deleted_at IS NULL
-                   AND (c.project_ids IS NULL OR r.id = ANY(c.project_ids))
-                   AND a.excluded IS NOT TRUE
-                 ORDER BY r.id) AS projects
+            "SELECT c.allow_destructive, c.project_ids IS NULL AS every_project,
+                    COALESCE(c.project_ids, '{}'::uuid[]) AS projects
              FROM mcp_connections c JOIN mcp_settings s USING (owner_id)
-             WHERE c.owner_id = $1 AND c.token_id = $2 AND NOT c.disconnected AND s.enabled",
+             WHERE c.owner_id = $1 AND c.token_id = $2 AND NOT c.disconnected
+               AND c.expires_at > now() AND s.enabled",
         )
         .bind(owner)
         .bind(token)
@@ -209,8 +204,8 @@ impl McpRepository for PgMcpRepository {
             "INSERT INTO mcp_connections (owner_id, token_id, expires_at, allow_destructive, project_ids)
              SELECT $1, $2, to_timestamp($3::bigint / 1000000.0), $4, $5
              WHERE $5::uuid[] IS NULL OR cardinality($5) = (
-                 SELECT count(*) FROM records
-                 WHERE owner_id = $1 AND kind = 'project' AND id = ANY($5) AND deleted_at IS NULL)",
+                 SELECT count(*) FROM record_reservations
+                 WHERE owner_id = $1 AND kind = 'project' AND id = ANY($5))",
         )
         .bind(owner)
         .bind(token)

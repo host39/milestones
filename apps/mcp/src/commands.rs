@@ -2,7 +2,7 @@ use std::io::{BufRead, Write};
 
 use milestones_client::{Engine, Me};
 use rsauth::vault::{Header, Keys, Secret, SlotKind, VaultError};
-use serde_json::Value;
+use serde_json::{Value, json};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
