@@ -60,6 +60,13 @@ impl PgSealedRepository {
         if key.as_deref() != Some(expected.key_id.as_str()) {
             return Err(replacement_conflict());
         }
+        // The feed position is allocated by inserts and updates. Serialize their allocation
+        // with ordinary writes for the same owner so a committed cursor misses no changes.
+        sqlx::query("SELECT owner_id FROM sealed_accounts WHERE owner_id=$1 FOR UPDATE")
+            .bind(account)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(failed)?;
 
         let ids: Vec<_> = expected.spaces.iter().map(|space| space.0).collect();
         // Lock the private and outgoing spaces in the same order used for ordinary writes.
