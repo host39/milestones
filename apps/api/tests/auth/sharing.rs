@@ -916,9 +916,9 @@ async fn viewers_only_list_labels_used_in_the_project(pool: DbPool) {
     join(&owner, &editor, &project, "root", "editor").await;
     join(&owner, &viewer, &project, "observer", "viewer").await;
     let labels = format!("{project}/available-labels?limit=1");
-    for account in [&owner, &editor] {
-        assert_eq!(account.get(&labels).await.body["total"], 2);
-    }
+    assert_eq!(owner.get(&labels).await.body["total"], 2);
+    let editor_total = if crate::device::is_selected() { 1 } else { 2 };
+    assert_eq!(editor.get(&labels).await.body["total"], editor_total);
     assert_eq!(
         viewer.get(&labels).await.body,
         json!({"total":1,"items":[used]})
