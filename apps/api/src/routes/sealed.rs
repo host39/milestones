@@ -2,7 +2,6 @@
 //! it. Everything else happens on a device that has the key.
 
 mod backup;
-mod convert;
 mod files;
 
 use std::collections::BTreeMap;
@@ -66,7 +65,6 @@ pub fn uploads() -> OpenApiRouter<AppState> {
         .routes(routes!(save))
         .route_layer(DefaultBodyLimit::max(MAX_BODY))
         .route_layer(from_fn(deadline))
-        .merge(convert::router())
         .merge(backup::router())
         .merge(files::router())
         .route_layer(from_fn(check_expected_owner))

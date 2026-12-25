@@ -6,15 +6,14 @@ use milestones_core::domains::jobs::{Job, JobFailure};
 use milestones_database::DbPool;
 use milestones_database::repositories::{
     PgAuditRepository, PgFieldRepository, PgJobRepository, PgMcpRepository,
-    PgNotificationRepository, PgProjectRepository,
+    PgNotificationRepository, PgProjectRepository, PgVaultCleanup,
 };
-use rsauth::AuthService;
+use rsauth::{AuthService, RsAuth};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
 use crate::LocalAttachments;
-use crate::storage::backups::Exporter;
 
 pub struct Runner(JoinHandle<()>);
 
@@ -24,32 +23,36 @@ struct Maintenance {
     mcp: PgMcpRepository,
     notifications: PgNotificationRepository,
     projects: PgProjectRepository,
+    vault: PgVaultCleanup,
+    storage: Option<Arc<LocalAttachments>>,
     audit_retention_days: u16,
 }
 
 impl Runner {
     pub fn start(
         db: DbPool,
-        auth: Arc<AuthService>,
+        auth: &RsAuth,
         storage: Option<Arc<LocalAttachments>>,
         audit_retention_days: u16,
         mut shutdown: watch::Receiver<bool>,
     ) -> Self {
-        let backups = storage.map(|storage| Exporter::new(storage, db.clone()));
         let maintenance = Maintenance {
             audit: PgAuditRepository::new(db.clone()),
             fields: PgFieldRepository::new(db.clone()),
-            mcp: PgMcpRepository::new(db.clone()),
+            mcp: PgMcpRepository::new(db.clone(), crate::operator_sealer(auth)),
             notifications: PgNotificationRepository::new(db.clone()),
             projects: PgProjectRepository::new(db.clone()),
+            vault: PgVaultCleanup(db.clone()),
+            storage,
             audit_retention_days,
         };
         let jobs = PgJobRepository::new(db);
+        let auth = Arc::clone(auth.service());
         Self(tokio::spawn(async move {
             tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|stopping| *stopping) => {}
-                () = poll(jobs, auth, backups, maintenance) => {}
+                () = poll(jobs, auth, maintenance) => {}
             }
         }))
     }
@@ -65,22 +68,12 @@ impl Runner {
     }
 }
 
-async fn poll(
-    jobs: PgJobRepository,
-    auth: Arc<AuthService>,
-    backups: Option<Exporter>,
-    maintenance: Maintenance,
-) {
+async fn poll(jobs: PgJobRepository, auth: Arc<AuthService>, maintenance: Maintenance) {
     let maintenance = &maintenance;
-    let (jobs, auth, backups) = (&jobs, auth.as_ref(), backups.as_ref());
+    let (jobs, auth) = (&jobs, auth.as_ref());
     let worker = |job: Job| async move {
         loop {
-            match timeout(
-                Duration::from_secs(330),
-                run(jobs, auth, backups, maintenance, job),
-            )
-            .await
-            {
+            match timeout(Duration::from_secs(330), run(jobs, auth, maintenance, job)).await {
                 Ok(Ok(())) => {}
                 _ => tracing::warn!(job = job.name(), "api.jobs.poll.failed"),
             }
@@ -92,18 +85,13 @@ async fn poll(
         worker(Job::PurgeAudit),
         worker(Job::GenerateIterations),
         worker(Job::CaptureProjectProgress),
-        async {
-            if backups.is_some() {
-                worker(Job::ExportBackup).await;
-            }
-        }
+        worker(Job::VaultCleanup),
     );
 }
 
 async fn run(
     jobs: &PgJobRepository,
     auth: &AuthService,
-    backups: Option<&Exporter>,
     maintenance: &Maintenance,
     job: Job,
 ) -> Result<(), BoxError> {
@@ -124,11 +112,10 @@ async fn run(
                 .capture_progress()
                 .await
                 .map_err(|_| JobFailure::Handler),
-            Job::ExportBackup => backups
-                .ok_or(JobFailure::Handler)?
-                .run()
-                .await
-                .map_err(|_| JobFailure::Handler),
+            Job::VaultCleanup => clean_vaults(maintenance, auth).await.map_err(|error| {
+                tracing::warn!(%error, "api.vault.cleanup.failed");
+                JobFailure::Handler
+            }),
             Job::PurgeAudit => tokio::try_join!(
                 maintenance.audit.purge(maintenance.audit_retention_days),
                 maintenance.mcp.purge(maintenance.audit_retention_days),
@@ -159,6 +146,25 @@ async fn run(
     Ok(())
 }
 
+async fn clean_vaults(maintenance: &Maintenance, auth: &AuthService) -> Result<(), BoxError> {
+    let cleanup = &maintenance.vault;
+    for id in cleanup.groups().await? {
+        auth.sharing().remove(id.into()).await?;
+        cleanup.forget_group(id).await?;
+    }
+    let events = auth
+        .vault()
+        .started_over(cleanup.observed_at().await?)
+        .await?;
+    if let Some(last) = events.last() {
+        if let Some(storage) = &maintenance.storage {
+            storage.reconcile().await?;
+        }
+        cleanup.observe(last.at).await?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use milestones_database::operations::migrate;
@@ -175,6 +181,10 @@ mod tests {
             .ports(Fakes::new().ports())
             .config(
                 AuthConfig::builder()
+                    .encryption(
+                        rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                            .expect("test encryption key"),
+                    )
                     .public_url("https://app.example.com")
                     .opaque_setup(Fakes::SETUP)
                     .setup_token("test-only-setup-token")
@@ -184,12 +194,13 @@ mod tests {
             .await?;
         let jobs = PgJobRepository::new(pool.clone());
         let (stop, shutdown) = watch::channel(false);
-        let mut runner = Runner::start(pool, auth.service().clone(), None, 90, shutdown);
+        let mut runner = Runner::start(pool, &auth, None, 90, shutdown);
         let expected = [
             Job::PurgeAudit.name(),
             Job::PurgeAuth.name(),
             Job::GenerateIterations.name(),
             Job::CaptureProjectProgress.name(),
+            Job::VaultCleanup.name(),
         ];
         timeout(Duration::from_secs(5), async {
             loop {

@@ -1,7 +1,4 @@
-//! Encrypted accounts on the server: which key a record needs, and the conversion between the two
-//! forms of an account.
-
-pub(crate) mod plain;
+//! Which key a record needs, and where the caller is allowed to store it.
 
 use std::sync::Arc;
 
@@ -13,22 +10,21 @@ use milestones_core::domains::sealed::{
 };
 use milestones_core::{DomainError, DomainResult};
 use milestones_database::DbPool;
-use milestones_database::repositories::{PgConversionRepository, PgSealedRepository};
+use milestones_database::repositories::PgSealedRepository;
 use milestones_middleware::{Caller, HttpError};
 use rsauth::{Refusal, RsAuth, SharingService, VaultService, VaultStatus, admit};
 use uuid::Uuid;
 
 use crate::admission::Queue;
 
-/// A whole account is in memory while it is converted.
-const CONVERSIONS: usize = 2;
+/// Whole-account backup imports are admitted separately from ordinary changes.
+const RESTORES: usize = 2;
 
 pub struct Encryption {
     pub service: SealedService,
     records: Arc<PgSealedRepository>,
-    pub conversion: PgConversionRepository,
     keys: Keys,
-    pub(crate) conversions: Queue,
+    pub(crate) restores: Queue,
 }
 
 struct Keys {
@@ -55,9 +51,8 @@ impl Encryption {
         Self {
             service: SealedService::new(records.clone()),
             records,
-            conversion: PgConversionRepository::new(db.clone(), sealed_max_bytes),
             keys,
-            conversions: Queue::uploads(CONVERSIONS, "ENCRYPTION_BUSY"),
+            restores: Queue::uploads(RESTORES, "ENCRYPTION_BUSY"),
         }
     }
 

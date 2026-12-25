@@ -56,6 +56,10 @@ pub fn unreachable() -> DbPool {
 async fn browser_on(db: DbPool, mfa: bool) -> (Router, String, Arc<MemoryStore>) {
     let setup = RandomTokens.issue().0;
     let mut builder = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url(SITE)
         .setup_token(setup.expose())
         .opaque_setup(Fakes::SETUP);
@@ -185,6 +189,10 @@ async fn browser_password_requires_two_connections_for_a_vault_enabled_server() 
             .expect("one-connection pool");
         let setup = RandomTokens.issue().0;
         let settings = AuthConfig::builder()
+            .encryption(
+                rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                    .expect("test encryption key"),
+            )
             .public_url(SITE)
             .setup_token(setup.expose())
             .opaque_setup(Fakes::SETUP)
@@ -284,6 +292,10 @@ async fn password_and_vault_creation_share_the_account_lock(pool: DbPool, device
     let fakes = Fakes::new();
     let setup = RandomTokens.issue().0;
     let settings = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url(SITE)
         .setup_token(setup.expose())
         .opaque_setup(Fakes::SETUP)
@@ -620,6 +632,10 @@ async fn native_and_browser_setup_share_the_provider_rate_limit() {
         .clock
         .set("2026-03-01T12:00:00Z".parse().expect("start time"));
     let config = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url(SITE)
         .setup_token("test-only-setup-token")
         .opaque_setup(Fakes::SETUP)
@@ -1151,6 +1167,10 @@ async fn unknown_browser_routes_stay_private() {
 #[tokio::test]
 async fn the_browser_reaches_the_vault_and_sharing_routes() {
     let settings = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url(SITE)
         .setup_token(RandomTokens.issue().0.expose())
         .opaque_setup(Fakes::SETUP);

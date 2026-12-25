@@ -130,7 +130,8 @@ Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every envi
 | `AUTH_FORWARD_NEW_ACCOUNTS` | No | `pending` | First sign-in waits for administrator approval. `active` permits immediate use |
 | `AUTH_REGISTRATION` | No | `off` | Self-registration after first-run setup. `pending` requires administrator approval and `open` permits immediate sign-in |
 | `AUTH_OPAQUE_SETUP` | With `password` | none | rsauth's OPAQUE server setup, beginning with `opaque-v1:`. Keep it stable across deployments |
-| `AUTH_ENCRYPTION_KEY` | Yes | none | 32 random bytes encoded as unpadded base64url. rsauth uses this key to encrypt account display names at rest |
+| `AUTH_ENCRYPTION_KEY` | Yes | none | 32 random bytes encoded as unpadded base64url. RSAuth uses this key to seal server-readable fields and to hold copies of account keys when authorized. Back it up separately from the database |
+| `AUTH_ENCRYPTION_KEY_PREVIOUS` | No | none | The old key during rotation. Run `server reseal` after all instances have the new key, and keep it available for older backups |
 | `AUTH_SETUP_TOKEN` | Yes | none | Private token for first-administrator registration. Use a random value with at least 16 characters and no whitespace |
 | `AUTH_SESSION_TTL_DAYS` | No | `30` | Idle lifetime of an RSAuth session |
 | `AUTH_SESSION_MAX_DAYS` | No | `90` | Maximum age of an RSAuth session |
