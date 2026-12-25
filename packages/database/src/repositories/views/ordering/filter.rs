@@ -211,7 +211,7 @@ pub(super) fn apply(query: &mut QueryBuilder<Postgres>, filter: &ResolvedFilter)
                     query,
                     |query| {
                         query.push(GOAL);
-                        if let Some(reader) = filter.reader() {
+                        if let Some(reader) = filter.filter.reader() {
                             query.push(" AND (g.owner_id = ").push_bind(reader)
                             .push(" OR EXISTS (SELECT 1 FROM members m WHERE m.owner_id = g.owner_id
                               AND m.record_id = g.id AND m.kind = 'goal' AND m.accepted_at IS NOT NULL
