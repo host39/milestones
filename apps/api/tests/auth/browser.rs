@@ -299,42 +299,16 @@ async fn password_and_vault_creation_share_the_account_lock(pool: DbPool, device
     let native =
         || request("POST", "/api/auth/vault").header(AUTHORIZATION, format!("Bearer {token}"));
     let web = || post("/web/api/auth/vault").header(COOKIE, cookie);
-    let (polling, reading) = oneshot::channel();
-    let (resume, paused) = oneshot::channel();
-    let body = Body::from_stream(futures_util::stream::once(async move {
-        polling
-            .send(())
-            .expect("tell the race fixture that the body is being read");
-        paused.await.expect("release the body");
-        Ok::<_, std::io::Error>(Bytes::from_static(b"{}"))
-    }));
-    let slow = native()
-        .header(CONTENT_TYPE, "application/json")
-        .body(body)
-        .expect("vault request");
-    let slow_router = router.clone();
-    let slow_request = tokio::spawn(async move { send(&slow_router, slow).await });
-    reading.await.expect("start reading the vault request");
-    let lock = lock_credentials(&pool, owner.parse().expect("account UUID"))
-        .await
-        .expect("lock lookup")
-        .expect("first change owns the lock");
-    resume.send(()).expect("resume the vault request");
-    for response in [
-        submit(
-            &router,
-            password([PASSWORD_FINISH, DEVICE_FINISH]),
-            proof.clone(),
-        )
-        .await,
-        submit(&router, native(), json!({})).await,
-        submit(&router, web(), json!({})).await,
-        slow_request.await.expect("vault request"),
-    ] {
-        assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
-        assert_eq!(response.body["code"], "ACCOUNT_CHANGE_BUSY");
-    }
-    lock.rollback().await.expect("release account lock");
+    assert_account_change_contention(
+        &router,
+        &pool,
+        owner,
+        password([PASSWORD_FINISH, DEVICE_FINISH]),
+        native,
+        web(),
+        &proof,
+    )
+    .await;
     let reply = submit(&router, password([PASSWORD_FINISH, DEVICE_FINISH]), proof).await;
     assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
     assert!(!reply.headers.contains_key(SET_COOKIE));
@@ -381,6 +355,48 @@ async fn password_and_vault_creation_share_the_account_lock(pool: DbPool, device
     .await;
     assert_eq!(denied.body["code"], "PASSWORD_VAULT_PRESENT");
     assert_eq!(login(&router, new).await.status, StatusCode::OK);
+}
+
+async fn assert_account_change_contention(
+    router: &Router,
+    pool: &DbPool,
+    owner: &str,
+    password: Builder,
+    native: impl Fn() -> Builder,
+    web: Builder,
+    proof: &Value,
+) {
+    let (polling, reading) = oneshot::channel();
+    let (resume, paused) = oneshot::channel();
+    let body = Body::from_stream(futures_util::stream::once(async move {
+        polling
+            .send(())
+            .expect("tell the race fixture that the body is being read");
+        paused.await.expect("release the body");
+        Ok::<_, std::io::Error>(Bytes::from_static(b"{}"))
+    }));
+    let slow = native()
+        .header(CONTENT_TYPE, "application/json")
+        .body(body)
+        .expect("vault request");
+    let slow_router = router.clone();
+    let slow_request = tokio::spawn(async move { send(&slow_router, slow).await });
+    reading.await.expect("start reading the vault request");
+    let lock = lock_credentials(pool, owner.parse().expect("account UUID"))
+        .await
+        .expect("lock lookup")
+        .expect("first change owns the lock");
+    resume.send(()).expect("resume the vault request");
+    for response in [
+        submit(router, password, proof.clone()).await,
+        submit(router, native(), json!({})).await,
+        submit(router, web, json!({})).await,
+        slow_request.await.expect("vault request"),
+    ] {
+        assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
+        assert_eq!(response.body["code"], "ACCOUNT_CHANGE_BUSY");
+    }
+    lock.rollback().await.expect("release account lock");
 }
 
 #[sqlx::test(migrations = false)]
