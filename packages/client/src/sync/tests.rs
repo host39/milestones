@@ -2,7 +2,7 @@ use jiff::Timestamp;
 use milestones_contracts::sealed::{EnvelopeDto, PersonDto};
 use milestones_core::domains::sealed::{MAX_CHANGES, MAX_SEALED_BODY};
 use milestones_core::{Goal, Record};
-use rsauth::vault::Keys;
+use rsauth::vault::{Access, Caller, Group, Keys, Memory};
 
 use super::*;
 use crate::keys::{Circle, Ring};
@@ -19,7 +19,7 @@ fn matching_foreign_rows_cannot_replace_or_remove_an_owned_goal() {
     let store = Store::default();
     let ring = Ring::new(Keys::generate(&mut crate::random), &[]).expect("keys");
     let circle = Circle::new(&owner.to_string()).expect("sharing identity");
-    let mut state = State::new(owner, ring, 1, circle);
+    let mut state = State::new(owner, ring, Memory::new(), circle);
     for (space, account, target, role) in [
         (owned_space, owner, record.id(), RoleDto::Owner),
         (foreign_space, guest, Uuid::from_u128(5), RoleDto::Viewer),
@@ -165,18 +165,20 @@ fn a_saved_name_follows_the_confirmed_group_key() {
             manager: false,
         },
     ];
-    let (group, _) = circle
-        .identity
-        .create_group(
-            &mut crate::random,
-            &ring.current,
-            &mut circle.trust,
-            &held.info.id.to_string(),
-            &seats,
-        )
-        .expect("group");
+    let (group, _) = Group::create(
+        &mut crate::random,
+        Caller {
+            identity: &circle.identity,
+            keys: &ring.current,
+            access: Access::OnlyMyDevices,
+        },
+        &mut circle.trust,
+        &held.info.id.to_string(),
+        &seats,
+    )
+    .expect("group");
     held.group = Some(group);
-    let mut state = State::new(owner, ring, 1, circle);
+    let mut state = State::new(owner, ring, Memory::new(), circle);
     let id = held.info.target.expect("target").id;
     state.spaces.insert(held.info.id, held);
     let store = Store::default();
@@ -222,7 +224,7 @@ fn a_shared_project_needs_its_own_row_once_uploads_begin() {
     let account = Uuid::from_u128(5);
     let ring = Ring::new(Keys::generate(&mut crate::random), &[]).expect("keys");
     let circle = Circle::new(&account.to_string()).expect("sharing identity");
-    let mut state = State::new(account, ring, 1, circle);
+    let mut state = State::new(account, ring, Memory::new(), circle);
     let store = Store::default();
     let mut held = project();
     held.info.role = RoleDto::Viewer;

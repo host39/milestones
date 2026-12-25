@@ -178,9 +178,10 @@ impl State {
         title: &EnvelopeDto,
         names: &mut HashMap<(Shared, Uuid), String>,
     ) -> Option<String> {
+        let access = self.access();
         let group = self
             .circle
-            .preview_group(api, invitation.space_id, invitation.owner.id)
+            .preview_group(api, invitation.space_id, invitation.owner.id, access)
             .await;
         let group = match group {
             Ok(group) => group,
