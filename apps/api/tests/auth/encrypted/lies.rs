@@ -833,6 +833,75 @@ async fn an_interrupted_removal_keeps_the_members_other_project_in_sync(pool: Db
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn restarting_after_two_refused_group_changes_completes_a_removal(pool: DbPool) {
+    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let observer = crate::register(&router, "observer", None).await;
+    let lines = [&user, &root, &observer].map(|session| line(&router, session, false));
+    let [(owner, keys), (member, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let (other, _) = start(&lines[2], &observer).await;
+    for (device, account) in [(&owner, &observer), (&other, &user)] {
+        let id = me(account).id;
+        let key = device.key_of(id).await.expect("key").expect("contact");
+        device
+            .accept_key(id, &key.code, true)
+            .await
+            .expect("accepted");
+    }
+    let (project, tasks) = project(&owner, "Garden", "Before").await;
+    share(&owner, project, "root", &member).await;
+    share(&owner, project, "observer", &other).await;
+    let space = space_of(&pool, project).await.to_string();
+    let before = sealed_under(&pool, &space).await;
+
+    // The membership change succeeds. The group update and its first retry both fail.
+    let path = format!("{PROJECTS}/{project}/members/{}", me(&root).id);
+    lines[0].sharing_write_error.set(Some(503));
+    ask(&owner, "DELETE", &path, "", Value::Null).await;
+    assert_eq!(lines[0].sharing_write_error.get(), None);
+    lines[0].sharing_write_error.set(Some(429));
+    assert!(owner.sync().await.is_err());
+    assert_eq!(lines[0].sharing_write_error.get(), None);
+    assert!(
+        owner
+            .problems()
+            .await
+            .iter()
+            .any(|problem| problem.code == "UNFINISHED")
+    );
+    let seen = owner.seen().await.expect("last confirmed state");
+    drop(owner);
+
+    let reopened = Engine::open(lines[0].clone(), me(&user), keys, Some(seen))
+        .await
+        .expect("resume the removal on restart");
+    assert!(reopened.problems().await.is_empty());
+    assert_eq!(titles(&reopened, &tasks).await, ["Before"]);
+    let header = get(&reopened, &format!("{PROJECTS}/{project}")).await;
+    ask(
+        &reopened,
+        "POST",
+        &tasks,
+        data(&header, "revision"),
+        json!({"title":"Later"}),
+    )
+    .await;
+    let after = sealed_under(&pool, &space).await;
+    assert!(after.iter().any(|kid| !before.contains(kid)));
+    other.sync().await.expect("remaining member");
+    assert_eq!(titles(&other, &tasks).await, ["Before", "Later"]);
+    member.sync().await.expect("removed member");
+    assert_eq!(
+        try_ask(&member, "GET", &tasks, "", Value::Null)
+            .await
+            .status,
+        404
+    );
+    share(&reopened, project, "root", &member).await;
+    assert_eq!(titles(&member, &tasks).await, ["Before", "Later"]);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn refused_sharing_writes_do_not_advance_the_devices_group_state(pool: DbPool) {
     let (router, user, root) = sessions_with_storage(pool, None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
