@@ -169,9 +169,11 @@ docker compose --env-file "$HOME/.config/milestones/.env" \
   -f deploy/compose.yml run --rm api migrate
 ```
 
-## Browser Sessions
+## Active Sessions
 
-Open **Settings** and choose **Active Sessions** to see where your account is signed in. Choose **End Session** for one device or **End Other Sessions** to keep only this browser signed in. The browser sends the current account ID with each request, and the server checks it against the session cookie.
+Open **Settings** and choose **Active Sessions** in a browser or on Android. Choose **End Session** for one other device, or **End Other Sessions** to keep your current device signed in. Use **Sign Out** to end the current session.
+
+The browser sends the current account ID with each request, and the server checks it against the session cookie. On Android the app checks the selected server and account and sends the current phone’s session to RSAuth.
 
 ## Taskies Links
 
