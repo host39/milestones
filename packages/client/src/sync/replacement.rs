@@ -31,7 +31,19 @@ impl State {
             .iter()
             .filter(|(key, kept)| !kept.removed && !rows.contains(key))
             .map(|(&key, _)| key);
-        let all: BTreeSet<_> = omissions.chain(rows.iter().copied()).collect();
+        let feed_removals = self
+            .spaces
+            .values()
+            .filter(|space| space.is_shared() && space.info.owner.id == self.account)
+            .flat_map(|space| &space.records)
+            .filter(|((kind, _), kept)| {
+                matches!(*kind, "project" | "work" | "label") && kept.usable && !kept.removed
+            })
+            .map(|(&key, _)| key);
+        let all: BTreeSet<_> = omissions
+            .chain(feed_removals)
+            .chain(rows.iter().copied())
+            .collect();
         let mut batch = SaveSealedRequest {
             changes: Vec::new(),
             transfer: None,
