@@ -418,6 +418,7 @@ async fn a_missing_file_keeps_its_local_record_without_blocking_other_work(pool:
             .expect("file");
     restore(&pool).await;
     // The recovered file store contains one of the files.
+    run(&pool, "UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq").await;
     sqlx::query("DELETE FROM sealed_files WHERE owner_id=$1 AND id=$2")
         .bind(account)
         .bind(file)
@@ -435,6 +436,13 @@ async fn a_missing_file_keeps_its_local_record_without_blocking_other_work(pool:
     for device in [&engine, &reopened] {
         device.sync().await.expect("can still synchronize");
         let problems = device.problems().await;
+        assert_eq!(
+            problems
+                .iter()
+                .filter(|issue| issue.code == "FILE_MISSING")
+                .count(),
+            1
+        );
         assert!(problems.iter().any(
             |issue| issue.code == "FILE_MISSING" && issue.title.as_deref() == Some("lost.txt")
         ));
@@ -452,20 +460,26 @@ async fn a_missing_file_keeps_its_local_record_without_blocking_other_work(pool:
         .expect("healthy file");
     assert_eq!(safe.bytes, b"safe.txt");
     let missing = format!("{list}/{}", ids[0]);
+    // The restarted device sees a fork after the first device's successful
+    // replays. Only the original session still lists the missing attachment.
+    assert_eq!(titles(&reopened, &tasks).await, ["Plant"]);
     wire.left.set(Some(0));
-    let lost = try_ask(&reopened, "DELETE", &missing, "1", Value::Null).await;
+    let lost = try_ask(&engine, "DELETE", &missing, "1", Value::Null).await;
     wire.left.set(None);
     assert_eq!(lost.code(), Some("OFFLINE"));
     assert_eq!(wire.kept(account).await, before);
-    ask(&reopened, "DELETE", &missing, "1", Value::Null).await;
-    reopened.sync().await.expect("deletion acknowledged");
-    assert!(
-        !reopened
-            .problems()
-            .await
-            .iter()
-            .any(|issue| issue.code == "FILE_MISSING")
-    );
+    ask(&engine, "DELETE", &missing, "1", Value::Null).await;
+    engine.sync().await.expect("deletion acknowledged");
+    reopened.sync().await.expect("acknowledgment is visible");
+    for device in [&engine, &reopened] {
+        assert!(
+            !device
+                .problems()
+                .await
+                .iter()
+                .any(|issue| issue.code == "FILE_MISSING")
+        );
+    }
     assert!(
         !wire
             .kept(account)

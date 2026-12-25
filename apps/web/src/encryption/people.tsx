@@ -136,7 +136,7 @@ function describe({ code, count, name, target, title }: Problem) {
     case "WENT_BACK":
       return "The server’s history changed, as after a backup restore. Check your tasks, files and sharing before clearing this device’s saved records. Some changes may need manual recovery";
     case "FILE_MISSING":
-      return `The restored server no longer has “${title}”. This device kept the attachment details. Upload the original file again if you have it, then remove the missing attachment`;
+      return `“${title}” is missing from the restored records. This device kept the attachment details. If you still need the file, attach the original again. Remove the missing attachment if it’s still listed`;
     case "UNFINISHED":
       return "A change to who can read something isn’t finished yet. Refresh to try again";
   }
