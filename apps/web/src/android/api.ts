@@ -1116,6 +1116,8 @@ export function message(error: unknown) {
       return messages.errors.INVALID_CREDENTIALS;
     case "RATE":
       return messages.errors.RATE_LIMITED;
+    case "ACCOUNT_LOCKED":
+      return "Sign in on a known device, reset your password, or ask your administrator.";
     case "DENIED":
       return "Your session ended. Sign in again.";
     default:
