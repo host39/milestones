@@ -719,7 +719,7 @@ async fn unknown_browser_routes_stay_private() {
     let (cookie, _) = session(&registered);
     for builder in [
         request("GET", "/web/api/auth/me/"),
-        request("GET", "/web/api/auth/sessions"),
+        request("GET", "/web/api/auth/sessions/unknown/extra"),
         request("GET", "/web/api/v1/unknown"),
         post("/web/api/auth/unknown"),
         post("/web/api/auth/oidc/session"),
