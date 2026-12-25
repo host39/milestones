@@ -170,6 +170,7 @@ impl Held {
 /// A change from the server that the store does not have yet.
 pub(crate) struct Opened {
     space: Uuid,
+    owner: Uuid,
     key: RecordKey,
     content: Option<String>,
 }
@@ -186,7 +187,7 @@ impl State {
         } = api.get(format!("{SEALED}/spaces")).await?;
         self.check_spaces(&spaces)?;
         // The account's own records come first: nothing from elsewhere takes their place.
-        spaces.sort_by_key(|space| (space.target.is_some(), space.id));
+        spaces.sort_by_key(|space| space_order(self.account, space.owner.id, space.id));
 
         let current: HashSet<Uuid> = spaces.iter().map(|space| space.id).collect();
         let gone = |id: &Uuid| !current.contains(id);
@@ -278,8 +279,10 @@ impl State {
     /// The records of a space that is gone, or that starts over.
     fn forget(&mut self, held: Held) {
         let space = held.info.id;
+        let owner = held.info.owner.id;
         let removed = held.records.into_keys().map(|key| Opened {
             space,
+            owner,
             key,
             content: None,
         });
@@ -327,12 +330,13 @@ impl State {
             people.filter_map(person).chain([(self.account, me)]),
             authors.filter_map(|(id, author)| Some((*id, author.clone()?))),
         );
-        let spaces = self
+        let mut spaces: Vec<_> = self
             .spaces
             .values()
             .filter(|held| !self.ending.contains(&held.info.id))
             .map(|held| held.space(self.account))
             .collect();
+        spaces.sort_by_key(|space| space_order(self.account, space.owner, space.id));
         store.set_spaces(spaces, self.invitations.clone());
     }
 
@@ -599,6 +603,7 @@ impl State {
             match content {
                 Ok(content) => self.unapplied.push(Opened {
                     space,
+                    owner: held.info.owner.id,
                     key,
                     content,
                 }),
@@ -610,34 +615,67 @@ impl State {
         Ok(())
     }
 
-    fn is_elsewhere(&self, space: Uuid, key: &RecordKey) -> bool {
+    fn is_elsewhere(&self, space: Uuid, owner: Uuid, key: &RecordKey) -> bool {
+        self.spaces.iter().any(|(id, held)| {
+            *id != space
+                && (owner != self.account || held.info.owner.id == owner)
+                && held.live(key).is_some_and(|kept| kept.usable)
+        })
+    }
+
+    fn owned_keys(&self) -> HashSet<RecordKey> {
         self.spaces
-            .iter()
-            .any(|(id, held)| *id != space && held.live(key).is_some_and(|kept| kept.usable))
+            .values()
+            .filter(|held| held.info.owner.id == self.account)
+            .flat_map(|held| held.records.keys().copied())
+            .collect()
     }
 
     /// Puts what was read into the store.
     fn apply(&mut self, store: &Store) {
         // Only the last version of a record counts.
+        let mut owned = self.owned_keys();
+        let mut pending = std::mem::take(&mut self.unapplied);
+        owned.extend(
+            pending
+                .iter()
+                .filter(|item| item.owner == self.account)
+                .map(|item| item.key),
+        );
+        for held in self
+            .spaces
+            .values_mut()
+            .filter(|held| held.info.owner.id != self.account)
+        {
+            for (key, kept) in &mut held.records {
+                if owned.contains(key) {
+                    kept.usable = false;
+                }
+            }
+        }
+        pending.sort_by_key(|item| space_order(self.account, item.owner, item.space));
         let mut last: HashMap<(Uuid, RecordKey), Option<String>> = HashMap::new();
         let mut order = Vec::new();
-        for item in std::mem::take(&mut self.unapplied) {
-            order.push((item.space, item.key));
+        for item in pending {
+            if item.owner != self.account && owned.contains(&item.key) {
+                continue;
+            }
+            order.push((item.space, item.owner, item.key));
             last.insert((item.space, item.key), item.content);
         }
         let mut rows = Vec::new();
         let mut removals = Vec::new();
         let mut contested = Vec::new();
-        for (space, key) in order {
+        for (space, owner, key) in order {
             match last.remove(&(space, key)) {
                 None => {}
                 Some(None) => {
-                    if !self.is_elsewhere(space, &key) {
+                    if !self.is_elsewhere(space, owner, &key) {
                         rows.push((space, key, None));
                     }
                     removals.push((space, key));
                 }
-                Some(content) if self.is_shared(space) && self.is_elsewhere(space, &key) => {
+                Some(content) if self.is_shared(space) && self.is_elsewhere(space, owner, &key) => {
                     contested.push((space, key, content));
                 }
                 Some(content) => rows.push((space, key, content)),
@@ -671,7 +709,7 @@ impl State {
             for (key, kept) in &held.records {
                 if kept.kid.is_some()
                     && kept.usable
-                    && !self.is_elsewhere(*space, key)
+                    && !self.is_elsewhere(*space, held.info.owner.id, key)
                     && !self.is_at_home(store, *space, key)
                 {
                     strangers.push((*space, *key, None));
@@ -821,6 +859,7 @@ impl State {
             .spaces
             .values()
             .any(|held| held.is_shared() && held.info.role == RoleDto::Owner);
+        let owned_keys = self.owned_keys();
         let changed = store.changed();
         let dirty: HashSet<RecordKey> = changed.iter().map(|row| (row.kind, row.id)).collect();
         let rows: Vec<Placed> = if shares { store.placed() } else { changed };
@@ -844,6 +883,9 @@ impl State {
             };
             let is_dirty = dirty.contains(&key);
             for (id, held) in &self.spaces {
+                if held.info.owner.id != self.account && owned_keys.contains(&key) {
+                    continue;
+                }
                 let wanted = homes.contains(id);
                 if held.live(&key).is_some_and(|kept| !kept.usable) {
                     if is_dirty
@@ -1017,6 +1059,10 @@ impl State {
     }
 }
 
+fn space_order(account: Uuid, owner: Uuid, space: Uuid) -> (bool, bool, Uuid, Uuid) {
+    (owner != account, space != account, owner, space)
+}
+
 fn open_record(keys: &Keys, space: Uuid, record: &SealedRecordDto) -> Result<String, VaultError> {
     let content = record.content.clone().ok_or(VaultError::Damaged)?;
     let envelope = Envelope {
@@ -1039,4 +1085,97 @@ pub(crate) fn read_title(content: &[u8]) -> Option<String> {
     let row = content.get("header").unwrap_or(&content);
     let title = row.get("title").or_else(|| row.get("fields")?.get("title"));
     title?.as_str().map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+    use milestones_core::{Goal, Record};
+    use rsauth::vault::Keys;
+
+    use super::*;
+    use crate::keys::{Circle, Ring};
+
+    #[test]
+    fn matching_foreign_rows_cannot_replace_or_remove_an_owned_goal() {
+        let owner = Uuid::from_u128(1);
+        let guest = Uuid::from_u128(2);
+        let owned_space = Uuid::from_u128(3);
+        let foreign_space = Uuid::from_u128(4);
+        let record = Record::new(owner, None, Timestamp::UNIX_EPOCH).expect("goal record");
+        let key = ("goal", record.id());
+        let store = Store::default();
+        let ring = Ring::new(Keys::generate(&mut crate::random), &[]).expect("keys");
+        let circle = Circle::new(&owner.to_string()).expect("sharing identity");
+        let mut state = State::new(owner, ring, 1, circle);
+        for (space, account, target, role) in [
+            (owned_space, owner, record.id(), RoleDto::Owner),
+            (foreign_space, guest, Uuid::from_u128(5), RoleDto::Viewer),
+        ] {
+            let mut held = Held::new(
+                SpaceDto {
+                    id: space,
+                    owner: PersonDto {
+                        id: account,
+                        name: String::new(),
+                        username: None,
+                    },
+                    target: Some(SpaceTargetDto {
+                        kind: SharedKindDto::Goal,
+                        id: target,
+                        goal_id: None,
+                    }),
+                    role,
+                    seq: 1,
+                    members: Vec::new(),
+                },
+                None,
+            );
+            held.records.insert(
+                key,
+                Kept {
+                    version: 1,
+                    kid: Some(space.to_string()),
+                    usable: true,
+                },
+            );
+            state.spaces.insert(space, held);
+        }
+        state.show_spaces(&store);
+        let goal =
+            |title| serde_json::to_string(&Goal::new(record, title).expect("goal")).expect("JSON");
+        state.unapplied = vec![
+            Opened {
+                space: foreign_space,
+                owner: guest,
+                key,
+                content: Some(goal("Other space")),
+            },
+            Opened {
+                space: owned_space,
+                owner,
+                key,
+                content: Some(goal("My goal")),
+            },
+        ];
+        state.apply(&store);
+        let contents = || {
+            store
+                .content(key.0, key.1)
+                .expect("goal")
+                .expect("kept")
+                .bytes
+        };
+        assert_eq!(read_title(&contents()).as_deref(), Some("My goal"));
+        assert!(!state.spaces[&foreign_space].records[&key].usable);
+
+        state.unapplied.push(Opened {
+            space: foreign_space,
+            owner: guest,
+            key,
+            content: None,
+        });
+        state.apply(&store);
+        assert_eq!(read_title(&contents()).as_deref(), Some("My goal"));
+    }
 }

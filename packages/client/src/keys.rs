@@ -117,6 +117,15 @@ struct Revision {
 }
 
 impl Circle {
+    pub(crate) fn new(account: &str) -> Result<Self, VaultError> {
+        Ok(Self {
+            identity: Identity::generate(&mut random, account)?,
+            trust: Trust::new(),
+            saved: Trust::new(),
+            revision: 0,
+        })
+    }
+
     /// Makes the sharing key the first time, and moves it under the current key after a
     /// replacement. `seen` is what this device knows of it.
     pub async fn open<S: Server>(
@@ -131,12 +140,7 @@ impl Circle {
                 // The server lost it, or hides whom the person accepted.
                 return Err(VaultError::Rollback.into());
             }
-            let mut circle = Self {
-                identity: Identity::generate(&mut random, &name)?,
-                trust: Trust::new(),
-                saved: Trust::new(),
-                revision: 0,
-            };
+            let mut circle = Self::new(&name)?;
             circle.store(api, ring).await?;
             return Ok(circle);
         };
