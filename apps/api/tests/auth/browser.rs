@@ -11,6 +11,7 @@ use axum::http::header::{
     RETRY_AFTER, SET_COOKIE,
 };
 use axum::http::request::Builder;
+use futures_util::FutureExt;
 use milestones_api::{AppDependencies, create_app};
 use milestones_database::{DbPool, operations::migrate, repositories::lock_credentials};
 use milestones_middleware::REQUEST_ID_HEADER;
@@ -311,6 +312,73 @@ async fn browser_password_and_vault_creation_share_the_account_lock(pool: DbPool
     .await;
     assert_eq!(denied.body["code"], "PASSWORD_VAULT_PRESENT");
     assert_eq!(login(&router, new).await.status, StatusCode::OK);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn vault_creation_waits_for_account_change_capacity(pool: DbPool) {
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("two-connection app pool");
+    let mut settings = config();
+    settings.web_origin = Some(SITE.parse().expect("browser origin"));
+    let (router, user, admin) = sessions_with_config(pool.clone(), None, settings).await;
+
+    let pause_body = |builder: Builder| {
+        let (reading, arrived) = oneshot::channel();
+        let (resume, paused) = oneshot::channel();
+        let (keys, slots) = crate::device::new_vault();
+        let vault = serde_json::to_vec(&keys.create(slots, 1).expect("vault")).expect("JSON vault");
+        let body = Body::from_stream(futures_util::stream::once(async move {
+            reading.send(()).expect("body is being read");
+            paused.await.expect("release the body");
+            Ok::<_, io::Error>(Bytes::from(vault))
+        }));
+        let request = builder
+            .header(CONTENT_TYPE, "application/json")
+            .body(body)
+            .expect("vault request");
+        (request, arrived, resume)
+    };
+    let (native, native_reading, resume_native) = pause_body(
+        request("POST", "/api/auth/vault")
+            .header(AUTHORIZATION, format!("Bearer {}", data(&user, "token"))),
+    );
+    let (web, web_reading, resume_web) = pause_body(post("/web/api/auth/vault").header(
+        COOKIE,
+        format!("__Host-milestones={}", data(&admin, "token")),
+    ));
+    let mut native = std::pin::pin!(send(&router, native));
+    let mut web = std::pin::pin!(send(&router, web));
+    tokio::select! {
+        _ = async {
+            native_reading.await.expect("native body is being read");
+            web_reading.await.expect("browser body is being read");
+        } => {}
+        reply = &mut native => panic!("native vault rejected before staging: {}", reply.body),
+        reply = &mut web => panic!("browser vault rejected before staging: {}", reply.body),
+    }
+
+    // Both accounts have authenticated. Hold the connections while the native request
+    // takes the only admission slot, then let the independent browser request queue.
+    let connections = (
+        pool.acquire().await.expect("first connection"),
+        pool.acquire().await.expect("second connection"),
+    );
+    resume_native.send(()).expect("resume native body");
+    assert!(native.as_mut().now_or_never().is_none());
+    resume_web.send(()).expect("resume browser body");
+    assert!(
+        web.as_mut().now_or_never().is_none(),
+        "the second account waits for admission"
+    );
+    drop(connections);
+
+    let (native, web) = tokio::join!(native, web);
+    assert_eq!(native.status, StatusCode::CREATED, "{}", native.body);
+    assert_eq!(web.status, StatusCode::CREATED, "{}", web.body);
 }
 
 #[sqlx::test(migrations = false)]

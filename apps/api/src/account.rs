@@ -164,7 +164,11 @@ async fn proceed(
             DomainError::validation("Could not read the request body.").into()
         }
     })?;
-    let _slot = locks.try_acquire().map_err(|_| busy())?;
+    // Let unrelated accounts wait under the request deadline before taking a connection.
+    let _slot = locks
+        .acquire()
+        .await
+        .expect("open account change semaphore");
     let lock = lock_credentials(&changes.db, owner)
         .await?
         .ok_or_else(busy)?;
