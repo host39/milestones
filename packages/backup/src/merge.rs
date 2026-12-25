@@ -24,7 +24,8 @@ use crate::{Preview, PreviewError as Error, checked};
 
 type Row = BTreeMap<String, Value>;
 
-/// Checks the whole archive. `stage` answers where to put the file of an attachment, if anywhere.
+/// Checks the whole archive, which must stay fixed for the duration of the read.
+/// `stage` answers where to put the file of an attachment, if anywhere.
 pub fn plan(
     input: impl Read + Seek,
     owner: Uuid,

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
@@ -8,7 +9,7 @@ use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, ETAG, LOCATION};
 use http_body_util::BodyExt;
 use milestones_api::LocalAttachments;
 use milestones_core::{
-    AppLink, BoxError, LinkApp,
+    AppLink, BoxError, LinkApp, MAX_BACKUP_ATTACHMENTS,
     domains::taskies::{ReferencePush, TaskiesRepository},
 };
 use milestones_database::{DbPool, operations::migrate, repositories::PgTaskiesPull};
@@ -374,6 +375,70 @@ async fn post_merge(owner: &Client<'_>, bytes: &[u8], path: &str) -> Reply {
 }
 
 const TRANSFER: &str = "/api/v1/backups/merge?reassign=foreign";
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn published_archive_at_the_attachment_limit_restores_each_file(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::prepare(&pool, true).await?;
+    let root = tempfile::tempdir()?;
+    let storage = Arc::new(LocalAttachments::open(&root.path().join("files"), pool.clone()).await?);
+    let (router, user, admin) =
+        sessions_with_storage(pool.clone(), Some((storage.clone(), 4096))).await;
+    let source = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let destination = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let goal = crate::projects::goal(&source).await;
+    let original = format!("/api/v1/goals/{goal}/attachments");
+    let mut expected = BTreeMap::new();
+    for index in 0..MAX_BACKUP_ATTACHMENTS {
+        let name = format!("{index}.png");
+        let bytes = [u8::try_from(index)?];
+        let uploaded = upload(&source, &original, &name, &bytes).await;
+        assert_eq!(uploaded.status, StatusCode::CREATED, "{}", uploaded.body);
+        expected.insert(name, bytes);
+    }
+    assert_eq!(destination.get("/api/v1/goals").await.body["total"], 0);
+    let bytes = export(&pool, &storage, &source, json!({})).await?;
+    let restored = post_merge(&destination, &bytes, TRANSFER).await;
+    assert_eq!(restored.status, StatusCode::OK, "{}", restored.body);
+    assert_eq!(restored.body["data"]["attachments"], MAX_BACKUP_ATTACHMENTS);
+    let goals = destination.get("/api/v1/goals").await.body;
+    assert_eq!(goals["total"], 1);
+    let id = goals["items"][0]["id"].as_str().expect("restored goal ID");
+    assert_ne!(id, goal);
+    verify_restored_files(&destination, id, expected).await;
+    Ok(())
+}
+
+async fn verify_restored_files(
+    account: &Client<'_>,
+    goal: &str,
+    mut expected: BTreeMap<String, [u8; 1]>,
+) {
+    let collection = format!("/api/v1/goals/{goal}/attachments");
+    for offset in (0..expected.len()).step_by(100) {
+        let page = account
+            .get(&format!("{collection}?limit=100&offset={offset}"))
+            .await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        assert_eq!(page.body["total"], MAX_BACKUP_ATTACHMENTS);
+        for item in page.body["items"].as_array().expect("file list") {
+            let name = item["fileName"].as_str().expect("file name");
+            let bytes = expected.remove(name).expect("one file with each name");
+            let id = item["id"].as_str().expect("file ID");
+            let path = format!("{collection}/{id}");
+            downloaded(account, &path, &bytes, FIRST, &name.replace('.', "%2E")).await;
+        }
+    }
+    assert!(expected.is_empty());
+}
 
 pub(super) fn assert_restore_events(events: &Value, expected: &[(&Value, &str)]) {
     assert_eq!(events["total"], expected.len());

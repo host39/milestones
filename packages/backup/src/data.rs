@@ -1,9 +1,12 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::ops::Range;
 
 use jiff::Timestamp;
 use milestones_core::MAX_BACKUP_ROWS;
-use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, value::RawValue};
 use uuid::{Uuid, Variant, Version};
@@ -229,37 +232,88 @@ impl<'de> Visitor<'de> for Flat {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Fields, A::Error> {
         let mut values = BTreeMap::new();
         while let Some(key) = map.next_key::<String>()? {
-            let raw = map.next_value::<&RawValue>()?.get();
             if values.len() >= 32 || key.len() > 64 {
                 return Err(A::Error::custom("invalid field"));
             }
-            let value = if key == "tableColumnWidths" && raw.len() <= 16_384 {
-                serde_json::Deserializer::from_str(raw)
-                    .deserialize_map(ColumnWidths)
-                    .map_err(A::Error::custom)?
-            } else if key == "tableColumns" && raw.len() <= 8192 {
-                let columns = serde_json::from_str::<Vec<String>>(raw).map_err(A::Error::custom)?;
-                Value::Array(columns.into_iter().map(Value::String).collect())
-            } else if key == "labelLinks" && raw.len() <= 160_000 {
-                let links =
-                    serde_json::from_str::<Vec<[String; 3]>>(raw).map_err(A::Error::custom)?;
-                Value::Array(
-                    links
-                        .into_iter()
-                        .map(|link| Value::from(Vec::from(link)))
-                        .collect(),
-                )
-            } else {
-                if raw.starts_with(['[', '{']) {
-                    return Err(A::Error::custom("invalid field"));
+            let value = match key.as_str() {
+                "tableColumnWidths" | "tableColumns" | "labelLinks" => {
+                    let raw = map.next_value::<Box<RawValue>>()?;
+                    settings::<A::Error>(&key, raw.get())?
                 }
-                serde_json::from_str(raw).map_err(A::Error::custom)?
+                _ => map.next_value_seed(Scalar)?,
             };
             if values.insert(key, value).is_some() {
                 return Err(A::Error::custom("duplicate field"));
             }
         }
         Ok(Fields(values))
+    }
+}
+
+fn settings<E: serde::de::Error>(key: &str, raw: &str) -> Result<Value, E> {
+    let value = match key {
+        "tableColumnWidths" if raw.len() <= 16_384 => serde_json::Deserializer::from_str(raw)
+            .deserialize_map(ColumnWidths)
+            .map_err(E::custom)?,
+        "tableColumns" if raw.len() <= 8192 => {
+            let columns = serde_json::from_str::<Vec<String>>(raw).map_err(E::custom)?;
+            Value::from(columns)
+        }
+        "labelLinks" if raw.len() <= 160_000 => {
+            let links = serde_json::from_str::<Vec<[String; 3]>>(raw).map_err(E::custom)?;
+            Value::Array(
+                links
+                    .into_iter()
+                    .map(|link| Value::from(Vec::from(link)))
+                    .collect(),
+            )
+        }
+        _ => return Err(E::custom("invalid settings")),
+    };
+    Ok(value)
+}
+
+// Most row fields are scalars. Reject nested input before allocating it as a
+// tree, and avoid copying each scalar's serialized form into an owned buffer.
+struct Scalar;
+
+impl<'de> DeserializeSeed<'de> for Scalar {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, input: D) -> Result<Value, D::Error> {
+        input.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Scalar {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a scalar field")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Value, E> {
+        Ok(Value::from(value))
     }
 }
 
@@ -487,53 +541,98 @@ impl<'de> Visitor<'de> for Rows<'_, '_> {
     }
 }
 
-struct Collections<'a, 'b> {
-    expected: &'a BTreeMap<String, u32>,
-    state: &'a mut State<'b>,
-    collect: &'a mut dyn FnMut(&str, Fields) -> bool,
+pub(super) type CollectionRanges = BTreeMap<String, Range<u64>>;
+
+struct Position<'a, R> {
+    reader: R,
+    offset: &'a Cell<u64>,
 }
 
-impl<'de> Visitor<'de> for Collections<'_, '_> {
-    type Value = ();
+impl<R: Read> Read for Position<'_, R> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let count = self.reader.read(bytes)?;
+        self.offset.set(self.offset.get() + count as u64);
+        Ok(count)
+    }
+}
+
+struct Collections<'a>(&'a Cell<u64>);
+
+impl<'de> Visitor<'de> for Collections<'_> {
+    type Value = CollectionRanges;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("the planning collections")
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        // Borrow collection slices and validate in dependency order regardless
-        // of object key order. Do not retain a parsed copy of the whole account.
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<CollectionRanges, A::Error> {
         let mut collections = BTreeMap::new();
         while let Some(name) = map.next_key::<String>()? {
-            if !self.expected.contains_key(&name) {
+            if !COLLECTIONS.iter().any(|&(known, _)| name == known) {
                 return Err(A::Error::custom("unknown collection"));
             }
-            let raw = map.next_value::<&RawValue>()?;
-            if collections.insert(name, raw).is_some() {
+            let range = map.next_value_seed(Collection(self.0))?;
+            if collections.insert(name, range).is_some() {
                 return Err(A::Error::custom("duplicate collection"));
             }
         }
-        for &(name, keys) in COLLECTIONS {
-            let raw = collections
-                .get(name)
-                .ok_or_else(|| A::Error::custom("missing collection"))?;
-            let mut parser = serde_json::Deserializer::from_str(raw.get());
-            parser
-                .deserialize_seq(Rows {
-                    name,
-                    keys,
-                    expected: self.expected[name],
-                    state: self.state,
-                    collect: self.collect,
-                })
-                .map_err(A::Error::custom)?;
-        }
+        Ok(collections)
+    }
+}
+
+struct Collection<'a>(&'a Cell<u64>);
+
+impl<'de> DeserializeSeed<'de> for Collection<'_> {
+    type Value = Range<u64>;
+
+    fn deserialize<D: Deserializer<'de>>(self, input: D) -> Result<Self::Value, D::Error> {
+        // The map has consumed the colon. The sequence consumes through ']' and
+        // may include leading whitespace. Buffering must precede offset tracking.
+        let start = self.0.get();
+        input.deserialize_seq(SkipRows)?;
+        Ok(start..self.0.get())
+    }
+}
+
+struct SkipRows;
+
+impl<'de> Visitor<'de> for SkipRows {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an array of records")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
         Ok(())
     }
 }
 
+pub(super) fn index(input: &mut dyn Read) -> Result<CollectionRanges, PreviewError> {
+    let offset = Cell::new(0);
+    let mut parser = serde_json::Deserializer::from_reader(Position {
+        reader: BufReader::new(input),
+        offset: &offset,
+    });
+    let collections = parser
+        .deserialize_map(Collections(&offset))
+        .map_err(|_| PreviewError::Data)?;
+    parser.end().map_err(|_| PreviewError::Data)?;
+    Ok(collections)
+}
+
+fn data_error(error: serde_json::Error) -> PreviewError {
+    if error.is_io() {
+        PreviewError::Integrity
+    } else {
+        PreviewError::Data
+    }
+}
+
 pub(super) fn check<'a>(
-    bytes: &[u8],
+    mut input: impl Read + Seek,
+    ranges: Result<CollectionRanges, PreviewError>,
     manifest: &Manifest,
     files: BTreeMap<&'a str, &'a AttachmentEntry>,
     collect: &mut dyn FnMut(&str, Fields) -> bool,
@@ -561,15 +660,26 @@ pub(super) fn check<'a>(
         tombstones: Tombstones::default(),
         selection: manifest.projects.as_ref().map(Selection::new),
     };
-    let mut parser = serde_json::Deserializer::from_slice(bytes);
-    parser
-        .deserialize_map(Collections {
-            expected: &counts,
-            state: &mut state,
-            collect,
-        })
-        .map_err(|_| PreviewError::Data)?;
-    parser.end().map_err(|_| PreviewError::Data)?;
+    let ranges = ranges?;
+    // Validate in dependency order, regardless of the archive's object order.
+    for &(name, keys) in COLLECTIONS {
+        let range = ranges.get(name).ok_or(PreviewError::Data)?;
+        input
+            .seek(SeekFrom::Start(range.start))
+            .map_err(|_| PreviewError::Integrity)?;
+        let reader = BufReader::new((&mut input).take(range.end - range.start));
+        let mut parser = serde_json::Deserializer::from_reader(reader);
+        parser
+            .deserialize_seq(Rows {
+                name,
+                keys,
+                expected: counts[name],
+                state: &mut state,
+                collect,
+            })
+            .map_err(data_error)?;
+        parser.end().map_err(data_error)?;
+    }
     if !state.files.is_empty()
         || !state.fields.complete()
         || !state.tombstones.complete(&state.fields)
