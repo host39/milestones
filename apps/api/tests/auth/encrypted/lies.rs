@@ -489,21 +489,34 @@ async fn another_owner_device_can_complete_a_pending_invitation(pool: DbPool) {
     )
     .await;
     assert_eq!(lines[0].sharing_write_error.get(), None);
+    lines[0].sharing_write_error.set(Some(429));
+    assert!(owner.sync().await.is_err());
+    assert_eq!(lines[0].sharing_write_error.get(), None);
+    let seen = owner.seen().await.expect("last confirmed state");
     drop(owner);
 
+    // Close the app before a retry succeeds. Neither device has confirmed the new seat.
+    let restarted = Engine::open(lines[0].clone(), me(&user), keys.clone(), Some(seen))
+        .await
+        .expect("reopen after two refusals");
     let next = Engine::open(line(&router, &user, false), me(&user), keys, None)
         .await
         .expect("another owner device opens");
     let recipient = me(&root).id;
-    assert!(next.problems().await.iter().any(|problem| {
-        problem.code == "MEMBER_NEW"
-            && problem.account == Some(recipient)
-            && problem.title.as_deref() == Some("Garden")
-    }));
+    for device in [&restarted, &next] {
+        assert_eq!(titles(device, &tasks).await, ["Dig"]);
+        assert!(device.problems().await.iter().any(|problem| {
+            problem.code == "MEMBER_NEW"
+                && problem.account == Some(recipient)
+                && problem.title.as_deref() == Some("Garden")
+        }));
+    }
     let key = next.key_of(recipient).await.expect("key").expect("contact");
     next.admit(project, recipient, &key.code, true)
         .await
         .expect("owner confirmed");
+    restarted.sync().await.expect("read the confirmed group");
+    assert!(restarted.problems().await.is_empty());
     member.sync().await.expect("invitation");
     let pending = get(&member, "/api/v1/invitations").await;
     let id = pending["items"][0]["id"].as_str().expect("invitation");
@@ -722,11 +735,15 @@ async fn refused_sharing_writes_do_not_advance_the_devices_group_state(pool: DbP
     lines[0].sharing_write_error.set(Some(429));
     assert!(owner.sync().await.is_err());
     assert_eq!(lines[0].sharing_write_error.get(), None);
+    let problems = owner.problems().await;
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].code, "UNFINISHED");
 
     owner
         .sync()
         .await
         .expect("reloads the last accepted group and retries the seats");
+    assert!(owner.problems().await.is_empty());
     let seen = owner.seen().await.unwrap();
     let reopened = Engine::open(lines[0].clone(), me(&user), keys, Some(seen))
         .await
