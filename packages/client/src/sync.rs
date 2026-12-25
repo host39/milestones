@@ -93,7 +93,7 @@ pub(crate) struct Held {
     /// Reads all of it again, because the server went back. Has what was found so far.
     again: Option<HashSet<RecordKey>>,
     copy: Copy,
-    /// Names only, from a private fork. Never load these rows into the active store.
+    /// Names only, from this owner's earlier copy. Never load these rows into the active store.
     earlier_files: Option<Vec<(Uuid, String)>>,
 }
 
@@ -335,10 +335,11 @@ impl State {
                 }
             }
         }
+        let mut file_budget = FILES_PER_SYNC;
         for info in spaces {
             let id = info.id;
             let owned = info.owner.id == self.account;
-            if let Err(fault) = self.read_space(api, info, private).await {
+            if let Err(fault) = self.read_space(api, info, private, &mut file_budget).await {
                 if owned || !fault.is_missing() {
                     return Err(fault);
                 }
@@ -669,6 +670,7 @@ impl State {
         api: &Api<'_, S>,
         info: SpaceDto,
         private: bool,
+        file_budget: &mut usize,
     ) -> Result<(), Fault> {
         let id = info.id;
         if self
@@ -729,7 +731,8 @@ impl State {
         let result = if held.is_shared() && held.group.is_none() {
             Ok(())
         } else {
-            self.read_records(api, &mut held, private).await
+            self.read_records(api, &mut held, private, file_budget)
+                .await
         };
         if result.is_ok() {
             // A page can include changes made after the space list was read.
@@ -749,6 +752,7 @@ impl State {
         api: &Api<'_, S>,
         held: &mut Held,
         private: bool,
+        file_budget: &mut usize,
     ) -> Result<(), Fault> {
         let id = held.info.id;
         let starting = held.seq == 0 && held.records.is_empty() && held.again.is_none();
@@ -804,7 +808,11 @@ impl State {
         // Successful replays of other rows advance the restored server. On a
         // restart this looks like a fork, so do not resend anything automatically.
         // Still name attachments missing from the restored records.
-        if id == self.account && held.has_preserved_copy() && held.earlier_files.is_none() {
+        if *file_budget > 0
+            && held.info.owner.id == self.account
+            && held.has_preserved_copy()
+            && held.earlier_files.is_none()
+        {
             let rows = match earlier {
                 Some(rows) => rows,
                 None => api.0.kept(id).await,
@@ -817,8 +825,11 @@ impl State {
                         && row.file_id.is_some()
                         && !held.records.contains_key(&(kind, row.id))
                 })
-                .take(FILES_PER_SYNC)
-                .filter_map(|row| self.earlier_file(row))
+                .take(*file_budget)
+                .filter_map(|row| {
+                    *file_budget -= 1;
+                    self.earlier_file(held, row)
+                })
                 .collect();
             held.earlier_files = Some(files);
         }
@@ -1389,14 +1400,16 @@ impl State {
         }
     }
 
-    fn earlier_file(&self, row: &SealedRecordDto) -> Option<(Uuid, String)> {
-        let keys = self.ring.key(&row.content.as_ref()?.kid).ok()?;
-        let plain = open_record(keys, self.account, row).ok()?;
+    fn earlier_file(&self, held: &Held, row: &SealedRecordDto) -> Option<(Uuid, String)> {
+        let keys = held.key(self, &row.content.as_ref()?.kid).ok()?;
+        let plain = open_record(&keys, held.info.id, row).ok()?;
         let previous = Store::default();
         previous
             .load([(row.kind.as_str(), row.id, Some(plain.as_bytes()))])
             .ok()?;
-        if !previous.belongs(&row.kind, row.id, self.account, self.account) {
+        if !previous.belongs(&row.kind, row.id, held.info.id, self.account)
+            || previous.content(&row.kind, row.id).ok()??.file != row.file_id
+        {
             return None;
         }
         Some((row.id, previous.attachment_name(row.id)?))
@@ -1404,17 +1417,14 @@ impl State {
 
     pub fn missing_files(&self, store: &Store) -> Vec<Problem> {
         let kind = RecordKind::Attachment.as_str();
-        let private = self
+        let earlier = self
             .spaces
-            .get(&self.account)
-            .filter(|held| held.has_preserved_copy());
-        let earlier = private
-            .and_then(|held| held.earlier_files.as_ref())
-            .into_iter()
-            .flatten()
-            .filter(|(id, _)| {
-                !store.has(kind, *id)
-                    && !private.is_some_and(|held| held.records.contains_key(&(kind, *id)))
+            .values()
+            .filter(|held| held.info.owner.id == self.account && held.has_preserved_copy())
+            .flat_map(|held| {
+                held.earlier_files.iter().flatten().filter(move |(id, _)| {
+                    !store.has(kind, *id) && !held.records.contains_key(&(kind, *id))
+                })
             })
             .map(|(_, name)| name.clone());
         self.resent
