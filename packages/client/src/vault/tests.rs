@@ -211,3 +211,27 @@ fn shared_group_rejects_an_extra_active_member_without_a_signed_seat() {
         Err(Fault::Vault(VaultError::Seal))
     ));
 }
+
+#[test]
+fn explicit_review_requires_the_exact_older_private_header_and_its_key() {
+    let account = Uuid::from_u128(1);
+    let keys = Keys::generate(&mut random);
+    let previous = Keys::generate(&mut random);
+    let latest = header(account, &keys, None, 2);
+    let private = header(account, &previous, None, 1);
+    let public = ServerKey::new(&[1; 32]);
+    let open = header(account, &previous, Some(&public), 1);
+    let memory = ready(&keys, &Memory::new(), Some(&latest), &[]).expect("checked private vault");
+
+    assert!(matches!(
+        ready(&previous, &memory, Some(&private), &[]),
+        Err(Fault::Vault(VaultError::Rollback))
+    ));
+    assert!(review_private_header(&previous, &memory, &open, Some(&open)).is_err());
+    assert!(review_private_header(&previous, &memory, &private, Some(&open)).is_err());
+    assert!(review_private_header(&keys, &memory, &private, Some(&private)).is_err());
+    let recovered = review_private_header(&previous, &memory, &private, Some(&private))
+        .expect("explicitly reviewed private key");
+    assert_eq!(recovered.access(), Some(Access::OnlyMyDevices));
+    assert_eq!(recovered.epoch(), 1);
+}
