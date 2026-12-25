@@ -1386,7 +1386,11 @@ async fn a_missing_file_keeps_its_local_record_without_blocking_other_work(pool:
         assert!(problems.iter().any(
             |issue| issue.code == "FILE_MISSING" && issue.title.as_deref() == Some("lost.txt")
         ));
-        assert_eq!(code(device.disable().await), "RECOVERY_PENDING");
+        let (replacement, slots) = new_vault();
+        assert_eq!(
+            code(device.replace_key(replacement, slots).await),
+            "RECOVERY_PENDING"
+        );
     }
     assert_eq!(wire.kept(account).await, before);
     let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
@@ -1731,7 +1735,11 @@ async fn another_restore_does_not_acknowledge_the_first_unreviewed_copy(pool: Db
     phone.sync().await.expect("second restore");
     assert_eq!(titles(&phone, PROJECTS).await, ["New work"]);
     assert_eq!(wire.kept(me(&user).id).await, old);
-    assert_eq!(code(phone.disable().await), "RECOVERY_PENDING");
+    let (replacement, slots) = new_vault();
+    assert_eq!(
+        code(phone.replace_key(replacement, slots).await),
+        "RECOVERY_PENDING"
+    );
 }
 
 #[sqlx::test(migrations = false)]
@@ -2006,12 +2014,13 @@ async fn an_older_circle_of_people_is_refused(pool: DbPool) {
     let back = "INSERT INTO auth.sharing_keys SELECT * FROM kept_sharing ON CONFLICT DO NOTHING";
     run(&pool, back).await;
 
-    // Encryption that was turned off and on again elsewhere starts over.
-    let other = Engine::open(lines[0].clone(), me(&user), keys.clone(), None).await;
-    other.expect("opens").disable().await.expect("off");
+    // A confirmed start-over invalidates an older circle and its remembered key.
+    Engine::start_over(&lines[0], &keys.kid().to_string())
+        .await
+        .expect("start over");
     let (owner, lost) = start(&lines[0], &user).await;
     let again = Engine::open(lines[0].clone(), me(&user), lost.clone(), Some(seen)).await;
-    again.expect("opens");
+    assert_eq!(code(again), "ENCRYPTION_STARTED_OVER");
 
     // Whoever has a key that was replaced since could make a sharing key and people of their own.
     let seen = owner.seen().await;
@@ -2129,69 +2138,46 @@ async fn replaced_keys_read_nothing_new_of_a_shared_project(pool: DbPool) {
     }
 }
 
-/// The server refuses the end of encryption, keeps the signed statement and shows it later.
+/// A server's missing vault and contradictory status never reopen planning in plaintext.
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn a_refused_end_shown_later_gets_nothing_readable(pool: DbPool) {
+async fn a_disappearing_vault_exposes_no_plaintext(pool: DbPool) {
     let (router, user, _) = sessions_with_storage(pool, None).await;
     let device = line(&router, &user, false);
     let (owner, keys) = start(&device, &user).await;
     let (diary, tasks) = project(&owner, "Diary", "Secret").await;
-
-    // The device asks first, so a server that says no gets no statement and no plaintext.
+    let seen = owner.seen().await;
     let asked = Rc::new(RefCell::new(Vec::new()));
     let calls = Rc::clone(&asked);
     device.impostor.replace(Some(Rc::new(move |call: &Call| {
         calls
             .borrow_mut()
             .push((call.method.clone(), call.path.clone()));
-        let is_check = call.method == "GET" && call.path == "/api/auth/vault/disable";
-        is_check.then(|| reply(409, &json!({"code":"SHARING_ACTIVE","error":"No."})))
-    })));
-    assert_eq!(code(owner.disable().await), "SHARING_ACTIVE");
-    assert!(asked.borrow().iter().all(|(method, _)| method == "GET"));
-    device.impostor.replace(None);
-    assert_eq!(titles(&owner, &tasks).await, ["Secret"]);
-
-    // A statement from an attempt that the server refused, and no vault any more.
-    let seen = owner.seen().await;
-    let kid = keys.kid().to_string();
-    let client = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
-    let header = client.get("/api/auth/vault").await.body["data"].clone();
-    let header = serde_json::from_value(header).expect("header");
-    let end = json!(keys.disable(&header, None).expect("statement"));
-    let retired = json!({"items":[{"kid":kid,"epoch":end["epoch"],"seal":end["retiredSeal"],
-        "retiredAt":"2026-12-01T00:00:00Z"}],"total":1});
-    asked.borrow_mut().clear();
-    let calls = Rc::clone(&asked);
-    device.impostor.replace(Some(Rc::new(move |call: &Call| {
-        calls
-            .borrow_mut()
-            .push((call.method.clone(), call.path.clone()));
         match call.path.split('?').next().unwrap_or_default() {
-            "/api/auth/vault" => Some(reply(404, &json!({"code":"ENTITY_NOT_FOUND"}))),
-            "/api/auth/vault/retired" => Some(reply(200, &retired)),
+            "/api/auth/vault" => Some(reply(404, &json!({"code":"VAULT_MISSING"}))),
+            "/api/auth/vault/retired" => Some(reply(200, &json!({"total":0,"items":[]}))),
+            "/api/v1/sealed" => Some(reply(
+                200,
+                &json!({"data":{"available":true,"encrypted":false}}),
+            )),
             _ => None,
         }
     })));
     for seen in [Some(seen), None] {
         let opened = Engine::open(device.clone(), me(&user), keys.clone(), seen).await;
-        assert_eq!(code(opened), "ENCRYPTION_OFF");
+        assert_eq!(code(opened), "ENCRYPTION_UNPROVEN");
     }
     let path = format!("{PROJECTS}/{diary}");
     let edit = json!({"title":"Readable"});
-    let _ = try_ask(&owner, "PATCH", &path, "2", edit).await;
+    let refused = try_ask(&owner, "PATCH", &path, "2", edit).await;
+    assert!(!refused.is_success());
     let _ = owner.sync().await;
-    for (method, path) in asked.borrow().iter() {
-        let is_read = method == "GET" || path == "/api/v1/sealed/changes";
-        assert!(is_read, "{method} {path}");
-    }
+    assert!(asked.borrow().iter().all(|(method, _)| method == "GET"));
 
-    // The person says no: the key still opens everything once the server shows the vault again.
     device.impostor.replace(None);
-    let kept = Engine::open(device.clone(), me(&user), keys, None).await;
-    assert_eq!(titles(&kept.expect("opens"), &tasks).await, ["Secret"]);
+    let reopened = Engine::open(device.clone(), me(&user), keys, None)
+        .await
+        .expect("opens");
+    assert_eq!(titles(&reopened, &tasks).await, ["Secret"]);
+    assert_eq!(data(&get(&reopened, &path).await, "title"), "Diary");
 }
