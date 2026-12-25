@@ -91,7 +91,9 @@ async fn new_viewer_receives_only_live_project_content(pool: DbPool) {
     let invitation = &invitations["items"][0];
     assert_eq!(invitation["role"], "viewer");
     let space = invitation["spaceId"].as_str().expect("shared space");
-    let accept = format!("/api/v1/sealed/spaces/{space}/invitation");
+    let accept = viewer
+        .observed(&format!("/api/v1/sealed/spaces/{space}/invitation"))
+        .await;
     let joined = viewer
         .client
         .write("POST", &accept, None, Value::Null)
