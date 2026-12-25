@@ -235,3 +235,104 @@ fn explicit_review_requires_the_exact_older_private_header_and_its_key() {
     assert_eq!(recovered.access(), Some(Access::OnlyMyDevices));
     assert_eq!(recovered.epoch(), 1);
 }
+
+#[test]
+fn first_sign_in_creates_a_server_slot_and_refuses_plain_records() {
+    use milestones_contracts::{
+        RoleDto,
+        sealed::{PersonDto, SpaceDto, SpacesDto},
+    };
+    use rsauth::vault::{NewVault, Sharing};
+
+    use crate::Me;
+    use crate::sync::SEALED;
+
+    struct PlainServer {
+        account: Uuid,
+        public: ServerKey,
+        vault: RefCell<Option<NewVault>>,
+    }
+
+    #[async_trait::async_trait(?Send)]
+    impl Server for &PlainServer {
+        async fn send(&self, call: Call) -> Option<Reply> {
+            let response = match (call.method.as_str(), call.path.as_str()) {
+                ("GET", VAULT) => {
+                    let stored = self.vault.borrow();
+                    let Some(vault) = stored.as_ref() else {
+                        return Some(Reply::error(404, "No vault".to_owned(), "VAULT_MISSING"));
+                    };
+                    json!({ "data": vault.header() })
+                }
+                ("GET", "/api/auth/vault/retired") => json!({ "items": [] }),
+                ("GET", "/api/auth/vault/server") => {
+                    json!({ "data": { "publicKey": self.public.public() } })
+                }
+                ("GET", "/api/auth/vault/next") => json!({ "data": { "epoch": 1 } }),
+                ("POST", VAULT) => {
+                    let Payload::Json(body) = call.payload else {
+                        panic!("create vault body");
+                    };
+                    let vault: NewVault = serde_json::from_str(&body).expect("vault");
+                    assert_eq!(vault.header().access(), Access::Server);
+                    assert_eq!(vault.slots.len(), 1);
+                    assert!(vault.server_key.is_some());
+                    assert_eq!(vault.sharing.kid, vault.kid);
+                    *self.vault.borrow_mut() = Some(vault);
+                    json!({})
+                }
+                ("GET", "/api/auth/sharing") => {
+                    let stored = self.vault.borrow();
+                    let sharing = &stored.as_ref().expect("sharing created atomically").sharing;
+                    json!({ "data": Sharing {
+                        revision: sharing.revision + 1,
+                        kid: sharing.kid.clone(),
+                        public_key: sharing.public_key.clone(),
+                        sealed: sharing.sealed.clone(),
+                        trust: sharing.trust.clone(),
+                    } })
+                }
+                ("GET", path) if path == format!("{SEALED}/spaces") => {
+                    json!({ "data": SpacesDto { spaces: vec![SpaceDto {
+                        id: self.account,
+                        owner: PersonDto { id: self.account, name: "Owner".to_owned(), username: Some("owner".to_owned()) },
+                        target: None,
+                        role: RoleDto::Owner,
+                        history: Uuid::from_u128(8),
+                        previous_history: None,
+                        restore_seq: 0,
+                        seq: 1,
+                        members: vec![],
+                    }] } })
+                }
+                ("GET", path)
+                    if path.starts_with(&format!("{SEALED}/spaces/{}/records?", self.account)) =>
+                {
+                    json!({ "items": [{
+                        "kind": "goal", "id": Uuid::from_u128(3), "version": 1, "seq": 1,
+                        "content": { "item": { "title": "Plain goal" } }, "removed": false,
+                    }] })
+                }
+                (_, path) => panic!("unexpected request {path}"),
+            };
+            Some(Reply::json(200, &response))
+        }
+    }
+
+    let account = Uuid::from_u128(1);
+    let server = PlainServer {
+        account,
+        public: ServerKey::new(&[1; 32]),
+        vault: RefCell::new(None),
+    };
+    let me = Me {
+        id: account,
+        name: "Owner".to_owned(),
+        username: "owner".to_owned(),
+    };
+    assert!(matches!(
+        run(Engine::connect(&server, me, None, None)),
+        Err(Fault::Answer(_))
+    ));
+    assert!(server.vault.borrow().is_some());
+}
