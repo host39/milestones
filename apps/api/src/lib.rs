@@ -173,8 +173,14 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
         db,
     };
 
-    let (router, openapi) =
-        routes::router(&auth, planning, encryption, stream_shutdown).split_for_parts();
+    let (router, openapi) = routes::router(
+        &auth,
+        planning,
+        encryption,
+        stream_shutdown,
+        state.db.options().get_max_connections(),
+    )
+    .split_for_parts();
     #[cfg(feature = "docs")]
     let router = if state.config.environment.is_local() {
         let mut openapi = openapi;

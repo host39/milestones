@@ -1,10 +1,13 @@
-use jiff::civil::Date;
 use milestones_core::{
-    AssigneeTest, TaskDateField, TaskDateTest, TaskFilter, TaskFilterPredicate, TaskIteration,
+    AssigneeTest, DomainResult, TaskDateField, TaskDateTest, TaskFilter, TaskFilterPredicate,
+    TaskIteration,
 };
-use sqlx::{Postgres, QueryBuilder};
+use sqlx::{Postgres, QueryBuilder, Transaction};
+use uuid::Uuid;
 
+use crate::repositories::PgViewRepository;
 use crate::repositories::filter::{association, clauses, comparison, date as date_test};
+use crate::repositories::views::ordering::read_error;
 use crate::repositories::work::{priority, status};
 
 // Check membership without multiplying the task rows used by count and page.
@@ -57,46 +60,102 @@ fn assignee(query: &mut QueryBuilder<Postgres>, test: &AssigneeTest) {
     query.push(")");
 }
 
-// Resolve the target independently for each assigned field. The cycle ordinal
-// follows its dates, so the nearest previous or next cycle can use ordinal order.
-fn iteration(query: &mut QueryBuilder<Postgres>, relative: TaskIteration, today: Date) {
-    query.push(
-        "EXISTS (
-            SELECT 1 FROM task_field_values v
-            JOIN records fr ON fr.owner_id = v.owner_id AND fr.id = v.field_id
-              AND fr.kind = 'project_field' AND fr.deleted_at IS NULL
-            WHERE v.owner_id = w.owner_id AND v.project_id = w.project_id AND v.task_id = w.id
-              AND v.field_type = 'iteration' AND v.iteration_id = (
-                SELECT i.id FROM project_field_iterations i
-                WHERE i.owner_id = v.owner_id AND i.project_id = v.project_id AND i.field_id = v.field_id ",
-    );
-    match relative {
-        TaskIteration::Current => {
-            query
-                .push(" AND i.first_date <= ")
-                .push_bind(today.to_string())
-                .push("::text::date");
-            query
-                .push(" AND i.last_date >= ")
-                .push_bind(today.to_string())
-                .push("::text::date");
-        }
-        TaskIteration::Next => {
-            query
-                .push(" AND i.first_date > ")
-                .push_bind(today.to_string())
-                .push("::text::date");
-            query.push(" ORDER BY i.ordinal ASC");
-        }
-        TaskIteration::Previous => {
-            query
-                .push(" AND i.last_date < ")
-                .push_bind(today.to_string())
-                .push("::text::date");
-            query.push(" ORDER BY i.ordinal DESC");
-        }
+// A cycle ID is unique within one field. Resolve all three positions in one calendar
+// scan per snapshot and reuse those exact pairs for totals, rows and repeated predicates.
+#[derive(Default)]
+struct Targets {
+    fields: Vec<Uuid>,
+    cycles: Vec<Uuid>,
+}
+
+pub(crate) struct ResolvedFilter {
+    filter: TaskFilter,
+    previous: Targets,
+    current: Targets,
+    next: Targets,
+}
+
+impl ResolvedFilter {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.filter.clauses().is_empty()
     }
-    query.push(" LIMIT 1))");
+
+    fn iteration(&self, query: &mut QueryBuilder<Postgres>, relative: TaskIteration) {
+        let targets = match relative {
+            TaskIteration::Current => &self.current,
+            TaskIteration::Next => &self.next,
+            TaskIteration::Previous => &self.previous,
+        };
+        if targets.fields.is_empty() {
+            query.push("FALSE");
+            return;
+        }
+        query
+            .push("EXISTS (SELECT FROM task_field_values v JOIN unnest(")
+            .push_bind(&targets.fields)
+            .push("::uuid[], ")
+            .push_bind(&targets.cycles)
+            .push(
+                "::uuid[]) AS t(field_id, iteration_id) USING (field_id, iteration_id)
+                WHERE v.owner_id=w.owner_id AND v.project_id=w.project_id AND v.task_id=w.id
+                  AND v.field_type='iteration')",
+            );
+    }
+}
+
+impl PgViewRepository {
+    pub(crate) async fn resolve_filter(
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        project: Uuid,
+        filter: TaskFilter,
+    ) -> DomainResult<ResolvedFilter> {
+        Self::validate_filter_fields(tx, owner, project, &filter).await?;
+        let today = filter
+            .clauses()
+            .iter()
+            .flat_map(|clause| &clause.any)
+            .find_map(|predicate| match predicate {
+                TaskFilterPredicate::Iteration { today, .. } => Some(*today),
+                _ => None,
+            });
+        let mut result = ResolvedFilter {
+            filter,
+            previous: Targets::default(),
+            current: Targets::default(),
+            next: Targets::default(),
+        };
+        if let Some(today) = today {
+            let rows = sqlx::query_as::<_, (Uuid, Uuid, i32)>(
+                "SELECT DISTINCT ON (field_id, position) field_id, id, position
+                 FROM (
+                    SELECT i.field_id, i.id, i.ordinal,
+                        CASE WHEN i.last_date < $3::text::date THEN -1
+                             WHEN i.first_date > $3::text::date THEN 1 ELSE 0 END AS position
+                    FROM project_field_iterations i
+                    JOIN records r ON r.owner_id=i.owner_id AND r.id=i.field_id
+                    WHERE i.owner_id=$1 AND i.project_id=$2 AND r.deleted_at IS NULL
+                 ) cycles
+                 ORDER BY field_id, position, CASE WHEN position=-1 THEN -ordinal ELSE ordinal END",
+            )
+            .bind(owner)
+            .bind(project)
+            .bind(today.to_string())
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(read_error)?;
+            for (field, cycle, position) in rows {
+                let targets = match position {
+                    -1 => &mut result.previous,
+                    1 => &mut result.next,
+                    _ => &mut result.current,
+                };
+                targets.fields.push(field);
+                targets.cycles.push(cycle);
+            }
+        }
+        Ok(result)
+    }
 }
 
 const NUMBER_VALUE: &str = "EXISTS (
@@ -134,8 +193,8 @@ fn date(query: &mut QueryBuilder<Postgres>, field: TaskDateField, test: TaskDate
 }
 
 // Only typed column and operator choices become SQL.
-pub(super) fn apply(query: &mut QueryBuilder<Postgres>, filter: &TaskFilter) {
-    clauses(query, filter.clauses(), |query, predicate| {
+pub(super) fn apply(query: &mut QueryBuilder<Postgres>, filter: &ResolvedFilter) {
+    clauses(query, filter.filter.clauses(), |query, predicate| {
         match *predicate {
             TaskFilterPredicate::Label(ref test) => {
                 association(
@@ -202,8 +261,8 @@ pub(super) fn apply(query: &mut QueryBuilder<Postgres>, filter: &TaskFilter) {
                     .push_bind(value)
                     .push(")");
             }
-            TaskFilterPredicate::Iteration { relative, today } => {
-                iteration(query, relative, today);
+            TaskFilterPredicate::Iteration { relative, .. } => {
+                filter.iteration(query, relative);
             }
             TaskFilterPredicate::Date { field, test } => {
                 date(query, field, test);

@@ -7,7 +7,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::repositories::PgViewRepository;
-use crate::repositories::views::ordering::aggregates::deadline;
+use crate::repositories::read as deadline;
 use crate::repositories::views::ordering::{read_error, sql};
 
 const DEFINED: &str = "
@@ -61,7 +61,8 @@ impl PgViewRepository {
     ) -> DomainResult<(i64, PaginatedResult<IterationProgress>)> {
         let until = Instant::now() + deadline::BUDGET;
         deadline::run(until, async {
-            let mut read = deadline::Read::new(self.pool.acquire().await.map_err(read_error)?);
+            let mut read =
+                deadline::Read::new(&self.pool, self.pool.acquire().await.map_err(read_error)?);
             let tx = read.begin(until).await?;
             let result = Self::iteration_snapshot(tx, owner, project, view, filter, page).await;
             read.reset();
@@ -122,7 +123,7 @@ impl PgViewRepository {
         );
         let rows = query
             .build_query_as::<Row>()
-            .persistent(filter.clauses().is_empty())
+            .persistent(filter.is_empty())
             .fetch_all(&mut *tx)
             .await
             .map_err(read_error)?;

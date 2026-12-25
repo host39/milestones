@@ -20,6 +20,7 @@ mod mcp;
 mod notifications;
 mod owner;
 mod projects;
+mod read;
 mod record;
 mod sealed;
 mod search;

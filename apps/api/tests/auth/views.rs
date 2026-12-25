@@ -1,3 +1,6 @@
+#[path = "views/limits.rs"]
+mod limits;
+
 use axum::Router;
 use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, ETAG, LOCATION};

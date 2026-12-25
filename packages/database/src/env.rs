@@ -14,7 +14,7 @@ use milestones_core::Environment;
 use crate::operations::readonly::READONLY_ROLE;
 use crate::types::{DbConfig, DbSsl, ReadonlyConfig};
 
-pub const DB_POOL_MAX: u32 = 4;
+pub const DB_POOL_MAX: u32 = 12;
 pub const DB_CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A snapshot of environment variables. Blank values count as unset.
