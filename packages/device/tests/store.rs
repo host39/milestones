@@ -1,7 +1,7 @@
 //! What the server's own tests cannot reach: daily upkeep, uploads that fail, and speed.
 //! `scripts/test-device.sh` runs the API's planning tests against the same store.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -531,10 +531,24 @@ async fn catching_up_adds_cycles_and_one_progress_sample_a_day() {
         )
         .await;
 
+    let healthy = device.project().await;
+    let id = device.get(&project).await.id().parse().expect("project ID");
+    device.store.confirm();
+    device
+        .store
+        .catch_up(OWNER, now, &HashSet::from([id]))
+        .expect("catch up the healthy project");
+    assert_eq!(device.store.changed().len(), 1);
+    assert_eq!(device.get(&calendar).await.body["total"], 1);
+    let history = device.get(&format!("{project}/progress-history")).await;
+    assert_eq!(history.body["data"], json!([]));
+    let history = device.get(&format!("{healthy}/progress-history")).await;
+    assert_eq!(history.body["data"].as_array().map(Vec::len), Some(1));
+
     for _ in 0..2 {
         device
             .store
-            .catch_up(OWNER, Timestamp::now())
+            .catch_up(OWNER, Timestamp::now(), &HashSet::new())
             .expect("catch up");
     }
     assert_eq!(device.get(&calendar).await.body["total"], 2);

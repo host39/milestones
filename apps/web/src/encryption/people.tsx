@@ -173,6 +173,8 @@ function describe({ account, code, count, name, target, title }: Problem) {
       return `The key of ${place} from ${name} can’t be trusted, so it stays closed`;
     case "SHARE_UNAVAILABLE":
       return `Couldn’t load ${place} from ${name} (${target?.id}). Refresh to try again`;
+    case "CONTACT_UNAVAILABLE":
+      return `Couldn’t check the key for ${name}. Sharing updates for ${named} are paused. Refresh to try again`;
     case "KEY_MISSING":
       return `${name} can’t open ${place} until they turn on encryption`;
     case "KEY_NEW":

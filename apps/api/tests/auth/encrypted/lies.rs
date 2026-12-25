@@ -474,6 +474,116 @@ async fn a_failed_key_request_does_not_replace_a_newer_shared_edit(pool: DbPool)
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn an_owner_can_retry_a_contact_lookup_or_remove_the_member_during_an_outage(pool: DbPool) {
+    let (router, user, root) = sessions_with_storage(pool, None).await;
+    let lines = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, keys), (member, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let (diary, private) = project(&owner, "Diary", "Personal").await;
+    let (garden, shared) = project(&owner, "Garden", "Prepare").await;
+    let (trip, healthy) = project(&member, "Travel", "Pack").await;
+    share(&owner, garden, "root", &member).await;
+    share(&member, trip, &me(&user).username, &owner).await;
+    owner.sync().await.expect("cache both shares");
+    let seen = owner.seen().await;
+    drop(owner);
+
+    // Keep just the member's public key lookup unavailable through startup and retries.
+    let person = me(&root).id;
+    let outage = |status, code: &'static str| -> Impostor {
+        let contact = format!("/api/auth/sharing/people/{person}");
+        Rc::new(move |call| {
+            (call.method == "GET" && call.path == contact)
+                .then(|| reply(status, &json!({"code":code})))
+        })
+    };
+    lines[0]
+        .impostor
+        .replace(Some(outage(503, "TEMPORARILY_UNAVAILABLE")));
+    let restarted = Engine::open(lines[0].clone(), me(&user), keys.clone(), Some(seen))
+        .await
+        .expect("reopen during outage");
+    let phone = line(&router, &user, false);
+    phone.impostor.replace(Some(outage(429, "RATE_LIMITED")));
+    let fresh = Engine::open(phone.clone(), me(&user), keys, None)
+        .await
+        .expect("open during rate limit");
+    for device in [&restarted, &fresh] {
+        let issues = device.problems().await;
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].code, "CONTACT_UNAVAILABLE");
+        assert_eq!(issues[0].account, Some(person));
+        assert_eq!(issues[0].target.unwrap().id, garden);
+        assert_eq!(issues[0].title.as_deref(), Some("Garden"));
+        assert_eq!(titles(device, &shared).await, ["Prepare"]);
+        assert_eq!(titles(device, &healthy).await, ["Pack"]);
+        assert_eq!(titles(device, &private).await, ["Personal"]);
+    }
+
+    let header = get(&restarted, &format!("{PROJECTS}/{garden}")).await;
+    let revision = data(&header, "revision");
+    let refused = try_ask(
+        &restarted,
+        "POST",
+        &shared,
+        revision,
+        json!({"title":"Wait"}),
+    )
+    .await;
+    assert_eq!(refused.code(), Some("SHARING_UNAVAILABLE"));
+    let (next, slots) = new_vault();
+    assert_eq!(
+        code(restarted.replace_key(next, slots).await),
+        "SHARING_UNAVAILABLE"
+    );
+    for (id, tasks, name) in [(diary, &private, "Write"), (trip, &healthy, "Leave")] {
+        let current = get(&restarted, &format!("{PROJECTS}/{id}")).await;
+        ask(
+            &restarted,
+            "POST",
+            tasks,
+            data(&current, "revision"),
+            json!({"title":name}),
+        )
+        .await;
+    }
+    member.sync().await.expect("no seat was removed");
+    assert_eq!(titles(&member, &shared).await, ["Prepare"]);
+    assert_eq!(titles(&member, &healthy).await, ["Pack", "Leave"]);
+
+    phone.impostor.replace(None);
+    fresh.sync().await.expect("retry the lookup");
+    assert!(fresh.problems().await.is_empty());
+    assert_eq!(titles(&fresh, &private).await, ["Personal", "Write"]);
+    ask(&fresh, "POST", &shared, revision, json!({"title":"Plant"})).await;
+    member.sync().await.expect("read work after retry");
+    assert_eq!(titles(&member, &shared).await, ["Prepare", "Plant"]);
+
+    // The first device still cannot reach the contact. People must stay usable.
+    restarted.sync().await.expect("read the new task");
+    let members = format!("{PROJECTS}/{garden}/members");
+    assert_eq!(get(&restarted, &members).await["total"], 2);
+    ask(
+        &restarted,
+        "DELETE",
+        &format!("{members}/{person}"),
+        "",
+        Value::Null,
+    )
+    .await;
+    restarted.sync().await.expect("finish removal");
+    assert!(restarted.problems().await.is_empty());
+    assert_eq!(titles(&restarted, &shared).await, ["Prepare", "Plant"]);
+    member.sync().await.expect("removed");
+    assert_eq!(
+        try_ask(&member, "GET", &shared, "", Value::Null)
+            .await
+            .status,
+        404
+    );
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_guest_read_can_retry_without_hiding_private_or_other_shared_work(pool: DbPool) {
     let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));

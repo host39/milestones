@@ -8,6 +8,7 @@ use uuid::Uuid;
 pub struct Problem {
     /// `UNREADABLE`: records that do not open. `CLOSED`: a shared goal or project whose key cannot
     /// be trusted. `SHARE_UNAVAILABLE`: a guest space waiting for another read.
+    /// `CONTACT_UNAVAILABLE`: the owner needs to retry a member's key lookup.
     /// `KEY_NEW`, `KEY_CHANGED` and `KEY_MISSING`: an account that waits for the shared
     /// key until its own key is accepted, or until it turns on encryption. `MEMBER_NEW`: the server
     /// says that an account is in something, and no device of the owner let it in. `MEMBER_LEFT`: an

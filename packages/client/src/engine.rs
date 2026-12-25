@@ -8,7 +8,7 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderName, HeaderValue, Method, Request, Uri};
 use futures_util::lock::{Mutex, MutexGuard};
 use jiff::Timestamp;
-use milestones_contracts::EncryptionDto;
+use milestones_contracts::{EncryptionDto, SharedKindDto};
 use milestones_device::{ObservedOptions, Store, planning};
 use milestones_middleware::{Caller, People};
 use milestones_planning::Planning;
@@ -115,8 +115,19 @@ impl<S: Server> Engine<S> {
         let mut state = self.lock().await;
         self.update(&mut state).await?;
         state.reseal(&self.api(), &self.store).await?;
-        self.commit(&mut state, async || {
-            Ok(self.store.catch_up(self.account, Timestamp::now())?)
+        self.commit_in(&mut state, Upload::Action, async |state| {
+            // Daily upkeep writes project records. Recheck paused projects on every retry.
+            let paused = state
+                .spaces
+                .values()
+                .filter(|held| held.sharing_pending && held.info.owner.id == self.account)
+                .filter_map(|held| held.info.target)
+                .filter(|target| target.kind == SharedKindDto::Project)
+                .map(|target| target.id)
+                .collect();
+            Ok(self
+                .store
+                .catch_up(self.account, Timestamp::now(), &paused)?)
         })
         .await?;
         if state.spaces.len() == 1
