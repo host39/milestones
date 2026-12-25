@@ -2,7 +2,6 @@ use axum::Json;
 use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::http::StatusCode;
 use axum::middleware::from_fn;
-use jiff::Timestamp;
 use milestones_contracts::{
     CreateTaskCommentRequest, DetailsResponse, ErrorResponse, ListResponse, TaskCommentDto,
 };
@@ -113,7 +112,7 @@ async fn post(
             scope(access, ids),
             access.actor,
             input.body,
-            Timestamp::now(),
+            milestones_core::clock::now(),
         )
         .await?;
     Ok((

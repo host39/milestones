@@ -112,9 +112,16 @@ mod tests {
 
     #[test]
     fn keeps_the_newest_records_and_drops_a_broken_file() {
-        let path = std::env::temp_dir().join(format!("milestones-folder-{}", Uuid::now_v7()));
+        let path = std::env::temp_dir().join(format!(
+            "milestones-folder-{}",
+            milestones_core::clock::identifier()
+        ));
         let folder = Folder::new(path);
-        let (space, one, two) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let (space, one, two) = (
+            milestones_core::clock::identifier(),
+            milestones_core::clock::identifier(),
+            milestones_core::clock::identifier(),
+        );
         assert_eq!(folder.kept(space), []);
         folder
             .keep(space, &[record(one, 1), record(two, 2)])
@@ -129,7 +136,7 @@ mod tests {
         assert_eq!(folder.kept(space), [record(two, 2), record(one, 8)]);
         let text = read_to_string(folder.file(space)).expect("file");
         assert_eq!(text.lines().count(), 2);
-        assert_eq!(folder.kept(Uuid::now_v7()), []);
+        assert_eq!(folder.kept(milestones_core::clock::identifier()), []);
 
         std::fs::write(folder.file(space), &text[..text.len() - 9]).expect("cut off");
         assert_eq!(folder.kept(space), []);
