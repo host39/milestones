@@ -315,6 +315,7 @@ test("keeps recent changes visible and undoable when one activity row is unreada
   const other: McpActionDto = {
     ...action,
     id: "01994860-38b2-7123-8316-78234be12253",
+    recordId: "invalid",
     tool: "update_tasks",
     outcome: "failed",
     canUndo: false,
