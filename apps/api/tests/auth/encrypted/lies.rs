@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::*;
 
-async fn run(pool: &DbPool, statement: &str) {
+pub async fn run(pool: &DbPool, statement: &str) {
     sqlx::raw_sql(sqlx::AssertSqlSafe(statement.to_owned()))
         .execute(pool)
         .await
