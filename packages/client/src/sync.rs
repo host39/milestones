@@ -266,8 +266,13 @@ impl State {
         self.ending.clear();
         self.closed.clear();
         let SpacesDto { mut spaces } = api.get(format!("{SEALED}/spaces")).await?;
+        if api.0.hosted() {
+            spaces.retain(|space| space.owner.id == self.account);
+        }
         self.check_spaces(&spaces)?;
-        self.take_seats(api, &spaces).await?;
+        if !api.0.hosted() {
+            self.take_seats(api, &spaces).await?;
+        }
         // The account's own records come first: nothing from elsewhere takes their place.
         spaces.sort_by_key(|space| space_order(self.account, space.owner.id, space.id));
 
@@ -341,7 +346,9 @@ impl State {
         self.show_spaces(store);
         self.apply(store);
         self.name_authors(api, store).await?;
-        self.circle.save(api, &self.ring).await?;
+        if !api.0.hosted() {
+            self.circle.save(api, &self.ring).await?;
+        }
         self.stale = false;
         self.behind = false;
         Ok(())

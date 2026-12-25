@@ -54,7 +54,7 @@ impl<S: Server> Engine<S> {
         let mut seen = seen.unwrap_or_default();
         let (header, retired) = vault::read(&Api(&server)).await?;
         seen.memory = vault::ready(&keys, &seen.memory, header.as_ref(), &retired)?;
-        Self::start(server, me, keys, seen, retired).await
+        Self::start(server, me, keys, seen, retired, true).await
     }
 
     /// Silently creates or opens a default vault. Private vaults require an unlocked key.
@@ -68,7 +68,7 @@ impl<S: Server> Engine<S> {
         let (keys, memory, retired) =
             vault::connect(&Api(&server), me.id, keys, &seen.memory).await?;
         seen.memory = memory;
-        Self::start(server, me, keys, seen, retired).await
+        Self::start(server, me, keys, seen, retired, true).await
     }
 
     /// Reopens an explicitly reviewed older private vault. This is separate from ordinary
@@ -83,7 +83,22 @@ impl<S: Server> Engine<S> {
         let (header, retired) = vault::read(&Api(&server)).await?;
         seen.memory = vault::review_private_header(&keys, &seen.memory, reviewed, header.as_ref())?;
         seen.restored_at = Some(format!("{}.{}", reviewed.kid, reviewed.epoch));
-        Self::start(server, me, keys, seen, retired).await
+        Self::start(server, me, keys, seen, retired, true).await
+    }
+
+    /// Builds the same planning engine for one authorized server job, without taking any of a
+    /// device's pending actions, running housekeeping, or asking for a server key over HTTP.
+    pub async fn open_hosted(server: S, me: Me, keys: Keys) -> Result<Self, Fault> {
+        let (header, retired) = vault::read(&Api(&server)).await?;
+        let memory = vault::ready(&keys, &Default::default(), header.as_ref(), &retired)?;
+        if memory.access() != Some(Access::Server) {
+            return Err(rsauth::vault::VaultError::OnlyMyDevices.into());
+        }
+        let seen = Seen {
+            memory,
+            ..Seen::default()
+        };
+        Self::start(server, me, keys, seen, retired, false).await
     }
 
     async fn start(
@@ -92,6 +107,7 @@ impl<S: Server> Engine<S> {
         keys: Keys,
         seen: Seen,
         retired: Vec<RetiredKey>,
+        device: bool,
     ) -> Result<Self, Fault> {
         let api = Api(&server);
         let mut ring = Ring::new(keys, &retired)?;
@@ -129,7 +145,12 @@ impl<S: Server> Engine<S> {
             server,
         };
         engine.server.remember(&engine.seen().await).await?;
-        engine.start_up().await?;
+        if device {
+            engine.start_up().await?;
+        } else {
+            let mut state = engine.lock().await;
+            state.pull(&engine.api(), &engine.store).await?;
+        }
         Ok(engine)
     }
 
@@ -220,6 +241,9 @@ impl<S: Server> Engine<S> {
         state.require_current_key(&api).await?;
         state.refresh_keys(&api).await?;
         state.pull(&api, &self.store).await?;
+        if self.server.hosted() {
+            return Ok(false);
+        }
         state.finish_removals(&api, &self.store).await?;
         state.send_again(&api, &self.store).await?;
         if state.settle(&api, &self.store).await? {

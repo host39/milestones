@@ -2,13 +2,14 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use axum::Extension;
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::{Extension, Json};
 use futures_util::stream::{self, Stream};
-use milestones_contracts::ErrorResponse;
+use milestones_contracts::{ChangesDto, DetailsResponse, ErrorResponse};
+use milestones_core::ChangeRepository;
 use milestones_middleware::{Caller, HttpError, StreamVerifier};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until};
@@ -39,12 +40,35 @@ pub(super) fn router(
     shutdown: watch::Sender<bool>,
 ) -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
+        .routes(routes!(cursor))
         .routes(routes!(subscribe))
         .route_layer(Extension(Streams {
             verifier,
             shutdown,
             active: Arc::default(),
         }))
+}
+
+/// The current account and share revision cursor.
+#[utoipa::path(
+    get, path = "/api/v1/changes", tag = "changes", operation_id = "getChanges",
+    security(("bearerAuth" = [])),
+    responses(
+        (status = 200, body = DetailsResponse<ChangesDto>),
+        (status = 400, description = "Unexpected query parameters", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse)
+    )
+)]
+async fn cursor(
+    State(state): State<AppState>,
+    caller: Caller,
+    RawQuery(query): RawQuery,
+) -> Result<Json<DetailsResponse<ChangesDto>>, HttpError> {
+    changes::validate(query)?;
+    let cursor = state.changes.cursor(caller.user_id).await?.to_string();
+    Ok(Json(DetailsResponse {
+        data: ChangesDto { cursor },
+    }))
 }
 
 // The bounded list is shared by native and browser mounts. Never hold the
@@ -108,7 +132,7 @@ async fn subscribe(
     changes::validate(query)?;
     let slot = Slot::acquire(&streams.active, caller.user_id)?;
     let session = Arc::new(streams.verifier.session(caller, headers)?);
-    let changes = state.planning.changes;
+    let changes = state.changes;
     let events = events(
         slot,
         streams.shutdown.subscribe(),

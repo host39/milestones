@@ -20,7 +20,7 @@ keyring = "4.2.0"
 milestones-client = { workspace = true }
 milestones-contracts = { workspace = true }
 milestones-core = { workspace = true }
-milestones-tools = { workspace = true }
+milestones-tools = { workspace = true, features = ["planning"] }
 rpassword = "7.5.5"
 rsauth = { workspace = true, features = ["crypto", "opaque", "vault", "vault-os"] }
 # `prefer-post-quantum` puts the hybrid key exchange X25519MLKEM768 first.
