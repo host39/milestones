@@ -7,7 +7,6 @@
 mod assistant;
 mod backup;
 mod bridge;
-mod convert;
 mod engine;
 mod fault;
 mod files;
@@ -20,6 +19,7 @@ mod server;
 mod share;
 mod state;
 mod sync;
+mod vault;
 mod ways;
 
 pub use crate::backup::{BackupChoice, check_backup_size};
@@ -33,6 +33,7 @@ pub use crate::keys::{KeyCheck, Seen};
 pub use crate::problem::Problem;
 pub use crate::server::{Call, Payload, Reply, Server};
 pub use crate::ways::{Unlock, Way};
+pub use rsauth::vault::{Access, Memory};
 
 /// Fills `bytes` from the platform's secure generator.
 pub(crate) fn random(bytes: &mut [u8]) {

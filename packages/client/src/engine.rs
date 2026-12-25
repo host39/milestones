@@ -8,22 +8,23 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderName, HeaderValue, Method, Request, Uri};
 use futures_util::lock::{Mutex, MutexGuard};
 use jiff::Timestamp;
-use milestones_contracts::{EncryptionDto, SharedKindDto};
+use milestones_contracts::SharedKindDto;
 use milestones_device::{ObservedOptions, Store, planning};
 use milestones_middleware::{Caller, People};
 use milestones_planning::Planning;
 use milestones_planning::sharing::SavedNames;
-use rsauth::vault::{Changes, Header, Keys, SlotKind};
+use rsauth::vault::{Access, Changes, Header, Keys, RetiredKey, SlotKind};
 use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::fault::Fault;
-use crate::keys::{Circle, KeyCheck, Seen, VAULT, read_header, unlock};
+use crate::keys::{Circle, KeyCheck, Ring, Seen, VAULT};
 use crate::problem::Problem;
 use crate::server::{Api, Call, Payload, Reply, Server};
 use crate::share::Action;
 use crate::state::State;
-use crate::sync::{SEALED, Upload};
+use crate::sync::Upload;
+use crate::vault;
 
 /// How often a change is repeated when other devices are faster.
 const ATTEMPTS: usize = 4;
@@ -48,21 +49,47 @@ pub struct Engine<S> {
 }
 
 impl<S: Server> Engine<S> {
-    /// Opens the vault of the account with `keys` and reads its records. `seen` is the last
-    /// [`Engine::seen`] of this device.
-    ///
-    /// When turning encryption on was interrupted, [`Engine::is_encrypted`] answers `false`:
-    /// continue with [`Engine::enable`] or [`Engine::disable`].
+    /// Opens an account with an explicitly unlocked or kept key.
     pub async fn open(server: S, me: Me, keys: Keys, seen: Option<Seen>) -> Result<Self, Fault> {
+        let mut seen = seen.unwrap_or_default();
+        let (header, retired) = vault::read(&Api(&server)).await?;
+        seen.memory = vault::ready(&keys, &seen.memory, header.as_ref(), &retired)?;
+        Self::start(server, me, keys, seen, retired).await
+    }
+
+    /// Silently creates or opens a default vault. Private vaults require an unlocked key.
+    pub async fn connect(
+        server: S,
+        me: Me,
+        keys: Option<Keys>,
+        seen: Option<Seen>,
+    ) -> Result<Self, Fault> {
+        let mut seen = seen.unwrap_or_default();
+        let (keys, memory, retired) =
+            vault::connect(&Api(&server), me.id, keys, &seen.memory).await?;
+        seen.memory = memory;
+        Self::start(server, me, keys, seen, retired).await
+    }
+
+    async fn start(
+        server: S,
+        me: Me,
+        keys: Keys,
+        seen: Seen,
+        retired: Vec<RetiredKey>,
+    ) -> Result<Self, Fault> {
         let api = Api(&server);
-        let seen = seen.unwrap_or_default();
-        let (mut ring, header) = unlock(&api, keys, Some(seen.epoch)).await?;
+        server.remember(&seen).await?;
+        let mut ring = Ring::new(keys, &retired)?;
         server.bind_cache(ring.origin());
-        let settled = seen.settled.filter(|kid| *kid == header.kid);
+        let access = seen.memory.access().ok_or_else(vault::locked)?;
+        let settled = seen
+            .settled
+            .filter(|kid| *kid == ring.current.kid().to_string());
+        let circle = Circle::open(&api, &ring, me.id, seen.sharing.as_ref(), access).await?;
         if settled.is_some() {
             ring.retire();
         }
-        let circle = Circle::open(&api, &ring, me.id, seen.sharing.as_ref()).await?;
         let store = Store::default();
         let services = planning(&store, People::new(Arc::new(store.clone())));
         let (router, _) = milestones_planning::router()
@@ -70,7 +97,7 @@ impl<S: Server> Engine<S> {
             .split_for_parts();
         // As much as the server takes in one planning request.
         let router = router.layer(DefaultBodyLimit::max(64 * 1024));
-        let mut state = State::new(me.id, ring, header.epoch, circle);
+        let mut state = State::new(me.id, ring, seen.memory, circle);
         state.settled = settled;
         state.name = me.name;
         state.username = me.username;
@@ -82,9 +109,8 @@ impl<S: Server> Engine<S> {
             state: Mutex::new(state),
             server,
         };
-        if engine.is_encrypted().await? {
-            engine.start_up().await?;
-        }
+        engine.server.remember(&engine.seen().await).await?;
+        engine.start_up().await?;
         Ok(engine)
     }
 
@@ -100,9 +126,9 @@ impl<S: Server> Engine<S> {
         self.state.lock().await
     }
 
-    pub async fn is_encrypted(&self) -> Result<bool, Fault> {
-        let answer: EncryptionDto = self.api().get(SEALED).await?;
-        Ok(answer.encrypted)
+    /// The unlocked data key, for the platform's secret store.
+    pub async fn keys(&self) -> Keys {
+        self.lock().await.ring.current.clone()
     }
 
     /// Keep this after every synchronization and pass it to the next [`Engine::open`].
@@ -161,7 +187,7 @@ impl<S: Server> Engine<S> {
                 }
             }
         }
-        Ok(())
+        self.server.remember(&state.seen()).await
     }
 
     async fn update_once(
@@ -170,6 +196,7 @@ impl<S: Server> Engine<S> {
         observed: &ObservedOptions,
     ) -> Result<bool, Fault> {
         let api = self.api();
+        state.require_current_key(&api).await?;
         state.refresh_keys(&api).await?;
         state.pull(&api, &self.store).await?;
         state.finish_removals(&api, &self.store).await?;
@@ -213,6 +240,8 @@ impl<S: Server> Engine<S> {
         for attempt in 1.. {
             if state.behind {
                 self.update(state).await?;
+            } else {
+                state.require_current_key(&self.api()).await?;
             }
             let result = match change(state).await {
                 Ok(done) => state
@@ -347,6 +376,8 @@ impl<S: Server> Engine<S> {
         for attempt in 1.. {
             if state.behind {
                 self.update(state).await?;
+            } else {
+                state.require_current_key(&self.api()).await?;
             }
             match state.act(&self.api(), &self.store, sharing, action).await {
                 Ok(()) => break,
@@ -429,6 +460,7 @@ impl<S: Server> Engine<S> {
     /// compared it with the other person.
     pub async fn accept_key(&self, account: Uuid, code: &str, verified: bool) -> Result<(), Fault> {
         let mut state = self.lock().await;
+        state.require_current_key(&self.api()).await?;
         state
             .accept_key(&self.api(), account, code, verified)
             .await?;
@@ -448,6 +480,7 @@ impl<S: Server> Engine<S> {
         verified: bool,
     ) -> Result<(), Fault> {
         let mut state = self.lock().await;
+        state.require_current_key(&self.api()).await?;
         state
             .accept_key(&self.api(), account, code, verified)
             .await?;
@@ -465,10 +498,7 @@ impl<S: Server> Engine<S> {
     }
 
     pub(crate) async fn read_vault(&self, state: &mut State) -> Result<Header, Fault> {
-        let header = read_header(&self.api()).await?;
-        state.ring.current.verify(&header, Some(state.epoch))?;
-        state.epoch = header.epoch;
-        Ok(header)
+        state.require_current_key(&self.api()).await
     }
 
     /// Adds, replaces or removes ways to unlock. A recovery key always stays.
@@ -479,18 +509,19 @@ impl<S: Server> Engine<S> {
         let mut state = self.lock().await;
         let header = self.read_vault(&mut state).await?;
         let keys = state.ring.current.clone();
-        let changes = change(keys.change(&header, Some(state.epoch)), &keys)?;
+        let changes = change(keys.change(&header, state.memory.seen()), &keys)?;
         let (request, header) = changes.finish()?;
-        require_recovery(
-            &header
-                .slots
-                .iter()
-                .map(|slot| slot.kind)
-                .collect::<Vec<_>>(),
-        )?;
+        if header.access() == Access::OnlyMyDevices {
+            require_recovery(
+                &header
+                    .slots
+                    .iter()
+                    .map(|slot| slot.kind)
+                    .collect::<Vec<_>>(),
+            )?;
+        }
         self.api().send("PATCH", VAULT, &request).await?;
-        state.epoch = header.epoch;
-        Ok(header)
+        self.read_vault(&mut state).await
     }
 }
 
