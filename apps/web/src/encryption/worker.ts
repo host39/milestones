@@ -14,7 +14,7 @@ import {
   type Vault,
   type Way,
 } from "@milestones/wasm";
-import { dropKept, dropKeys, keep, keepKeys, kept, keptKeys } from "@web/encryption/storage";
+import { dropKeys, keepKeys, keptKeys, recordCache } from "@web/encryption/storage";
 
 // The worker that holds the keys has no network access of its own. The page sends its requests,
 // and only sealed records are in them.
@@ -38,9 +38,8 @@ function post(message: FromWorker) {
 }
 
 function host(account: string): Host {
-  // After a failure the kept records have a gap, so nothing more is added to them.
-  const broken = new Set<string>();
   return {
+    ...recordCache(account),
     send(method, path, body) {
       const id = ++requests;
       return new Promise((resolve) => {
@@ -48,17 +47,6 @@ function host(account: string): Host {
         post({ kind: "send", id, method, path, body });
       });
     },
-    kept: (space) => kept(account, space),
-    async keep(space, records) {
-      if (broken.has(space)) return;
-      try {
-        await keep(account, space, records);
-      } catch {
-        broken.add(space);
-        await dropKept(account, space);
-      }
-    },
-    dropKept: (space) => dropKept(account, space),
   };
 }
 

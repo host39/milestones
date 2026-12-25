@@ -4,6 +4,7 @@ const records = "records";
 const keys = "keys";
 
 type Row = { seq: number; record: string };
+type Marker = { lease: string; complete?: { identity: string; count: number; seq: number } };
 type KeptKeys = { key: CryptoKey; iv: Uint8Array<ArrayBuffer>; sealed: ArrayBuffer };
 
 let opening: Promise<IDBDatabase> | undefined;
@@ -60,31 +61,104 @@ function under(...prefix: string[]) {
   return IDBKeyRange.bound(prefix, [...prefix, []]);
 }
 
-/** The sealed records of a space in the order of their positions, as a JSON list. */
-export async function kept(account: string, space: string) {
-  const rows: Row[] = await result((await read(records)).getAll(under(account, space)));
-  rows.sort((a, b) => a.seq - b.seq);
-  return `[${rows.map((row) => row.record).join(",")}]`;
+function locked(account: string, change: (store: IDBObjectStore) => void) {
+  const run = () => write(records, change);
+  // The readwrite transaction also serializes the marker check and update without Web Locks.
+  return navigator.locks ? navigator.locks.request(`milestones.records.${account}`, run) : run();
 }
 
-export function keep(account: string, space: string, list: string) {
-  const rows: { kind: string; id: string; seq: number }[] = JSON.parse(list);
-  return write(records, (store) => {
-    for (const row of rows) {
-      const key = [account, space, row.kind, row.id];
-      const known: IDBRequest<Row | undefined> = store.get(key);
-      known.onsuccess = () => {
-        // Another tab may have read further.
-        if ((known.result?.seq ?? 0) < row.seq)
-          store.put({ seq: row.seq, record: JSON.stringify(row) } satisfies Row, key);
-      };
-    }
-  });
+/** One cache per unlocked device. Only the last reader may extend or remove its copy. */
+export function recordCache(account: string) {
+  const leases = new Map<string, { lease: string; replace: boolean }>();
+  let identity: string;
+
+  function access(
+    space: string,
+    change: (store: IDBObjectStore, rows: IDBKeyRange, marker?: Marker) => void
+  ) {
+    const key = [account, space];
+    const rows = IDBKeyRange.bound(key, [...key, []], true);
+    return locked(account, (store) => {
+      const current: IDBRequest<Marker | undefined> = store.get(key);
+      current.onsuccess = () => change(store, rows, current.result);
+    });
+  }
+
+  return {
+    bindCache(fingerprint: string) {
+      identity = fingerprint;
+    },
+    async kept(space: string) {
+      leases.delete(space);
+      if (!identity) return "[]";
+      const session = { lease: crypto.randomUUID(), replace: true };
+      let list = "[]";
+      await access(space, (store, rows, marker) => {
+        // Keep the previous copy until a fresh download can replace it.
+        store.put({ ...marker, lease: session.lease }, [account, space]);
+        const complete = marker?.complete;
+        if (complete?.identity !== identity) return;
+        const all: IDBRequest<Row[]> = store.getAll(rows);
+        all.onsuccess = () => {
+          const copy = all.result.sort((a, b) => a.seq - b.seq);
+          if (complete.count !== copy.length || complete.seq !== copy.at(-1)?.seq) return;
+          session.replace = false;
+          list = `[${copy.map((row) => row.record).join(",")}]`;
+        };
+      });
+      leases.set(space, session);
+      return list;
+    },
+    async keep(space: string, list: string) {
+      const session = leases.get(space);
+      if (!session) return;
+      try {
+        const page: { kind: string; id: string; seq: number }[] = JSON.parse(list);
+        const last = page.at(-1);
+        if (!last) return;
+        const append = (store: IDBObjectStore, rows: IDBKeyRange) => {
+          if (session.replace) store.delete(rows);
+          for (const row of page) {
+            const key = [account, space, row.kind, row.id];
+            store.put({ seq: row.seq, record: JSON.stringify(row) } satisfies Row, key);
+          }
+          // A complete prefix through seq, including tombstones. Updates may skip positions.
+          const count = store.count(rows);
+          count.onsuccess = () => {
+            const complete = { identity, count: count.result, seq: last.seq };
+            const next: Marker = { lease: session.lease, complete };
+            store.put(next, [account, space]);
+          };
+        };
+        await access(space, (store, rows, marker) => {
+          if (marker?.lease !== session.lease) return;
+          if (session.replace) return append(store, rows);
+          const count = store.count(rows);
+          count.onsuccess = () => {
+            if (marker.complete?.count === count.result) append(store, rows);
+            else leases.delete(space);
+          };
+        });
+        session.replace = false;
+      } catch {
+        // Never append beyond a failed page. The last committed prefix still works.
+        leases.delete(space);
+      }
+    },
+    async dropKept(space: string) {
+      const session = leases.get(space);
+      leases.delete(space);
+      if (!session) return;
+      await access(space, (store, _, marker) => {
+        if (marker?.lease === session.lease) store.delete(under(account, space));
+      });
+    },
+  };
 }
 
-export function dropKept(account: string, space?: string) {
-  return write(records, (store) => {
-    store.delete(space ? under(account, space) : under(account));
+export function dropKept(account: string) {
+  return locked(account, (store) => {
+    store.delete(under(account));
   });
 }
 
