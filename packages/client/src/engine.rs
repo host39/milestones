@@ -169,7 +169,9 @@ impl<S: Server> Engine<S> {
         let mut state = self.lock().await;
         state.strangers.clear();
         state.left.clear();
-        self.update(&mut state).await
+        self.update(&mut state).await?;
+        state.reseal(&self.api(), &self.store).await?;
+        self.server.remember(&state.seen()).await
     }
 
     /// Pulls, and does the part of the owner until nothing is left to do.
