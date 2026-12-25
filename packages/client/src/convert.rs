@@ -7,6 +7,7 @@ use milestones_contracts::sealed::{
     DisableEncryptionRequest, EnableEncryptionRequest, EnvelopeDto, FirstSealedDto, PlainRecordDto,
     PlainRecordsDto,
 };
+use milestones_core::domains::sealed::RecordKind;
 use rsauth::vault::{Keys, Slot};
 use serde_json::Value;
 use uuid::Uuid;
@@ -177,6 +178,10 @@ impl<S: Server> Engine<S> {
         }
         let mut records = Vec::new();
         for (kind, id) in state.own_records() {
+            // The server already has its own inbox. Device-only state stays private.
+            if kind == RecordKind::Inbox.as_str() {
+                continue;
+            }
             let row = self
                 .store
                 .content(kind, id)?

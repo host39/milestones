@@ -192,7 +192,7 @@ impl<'a> Device<'a> {
         let mut seq = json!(0);
         for record in self.records(&self.account).await {
             seq = record["seq"].clone();
-            if record["content"].is_null() {
+            if record["content"].is_null() || record["kind"] == "inbox" {
                 continue;
             }
             let mut content = open(&self.keys, &self.account, &record).expect("opens");

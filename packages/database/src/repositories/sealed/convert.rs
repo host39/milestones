@@ -161,8 +161,7 @@ const SHARES_SEALED: &str = "SELECT
 const POSITION: &str =
     "SELECT seq FROM sealed_spaces WHERE id = $1 AND kind = 'account' FOR UPDATE";
 
-const LIVE_RECORDS: &str =
-    "SELECT kind, id FROM sealed_records WHERE space_id = $1 AND sealed IS NOT NULL";
+const LIVE_RECORDS: &str = "SELECT kind, id FROM sealed_records WHERE space_id = $1 AND sealed IS NOT NULL AND kind <> 'inbox'";
 
 const CLEAR_SEALED: [&str; 7] = [
     "SELECT set_config('milestones.replace_owner', $1::uuid::text, true)",
@@ -371,7 +370,7 @@ impl Conversion {
         self.tx.commit().await.map_err(failed)
     }
 
-    /// POSITION locked the space against pushes. A tombstone has no content to restore.
+    /// POSITION locked the space against pushes. Only rows with a plaintext counterpart are required.
     async fn require_records(&mut self, mut sent: HashSet<(RecordKind, Uuid)>) -> DomainResult<()> {
         let incomplete = || {
             DomainError::validation("Send every record of the account once.").with_field("records")
