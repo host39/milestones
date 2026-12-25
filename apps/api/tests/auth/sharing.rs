@@ -464,6 +464,84 @@ async fn every_route_of_a_project_checks_the_role(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn editors_can_reorder_tasks_and_move_cards_but_cannot_change_the_view(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let client = |session| Client {
+        router: &router,
+        token: data(session, "token"),
+    };
+    let (owner, editor) = (client(&user), client(&root));
+    let (_, project) = create(&owner, COLLECTION, None, json!({"title":"Beds"})).await;
+    let tasks = format!("{project}/tasks");
+    let (first, _) = create(
+        &owner,
+        &tasks,
+        Some(FIRST),
+        json!({"title":"Dig","order":10}),
+    )
+    .await;
+    let current = tag(&owner, &project).await;
+    let (second, task) = create(
+        &owner,
+        &tasks,
+        Some(&current),
+        json!({"title":"Water","order":20}),
+    )
+    .await;
+    join(&owner, &editor, &project, "root", "editor").await;
+    let views = editor.get(&format!("{project}/views")).await.body;
+    let view = |layout: &str| {
+        let row = views["items"]
+            .as_array()
+            .expect("views")
+            .iter()
+            .find(|row| row["layout"] == layout)
+            .expect("default view");
+        format!("{project}/views/{}", row["id"].as_str().expect("view ID"))
+    };
+    let table = view("table");
+    let board = view("board");
+    let reorder = format!("{table}/tasks/{second}/move");
+    let before = json!({"taskRevision":"1","previousId":null,"nextId":first});
+    let moved = editor
+        .write("POST", &reorder, Some(FIRST), before.clone())
+        .await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    let page = owner.get(&format!("{table}/tasks")).await.body;
+    assert_eq!(page["items"][0]["id"], second.as_str());
+
+    let across = format!("{board}/tasks/{second}/move");
+    let done_card = json!({"taskRevision":"1","previousId":null,"nextId":null,"status":"done"});
+    let moved = editor
+        .write("POST", &across, Some(FIRST), done_card.clone())
+        .await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    assert_eq!(data(&owner.get(&task).await.body, "status"), "done");
+    let current = tag(&owner, &board).await;
+    failure(
+        &editor
+            .write("POST", &across, Some(&current), done_card)
+            .await,
+        StatusCode::PRECONDITION_FAILED,
+        "STALE_REVISION",
+    );
+    missing(
+        &editor
+            .write("PATCH", &board, Some(&current), json!({"title":"Mine"}))
+            .await,
+    );
+
+    let member = format!("{project}/members/{}", account(&root));
+    done(
+        &owner
+            .write("PATCH", &member, None, json!({"role":"viewer"}))
+            .await,
+    );
+    forbidden(&editor.write("POST", &reorder, Some(FIRST), before).await);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_editor_changes_tasks_but_not_the_project(pool: DbPool) {
     let (router, user, root) = sessions(pool).await;
     let client = |session| Client {

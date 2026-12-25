@@ -91,9 +91,22 @@ impl Data {
     fn homes_of_dependency(&self, ends: [DependencyId; 2], owner: Uuid) -> Option<Vec<Uuid>> {
         let mut homes: Vec<Uuid> = ends
             .into_iter()
-            .filter_map(|end| match end {
-                DependencyId::Project(id) => self.home(Shared::Project(id)),
-                DependencyId::Task(id) | DependencyId::Subtask(id) => self.home_of_work(id),
+            .filter_map(|end| {
+                // A reference in another account's dependency grants no place in our space.
+                let project = match end {
+                    DependencyId::Project(id) => id,
+                    DependencyId::Task(id) | DependencyId::Subtask(id) => {
+                        let task = self.work.get(id)?;
+                        if task.record().owner() != owner {
+                            return None;
+                        }
+                        task.parent.project_id()
+                    }
+                };
+                if self.projects.get(project)?.record().owner() != owner {
+                    return None;
+                }
+                self.home(Shared::Project(project))
             })
             .collect();
         homes.dedup();

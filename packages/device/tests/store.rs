@@ -11,7 +11,9 @@ use axum::http::header::{CONTENT_TYPE, ETAG, IF_MATCH};
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use jiff::{Timestamp, ToSpan};
-use milestones_device::rows::{Comment, Concerned};
+use milestones_core::{Dependency, DependencyId, Record, Role, Shared};
+use milestones_device::rows::{Comment, Concerned, ProjectRow};
+use milestones_device::spaces::Space;
 use milestones_device::{Store, planning};
 use milestones_middleware::{Caller, Directory, HttpError, People, Person};
 use serde_json::{Value, json};
@@ -141,6 +143,100 @@ impl Device {
                     .map(|change| (change.kind, change.id, change.content.as_deref())),
             )
             .expect("load");
+    }
+}
+
+#[tokio::test]
+async fn a_foreign_dependency_cannot_prevent_task_or_project_deletion() {
+    let device = Device::new();
+    let project = device.project().await;
+    let project_id = project
+        .rsplit('/')
+        .next()
+        .expect("project")
+        .parse()
+        .expect("UUID");
+    let tasks = format!("{project}/tasks");
+    let task = device
+        .add(Some(&project), &tasks, json!({"title":"Plant beans"}))
+        .await;
+    let task_id = task.id().parse().expect("UUID");
+    let foreign = Uuid::now_v7();
+    let remote = Record::new(foreign, None, Timestamp::UNIX_EPOCH).expect("record");
+    let source = device
+        .store
+        .content("project", project_id)
+        .expect("row")
+        .expect("present");
+    let mut other: ProjectRow = serde_json::from_slice(&source.bytes).expect("project");
+    other.header = other.header.with_record(remote);
+    let bytes = serde_json::to_vec(&other).expect("project JSON");
+    device
+        .store
+        .load([("project", remote.id(), Some(bytes.as_slice()))])
+        .expect("load");
+    let own = Space {
+        id: OWNER,
+        owner: OWNER,
+        account: OWNER,
+        role: Role::Owner,
+        target: None,
+        members: Vec::new(),
+    };
+    let shared = Uuid::now_v7();
+    let space = Space {
+        id: shared,
+        owner: foreign,
+        account: OWNER,
+        role: Role::Viewer,
+        target: Some(Shared::Project(remote.id())),
+        members: Vec::new(),
+    };
+    device.store.set_spaces(vec![own, space], Vec::new());
+    let mut edges = Vec::new();
+    for endpoint in [
+        DependencyId::Task(task_id),
+        DependencyId::Project(project_id),
+    ] {
+        let record = Record::new(foreign, None, Timestamp::UNIX_EPOCH).expect("record");
+        let edge = Dependency::restore(record, DependencyId::Project(remote.id()), endpoint)
+            .expect("dependency");
+        let bytes = serde_json::to_vec(&edge).expect("dependency JSON");
+        device
+            .store
+            .load([("dependency", edge.id(), Some(bytes.as_slice()))])
+            .expect("load");
+        edges.push((edge.id(), bytes));
+    }
+    device.store.confirm();
+    device
+        .change("DELETE", &format!("{tasks}/{task_id}"), Value::Null)
+        .await;
+    device.change("DELETE", &project, Value::Null).await;
+    assert!(
+        !device
+            .store
+            .changed()
+            .iter()
+            .any(|row| row.kind == "dependency")
+    );
+    for (id, bytes) in edges {
+        let row = device
+            .store
+            .placed()
+            .into_iter()
+            .find(|row| row.kind == "dependency" && row.id == id)
+            .expect("dependency");
+        assert_eq!(row.spaces, Some(vec![shared]));
+        assert_eq!(
+            device
+                .store
+                .content("dependency", id)
+                .expect("row")
+                .expect("present")
+                .bytes,
+            bytes
+        );
     }
 }
 

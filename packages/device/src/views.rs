@@ -378,7 +378,10 @@ impl Data {
                 row.values.get(&column.field_id) == value.as_ref()
             })?;
             if moved {
-                self.advance_view(&mut view, edit)?;
+                // Ranks and the column value are on the tasks. Only the owner writes the view.
+                if edit.actor == edit.owner {
+                    self.advance_view(&mut view, edit)?;
+                }
                 let custom =
                     self.write_value(project, column.field_id, task_edit, value.as_ref())?;
                 self.finish_values(task_edit, false, false, custom)?;
@@ -389,11 +392,11 @@ impl Data {
         let moved = self.write_order(project, view.id(), movement, |row| {
             status.is_none_or(|status| row.item.status() == status)
         })?;
-        if moved {
+        if moved && edit.actor == edit.owner {
             self.advance_view(&mut view, edit)?;
-            if let Some(status) = status.filter(|status| *status != task.status()) {
-                self.set_status(project, task_edit, task, status)?;
-            }
+        }
+        if moved && let Some(status) = status.filter(|status| *status != task.status()) {
+            self.set_status(project, task_edit, task, status)?;
         }
         Ok(view)
     }

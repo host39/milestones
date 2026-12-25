@@ -34,7 +34,9 @@ macro_rules! delete_rows {
     ($table:expr, $edit:expr, |$row:ident| $select:expr) => {{
         let ids: Vec<Uuid> = $table
             .iter()
-            .filter(|(_, $row)| !$row.record().is_deleted() && $select)
+            .filter(|(_, $row)| {
+                $row.record().owner() == $edit.owner && !$row.record().is_deleted() && $select
+            })
             .map(|(id, _)| id)
             .collect();
         for id in ids {
@@ -73,7 +75,7 @@ impl Data {
         let selected: Vec<(Uuid, bool)> = self
             .work
             .values()
-            .filter(|row| select(row))
+            .filter(|row| row.record().owner() == edit.owner && select(row))
             .map(|row| (row.id(), row.is_live()))
             .collect();
         for &(id, live) in &selected {
