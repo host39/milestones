@@ -173,7 +173,7 @@ async fn eight_long_filters_leave_room_and_disconnect_cancels_their_queries(
 ) -> Result<(), BoxError> {
     migrate::prepare(&pool, true).await?;
     let root = tempfile::tempdir()?;
-    let storage = LocalAttachments::open(root.path(), pool.clone()).await?;
+    let storage = LocalAttachments::open(&root.path().join("files"), pool.clone()).await?;
     let (router, user, admin) =
         sessions_with_storage(pool.clone(), Some((Arc::new(storage), 1024))).await;
     let owner = Client {
