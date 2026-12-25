@@ -367,9 +367,9 @@ public final class ReaderPlugin extends Plugin {
                 } catch (Server.Failure failure) {
                     if ("DENIED".equals(failure.code)) {
                         Changes.stop(null);
-                        encryption.lock();
                         try {
                             store.clear();
+                            encryption.clear();
                         } catch (Exception unavailable) {
                             invoke.reject("Session unavailable", "STORAGE");
                             return;
@@ -772,7 +772,8 @@ public final class ReaderPlugin extends Plugin {
             encryption.unlock(server, session, user(server, session),
                     new JSONObject().put("kind", kind).put(field, text(secret, field, 1024)),
                     args.getBoolean("stay"),
-                    args.has("reviewedKey") ? text(args, "reviewedKey", 22) : null);
+                    args.has("reviewedKey") ? text(args, "reviewedKey", 22) : null,
+                    args.optLong("reviewedEpoch", 0));
             return account(server, session);
         });
     }

@@ -9,8 +9,8 @@ export type Reply =
   | { kind: "message"; value: string; exportKey?: string; sessionKey?: string }
   | { kind: "invalid" | "failed" };
 
-// Each operation has a dedicated worker. Protocol messages leave it, and two keys of a sign-in: the
-// export key, which can unlock an encrypted account, and the session key, which proves the server.
+// Each operation has a dedicated worker. The export key unlocks vault slots and the sign-in
+// session key proves the server.
 let password: string;
 let keys: { exportKey?: string; sessionKey?: string } = {};
 let finish: ((response: string) => string | undefined) | undefined;
@@ -34,9 +34,15 @@ async function handle(command: Command) {
     return startLoginRequest;
   }
   const { clientRegistrationState, registrationRequest } = client.startRegistration({ password });
-  finish = (registrationResponse) =>
-    client.finishRegistration({ password, clientRegistrationState, registrationResponse })
-      .registrationRecord;
+  finish = (registrationResponse) => {
+    const result = client.finishRegistration({
+      password,
+      clientRegistrationState,
+      registrationResponse,
+    });
+    keys = { exportKey: result.exportKey };
+    return result.registrationRecord;
+  };
   return registrationRequest;
 }
 

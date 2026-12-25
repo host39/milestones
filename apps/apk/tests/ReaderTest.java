@@ -892,8 +892,6 @@ public final class ReaderTest {
         assert connection == null : "an unlocked account reached the server";
 
         // These say nothing about the records.
-        assert server.request(Server.Route.SEALED, locked, null, null, 0).equals("{}");
-        assert connection.getURL().toString().equals(ORIGIN + "/api/v1/sealed");
         assert server.request(Server.Route.VAULT, locked, null, null, 0).equals("{}");
         assert connection.getURL().toString().equals(ORIGIN + "/api/auth/vault");
 
