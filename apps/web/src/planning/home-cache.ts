@@ -126,8 +126,9 @@ export function claimHome(
   });
 }
 
-export function purgeHome() {
-  return access((store) => {
+export function purgeHome(owner?: string) {
+  return access((store, current) => {
+    if (owner && current.owner !== owner) return;
     reset(store, null);
     return true;
   });

@@ -229,6 +229,22 @@ test("a foreign archive page clears planning and rechecks once even for the same
   expect(checks).toBe(1);
 });
 
+test("learning that another browser enabled encryption purges readable Home titles", async ({
+  page,
+}) => {
+  await warm(page);
+  await page.route(projects, (route) =>
+    route.fulfill({
+      status: 409,
+      json: { error: "The account is encrypted.", code: "ACCOUNT_ENCRYPTED" },
+    })
+  );
+  await page.route("**/web/api/v1/sealed", (route) => route.fulfill({ status: 503 }));
+  await button(page, "Refresh").click();
+  await expect.poll(() => snapshot(page)).toBeUndefined();
+  await expect(page.getByText(project.title)).toHaveCount(0);
+});
+
 test("sign-out purges the directory before the logout request settles", async ({ page }) => {
   await warm(page);
   const release = Promise.withResolvers<void>();

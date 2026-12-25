@@ -11,6 +11,103 @@ const passphrase = "correct horse battery staple";
 
 const menu = (page: Page) => page.getByRole("button", { name: "Casey Chen menu" });
 
+/** Dummy cache entries let these session tests run without generating any keys. */
+function cacheCounts(page: Page, seed = false) {
+  return page.evaluate(
+    ({ account, seed }) =>
+      new Promise<number[]>((resolve, reject) => {
+        const request = indexedDB.open("milestones-encryption", 1);
+        request.onupgradeneeded = () => {
+          request.result.createObjectStore("keys");
+          request.result.createObjectStore("records");
+        };
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction(["keys", "records"], seed ? "readwrite" : "readonly");
+          const keys = tx.objectStore("keys");
+          const records = tx.objectStore("records");
+          if (seed) {
+            keys.put("saved", account);
+            records.put({ seq: 1, record: "{}" }, [account, account, "project", account]);
+          }
+          const counts = [keys.count(), records.count()];
+          tx.oncomplete = () => resolve(counts.map((count) => count.result));
+          tx.onabort = () => reject(tx.error);
+          db.close();
+        };
+      }),
+    { account, seed }
+  );
+}
+
+for (const restart of [false, true]) {
+  test(`session expiry forgets the key and offers to clear cached records ${restart ? "on reload" : "on focus"}`, async ({
+    page,
+  }) => {
+    await setup(page);
+    await page.goto("/");
+    await expect(menu(page)).toBeVisible();
+    expect(await cacheCounts(page, true)).toEqual([1, 1]);
+    await page.route("**/web/api/auth/me", (route) => route.fulfill({ status: 401 }));
+    await page.route("**/web/api/auth/setup", (route) =>
+      route.fulfill({
+        json: {
+          data: {
+            needsSetup: false,
+            registration: "off",
+            methods: ["password"],
+            passwordRecovery: false,
+          },
+        },
+      })
+    );
+    if (restart) await page.reload();
+    else await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
+    expect(await cacheCounts(page)).toEqual([0, 1]);
+    await page.getByRole("button", { name: "Clear Encrypted Cache" }).click();
+    await expect.poll(() => cacheCounts(page)).toEqual([0, 0]);
+  });
+}
+
+test("a network error checking the session leaves the encrypted cache intact", async ({ page }) => {
+  await setup(page);
+  await page.goto("/");
+  await expect(menu(page)).toBeVisible();
+  await cacheCounts(page, true);
+  await page.route("**/web/api/auth/me", (route) => route.abort("internetdisconnected"));
+  await page.reload();
+  await expect(page.getByRole("alert")).toContainText("sign-in service");
+  expect(await cacheCounts(page)).toEqual([1, 1]);
+});
+
+test("sign-out forgets local key and records before an unreachable logout request", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.goto("/");
+  await menu(page).click();
+  await cacheCounts(page, true);
+  const release = Promise.withResolvers<void>();
+  const logout = "**/web/api/auth/logout";
+  await page.route(logout, async (route) => {
+    await release.promise;
+    await route.abort("internetdisconnected");
+  });
+  try {
+    await Promise.all([
+      page.waitForRequest(logout),
+      page.getByRole("button", { name: "Sign Out" }).click(),
+    ]);
+    expect(await cacheCounts(page)).toEqual([0, 0]);
+  } finally {
+    release.resolve();
+  }
+  await expect(page.getByRole("alert")).toContainText("sign-out");
+  expect(await cacheCounts(page)).toEqual([0, 0]);
+});
+
 /** Keeps the vault that the page creates. Nothing of the account can be encrypted. */
 async function encryption(page: Page) {
   await setup(page);
@@ -225,6 +322,22 @@ for (const { name, key, username, typed } of [
     await expect(menu(page)).toBeVisible();
   });
 
+async function createProject(page: Page, title: string) {
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.getByText("New Project", { exact: true }).click();
+  await page.getByLabel("Project Name").fill(title);
+  await page.getByRole("button", { name: "Create Project", exact: true }).click();
+  await expect(page.getByRole("heading", { name: title })).toBeVisible();
+}
+
+test("an encrypted project keeps its name out of the tab title", async ({ page }) => {
+  const server = await encryption(page);
+  await sealedRecords(page, server);
+  await turnOn(page);
+  await createProject(page, "Rhubarb shed");
+  await expect(page).toHaveTitle("Milestones");
+});
+
 test("an encrypted account writes and restores its backups on the device", async ({ page }) => {
   // Each password takes a second or more on purpose.
   test.slow();
@@ -235,12 +348,8 @@ test("an encrypted account writes and restores its backups on the device", async
   );
   await turnOn(page);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  const createProject = async (title: string) => {
-    await page.getByRole("button", { name: "New", exact: true }).click();
-    await page.getByText("New Project", { exact: true }).click();
-    await page.getByLabel("Project Name").fill(title);
-    await button("Create Project").click();
-    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+  const addProject = async (title: string) => {
+    await createProject(page, title);
     await page.getByRole("link", { name: "Home", exact: true }).click();
   };
   const openSettings = async () => {
@@ -252,7 +361,7 @@ test("an encrypted account writes and restores its backups on the device", async
     await button("Done").click();
     await button("Close Settings").click();
   };
-  await createProject("Rhubarb shed");
+  await addProject("Rhubarb shed");
 
   // The protected archive comes first, and a readable one has a warning.
   await openSettings();
@@ -277,7 +386,7 @@ test("an encrypted account writes and restores its backups on the device", async
   expect(buffer.includes("age-encryption.org/v1")).toBe(true);
   expect(buffer.includes("Rhubarb")).toBe(false);
   await finish();
-  await createProject("Pond");
+  await addProject("Pond");
 
   await openSettings();
   await button("Import Backup").click();

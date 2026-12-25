@@ -1,10 +1,12 @@
 import { AuthError, current, logout } from "@web/auth/api";
 import { messages } from "@web/auth/messages";
+import { discardExportKey } from "@web/auth/password";
 import { SignIn } from "@web/auth/sign-in";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
 import { forget, lock } from "@web/encryption/client";
 import { Gate } from "@web/encryption/gate";
+import { clearEncryptedCache, endSession } from "@web/encryption/storage";
 import type { PlanningConnection } from "@web/planning/data";
 import { claimHome, type HomeLease, observeHomeEpoch, purgeHome } from "@web/planning/home-cache";
 import { LogOut } from "lucide-react";
@@ -43,6 +45,9 @@ export function Session() {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState(false);
+  const [cached, setCached] = useState(false);
+  const [cleanupFailed, setCleanupFailed] = useState(false);
+  const verifiedOwner = useRef<string | undefined>(undefined);
   const channel = useRef<BroadcastChannel | null>(null);
   const revision = useRef(0);
   const [lease, setLease] = useState<HomeLease>();
@@ -83,7 +88,18 @@ export function Session() {
       if (checking.phase === "checking" && checking === getConnection())
         changeConnection("verified");
       const { id, pending, disabled } = result.user;
-      if (pending || disabled) return clearHome();
+      const previous = verifiedOwner.current;
+      verifiedOwner.current = id;
+      setCached(false);
+      if (previous && previous !== id) {
+        lock();
+        void endSession(previous).catch(() => setCleanupFailed(true));
+      }
+      if (pending || disabled) {
+        discardExportKey();
+        void endSession(id).catch(() => setCleanupFailed(true));
+        return clearHome();
+      }
       if (activeLease.current?.owner === id) return;
       changeLease();
       void claimHome(epoch, id).then((next) => {
@@ -103,12 +119,22 @@ export function Session() {
         setError(false);
       }
       let denied = false;
-      function onDenial() {
+      async function onDenial() {
         if (version !== revision.current) return false;
         denied = true;
         clearHome();
+        discardExportKey();
         setState({ kind: "loading" });
-        return true;
+        const owner = verifiedOwner.current;
+        verifiedOwner.current = undefined;
+        if (owner) channel.current?.postMessage("expired");
+        try {
+          const retained = await endSession(owner);
+          if (version === revision.current) setCached(retained);
+        } catch {
+          setCleanupFailed(true);
+        }
+        return version === revision.current;
       }
       try {
         const epoch = activeLease.current?.epoch ?? (await observeHomeEpoch());
@@ -150,7 +176,11 @@ export function Session() {
   useEffect(() => {
     const events = new BroadcastChannel("milestones.session");
     channel.current = events;
-    events.onmessage = () => {
+    events.onmessage = ({ data }) => {
+      if (data === "expired") {
+        verifiedOwner.current = undefined;
+        discardExportKey();
+      }
       setState({ kind: "loading" });
       recheck();
     };
@@ -197,11 +227,14 @@ export function Session() {
     const owner = state.kind === "account" ? state.user.id : undefined;
     revision.current++;
     clearHome();
+    discardExportKey();
+    verifiedOwner.current = undefined;
     setLeaving(true);
     setError(false);
     try {
+      if (owner && !(await forget(owner))) setCleanupFailed(true);
+      channel.current?.postMessage("expired");
       await logout();
-      if (owner) await forget(owner);
       changed("logout");
     } catch {
       await refresh();
@@ -211,24 +244,38 @@ export function Session() {
     }
   }
 
+  const warning = cleanupFailed && (
+    <p role="alert">
+      Couldn’t clear local encryption data. Clear site data in your browser settings.
+    </p>
+  );
   if (state.kind === "account" && !state.user.pending && !state.user.disabled && !leaving) {
     const { id, displayName, username, email } = state.user;
     return (
-      <Gate key={id} account={{ id, name: displayName, username }} signOut={() => void signOut()}>
-        {(encrypted) => (
-          <Planning
-            key={String(encrypted)}
-            account={{ id, displayName, username, email }}
-            connection={connection}
-            getConnection={getConnection}
-            signOut={signOut}
-            logoutFailed={error}
-            lease={!encrypted && lease?.owner === id ? lease : undefined}
-            recheck={recheck}
-            recheckStream={recheckStream}
-          />
-        )}
-      </Gate>
+      <>
+        {warning}
+        <Gate
+          key={id}
+          account={{ id, name: displayName, username }}
+          signOut={() => void signOut()}
+          logoutFailed={error}
+        >
+          {(encrypted) => (
+            <Planning
+              key={String(encrypted)}
+              encrypted={encrypted}
+              account={{ id, displayName, username, email }}
+              connection={connection}
+              getConnection={getConnection}
+              signOut={signOut}
+              logoutFailed={error}
+              lease={!encrypted && lease?.owner === id ? lease : undefined}
+              recheck={recheck}
+              recheckStream={recheckStream}
+            />
+          )}
+        </Gate>
+      </>
     );
   }
 
@@ -241,6 +288,7 @@ export function Session() {
           <img src={logo} alt="" />
           Milestones
         </div>
+        {warning}
         {state.kind === "error" && (
           <>
             <p role="alert">{state.message}</p>
@@ -258,6 +306,26 @@ export function Session() {
         )}
         {state.kind === "guest" && (
           <SignIn setup={state.setup} onSignedIn={() => changed("login")} />
+        )}
+        {cached && state.kind !== "account" && (
+          <div>
+            <p>
+              Keep encrypted records for faster sign-in, or clear them for all accounts in this
+              browser.
+            </p>
+            <button
+              type="button"
+              className="control"
+              onClick={() => {
+                void clearEncryptedCache().then(
+                  () => setCached(false),
+                  () => setCleanupFailed(true)
+                );
+              }}
+            >
+              Clear Encrypted Cache
+            </button>
+          </div>
         )}
         {state.kind === "account" && (
           <>

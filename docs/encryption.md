@@ -46,7 +46,11 @@ Both people need encryption. The app shows a code for the other person’s key. 
 
 ## Devices
 
-**Stay Unlocked in This Browser** keeps the key across reloads, in a form that a page cannot read out but this browser can use. Leave it off on a computer that others use. Signing out removes the key and the records that the browser kept.
+**Stay Unlocked in This Browser** saves the key across reloads. Scripts running on the Milestones site can use the browser’s saved key to unlock your data. Leave this off on a shared computer.
+
+- **Sign Out** clears this account’s saved key and encrypted records from this browser before contacting the server. If sign-out fails, retry when connected to end the server session.
+- When the server confirms the session ended, the browser clears the saved key. It keeps encrypted records to speed up your next sign-in. Choose **Clear Encrypted Cache** on the sign-in page to remove these copies for all accounts in this browser. Losing the connection alone leaves the saved key and records in place.
+- Each browser clears its readable Home cache when it learns that encryption is on. Encrypted workspaces use the tab title **Milestones**. Turning on encryption cannot erase titles already saved in your browser’s history.
 
 The Android app opens encrypted accounts too. Signing in with your password unlocks them, or enter your passphrase or recovery key. **Stay Unlocked on This Phone** keeps the key behind the Android Keystore. Turn it off in the app’s settings to be asked at each start. Security keys, turning encryption on or off, replacing keys, backups and sharing need the browser.
 

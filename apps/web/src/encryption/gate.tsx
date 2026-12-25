@@ -23,6 +23,7 @@ import {
 import { askSecurityKey, hasSecurityKeys } from "@web/encryption/security-key";
 import { EncryptionOff, ServerBehind } from "@web/encryption/warnings";
 import { explain, type TypedKind, typedSecret, WayField, wayNames } from "@web/encryption/ways";
+import { purgeHome } from "@web/planning/home-cache";
 import { KeyRound, LogOut } from "lucide-react";
 import { type ReactNode, type SubmitEvent, useCallback, useEffect, useState } from "react";
 
@@ -41,6 +42,7 @@ type State =
 type Props = {
   account: Account;
   signOut: () => void;
+  logoutFailed: boolean;
   children: (encrypted: boolean) => ReactNode;
 };
 
@@ -90,7 +92,7 @@ async function ask(account: Account): Promise<State> {
 }
 
 /** Shows an encrypted account only while it is unlocked. */
-export function Gate({ account, signOut, children }: Props) {
+export function Gate({ account, signOut, logoutFailed, children }: Props) {
   const { id, name, username } = account;
   const [state, setState] = useState(() => start(account));
   const [round, setRound] = useState(0);
@@ -102,6 +104,8 @@ export function Gate({ account, signOut, children }: Props) {
 
   useEffect(() => {
     onEncrypted(() => {
+      // The refusal alone is enough, even if the follow-up status request fails.
+      void purgeHome(id);
       if (!isSwitching()) again();
     });
     whenSwitched(() => {
@@ -135,6 +139,7 @@ export function Gate({ account, signOut, children }: Props) {
           <img src={logo} alt="" />
           Milestones
         </div>
+        {logoutFailed && <p role="alert">{messages.logoutFailed}</p>}
         {state.kind === "locked" && (
           <Unlock
             account={account}
