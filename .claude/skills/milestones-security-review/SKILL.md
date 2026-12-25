@@ -13,7 +13,7 @@ Use this review when changing data access, account or device state, persistence,
 - Trace deletion, replacement, restore, copy, and sharing removal through related tables, stored files, and cached copies. Check who can still access each copy and when cleanup runs.
 - Check whether a broken record, invitation, or shared space can prevent unrelated work from opening. Verify that recovery preserves usable local work.
 - List who may write each field of a sealed record. Review how another device decides which owner, target, version, or membership to accept. Review the saved decisions available on a new device separately from those cached on an existing device. Use the existing RSAuth APIs.
-- Verify that an exported archive can pass import validation and restore. Test the preview and the committed state, including attachments and incomplete recovery.
+- Verify that an exported archive can pass import validation and restore. Test the preview and the committed state, including attachments and incomplete recovery. Trace memory and temporary storage at the archive limits. Check that neither preview nor import buffers a second full copy of `data.json`.
 - Compare results from a limited MCP connection before and after a change outside its approved projects. Check filtered rows, counts, search results, labels, archives, and undo.
 - Run [the Compose settings check](../../../scripts/check-compose-settings.sh) when changing documented environment variables. Verify what arrives for both omitted and explicitly configured values.
 
@@ -24,7 +24,9 @@ Use signed-in fixtures with distinct owners, editors, and viewers. Run only agai
 ### Existing checks
 
 - Use `apps/api/tests/auth/backups/replace.rs` to check replacement rollback, file handling, and which memberships remain. Include the backup route used by the browser or device under review.
-- Use `apps/api/tests/auth/encrypted/lies.rs` for two-device conflicts and recovery after restoring an older database. Compare visible records, share state, and any files that need to be attached again.
+- Use `packages/backup/src/tests.rs` to check that checksum errors take precedence over collection errors and that reordered collections restore correctly. Use `apps/api/tests/auth/backups/merge.rs` to compare every restored file with its original at the 256-attachment limit.
+- Use `apps/api/tests/auth/encrypted/lies.rs` for two-device conflicts and recovery after restoring an older database. Check that only the owner with a retained copy sees missing attachment names from a restored share and that the device does not republish the missing files.
+- In the same suite, interrupt removal between the group seat and app membership changes. Verify that the guest can still sync unrelated projects and the owner can retry the removal.
 - Use `apps/api/tests/auth/encrypted/privacy.rs` to check the records actually delivered to a new viewer. The fixture opens the live records, checks that private links and retired content are absent, and opens an ordinary deletion marker to check its content.
 - Use `apps/api/tests/auth/sealed/history.rs` for a device that tries to change membership after a restore. Check the invitation and private history after a refused change.
 - Use `apps/web/tests/encrypted-cache.spec.ts` for two-tab IndexedDB behavior and `apps/web/tests/sharing.spec.ts` for unavailable shared data and unreadable comments. Compare the active editor state with the private workspace in the same run.
