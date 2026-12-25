@@ -128,7 +128,7 @@ Turn off **Let AI Apps Connect** and save to pause access while keeping the conn
 
 The resources are `milestones://projects`, `milestones://open-tasks`, `milestones://projects/{projectId}` and `milestones://goals/{goalId}`. The prompts are `weekly_status_report` and `plan_goal`.
 
-`copy_project` turns any project into a template: the new project gets its description, README, custom fields, views and labels, and on request its tasks and subtasks (at most 500) as new work without dates or people. `move_task` takes the subtasks, comments, files, dependencies and shared labels along. Labels and custom values of the first project are removed.
+`copy_project` turns any project into a template: the new project gets its description, README, custom fields, views and labels, and on request its tasks and subtasks as new work without dates or people. A hosted copy supports up to 500 tasks and subtasks. An encrypted account on the local connector supports up to 1,200 within the atomic sync size limit. `move_task` takes the subtasks, comments, files, dependencies and shared labels along. Labels and custom values of the first project are removed.
 
 Each new description, project README and label name can contain up to 64 KiB of UTF-8 text. A rejected edit leaves the previous value in place. Titles and custom fields retain their shorter limits.
 
