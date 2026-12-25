@@ -1037,9 +1037,7 @@ async fn a_missing_file_keeps_its_local_record_without_blocking_other_work(pool:
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn a_restored_shared_project_names_the_owners_missing_file_without_replaying_it(
-    pool: DbPool,
-) {
+async fn a_restored_shared_project_names_all_missing_files_across_syncs(pool: DbPool) {
     let (_folder, files) = storage(&pool).await;
     let (router, user, root) = sessions_with_storage(pool.clone(), Some((files, 1 << 20))).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));
@@ -1066,21 +1064,31 @@ async fn a_restored_shared_project_names_the_owners_missing_file_without_replayi
          CREATE TABLE old_spaces AS TABLE sealed_spaces",
     )
     .await;
-    let missing = upload("notes.txt").await;
+    let names: Vec<_> = (1..=17)
+        .map(|index| format!("notes-{index:02}.txt"))
+        .collect();
+    let mut missing = Vec::new();
+    for name in &names {
+        missing.push(upload(name).await);
+    }
     phone.sync().await.expect("kept");
     member.sync().await.expect("member has the later copy");
     let kept = lines[0].kept(space).await;
-    let file = kept
+    let lost_files: Vec<_> = missing
         .iter()
-        .find(|row| row.id == missing)
-        .and_then(|row| row.file_id)
-        .expect("file");
+        .map(|id| {
+            kept.iter()
+                .find(|row| row.id == *id)
+                .and_then(|row| row.file_id)
+                .expect("file")
+        })
+        .collect();
 
     restore(&pool).await;
     run(&pool, "UPDATE sealed_spaces SET previous_history=history, history=gen_random_uuid(), restore_seq=seq").await;
-    sqlx::query("DELETE FROM sealed_files WHERE owner_id=$1 AND id=$2")
+    sqlx::query("DELETE FROM sealed_files WHERE owner_id=$1 AND id=ANY($2)")
         .bind(me(&user).id)
-        .bind(file)
+        .bind(&lost_files)
         .execute(&pool)
         .await
         .expect("older file store");
@@ -1111,13 +1119,25 @@ async fn a_restored_shared_project_names_the_owners_missing_file_without_replayi
         assert_eq!(file.bytes, b"plan.txt");
     }
     for device in [&phone, &reopened] {
-        let problems = device.problems().await;
-        let names: Vec<_> = problems
-            .iter()
-            .filter(|problem| problem.code == "FILE_MISSING")
-            .map(|problem| problem.title.as_deref())
-            .collect();
-        assert_eq!(names, [Some("notes.txt")]);
+        let missing_names = async || {
+            let mut found: Vec<_> = device
+                .problems()
+                .await
+                .into_iter()
+                .filter(|problem| problem.code == "FILE_MISSING")
+                .map(|problem| problem.title.expect("missing attachment name"))
+                .collect();
+            found.sort();
+            found
+        };
+        assert_eq!(missing_names().await, names[..16]);
+        device
+            .sync()
+            .await
+            .expect("checks the rest of the earlier copy");
+        assert_eq!(missing_names().await, names);
+        device.sync().await.expect("already checked");
+        assert_eq!(missing_names().await, names);
     }
     assert!(
         !member
@@ -1127,7 +1147,8 @@ async fn a_restored_shared_project_names_the_owners_missing_file_without_replayi
             .any(|problem| problem.code == "FILE_MISSING")
     );
     assert_eq!(lines[0].kept(space).await, kept);
-    assert!(!sealed_in(&pool, space).await.contains(&missing));
+    let stored = sealed_in(&pool, space).await;
+    assert!(missing.iter().all(|id| !stored.contains(id)));
 }
 
 #[sqlx::test(migrations = false)]
