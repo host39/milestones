@@ -56,8 +56,13 @@ pub async fn invalid(router: &Router, token: &str) {
         failure(&reply, StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
         assert_eq!(reply.body["field"], field);
     }
-    invalid_requests(&client, COLLECTION, ITEM).await;
-    let deeper = format!("{ITEM}/subtasks");
+    let parent = project(&client).await;
+    let tasks = format!("{parent}/tasks");
+    let (task, _) = create_item(&client, &tasks, FIRST, json!({"title":"Plant"})).await;
+    let collection = format!("{task}/subtasks");
+    let (item, _) = create_item(&client, &collection, FIRST, json!({"title":"Water"})).await;
+    invalid_requests(&client, &collection, &item).await;
+    let deeper = format!("{item}/subtasks");
     for reply in [
         client.get(&deeper).await,
         client
