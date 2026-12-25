@@ -5,6 +5,7 @@ use jiff::Timestamp;
 use milestones_core::{
     Attachment, AttachmentFields, AttachmentService, DomainError, DomainResult, WorkScope,
 };
+use milestones_database::repositories::FilePurpose;
 use milestones_tools::{Files, NewFile};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
@@ -15,6 +16,7 @@ pub(crate) struct AttachedFiles {
     pub storage: Arc<LocalAttachments>,
     pub metadata: AttachmentService,
     pub max_bytes: u64,
+    pub owner_max_bytes: Option<u64>,
 }
 
 #[async_trait]
@@ -45,7 +47,17 @@ impl Files for AttachedFiles {
                 "The file exceeds the size limit of this server.",
             ));
         }
-        let (upload, mut file) = self.storage.begin(owner).await?;
+        let (upload, mut file) = self
+            .storage
+            .start(
+                owner,
+                owner,
+                FilePurpose::Attachment,
+                self.owner_max_bytes,
+                fields.byte_size,
+                fields.byte_size,
+            )
+            .await?;
         if let Err(error) = file.write_all(&new.bytes).await {
             upload.discard().await;
             return Err(DomainError::internal("api.mcp.file.write.failed", error));

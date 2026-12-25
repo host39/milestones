@@ -9,10 +9,11 @@ use milestones_core::{DomainError, DomainResult, NewMember, Role};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::repositories::attachments::exceeded;
+use crate::repositories::attachments::{exceeded, release};
 use crate::repositories::owner::OwnerWrite;
 
 mod convert;
+mod quota;
 
 pub use convert::{Conversion, PgConversionRepository, SealedInput, Tables};
 
@@ -45,8 +46,18 @@ const TITLES: &str = "SELECT r.space_id, r.version, r.seq, r.id, r.file_id, r.ki
      WHERE r.space_id = ANY($1) AND r.kind = s.kind AND r.id = s.record_id
        AND r.sealed IS NOT NULL";
 
-const RECORDS: &str = "SELECT space_id, version, seq, id, file_id, kind, kid, sealed
-     FROM sealed_records WHERE space_id = $1 AND seq > $2 ORDER BY seq LIMIT $3";
+// Bound the page before selecting large text values. PostgreSQL can read
+// octet_length from the TOAST pointer without materializing the payload.
+const PAGE_BYTES: i64 = 4 * 1024 * 1024;
+const RECORDS: &str = "WITH candidates AS MATERIALIZED (
+    SELECT seq, COALESCE(octet_length(kid) + octet_length(sealed), 0) AS bytes
+    FROM sealed_records WHERE space_id = $1 AND seq > $2 ORDER BY seq LIMIT $3
+), page AS (
+    SELECT seq, SUM(bytes) OVER (ORDER BY seq) AS used FROM candidates
+)
+SELECT r.space_id, r.version, r.seq, r.id, r.file_id, r.kind, r.kid, r.sealed
+FROM page JOIN sealed_records r ON r.space_id = $1 AND r.seq = page.seq
+WHERE page.used <= $4 ORDER BY r.seq";
 
 const LOCK_SPACES: &str = "SELECT id FROM sealed_spaces WHERE id = ANY($1) ORDER BY id FOR UPDATE";
 
@@ -125,10 +136,10 @@ const DECLINE: &str = "DELETE FROM sealed_members m USING sealed_spaces s
      WHERE m.space_id = $1 AND m.account_id = $2 AND m.accepted_at IS NULL AND s.id = m.space_id
      RETURNING s.owner_id";
 
-const LOCK_FILES: &str = "SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))";
-
-const STORED: &str = "SELECT COALESCE(SUM(byte_size), 0)::bigint FROM sealed_files
-     WHERE owner_id = $1 AND plain = $2";
+const STORED: &str = "SELECT (COALESCE(SUM(byte_size), 0) +
+        COALESCE((SELECT SUM(byte_size) FROM attachment_uploads
+            WHERE owner_id=$1 AND purpose=CASE WHEN $2 THEN 'plain' ELSE 'sealed' END), 0))::bigint
+     FROM sealed_files WHERE owner_id = $1 AND plain = $2";
 
 const ADD_FILE: &str =
     "INSERT INTO sealed_files (id, owner_id, byte_size, plain) VALUES ($1, $2, $3, $4)";
@@ -270,7 +281,11 @@ macro_rules! bind {
 }
 
 /// The caller holds the lock of every space. Reports whether it wrote anything.
-async fn write(tx: &mut Transaction<'_, Postgres>, columns: &Columns<'_>) -> DomainResult<bool> {
+async fn write(
+    tx: &mut Transaction<'_, Postgres>,
+    columns: &Columns<'_>,
+    limit: Option<u64>,
+) -> DomainResult<bool> {
     if bind!(sqlx::query_scalar::<_, bool>(STALE), columns)
         .fetch_one(&mut **tx)
         .await
@@ -287,6 +302,9 @@ async fn write(tx: &mut Transaction<'_, Postgres>, columns: &Columns<'_>) -> Dom
             "Upload the file again.",
             "FILE_MISSING",
         ));
+    }
+    if let Some(limit) = limit {
+        quota::changes(tx, columns, limit).await?;
     }
     bind!(sqlx::query(WRITE), columns)
         .execute(&mut **tx)
@@ -315,13 +333,15 @@ async fn notify(tx: &mut Transaction<'_, Postgres>, owner: Uuid) -> DomainResult
 pub struct PgSealedRepository {
     pool: PgPool,
     owner_max_bytes: Option<u64>,
+    sealed_max_bytes: u64,
 }
 
 impl PgSealedRepository {
-    pub fn new(pool: PgPool, owner_max_bytes: Option<u64>) -> Self {
+    pub fn new(pool: PgPool, owner_max_bytes: Option<u64>, sealed_max_bytes: u64) -> Self {
         Self {
             pool,
             owner_max_bytes,
+            sealed_max_bytes,
         }
     }
 
@@ -451,6 +471,7 @@ impl SealedRepository for PgSealedRepository {
             .bind(space)
             .bind(after)
             .bind(i64::from(limit))
+            .bind(PAGE_BYTES)
             .fetch_all(&self.pool)
             .await
             .map_err(failed)?
@@ -487,7 +508,9 @@ impl SealedRepository for PgSealedRepository {
                 .iter()
                 .any(|now| now.id == space.id && now.role == space.role)
         };
-        if !spaces.iter().all(same) || !write(&mut tx, &columns).await? {
+        if !spaces.iter().all(same)
+            || !write(&mut tx, &columns, Some(self.sealed_max_bytes)).await?
+        {
             return Ok(false);
         }
         tx.commit().await.map_err(failed)?;
@@ -572,13 +595,8 @@ impl SealedRepository for PgSealedRepository {
 
     async fn add_file(&self, id: Uuid, file: SealedFile, plain: bool) -> DomainResult<()> {
         let mut tx = self.pool.begin_session_write().await?;
+        release(&mut tx, file.owner, id).await?;
         if let Some(limit) = self.owner_max_bytes {
-            sqlx::query(LOCK_FILES)
-                .bind(i32::from_be_bytes(*b"mquo"))
-                .bind(file.owner)
-                .execute(&mut *tx)
-                .await
-                .map_err(failed)?;
             let stored: i64 = sqlx::query_scalar(STORED)
                 .bind(file.owner)
                 .bind(plain)

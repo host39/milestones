@@ -2,6 +2,7 @@
 //! reclaimed by absence. Published files require a positive tombstone.
 
 pub(crate) mod backups;
+mod uploads;
 
 #[cfg(unix)]
 mod directory;
@@ -35,7 +36,7 @@ pub struct LocalAttachments {
     directory: Arc<std::fs::File>,
     identity: Uuid,
     active: Arc<Mutex<HashSet<Uuid>>>,
-    chunk_slots: Arc<Mutex<Vec<Uuid>>>,
+    upload_slots: Arc<Mutex<Vec<Uuid>>>,
     pub(crate) uploads: Mutex<HashMap<Uuid, PartialUpload>>,
     // Serializes restore handoff against stale reconciliation decisions only.
     reconciliation: Arc<tokio::sync::Mutex<()>>,
@@ -120,6 +121,7 @@ impl LocalAttachments {
         let directory = storage.directory.clone();
         let root = blocking(move || root_marker(&directory)).await?;
         storage.repository.bind_root(identity, root).await?;
+        storage.release_abandoned().await?;
         Ok(storage)
     }
 
@@ -135,7 +137,7 @@ impl LocalAttachments {
             identity,
             active: Arc::default(),
             uploads: Mutex::default(),
-            chunk_slots: Arc::default(),
+            upload_slots: Arc::default(),
             chunks: Queue::uploads(4, "UPLOAD_BUSY"),
             reconciliation: Arc::default(),
             repository,
@@ -155,12 +157,12 @@ impl LocalAttachments {
         AttachmentService::new(repository)
     }
 
-    pub(crate) fn reserve_chunk_slot(&self, actor: Uuid) -> Option<ChunkSlot> {
+    pub(crate) fn reserve_slot(&self, actor: Uuid) -> Option<UploadSlot> {
         self.uploads
             .lock()
             .expect("chunk registry")
             .retain(|_, s| !s.expired());
-        ChunkSlot::reserve(&self.chunk_slots, actor)
+        UploadSlot::reserve(&self.upload_slots, actor)
     }
 
     /// Open both handles and durably unlink before writing any uploaded bytes.
@@ -190,6 +192,7 @@ impl LocalAttachments {
         let upload = Upload {
             directory: self.directory.clone(),
             active: self.active.clone(),
+            pending: None,
             owner,
             id,
         };
@@ -235,6 +238,7 @@ impl LocalAttachments {
             .expect("chunk registry")
             .retain(|_, s| !s.expired());
         let guard = Arc::new(self.reconciliation.clone().lock_owned().await);
+        self.release_abandoned().await?;
         self.repository.retire_unused_files().await?;
         let retired = self.repository.retired_files(self.identity).await?;
         if !retired.is_empty() {
@@ -359,14 +363,14 @@ fn key(name: &str) -> Option<(Uuid, Uuid, bool)> {
 
 // Keep the reservation while a chunk is being written outside the registry.
 // Completion, expiry and cancellation all release it through Drop.
-pub(crate) struct ChunkSlot {
+pub(crate) struct UploadSlot {
     slots: Arc<Mutex<Vec<Uuid>>>,
     pub actor: Uuid,
 }
 
-impl ChunkSlot {
+impl UploadSlot {
     fn reserve(slots: &Arc<Mutex<Vec<Uuid>>>, actor: Uuid) -> Option<Self> {
-        let mut active = slots.lock().expect("chunk slots");
+        let mut active = slots.lock().expect("upload slots");
         if active.len() >= 16 || active.iter().filter(|id| **id == actor).count() >= 2 {
             return None;
         }
@@ -378,9 +382,9 @@ impl ChunkSlot {
     }
 }
 
-impl Drop for ChunkSlot {
+impl Drop for UploadSlot {
     fn drop(&mut self) {
-        let mut active = self.slots.lock().expect("chunk slots");
+        let mut active = self.slots.lock().expect("upload slots");
         let index = active
             .iter()
             .position(|id| *id == self.actor)
@@ -390,7 +394,6 @@ impl Drop for ChunkSlot {
 }
 
 pub(crate) struct PartialUpload {
-    pub slot: ChunkSlot,
     pub upload: Upload,
     pub file: File,
     pub scope: AttachmentScope,
@@ -406,6 +409,7 @@ impl PartialUpload {
 }
 
 pub(crate) struct Upload {
+    pending: Option<uploads::Pending>,
     directory: Arc<std::fs::File>,
     active: Arc<Mutex<HashSet<Uuid>>>,
     pub owner: Uuid,
@@ -414,7 +418,7 @@ pub(crate) struct Upload {
 
 impl Upload {
     pub async fn save(
-        &self,
+        self,
         file: File,
         metadata: &AttachmentService,
         scope: AttachmentScope,
@@ -455,7 +459,7 @@ impl Upload {
         blocking(move || directory.sync_all()).await
     }
 
-    pub async fn discard(&self) {
+    pub async fn discard(mut self) {
         let directory = self.directory.clone();
         let name = format!("{}.{}.pending", self.owner, self.id);
         if blocking(move || directory::remove(&directory, &name))
@@ -464,9 +468,11 @@ impl Upload {
         {
             tracing::warn!("api.attachments.discard.failed");
         }
+        self.release().await;
     }
 
-    pub async fn publish(&self) -> DomainResult<()> {
+    pub async fn publish(mut self) -> DomainResult<()> {
+        self.pending = None;
         let directory = self.directory.clone();
         let name = format!("{}.{}", self.owner, self.id);
         blocking(move || directory::publish(&directory, &name)).await
@@ -475,6 +481,7 @@ impl Upload {
 
 impl Drop for Upload {
     fn drop(&mut self) {
+        self.cancel();
         self.active
             .lock()
             .expect("upload registry")

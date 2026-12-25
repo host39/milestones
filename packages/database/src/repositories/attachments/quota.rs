@@ -27,7 +27,10 @@ pub(crate) trait AttachmentQuota {
     ) -> DomainResult<()>;
 }
 
-async fn lock_owner(tx: &mut Transaction<'_, Postgres>, owner: Uuid) -> sqlx::Result<()> {
+pub(super) async fn lock_owner(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: Uuid,
+) -> sqlx::Result<()> {
     // The next READ COMMITTED statement sees the previous holder's commit.
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))")
         .bind(i32::from_be_bytes(*b"mquo"))
@@ -68,7 +71,9 @@ impl AttachmentQuota for Transaction<'_, Postgres> {
         let growth = incoming - old;
         // SUM returns a numeric. The cast rejects values above the bigint limit.
         let used = sqlx::query_scalar::<_, i64>(
-            "SELECT CAST(COALESCE(SUM(a.byte_size),0) AS BIGINT)
+            "SELECT CAST(COALESCE(SUM(a.byte_size),0) +
+                COALESCE((SELECT SUM(byte_size) FROM attachment_uploads
+                    WHERE owner_id=$1 AND purpose='attachment'),0) AS BIGINT)
             FROM attachments a JOIN records r USING (owner_id,id,kind)
             WHERE a.owner_id=$1 AND r.deleted_at IS NULL",
         )

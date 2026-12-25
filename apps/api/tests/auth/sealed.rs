@@ -1,6 +1,9 @@
 //! Encrypted accounts, with the real key vault. The tests do what a device does: they seal and
 //! open the records, and the server gets nothing else.
 
+#[path = "sealed/quota.rs"]
+mod quota;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

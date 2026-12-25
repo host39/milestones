@@ -37,7 +37,12 @@ struct Keys {
 }
 
 impl Encryption {
-    pub fn new(db: &DbPool, auth: &RsAuth, owner_max_bytes: Option<u64>) -> Self {
+    pub fn new(
+        db: &DbPool,
+        auth: &RsAuth,
+        owner_max_bytes: Option<u64>,
+        sealed_max_bytes: u64,
+    ) -> Self {
         let keys = auth
             .vault()
             .zip(auth.sharing())
@@ -49,8 +54,9 @@ impl Encryption {
             service: SealedService::new(Arc::new(PgSealedRepository::new(
                 db.clone(),
                 owner_max_bytes,
+                sealed_max_bytes,
             ))),
-            conversion: PgConversionRepository::new(db.clone()),
+            conversion: PgConversionRepository::new(db.clone(), sealed_max_bytes),
             keys,
             conversions: Queue::uploads(CONVERSIONS, "ENCRYPTION_BUSY"),
         }

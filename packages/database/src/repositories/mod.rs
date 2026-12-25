@@ -32,7 +32,7 @@ mod work_scope;
 
 pub use crate::repositories::assistant_replies::PgAssistantReplies;
 pub use crate::repositories::attachments::{
-    ATTACHMENT_QUOTA_EXCEEDED, AttachmentState, PgAttachmentRepository,
+    ATTACHMENT_QUOTA_EXCEEDED, AttachmentState, FilePurpose, PgAttachmentRepository,
 };
 pub use crate::repositories::audit::{AuditEntry, PgAuditRepository};
 pub use crate::repositories::backups::{

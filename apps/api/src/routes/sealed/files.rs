@@ -10,7 +10,7 @@ use milestones_contracts::sealed::IdDto;
 use milestones_contracts::{DetailsResponse, ErrorResponse};
 use milestones_core::domains::sealed::SealedFile;
 use milestones_core::{DomainError, Role};
-use milestones_database::repositories::ATTACHMENT_QUOTA_EXCEEDED;
+use milestones_database::repositories::{ATTACHMENT_QUOTA_EXCEEDED, FilePurpose};
 use milestones_middleware::{Caller, HttpError};
 use milestones_planning::input::ResourceId;
 use tokio::fs::File;
@@ -23,6 +23,7 @@ use crate::config::AppState;
 use crate::routes::attachments::upload::large;
 use crate::routes::attachments::{body, storage};
 use crate::routes::sealed::details;
+use crate::storage::Upload;
 
 /// How a sealed file starts, which tells a plaintext upload apart from it.
 const SEALED: &[u8] = b"RSF1";
@@ -45,6 +46,7 @@ fn invalid() -> HttpError {
 async fn receive(
     request: Request,
     file: &mut File,
+    upload: &mut Upload,
     limit: u64,
     starts_with: &[u8],
 ) -> Result<i64, HttpError> {
@@ -57,6 +59,7 @@ async fn receive(
         if size > limit {
             return Err(large());
         }
+        upload.cover(size).await?;
         start.extend(bytes.iter().take(starts_with.len() - start.len()));
         file.write_all(&bytes)
             .await
@@ -70,6 +73,7 @@ async fn receive(
 
 async fn store(
     state: &AppState,
+    actor: Uuid,
     owner: Uuid,
     request: Request,
     plain: bool,
@@ -82,8 +86,30 @@ async fn store(
         // Every 64 KiB grow by 16 bytes, and there is a short header.
         (limit + limit / 4096 + 64, SEALED)
     };
-    let (upload, mut file) = storage.begin(owner).await?;
-    let size = match receive(request, &mut file, limit, starts_with).await {
+    let size = request
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
+        .unwrap_or(0);
+    if size > limit {
+        return Err(large());
+    }
+    let purpose = if plain {
+        FilePurpose::Plain
+    } else {
+        FilePurpose::Sealed
+    };
+    let (mut upload, mut file) = storage
+        .start(
+            actor,
+            owner,
+            purpose,
+            state.config.attachment_owner_max_bytes,
+            size,
+            size,
+        )
+        .await?;
+    let size = match receive(request, &mut file, &mut upload, limit, starts_with).await {
         Ok(size) => size,
         Err(error) => {
             drop(file);
@@ -104,8 +130,9 @@ async fn store(
         }
         return Err(error.into());
     }
+    let id = upload.id;
     upload.publish().await?;
-    Ok((StatusCode::CREATED, details(IdDto { id: upload.id })).into_response())
+    Ok((StatusCode::CREATED, details(IdDto { id })).into_response())
 }
 
 fn answer(file: File, size: i64) -> Response {
@@ -144,6 +171,7 @@ async fn open(state: &AppState, owner: Uuid, id: Uuid, size: i64) -> Result<Resp
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 413, description = "Too large", body = ErrorResponse),
         (status = 422, description = "Attachment storage limit exceeded", body = ErrorResponse),
+        (status = 429, description = "Too many uploads in progress", body = ErrorResponse),
         (status = 503, description = "Storage or encryption is not available", body = ErrorResponse)
     )
 )]
@@ -164,7 +192,7 @@ async fn upload(
             .await?
             .owner
     };
-    store(&state, owner, request, false).await
+    store(&state, caller.user_id, owner, request, false).await
 }
 
 /// A sealed file that a record in one of the caller's spaces names.
@@ -201,6 +229,7 @@ async fn download(
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 413, description = "Too large", body = ErrorResponse),
         (status = 422, description = "Attachment storage limit exceeded", body = ErrorResponse),
+        (status = 429, description = "Too many uploads in progress", body = ErrorResponse),
         (status = 503, description = "Storage disabled", body = ErrorResponse)
     )
 )]
@@ -214,7 +243,7 @@ async fn upload_plain(
         .service
         .require_encrypted(caller.user_id)
         .await?;
-    store(&state, caller.user_id, request, true).await
+    store(&state, caller.user_id, caller.user_id, request, true).await
 }
 
 /// A file that is not encrypted yet, for the device to seal.

@@ -3,6 +3,7 @@
 
 mod quota;
 mod sql;
+mod uploads;
 
 use async_trait::async_trait;
 use jiff::Timestamp;
@@ -15,6 +16,8 @@ use uuid::Uuid;
 
 pub use crate::repositories::attachments::quota::ATTACHMENT_QUOTA_EXCEEDED;
 pub(super) use crate::repositories::attachments::quota::{AttachmentQuota, exceeded};
+pub use crate::repositories::attachments::uploads::FilePurpose;
+pub(super) use crate::repositories::attachments::uploads::release;
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::{stale, validate_create, validate_save};
 use crate::repositories::sealed::retire_files;
@@ -175,6 +178,9 @@ impl PgAttachmentRepository {
             return Err(missing(scope));
         }
         let mut tx = self.pool.begin_write(owner).await?;
+        if previous.is_none() {
+            release(&mut tx, owner, item.file_id()).await?;
+        }
         if let Some(limit) = self.owner_max_bytes
             && !item.record().is_deleted()
         {

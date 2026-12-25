@@ -98,11 +98,15 @@ For a single request, post one multipart `file` to the parent's attachment colle
 
 1. Send up to 4 MiB of file data per request. Set `Upload-Length` to the total file size in bytes and `Upload-Offset` to `0` for the first chunk. Keep the parent, filename, media type and total length unchanged throughout the upload.
 2. On `204`, include the returned `Upload-Id` and `Upload-Offset` in the next request. Send one chunk at a time. An offset or metadata conflict returns `409`. A chunk that takes over 60 seconds to receive returns `408` and can be retried at the last acknowledged offset.
-3. The final chunk returns `201` with the attachment, `Location` and `ETag`. Only completed files appear in listings and count toward the account quota. The configured file size limit applies to the whole upload.
+3. The final chunk returns `201` with the attachment, `Location` and `ETag`. Only completed files appear in listings. An unfinished upload reserves its announced size against the owner’s quota. The configured file size limit applies to the whole upload.
 
-Each uploader can have two pending chunked uploads, with 16 across the server. Only the uploader can resume one, even when several editors work on the same project. Restart an incomplete upload after a server restart or 30 minutes of inactivity. A busy server can return `429`.
+Each uploader can have two pending uploads across all file routes, with 16 across the server. Only the uploader can resume one, even when several editors work on the same project. Restart an incomplete upload after a server restart or 30 minutes of inactivity. A busy server can return `429`.
 
 Use `GET` on an attachment with `?thumbnail=true` to preview a JPEG or PNG. The API returns a PNG up to 320 pixels on its longest side. Unsupported images and files that exceed decoding limits return `415`. Download the original by omitting the query parameter.
+
+## Encrypted record pages
+
+A records page ends at the requested count or 4 MiB of stored envelope text, whichever comes first. Use the last returned `seq` as `after` until the cursor catches up or the page is empty. A short page may have a successor.
 
 ## Adding a Documented Route
 
