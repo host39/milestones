@@ -870,6 +870,61 @@ async fn devices_exchange_changes_and_notice_conflicts(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn two_owners_can_share_projects_with_the_same_imported_target_id(pool: DbPool) {
+    let (router, first, second) = sessions(pool).await;
+    let mut owner = Device::new(&router, &first).await;
+    let mut other = Device::new(&router, &second).await;
+    owner.turn_on().await;
+    other.turn_on().await;
+
+    let target = Uuid::now_v7();
+    let project = json!({"target":{"kind":"project","id":target,"goalId":null}});
+    let first_space = new_id(&mut OsRandom);
+    let second_space = new_id(&mut OsRandom);
+    owner.seat(None, &first_space, &[]).await;
+    other.seat(None, &second_space, &[]).await;
+    let first_url = format!("{SEALED}/spaces/{first_space}");
+    let second_url = format!("{SEALED}/spaces/{second_space}");
+    done(
+        &owner
+            .client
+            .write("PUT", &first_url, None, project.clone())
+            .await,
+    );
+    done(
+        &other
+            .client
+            .write("PUT", &second_url, None, project.clone())
+            .await,
+    );
+
+    let duplicate = new_id(&mut OsRandom);
+    owner.seat(None, &duplicate, &[]).await;
+    conflict(
+        &owner
+            .client
+            .write(
+                "PUT",
+                &format!("{SEALED}/spaces/{duplicate}"),
+                None,
+                project,
+            )
+            .await,
+        "SEALED_CONFLICT",
+    );
+    for (device, own, foreign) in [
+        (&owner, &first_space, &second_space),
+        (&other, &second_space, &first_space),
+    ] {
+        let response = device.spaces().await;
+        let spaces = response["spaces"].as_array().unwrap();
+        assert!(spaces.iter().any(|space| space["id"] == json!(own)));
+        assert!(!spaces.iter().any(|space| space["id"] == json!(foreign)));
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     let (folder, storage) = storage(&pool).await;
     let (router, user, root) = sessions_with_storage(pool.clone(), Some((storage, 75_000))).await;
