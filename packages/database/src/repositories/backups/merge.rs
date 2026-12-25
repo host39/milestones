@@ -20,7 +20,7 @@ use crate::repositories::dependencies::lock_graph;
 use crate::repositories::dependencies::row::endpoint;
 use crate::repositories::labels::row::color as label_color;
 use crate::repositories::owner::OwnerWrite;
-use crate::repositories::record::color;
+use crate::repositories::record::{color, reserved};
 use crate::repositories::search::terms;
 use crate::repositories::views::row::{direction, field, layout, swimlane};
 use crate::repositories::{PgBackupRepository, projects, work};
@@ -148,7 +148,13 @@ impl PgBackupRepository {
                 return Err(error);
             }
         }
-        self.apply(tx, prepared, peer).await.map_err(failed)
+        match self.apply(tx, prepared, peer).await {
+            Err(error) if reserved(&error) => {
+                self.audit_restore_failure(owner, peer).await;
+                Ok(None)
+            }
+            result => result.map_err(failed),
+        }
     }
 
     async fn apply(

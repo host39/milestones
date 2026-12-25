@@ -105,6 +105,11 @@ async fn a_device_restores_what_the_server_wrote_and_the_other_way(
     let refused = merge(&destination, &archive).await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
 
+    // The device cannot see IDs owned by another account. The server
+    // refuses the whole write, and a distinct archive still works.
+    let taken = engine.restore_backup(original.clone(), None, None).await;
+    assert_eq!(code(taken), "RECORD_ID_RESERVED");
+
     let shown = engine.preview_backup(archive.clone(), None).await;
     let shown = shown.expect("preview");
     assert_eq!((shown.projects, shown.attachments), (1, 1));
