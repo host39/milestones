@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use milestones_core::{
     DependencyId, DomainResult, Edit, FieldType, FieldValue, LabelAssignment, Record, WipLane,
-    stale,
 };
 use uuid::Uuid;
 
