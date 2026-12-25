@@ -13,7 +13,7 @@ use milestones_core::domains::sealed::{
     ObservedAccount, SEALED_HISTORY_CHANGED, SealedFile, history_changed,
 };
 use milestones_core::{DomainError, Role};
-use milestones_database::repositories::{ATTACHMENT_QUOTA_EXCEEDED, FilePurpose};
+use milestones_database::repositories::ATTACHMENT_QUOTA_EXCEEDED;
 use milestones_middleware::{Caller, HttpError};
 use milestones_planning::input::ResourceId;
 use serde::Deserialize;
@@ -96,7 +96,6 @@ async fn store(
         .start(
             caller.id,
             owner,
-            FilePurpose::Sealed,
             state.config.attachment_owner_max_bytes,
             size,
             size,
