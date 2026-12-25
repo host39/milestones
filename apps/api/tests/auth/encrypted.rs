@@ -5,6 +5,8 @@
 mod atomic;
 #[path = "encrypted/bridge.rs"]
 mod bridge;
+#[path = "encrypted/editor.rs"]
+mod editor;
 #[path = "encrypted/lies.rs"]
 mod lies;
 #[path = "encrypted/privacy.rs"]
@@ -24,7 +26,7 @@ use milestones_contracts::sealed::SealedRecordDto;
 use milestones_core::domains::mcp::{McpOutcome, McpService};
 use milestones_database::DbPool;
 use milestones_database::repositories::PgMcpRepository;
-use rsauth::vault::{Keys, PublicKey, Slot};
+use rsauth::vault::{Group, Keys, PublicKey, Slot};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
@@ -235,6 +237,46 @@ pub async fn titles(engine: &Engine<Line>, path: &str) -> Vec<String> {
     items
         .map(|item| item["title"].as_str().expect("title").to_owned())
         .collect()
+}
+
+/// Invites the account "root" to a project. Its device is not the app, so it can do what no app does.
+async fn join(
+    owner: &Engine<Line>,
+    user: &Value,
+    project: &str,
+    member: &mut Device<'_>,
+    role: &str,
+) -> (String, Group) {
+    member.turn_on().await;
+    let them = member.account.parse().expect("account ID");
+    let key = owner.key_of(them).await.expect("key").expect("key");
+    let accepted = owner.accept_key(them, &key.code, true).await;
+    accepted.expect("accepted");
+    let invite = json!({"account":"root","role":role});
+    ask(owner, "POST", &format!("{project}/members"), "", invite).await;
+    let invitations = member.client.get("/api/v1/sealed/invitations").await.body;
+    let invitation = &invitations["items"][0];
+    assert_eq!(invitation["role"], role);
+    let space = invitation["spaceId"].as_str().expect("shared space");
+    let accept = format!("/api/v1/sealed/spaces/{space}/invitation");
+    let accept = member.observed(&accept).await;
+    let joined = member.client.write("POST", &accept, None, Value::Null);
+    assert_eq!(joined.await.status, StatusCode::NO_CONTENT);
+    member.take_seat(space).await;
+    owner.sync().await.expect("sync");
+    let us = account(user);
+    let identity = format!("/api/auth/sharing/people/{us}");
+    let identity = member.client.get(&identity).await.body["data"].clone();
+    let public: PublicKey = serde_json::from_value(identity).expect("owner");
+    member.trust.accept(us, &public, true).expect("accepted");
+    let group = format!("/api/auth/sharing/groups/{space}");
+    let state = member.client.get(&group).await.body["data"].clone();
+    let state = serde_json::from_value(state).expect("group state");
+    let group = member
+        .identity
+        .open_group(&mut member.trust, space, &state)
+        .expect("group");
+    (space.to_owned(), group)
 }
 
 async fn sealed_under(pool: &DbPool, space: &str) -> Vec<String> {

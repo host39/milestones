@@ -655,6 +655,7 @@ impl Writer<'_> {
         clear_about!(events, |row| row.record);
         for id in before.keys() {
             self.data.work_links.remove(*id);
+            self.data.progress.remove(*id);
         }
         self.before = before;
     }

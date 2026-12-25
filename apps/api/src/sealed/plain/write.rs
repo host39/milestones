@@ -15,7 +15,7 @@ use milestones_core::{
 };
 use milestones_database::repositories::Tables;
 use milestones_device::rows::{
-    AttachmentRow, Comment, Event, FieldRow, ProjectRow, ViewRow, WorkRow, name,
+    AttachmentRow, Comment, Event, FieldRow, ProgressRow, ProjectRow, ViewRow, WorkRow, name,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -48,6 +48,7 @@ fn content<T: DeserializeOwned>(record: &PlainRecord) -> DomainResult<T> {
 pub(crate) fn write(owner: Uuid, records: &[PlainRecord]) -> DomainResult<Tables> {
     let mut work = Vec::new();
     let mut links = HashMap::<Uuid, AppLinks>::new();
+    let mut progress = HashMap::<Uuid, ProgressRow>::new();
     let mut parents = HashMap::new();
     let mut kinds = HashMap::new();
     for record in records {
@@ -63,6 +64,9 @@ pub(crate) fn write(owner: Uuid, records: &[PlainRecord]) -> DomainResult<Tables
             }
             RecordKind::Project => {
                 kinds.insert(record.id, "project");
+            }
+            RecordKind::Progress => {
+                progress.insert(record.id, content(record)?);
             }
             _ => {}
         }
@@ -90,12 +94,18 @@ pub(crate) fn write(owner: Uuid, records: &[PlainRecord]) -> DomainResult<Tables
     for record in records {
         match record.kind {
             // The server has its own notification settings.
-            RecordKind::Work | RecordKind::Inbox => {}
+            RecordKind::Work | RecordKind::Progress | RecordKind::Inbox => {}
             RecordKind::WorkLinks => {
                 links.insert(record.id, content(record)?);
             }
             RecordKind::Goal => target.goal(&content(record)?)?,
-            RecordKind::Project => target.project(&content(record)?)?,
+            RecordKind::Project => {
+                let mut row: ProjectRow = content(record)?;
+                if let Some(progress) = progress.get(&record.id) {
+                    row.advance_to(*progress)?;
+                }
+                target.project(&row)?;
+            }
             RecordKind::Field => target.field(&content(record)?)?,
             RecordKind::View => target.view(content(record)?)?,
             RecordKind::Label => target.label(&content(record)?)?,

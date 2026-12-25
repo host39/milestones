@@ -978,7 +978,7 @@ CREATE TABLE sealed_records (
   id       uuid   NOT NULL,
   file_id  uuid   REFERENCES sealed_files (id),
   removed  boolean NOT NULL DEFAULT false,
-  kind     text   NOT NULL CHECK (kind IN ('goal', 'project', 'work', 'work_links', 'field', 'view', 'label',
+  kind     text   NOT NULL CHECK (kind IN ('goal', 'project', 'progress', 'work', 'work_links', 'field', 'view', 'label',
     'label_assignment', 'dependency', 'attachment', 'comment', 'status_update', 'activity', 'chat', 'inbox')),
   kid      text   NOT NULL CHECK (char_length(kid) = 22),
   sealed   text   NOT NULL CHECK (sealed ~ '^[A-Za-z0-9_-]+$'),
@@ -1024,6 +1024,7 @@ CREATE FUNCTION reservation_kind(text) RETURNS text LANGUAGE sql IMMUTABLE STRIC
     WHEN 'subtask'       THEN 'work'
     WHEN 'project_field' THEN 'field'
     WHEN 'project_view'  THEN 'view'
+    WHEN 'progress'      THEN NULL
     WHEN 'work_links'    THEN NULL
     WHEN 'comment'       THEN NULL
     WHEN 'status_update' THEN NULL

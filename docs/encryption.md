@@ -56,7 +56,7 @@ Someone who left a project or goal gets its key again only after they accept a n
 - The encrypted copy contains the project’s labels and any account labels assigned to live tasks or subtasks. The viewer’s label picker shows labels in use.
 - A task’s links to other apps stay private. Deleting a task removes its text and comments from the shared copy. People who already had access may have saved them.
 - You are told about assignments, mentions and comments like in other projects, once the app is open and unlocked. Turning encryption on starts with all of them on.
-- Only the owner can change a shared goal’s details. Editors can add, edit and delete tasks in its projects. Progress updates include the whole encrypted project. The server cannot check whether an editor also changed project settings or verify the author named in a comment.
+- Only the owner can change the details of a shared goal or project. Editors can add, edit and delete tasks in its projects. The server refuses an editor who changes the project itself: its title, goal, settings, archive state or deletion. An editor with a changed app can still write anything into tasks, comments and the project’s progress, and the server cannot verify the author named in a comment.
 
 Encrypted comments retain the author’s account ID after the person leaves. The server resolves a name only while the two accounts share a space. A comment can still be read when its author’s name is unavailable.
 

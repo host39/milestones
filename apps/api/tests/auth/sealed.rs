@@ -38,7 +38,7 @@ const SECRET: &str = "Rhubarb";
 /// An account and the keys that its device holds.
 pub struct Device<'a> {
     pub client: Client<'a>,
-    account: String,
+    pub account: String,
     pub keys: Keys,
     pub identity: Identity,
     pub trust: Trust,

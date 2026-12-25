@@ -46,11 +46,12 @@ fn an_editor_changes_work_but_not_the_project_around_it() {
         assert!(may(kind, 2, false));
         assert!(may(kind, 3, true));
     }
-    assert!(may(RecordKind::Project, 2, false));
-    assert!(!may(RecordKind::Project, 1, false));
-    assert!(!may(RecordKind::Project, 2, true));
+    assert!(may(RecordKind::Progress, 2, false));
+    assert!(!may(RecordKind::Progress, 1, false));
+    assert!(!may(RecordKind::Progress, 2, true));
     for action in [Action::Create, Action::Update, Action::Delete] {
         assert!(!RecordKind::Goal.editable(action));
+        assert!(!RecordKind::Project.editable(action));
     }
     assert!(may(RecordKind::Dependency, 2, true));
     assert!(!may(RecordKind::Dependency, 1, false));
