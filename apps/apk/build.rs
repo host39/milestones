@@ -5,6 +5,8 @@ fn main() {
         "start",
         "finish",
         "oidc_sign_in",
+        "sessions",
+        "end_sessions",
         "goals",
         "projects",
         "tasks",

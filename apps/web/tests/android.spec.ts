@@ -112,6 +112,72 @@ function accountMenu(page: Page, name = account.displayName) {
   return page.getByRole("button", { name: `${name} menu`, exact: true });
 }
 
+test("lists Android sessions and ends only the selected other devices", async ({ page }) => {
+  const date = "2026-03-25T00:00:00Z";
+  const current = {
+    id: "01994860-38b2-7123-8316-78234be12290",
+    current: true,
+    createdAt: date,
+    lastUsedAt: date,
+    userAgent: "Android app",
+  };
+  const laptop = {
+    ...current,
+    id: "01994860-38b2-7123-8316-78234be12291",
+    current: false,
+    userAgent: "Laptop browser",
+  };
+  const tablet = {
+    ...laptop,
+    id: "01994860-38b2-7123-8316-78234be12292",
+    userAgent: "Tablet browser",
+  };
+  let sessions = [current, laptop, tablet];
+  const ended: Record<string, string>[] = [];
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|projects":
+        return { items: [], total: 0 };
+      case "plugin:reader|sessions":
+        expect(args).toEqual({ origin, owner });
+        return { items: sessions, total: sessions.length };
+      case "plugin:reader|end_sessions":
+        ended.push(args);
+        sessions = args.id ? sessions.filter(({ id }) => id !== args.id) : [current];
+        return {};
+      default:
+        throw new Error(name);
+    }
+  });
+
+  await page.goto("/");
+  await accountMenu(page).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Active Sessions", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Active Sessions" });
+  const thisDevice = dialog.getByRole("listitem").filter({ hasText: "Android app" });
+  await expect(thisDevice.getByText("This Device")).toBeVisible();
+  await expect(thisDevice.getByRole("button", { name: "End Session" })).toHaveCount(0);
+  const laptopRow = dialog.getByRole("listitem").filter({ hasText: "Laptop browser" });
+  await laptopRow.getByRole("button", { name: "End Session" }).click();
+  await dialog.getByRole("button", { name: "Confirm End Session", exact: true }).click();
+  await expect(laptopRow).toHaveCount(0);
+  await expect(dialog.getByText("Tablet browser")).toBeVisible();
+  await dialog.getByRole("button", { name: "End Other Sessions", exact: true }).click();
+  await dialog.getByRole("button", { name: "Confirm End Other Sessions", exact: true }).click();
+  await expect(dialog.getByRole("listitem")).toHaveCount(1);
+  await expect(thisDevice).toBeVisible();
+  await expect(dialog.getByText("Other sessions ended.")).toBeVisible();
+  expect(ended).toEqual([
+    { origin, owner, id: laptop.id },
+    { origin, owner },
+  ]);
+  await dialog.getByRole("button", { name: "Back to Settings" }).click();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+});
+
 const savedTable = {
   id: "01994860-38b2-7123-8316-78234be12236",
   projectId: project.id,

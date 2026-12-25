@@ -28,6 +28,9 @@ final class Server {
         OIDC_SESSION("/auth/oidc/session", true, false),
         ME("/auth/me", false, true),
         LOGOUT("/auth/logout", true, true),
+        SESSIONS("/auth/sessions", false, true),
+        END_SESSION("/auth/sessions", true, true),
+        END_OTHER_SESSIONS("/auth/sessions/revoke-others", true, true),
         SEALED("/v1/sealed", false, true),
         VAULT("/auth/vault", false, true),
         CHANGES("/v1/changes/stream", false, true),
@@ -77,7 +80,8 @@ final class Server {
         /** Whether it is about the account's records, which only its device reads when encrypted. */
         boolean planning() {
             return authenticated && this != ME && this != LOGOUT && this != SEALED && this != VAULT
-                    && this != CHANGES && this != AI_PROVIDER;
+                    && this != CHANGES && this != AI_PROVIDER && this != SESSIONS
+                    && this != END_SESSION && this != END_OTHER_SESSIONS;
         }
     }
 
@@ -140,7 +144,7 @@ final class Server {
         }
     }
 
-    private static String id(String value) throws Failure {
+    static String id(String value) throws Failure {
         if (value == null || !UUID.fromString(value).toString().equals(value))
             throw new Failure("INVALID");
         return value;
@@ -157,7 +161,7 @@ final class Server {
     private URL url(Route route, String project, int offset, boolean archived) throws IOException {
         if (patchRoute(route) || creation(route) || viewRoute(route)
                 || route == Route.TIME_LINKS || route == Route.IMPORTED_TIME
-                || route == Route.SELECTED_TASKS || route == Route.SEARCH
+                || route == Route.SELECTED_TASKS || route == Route.SEARCH || route == Route.END_SESSION
                 || (archived && route != Route.PROJECTS)) throw new Failure("INVALID");
         String path = route.path;
         if (route == Route.TASKS) path = tasks(route, project);
@@ -176,6 +180,13 @@ final class Server {
                 || route == Route.IMPORTED_TIME || route.authenticated != (session != null) || route.write != (body != null))
             throw new Failure("INVALID");
         return send(url(route, project, offset), route, session, body, null).body;
+    }
+
+    void endSession(Session session, String current, String target) throws IOException {
+        if (session == null) throw new Failure("INVALID");
+        if (id(current).equals(id(target))) throw new Failure("CURRENT_SESSION");
+        URL url = URI.create(origin + "/api" + Route.END_SESSION.path + "/" + target).toURL();
+        send(url, Route.END_SESSION, session, null, null);
     }
 
     private static boolean page(Route route) {
@@ -630,7 +641,7 @@ final class Server {
 
     private Reply send(URL target, Route route, Session session, String body, String condition)
             throws IOException {
-        String method = body == null ? "GET" : patchRoute(route) ? "PATCH"
+        String method = route == Route.END_SESSION ? "DELETE" : body == null ? "GET" : patchRoute(route) ? "PATCH"
                 : route == Route.DATES || route == Route.AI_PROJECT_PRIVACY ? "PUT" : "POST";
         if (session != null && session.device != null && route.planning()) {
             session.check(origin, session.owner);
@@ -640,6 +651,7 @@ final class Server {
         HttpsURLConnection http = (HttpsURLConnection) target.openConnection();
         try {
             configure(http, session, false);
+            if (route == Route.END_SESSION) http.setRequestMethod(method);
             if (body != null) {
                 http.setRequestMethod(method);
                 if (condition != null) http.setRequestProperty("If-Match", condition);
@@ -656,8 +668,10 @@ final class Server {
         if (status == 401 || status == 403)
             throw new Failure(session == null ? "CREDENTIALS" : "DENIED");
         boolean noContent = route == Route.LOGOUT || route == Route.AI_SAVE_REPLY
-                || route == Route.AI_CLEAR_HISTORY;
+                || route == Route.AI_CLEAR_HISTORY || route == Route.END_SESSION || route == Route.END_OTHER_SESSIONS;
         if (noContent && status == 204) return new Reply("", null, null);
+        if (route == Route.SESSIONS && status == 404) throw new Failure("SESSIONS_UNAVAILABLE");
+        if (route == Route.END_SESSION && status == 404) throw new Failure("MISSING");
         if (route.planning()) checkPlain(answer);
         boolean created = creation(route);
         boolean details = patchRoute(route) || created || viewRoute(route)
@@ -672,7 +686,7 @@ final class Server {
             session.check(origin, answer.header("X-Milestones-Owner"));
         boolean ordered = route == Route.CARDS || route == Route.ROADMAP || route == Route.TABLE;
         boolean large = page(route) || route == Route.SELECTED_TASKS || route == Route.GOAL || route == Route.PROJECT
-                || route == Route.VIEWS || route == Route.IMPORTED_TIME || ordered;
+                || route == Route.VIEWS || route == Route.IMPORTED_TIME || route == Route.SESSIONS || ordered;
         boolean smallView = route == Route.AGGREGATES || route == Route.ITERATION_PROGRESS;
         String header = ordered || route == Route.DATES || smallView ? "X-View-Revision" : "ETag";
         try (InputStream input = answer.body()) {

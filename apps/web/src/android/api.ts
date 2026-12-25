@@ -34,6 +34,7 @@ import {
   opaqueLoginFinishRequestSchema,
   opaqueLoginStartRequestSchema,
   opaqueLoginStartResponseSchema,
+  sessionResponseSchema,
   userResponseSchema,
 } from "@rsauth/contracts";
 import { awaitBackup, checkRestore } from "@web/api/backups";
@@ -63,6 +64,8 @@ type Command =
   | "start"
   | "finish"
   | "oidc_sign_in"
+  | "sessions"
+  | "end_sessions"
   | "goals"
   | "planning_progress"
   | "open_tasks"
@@ -251,6 +254,36 @@ export async function connect(origin: string) {
 
 export async function logout() {
   return guest.parse(await invoke("plugin:reader|logout"));
+}
+
+const sessionDetails = sessionResponseSchema.pick({
+  id: true,
+  current: true,
+  userAgent: true,
+  lastUsedAt: true,
+  createdAt: true,
+  ip: true,
+});
+
+export async function activeSessions({ origin, owner }: Pick<Account, "origin" | "owner">) {
+  try {
+    const result = await invoke("plugin:reader|sessions", { origin, owner });
+    return listResponseSchema(sessionDetails).parse(result).items;
+  } catch (failure) {
+    if (code(failure) === "SESSIONS_UNAVAILABLE") return null;
+    throw failure;
+  }
+}
+
+export async function endSessions(
+  { origin, owner }: Pick<Account, "origin" | "owner">,
+  id?: string
+) {
+  await invoke("plugin:reader|end_sessions", {
+    origin,
+    owner,
+    ...(id === undefined ? {} : { id }),
+  });
 }
 
 export async function signInOidc(origin: string) {

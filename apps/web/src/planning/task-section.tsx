@@ -24,7 +24,8 @@ export function TaskSection({
 export function useSection<Data>(
   read: (signal: AbortSignal) => Promise<Data>,
   expire: () => void,
-  explain: (error: unknown) => string | undefined = () => undefined
+  explain: (error: unknown) => string | undefined = () => undefined,
+  ended: (error: unknown) => boolean = sessionEnded
 ) {
   const [data, setData] = useState<Data | "failed">();
   const [busy, setBusy] = useState(false);
@@ -38,11 +39,11 @@ export function useSection<Data>(
         if (!signal.aborted) setData(next);
       } catch (failure) {
         if (signal.aborted) return;
-        if (sessionEnded(failure)) expire();
+        if (ended(failure)) expire();
         else setData("failed");
       }
     },
-    [read, expire]
+    [read, expire, ended]
   );
   useEffect(() => {
     const request = new AbortController();
@@ -64,7 +65,7 @@ export function useSection<Data>(
       saved = !signal.aborted;
     } catch (failure) {
       if (!signal.aborted) {
-        if (sessionEnded(failure)) expire();
+        if (ended(failure)) expire();
         else setError(explain(failure) ?? changeError(failure));
       }
     }

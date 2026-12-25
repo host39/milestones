@@ -1,8 +1,10 @@
 import type { SearchHitDto } from "@milestones/contracts";
 import {
   type Account,
+  activeSessions,
   androidAssistant,
   code,
+  endSessions,
   needsSession,
   search as searchTitles,
   stayUnlocked,
@@ -15,6 +17,7 @@ import {
   type CreationReview,
   useProvider,
 } from "@web/assistant/panel";
+import { type SessionAccess, SessionList } from "@web/auth/sessions";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { readAppearance, saveAppearance, useAppearance } from "@web/planning/appearance";
 import { PlanningSearch } from "@web/planning/search";
@@ -53,9 +56,13 @@ export function Wordmark() {
 
 type TaskHit = Extract<SearchHitDto, { kind: "task" }>;
 type Dialog =
-  | { kind: "settings"; draft: AppearanceSettings }
+  | { kind: "settings" | "sessions"; draft: AppearanceSettings }
   | { kind: "help" | "picker" | "search" }
   | { kind: "assistant"; prompt: string };
+
+function previewAppearance(dialog: Dialog | undefined, checking: ReactElement | null) {
+  if (!checking && dialog && "draft" in dialog) return dialog.draft;
+}
 
 type Props = {
   account: Account;
@@ -114,7 +121,7 @@ export function ReaderShell({
   const assistant = useMemo(() => androidAssistant(account), [account]);
   const [dialog, setDialog] = useState<Dialog>();
   const provider = useProvider(assistant, online && !checking, dialog?.kind === "assistant");
-  useAppearance(!checking && dialog?.kind === "settings" ? dialog.draft : appearance);
+  useAppearance(previewAppearance(dialog, checking) ?? appearance);
   const [mode, setMode] = useState<"export" | "import">();
   // A document picker can outlive its dialog. Only the same mounted reader
   // may act on a late denial, even if a different account is now signed in.
@@ -188,6 +195,8 @@ export function ReaderShell({
               account={account}
               appearance={dialog.draft}
               backup={online && account.encryption.state === "none" ? setMode : undefined}
+              online={online}
+              sessions={() => setDialog({ kind: "sessions", draft: dialog.draft })}
               stay={stay}
               preview={(draft) => setDialog({ kind: "settings", draft })}
               close={close}
@@ -196,6 +205,15 @@ export function ReaderShell({
                 setAppearance(dialog.draft);
                 close();
               }}
+            />
+          )}
+          {dialog?.kind === "sessions" && (
+            <AndroidSessionSettings
+              key={`${account.origin}/${account.owner}`}
+              account={account}
+              online={online}
+              expire={verifySession}
+              close={() => setDialog({ kind: "settings", draft: dialog.draft })}
             />
           )}
           {dialog?.kind === "help" && <Help close={close} />}
@@ -223,10 +241,61 @@ function searchFailure(error: unknown) {
   if (code(error) === "QUERY") return "query";
 }
 
+function AndroidSessionSettings({
+  account,
+  online,
+  expire,
+  close,
+}: {
+  account: Account;
+  online: boolean;
+  expire: () => void;
+  close: () => void;
+}) {
+  const { origin, owner } = account;
+  const access = useMemo<SessionAccess>(
+    () => ({
+      read: () => activeSessions({ origin, owner }),
+      end: (_signal, id) => endSessions({ origin, owner }, id),
+      ended: needsSession,
+      explain(failure) {
+        if (code(failure) === "CURRENT_SESSION")
+          return "Use Sign Out to end this device’s session.";
+        if (code(failure) === "MISSING") return "This session has already ended.";
+      },
+    }),
+    [origin, owner]
+  );
+  return (
+    <Modal title="Active Sessions" close={close} variant="small-dialog reader-dialog">
+      <div className="dialog-form">
+        {online ? (
+          <SessionList
+            owner={owner}
+            backLabel="Back to Settings"
+            access={access}
+            expire={expire}
+            close={close}
+          />
+        ) : (
+          <>
+            <p>Reconnect to view active sessions.</p>
+            <button type="button" className="control" onClick={close}>
+              Back to Settings
+            </button>
+          </>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 function Settings({
   account,
   appearance,
   backup,
+  online,
+  sessions,
   stay,
   preview,
   close,
@@ -235,6 +304,8 @@ function Settings({
   account: Account;
   appearance: AppearanceSettings;
   backup?: (mode: "export" | "import") => void;
+  online: boolean;
+  sessions: () => void;
   stay: ReturnType<typeof useStay>;
   preview: (appearance: AppearanceSettings) => void;
   close: () => void;
@@ -254,6 +325,11 @@ function Settings({
           </div>
         </dl>
         <Appearance data={appearance} save={preview} />
+        {online && (
+          <button type="button" className="control" onClick={sessions}>
+            Active Sessions
+          </button>
+        )}
         {stay && (
           <>
             <label className="check-row">
