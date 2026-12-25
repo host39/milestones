@@ -18,7 +18,7 @@ Your name and username, how many records of which kind you have, their sizes, wh
 
 The server also delivers the app. Whoever controls it could deliver a changed one, so encryption protects against a stolen database, disk or backup and a curious operator, not against an operator who attacks you.
 
-The server reserves each planning record’s ID, kind and owner across encryption changes and deletions. A task and a subtask both count as work. A backup can restore the same IDs to the original account. Importing those IDs into a different account on this server fails without saving changes.
+The server reserves each planning record’s ID, kind and owner across encryption changes and deletions. A task and a subtask both count as work. A backup can restore the same IDs to the original account. An ordinary import of those IDs into another account fails without saving changes. For a destination account without end-to-end encryption, [confirm a transfer](./deployment-container.md#account-exports) to assign new IDs where needed.
 
 If two encrypted accounts already used the same ID before reservations were added, both copies can still sync. Neither can turn encryption off while the ID is ambiguous. If one copy was already in an unencrypted account, that account keeps its reservation.
 
