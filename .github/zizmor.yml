@@ -1,0 +1,4 @@
+rules:
+  # No release wait before 1.0.0, see docs/dependency-updates.md.
+  dependabot-cooldown:
+    disable: true

@@ -16,4 +16,6 @@ catalog:
 ignoredBuiltDependencies:
   - protobufjs
 
-minimumReleaseAge: 10080
+# New versions do not wait before 1.0.0, see docs/dependency-updates.md.
+# Without the zero, pnpm 11 and later wait a day.
+minimumReleaseAge: 0
