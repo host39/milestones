@@ -94,7 +94,16 @@ pub(crate) struct Held {
     again: Option<HashSet<RecordKey>>,
     copy: Copy,
     /// Names only, from this owner's earlier copy. Never load these rows into the active store.
-    earlier_files: Option<Vec<(Uuid, String)>>,
+    earlier_files: EarlierFiles,
+}
+
+#[derive(Default)]
+struct EarlierFiles {
+    names: Vec<(Uuid, String)>,
+    // The position and history of the last row identify the retained copy.
+    snapshot: Option<(i64, Option<Uuid>)>,
+    after: i64,
+    finished: bool,
 }
 
 /// The sealed records that are kept for the next start.
@@ -162,7 +171,7 @@ impl Held {
             settled: None,
             again: None,
             copy: Copy::Whole,
-            earlier_files: None,
+            earlier_files: EarlierFiles::default(),
         }
     }
 
@@ -242,7 +251,9 @@ impl Held {
         self.again = Some(HashSet::new());
         // A second restore can rewind the current view while the original fork
         // is still on disk. Acknowledging this replay must not erase that fork.
-        if !self.has_preserved_copy() {
+        if self.has_preserved_copy() {
+            self.earlier_files = EarlierFiles::default();
+        } else {
             self.copy = Copy::Outdated;
         }
     }
@@ -811,27 +822,13 @@ impl State {
         if *file_budget > 0
             && held.info.owner.id == self.account
             && held.has_preserved_copy()
-            && held.earlier_files.is_none()
+            && !held.earlier_files.finished
         {
             let rows = match earlier {
                 Some(rows) => rows,
                 None => api.0.kept(id).await,
             };
-            let kind = RecordKind::Attachment.as_str();
-            let files = rows
-                .iter()
-                .filter(|row| {
-                    row.kind == kind
-                        && row.file_id.is_some()
-                        && !held.records.contains_key(&(kind, row.id))
-                })
-                .take(*file_budget)
-                .filter_map(|row| {
-                    *file_budget -= 1;
-                    self.earlier_file(held, row)
-                })
-                .collect();
-            held.earlier_files = Some(files);
+            self.read_earlier_files(held, &rows, file_budget);
         }
         if let Some(found) = held.again.take() {
             self.went_back = true;
@@ -1400,6 +1397,38 @@ impl State {
         }
     }
 
+    fn read_earlier_files(&self, held: &mut Held, rows: &[SealedRecordDto], budget: &mut usize) {
+        let snapshot = rows.last().map(|row| (row.seq, row.cached_history));
+        if snapshot.is_none()
+            || (held.earlier_files.snapshot.is_some() && held.earlier_files.snapshot != snapshot)
+        {
+            // Another tab may have replaced the retained copy. Do not mix its
+            // attachment names with the ones already read from this copy.
+            held.earlier_files.finished = true;
+            return;
+        }
+        held.earlier_files.snapshot = snapshot;
+        let after = held.earlier_files.after;
+        let kind = RecordKind::Attachment.as_str();
+        for row in rows.iter().filter(|row| row.seq > after) {
+            if row.kind != kind
+                || row.file_id.is_none()
+                || held.records.contains_key(&(kind, row.id))
+            {
+                continue;
+            }
+            if *budget == 0 {
+                return;
+            }
+            *budget -= 1;
+            held.earlier_files.after = row.seq;
+            if let Some(file) = self.earlier_file(held, row) {
+                held.earlier_files.names.push(file);
+            }
+        }
+        held.earlier_files.finished = true;
+    }
+
     fn earlier_file(&self, held: &Held, row: &SealedRecordDto) -> Option<(Uuid, String)> {
         let keys = held.key(self, &row.content.as_ref()?.kid).ok()?;
         let plain = open_record(&keys, held.info.id, row).ok()?;
@@ -1422,7 +1451,7 @@ impl State {
             .values()
             .filter(|held| held.info.owner.id == self.account && held.has_preserved_copy())
             .flat_map(|held| {
-                held.earlier_files.iter().flatten().filter(move |(id, _)| {
+                held.earlier_files.names.iter().filter(move |(id, _)| {
                     !store.has(kind, *id) && !held.records.contains_key(&(kind, *id))
                 })
             })
