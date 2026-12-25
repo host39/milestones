@@ -8,8 +8,9 @@ use axum::middleware::from_fn;
 use milestones_contracts::{
     DetailsResponse, ErrorResponse, InvitationDto, InviteMemberRequest, ListResponse, MemberDto,
     MemberRoleRequest, RoleDto, SharedDto, SharedGoalDto, SharedKindDto, SharedProjectDto,
+    UnavailableShareDto,
 };
-use milestones_core::{DomainError, NewMember, Role, Shared};
+use milestones_core::{DomainError, DomainResult, NewMember, Role, Shared};
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -347,6 +348,23 @@ async fn decline(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn append_shared<T, D>(
+    result: DomainResult<T>,
+    membership: UnavailableShareDto,
+    visible: &mut Vec<D>,
+    unavailable: &mut Vec<UnavailableShareDto>,
+    dto: impl FnOnce(T, String, RoleDto) -> D,
+) -> DomainResult<()> {
+    match result {
+        Ok(record) => visible.push(dto(record, membership.owner, membership.role)),
+        // A deletion fell between reading memberships and reading the record.
+        Err(DomainError::EntityNotFound { .. }) => {}
+        Err(error) if error.is_unreadable_record() => unavailable.push(membership),
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
 /// The goals and projects of other people that the caller is in.
 #[utoipa::path(
     get, path = "/api/v1/shared", tag = "sharing",
@@ -370,34 +388,96 @@ async fn shared(
     let mut data = SharedDto {
         goals: Vec::new(),
         projects: Vec::new(),
+        unavailable: Vec::new(),
     };
     for item in items {
         let owner = names
             .get(&item.owner)
             .map_or(UNKNOWN, String::as_str)
             .to_owned();
-        let role = role_dto(item.role);
+        let membership = UnavailableShareDto {
+            id: item.target.id().to_string(),
+            kind: match item.target {
+                Shared::Goal(_) => SharedKindDto::Goal,
+                Shared::Project(_) => SharedKindDto::Project,
+            },
+            owner,
+            role: role_dto(item.role),
+        };
         match item.target {
-            Shared::Goal(id) => match state.goals.get(item.owner, id).await {
-                Ok(goal) => data.goals.push(SharedGoalDto {
+            Shared::Goal(id) => append_shared(
+                state.goals.get(item.owner, id).await,
+                membership,
+                &mut data.goals,
+                &mut data.unavailable,
+                |goal, owner, role| SharedGoalDto {
                     goal: goals::dto(&goal),
                     owner,
                     role,
-                }),
-                // Deleted since the list was read.
-                Err(DomainError::EntityNotFound { .. }) => {}
-                Err(error) => return Err(error.into()),
-            },
-            Shared::Project(id) => match state.projects.get(item.owner, id).await {
-                Ok(project) => data.projects.push(SharedProjectDto {
+                },
+            )?,
+            Shared::Project(id) => append_shared(
+                state.projects.get(item.owner, id).await,
+                membership,
+                &mut data.projects,
+                &mut data.unavailable,
+                |project, owner, role| SharedProjectDto {
                     project: projects::dto(&project),
                     owner,
                     role,
-                }),
-                Err(DomainError::EntityNotFound { .. }) => {}
-                Err(error) => return Err(error.into()),
-            },
+                },
+            )?,
         }
     }
     Ok(Json(DetailsResponse { data }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_unreadable_record_preserves_its_membership_and_other_rows() -> DomainResult<()> {
+        let [unreadable, healthy, deleted, offline] = [1, 2, 3, 4].map(|_| Uuid::now_v7());
+        let membership = |id: Uuid| UnavailableShareDto {
+            id: id.to_string(),
+            kind: SharedKindDto::Project,
+            owner: "Robin".to_owned(),
+            role: RoleDto::Viewer,
+        };
+        let mut visible = Vec::new();
+        let mut unavailable = Vec::new();
+        let mut append = |result, id| {
+            append_shared(
+                result,
+                membership(id),
+                &mut visible,
+                &mut unavailable,
+                |record, owner, role| (record, owner, role),
+            )
+        };
+        append(
+            Err(DomainError::unreadable_record(
+                "database.projects.row.invalid",
+                "read failed",
+            )),
+            unreadable,
+        )?;
+        append(Ok("Garden"), healthy)?;
+        append(
+            Err(DomainError::not_found("Project", deleted.to_string())),
+            deleted,
+        )?;
+        let failed = append(
+            Err(DomainError::internal(
+                "database.projects.get.failed",
+                "pool unavailable",
+            )),
+            offline,
+        );
+        assert!(failed.is_err());
+        assert_eq!(visible, [("Garden", "Robin".to_owned(), RoleDto::Viewer)]);
+        assert_eq!(unavailable, [membership(unreadable)]);
+        Ok(())
+    }
 }

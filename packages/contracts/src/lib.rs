@@ -88,7 +88,7 @@ pub use crate::sealed::EncryptionDto;
 pub use crate::search::SearchHitDto;
 pub use crate::sharing::{
     InvitationDto, InviteMemberRequest, MemberDto, MemberRoleRequest, RoleDto, SetAssigneesRequest,
-    SharedDto, SharedGoalDto, SharedKindDto, SharedProjectDto,
+    SharedDto, SharedGoalDto, SharedKindDto, SharedProjectDto, UnavailableShareDto,
 };
 pub use crate::status_update::{SaveStatusUpdateRequest, StatusUpdateDto, UpdateStateDto};
 pub use crate::task::{

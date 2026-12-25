@@ -8,7 +8,7 @@ export async function unshared(target: BrowserContext | Page) {
     route.fulfill(empty)
   );
   await target.route("**/web/api/v1/shared", (route) =>
-    route.fulfill({ json: { data: { goals: [], projects: [] } } })
+    route.fulfill({ json: { data: { goals: [], projects: [], unavailable: [] } } })
   );
 }
 

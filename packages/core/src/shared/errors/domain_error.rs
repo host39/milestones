@@ -18,6 +18,11 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
 pub type DomainResult<T> = Result<T, DomainError>;
 
+/// One row could be read from storage but could not become a domain record.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+struct UnreadableRecord(BoxError);
+
 #[derive(Debug, thiserror::Error)]
 pub enum DomainError {
     /// A domain failure that fits no narrower variant. Maps to 400.
@@ -109,6 +114,15 @@ impl DomainError {
             key: key.into(),
             source: Some(source.into()),
         }
+    }
+
+    /// Marks a specific row failure after storage returned the row successfully.
+    pub fn unreadable_record(key: impl Into<String>, source: impl Into<BoxError>) -> Self {
+        Self::internal(key, UnreadableRecord(source.into()))
+    }
+
+    pub fn is_unreadable_record(&self) -> bool {
+        matches!(self, Self::Internal { source: Some(source), .. } if source.is::<UnreadableRecord>())
     }
 
     /// Sets the failing field on a [`DomainError::Validation`]; other variants are unchanged.

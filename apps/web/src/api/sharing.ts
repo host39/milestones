@@ -21,12 +21,7 @@ import { z } from "zod";
 
 /** A goal or project that people share. */
 export type SharedItem = { kind: SharedKindDto; id: string; title: string };
-export type HiddenShare = {
-  kind: SharedKindDto;
-  id: string;
-  owner: string;
-  role: "editor" | "viewer";
-};
+export type HiddenShare = z.infer<typeof sharedSchema.shape.unavailable.element>;
 type Request = { owner: string; signal: AbortSignal };
 
 const memberList = listResponseSchema(memberSchema);
@@ -35,6 +30,7 @@ const shared = detailsResponseSchema(
   sharedSchema.extend({
     goals: z.array(z.unknown()),
     projects: z.array(z.unknown()),
+    unavailable: z.array(z.unknown()),
   })
 );
 const identity = z.object({ id: z.uuidv7() });
@@ -89,7 +85,7 @@ export async function removeMember(item: SharedItem, account: string, request: R
 /** The goals and projects others share with this account. */
 export async function readShared(request: Request) {
   const { data } = await decode(await planningResponse("/v1/shared", request), shared);
-  const hidden: HiddenShare[] = [];
+  const hidden = readItems(data.unavailable, sharedSchema.shape.unavailable.element);
   const goals = readItems(data.goals, sharedSchema.shape.goals.element, (row) => {
     const parsed = sharedIdentity.goal.safeParse(row);
     if (parsed.success)
@@ -114,7 +110,12 @@ export async function readShared(request: Request) {
     goals,
     projects,
     hidden,
-    omitted: data.goals.length + data.projects.length - goals.length - projects.length,
+    omitted:
+      data.goals.length +
+      data.projects.length +
+      data.unavailable.length -
+      goals.length -
+      projects.length,
   };
 }
 

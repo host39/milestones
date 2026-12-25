@@ -102,6 +102,7 @@ import type { StatusUpdateDto } from "@contracts/generated/StatusUpdateDto";
 import type { TaskCommentDto } from "@contracts/generated/TaskCommentDto";
 import type { TaskDto } from "@contracts/generated/TaskDto";
 import type { TaskValuesDto } from "@contracts/generated/TaskValuesDto";
+import type { UnavailableShareDto } from "@contracts/generated/UnavailableShareDto";
 import type { UpdateIterationRequest } from "@contracts/generated/UpdateIterationRequest";
 import type { ViewAggregatesDto } from "@contracts/generated/ViewAggregatesDto";
 import type { ViewDto } from "@contracts/generated/ViewDto";
@@ -216,6 +217,7 @@ export type { TaskSortDto } from "@contracts/generated/TaskSortDto";
 export type { TaskSortFieldDto } from "@contracts/generated/TaskSortFieldDto";
 export type { TaskStatusDto } from "@contracts/generated/TaskStatusDto";
 export type { TaskValuesDto } from "@contracts/generated/TaskValuesDto";
+export type { UnavailableShareDto } from "@contracts/generated/UnavailableShareDto";
 export type { UpdateIterationRequest } from "@contracts/generated/UpdateIterationRequest";
 export type { ViewAggregatesDto } from "@contracts/generated/ViewAggregatesDto";
 export type { ViewDto } from "@contracts/generated/ViewDto";
@@ -909,9 +911,17 @@ const sharedProjectSchema = z.strictObject({
   role,
 }) satisfies z.ZodType<SharedProjectDto>;
 
+const unavailableShareSchema = z.strictObject({
+  id: record.id,
+  kind: z.enum(["goal", "project"]),
+  owner: z.string(),
+  role: z.enum(["viewer", "editor"]),
+}) satisfies z.ZodType<UnavailableShareDto>;
+
 export const sharedSchema = z.strictObject({
   goals: z.array(sharedGoalSchema),
   projects: z.array(sharedProjectSchema),
+  unavailable: z.array(unavailableShareSchema),
 }) satisfies z.ZodType<SharedDto>;
 
 export const assigneeLimit = 10;

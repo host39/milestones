@@ -169,7 +169,9 @@ test("bad shared projects, blank comments and invalid change IDs affect only the
   const complete = expectFetch(
     {
       url: "/web/api/v1/shared",
-      response: Response.json({ data: { goals: [], projects: [invalid, visible] } }),
+      response: Response.json({
+        data: { goals: [], projects: [invalid, visible], unavailable: [] },
+      }),
     },
     {
       url: `${projectUrl}/tasks/${task.id}/comments${query}`,

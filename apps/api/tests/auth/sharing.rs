@@ -274,7 +274,7 @@ async fn an_invitation_gives_access_once_accepted_and_until_removed(pool: DbPool
     assert_eq!(open, json!({"items":[invited],"total":1}));
     missing(&member.get(&project).await);
     missing(&member.get(&members).await);
-    let nothing = json!({"goals":[],"projects":[]});
+    let nothing = json!({"goals":[],"projects":[],"unavailable":[]});
     assert_eq!(member.get(SHARED).await.body["data"], nothing);
     let listed = owner.get(&members).await.body;
     assert_eq!(listed["total"], 2);
