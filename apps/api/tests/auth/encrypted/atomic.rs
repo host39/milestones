@@ -7,8 +7,8 @@ use milestones_database::DbPool;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Line, PROJECTS, ask, create, get, line, me, start, try_ask};
 use crate::data;
+use crate::encrypted::{Line, PROJECTS, ask, create, get, line, me, start, try_ask};
 use crate::resources::sessions_with_storage;
 
 async fn add_tasks(engine: &Engine<Line>, owner: Uuid, project: Uuid, count: i64) {
