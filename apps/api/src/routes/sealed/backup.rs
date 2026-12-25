@@ -9,9 +9,11 @@ use axum::http::StatusCode;
 use axum::http::header::CONTENT_LENGTH;
 use axum::middleware::from_fn;
 use futures_util::StreamExt;
-use milestones_contracts::sealed::{BackupCollisionRequest, SaveSealedRequest};
+use milestones_contracts::sealed::{
+    BackupCollisionRequest, BackupPositionDto, BackupReplacementDto, SaveSealedRequest,
+};
 use milestones_contracts::{DetailsResponse, ErrorResponse};
-use milestones_core::domains::sealed::{BackupTransfer, MAX_SEALED_BODY};
+use milestones_core::domains::sealed::{BackupReplacement, BackupTransfer, MAX_SEALED_BODY};
 use milestones_core::{DomainError, DomainResult, MAX_BACKUP_ROWS};
 use milestones_middleware::{Caller, HttpError, JsonBody, deadline};
 use serde::de::DeserializeOwned;
@@ -34,6 +36,7 @@ const MAX_COLLISION_BODY: usize = 39 * MAX_BACKUP_ROWS + 16;
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(collisions))
+        .routes(routes!(position))
         .route_layer(DefaultBodyLimit::max(MAX_COLLISION_BODY))
         .route_layer(from_fn(deadline))
         .merge(
@@ -68,6 +71,36 @@ async fn collisions(
         .backup_collisions(caller.user_id, &input.ids)
         .await?;
     Ok(details(ids))
+}
+
+/// What would be replaced. Incoming shares belong to their original owners.
+#[utoipa::path(
+    get, path = "/api/v1/sealed/backup-position", tag = "encryption",
+    operation_id = "previewBackupPosition",
+    security(("bearerAuth" = [])),
+    responses(
+        (status = 200, body = DetailsResponse<BackupReplacementDto>),
+        (status = 401, description = "Sign in required", body = ErrorResponse)
+    )
+)]
+async fn position(
+    State(state): State<AppState>,
+    caller: Caller,
+) -> Result<Json<DetailsResponse<BackupReplacementDto>>, HttpError> {
+    let position = state
+        .encryption
+        .service
+        .backup_position(caller.user_id)
+        .await?;
+    Ok(details(BackupReplacementDto {
+        key_id: position.key_id,
+        owned_revision: position.owned_revision,
+        spaces: position
+            .spaces
+            .into_iter()
+            .map(|(id, history, seq)| BackupPositionDto { id, history, seq })
+            .collect(),
+    }))
 }
 
 fn too_large() -> HttpError {
@@ -167,6 +200,13 @@ async fn restore(
     let encryption = &state.encryption;
     encryption.service.require_encrypted(caller.user_id).await?;
     let (input, _permit) = receive::<SaveSealedRequest>(request, &state, caller).await?;
+    if input.transfer.is_some() && input.replacement.is_some() {
+        return Err(
+            DomainError::validation("Choose one backup restore operation.")
+                .with_field("changes")
+                .into(),
+        );
+    }
     let transfer = input
         .transfer
         .map(|transfer| BackupTransfer::checked(transfer.sources, transfer.destinations))
@@ -182,10 +222,26 @@ async fn restore(
         .await?;
     let _keys = encryption.guard_records(caller.user_id, &spaces).await?;
     encryption.admit(caller.user_id, &spaces, &changes).await?;
-    encryption
-        .service
-        .push_transfer(caller.user_id, &spaces, &changes, transfer.as_ref())
-        .await?;
+    if let Some(position) = input.replacement {
+        let replacement = BackupReplacement {
+            key_id: position.key_id,
+            owned_revision: position.owned_revision,
+            spaces: position
+                .spaces
+                .into_iter()
+                .map(|space| (space.id, space.history, space.seq))
+                .collect(),
+        };
+        encryption
+            .service
+            .replace_backup(caller.user_id, &replacement, &changes)
+            .await?;
+    } else {
+        encryption
+            .service
+            .push_transfer(caller.user_id, &spaces, &changes, transfer.as_ref())
+            .await?;
+    }
     tracing::info!(user_id = %caller.user_id, changes = changes.len(), "api.sealed.restored");
     Ok(StatusCode::NO_CONTENT)
 }
