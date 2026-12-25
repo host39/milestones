@@ -339,9 +339,8 @@ test("an encrypted project keeps its name out of the tab title", async ({ page }
 });
 
 test("an encrypted account writes and restores its backups on the device", async ({ page }) => {
-  test.setTimeout(60_000);
-  // Each password takes a second or more on purpose.
-  test.slow();
+  // The flow derives several password keys, including on slow browser workers.
+  test.setTimeout(120_000);
   const server = await encryption(page);
   await sealedRecords(page, server);
   await page.addInitScript(() =>
@@ -403,7 +402,8 @@ test("an encrypted account writes and restores its backups on the device", async
   await button("Preview Backup").click();
   await button("Merge Backup").click();
   await expect(page.getByRole("alert")).toHaveText(
-    "The backup overlaps existing records. No records were imported."
+    "The backup overlaps existing records. No records were imported.",
+    { timeout: 20_000 }
   );
   await button("Done").click();
 
