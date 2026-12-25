@@ -13,10 +13,11 @@ use hyper::body::Incoming;
 use milestones_contracts::{ProviderChatRequest, ProviderContextDto, ProviderContextKind};
 use milestones_middleware::{HttpError, StreamSession};
 use serde_json::json;
-use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{sleep, timeout};
 use url::{Position, Url};
 
+use crate::admission::Work;
 use crate::config::ProviderSettings;
 use crate::provider::chat::decoder::{Decoder, Frame};
 use crate::provider::{Failure, transport};
@@ -126,7 +127,7 @@ pub(crate) fn prepare(
 
 pub(crate) fn events(
     turn: Turn,
-    permit: OwnedSemaphorePermit,
+    permit: Work,
     session: StreamSession,
     mut shutdown: watch::Receiver<bool>,
 ) -> impl Stream<Item = Result<Event, Infallible>> {

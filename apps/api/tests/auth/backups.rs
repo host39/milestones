@@ -51,7 +51,7 @@ const AUDIT: &str = "/api/v1/admin/audit";
 const IMAGE: &[u8] = b"raw\0image\xff";
 
 // Separate test routers share one process-wide encryption slot. Lock once per
-// fixture so intentional busy checks can still run inside the protected download.
+// fixture so password operations in independent tests stay serialized.
 static ENCRYPTION_FIXTURE: Mutex<()> = Mutex::const_new(());
 
 pub async fn anonymous(router: &Router, openapi: &Value) {
@@ -434,7 +434,17 @@ async fn owner_downloads_complete_archive(pool: DbPool) -> Result<(), BoxError> 
     let decrypted = tokio::task::spawn_blocking(move || decrypt(&envelope)).await??;
     assert_eq!(decrypted.as_slice(), &bytes[..]);
     inspect(&bytes, owner.token)?;
-    preview_upload(&owner, &root, &bytes).await?;
+    let stalled = other
+        .headers_only(
+            request("POST", "/api/v1/backups/merge").header(CONTENT_TYPE, "application/zip"),
+        )
+        .await;
+    timeout(
+        Duration::from_secs(5),
+        preview_upload(&owner, &root, &bytes),
+    )
+    .await??;
+    drop(stalled);
     encrypted::restore(
         &other,
         &bytes,
@@ -1057,8 +1067,9 @@ async fn protected_download(owner: &Client<'_>, path: &str) -> Result<Body, BoxE
             .ends_with(".zip.age\"")
     );
     // The age header, nonce and payload cannot all fit the unpolled queue.
-    denied_download(owner, path, StatusCode::TOO_MANY_REQUESTS).await;
-    encrypted::busy(owner).await;
+    let second = owner.write("POST", path, None, json!({"password":PASSPHRASE}));
+    assert!(timeout(Duration::from_millis(100), second).await.is_err());
+    timeout(Duration::from_secs(3), encrypted::while_downloading(owner)).await?;
     Ok(response.into_body())
 }
 

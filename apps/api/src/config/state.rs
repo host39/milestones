@@ -18,7 +18,7 @@ pub struct AppState {
     pub db: DbPool,
     pub(crate) encryption: Arc<crate::sealed::Encryption>,
     pub jobs: PgJobRepository,
-    pub(crate) provider_slots: Arc<tokio::sync::Semaphore>,
+    pub(crate) provider_slots: Arc<crate::admission::Queue>,
     pub(crate) mcp: Arc<crate::routes::mcp::Mcp>,
     pub(crate) taskies: Arc<dyn TaskiesRepository>,
     pub planning: Planning,

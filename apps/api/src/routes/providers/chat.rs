@@ -1,7 +1,7 @@
 use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, RawQuery, State, rejection::BytesRejection};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response, Sse};
 use milestones_contracts::{
     ErrorResponse, ProviderChatRequest, ProviderContextChatRequest, ProviderContextDto,
@@ -387,18 +387,11 @@ async fn send(
     validate_selection(settings, &input)?;
     let (verifier, shutdown) = runtime;
     let session = verifier.session(caller, headers)?;
+    let turn = state.provider_slots.reserve(caller.user_id).await?;
+    let permit = state.provider_slots.start(turn).await;
     if !session.valid().await {
         return Err(AuthError::Unauthorized.into());
     }
-    let permit = state
-        .provider_slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| HttpError::Status {
-            status: StatusCode::TOO_MANY_REQUESTS,
-            code: "PROVIDER_BUSY",
-            message: "Too many provider requests. Try again later.",
-        })?;
     let context = match context {
         Context::None => None,
         Context::About(subject) => {

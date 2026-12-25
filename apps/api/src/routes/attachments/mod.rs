@@ -124,6 +124,7 @@ macro_rules! attachment_routes {
                 (status = 413, description = "Upload too large", body = ErrorResponse),
                 (status = 415, description = "Multipart form required", body = ErrorResponse),
                 (status = 422, description = "Attachment storage limit exceeded", body = ErrorResponse),
+                (status = 429, description = "Too many uploads in progress", body = ErrorResponse),
                 (status = 500, description = "Server error", body = ErrorResponse),
                 (status = 503, description = "Storage disabled", body = ErrorResponse)
             )
@@ -134,7 +135,7 @@ macro_rules! attachment_routes {
             CanEdit(access): CanEdit,
             request: Request,
         ) -> Result<impl IntoResponse, HttpError> {
-            upload(&state, access.owner, ($scope)(ids), request).await
+            upload(&state, access, ($scope)(ids), request).await
         }
 
         #[utoipa::path(

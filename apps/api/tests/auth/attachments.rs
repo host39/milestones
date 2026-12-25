@@ -534,6 +534,59 @@ async fn chunk(
     send(client.router, req.body(Body::from(data)).unwrap()).await
 }
 
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn chunk_slots_follow_the_authenticated_editor(pool: DbPool) {
+    let (folder, storage) = crate::sealed::storage(&pool).await;
+    let (router, user, admin) = sessions_with_storage(pool, Some((storage, LIMIT as u64))).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let editor = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let goal = format!("/api/v1/goals/{}", crate::projects::goal(&owner).await);
+    crate::sharing::join(&owner, &editor, &goal, "root", "editor").await;
+    let files = format!("{goal}/attachments");
+    let first = chunk(&editor, &files, None, 0, b"abc").await;
+    assert_eq!(first.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        chunk(&editor, &files, None, 0, b"def").await.status,
+        StatusCode::NO_CONTENT
+    );
+    failure(
+        &chunk(&editor, &files, None, 0, b"xyz").await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "UPLOAD_BUSY",
+    );
+    let id = first.headers["upload-id"].to_str().unwrap();
+    assert_eq!(
+        chunk(&owner, &files, Some(id), 3, b"def").await.status,
+        StatusCode::NOT_FOUND
+    );
+    let stalled = editor
+        .headers_only(
+            request("POST", &files)
+                .header(CONTENT_TYPE, "multipart/form-data; boundary=boundary")
+                .header("upload-length", "6")
+                .header("upload-offset", "3")
+                .header("upload-id", id),
+        )
+        .await;
+    let upload = chunk(&owner, &files, None, 0, b"uvwxyz");
+    let result = tokio::time::timeout(std::time::Duration::from_secs(3), upload)
+        .await
+        .unwrap();
+    assert_eq!(result.status, StatusCode::CREATED);
+    drop(stalled);
+    let retry = chunk(&editor, &files, Some(id), 3, b"def").await;
+    assert_eq!(retry.status, StatusCode::CREATED);
+    drop(router);
+    fs::remove_dir_all(folder).await.unwrap();
+}
+
 async fn verify_chunks(owner: &Client<'_>, other: &Client<'_>, path: &str, different: &str) {
     let first = chunk(owner, path, None, 0, b"abc").await;
     assert_eq!(first.status, StatusCode::NO_CONTENT);

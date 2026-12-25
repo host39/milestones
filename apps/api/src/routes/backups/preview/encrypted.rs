@@ -21,6 +21,7 @@ use multer::{Constraints, Error, Multipart, SizeLimit};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 use utoipa_axum::{router::OpenApiRouter, routes};
+use uuid::Uuid;
 
 use crate::config::AppState;
 use crate::routes::backups::{exporter, preview, protected};
@@ -195,7 +196,7 @@ async fn encrypted(
     request: Request,
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let exporter = exporter(&state, query)?;
-    let input = authenticated(exporter, request).await?;
+    let input = authenticated(exporter, caller.user_id, request).await?;
     preview::preflight(
         input,
         caller.user_id,
@@ -235,7 +236,7 @@ async fn merge(
     request: Request,
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let exporter = exporter(&state, query)?;
-    let input = authenticated(exporter, request).await?;
+    let input = authenticated(exporter, caller.user_id, request).await?;
     preview::apply(exporter, &state, caller, peer, input, None).await
 }
 
@@ -272,17 +273,19 @@ async fn replace(
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let exporter = exporter(&state, query)?;
     let confirmation = preview::confirmation(&request)?;
-    let input = authenticated(exporter, request).await?;
+    let input = authenticated(exporter, caller.user_id, request).await?;
     preview::apply(exporter, &state, caller, peer, input, Some(confirmation)).await
 }
 
 async fn authenticated(
     exporter: &Exporter,
+    actor: Uuid,
     request: Request,
 ) -> Result<preview::Upload, HttpError> {
-    let permit = preview::acquire(exporter)?;
+    let turn = exporter.uploads.reserve(actor).await?;
     let (file, password) = preview::upload(receive(exporter, request)).await?;
-    let crypto_slot = protected::acquire()?;
+    let permit = exporter.uploads.start(turn).await;
+    let crypto_slot = protected::DOWNLOADS.worker().await;
     let (writer, reader) = exporter.scratch().await?;
     let mut writer = writer.into_std().await;
     let (stop, _connected) = oneshot::channel::<()>();

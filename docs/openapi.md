@@ -78,6 +78,20 @@ A status update says how a goal or project is going: `onTrack`, `atRisk`, `offTr
 
 Home, planning selections and progress include the projects shared with the account. Search, the Assistant, MCP and backups cover only the account's own records. Comments, notifications and status updates are not in an account export. The Android app also lists only the account's own goals and projects; use the browser for shared ones.
 
+## Requests from multiple devices
+
+The server runs one request per signed-in account for each of these operations. A second request of the same kind waits for the first to finish, including when it comes from another device. Further requests return `429`.
+
+| Operation | Shared capacity |
+| --- | --- |
+| Preview, merge or replace a backup, with or without a password | One archive |
+| Read an entire account, turn encryption on or off, or restore sealed records | Two accounts |
+| Append an attachment chunk | Four chunks |
+| Download a backup with a password | One password operation, shared with encrypted imports |
+| Send an assistant prompt | Eight prompts |
+
+Each of the first three groups stages uploads from up to 16 accounts at a time. Transfers use private temporary files. Processing starts once the complete body has arrived. A slow download releases the password slot as soon as the key is ready.
+
 ## Attachment Uploads and Previews
 
 For a single request, post one multipart `file` to the parent's attachment collection. To send a larger file in chunks, use that same route and field for each request.
@@ -86,7 +100,7 @@ For a single request, post one multipart `file` to the parent's attachment colle
 2. On `204`, include the returned `Upload-Id` and `Upload-Offset` in the next request. Send one chunk at a time. An offset or metadata conflict returns `409`. A chunk that takes over 60 seconds to receive returns `408` and can be retried at the last acknowledged offset.
 3. The final chunk returns `201` with the attachment, `Location` and `ETag`. Only completed files appear in listings and count toward the account quota. The configured file size limit applies to the whole upload.
 
-Each account can have two pending uploads, with 16 across the server. Restart an incomplete upload after a server restart or 30 minutes of inactivity. A busy server can return `429`.
+Each uploader can have two pending chunked uploads, with 16 across the server. Only the uploader can resume one, even when several editors work on the same project. Restart an incomplete upload after a server restart or 30 minutes of inactivity. A busy server can return `429`.
 
 Use `GET` on an attachment with `?thumbnail=true` to preview a JPEG or PNG. The API returns a PNG up to 320 pixels on its longest side. Unsupported images and files that exceed decoding limits return `415`. Download the original by omitting the query parameter.
 

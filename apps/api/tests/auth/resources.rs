@@ -48,6 +48,35 @@ pub struct Client<'a> {
 }
 
 impl Client<'_> {
+    /// Return only after the authenticated handler has polled the request
+    /// body. Dropping the returned task set simulates a disconnected sender.
+    pub async fn headers_only(
+        &self,
+        builder: axum::http::request::Builder,
+    ) -> tokio::task::JoinSet<()> {
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let body = Body::from_stream(futures_util::stream::once(async move {
+            entered.send(()).unwrap();
+            std::future::pending::<Result<Vec<u8>, std::io::Error>>().await
+        }));
+        let req = builder
+            .header(AUTHORIZATION, format!("Bearer {}", self.token))
+            .header(ORIGIN, "http://localhost:4000")
+            .body(body)
+            .unwrap();
+        let router = self.router.clone();
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(async move {
+            let reply = send(&router, req).await;
+            panic!("stalled request unexpectedly returned {}", reply.status);
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(3), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        tasks
+    }
+
     pub async fn get(&self, path: &str) -> Reply {
         read(self.router, path, Some(self.token)).await
     }

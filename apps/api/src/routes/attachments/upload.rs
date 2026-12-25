@@ -6,12 +6,11 @@ use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use jiff::Timestamp;
-use milestones_core::{AttachmentFields, AttachmentScope, DomainError};
+use milestones_core::{Access, AttachmentFields, AttachmentScope, DomainError};
 use milestones_middleware::HttpError;
 use milestones_planning::attachments::{created, validate_name};
 use multer::{Constraints, Error, Multipart, SizeLimit};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
-use uuid::Uuid;
 
 use crate::config::AppState;
 use crate::routes::attachments::storage;
@@ -119,10 +118,11 @@ async fn receive(
 
 pub async fn upload(
     state: &AppState,
-    owner: Uuid,
+    access: Access,
     scope: AttachmentScope,
     request: Request,
 ) -> Result<Response, HttpError> {
+    let owner = access.owner;
     let (storage, metadata) = storage(state)?;
     // Only this handler consumes a raw body. Multipart enforces both limits while
     // reading frames, independently of Content-Length or the shared JSON limit.
@@ -157,9 +157,9 @@ pub async fn upload(
                 .await?;
         }
     }
-    let (upload, file, fields) = if let Some(chunk) = chunk {
-        let part = chunk
-            .append(storage, owner, scope, request, boundary)
+    let (upload, file, fields, _work) = if let Some(chunk) = chunk {
+        let (part, work) = chunk
+            .append(storage, access, scope, request, boundary)
             .await?;
         if part.offset < part.fields.byte_size {
             let id = part.upload.id;
@@ -178,7 +178,7 @@ pub async fn upload(
             )
                 .into_response());
         }
-        (part.upload, part.file, part.fields)
+        (part.upload, part.file, part.fields, Some(work))
     } else {
         let (upload, mut file) = storage.begin(owner).await?;
         let fields = match receive(request, boundary, limit, &mut file).await {
@@ -189,7 +189,7 @@ pub async fn upload(
                 return Err(error);
             }
         };
-        (upload, file, fields)
+        (upload, file, fields, None)
     };
     let item = upload
         .save(file, &metadata, scope, fields, Timestamp::now())

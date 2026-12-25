@@ -2,11 +2,14 @@
 //! back in one request, so an interruption leaves the account as it was.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
 use axum::http::StatusCode;
+use axum::http::header::CONTENT_LENGTH;
+use futures_util::StreamExt;
 use milestones_contracts::sealed::{
     DisableEncryptionRequest, EnableEncryptionRequest, FirstSealedDto, PlainRecordDto,
     PlainRecordsDto, SaveSealedRequest,
@@ -18,10 +21,14 @@ use milestones_database::repositories::Tables;
 use milestones_middleware::{Caller, HttpError, JsonBody};
 use rsauth::admit;
 use serde::de::DeserializeOwned;
+use tokio::fs::File;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
+use crate::admission::Work;
 use crate::config::AppState;
+use crate::routes::attachments::body;
 use crate::routes::sealed::{change, details, envelope, kind};
 use crate::sealed::plain::{PlainRecord, fingerprint, read, write};
 
@@ -38,30 +45,91 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .route_layer(DefaultBodyLimit::max(MAX_BODY))
 }
 
-async fn receive<T: DeserializeOwned>(request: Request, state: &AppState) -> Result<T, HttpError> {
-    let body = JsonBody::<T>::from_request(request, state);
-    let JsonBody(input) =
-        tokio::time::timeout(RECEIVE, body)
-            .await
-            .map_err(|_| HttpError::Status {
-                status: StatusCode::REQUEST_TIMEOUT,
-                message: "The request took too long",
-                code: "REQUEST_TIMEOUT",
-            })??;
-    Ok(input)
+fn too_large() -> HttpError {
+    HttpError::Status {
+        status: StatusCode::PAYLOAD_TOO_LARGE,
+        message: "Request body is too large.",
+        code: "PAYLOAD_TOO_LARGE",
+    }
+}
+
+fn storage_error(error: std::io::Error) -> DomainError {
+    DomainError::internal("api.sealed.scratch.failed", error)
+}
+
+async fn scratch(state: &AppState) -> DomainResult<(File, File)> {
+    if let Some(storage) = state.attachments.as_deref() {
+        let (writer, reader) = storage.scratch().await?;
+        return Ok((writer, File::from_std(reader)));
+    }
+    // A standalone server may have no attachment directory. The anonymous
+    // file closes on cancellation and works on Windows as well as Unix.
+    let file = tokio::task::spawn_blocking(tempfile::tempfile)
+        .await
+        .map_err(|error| DomainError::internal("api.sealed.worker.failed", error))?
+        .map_err(storage_error)?;
+    let reader = file.try_clone().map_err(storage_error)?;
+    Ok((File::from_std(file), File::from_std(reader)))
+}
+
+async fn stage(request: Request, state: &AppState) -> Result<Request, HttpError> {
+    if request
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok()?.parse::<u64>().ok())
+        .is_some_and(|size| size > MAX_BODY as u64)
+    {
+        return Err(too_large());
+    }
+    let (parts, input) = request.into_parts();
+    let (mut writer, mut reader) = scratch(state).await?;
+    let mut remaining = MAX_BODY;
+    let mut frames = input.into_data_stream();
+    while let Some(frame) = frames.next().await {
+        let bytes = frame.map_err(|_| DomainError::validation("Invalid JSON request body."))?;
+        remaining = remaining.checked_sub(bytes.len()).ok_or_else(too_large)?;
+        writer.write_all(&bytes).await.map_err(storage_error)?;
+    }
+    writer.flush().await.map_err(storage_error)?;
+    reader.rewind().await.map_err(storage_error)?;
+    Ok(Request::from_parts(parts, body(reader)))
+}
+
+async fn receive<T: DeserializeOwned>(
+    request: Request,
+    state: &AppState,
+    caller: Caller,
+) -> Result<(T, Arc<Work>), HttpError> {
+    let queue = &state.encryption.conversions;
+    let turn = queue.reserve(caller.user_id).await?;
+    let request = tokio::time::timeout(RECEIVE, stage(request, state))
+        .await
+        .map_err(|_| HttpError::Status {
+            status: StatusCode::REQUEST_TIMEOUT,
+            message: "The request took too long",
+            code: "REQUEST_TIMEOUT",
+        })??;
+    let permit = Arc::new(queue.start(turn).await);
+    let JsonBody(input) = JsonBody::<T>::from_request(request, state).await?;
+    Ok((input, permit))
 }
 
 /// A whole account takes too long for the threads that answer requests.
 async fn compute<T: Send + 'static>(
+    permit: &Arc<Work>,
     work: impl FnOnce() -> DomainResult<T> + Send + 'static,
 ) -> DomainResult<T> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|error| DomainError::internal("api.sealed.worker.failed", error))?
+    let permit = Arc::clone(permit);
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(|error| DomainError::internal("api.sealed.worker.failed", error))?
 }
 
-async fn records(tables: Tables) -> DomainResult<(String, Vec<PlainRecord>)> {
-    compute(move || {
+async fn records(permit: &Arc<Work>, tables: Tables) -> DomainResult<(String, Vec<PlainRecord>)> {
+    compute(permit, move || {
         let records = read(&tables)?;
         Ok((fingerprint(&records)?, records))
     })
@@ -88,12 +156,13 @@ async fn plain(
 ) -> Result<Json<DetailsResponse<PlainRecordsDto>>, HttpError> {
     let encryption = &state.encryption;
     encryption.require_vault(caller.user_id).await?;
-    let _permit = encryption.convert()?;
+    let turn = encryption.conversions.reserve(caller.user_id).await?;
+    let permit = Arc::new(encryption.conversions.start(turn).await);
     let mut conversion = encryption.conversion.begin(caller.user_id).await?;
     conversion.require_ready().await?;
     let tables = conversion.tables().await?;
     drop(conversion);
-    let (fingerprint, records) = records(tables).await?;
+    let (fingerprint, records) = records(&permit, tables).await?;
     Ok(details(PlainRecordsDto {
         fingerprint,
         records: records
@@ -131,8 +200,7 @@ async fn enable(
 ) -> Result<StatusCode, HttpError> {
     let encryption = &state.encryption;
     let vault = encryption.require_vault(caller.user_id).await?;
-    let _permit = encryption.convert()?;
-    let input: EnableEncryptionRequest = receive(request, &state).await?;
+    let (input, permit) = receive::<EnableEncryptionRequest>(request, &state, caller).await?;
     let mut changes = Vec::with_capacity(input.records.len());
     for record in input.records {
         let FirstSealedDto {
@@ -161,7 +229,7 @@ async fn enable(
     let mut conversion = encryption.conversion.begin(caller.user_id).await?;
     conversion.require_ready().await?;
     let tables = conversion.tables().await?;
-    let (fingerprint, records) = records(tables).await?;
+    let (fingerprint, records) = records(&permit, tables).await?;
     if fingerprint != input.fingerprint {
         return Err(DomainError::business_rule(
             "Something changed in the meantime. Try again.",
@@ -214,11 +282,10 @@ async fn disable(
 ) -> Result<StatusCode, HttpError> {
     let encryption = &state.encryption;
     encryption.service.require_encrypted(caller.user_id).await?;
-    let _permit = encryption.convert()?;
-    let input: DisableEncryptionRequest = receive(request, &state).await?;
+    let (input, permit) = receive::<DisableEncryptionRequest>(request, &state, caller).await?;
     let owner = caller.user_id;
     let records = input.records;
-    let tables = compute(move || {
+    let tables = compute(&permit, move || {
         let records = records
             .into_iter()
             .map(|record| {
@@ -265,8 +332,7 @@ async fn restore(
 ) -> Result<StatusCode, HttpError> {
     let encryption = &state.encryption;
     encryption.service.require_encrypted(caller.user_id).await?;
-    let _permit = encryption.convert()?;
-    let input: SaveSealedRequest = receive(request, &state).await?;
+    let (input, _permit) = receive::<SaveSealedRequest>(request, &state, caller).await?;
     let changes = input
         .changes
         .into_iter()
