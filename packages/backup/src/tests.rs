@@ -433,6 +433,50 @@ fn merge_rows() -> Value {
 }
 
 #[test]
+fn all_256_files_round_trip_with_their_own_ids_and_contents() {
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    let mut expected = BTreeMap::new();
+    for byte in 0..=u8::MAX {
+        let id = Uuid::now_v7();
+        let name = format!("{}x-{byte:03}.png", "é".repeat(123));
+        assert_eq!(name.len(), 255);
+        let row = json!({
+            "id":id.to_string(), "name":name, "size":1, "mimeType":"image/png",
+            "createdAt":2, "updatedAt":2, "revision":"1", "goalId":key(1),
+            "projectId":null, "workId":null, "workKind":null
+        });
+        writer.attach(&row.to_string(), &[byte][..]).unwrap();
+        expected.insert(id, byte);
+    }
+    let goal = json!({
+        "id":key(1), "createdAt":1, "updatedAt":1, "revision":"1",
+        "title":"Garden", "description":"", "icon":"", "color":null, "sortOrder":0
+    });
+    let mut created = merge_rows()["activity"][0].clone();
+    created["kind"] = json!("goal");
+    created["occurredAt"] = json!(1);
+    let rows = Collections::from([
+        ("goals", vec![goal.to_string()]),
+        ("activity", vec![created.to_string()]),
+    ]);
+    let zip = writer.finish(rows, None, true).unwrap().into_inner();
+    let summary = preview(Cursor::new(&zip)).unwrap();
+    assert_eq!(summary.attachments, 256);
+    let owner = Uuid::now_v7();
+    let (imported, plan) = merge::plan(Cursor::new(&zip), owner, |_, _| Ok(None)).unwrap();
+    assert_eq!(summary, imported);
+    let mut files = Files::open(Cursor::new(zip)).unwrap();
+    for (_, item) in &plan.data().attachments {
+        assert_eq!(item.record().owner(), owner);
+        assert_eq!(
+            files.read(item).unwrap(),
+            [expected.remove(&item.id()).unwrap()]
+        );
+    }
+    assert!(expected.is_empty());
+}
+
+#[test]
 fn merge_checks_attachment_target_and_project_even_in_full_backups() {
     let owner = Uuid::now_v7();
     let mut rows = merge_rows();
