@@ -144,8 +144,9 @@ const BEFORE_CLEAR: [&str; 7] = [
     "DELETE FROM members WHERE account_id = $1 AND accepted_at IS NULL",
 ];
 
-const SHARES: &str = "SELECT EXISTS (SELECT FROM members
-       WHERE owner_id = $1 OR (account_id = $1 AND accepted_at IS NOT NULL))";
+const SHARES: &str = "SELECT EXISTS (SELECT FROM members m
+       JOIN records r ON r.id = m.record_id AND r.deleted_at IS NULL
+       WHERE m.owner_id = $1 OR (m.account_id = $1 AND m.accepted_at IS NOT NULL))";
 
 const SHARES_SEALED: &str = "SELECT
        EXISTS (SELECT FROM sealed_spaces WHERE owner_id = $1 AND kind <> 'account')

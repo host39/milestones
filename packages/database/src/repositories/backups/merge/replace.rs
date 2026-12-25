@@ -37,9 +37,10 @@ pub(super) async fn clear(
         .bind(owner)
         .execute(&mut **tx)
         .await?;
-    // Remove dependents before parents. Project shares and progress samples
-    // cascade with projects. Never reuse access grants for restored content.
+    // Memberships reference retained records, including tombstones from earlier
+    // versions. Never reuse their grants or invitations for restored content.
     for statement in [
+        "DELETE FROM members WHERE owner_id=$1",
         "DELETE FROM record_activity WHERE owner_id=$1",
         "DELETE FROM search_documents WHERE owner_id=$1",
         "DELETE FROM deleted_work_scope WHERE owner_id=$1",

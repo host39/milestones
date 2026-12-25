@@ -25,6 +25,7 @@ use crate::repositories::projects::row::{Counts, ProgressRow, WeightedTotals};
 pub(crate) use crate::repositories::projects::row::{ProjectRow, parse_status, status};
 use crate::repositories::record::{color, stale, validate_create, validate_save};
 use crate::repositories::search::SearchWriter;
+use crate::repositories::sharing::end_sharing;
 use crate::repositories::views::ViewWriter;
 
 fn write_error(error: sqlx::Error) -> DomainError {
@@ -427,6 +428,7 @@ impl ProjectRepository for PgProjectRepository {
             return Err(stale());
         }
         if record.is_deleted() {
+            end_sharing(&mut tx, edit.owner, edit.id).await?;
             Self::cascade(&mut tx, edit).await?;
             sqlx::query("DELETE FROM view_task_order WHERE owner_id = $1 AND project_id = $2")
                 .bind(edit.owner)
