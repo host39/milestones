@@ -87,8 +87,8 @@ async fn new_viewer_receives_only_live_project_content(pool: DbPool) {
         .expect("accepted");
     let invite = json!({"account":"root","role":"viewer"});
     ask(&owner, "POST", &format!("{project}/members"), "", invite).await;
-    let spaces = viewer.client.get("/api/v1/sealed/spaces").await.body;
-    let invitation = &spaces["data"]["invitations"][0];
+    let invitations = viewer.client.get("/api/v1/sealed/invitations").await.body;
+    let invitation = &invitations["items"][0];
     assert_eq!(invitation["role"], "viewer");
     let space = invitation["spaceId"].as_str().expect("shared space");
     let accept = format!("/api/v1/sealed/spaces/{space}/invitation");
