@@ -86,11 +86,7 @@ async fn interrupted(pool: DbPool, with_subtask: bool) {
             .expect("opens")
     };
     let next = open().await;
-    assert_eq!(
-        try_ask(&next, "GET", &path, "", Value::Null).await.status,
-        404
-    );
-    assert!(next.assistant_projects().is_empty());
+    check_deleted_project(&next, &path).await;
     let problems = next.problems().await;
     assert_eq!(problems.len(), 1);
     if with_subtask {
@@ -105,6 +101,14 @@ async fn interrupted(pool: DbPool, with_subtask: bool) {
         let fresh = open().await;
         preserves_recovered_tasks(&fresh, &project, survivor).await;
     }
+}
+
+async fn check_deleted_project(device: &Engine<Line>, path: &str) {
+    assert_eq!(
+        try_ask(device, "GET", path, "", Value::Null).await.status,
+        404
+    );
+    assert!(device.assistant_projects().is_empty());
 }
 
 async fn refuses_incomplete_recovery(device: &Engine<Line>) {
