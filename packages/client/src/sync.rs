@@ -477,16 +477,6 @@ impl State {
         self.unapplied.extend(removed);
     }
 
-    /// Everything that is live in the account's own space.
-    pub fn own_records(&self) -> Vec<RecordKey> {
-        let held = self.spaces.get(&self.account);
-        held.into_iter()
-            .flat_map(|held| &held.records)
-            .filter(|(_, kept)| !kept.removed)
-            .map(|(key, _)| *key)
-            .collect()
-    }
-
     /// A record that opened in the signed-in account's own private space.
     pub(crate) fn has_usable_private_record(&self, kind: RecordKind, id: Uuid) -> bool {
         self.spaces.get(&self.account).is_some_and(|held| {

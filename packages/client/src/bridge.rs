@@ -1,6 +1,6 @@
 //! An account for an app whose other parts cannot hold an [`Engine`]. Everything crosses as JSON.
 
-use rsauth::vault::{Header, Keys};
+use rsauth::vault::Header;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -9,6 +9,7 @@ use crate::engine::{Engine, Me};
 use crate::fault::Fault;
 use crate::keys::Seen;
 use crate::server::{Call, Payload, Reply, Server};
+use crate::vault::locked;
 use crate::ways::Unlock;
 
 /// What the app asks for, as `{ "name": …, "args": … }`.
@@ -20,12 +21,11 @@ use crate::ways::Unlock;
     rename_all_fields = "camelCase"
 )]
 enum Ask {
-    /// Unlocks an account in place of the one before. Answers `keys` and `seen`, both for the next
-    /// time, or `ACCOUNT_NOT_ENCRYPTED`.
+    /// Opens an account silently or with an explicit unlock slot. Returns keys and memory.
     Open {
         account: Me,
-        vault: Box<Header>,
-        secret: Unlock,
+        vault: Option<Box<Header>>,
+        secret: Option<Unlock>,
         seen: Option<Seen>,
     },
     /// Forgets the keys and everything that was read.
@@ -61,10 +61,6 @@ enum Ask {
 pub struct Bridge<S> {
     connect: Box<dyn Fn(&Me) -> S>,
     engine: Option<Engine<S>>,
-}
-
-fn locked() -> Fault {
-    Fault::rule("Your data is locked.", "ENCRYPTION_LOCKED")
 }
 
 fn write(reply: &Reply) -> Value {
@@ -112,8 +108,20 @@ impl<S: Server> Bridge<S> {
                 seen,
             } => {
                 self.engine = None;
-                let keys = secret.open(&vault, seen.as_ref().map(|seen| seen.epoch))?;
-                self.open(account, keys, seen).await
+                let keys = match secret {
+                    Some(secret) => {
+                        let vault = vault.ok_or_else(locked)?;
+                        let epoch = seen.as_ref().and_then(|seen| seen.memory.seen());
+                        Some(secret.open(&vault, epoch)?)
+                    }
+                    None => None,
+                };
+                let server = (self.connect)(&account);
+                let engine = Engine::connect(server, account, keys, seen).await?;
+                let exported = engine.keys().await.export();
+                let seen = engine.seen().await;
+                self.engine = Some(engine);
+                Ok(json!({ "keys": exported, "seen": seen }))
             }
             Ask::Close => {
                 self.engine = None;
@@ -167,21 +175,5 @@ impl<S: Server> Bridge<S> {
                 Ok(Value::Null)
             }
         }
-    }
-
-    async fn open(&mut self, account: Me, keys: Keys, seen: Option<Seen>) -> Result<Value, Fault> {
-        let exported = keys.export().to_string();
-        let server = (self.connect)(&account);
-        let engine = Engine::open(server, account, keys, seen).await?;
-        // Without records in the server's sealed form, nothing may be written yet.
-        if !engine.is_encrypted().await? {
-            return Err(Fault::rule(
-                "This account is not encrypted.",
-                "ACCOUNT_NOT_ENCRYPTED",
-            ));
-        }
-        let seen = engine.seen().await;
-        self.engine = Some(engine);
-        Ok(json!({ "keys": exported, "seen": seen }))
     }
 }

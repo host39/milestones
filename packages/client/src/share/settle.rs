@@ -10,7 +10,7 @@ use milestones_contracts::{DetailsResponse, RoleDto};
 use milestones_core::Shared;
 use milestones_device::Store;
 use milestones_device::rows::DirectGrant;
-use rsauth::vault::VaultError;
+use rsauth::vault::{Caller, Group, VaultError};
 use uuid::Uuid;
 
 use crate::fault::Fault;
@@ -348,9 +348,13 @@ impl State {
         .await?;
         let me = self.own_seat();
         let mut trust = self.circle.trust.clone();
-        let (group, change) = self.circle.identity.create_group(
+        let (group, change) = Group::create(
             &mut random,
-            &self.ring.current,
+            Caller {
+                identity: &self.circle.identity,
+                keys: &self.ring.current,
+                access: self.access(),
+            },
             &mut trust,
             &id.to_string(),
             &[me],

@@ -13,6 +13,7 @@ use milestones_core::domains::sealed::{MAX_INVITATION_TITLE, SEALED_HISTORY_CHAN
 use milestones_core::{DomainError, Role, Shared, SharingService};
 use milestones_device::Store;
 use milestones_device::rows::DirectGrant;
+use rsauth::vault::Access;
 use uuid::Uuid;
 
 use crate::fault::Fault;
@@ -160,8 +161,8 @@ impl State {
     ) -> Result<(), Fault> {
         let Some((key, mut check)) = self.circle.check(api, account).await? else {
             return Err(Fault::rule(
-                "This person has not turned on encryption, so they could not open it.",
-                "MEMBER_NOT_ENCRYPTED",
+                "This person must sign in before they can open a shared space.",
+                "MEMBER_KEY_UNAVAILABLE",
             ));
         };
         if self.inbox_unreadable() {
@@ -178,8 +179,15 @@ impl State {
             saved,
         }));
         let expected = serde_json::json!([account, check.code, check.contact]);
-        if !check.is_accepted() || confirmed != Some(&expected) {
-            return Err(Fault::Key(check));
+        match self.access() {
+            Access::Server => self
+                .circle
+                .trust
+                .accept(&account.to_string(), &key, false)?,
+            Access::OnlyMyDevices if !check.is_accepted() || confirmed != Some(&expected) => {
+                return Err(Fault::Key(check));
+            }
+            Access::OnlyMyDevices => {}
         }
         self.keys.insert(account, key);
         if first {

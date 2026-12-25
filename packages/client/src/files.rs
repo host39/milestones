@@ -151,6 +151,7 @@ impl<S: Server> Engine<S> {
             .access(self.account(), target, Role::Editor)
             .await?;
         let mut state = self.lock().await;
+        state.require_current_key(&self.api()).await?;
         let id = Uuid::now_v7();
         let (key, sealed) = seal_file(id, bytes)?;
         let space = state

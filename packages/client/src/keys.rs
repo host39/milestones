@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use rsauth::vault::{
-    Envelope, Familiarity, Group, GroupState, Header, Identity, Keys, PublicKey, RetiredKey,
-    SaveSharing, Sharing, Trust, VaultError,
+    Access, Envelope, Familiarity, Group, GroupState, Identity, Keys, Memory, PublicKey,
+    RetiredKey, Sharing, Trust, VaultError,
 };
 use uuid::Uuid;
 
@@ -15,7 +15,6 @@ use crate::server::{Api, Server};
 const RECORD: &str = "milestones/record/v1";
 pub(crate) const VAULT: &str = "/api/auth/vault";
 const SHARING: &str = "/api/auth/sharing";
-pub(crate) const ENCRYPTION_OFF: &str = "ENCRYPTION_OFF";
 pub(crate) const GROUPS: &str = "/api/auth/sharing/groups";
 
 /// Someone's key as the server gives it out, for two people to compare.
@@ -51,16 +50,14 @@ impl KeyCheck {
 #[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Seen {
-    /// The highest epoch of the vault.
-    pub epoch: i64,
+    pub memory: Memory,
     pub sharing: Option<SeenSharing>,
     /// The key that all records of the account are sealed with. The ones it replaced then open
     /// nothing any more.
     pub settled: Option<String>,
 }
 
-/// The highest revision of the sharing state, and the vault key it was sealed with. Turning
-/// encryption off and on starts over with another one.
+/// The highest revision of the sharing state, and the vault key it was sealed with.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct SeenSharing {
     kid: String,
@@ -80,8 +77,7 @@ pub(crate) struct Membership {
 pub(crate) struct Ring {
     pub current: Keys,
     past: HashMap<String, Keys>,
-    /// The first key of this encryption. Replacing the key keeps it, turning encryption off and on
-    /// does not.
+    /// The first key of this vault. Replacing the key keeps it. Starting over does not.
     origin: String,
 }
 
@@ -147,6 +143,7 @@ struct Revision {
 }
 
 impl Circle {
+    #[cfg(test)]
     pub(crate) fn new(account: &str) -> Result<Self, VaultError> {
         Ok(Self {
             identity: Identity::generate(&mut random, account)?,
@@ -156,29 +153,19 @@ impl Circle {
         })
     }
 
-    /// Makes the sharing key the first time. Only the current key opens it: whoever has a replaced
-    /// one, such as the finder of a lost device, could have sealed another. `seen` is what this
-    /// device knows of it.
     pub async fn open<S: Server>(
         api: &Api<'_, S>,
         ring: &Ring,
         account: Uuid,
         seen: Option<&SeenSharing>,
+        access: Access,
     ) -> Result<Self, Fault> {
         let name = account.to_string();
-        // Encryption that was turned off and on again starts over.
         let seen = seen.filter(|seen| ring.key(&seen.kid).is_ok());
-        let Some(stored) = api.find::<Sharing>(SHARING.to_owned()).await? else {
-            if seen.is_some() {
-                // The server lost it, or hides whom the person accepted.
-                return Err(VaultError::Rollback.into());
-            }
-            let mut circle = Self::new(&name)?;
-            circle.store(api, ring).await?;
-            return Ok(circle);
-        };
+        // The vault and its first sharing state are created together.
+        let stored: Sharing = api.get(SHARING).await?;
         let revision = seen.map_or(0, |seen| seen.revision);
-        let (identity, trust) = stored.open(&ring.current, &name, revision)?;
+        let (identity, trust) = stored.open(&ring.current, &name, revision, access)?;
         Ok(Self {
             identity,
             saved: trust.clone(),
@@ -187,19 +174,21 @@ impl Circle {
         })
     }
 
-    /// The circle with a new sharing key, and the state that the rotation to `keys` carries.
-    /// Shared goals and projects still open, because the trust keeps the earlier key.
-    pub fn renew(&self, keys: &Keys) -> Result<(Self, SaveSharing), VaultError> {
-        let mut trust = self.trust.clone();
-        let identity = trust.replace(&mut random, &self.identity)?;
-        let state = identity.save(&mut random, keys, &trust, self.revision)?;
-        let circle = Self {
+    pub fn vault_state(&self) -> rsauth::vault::State<'_> {
+        rsauth::vault::State {
+            identity: &self.identity,
+            trust: &self.trust,
+            revision: self.revision,
+        }
+    }
+
+    pub fn renewed(&self, identity: Identity, trust: Trust) -> Self {
+        Self {
             identity,
             saved: trust.clone(),
             trust,
             revision: self.revision + 1,
-        };
-        Ok((circle, state))
+        }
     }
 
     async fn store<S: Server>(&mut self, api: &Api<'_, S>, ring: &Ring) -> Result<(), Fault> {
@@ -259,8 +248,9 @@ impl Circle {
         api: &Api<'_, S>,
         group: Uuid,
         owner: Uuid,
+        access: Access,
     ) -> Result<Group, Fault> {
-        let (opened, trust) = self.checked_group(api, group, owner).await?;
+        let (opened, trust) = self.checked_group(api, group, owner, access).await?;
         self.trust = trust;
         Ok(opened)
     }
@@ -272,9 +262,14 @@ impl Circle {
         api: &Api<'_, S>,
         group: Uuid,
         owner: Uuid,
+        access: Access,
     ) -> Result<Group, Fault> {
-        let (opened, trust) = self.checked_group(api, group, owner).await?;
-        if self.trust.epoch(&group.to_string()).is_some() {
+        let (opened, trust) = self.checked_group(api, group, owner, access).await?;
+        if self
+            .trust
+            .epoch(&group.to_string(), Access::OnlyMyDevices)
+            .is_some()
+        {
             self.trust = trust;
         }
         Ok(opened)
@@ -285,15 +280,18 @@ impl Circle {
         api: &Api<'_, S>,
         group: Uuid,
         owner: Uuid,
+        access: Access,
     ) -> Result<(Group, Trust), Fault> {
         let group = group.to_string();
         let from = self
             .trust
-            .epoch(&group)
+            .epoch(&group, access)
             .map_or_else(String::new, |epoch| format!("?from={epoch}"));
         let state: GroupState = api.get(format!("{GROUPS}/{group}{from}")).await?;
         let mut trust = self.trust.clone();
-        let opened = self.identity.open_group(&mut trust, &group, &state)?;
+        let opened = self
+            .identity
+            .open_group(&mut trust, &group, &state, access)?;
         // The server says whose space it is. The group says who decides about its key.
         let managers: HashSet<&str> = opened
             .header()
@@ -302,34 +300,15 @@ impl Circle {
             .filter(|member| member.manager)
             .map(|member| member.account.as_str())
             .collect();
-        if managers != HashSet::from([owner.to_string().as_str()]) {
+        let active: HashSet<_> = opened.members().iter().collect();
+        if managers != HashSet::from([owner.to_string().as_str()])
+            || active.len() != opened.members().len()
+            || active.iter().any(|id| opened.header().member(id).is_none())
+        {
             return Err(VaultError::Seal.into());
         }
         Ok((opened, trust))
     }
-}
-
-/// Reads the vault. A server that has none may hide it, or show an end of encryption that it once
-/// refused, so only the person can say that encryption is off.
-pub(crate) async fn read_header<S: Server>(api: &Api<'_, S>) -> Result<Header, Fault> {
-    api.find(VAULT.to_owned()).await?.ok_or_else(|| {
-        Fault::rule(
-            "The server says that encryption is off. Confirm it before you continue.",
-            ENCRYPTION_OFF,
-        )
-    })
-}
-
-/// Reads the vault and checks that `keys` open it. `seen` is the highest epoch this device knows.
-pub(crate) async fn unlock<S: Server>(
-    api: &Api<'_, S>,
-    keys: Keys,
-    seen: Option<i64>,
-) -> Result<(Ring, Header), Fault> {
-    let header = read_header(api).await?;
-    keys.verify(&header, seen)?;
-    let retired: Vec<RetiredKey> = api.list(format!("{VAULT}/retired")).await?;
-    Ok((Ring::new(keys, &retired)?, header))
 }
 
 /// The space and the version are part of the ID, so a record does not open as another copy.
