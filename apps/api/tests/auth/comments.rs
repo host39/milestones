@@ -74,16 +74,17 @@ async fn task_comments_follow_the_role_in_the_project(pool: DbPool) {
     let page = reader.get(&format!("{comments}?limit=1")).await;
     assert_eq!(page.body, json!({"items":[reply.body["data"]],"total":2}));
 
-    // A comment stays with its author's name after they leave.
+    // The comment stays after its author leaves. Encrypted name lookup requires a current relationship.
     let member = format!("{project_url}/members/{}", account(&root));
     let left = writer.write("DELETE", &member, None, Value::Null).await;
     assert_eq!(left.status, StatusCode::NO_CONTENT);
     missing(&writer, &comments).await;
     assert_denied_post(&writer, &comments, StatusCode::NOT_FOUND).await;
-    assert_eq!(
-        reader.get(&comments).await.body["items"][0],
-        reply.body["data"]
-    );
+    let mut expected = reply.body["data"].clone();
+    if crate::device::is_selected() {
+        expected["authorName"] = Value::Null;
+    }
+    assert_eq!(reader.get(&comments).await.body["items"][0], expected);
 }
 
 pub(crate) async fn task(owner: &Client<'_>, title: &str) -> (String, String, String) {

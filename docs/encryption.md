@@ -2,6 +2,8 @@
 
 An account can choose that the server stores nothing it can read. It is off by default and covers the whole account. The operator offers it with [`AUTH_VAULT`](./env.md). [ADR-006](./adr/006-end-to-end-encryption.md) explains the design.
 
+Encrypted comments retain the author’s account ID after the person leaves. The server resolves a name only while the two accounts share a space. A comment can still be read when its author’s name is unavailable.
+
 ## Turn It On
 
 1. Sign in, open **Settings**, then **Encryption**. Creating a key needs a recent sign-in.
