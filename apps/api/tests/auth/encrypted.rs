@@ -7,6 +7,8 @@ mod atomic;
 mod bridge;
 #[path = "encrypted/lies.rs"]
 mod lies;
+#[path = "encrypted/privacy.rs"]
+mod privacy;
 #[path = "encrypted/recovery.rs"]
 mod recovery;
 
