@@ -132,6 +132,7 @@ async fn preview(
 #[utoipa::path(
     post, path = "/api/v1/backups/merge", tag = "backups", operation_id = "mergeBackup",
     security(("bearerAuth" = [])),
+    params(("reassign" = Option<String>, Query, description = "Only after confirmation, use foreign to assign new IDs to records reserved by another account. Imported projects are excluded from assistants.")),
     request_body(content = [u8], content_type = "application/zip"),
     responses(
         (status = 200, description = "Committed archive counts", body = DetailsResponse<BackupPreviewDto>),
@@ -155,9 +156,9 @@ async fn merge(
     RawQuery(query): RawQuery,
     request: Request,
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
-    let exporter = exporter(&state, query)?;
+    let (exporter, mode) = merge_options(&state, query)?;
     let input = plain(exporter, caller.user_id, request).await?;
-    apply(exporter, &state, caller, peer, input, None).await
+    apply(exporter, &state, caller, peer, input, mode).await
 }
 
 /// Replace the caller's planning workspace with a full account backup including files.
@@ -194,7 +195,28 @@ async fn replace(
     let exporter = exporter(&state, query)?;
     let confirmation = confirmation(&request)?;
     let input = plain(exporter, caller.user_id, request).await?;
-    apply(exporter, &state, caller, peer, input, Some(confirmation)).await
+    apply(
+        exporter,
+        &state,
+        caller,
+        peer,
+        input,
+        Mode::Replace(confirmation),
+    )
+    .await
+}
+
+enum Mode {
+    Merge,
+    Transfer,
+    Replace(String),
+}
+
+fn merge_options(state: &AppState, query: Option<String>) -> Result<(&Exporter, Mode), HttpError> {
+    if query.as_deref() == Some("reassign=foreign") {
+        return Ok((exporter(state, None)?, Mode::Transfer));
+    }
+    Ok((exporter(state, query)?, Mode::Merge))
 }
 
 struct Upload {
@@ -277,9 +299,14 @@ async fn apply(
     caller: Caller,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     input: Upload,
-    confirmation: Option<String>,
+    mode: Mode,
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let config = &state.config;
+    let (confirmation, transfer) = match mode {
+        Mode::Merge => (None, false),
+        Mode::Transfer => (None, true),
+        Mode::Replace(token) => (Some(token), false),
+    };
     let replacement = if confirmation.is_some() {
         Some(
             exporter
@@ -291,7 +318,7 @@ async fn apply(
         None
     };
     let mut restore = exporter.restore(caller.user_id, config.attachment_max_bytes);
-    let ((result, plan, restore), _permit) = verify(input, move |file| {
+    let ((result, plan, restore), permit) = verify(input, move |file| {
         let (counts, plan) =
             backup::merge::plan(file, caller.user_id, |id, size| restore.stage(id, size))?;
         let prepared = match replacement {
@@ -313,6 +340,12 @@ async fn apply(
             return Err(replace_conflict());
         }
     }
+    let (plan, _permit) = if transfer {
+        let ids = exporter.repository.transfer_ids(&plan).await?;
+        worker(permit, move || plan.transfer(ids).ok_or(PreviewError::Data)).await?
+    } else {
+        (plan, permit)
+    };
     let peer = peer.map(|Extension(ConnectInfo(address))| address.ip());
     if !restore
         .apply(
@@ -347,10 +380,17 @@ async fn verify<T: Send + 'static>(
     Upload { file, permit }: Upload,
     check: impl FnOnce(File) -> Result<T, PreviewError> + Send + 'static,
 ) -> Result<(T, Work), HttpError> {
+    worker(permit, move || check(file)).await
+}
+
+async fn worker<T: Send + 'static>(
+    permit: Work,
+    check: impl FnOnce() -> Result<T, PreviewError> + Send + 'static,
+) -> Result<(T, Work), HttpError> {
     tokio::task::spawn_blocking(move || {
         // Keep the slot through validation even after disconnection. A
         // cancelled handler drops the plan without starting a transaction.
-        check(file).map(|value| (value, permit))
+        check().map(|value| (value, permit))
     })
     .await
     .map_err(|_| {

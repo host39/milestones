@@ -27,6 +27,59 @@ fn linked_work() -> Value {
 }
 
 #[test]
+fn transferred_ids_follow_references_but_leave_taskies_and_quoted_names_untouched() {
+    let owner = Uuid::now_v7();
+    let mut rows = linked_work();
+    let at = "2024-02-01T00:00:00Z";
+    let old = key(21);
+    rows["fields"] = json!([{
+        "id":old,"projectId":key(1),"createdAt":at,"updatedAt":at,"revision":"1",
+        "title":"Date","fieldType":"date","sortOrder":0,"unit":null,"autoDurationDays":null,"autoBreakDays":null
+    }]);
+    rows["workLinks"][0]["remoteId"] = json!(key(2));
+    rows["tasks"][0]["description"] = json!(old);
+    let query =
+        |field: &str| format!(r#"label:"雨 date.{old}" has:"date.{field}" -date.{field}:>=@today"#);
+    rows["views"][0]["taskFilter"] = json!(query(&old));
+    rows["views"][0]["tableColumns"] = json!(["title", old]);
+    rows["views"][0]["tableColumnWidths"] = json!({ (old.clone()): 155 });
+    rows["viewVisibleFields"] = json!([{"projectId":key(1),"viewId":key(3),"fieldId":old}]);
+    let load = || {
+        let archive = package(&rows, |_| {}, None);
+        merge::plan(Cursor::new(archive), owner, |_, _| Ok(None))
+            .unwrap()
+            .1
+    };
+    let id = |n| Uuid::parse_str(&key(n)).unwrap();
+    let names = [(id(2), id(12)), (id(21), id(22))].into();
+    let transferred = load().reassign(&names).expect("validated transfer");
+    let data = transferred.data();
+    assert_eq!(data.projects[0].id(), id(1));
+    assert_eq!(data.views[0].id(), id(3));
+    assert_eq!(data.views[0].filter(), query(&key(22)));
+    assert_eq!(data.views[0].visible_field_ids(), [id(22)]);
+    assert_eq!(data.views[0].table_column_widths()[&key(22)], 155);
+    assert_eq!(data.views[0].table_columns()[1], key(22));
+    assert_eq!(data.work[0].1.fields().details.description, old);
+    assert_eq!(data.work[0].1.id(), id(12));
+    assert_eq!(data.work_links[&id(12)].as_slice()[0].id(), key(2));
+    assert_eq!(data.ranks[0].task, id(12));
+    assert_eq!(
+        data.history
+            .iter()
+            .filter(|event| event.id == id(12))
+            .count(),
+        3
+    );
+    assert!(load().reassign(&[(id(2), id(1))].into()).is_none());
+    assert!(
+        load()
+            .reassign(&[(id(2), id(12)), (id(3), id(12))].into())
+            .is_none()
+    );
+}
+
+#[test]
 fn work_links_preserve_remote_text_and_order_in_full_and_selected_plans() {
     let rows = linked_work();
     let owner = Uuid::now_v7();

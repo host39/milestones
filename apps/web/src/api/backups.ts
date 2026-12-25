@@ -105,7 +105,8 @@ export async function uploadBackup(
   options: Request,
   action: "preview" | "merge" | "replace",
   { file, password }: Archive,
-  preview?: BackupPreviewDto
+  preview?: BackupPreviewDto,
+  reassign = false
 ): Promise<BackupPreviewDto> {
   const encrypted = password !== undefined;
   if (!file.size || file.size > (encrypted ? 1025 : 1024) * mib)
@@ -120,7 +121,8 @@ export async function uploadBackup(
   }
   if (action === "replace" && !preview?.replacementToken)
     throw new BackupError("Preview a full account backup before replacing your data.");
-  const response = await request(`/${action}${encrypted ? "/encrypted" : ""}`, {
+  const query = action === "merge" && reassign ? "?reassign=foreign" : "";
+  const response = await request(`/${action}${encrypted ? "/encrypted" : ""}${query}`, {
     ...options,
     body,
     ifMatch: action === "replace" ? `"REPLACE-${preview?.replacementToken}"` : undefined,

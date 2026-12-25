@@ -201,13 +201,16 @@ export function Download({
 export function Preview({
   counts,
   destination,
+  allowTransfer = false,
   restore,
 }: {
   counts: BackupPreviewDto;
   destination: string;
-  restore: (action: "merge" | "replace") => void;
+  allowTransfer?: boolean;
+  restore: (action: "merge" | "replace", reassign?: boolean) => void;
 }) {
   const [replace, setReplace] = useState(false);
+  const [reassign, setReassign] = useState(false);
   const [confirmation, setConfirmation] = useState("");
   return (
     <>
@@ -227,6 +230,7 @@ export function Preview({
             checked={replace}
             onChange={(event) => {
               setReplace(event.target.checked);
+              setReassign(false);
               setConfirmation("");
             }}
           />
@@ -262,12 +266,30 @@ export function Preview({
         </>
       ) : (
         <>
-          <p>
-            Merge into {destination}? Existing records stay unchanged. Any record overlap stops the
-            entire import.
-          </p>
-          <button type="button" className="primary" onClick={() => restore("merge")}>
-            Merge Backup
+          {allowTransfer && (
+            <label>
+              <input
+                type="checkbox"
+                checked={reassign}
+                onChange={(event) => setReassign(event.target.checked)}
+              />
+              Use new IDs only where another account already uses them
+            </label>
+          )}
+          {reassign ? (
+            <p>
+              Merge into {destination}? Imported projects will be excluded from assistants. External
+              Taskies IDs stay unchanged. Overlap with your own IDs still stops the import.
+              Repeating this transfer can create duplicates.
+            </p>
+          ) : (
+            <p>
+              Merge into {destination}? Existing records stay unchanged. Any record overlap stops
+              the entire import.
+            </p>
+          )}
+          <button type="button" className="primary" onClick={() => restore("merge", reassign)}>
+            {reassign ? "Confirm Transfer" : "Merge Backup"}
           </button>
         </>
       )}

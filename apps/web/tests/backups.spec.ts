@@ -244,6 +244,34 @@ test("previews the same ZIP before each explicit merge and reports conflicts", a
   expect(actions).toEqual([`${root}/preview`, `${root}/preview`, `${root}/merge`]);
 });
 
+test("a transfer requires consent for the selected backup and keeps the original ZIP", async ({
+  page,
+}) => {
+  const actions: string[] = [];
+  await page.route(`${root}/**`, (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    expect(request.headers()["x-milestones-owner"]).toBe(user.id);
+    expect(request.postDataBuffer()).toEqual(zip);
+    actions.push(url.pathname + url.search);
+    return route.fulfill({ json: { data: counts } });
+  });
+  await select(page);
+  await button(page, "Preview Backup").click();
+  const consent = page.getByLabel("Use new IDs only where another account already uses them");
+  await expect(consent).not.toBeChecked();
+  await consent.check();
+  await expect(page.getByText(/excluded from assistants/)).toBeVisible();
+  await button(page, "Cancel").click();
+  await select(page);
+  await button(page, "Preview Backup").click();
+  await expect(consent).not.toBeChecked();
+  await consent.check();
+  await button(page, "Confirm Transfer").click();
+  await expect(page.getByText("Backup merged.")).toBeVisible();
+  expect(actions).toEqual([`${root}/preview`, `${root}/preview`, `${root}/merge?reassign=foreign`]);
+});
+
 test("an encrypted preview needs the right password and merges the confirmed file once", async ({
   page,
 }) => {
