@@ -1534,7 +1534,7 @@ async fn uploads_and_both_merge_formats_share_the_live_owner_quota(
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn taskies_paired_creation_and_deletion_pass_backup_preview(
+async fn taskies_paired_creation_and_deletion_survive_published_backup_restore(
     pool: DbPool,
 ) -> Result<(), BoxError> {
     use milestones_core::ActivitySource;
@@ -1614,7 +1614,7 @@ async fn taskies_paired_creation_and_deletion_pass_backup_preview(
         assert_eq!(preview.body["data"]["tasks"], u32::from(!deleted));
 
         let (_, plan) =
-            milestones_backup::merge::plan(Cursor::new(archive), owner_id, |_, _| Ok(None))
+            milestones_backup::merge::plan(Cursor::new(&archive), owner_id, |_, _| Ok(None))
                 .expect("published Taskies archive should pass restore validation");
         let history: Vec<_> = plan
             .data()
@@ -1647,6 +1647,61 @@ async fn taskies_paired_creation_and_deletion_pass_backup_preview(
                 "backup changed the notes"
             );
         }
+        let destination = register(&router, if deleted { "deleted" } else { "live" }, None).await;
+        verify_taskies_restore(&router, &pool, &destination, &archive, &notes, deleted).await?;
+    }
+    Ok(())
+}
+
+async fn verify_taskies_restore(
+    router: &axum::Router,
+    pool: &DbPool,
+    session: &Value,
+    archive: &[u8],
+    notes: &str,
+    deleted: bool,
+) -> Result<(), BoxError> {
+    let owner: Uuid = account(session).parse()?;
+    let destination = Client {
+        router,
+        token: data(session, "token"),
+    };
+    assert_eq!(destination.get("/api/v1/projects").await.body["total"], 0);
+    let imported = post_merge(&destination, archive, TRANSFER).await;
+    assert_eq!(imported.status, StatusCode::OK, "{}", imported.body);
+    let projects = destination.get("/api/v1/projects").await;
+    assert_eq!(projects.body["total"], 1);
+    let project = projects.body["items"][0]["id"].as_str().expect("project");
+    let task: Uuid = sqlx::query_scalar(
+        "SELECT record_id FROM record_activity
+         WHERE owner_id = $1 AND kind = 'task' AND revision = 1 AND source = 'taskies'",
+    )
+    .bind(owner)
+    .fetch_one(pool)
+    .await?;
+    let path = format!("/api/v1/projects/{project}/tasks/{task}");
+    if deleted {
+        hidden(&destination, &path).await;
+    } else {
+        let work = destination.get(&path).await;
+        assert_eq!(work.status, StatusCode::OK);
+        assert_eq!(work.body["data"]["title"], "Paired seedlings");
+        assert!(
+            work.body["data"]["description"] == notes,
+            "restored notes differ"
+        );
+    }
+    let activity = destination.get(&format!("{path}/activity")).await;
+    assert_eq!(activity.status, StatusCode::OK, "{}", activity.body);
+    let events = activity.body["items"]
+        .as_array()
+        .expect("restored activity");
+    assert_eq!(events.len(), 2 + usize::from(deleted));
+    assert!(events.iter().all(|event| event["source"] == "taskies"));
+    assert_eq!(events[0]["action"], "created");
+    assert_eq!(events[1]["changedFields"], json!(["description"]));
+    if deleted {
+        assert_eq!(events[2]["action"], "deleted");
     }
     Ok(())
 }
