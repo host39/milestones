@@ -440,8 +440,20 @@ test("an encrypted account writes and restores its backups on the device", async
   await button("Preview Backup").click();
   await page.getByLabel("Replace All Planning Data").check();
   await page.getByLabel("Type REPLACE to confirm").fill("REPLACE");
+  const transfer = page.getByRole("progressbar", { name: "Saving encrypted changes" });
+  const pending = Promise.withResolvers<void>();
+  await page.route("**/web/api/v1/sealed/restore", async (route) => {
+    await pending.promise;
+    await route.fallback();
+  });
   await button("Replace Planning Data").click();
+  try {
+    await expect(transfer).toBeVisible();
+  } finally {
+    pending.resolve();
+  }
   await expect(page.getByText("Planning data replaced.")).toBeVisible();
+  await expect(transfer).toHaveCount(0);
   await finish();
   await button("Expand No Goal").click();
   await expect(page.getByRole("link", { name: "Rhubarb shed" })).toBeVisible();

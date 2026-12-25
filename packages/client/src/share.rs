@@ -221,7 +221,7 @@ impl State {
         self.ending.extend(ended.iter().copied());
         if changed {
             self.show_spaces(store);
-            self.push(api, store, Upload::Batches).await?;
+            self.push(api, store, Upload::Action).await?;
         }
         for id in ended {
             api.act("DELETE", format!("{SEALED}/spaces/{id}")).await?;
@@ -237,7 +237,7 @@ impl State {
 
         self.waiting.clear();
         // Nobody else gets a key before everything is where it belongs.
-        self.push(api, store, Upload::Batches).await?;
+        self.push(api, store, Upload::Action).await?;
         let owned: Vec<Uuid> = self.owned().map(|held| held.info.id).collect();
         if self.meets_strangers() {
             // Another device of the owner may have let them in.
@@ -249,7 +249,7 @@ impl State {
         }
         self.circle.save(api, &self.ring).await?;
         store.unassign_departed(self.account, Timestamp::now())?;
-        self.push(api, store, Upload::Batches).await?;
+        self.push(api, store, Upload::Action).await?;
         Ok(false)
     }
 
@@ -538,7 +538,7 @@ impl State {
                     .filter(|goal| self.space_of(Shared::Goal(*goal)).is_some());
                 let id = self.create_space(api, target, goal).await?;
                 self.show_spaces(store);
-                self.push(api, store, Upload::Batches).await?;
+                self.push(api, store, Upload::Action).await?;
                 self.circle.save(api, &self.ring).await?;
                 id
             }

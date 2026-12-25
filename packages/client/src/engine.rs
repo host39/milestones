@@ -117,7 +117,24 @@ impl<S: Server> Engine<S> {
         self.commit(&mut state, async || {
             Ok(self.store.catch_up(self.account, Timestamp::now())?)
         })
-        .await
+        .await?;
+        if state.spaces.len() == 1
+            && !state.went_back
+            && state.closed.is_empty()
+            && !state.has_unreadable()
+        {
+            // A refused repair must never prevent an account from opening.
+            let repair = self
+                .commit(&mut state, async || {
+                    Ok(self.store.recover_tasks(self.account, Timestamp::now())?)
+                })
+                .await;
+            match repair {
+                Ok(count) => state.recovered = count,
+                Err(error) => tracing::warn!(code = error.code(), "client.recovery.deferred"),
+            }
+        }
+        Ok(())
     }
 
     /// Reads what other devices and people changed.
@@ -164,7 +181,7 @@ impl<S: Server> Engine<S> {
         state: &mut State,
         change: impl AsyncFn() -> Result<T, Fault>,
     ) -> Result<T, Fault> {
-        self.commit_in(state, Upload::Batches, change).await
+        self.commit_in(state, Upload::Action, change).await
     }
 
     pub(crate) async fn commit_in<T>(
@@ -340,6 +357,11 @@ impl<S: Server> Engine<S> {
             .unreadable()
             .map(|(space, count)| Problem::unreadable(space, count));
         unreadable
+            .chain(Problem::tasks("TASKS_RECOVERED", state.recovered))
+            .chain(Problem::tasks(
+                "TASKS_ORPHANED",
+                self.store.orphaned_tasks(self.account),
+            ))
             .chain(state.went_back.then(Problem::went_back))
             .chain(state.closed.iter().cloned())
             .chain(state.waiting.iter().cloned())

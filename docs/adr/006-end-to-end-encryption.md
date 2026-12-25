@@ -37,7 +37,7 @@ A record is in a **space**, which is everything that one key opens. The server k
 | Everything the account does not share | the account | the account's RSAuth vault |
 | A shared goal, or a shared project | an RSAuth group | the group's key, wrapped for each member |
 
-- A device reads the records of each space after the last position it has, and sends changes in batches of up to 1000, across spaces. Each change names the next version. If one of them is not the next one, the whole batch is refused with `SEALED_CONFLICT`, and the device reads again and repeats the edit.
+- A device reads each space after the last position it has. It sends one edit across all affected spaces in one request. Above 1000 records or 8 MiB of JSON it uses the backup restore route, with the same checks and a limit of 128 MiB. Each record names the next version. If any version is stale, PostgreSQL rolls back the edit and the server returns `SEALED_CONFLICT`. The device reads again and repeats the edit. Only independent repairs and key rotation can run in batches.
 - The change stream tells other devices to read. It carries no content.
 - Every sealed record must have the current key of its space (`ENCRYPTION_KEY_REPLACED`).
 - The routes that work with plaintext answer `409 ACCOUNT_ENCRYPTED`, except the change stream and a chat without project data. A database trigger refuses a plaintext record that passed this check just before encryption was turned on.

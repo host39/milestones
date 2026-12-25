@@ -38,8 +38,10 @@ pub const CONFLICTS: [&str; 6] = [
     "ENCRYPTION_OFF",
 ];
 
-/// Most records in one upload. Turning encryption on and restoring a backup have no such limit.
+/// Most records on the ordinary changes route. Larger edits take the backup restore route.
 pub const MAX_CHANGES: usize = 1000;
+/// Largest JSON request for an atomic edit, a backup restore or a change of encryption.
+pub const MAX_SEALED_BODY: usize = 128 * 1024 * 1024;
 /// Longest sealed record, in characters of base64url.
 pub const MAX_SEALED: usize = 2 * 1024 * 1024;
 /// Characters of a key ID: 16 bytes in base64url.

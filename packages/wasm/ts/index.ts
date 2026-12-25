@@ -90,6 +90,8 @@ export type Problem = {
     | "KEY_MISSING"
     | "MEMBER_NEW"
     | "UNFINISHED"
+    | "TASKS_RECOVERED"
+    | "TASKS_ORPHANED"
     | "WENT_BACK";
   target: { kind: "goal" | "project"; id: string } | null;
   account: string | null;

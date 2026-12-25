@@ -169,6 +169,12 @@ impl<S: Server> Engine<S> {
                 "SHARING_ACTIVE",
             ));
         }
+        if self.store.orphaned_tasks(self.account()) > 0 {
+            return Err(Fault::rule(
+                "Some tasks have no readable project. Recover them before turning encryption off.",
+                "TASKS_ORPHANED",
+            ));
+        }
         if state.has_unreadable() {
             return Err(Fault::rule(
                 "Some of your data cannot be decrypted, so it would be lost.",
