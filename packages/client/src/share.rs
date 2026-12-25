@@ -17,7 +17,7 @@ use rsauth::vault::{Familiarity, Group, Seat};
 use uuid::Uuid;
 
 use crate::fault::Fault;
-use crate::keys::{Circle, GROUPS, KeyCheck};
+use crate::keys::{GROUPS, KeyCheck};
 use crate::problem::Problem;
 use crate::random;
 use crate::server::{Api, Call, Payload, Server};
@@ -262,15 +262,17 @@ impl State {
     ) -> Result<Uuid, Fault> {
         let id = Uuid::now_v7();
         let me = self.own_seat();
-        let Circle {
-            identity, trust, ..
-        } = &mut self.circle;
-        let (group, change) = identity.create_group(&mut random, trust, &id.to_string(), &[me])?;
+        let mut trust = self.circle.trust.clone();
+        let (group, change) =
+            self.circle
+                .identity
+                .create_group(&mut random, &mut trust, &id.to_string(), &[me])?;
         api.send("POST", GROUPS, &change).await?;
         let target = target_dto(target, goal);
         let request = SaveSpaceRequest { target };
         api.send("PUT", format!("{SEALED}/spaces/{id}"), &request)
             .await?;
+        self.circle.trust = trust;
         let info = SpaceDto {
             id,
             owner: PersonDto {
@@ -379,11 +381,16 @@ impl State {
             if !differs(group, &next)? {
                 return Ok(());
             }
-            let Circle {
-                identity, trust, ..
-            } = &mut self.circle;
-            let (changed, change) = group.change(&mut random, identity, trust, &next, false)?;
-            api.send("PUT", format!("{GROUPS}/{id}"), &change).await?;
+            let mut trust = self.circle.trust.clone();
+            let (changed, change) =
+                group.change(&mut random, &self.circle.identity, &mut trust, &next, false)?;
+            if let Err(fault) = api.send("PUT", format!("{GROUPS}/{id}"), &change).await {
+                // A failed response can follow a committed change. Keep the last confirmed
+                // trust and refresh the group's seats before preparing another request.
+                self.stale = true;
+                return Err(fault);
+            }
+            self.circle.trust = trust;
             if let Some(held) = self.spaces.get_mut(&id) {
                 held.group = Some(changed);
             }
