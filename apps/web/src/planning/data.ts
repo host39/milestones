@@ -11,7 +11,6 @@ import type {
   ProjectDto,
   ReplaceWipLimitsRequest,
   RoadmapTaskDto,
-  SharedDto,
   SharedGoalDto,
   TaskDto,
   ViewDto,
@@ -70,7 +69,7 @@ export type SharedAccess = ReadonlyMap<string, Pick<SharedGoalDto, "owner" | "ro
 type PlanningData = {
   omitted: number;
   hidden: HiddenShare[];
-  sharedUnavailable: boolean;
+  sharedStatus: "loading" | "unavailable" | "ready";
   goals: GoalDto[];
   projects: ProjectDto[];
   shared: SharedAccess;
@@ -189,26 +188,7 @@ export function roleIn(shared: SharedAccess | undefined, id: string) {
   return shared?.get(id)?.role ?? "owner";
 }
 
-function withShared(goals: GoalDto[], projects: ProjectDto[], shared: SharedDto) {
-  const allGoals = [...goals, ...shared.goals.map(({ goal }) => goal)];
-  const visible = new Set(allGoals.map(({ id }) => id));
-  return {
-    goals: allGoals,
-    projects: [
-      ...projects,
-      // Someone may share a project without the goal it belongs to.
-      ...shared.projects.map(({ project }) =>
-        project.goalId && !visible.has(project.goalId) ? { ...project, goalId: null } : project
-      ),
-    ],
-    shared: new Map([
-      ...shared.goals.map(({ goal, owner, role }) => [goal.id, { owner, role }] as const),
-      ...shared.projects.map(({ project, owner, role }) => [project.id, { owner, role }] as const),
-    ]),
-  };
-}
-
-async function readDirectory(owner: string, signal: AbortSignal) {
+async function readOwned(owner: string, signal: AbortSignal) {
   let proven = true;
   function checkOwner(value: string | null) {
     if (value === null) proven = false;
@@ -218,11 +198,7 @@ async function readDirectory(owner: string, signal: AbortSignal) {
   function skipped(count: number) {
     omitted += count;
   }
-  const others = readShared({ owner, signal }).catch((error: unknown) => {
-    if (sessionEnded(error) || error instanceof OwnerMismatch || signal.aborted) throw error;
-    return undefined;
-  });
-  const [ownGoals, active, archived, shared] = await Promise.all([
+  const [goals, active, archived] = await Promise.all([
     collect((page, signal) => listGoals(page, signal, checkOwner), signal, skipped),
     collect((page, signal) => listProjects(page, signal, checkOwner), signal, skipped),
     collect(
@@ -230,20 +206,99 @@ async function readDirectory(owner: string, signal: AbortSignal) {
       signal,
       skipped
     ),
-    others,
   ]);
-  omitted += shared?.omitted ?? 0;
-  const directory = {
-    ...withShared(ownGoals, [...active, ...archived], shared ?? { goals: [], projects: [] }),
+  const projects = [...active, ...archived];
+  if (new Set(projects.map((item) => item.id)).size !== projects.length)
+    throw new PlanningDataError();
+  return { goals, projects, omitted, proven };
+}
+
+type Owned = Awaited<ReturnType<typeof readOwned>>;
+type Shared = Awaited<ReturnType<typeof readShared>>;
+
+function distinctShares(own: Owned, shared: Shared) {
+  // A repeated identity must never replace a private role or pick a role by row order.
+  const seen = new Set([...own.goals, ...own.projects].map(({ id }) => id));
+  const ambiguous = new Set<string>();
+  function remember(id: string) {
+    if (seen.has(id)) ambiguous.add(id);
+    seen.add(id);
+  }
+  for (const { goal } of shared.goals) remember(goal.id);
+  for (const { project } of shared.projects) remember(project.id);
+  for (const { id } of shared.hidden) remember(id);
+  const goals = shared.goals.filter(({ goal }) => !ambiguous.has(goal.id));
+  const projects = shared.projects.filter(({ project }) => !ambiguous.has(project.id));
+  const omitted =
+    shared.omitted +
+    (shared.goals.length - goals.length) +
+    (shared.projects.length - projects.length);
+  const hidden = shared.hidden.filter(({ id }) => !ambiguous.has(id));
+  return { goals, projects, omitted, hidden };
+}
+
+function directoryWith(own: Owned, shared: Shared | null | undefined) {
+  const valid = shared
+    ? distinctShares(own, shared)
+    : { goals: [], projects: [], hidden: [], omitted: 0 };
+  const { goals, projects, hidden } = valid;
+  const omitted = own.omitted + valid.omitted;
+  const visible = new Set(goals.map(({ goal }) => goal.id));
+  const sharedStatus: PlanningData["sharedStatus"] =
+    shared === null ? "loading" : shared ? "ready" : "unavailable";
+  return {
+    goals: [...own.goals, ...goals.map(({ goal }) => goal)],
+    projects: [
+      ...own.projects,
+      // Someone may share a project without the goal it belongs to.
+      ...projects.map(({ project }) =>
+        project.goalId && !visible.has(project.goalId) ? { ...project, goalId: null } : project
+      ),
+    ],
+    shared: new Map([
+      ...goals.map(({ goal, owner, role }) => [goal.id, { owner, role }] as const),
+      ...projects.map(({ project, owner, role }) => [project.id, { owner, role }] as const),
+    ]),
+    sharedStatus,
     omitted,
-    hidden: shared?.hidden ?? [],
-    sharedUnavailable: !shared,
+    hidden,
+    proven: own.proven && !omitted && sharedStatus === "ready",
   };
-  if (omitted || !shared) proven = false;
-  return { directory, proven };
+}
+
+async function readDirectory(
+  owner: string,
+  signal: AbortSignal,
+  projectId: string | undefined,
+  goalId: string | undefined,
+  comparing: boolean,
+  expire: () => void
+) {
+  const listing = readShared({ owner, signal }).catch((error: unknown) => {
+    if (
+      sessionEnded(error) ||
+      error instanceof OwnerMismatch ||
+      (error instanceof ApiError && error.status === 412)
+    )
+      expire();
+    return undefined;
+  });
+  const own = await readOwned(owner, signal);
+  // A shared deep link or comparison needs its access list before reading details.
+  // Home and private items can open while that request is still in flight.
+  const needsShared =
+    comparing ||
+    (projectId && !own.projects.some(({ id }) => id === projectId)) ||
+    (goalId && !own.goals.some(({ id }) => id === goalId));
+  const shared = needsShared ? await listing : await Promise.race([listing, Promise.resolve(null)]);
+  return {
+    directory: directoryWith(own, shared),
+    remaining: shared === null ? listing.then((result) => directoryWith(own, result)) : undefined,
+  };
 }
 
 async function load(
+  directory: ReturnType<typeof directoryWith>,
   owner: string,
   projectId: string | undefined,
   viewId: string | undefined,
@@ -252,10 +307,7 @@ async function load(
   signal: AbortSignal,
   comparison: ComparisonScope | undefined
 ): Promise<PlanningData> {
-  const { directory, proven } = await readDirectory(owner, signal);
   const { projects } = directory;
-  if (new Set(projects.map((item) => item.id)).size !== projects.length)
-    throw new PlanningDataError();
   if (comparison?.mode === "projects") {
     const selected = new Set(comparison.selection.goalIds);
     const selectedProjects = projects.filter(
@@ -264,8 +316,19 @@ async function load(
     return { ...directory, selectedProjects, tasks: [], views: [], comparison, override, slice };
   }
   if (comparison) {
-    const tasks = await compareTasks(comparison.selection, projects, signal);
-    const members = await compareMembers(comparison.selection, directory, tasks, { owner, signal });
+    const selection =
+      directory.sharedStatus === "unavailable" || directory.omitted
+        ? {
+            goalIds: comparison.selection.goalIds.filter((id) =>
+              directory.goals.some((goal) => goal.id === id)
+            ),
+            projectIds: comparison.selection.projectIds.filter((id) =>
+              projects.some((project) => project.id === id)
+            ),
+          }
+        : comparison.selection;
+    const tasks = await compareTasks(selection, projects, signal);
+    const members = await compareMembers(selection, directory, tasks, { owner, signal });
     return { ...directory, tasks, members, views: [], comparison, override, slice };
   }
   const project = projects.find((item) => item.id === projectId);
@@ -292,7 +355,6 @@ async function load(
       : undefined;
   return {
     ...directory,
-    proven,
     members,
     project,
     tasks,
@@ -571,6 +633,7 @@ type Connectivity = {
 };
 
 export function usePlanning(
+  goalId: string | undefined,
   projectId: string | undefined,
   viewId: string | undefined,
   override: string | undefined,
@@ -584,14 +647,14 @@ export function usePlanning(
   const currentData = data?.override === override && data?.slice === slice ? data : undefined;
   const [status, setStatus] = useState<"loading" | "ready" | "saving" | "failed">("loading");
   const [failedReads, setFailedReads] = useState(0);
-  const pending = useRef<AbortController | null>(null);
+  const latest = useRef<{ request: AbortController; loading: boolean } | null>(null);
   const writing = useRef<AbortController | null>(null);
   const previousConnection = useRef(connection);
   const loadedConnection = useRef<PlanningConnection | undefined>(undefined);
   const covered = useRef(generation);
 
   const expire = useCallback(() => {
-    pending.current?.abort();
+    latest.current?.request.abort();
     covered.current = received.current;
     setFailedReads(0);
     loadedConnection.current = undefined;
@@ -616,35 +679,72 @@ export function usePlanning(
   const refresh = useCallback(async () => {
     const verified = getConnection();
     if (verified.phase !== "verified" || writing.current) return;
-    pending.current?.abort();
+    latest.current?.request.abort();
     const request = new AbortController();
-    pending.current = request;
+    latest.current = { request, loading: true };
     const generation = received.current;
     setStatus("loading");
 
     try {
       // Bound the entire paginated refresh, even if each page is individually fast.
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(60000)]);
-      const next = await load(owner, projectId, viewId, override, slice, signal, comparison);
+      const { directory, remaining } = await readDirectory(
+        owner,
+        signal,
+        projectId,
+        goalId,
+        Boolean(comparison),
+        () => {
+          if (!request.signal.aborted && getConnection() === verified) expire();
+        }
+      );
+      const next = await load(
+        directory,
+        owner,
+        projectId,
+        viewId,
+        override,
+        slice,
+        signal,
+        comparison
+      );
       if (request.signal.aborted || getConnection() !== verified) return;
       loadedConnection.current = verified;
       covered.current = generation;
       setFailedReads(0);
       setData(next);
+      if (remaining) {
+        void remaining.then((complete) => {
+          if (request.signal.aborted || getConnection() !== verified) return;
+          setData({ ...next, ...complete });
+        });
+      }
       setStatus("ready");
       return next;
     } catch (error) {
       failedRead(error, request, verified);
     } finally {
-      if (pending.current === request) pending.current = null;
+      if (latest.current?.request === request) latest.current.loading = false;
     }
-  }, [owner, projectId, viewId, override, slice, comparison, failedRead, getConnection, received]);
+  }, [
+    owner,
+    goalId,
+    projectId,
+    viewId,
+    override,
+    slice,
+    comparison,
+    expire,
+    failedRead,
+    getConnection,
+    received,
+  ]);
 
   const invalidated = generation > covered.current;
   useEffect(() => {
     void refresh();
     return () => {
-      pending.current?.abort();
+      latest.current?.request.abort();
       writing.current?.abort();
     };
   }, [refresh]);
@@ -659,7 +759,7 @@ export function usePlanning(
     if (
       !document.hidden &&
       !pauseLiveRefresh &&
-      !pending.current &&
+      !latest.current?.loading &&
       !writing.current &&
       received.current > covered.current
     )
@@ -700,7 +800,7 @@ export function usePlanning(
   }
 
   function ready() {
-    return !pending.current && !writing.current && canWrite() && status === "ready";
+    return !latest.current?.loading && !writing.current && canWrite() && status === "ready";
   }
 
   function canSaveChanges() {

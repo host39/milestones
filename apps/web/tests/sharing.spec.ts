@@ -92,13 +92,116 @@ test("invalid shared projects leave private work and membership controls usable"
   await expect(page.getByRole("button", { name: task.title, exact: true })).toBeVisible();
 });
 
-test("a shared directory failure leaves private projects open", async ({ page }) => {
+test("private work opens before the shared directory and stays editable through a retry", async ({
+  page,
+}) => {
+  const server = await setup(page, "table");
+  const delayed = Promise.withResolvers<void>();
+  let recovered = false;
+  await page.route("**/web/api/v1/shared", async (route) => {
+    if (!recovered) {
+      await delayed.promise;
+      return route.fulfill({ status: 503 });
+    }
+    return route.fulfill({
+      json: {
+        data: {
+          goals: [{ goal, owner: "Robin Diaz", role: "viewer" }],
+          projects: [
+            {
+              project: { ...project, id: finished.id, title: "x".repeat(161) },
+              owner: "Robin Diaz",
+              role: "viewer",
+            },
+          ],
+        },
+      },
+    });
+  });
+  await page.goto(table);
+  const loading = page.getByText("Loading shared goals and projects…");
+  await expect(loading).toBeVisible();
+  await page.getByRole("button", { name: `Move ${task.title}`, exact: true }).press("ArrowDown");
+  await expect.poll(() => server.writes.length).toBe(1);
+  delayed.resolve();
+  const retry = page.getByRole("button", { name: "Retry Shared Items" });
+  await expect(retry).toBeEnabled();
+  await expect(page.getByRole("button", { name: "New Task" })).toBeEnabled();
+  recovered = true;
+  await retry.click();
+  await expect(page.getByText(`Shared project from Robin Diaz (${finished.id})`)).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await expect(loading).toHaveCount(0);
+  await expect(page.locator("[data-task-row] .task-name")).toHaveText([
+    companion.title,
+    task.title,
+    finished.title,
+  ]);
+});
+
+test("a late shared account mismatch clears private work instead of offering a retry", async ({
+  page,
+}) => {
+  await setup(page, "table");
+  const delayed = Promise.withResolvers<void>();
+  await page.route("**/web/api/v1/shared", async (route) => {
+    await delayed.promise;
+    return route.fulfill({
+      status: 412,
+      json: { error: "Account changed", code: "ACCOUNT_CHANGED" },
+    });
+  });
+  await page.goto(table);
+  const item = page.getByRole("button", { name: task.title, exact: true });
+  await expect(item).toBeVisible();
+  await page.route("**/web/api/auth/me", (route) => route.fulfill({ status: 401 }));
+  delayed.resolve();
+  await expect(item).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Retry Shared Items" })).toHaveCount(0);
+});
+
+test("a failed shared listing limits comparisons to verified private selections", async ({
+  page,
+}) => {
   await setup(page, "table");
   await page.route("**/web/api/v1/shared", (route) => route.fulfill({ status: 503 }));
+  await page.route("**/web/api/v1/planning/tasks?*", (route) => {
+    expect(new URL(route.request().url()).searchParams.get("projectIds")).toBe(project.id);
+    return route.fulfill(list([task]));
+  });
+  await page.goto(`/#/selection?projectIds=${project.id},${companion.id}&mode=tasks`);
+  await expect(page.getByText(task.title)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry Shared Items" })).toBeEnabled();
+});
+
+test("ambiguous shared IDs neither replace private roles nor hide other projects", async ({
+  page,
+}) => {
+  await setup(page, "table");
+  const shared = (id: string, title: string) => ({
+    project: { ...project, id, title },
+    owner: "Robin Diaz",
+    role: "viewer",
+  });
+  await page.route("**/web/api/v1/shared", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          goals: [],
+          projects: [
+            shared(project.id, "Duplicate private ID"),
+            shared(companion.id, "First duplicate"),
+            shared(companion.id, "Second duplicate"),
+            shared(finished.id, "Camping"),
+          ],
+        },
+      },
+    })
+  );
   await page.goto(table);
-  await expect(
-    page.getByText("Couldn’t load shared goals and projects.", { exact: false })
-  ).toBeVisible();
+  await expect(page.getByText("Couldn’t display 3 items", { exact: false })).toBeVisible();
+  await expect(page.getByText("Camping", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit Project" })).toBeEnabled();
   await expect(page.getByRole("button", { name: task.title, exact: true })).toBeVisible();
 });
 

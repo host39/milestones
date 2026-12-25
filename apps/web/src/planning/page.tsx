@@ -135,6 +135,7 @@ function useHome(lease: HomeLease | undefined, data: ReturnType<typeof usePlanni
   useEffect(() => {
     if (!lease) return;
     if (data) {
+      if (data.sharedStatus === "loading") return;
       void saveHome(lease, data.proven ? data : undefined);
       return;
     }
@@ -271,6 +272,7 @@ function Page({
     saveWidths,
     wip,
   } = usePlanning(
+    goalId,
     projectId,
     viewId,
     override,
@@ -613,8 +615,19 @@ function Page({
       {logoutFailed && <p role="alert">{messages.logoutFailed}</p>}
       {notice && <p role="alert">{notice}</p>}
       <EncryptionNotices refreshed={data} changed={() => void refresh()} />
-      {data?.sharedUnavailable && (
-        <p role="status">Couldn’t load shared goals and projects. Refresh to try again.</p>
+      {data?.sharedStatus === "loading" && <p role="status">Loading shared goals and projects…</p>}
+      {data?.sharedStatus === "unavailable" && (
+        <div role="status">
+          Couldn’t load shared goals and projects.{" "}
+          <button
+            type="button"
+            className="control"
+            disabled={disabled}
+            onClick={() => void refresh()}
+          >
+            Retry Shared Items
+          </button>
+        </div>
       )}
       {data && data.omitted > 0 && (
         <div role="status">
