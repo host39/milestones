@@ -25,6 +25,8 @@ use crate::sealed::plain::{ACTIVITY, PlainRecord};
 
 struct Target<'a> {
     owner: Uuid,
+    /// One clock for the conversion so the records and their history stay consistent.
+    now: Timestamp,
     tables: Tables,
     /// The parent of each task and subtask.
     parents: &'a HashMap<Uuid, WorkParent>,
@@ -64,6 +66,7 @@ pub(crate) fn write(owner: Uuid, records: &[PlainRecord]) -> DomainResult<Tables
     }
     let mut target = Target {
         owner,
+        now: Timestamp::now(),
         tables: Tables::new(),
         parents: &parents,
         kinds: &kinds,
@@ -127,9 +130,9 @@ impl Target<'_> {
             json!({
                 "id": record.id(),
                 "kind": kind,
-                "created_at": record.created_at().as_microsecond(),
-                "updated_at": record.updated_at().as_microsecond(),
-                "deleted_at": record.deleted_at().map(Timestamp::as_microsecond),
+                "created_at": record.created_at().min(self.now).as_microsecond(),
+                "updated_at": record.updated_at().min(self.now).as_microsecond(),
+                "deleted_at": record.deleted_at().map(|time| time.min(self.now).as_microsecond()),
                 "revision": record.revision(),
                 "revision_base": 0,
                 "retired": false,
@@ -586,7 +589,7 @@ impl Target<'_> {
                 "task_id": comment.task,
                 "task_kind": "task",
                 "author_id": comment.author,
-                "created_at": comment.created_at.as_microsecond(),
+                "created_at": comment.created_at.min(self.now).as_microsecond(),
                 "body": message(&comment.body)?,
             }),
         );
@@ -607,8 +610,8 @@ impl Target<'_> {
                 "record_id": update.target.id(),
                 "author_id": update.author,
                 "kind": update.target.kind(),
-                "created_at": update.created_at.as_microsecond(),
-                "edited_at": update.edited_at.map(Timestamp::as_microsecond),
+                "created_at": update.created_at.min(self.now).as_microsecond(),
+                "edited_at": update.edited_at.map(|time| time.min(self.now).as_microsecond()),
                 "start_date": schedule.start(),
                 "target_date": schedule.end(),
                 "state": state.as_str(),
@@ -621,7 +624,7 @@ impl Target<'_> {
     fn event(&mut self, event: &Event) -> DomainResult<()> {
         let mut row = json!({
             "revision": event.revision,
-            "occurred_at": event.at.as_microsecond(),
+            "occurred_at": event.at.min(self.now).as_microsecond(),
             "record_id": event.record,
             "user_id": event.actor,
             "kind": self.kind(event.record)?,
@@ -639,7 +642,7 @@ impl Target<'_> {
             "assistant_replies",
             json!({
                 "id": chat.id,
-                "created_at": chat.created_at,
+                "created_at": chat.created_at.min(self.now),
                 "prompt": chat.prompt,
                 "reply": chat.reply,
             }),

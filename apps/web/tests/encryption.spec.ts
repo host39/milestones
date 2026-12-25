@@ -108,6 +108,22 @@ test("sign-out forgets local key and records before an unreachable logout reques
   expect(await cacheCounts(page)).toEqual([0, 0]);
 });
 
+test("a clock warning can be dismissed without blocking planning", async ({ page }) => {
+  await setup(page);
+  await page.route("**/web/api/v1/sealed", (route) =>
+    route.fulfill({
+      headers: { Date: new Date(Date.now() - 3_600_000).toUTCString() },
+      json: { data: { available: true, encrypted: false } },
+    })
+  );
+  await page.goto("/");
+  const notice = page.getByText(/Your device clock differs/);
+  await expect(notice).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(menu(page)).toBeVisible();
+});
+
 /** Keeps the vault that the page creates. Nothing of the account can be encrypted. */
 async function encryption(page: Page) {
   await setup(page);

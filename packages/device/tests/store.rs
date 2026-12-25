@@ -11,7 +11,10 @@ use axum::http::header::{CONTENT_TYPE, ETAG, IF_MATCH};
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use jiff::{Timestamp, ToSpan};
-use milestones_core::{Dependency, DependencyId, Record, Role, Shared};
+use milestones_core::{
+    BackupEvent, Dependency, DependencyId, Edit, Goal, MergeDraft, Record, Role, Shared,
+    WorkFields, WorkParent,
+};
 use milestones_device::rows::{Comment, Concerned, ProjectRow};
 use milestones_device::spaces::Space;
 use milestones_device::{Store, planning};
@@ -44,6 +47,7 @@ impl Directory for OnlyMe {
 }
 
 struct Device {
+    actor: Uuid,
     store: Store,
     router: Router,
 }
@@ -68,14 +72,20 @@ impl Device {
         let (router, _) = milestones_planning::router()
             .with_state::<()>(services)
             .split_for_parts();
-        Self { store, router }
+        Self {
+            actor: OWNER,
+            store,
+            router,
+        }
     }
 
     async fn send(&self, method: &str, path: &str, tag: Option<&str>, body: Value) -> Reply {
         let mut request = Request::builder()
             .method(method)
             .uri(path)
-            .extension(Caller { user_id: OWNER });
+            .extension(Caller {
+                user_id: self.actor,
+            });
         if let Some(tag) = tag {
             request = request.header(IF_MATCH, tag);
         }
@@ -495,4 +505,148 @@ async fn ten_thousand_tasks_answer_at_once() {
         times.iter().all(|(slower, _)| *slower < limit),
         "{times:#?}"
     );
+}
+
+#[tokio::test]
+async fn a_fast_editor_clock_does_not_freeze_work_on_other_devices() {
+    for seconds in [3600, 365 * 86400] {
+        let ahead = Timestamp::from_second(Timestamp::now().as_second() + seconds).expect("future");
+        let owner = Device::new();
+        let mut editor = Device::new();
+        editor.actor = Uuid::from_u128(8);
+        let source = owner.project().await;
+        let target = owner.project().await;
+        let project_id = |path: &str| path.rsplit('/').next().unwrap().parse::<Uuid>().unwrap();
+        let project = project_id(&source);
+        owner.sync_to(&editor);
+        editor.store.set_spaces(
+            vec![Space {
+                id: Uuid::now_v7(),
+                owner: OWNER,
+                account: editor.actor,
+                role: Role::Editor,
+                target: Some(Shared::Project(project)),
+                members: Vec::new(),
+            }],
+            vec![],
+        );
+
+        let services = planning(&editor.store, People::new(Arc::new(OnlyMe)));
+        let created = services
+            .work
+            .create(
+                WorkParent::Project(project),
+                Edit {
+                    owner: OWNER,
+                    actor: editor.actor,
+                    id: project,
+                    expected_revision: 1,
+                    at: ahead,
+                },
+                None,
+                WorkFields {
+                    title: "Dig".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("created by a fast editor");
+        let task = format!("{source}/tasks/{}", created.id());
+        editor.sync_to(&owner);
+
+        let stale = owner.get(&task).await.tag;
+        let changed = owner.change("PATCH", &task, json!({"title":"Plant"})).await;
+        assert_eq!(changed.body["data"]["updatedAt"], ahead.to_string());
+        assert_eq!(
+            owner
+                .send("DELETE", &task, Some(&stale), Value::Null)
+                .await
+                .status,
+            StatusCode::PRECONDITION_FAILED
+        );
+        let subtask = owner
+            .add(
+                Some(&task),
+                &format!("{task}/subtasks"),
+                json!({"title":"Water"}),
+            )
+            .await;
+        assert_eq!(subtask.body["data"]["createdAt"], ahead.to_string());
+        owner.sync_to(&editor);
+        editor.change("PATCH", &task, json!({"title":"Sow"})).await;
+        editor
+            .change(
+                "DELETE",
+                &format!("{task}/subtasks/{}", subtask.id()),
+                Value::Null,
+            )
+            .await;
+        editor.sync_to(&owner);
+        assert_eq!(owner.get(&task).await.body["data"]["title"], "Sow");
+
+        let tag = owner.get(&task).await.tag;
+        let moved = owner
+            .send(
+                "POST",
+                &format!("{task}/move"),
+                Some(&tag),
+                json!({"projectId":project_id(&target)}),
+            )
+            .await;
+        assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+        assert_eq!(moved.body["data"]["updatedAt"], ahead.to_string());
+        owner
+            .change(
+                "DELETE",
+                &format!("{target}/tasks/{}", created.id()),
+                Value::Null,
+            )
+            .await;
+        owner
+            .add(
+                Some(&source),
+                &format!("{source}/tasks"),
+                json!({"title":"Harvest"}),
+            )
+            .await;
+        owner
+            .change("PATCH", &source, json!({"title":"Orchard","archived":true}))
+            .await;
+        owner.change("DELETE", &source, Value::Null).await;
+        owner.change("DELETE", &target, Value::Null).await;
+    }
+}
+
+#[tokio::test]
+async fn a_valid_backup_from_a_fast_device_can_be_restored_and_edited() {
+    let at = Timestamp::from_second(Timestamp::now().as_second() + 365 * 86400).expect("future");
+    let record = Record::new(OWNER, None, at).expect("record");
+    let draft = MergeDraft {
+        goals: vec![Goal::new(record, "Garden").expect("goal")],
+        history: vec![BackupEvent {
+            id: record.id(),
+            kind: "goal",
+            revision: 1,
+            at,
+            changes: vec!["title"],
+            source: None,
+        }],
+        ..Default::default()
+    };
+    let plan = draft.validate(OWNER).expect("valid future backup");
+    let device = Device::new();
+    device
+        .store
+        .restore(&plan, &Default::default(), false)
+        .expect("restored");
+    let path = format!("/api/v1/goals/{}", record.id());
+    let changed = device
+        .change("PATCH", &path, json!({"title":"Orchard"}))
+        .await;
+    assert_eq!(changed.body["data"]["updatedAt"], at.to_string());
+    device.change("DELETE", &path, Value::Null).await;
+    let backup = device.store.back_up(OWNER, None, false).expect("backup");
+    let deleted: Value = serde_json::from_str(&backup.rows["tombstones"][0]).expect("row");
+    assert_eq!(deleted["updatedAt"], at.as_microsecond());
+    assert_eq!(deleted["deletedAt"], at.as_microsecond());
 }

@@ -1,6 +1,7 @@
 import "@web/assets/styles/main.css";
 import { androidOidcCallback, oidcCallback, oidcStart } from "@web/auth/oidc-paths";
 import { Session } from "@web/auth/session";
+import { ClockNotice } from "@web/components/ClockNotice";
 import { UpdateNotice } from "@web/pwa/update-notice";
 import NotFoundPage from "@web/routes/not-found/page";
 import path from "@web/routes/path";
@@ -27,6 +28,7 @@ export function AppRouter() {
     return (
       <>
         <Session />
+        <ClockNotice />
         <UpdateNotice />
       </>
     );

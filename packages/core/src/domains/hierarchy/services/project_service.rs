@@ -188,6 +188,7 @@ impl ProjectService {
             ..edit
         };
         let mut project = self.get(edit.owner, edit.id).await?;
+        let edit = edit.following(project.record());
         project.record().checked(edit, false)?;
         let previous = project.goal_id();
         let link = patch.goal_id;
@@ -207,6 +208,7 @@ impl ProjectService {
             ..edit
         };
         let mut project = self.get(edit.owner, edit.id).await?;
+        let edit = edit.following(project.record());
         project.delete(edit)?;
         self.projects.save(edit, project.goal_id(), &project).await
     }

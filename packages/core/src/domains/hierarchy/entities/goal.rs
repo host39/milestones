@@ -173,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_or_regressing_edits_leave_metadata_and_values_unchanged() -> DomainResult<()> {
+    fn stale_revisions_fail_and_slow_clocks_preserve_the_last_time() -> DomainResult<()> {
         let mut goal = Goal::new(Record::sample(), "Health")?;
         let first = goal.record().edit();
         let later = Timestamp::from_second(5).expect("valid second");
@@ -183,18 +183,18 @@ mod tests {
         assert_eq!(current.updated_at(), later);
         assert_eq!(current.created_at(), first.at);
         assert!(goal.set_order(first, 2).is_err());
-        assert!(
-            goal.set_order(
-                Edit {
-                    at: first.at,
-                    ..current.edit()
-                },
-                3
-            )
-            .is_err()
-        );
         assert_eq!(goal.order(), 2);
         assert_eq!(*goal.record(), current);
+        goal.set_order(
+            Edit {
+                at: first.at,
+                ..current.edit()
+            },
+            3,
+        )?;
+        assert_eq!(goal.order(), 3);
+        assert_eq!(goal.record().revision(), 3);
+        assert_eq!(goal.record().updated_at(), later);
         Ok(())
     }
 

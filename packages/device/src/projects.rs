@@ -332,6 +332,9 @@ impl ProjectRepository for Store {
             data.require_goal(edit.owner, previous_goal_id)
                 .map_err(|_| stale())?;
             data.require_goal(edit.owner, project.goal_id())?;
+            let deletion = record
+                .is_deleted()
+                .then(|| data.after_work(edit, |row| row.parent.project_id() == edit.id));
             let row = data.projects.edit(edit.id).ok_or_else(stale)?;
             let current = std::mem::replace(&mut row.header, project.clone());
             require_current(current.record(), edit, record)?;
@@ -339,8 +342,11 @@ impl ProjectRepository for Store {
             if current.goal_id() != previous_goal_id || completed(&current) != completed(project) {
                 return Err(stale());
             }
-            if record.is_deleted() {
-                data.log_deleted(record, edit.actor);
+            if let Some(edit) = deletion {
+                row.header = current;
+                row.header.delete(edit)?;
+                let deleted = *row.header.record();
+                data.log_deleted(&deleted, edit.actor);
                 return data.delete_project_content(edit);
             }
             let (old, new) = (current.fields(), project.fields());

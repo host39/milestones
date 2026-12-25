@@ -75,6 +75,7 @@ impl LabelService {
             ..edit
         };
         let mut label = self.get(edit.owner, edit.id).await?;
+        let edit = edit.following(label.record());
         let fields = LabelFields {
             name: patch.name.unwrap_or_else(|| label.name().to_owned()),
             color: patch.color.unwrap_or_else(|| label.color()),
@@ -95,6 +96,7 @@ impl LabelService {
             ..edit
         };
         let mut label = self.get(edit.owner, edit.id).await?;
+        let edit = edit.following(label.record());
         label.delete(edit)?;
         self.labels.save(edit, &label).await
     }

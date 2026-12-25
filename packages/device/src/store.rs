@@ -233,7 +233,7 @@ pub(crate) fn follow(edit: Edit, record: &Record) -> Edit {
 
 /// The next revision of a record that changes along with another one.
 pub(crate) fn advance(record: &Record, at: Timestamp) -> DomainResult<Record> {
-    if record.is_deleted() || record.updated_at() > at {
+    if record.is_deleted() {
         return Err(stale());
     }
     let revision = record.revision().checked_add(1).ok_or_else(stale)?;
@@ -241,7 +241,7 @@ pub(crate) fn advance(record: &Record, at: Timestamp) -> DomainResult<Record> {
         record.owner(),
         record.id(),
         record.created_at(),
-        at,
+        at.max(record.updated_at()),
         revision,
         None,
     )
@@ -253,7 +253,7 @@ pub(crate) fn require_current(current: &Record, edit: Edit, next: &Record) -> Do
         || current.is_deleted()
         || current.revision() != edit.expected_revision
         || current.created_at() != next.created_at()
-        || current.updated_at() > edit.at
+        || next.updated_at() != edit.following(current).at
     {
         return Err(stale());
     }

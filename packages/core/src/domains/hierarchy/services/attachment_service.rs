@@ -88,6 +88,7 @@ impl AttachmentService {
             ..edit
         };
         let mut item = self.get(edit.owner, scope, edit.id).await?;
+        let edit = edit.following(item.record());
         item.update(edit, fields(&item))?;
         if item.record().revision() != edit.expected_revision {
             self.attachments.save(scope, edit, &item).await?;
@@ -107,6 +108,7 @@ impl AttachmentService {
             ..edit
         };
         let mut item = self.get(edit.owner, scope, edit.id).await?;
+        let edit = edit.following(item.record());
         item.delete(edit)?;
         self.attachments.save(scope, edit, &item).await?;
         Ok(item.file_id())

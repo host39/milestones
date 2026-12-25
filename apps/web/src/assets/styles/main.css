@@ -385,6 +385,7 @@ td input:hover, td select:hover { border-color: var(--ms-line); }
 .palette-results button:hover, .palette-results a:hover { background: var(--tint); }
 .palette-results small { display: block; }
 .toast { z-index: 8; position: fixed; bottom: 1rem; left: 50%; transform: translateX(-50%); background: var(--ms-surface); border: 1px solid var(--ms-line); box-shadow: var(--shadow); border-radius: 10px; padding: 0.35rem 0.45rem 0.35rem 0.75rem; display: flex; align-items: center; gap: 0.45rem; max-width: calc(100% - 1.5rem); }
+.toast.clock-notice { top: calc(1rem + var(--safe-top)); bottom: auto; width: min(32rem, 95%); }
 .empty { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; background: var(--ms-surface); border: 1px solid var(--ms-line); border-radius: 9px; padding: 0.8rem; }
 @media (max-width: 1160px) {
   .sidebar { width: 13rem; flex-basis: 13rem; }

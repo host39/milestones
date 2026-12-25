@@ -294,9 +294,7 @@ impl Store {
             let mut edits = Vec::new();
             for row in data.work.values().filter(|row| row.is_live()) {
                 let record = row.record();
-                if record.owner() != account
-                    || record.updated_at() > at
-                    || row.item.assignees().iter().all(|id| *id == account)
+                if record.owner() != account || row.item.assignees().iter().all(|id| *id == account)
                 {
                     continue;
                 }

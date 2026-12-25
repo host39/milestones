@@ -15,6 +15,17 @@ pub struct Edit {
     pub at: Timestamp,
 }
 
+impl Edit {
+    /// Keep a revision's time monotonic when another device's clock runs ahead.
+    /// The caller's identity and revision precondition are unchanged.
+    pub fn following(self, current: &Record) -> Self {
+        Self {
+            at: self.at.max(current.updated_at),
+            ..self
+        }
+    }
+}
+
 /// Local record identity and lifecycle. Peer sync sequences belong to external links.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Record {
@@ -132,11 +143,6 @@ impl Record {
         if self.id != edit.id || self.revision != edit.expected_revision {
             return Err(stale());
         }
-        if edit.at < self.updated_at {
-            return Err(DomainError::validation(
-                "The update predates the current record.",
-            ));
-        }
         if !changed {
             return Ok(self);
         }
@@ -144,13 +150,13 @@ impl Record {
             DomainError::business_rule("The revision limit was reached.", "REVISION_LIMIT")
         })?;
         Ok(Self {
-            updated_at: edit.at,
+            updated_at: edit.following(&self).at,
             revision,
             ..self
         })
     }
 
-    /// Derived changes share the target's namespace and time but have their own revision.
+    /// Derived changes share the target's namespace and have their own revision and clock floor.
     pub(crate) fn related(self, edit: Edit) -> DomainResult<Self> {
         self.checked(
             Edit {
@@ -169,19 +175,26 @@ impl Record {
         descendants: impl Iterator<Item = &'a mut Self>,
     ) -> DomainResult<()> {
         let next = self.checked(edit, true)?;
+        let mut at = next.updated_at;
         let mut changes = Vec::new();
-        for record in descendants.filter(|record| !record.is_deleted()) {
-            let child = record.related(edit)?;
-            changes.push((record, child));
+        for record in descendants {
+            // A backup must never show a parent deleted before one of its children.
+            at = at.max(record.updated_at);
+            if !record.is_deleted() {
+                let child = record.related(edit)?;
+                changes.push((record, child));
+            }
         }
         for (record, child) in changes {
             *record = Self {
-                deleted_at: Some(edit.at),
+                updated_at: at,
+                deleted_at: Some(at),
                 ..child
             };
         }
         *self = Self {
-            deleted_at: Some(edit.at),
+            updated_at: at,
+            deleted_at: Some(at),
             ..next
         };
         Ok(())
