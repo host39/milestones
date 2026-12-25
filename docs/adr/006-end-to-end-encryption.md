@@ -141,6 +141,7 @@ The server decides what a device gets to read, so a device checks each answer th
 | An older vault, an older or missing list of accepted keys, or another sharing key under a replaced key | checks against what this device remembers. A new device lacks that history |
 | Somebody is in a shared goal or project | gives them the key only if a device of the owner let them in. The group is signed by the owner's devices and says who that is |
 | A name belongs to an account whose key the device already knows | shows the account name and key code again before inviting or joining. The device shows any earlier name saved for that key and waits for confirmation |
+| A pending invitation has an encrypted title | checks the group and keeps existing trust history. A first preview leaves saved trust unchanged. The device records the group after joining |
 | A shared space is for another goal or project | checks the owner and target against the open group and uses the record owner when routing changes. A direct invitation needs its target in the group before a second member gets a key |
 | The account's own space belongs to somebody else | stops |
 | A record under a replaced key, after everything was sealed again | refuses it |
