@@ -146,7 +146,7 @@ impl Names {
             .fetch_one(&mut **tx)
             .await
             .map_err(write_error)?;
-            plan.check_count(count as u64)?;
+            CopyPlan::check_count(count as u64, milestones_core::MAX_COPIED_TASKS)?;
         }
         let children = sqlx::query_as::<_, (Uuid, String)>(CHILDREN)
             .bind(owner)

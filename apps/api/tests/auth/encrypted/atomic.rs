@@ -70,27 +70,27 @@ async fn a_lost_request_or_answer_never_leaves_a_partial_copy_or_deletion(pool: 
     let id = project.parse().expect("project ID");
     let path = format!("{PROJECTS}/{project}");
     // The supported maximum, including its activity, is more than 1000 records.
-    add_tasks(&first, owner, id, 500).await;
+    add_tasks(&first, owner, id, 1_200).await;
     let second = Engine::open(after.clone(), me(&user), keys, None)
         .await
         .expect("opens");
     first.sync().await.expect("same snapshot");
     let copy = format!("{path}/copy");
     let body = json!({"title":"Copy","includeTasks":true});
-    for (device, wire, expected) in [(&first, &before, (1, 500)), (&second, &after, (2, 1000))] {
+    for (device, wire, expected) in [(&first, &before, (1, 1_200)), (&second, &after, (2, 2_400))] {
         wire.left.set(Some(0));
         let lost = try_ask(device, "POST", &copy, "", body.clone()).await;
         wire.left.set(None);
         assert_eq!(lost.code(), Some("OFFLINE"));
         assert_eq!(backup(&first).await, expected);
     }
-    add_tasks(&first, owner, id, 700).await;
+    add_tasks(&first, owner, id, 1).await;
     let refused = try_ask(&first, "POST", &copy, "", body).await;
     assert_eq!(refused.code(), Some("COPY_LIMIT"));
-    assert_eq!(backup(&first).await, (2, 1700));
+    assert_eq!(backup(&first).await, (2, 2_401));
     second.sync().await.expect("same snapshot");
     let tag = data(&get(&first, &path).await, "revision").to_owned();
-    for (device, wire, expected) in [(&first, &before, (2, 1700)), (&second, &after, (1, 500))] {
+    for (device, wire, expected) in [(&first, &before, (2, 2_401)), (&second, &after, (1, 1_200))] {
         wire.left.set(Some(0));
         let lost = try_ask(device, "DELETE", &path, &tag, Value::Null).await;
         wire.left.set(None);
@@ -108,7 +108,7 @@ async fn an_edit_by_an_editor_does_not_split_a_copy_or_a_deletion(pool: DbPool) 
     let project = create(&owner, PROJECTS, json!({"title":"Plants"})).await;
     let path = format!("{PROJECTS}/{project}");
     let id = project.parse().expect("project ID");
-    add_tasks(&owner, me(&user).id, id, 500).await;
+    add_tasks(&owner, me(&user).id, id, 1_200).await;
     let (them, us) = (me(&root).id, me(&user).id);
     let theirs = owner.key_of(them).await.expect("key").expect("key");
     let ours = editor.key_of(us).await.expect("key").expect("key");
@@ -161,14 +161,12 @@ async fn an_edit_by_an_editor_does_not_split_a_copy_or_a_deletion(pool: DbPool) 
         json!({"title":"Copy","includeTasks":true}),
     )
     .await;
-    assert_eq!(backup(&owner).await, (2, 1000));
+    assert_eq!(backup(&owner).await, (2, 2_400));
     assert_eq!(data(&get(&owner, &task_path).await, "title"), "Changed");
     assert_eq!(
         get(&owner, &format!("{PROJECTS}/{copy}/tasks")).await["total"],
-        500
+        1_200
     );
-    add_tasks(&owner, me(&user).id, id, 700).await;
-    editor.sync().await.expect("1,200 tasks");
     let tag = data(&get(&owner, &path).await, "revision").to_owned();
     ask(
         &editor,
@@ -180,5 +178,5 @@ async fn an_edit_by_an_editor_does_not_split_a_copy_or_a_deletion(pool: DbPool) 
     .await;
     // The first attempt has an old task version. A retry must still find the project.
     ask(&owner, "DELETE", &path, &tag, Value::Null).await;
-    assert_eq!(backup(&owner).await, (1, 500));
+    assert_eq!(backup(&owner).await, (1, 1_200));
 }

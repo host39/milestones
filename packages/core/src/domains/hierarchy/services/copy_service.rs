@@ -8,7 +8,7 @@ use crate::{
     DomainError, DomainResult, ProjectFields, ProjectHeader, ProjectService, Record, Schedule,
 };
 
-/// A project can serve as a template, optionally including its tasks and subtasks as new work.
+/// The hosted planner can copy this many tasks and subtasks in one transaction.
 pub const MAX_COPIED_TASKS: u64 = 500;
 
 pub struct ProjectCopy {
@@ -28,10 +28,12 @@ pub struct CopyPlan {
 }
 
 impl CopyPlan {
-    pub fn check_count(&self, count: u64) -> DomainResult<()> {
-        if count > MAX_COPIED_TASKS {
+    pub fn check_count(count: u64, limit: u64) -> DomainResult<()> {
+        if count > limit {
             return Err(DomainError::business_rule(
-                "Copy this project without its tasks. It has more than 500 tasks and subtasks.",
+                format!(
+                    "Copy this project without its tasks. It has more than {limit} tasks and subtasks."
+                ),
                 "COPY_LIMIT",
             ));
         }
