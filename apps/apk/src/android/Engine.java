@@ -28,7 +28,8 @@ final class Engine implements Backup.Device {
     private static final long TIMEOUT = TimeUnit.MINUTES.toNanos(5);
     /** The device has to be unlocked again, or encryption is off now. */
     private static final List<String> LOCKING = Arrays.asList(
-            "ENCRYPTION_LOCKED", "ENCRYPTION_OFF", "ENCRYPTION_ROLLBACK", "ACCOUNT_NOT_ENCRYPTED");
+            "ENCRYPTION_LOCKED", "ENCRYPTION_ROLLBACK", "ENCRYPTION_STARTED_OVER",
+            "ONLY_MY_DEVICES", "ENCRYPTION_UNPROVEN");
     // Not the session queue, which waits for the engine while it sends.
     private final ThreadPoolExecutor transport = new ThreadPoolExecutor(
             1, 1, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>());
@@ -40,6 +41,7 @@ final class Engine implements Backup.Device {
     private volatile HttpsURLConnection connection;
     /** The keys of the account while it is unlocked. */
     private volatile String keys;
+    private volatile String place;
 
     /** The engine is ready, and brings the answer to the request before. */
     synchronized void next(Invoke invoke) {
@@ -103,18 +105,59 @@ final class Engine implements Backup.Device {
     }
 
     /** Unlocks an account in place of the one before. Answers what to remember of it. */
-    String open(Server server, Session session, JSONObject args) throws Exception {
+    void open(Server server, Session session, String place, JSONObject args) throws Exception {
         close();
         this.server = server;
         this.session = session;
+        this.place = place;
         try {
-            JSONObject opened = (JSONObject) value(ask("open", args));
-            String seen = opened.getJSONObject("seen").toString();
-            keys = opened.getString("keys");
-            return seen;
+            keys = ((JSONObject) value(ask("open", args))).getString("keys");
         } finally {
-            if (keys == null) this.session = null;
+            if (keys == null) {
+                this.session = null;
+                this.place = null;
+            }
         }
+    }
+
+    String memoryPlace(Session session) throws Exception {
+        return value(ask("memoryPlace", new JSONObject()
+                .put("server", session.origin).put("username", session.login))).toString();
+    }
+
+    void remember(Invoke invoke, Memory memory) {
+        try {
+            String current = place;
+            if (current == null) throw new Server.Failure("LOCKED");
+            memory.see(current, invoke.getArgs().getJSONObject("seen").toString());
+            invoke.resolve(new JSObject());
+        } catch (Exception unavailable) {
+            invoke.reject("Could not save your vault memory", "UNAVAILABLE");
+        }
+    }
+
+    JSONObject vaultSettings() throws Exception {
+        return (JSONObject) call("vaultSettings", JSONObject.NULL);
+    }
+
+    String newRecoveryKey() throws Exception {
+        return value(ask("recoveryKey", JSONObject.NULL)).toString();
+    }
+
+    void onlyMyDevices(String key) throws Exception {
+        keys = (String) call("onlyMyDevices", new JSONObject().put("recoveryKey", key));
+    }
+
+    void openToServer() throws Exception {
+        call("openToServer", JSONObject.NULL);
+    }
+
+    void restoreServerKey() throws Exception {
+        call("restoreServerKey", JSONObject.NULL);
+    }
+
+    void updatePasswordSlot(String exportKey) throws Exception {
+        call("updatePasswordSlot", new JSONObject().put("exportKey", exportKey));
     }
 
     /** Whether it has the account unlocked. From then on, it sends with this session. */
@@ -137,6 +180,7 @@ final class Engine implements Backup.Device {
         boolean opened = keys != null;
         session = null;
         keys = null;
+        place = null;
         HttpsURLConnection sending = connection;
         if (sending != null) sending.disconnect();
         if (!opened) return;
@@ -147,8 +191,8 @@ final class Engine implements Backup.Device {
         }
     }
 
-    String sync() throws Server.Failure {
-        return call("sync", JSONObject.NULL).toString();
+    void sync() throws Server.Failure {
+        call("sync", JSONObject.NULL);
     }
 
     JSONArray problems() throws Server.Failure {

@@ -10,7 +10,7 @@ import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Whether the account is encrypted, and what unlocks it. Runs on the session queue. */
+/** Keeps the device's vault memory and optionally its current key. Runs on the session queue. */
 final class Encryption {
     private static final Engine engine = new Engine();
     private final Memory memory;
@@ -18,7 +18,7 @@ final class Encryption {
     private final File records;
 
     Encryption(File directory) {
-        memory = new Memory(new File(directory, "encrypted"));
+        memory = new Memory(new File(directory, "vault-memory"));
         keys = new Sealed(new File(directory, "keys"), "milestones.encryption");
         records = new File(directory, "records");
     }
@@ -35,10 +35,12 @@ final class Encryption {
         engine.send(invoke);
     }
 
-    /** What answers for the account, or null for the server. */
-    Server.Device device(Session session) throws IOException {
-        if (engine.serves(session)) return engine;
-        return memory.knows(session.origin, session.owner) ? Server.LOCKED : null;
+    void remember(Invoke invoke) {
+        engine.remember(invoke, memory);
+    }
+
+    Server.Device device(Session session) {
+        return engine.serves(session) ? engine : Server.LOCKED;
     }
 
     private Engine unlocked(Session session) throws Server.Failure {
@@ -47,87 +49,135 @@ final class Encryption {
     }
 
     private static String context(Session session) {
-        return session.origin + "\n" + session.owner;
+        return session.origin + "\n" + session.owner + "\n" + session.login;
     }
 
     private static JSObject state(String state) {
         return new JSObject().put("state", state);
     }
 
-    private JSObject unlocked() {
-        return state("unlocked").put("stay", keys.exists());
+    private JSObject unlocked() throws Exception {
+        JSONObject settings = engine.vaultSettings();
+        return state("unlocked").put("stay", keys.exists())
+                .put("access", settings.getString("access"))
+                .put("renewing", settings.getBoolean("renewing"));
     }
 
-    /** `typed` is the name that the person signed in with, or null. */
-    JSObject state(Server server, Session session, JSONObject user, String typed) throws Exception {
-        String origin = session.origin;
-        String name = Memory.name(user.getString("username"));
-        Set<String> names = new HashSet<>();
-        names.add(name);
-        if (typed != null) names.add(typed);
-        memory.meet(origin, session.owner, names);
-        if (engine.serves(session)) return unlocked();
-
-        JSONObject status = data(server, session, Server.Route.SEALED);
-        if (!status.getBoolean("encrypted"))
-            return state(memory.knows(origin, session.owner) ? "off" : "none");
-        memory.remember(origin, session.owner, typed == null ? name : typed);
-        JSONObject vault = data(server, session, Server.Route.VAULT);
-        if (keys.exists()) {
+    JSObject state(Server server, Session session, JSONObject user) throws Exception {
+        if (engine.serves(session)) {
             try {
-                String kept = new String(keys.read(context(session)), StandardCharsets.UTF_8);
-                open(server, session, user, vault, new JSONObject().put("kind", "kept").put("keys", kept));
                 return unlocked();
-            } catch (Exception replaced) {
-                // The person unlocks it with something else, and hears then what is wrong.
+            } catch (Server.Failure failure) {
+                if (!"LOCKED".equals(failure.code)) throw failure;
             }
         }
-        Set<String> ways = new HashSet<>();
-        JSONArray slots = vault.getJSONArray("slots");
-        for (int i = 0; i < slots.length(); i++) {
-            JSONObject slot = slots.getJSONObject(i);
-            if (!slot.optBoolean("stale")) ways.add(slot.getString("kind"));
+        JSONObject secret = null;
+        String old = null;
+        if (keys.exists()) {
+            try {
+                old = new String(keys.read(context(session)), StandardCharsets.UTF_8);
+                secret = new JSONObject().put("kind", "kept").put("keys", old);
+            } catch (Exception unavailable) {
+                keys.clear();
+            }
         }
-        return state("locked").put("ways", new JSONArray(ways));
+        try {
+            open(server, session, user, null, secret, false);
+        } catch (Server.Failure failure) {
+            if ("ENCRYPTION_STARTED_OVER".equals(failure.code)) {
+                keys.clear();
+                return state("started_over");
+            }
+            if (!failure.code.matches("ENCRYPTION_LOCKED|ENCRYPTION_ROLLBACK|ONLY_MY_DEVICES|"
+                    + "ENCRYPTION_UNPROVEN|SERVER_KEY_LOST|VAULT_CLOSED")) throw failure;
+            if ("ENCRYPTION_UNPROVEN".equals(failure.code)) return state("unproven");
+            JSONObject vault = vault(server, session);
+            Set<String> ways = new HashSet<>();
+            JSONArray slots = vault.getJSONArray("slots");
+            for (int i = 0; i < slots.length(); i++) {
+                JSONObject slot = slots.getJSONObject(i);
+                String kind = slot.getString("kind");
+                if (!"server".equals(kind) && !slot.optBoolean("stale")) ways.add(kind);
+            }
+            return state("locked").put("ways", new JSONArray(ways))
+                    .put("rollback", "ENCRYPTION_ROLLBACK".equals(failure.code))
+                    .put("keyLost", "SERVER_KEY_LOST".equals(failure.code))
+                    .put("kid", vault.getString("kid"));
+        }
+        if (old != null && !old.equals(engine.keys())) stay(session, true);
+        return unlocked();
     }
 
-    private static JSONObject data(Server server, Session session, Server.Route route) throws Exception {
-        return new JSONObject(server.request(route, session, null, null, 0)).getJSONObject("data");
+    private static JSONObject vault(Server server, Session session) throws Exception {
+        return new JSONObject(server.request(Server.Route.VAULT, session, null, null, 0)).getJSONObject("data");
     }
 
-    private void open(Server server, Session session, JSONObject user, JSONObject vault, JSONObject secret)
-            throws Exception {
-        String seen = memory.seen(session.origin, session.owner);
+    private void open(Server server, Session session, JSONObject user, JSONObject vault, JSONObject secret,
+                      boolean reviewRestore) throws Exception {
+        String place = engine.memoryPlace(session);
+        String seen = memory.seen(place);
         JSONObject account = new JSONObject().put("id", session.owner)
                 .put("name", user.getString("displayName")).put("username", user.getString("username"));
-        String latest = engine.open(server, session, new JSONObject()
+        engine.open(server, session, place, new JSONObject()
+                .put("server", session.origin)
                 .put("account", account).put("vault", vault).put("secret", secret)
+                .put("reviewRestore", reviewRestore)
                 .put("seen", seen == null ? JSONObject.NULL : new JSONObject(seen)));
-        memory.see(session.origin, session.owner, latest);
     }
 
-    void unlock(Server server, Session session, JSONObject user, JSONObject secret, boolean stay)
-            throws Exception {
-        memory.remember(session.origin, session.owner, Memory.name(user.getString("username")));
-        try {
-            open(server, session, user, data(server, session, Server.Route.VAULT), secret);
-        } catch (Server.Failure failure) {
-            // The server changed its mind, so ask again whether encryption is off.
-            throw "ACCOUNT_NOT_ENCRYPTED".equals(failure.code) ? new Server.Failure("LOCKED") : failure;
-        }
+    void unlock(Server server, Session session, JSONObject user, JSONObject secret, boolean stay,
+                String reviewedKey) throws Exception {
+        JSONObject vault = vault(server, session);
+        if (reviewedKey != null && !vault.getString("kid").equals(reviewedKey))
+            throw new Server.Failure("ENCRYPTION_ROLLBACK");
+        open(server, session, user, vault, secret, reviewedKey != null);
         stay(session, stay);
     }
 
-    /** Whether the next start of the app unlocks the account without asking. */
+    /** Only after the person confirms that the account already started over. */
+    void acknowledgeStartOver(Session session) throws Exception {
+        lock();
+        keys.clear();
+        memory.forget(engine.memoryPlace(session));
+    }
+
+    void startOver(Server server, Session session, String kid) throws Exception {
+        server.startOver(session, kid);
+        acknowledgeStartOver(session);
+    }
+
     void stay(Session session, boolean stay) throws Exception {
         if (stay) keys.write(context(session), unlocked(session).keys().getBytes(StandardCharsets.UTF_8));
         else keys.clear();
     }
 
-    /** Reads what other devices changed. The next change of the server tries again after a failure. */
+    String newRecoveryKey(Session session) throws Exception {
+        unlocked(session);
+        return engine.newRecoveryKey();
+    }
+
+    void onlyMyDevices(Session session, String key) throws Exception {
+        boolean stay = keys.exists();
+        unlocked(session).onlyMyDevices(key);
+        if (stay) stay(session, true);
+    }
+
+    void openToServer(Session session) throws Exception {
+        unlocked(session).openToServer();
+    }
+
+    void restoreServerKey(Session session) throws Exception {
+        unlocked(session).restoreServerKey();
+    }
+
+    void updatePasswordSlot(Session session, String exportKey) throws Exception {
+        unlocked(session).updatePasswordSlot(exportKey);
+    }
+
+    /** Reads what other devices changed. The next update tries again after a failure. */
     void sync(Session session) {
         try {
-            memory.see(session.origin, session.owner, unlocked(session).sync());
+            unlocked(session).sync();
         } catch (IOException unavailable) {
             // A device that locked itself refuses the next request.
         }
@@ -145,25 +195,9 @@ final class Encryption {
         unlocked(session).acceptKey(args);
     }
 
-    /** Only when the person says that encryption is off. */
-    void off(Session session) throws Exception {
-        clear();
-        memory.forget(session.origin, session.owner);
-    }
-
-    /** Only when the person says that the server was restored from a backup. */
-    void restored(Session session) throws IOException {
-        memory.see(session.origin, session.owner, "");
-    }
-
-    /** Forgets what is in memory. Kept keys unlock the account again. */
-    void lock() {
-        engine.close();
-    }
-
-    /** Removes everything of the account from the phone, except that it is encrypted. */
+    /** Sign-out clears session keys and records. The vault memory is stored separately. */
     void clear() throws Exception {
-        engine.close();
+        lock();
         delete(records);
         keys.clear();
     }
@@ -172,5 +206,9 @@ final class Encryption {
         File[] children = file.listFiles();
         if (children != null) for (File child : children) delete(child);
         if (file.exists() && !file.delete()) throw new IOException();
+    }
+
+    void lock() {
+        engine.close();
     }
 }

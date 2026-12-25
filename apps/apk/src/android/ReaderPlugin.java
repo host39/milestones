@@ -157,6 +157,11 @@ public final class ReaderPlugin extends Plugin {
     }
 
     @Command
+    public void engineRemember(Invoke invoke) {
+        encryption.remember(invoke);
+    }
+
+    @Command
     public void ai_provider(Invoke invoke) {
         run(invoke, args -> {
             Server server = selected(args);
@@ -466,7 +471,7 @@ public final class ReaderPlugin extends Plugin {
             Session current = store.read(server);
             if (current != null && !current.owner.equals(args.opt("owner"))) throw new Server.Failure("STALE");
             String username = text(args, "username", 256);
-            if (current == null) typed = Memory.name(username);
+            typed = current == null ? username : current.login;
             JSONObject body = new JSONObject()
                     .put("username", username)
                     .put("credentialRequest", text(args, "credentialRequest", 4096));
@@ -515,7 +520,8 @@ public final class ReaderPlugin extends Plugin {
 
     private static Session newSession(Server server, JSONObject data) throws Exception {
         return new Session(server.origin, data.getJSONObject("user").getString("id"),
-                Session.expiry(data.getString("expiresAt")), data.getString("token"));
+                Session.expiry(data.getString("expiresAt")), data.getString("token"),
+                typed == null ? "oidc" : typed);
     }
 
     private JSObject saveSession(Server server, JSONObject data, OidcLogin login) throws Exception {
@@ -659,7 +665,7 @@ public final class ReaderPlugin extends Plugin {
         return origin(server).put("owner", session.owner).put("expires", session.expires)
                 .put("displayName", session.display(text(user, "displayName", 512)))
                 .put("username", session.display(text(user, "username", 256)))
-                .put("encryption", encryption.state(server, session, user, typed));
+                .put("encryption", encryption.state(server, session, user));
     }
 
     private static final class ActiveSessions {
@@ -765,28 +771,64 @@ public final class ReaderPlugin extends Plugin {
             String field = kind.equals("password") ? "exportKey" : kind.equals("passphrase") ? kind : "key";
             encryption.unlock(server, session, user(server, session),
                     new JSONObject().put("kind", kind).put(field, text(secret, field, 1024)),
-                    args.getBoolean("stay"));
+                    args.getBoolean("stay"),
+                    args.has("reviewedKey") ? text(args, "reviewedKey", 22) : null);
             return account(server, session);
         });
     }
 
     @Command
-    public void encryptionOff(Invoke invoke) {
+    public void acknowledgeStartOver(Invoke invoke) {
         run(invoke, args -> {
             Server server = selected(args);
             Session session = session(server, args);
-            encryption.off(session);
+            encryption.acknowledgeStartOver(session);
             return account(server, session);
         });
     }
 
     @Command
-    public void encryptionRestored(Invoke invoke) {
+    public void startOver(Invoke invoke) {
         run(invoke, args -> {
             Server server = selected(args);
             Session session = session(server, args);
-            encryption.restored(session);
+            encryption.startOver(server, session, text(args, "kid", 22));
             return account(server, session);
+        });
+    }
+
+    @Command
+    public void recoveryKey(Invoke invoke) {
+        run(invoke, args -> new JSObject().put("key",
+                encryption.newRecoveryKey(session(selected(args), args))));
+    }
+
+    @Command
+    public void vaultAccess(Invoke invoke) {
+        run(invoke, args -> {
+            Server server = selected(args);
+            Session session = session(server, args);
+            String access = text(args, "access", 20);
+            if ("server".equals(access)) encryption.openToServer(session);
+            else if ("only_my_devices".equals(access)) encryption.onlyMyDevices(session, text(args, "key", 1024));
+            else throw new Server.Failure("INVALID");
+            return account(server, session);
+        });
+    }
+
+    @Command
+    public void repairServerKey(Invoke invoke) {
+        run(invoke, args -> {
+            encryption.restoreServerKey(session(selected(args), args));
+            return new JSObject();
+        });
+    }
+
+    @Command
+    public void passwordSlot(Invoke invoke) {
+        run(invoke, args -> {
+            encryption.updatePasswordSlot(session(selected(args), args), text(args, "exportKey", 1024));
+            return new JSObject();
         });
     }
 
@@ -846,7 +888,7 @@ public final class ReaderPlugin extends Plugin {
             if (server == null) return new JSObject();
             Session session = store.read(server);
             if (session != null) return account(server, session);
-            encryption.lock();
+            encryption.clear();
             return guest(server);
         });
     }
