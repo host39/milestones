@@ -86,6 +86,9 @@ impl PgProjectRepository {
             .push_bind(archived);
         match scope {
             ProjectScope::All => {}
+            ProjectScope::Projects(ids) => {
+                query.push(" AND p.id = ANY(").push_bind(ids).push(")");
+            }
             ProjectScope::Unassigned => {
                 query.push(" AND p.goal_id IS NULL");
             }

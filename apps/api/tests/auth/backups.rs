@@ -552,7 +552,7 @@ async fn audit_events(owner: &Client<'_>, admin: &Client<'_>, actor: &Value) {
     }
 }
 
-async fn run_export(
+pub(super) async fn run_export(
     pool: DbPool,
     storage: Arc<LocalAttachments>,
     owner: &Client<'_>,

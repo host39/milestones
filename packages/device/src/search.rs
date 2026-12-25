@@ -195,10 +195,19 @@ impl SearchRepository for Store {
         &self,
         owner: Uuid,
         query: SearchQuery,
+        projects: Option<&[Uuid]>,
+        include_goals: bool,
         options: PaginationOptions,
     ) -> DomainResult<PaginatedResult<SearchHit>> {
         Ok(self.read(|data| {
             let mut hits = data.hits(owner, &query);
+            if let Some(projects) = projects {
+                hits.retain(|hit| match hit.target {
+                    SearchTarget::Goal => include_goals,
+                    SearchTarget::Project => projects.contains(&hit.record.id()),
+                    SearchTarget::Task { project_id } => projects.contains(&project_id),
+                });
+            }
             hits.sort_by_key(|hit| (Reverse(hit.score), hit.kind, hit.record.id()));
             page(hits, options, |hit| SearchHit {
                 target: hit.target,

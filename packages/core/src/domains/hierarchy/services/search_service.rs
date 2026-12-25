@@ -22,7 +22,26 @@ impl SearchService {
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<SearchHit>> {
         self.repository
-            .search(owner, SearchQuery::parse(text)?, page)
+            .search(owner, SearchQuery::parse(text)?, None, true, page)
+            .await
+    }
+
+    pub async fn search_scoped(
+        &self,
+        owner: Uuid,
+        text: &str,
+        projects: &[Uuid],
+        include_goals: bool,
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<SearchHit>> {
+        self.repository
+            .search(
+                owner,
+                SearchQuery::parse(text)?,
+                Some(projects),
+                include_goals,
+                page,
+            )
             .await
     }
 }

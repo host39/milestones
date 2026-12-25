@@ -79,11 +79,11 @@ impl Backups for Exporter {
     async fn create(
         &self,
         owner: Uuid,
-        projects: Option<&BackupProjects>,
+        projects: &BackupProjects,
         include_attachments: bool,
     ) -> DomainResult<BackupState> {
         self.repository
-            .enqueue(owner, None, projects, include_attachments)
+            .enqueue(owner, None, Some(projects), include_attachments)
             .await?
             .map(backup)
             .ok_or_else(|| {
@@ -94,8 +94,12 @@ impl Backups for Exporter {
             })
     }
 
-    async fn current(&self, owner: Uuid) -> DomainResult<Option<BackupState>> {
-        Ok(self.repository.current(owner).await?.map(backup))
+    async fn current(&self, owner: Uuid, projects: &[Uuid]) -> DomainResult<Option<BackupState>> {
+        Ok(self
+            .repository
+            .current_for_projects(owner, projects)
+            .await?
+            .map(backup))
     }
 }
 

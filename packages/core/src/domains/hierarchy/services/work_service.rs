@@ -253,10 +253,11 @@ impl WorkService {
     pub async fn own_open_tasks(
         &self,
         owner: Uuid,
+        projects: &[Uuid],
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<(WorkParent, WorkHeader)>> {
         self.work
-            .planning_tasks(owner, PlanningScope::OwnOpen, page)
+            .planning_tasks(owner, PlanningScope::OwnOpen(projects), page)
             .await
     }
 

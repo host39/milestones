@@ -206,6 +206,7 @@ impl ProjectRepository for Store {
                 })
                 .filter(|header| match (&scope, header.goal_id()) {
                     (ProjectScope::All, _) => true,
+                    (ProjectScope::Projects(ids), _) => ids.contains(&header.id()),
                     (ProjectScope::Unassigned, goal) => goal.is_none(),
                     (ProjectScope::Goal(id), goal) => goal == Some(*id),
                     (ProjectScope::Goals(ids), Some(goal)) => {

@@ -13,8 +13,8 @@ pub enum PlanningScope<'a> {
     Open,
     /// Those of `Open` that the account works on, or on an open subtask of.
     Assigned,
-    /// Open tasks in the account's own projects.
-    OwnOpen,
+    /// Open tasks in the account's own projects, limited to the approved set.
+    OwnOpen(&'a [Uuid]),
     /// Every task in the selected projects the account can reach.
     Selected {
         projects: &'a [Uuid],

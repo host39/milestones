@@ -43,10 +43,12 @@ pub(super) const RESULTS: &str = "), live AS (
     UNION ALL
     SELECT s.id, s.score, s.revision, 1, g.title, NULL
     FROM live s JOIN goals g USING (owner_id, id, kind)
-), page AS (
-    SELECT * FROM results ORDER BY score DESC, kind_order, id LIMIT ";
+), visible AS (SELECT * FROM results";
+
+pub(super) const PAGE_START: &str = "), page AS (
+    SELECT * FROM visible ORDER BY score DESC, kind_order, id LIMIT ";
 
 pub(super) const PAGE: &str = ")
     SELECT totals.total, page.id, page.title, page.revision, page.kind_order, page.project_id
-    FROM (SELECT COUNT(*) AS total FROM results) totals LEFT JOIN page ON TRUE
+    FROM (SELECT COUNT(*) AS total FROM visible) totals LEFT JOIN page ON TRUE
     ORDER BY page.score DESC, page.kind_order, page.id";

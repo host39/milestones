@@ -71,6 +71,15 @@ impl Data {
         DependencyScheduleWarning::new(edge.clone(), finish, start)
     }
 
+    fn endpoint_project(&self, endpoint: DependencyId) -> Option<Uuid> {
+        match endpoint {
+            DependencyId::Project(id) => Some(id),
+            DependencyId::Task(id) | DependencyId::Subtask(id) => {
+                self.work.get(id).map(|row| row.parent.project_id())
+            }
+        }
+    }
+
     fn is_task_of(&self, project: Uuid, endpoint: DependencyId) -> bool {
         match endpoint {
             DependencyId::Task(id) => self
@@ -136,11 +145,22 @@ impl DependencyRepository for Store {
     async fn schedule_warnings(
         &self,
         owner: Uuid,
+        projects: Option<&[Uuid]>,
         options: PaginationOptions,
     ) -> DomainResult<PaginatedResult<DependencyScheduleWarning>> {
         Ok(self.read(|data| {
             let warnings = data
                 .edges(owner)
+                .filter(|edge| {
+                    projects.is_none_or(|projects| {
+                        [edge.blocker(), edge.blocked()]
+                            .into_iter()
+                            .all(|endpoint| {
+                                data.endpoint_project(endpoint)
+                                    .is_some_and(|id| projects.contains(&id))
+                            })
+                    })
+                })
                 .filter_map(|edge| data.warning(edge))
                 .collect();
             page(warnings, options, |warning| warning)

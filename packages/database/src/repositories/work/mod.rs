@@ -124,8 +124,13 @@ impl PgWorkRepository {
     ) -> QueryBuilder<Postgres> {
         let mut query = QueryBuilder::new(select);
         query.push(sql::PLANNING_SCOPE);
-        if matches!(scope, PlanningScope::OwnOpen) {
-            query.push(sql::PLANNING_OWNED).push_bind(account);
+        if let PlanningScope::OwnOpen(projects) = scope {
+            query
+                .push(sql::PLANNING_OWNED)
+                .push_bind(account)
+                .push(" AND p.id = ANY(")
+                .push_bind(projects)
+                .push(")");
         } else {
             query
                 .push(sql::PLANNING_ACCESS)
@@ -847,7 +852,7 @@ impl WorkRepository for PgWorkRepository {
             .await
             .map_err(error)?;
         let order = match scope {
-            PlanningScope::Open | PlanningScope::Assigned | PlanningScope::OwnOpen => {
+            PlanningScope::Open | PlanningScope::Assigned | PlanningScope::OwnOpen(_) => {
                 sql::OPEN_ORDER
             }
             PlanningScope::Selected { .. } => sql::PLANNING_ORDER,

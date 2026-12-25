@@ -32,6 +32,7 @@ pub trait DependencyRepository: Send + Sync {
     async fn schedule_warnings(
         &self,
         owner: Uuid,
+        projects: Option<&[Uuid]>,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<DependencyScheduleWarning>>;
     async fn update(

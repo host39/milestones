@@ -312,6 +312,11 @@ impl Data {
                 if header.fields().archived {
                     return false;
                 }
+                if let PlanningScope::OwnOpen(projects) = scope
+                    && (header.record().owner() != account || !projects.contains(&project))
+                {
+                    return false;
+                }
                 let PlanningScope::Selected { projects, goals } = scope else {
                     return row.is_task()
                         && row.item.status() != TaskStatus::Done

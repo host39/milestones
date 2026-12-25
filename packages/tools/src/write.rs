@@ -669,19 +669,15 @@ impl Toolbox<'_> {
         let Some(backups) = &self.services.backups else {
             return Err(unavailable("Backup storage").into());
         };
-        let projects = match input.project_ids {
-            Some(projects) => Some(projects),
-            None if self.grant.every_project => None,
-            None => Some(self.grant.projects.clone()),
-        };
-        for project in projects.iter().flatten() {
-            self.reach(*project)?;
+        let projects = input
+            .project_ids
+            .unwrap_or_else(|| self.grant.projects.clone());
+        for &project in &projects {
+            self.reach(project)?;
         }
-        let projects = projects.map(BackupProjects::new).transpose()?;
+        let projects = BackupProjects::new(projects)?;
         let attachments = input.include_attachments.unwrap_or(true);
-        let backup = backups
-            .create(self.owner, projects.as_ref(), attachments)
-            .await?;
+        let backup = backups.create(self.owner, &projects, attachments).await?;
         serde_json::to_value(backup)
             .map_err(|error| DomainError::internal("tools.backup.invalid", error).into())
     }

@@ -85,7 +85,10 @@ macro_rules! dated_edges {
              LEFT JOIN work_items bw ON bw.owner_id = e.owner_id AND bw.id = e.blocker_id AND bw.kind = e.blocker_kind
              LEFT JOIN projects dp ON dp.owner_id = e.owner_id AND dp.id = e.blocked_id AND e.blocked_kind = 'project'
              LEFT JOIN work_items dw ON dw.owner_id = e.owner_id AND dw.id = e.blocked_id AND dw.kind = e.blocked_kind
-             WHERE e.blocked_kind IN ('project', 'task')) "
+             WHERE e.blocked_kind IN ('project', 'task')
+               AND ($2::uuid[] IS NULL OR (
+                 COALESCE(bp.id, bw.project_id) = ANY($2) AND COALESCE(dp.id, dw.project_id) = ANY($2)
+               ))) "
         )
     };
 }
@@ -101,7 +104,7 @@ pub(crate) const WARNINGS: &str = concat!(
             blocker_id, blocker_kind, blocked_id, blocked_kind,
             to_char(blocker_finish,'YYYY-MM-DD') AS blocker_finish,
             to_char(blocked_start,'YYYY-MM-DD') AS blocked_start
-     FROM dates WHERE blocked_start < blocker_finish ORDER BY id LIMIT $2 OFFSET $3"
+     FROM dates WHERE blocked_start < blocker_finish ORDER BY id LIMIT $3 OFFSET $4"
 );
 
 pub(crate) const INSERT_RECORD: &str =

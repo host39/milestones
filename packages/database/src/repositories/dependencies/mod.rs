@@ -257,6 +257,7 @@ impl DependencyRepository for PgDependencyRepository {
     async fn schedule_warnings(
         &self,
         owner: Uuid,
+        projects: Option<&[Uuid]>,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<DependencyScheduleWarning>> {
         let failed = |err| DomainError::internal("database.dependencies.schedule.failed", err);
@@ -267,11 +268,13 @@ impl DependencyRepository for PgDependencyRepository {
             .map_err(failed)?;
         let total = sqlx::query_scalar::<_, i64>(sql::WARNINGS_COUNT)
             .bind(owner)
+            .bind(projects)
             .fetch_one(&mut *tx)
             .await
             .map_err(failed)?;
         let rows = sqlx::query_as::<_, ScheduleWarningRow>(sql::WARNINGS)
             .bind(owner)
+            .bind(projects)
             .bind(i64::from(page.limit))
             .bind(i64::from(page.offset))
             .fetch_all(&mut *tx)
