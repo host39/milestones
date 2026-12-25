@@ -58,6 +58,36 @@ impl Names<'_> {
         }
     }
 
+    fn label(&self, old: &Label) -> Option<Label> {
+        let scope = match old.scope() {
+            LabelScope::Shared => LabelScope::Shared,
+            LabelScope::Project(project) => LabelScope::Project(self.id(project)),
+        };
+        Label::restore_with_links(
+            self.record(old.record())?,
+            scope,
+            LabelFields {
+                name: old.name().to_owned(),
+                description: old.description().to_owned(),
+                color: old.color(),
+            },
+            old.links().clone(),
+        )
+        .ok()
+    }
+
+    fn tombstone(&self, tombstone: &mut BackupTombstone) -> Option<()> {
+        let record = match tombstone {
+            BackupTombstone::Goal(record) | BackupTombstone::Project(record) => record,
+            BackupTombstone::Work(parent, record) => {
+                *parent = self.parent(*parent);
+                record
+            }
+        };
+        *record = self.record(record)?;
+        Some(())
+    }
+
     fn view(&self, old: &ProjectView, fields: &BTreeMap<Uuid, Uuid>) -> Option<ProjectView> {
         let column = |key: &str| {
             Uuid::parse_str(key)
@@ -180,21 +210,7 @@ impl MergePlan {
             .map(|(item, links)| (id(item), links))
             .collect();
         for label in &mut data.labels {
-            let scope = match label.scope() {
-                LabelScope::Shared => LabelScope::Shared,
-                LabelScope::Project(project) => LabelScope::Project(id(project)),
-            };
-            *label = Label::restore_with_links(
-                names.record(label.record())?,
-                scope,
-                LabelFields {
-                    name: label.name().to_owned(),
-                    description: label.description().to_owned(),
-                    color: label.color(),
-                },
-                label.links().clone(),
-            )
-            .ok()?;
+            *label = names.label(label)?;
         }
         for assignment in &mut data.assignments {
             *assignment = LabelAssignment::new(
@@ -236,14 +252,7 @@ impl MergePlan {
             event.id = id(event.id);
         }
         for tombstone in &mut data.tombstones {
-            let record = match tombstone {
-                BackupTombstone::Goal(record) | BackupTombstone::Project(record) => record,
-                BackupTombstone::Work(parent, record) => {
-                    *parent = names.parent(*parent);
-                    record
-                }
-            };
-            *record = names.record(record)?;
+            names.tombstone(tombstone)?;
         }
         data.validate(self.owner)
     }
