@@ -1461,11 +1461,21 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         StatusCode::NOT_FOUND,
         "ENTITY_NOT_FOUND",
     );
-    done(
-        &member
-            .save(row(key.keys(), "attachment", &attachment, 1, json!(file)))
-            .await,
+    let mut attachment_row = row(key.keys(), "attachment", &attachment, 1, json!(file));
+    let position = shared(&member.spaces().await["spaces"])["seq"]
+        .as_i64()
+        .unwrap();
+    conflict(
+        &member.save(attachment_row.clone()).await,
+        "SEALED_CONFLICT",
     );
+    attachment_row[0]["expectedSeq"] = json!(position - 1);
+    conflict(
+        &member.save(attachment_row.clone()).await,
+        "SEALED_CONFLICT",
+    );
+    attachment_row[0]["expectedSeq"] = json!(position);
+    done(&member.save(attachment_row).await);
     let bytes = download(&owner.client, &file_path).await;
     assert_eq!(open_file(&file_key, &attachment, &bytes), SECRET.as_bytes());
     let upload = format!("{path}/files");
@@ -1525,13 +1535,14 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         StatusCode::UNPROCESSABLE_ENTITY,
         "SPACE_NOT_EMPTY",
     );
+    let position = shared(&owner.spaces().await["spaces"])["seq"].clone();
     let removals: Vec<_> = owner
         .records(&space)
         .await
         .iter()
         .map(|record| {
             let version = record["version"].as_i64().expect("version") + 1;
-            json!({"spaceId":space,"kind":record["kind"],"id":record["id"],"version":version,
+            json!({"spaceId":space,"kind":record["kind"],"id":record["id"],"version":version,"expectedSeq":position,
                 "content":null,"fileId":null})
         })
         .collect();

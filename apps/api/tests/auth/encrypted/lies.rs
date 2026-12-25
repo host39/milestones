@@ -226,6 +226,103 @@ async fn a_shared_space_cannot_take_what_another_one_has(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn editors_do_not_add_work_to_a_task_after_it_leaves_their_project(pool: DbPool) {
+    let (_folder, files) = storage(&pool).await;
+    let (router, user, root) = sessions_with_storage(pool, Some((files, 1 << 20))).await;
+    let lines = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, _), (editor, keys)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let (shared, tasks) = project(&owner, "Garden", "Before").await;
+    let private = create(&owner, PROJECTS, json!({"title":"Diary"})).await;
+    let label = create(
+        &owner,
+        "/api/v1/labels",
+        json!({"name":"Check","projectId":shared,"color":[1,2,3]}),
+    )
+    .await;
+    share(&owner, shared, "root", &editor).await;
+    let list = get(&editor, &tasks).await;
+    let id = list["items"][0]["id"].as_str().expect("task");
+    let path = format!("{tasks}/{id}");
+    let thread = format!("{path}/comments");
+    let snapshot = get(&owner, &path).await;
+    // The owner has not refreshed since this successful comment.
+    ask(
+        &editor,
+        "POST",
+        &thread,
+        "",
+        json!({"body":"Before the move"}),
+    )
+    .await;
+    let file_device = Engine::open(line(&router, &root, false), me(&root), keys.clone(), None)
+        .await
+        .expect("file editor");
+    let label_device = Engine::open(line(&router, &root, false), me(&root), keys, None)
+        .await
+        .expect("label editor");
+    ask(
+        &owner,
+        "POST",
+        &format!("{path}/move"),
+        data(&snapshot, "revision"),
+        json!({"projectId":private}),
+    )
+    .await;
+
+    // All three editors still see the task at its former address.
+    let comment = try_ask(
+        &editor,
+        "POST",
+        &thread,
+        "",
+        json!({"body":"Unsaved draft"}),
+    )
+    .await;
+    let attachment = file_device
+        .upload(
+            &format!("{path}/attachments"),
+            "notes.txt",
+            "text/plain",
+            b"Notes",
+        )
+        .await;
+    let assigned = try_ask(
+        &label_device,
+        "POST",
+        &format!("{path}/label-assignments"),
+        "",
+        json!({"labelId":label}),
+    )
+    .await;
+    for reply in [comment, attachment, assigned] {
+        assert_eq!(reply.status, 404, "{:?}", reply.code());
+    }
+
+    let moved = format!("{PROJECTS}/{private}/tasks/{id}");
+    for device in [&editor, &file_device, &label_device] {
+        device.sync().await.expect("updated");
+        assert!(titles(device, &tasks).await.is_empty());
+        assert_eq!(
+            try_ask(device, "GET", &moved, "", Value::Null).await.status,
+            404
+        );
+        assert!(device.problems().await.is_empty());
+    }
+    owner.sync().await.expect("owner");
+    assert!(owner.problems().await.is_empty());
+    let saved = get(&owner, &format!("{moved}/comments")).await;
+    assert_eq!(saved["total"], 1);
+    assert_eq!(saved["items"][0]["body"], "Before the move");
+    for resource in ["attachments", "label-assignments"] {
+        assert_eq!(
+            get(&owner, &format!("{moved}/{resource}")).await["total"],
+            0
+        );
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_failed_key_request_does_not_replace_a_newer_shared_edit(pool: DbPool) {
     let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
     let observer = crate::register(&router, "observer", None).await;

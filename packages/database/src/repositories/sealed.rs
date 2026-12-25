@@ -547,7 +547,13 @@ impl SealedRepository for PgSealedRepository {
             if now.history != space.history {
                 return Err(history_changed());
             }
-            if now.role != space.role {
+            // Repeat the shared-task position check while holding the write lock.
+            let check_position = space.scope != SpaceScope::Account
+                && changes.iter().any(|change| {
+                    change.space == space.id
+                        && change.kind.requires_position(change.content.is_none())
+                });
+            if now.role != space.role || (check_position && now.seq != space.seq) {
                 return Ok(false);
             }
         }

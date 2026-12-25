@@ -28,13 +28,21 @@ import { Subtasks } from "@web/planning/subtasks";
 import { TaskActivity } from "@web/planning/task-activity";
 import { TaskAppLinks } from "@web/planning/task-app-links";
 import { TaskChoices } from "@web/planning/task-choices";
-import { TaskComments } from "@web/planning/task-comments";
+import { TaskComments, UnpostedComment } from "@web/planning/task-comments";
 import { TaskDependencies } from "@web/planning/task-dependencies";
 import { TaskFiles } from "@web/planning/task-files";
 import { TaskLabels } from "@web/planning/task-labels";
 import { TaskSection } from "@web/planning/task-section";
 import { Modal } from "@web/workspace/controls";
-import { type FormEvent, type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type Ref,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 export type TaskEdit = {
   initial: TaskDto;
@@ -280,10 +288,10 @@ function useTaskEditor({
     }
   }
 
-  function unavailable() {
+  const unavailable = useCallback(() => {
     setState("unavailable");
     setError("This task is no longer available to edit.");
-  }
+  }, []);
 
   function reloadFailed(error?: unknown) {
     if (unauthorized(error)) return expire();
@@ -448,6 +456,7 @@ function useTaskEditor({
     openSubtask,
     beginLinkChange,
     finishLinkChange,
+    unavailable,
     reload,
     remove,
     submit,
@@ -510,6 +519,7 @@ function EditTask(props: Props) {
     openSubtask,
     beginLinkChange,
     finishLinkChange,
+    unavailable,
     reload,
     remove,
     submit,
@@ -605,12 +615,14 @@ function EditTask(props: Props) {
         {!source && task.parentTaskId === null && (
           <>
             <CommentSection
-              key={task.id}
+              key={JSON.stringify([props.owner, task.projectId, task.id])}
               owner={props.owner}
               owns={owns}
               task={task}
               online={!availability}
               canPost={!locked && props.writeAccess.canWrite()}
+              lost={state === "unavailable"}
+              unavailable={unavailable}
               expire={expire}
             />
             {!readOnly && (
@@ -751,6 +763,8 @@ function CommentSection({
   task,
   online,
   canPost,
+  lost,
+  unavailable,
   expire,
 }: {
   owner: string;
@@ -758,25 +772,34 @@ function CommentSection({
   task: TaskDto;
   online: boolean;
   canPost: boolean;
+  lost: boolean;
+  unavailable: () => void;
   expire: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [body, setBody] = useState("");
   return (
     <details className="dialog-form" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Comments</summary>
-      {open &&
-        (online ? (
-          <TaskComments
-            owner={owner}
-            owns={owns}
-            project={task.projectId}
-            task={task.id}
-            canPost={canPost}
-            expire={expire}
-          />
-        ) : (
-          <p>Reconnect to view comments.</p>
-        ))}
+      {open && (lost || !online) && (
+        <>
+          <p>{lost ? "Comments are unavailable." : "Reconnect to view comments."}</p>
+          {body && <UnpostedComment body={body} />}
+        </>
+      )}
+      {open && online && !lost && (
+        <TaskComments
+          owner={owner}
+          owns={owns}
+          project={task.projectId}
+          task={task.id}
+          canPost={canPost}
+          body={body}
+          setBody={setBody}
+          unavailable={unavailable}
+          expire={expire}
+        />
+      )}
     </details>
   );
 }

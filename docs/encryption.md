@@ -52,6 +52,8 @@ Both people need encryption. The app shows a code for the other person’s key. 
 
 Encrypted comments retain the author’s account ID after the person leaves. The server resolves a name only while the two accounts share a space. A comment can still be read when its author’s name is unavailable.
 
+If a task moves while you’re writing a comment and the thread becomes unavailable, use **Select Comment Text** and copy your draft before closing the task. The draft stays in the open task on this device. The app won’t post it to the task’s new location.
+
 ## Back Up and Restore
 
 **Download Backup** and **Import Backup** in **Settings** work on your device. The server gets nothing of the file, and only sealed records of what you import. The archive is the same as that of [any other account](./deployment-container.md#account-exports), so it also restores into an account without encryption, and the other way round.

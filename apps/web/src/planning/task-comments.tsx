@@ -11,7 +11,31 @@ import { Pagination, pageSize } from "@web/planning/pagination";
 import { useEffect, useRef, useState } from "react";
 
 const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-type Result = Awaited<ReturnType<typeof listTaskComments>> | "failed" | "unavailable";
+type Result = Awaited<ReturnType<typeof listTaskComments>> | "failed";
+
+/** Only text typed by this account in the open task. Never load a comment from a lost thread. */
+export function UnpostedComment({ body }: { body: string }) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  return (
+    <div className="dialog-form">
+      <p role="alert">Couldn’t confirm the comment. Copy your text before closing this task.</p>
+      <label>
+        Unsaved comment
+        <textarea readOnly ref={field} rows={4} value={body} dir="auto" />
+      </label>
+      <button
+        className="control"
+        type="button"
+        onClick={() => {
+          field.current?.focus();
+          field.current?.select();
+        }}
+      >
+        Select Comment Text
+      </button>
+    </div>
+  );
+}
 
 export function TaskComments({
   owner,
@@ -19,11 +43,20 @@ export function TaskComments({
   project,
   task,
   canPost,
+  body,
+  setBody,
+  unavailable,
   expire,
-}: CommentScope & { owns: boolean; canPost: boolean; expire: () => void }) {
+}: CommentScope & {
+  owns: boolean;
+  canPost: boolean;
+  body: string;
+  setBody: (body: string) => void;
+  unavailable: () => void;
+  expire: () => void;
+}) {
   const [query, setQuery] = useState({ offset: 0 });
   const [result, setResult] = useState<Result>();
-  const [body, setBody] = useState("");
   const [confirm, setConfirm] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -46,8 +79,8 @@ export function TaskComments({
         (error: unknown) => {
           if (request.signal.aborted) return;
           if (sessionEnded(error)) expire();
-          else
-            setResult(error instanceof ApiError && error.status === 404 ? "unavailable" : "failed");
+          else if (error instanceof ApiError && error.status === 404) unavailable();
+          else setResult("failed");
         }
       );
     }
@@ -57,7 +90,7 @@ export function TaskComments({
       active?.abort();
       window.removeEventListener("focus", load);
     };
-  }, [expire, owner, project, query, task]);
+  }, [expire, owner, project, query, task, unavailable]);
 
   useEffect(() => () => pending.current?.abort(), []);
 
@@ -65,7 +98,7 @@ export function TaskComments({
     if (sessionEnded(error)) expire();
     else if (error instanceof ApiError && error.status === 404) {
       if (deleting) setQuery({ offset: 0 });
-      else setResult("unavailable");
+      else unavailable();
     } else {
       setMessage(
         deleting
@@ -132,11 +165,11 @@ export function TaskComments({
   }
 
   if (!result) return <p role="status">Loading comments…</p>;
-  if (result === "unavailable") return <p role="alert">Comments are unavailable.</p>;
   if (result === "failed") {
     return (
       <>
         <p role="alert">Couldn’t load comments.</p>
+        {body && <UnpostedComment body={body} />}
         <button
           type="button"
           className="control"
@@ -224,6 +257,7 @@ export function TaskComments({
           {message && <p role="alert">{message}</p>}
         </form>
       )}
+      {!canPost && body && <UnpostedComment body={body} />}
     </section>
   );
 }

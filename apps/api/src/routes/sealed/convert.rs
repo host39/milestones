@@ -219,6 +219,7 @@ async fn enable(
         admit(Some(&vault), Some(&content.kid)).map_err(crate::sealed::refused)?;
         changes.push(SealedChange {
             space: caller.user_id,
+            expected_seq: None,
             history: None,
             kind,
             id,

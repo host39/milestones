@@ -542,6 +542,10 @@ impl State {
         } else {
             self.read_records(api, &mut held, private).await
         };
+        if result.is_ok() {
+            // A page can include changes made after the space list was read.
+            held.info.seq = held.seq;
+        }
         if result.is_ok() && known.is_some() && known == kid(&held) {
             held.settled = known;
         }
@@ -942,16 +946,19 @@ impl State {
         let empty = serde_json::to_vec(&batch)?.len();
         let mut size = empty;
         for change in outgoing {
-            let Some(sealed) = self.seal(store, change)? else {
+            let Some(mut sealed) = self.seal(store, change)? else {
                 continue;
             };
             // Count the actual JSON, including IDs, tombstones and the commas between records.
-            let length = serde_json::to_vec(&sealed)?.len();
+            let mut length = serde_json::to_vec(&sealed)?.len();
             if upload == Upload::Maintenance
                 && !batch.changes.is_empty()
                 && (batch.changes.len() == MAX_CHANGES || size + 1 + length > MAX_UPLOAD)
             {
                 self.send(api, batch, "changes").await?;
+                // Refresh the position and byte count after the preceding batch.
+                sealed.expected_seq = self.expected_position(change);
+                length = serde_json::to_vec(&sealed)?.len();
                 batch = SaveSealedRequest {
                     changes: Vec::new(),
                 };
@@ -1198,6 +1205,12 @@ impl State {
         Ok(outgoing)
     }
 
+    fn expected_position(&self, change: &Outgoing) -> Option<i64> {
+        let held = self.spaces.get(&change.space)?;
+        let kind = change.key.0.parse::<RecordKind>().ok()?;
+        (held.is_shared() && kind.requires_position(!change.keep)).then_some(held.info.seq)
+    }
+
     fn seal(&self, store: &Store, change: &Outgoing) -> Result<Option<SealedChangeDto>, Fault> {
         let Some(held) = self.spaces.get(&change.space) else {
             return Ok(None);
@@ -1229,6 +1242,7 @@ impl State {
         };
         Ok(Some(SealedChangeDto {
             space_id: change.space,
+            expected_seq: self.expected_position(change),
             history: held.info.history,
             kind: kind.to_owned(),
             id,
@@ -1267,6 +1281,9 @@ impl State {
                 continue;
             };
             if let Some(held) = self.spaces.get_mut(&change.space_id) {
+                // Account for earlier batches of this operation without advancing
+                // the read cursor past records missing from the local cache.
+                held.info.seq = held.info.seq.saturating_add(1);
                 held.records.insert(
                     (kind.as_str(), change.id),
                     Kept {
