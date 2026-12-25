@@ -21,4 +21,11 @@ Use this review when changing data access, account or device state, persistence,
 
 Use signed-in fixtures with distinct owners, editors, and viewers. Run only against disposable PostgreSQL databases and separately scoped browser storage. Include a second device for paired edits and a backup, a restored database for recovery, and a damaged sharing fixture for isolation where relevant. Check successful operations and inspect any records, grants, or files whose lifetime is part of the change.
 
+### Existing checks
+
+- Use `apps/api/tests/auth/backups/replace.rs` to check replacement rollback, file handling, and which memberships remain. Include the backup route used by the browser or device under review.
+- Use `apps/api/tests/auth/encrypted/lies.rs` for two-device conflicts and recovery after restoring an older database. Compare visible records, share state, and any files that need to be attached again.
+- Use `apps/web/tests/encrypted-cache.spec.ts` for two-tab IndexedDB behavior and `apps/web/tests/sharing.spec.ts` for unavailable shared data and unreadable comments. Compare the active editor state with the private workspace in the same run.
+- Use `apps/api/tests/auth/mcp.rs` for connection permissions and `apps/api/tests/auth/sharing.rs` for the shared planning API. Read the assertions and exercise the scope and role combinations affected by the change.
+
 Match guide and ADR statements to the implementation and the test evidence. Record any cases that still require a configured identity provider, an additional device, or an upstream API.
