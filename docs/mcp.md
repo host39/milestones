@@ -14,7 +14,7 @@ Use this for clients that support OAuth, such as hosted connectors. Milestones m
 
 1. Sign in to Milestones in the browser. If you signed in a while ago, sign out and in again, because connecting an app needs a recent sign-in.
 2. In the client, add `https://<milestones-host>/mcp`. Leave the client ID and secret empty.
-3. The client opens a Milestones page that names the app and where the access goes. Choose whether it may change items, then allow it. This also turns MCP on for the account.
+3. The client opens a Milestones page that names the app, the signed-in account, and the callback address. Check that they match the connection you started. Choose whether the app may change items, then allow it. This also turns MCP on for that account.
 
 ```sh
 claude mcp add --transport http milestones https://<milestones-host>/mcp

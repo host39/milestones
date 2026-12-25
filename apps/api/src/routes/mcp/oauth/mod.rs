@@ -197,6 +197,9 @@ impl AuthorizeRequest {
         self.code_challenge
             .as_deref()
             .filter(|challenge| challenge.len() == 43)
+            .filter(|challenge| {
+                rsauth::base64url::decode(challenge).is_some_and(|bytes| bytes.len() == 32)
+            })
             .filter(|_| self.code_challenge_method.as_deref() == Some("S256"))
             .ok_or(Refusal("invalid_request", "Use PKCE with S256."))
     }
@@ -221,14 +224,15 @@ fn names_mcp(origin: &str, resource: &str) -> bool {
     resource == origin || resource.strip_prefix(origin) == Some("/mcp")
 }
 
-fn unknown_client() -> Response {
+fn unknown_client(destination: Option<&str>) -> Response {
     problem(
         StatusCode::BAD_REQUEST,
         "The app sent an unknown client or redirect address. Remove the connection in the app and add it again.",
+        destination,
     )
 }
 
-fn refused(error: &AuthError) -> Response {
+fn refused(error: &AuthError, destination: &Url) -> Response {
     let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let message = match error {
         AuthError::Unauthorized => {
@@ -242,7 +246,7 @@ fn refused(error: &AuthError) -> Response {
     if status.is_server_error() {
         tracing::error!(error = ?error, "api.mcp.oauth.failed");
     }
-    problem(status, &message)
+    problem(status, &message, Some(destination.as_str()))
 }
 
 async fn settings(state: &AppState, owner: Uuid) -> Result<McpSettings, Response> {
@@ -251,6 +255,7 @@ async fn settings(state: &AppState, owner: Uuid) -> Result<McpSettings, Response
         problem(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Milestones could not finish this. Try again later.",
+            None,
         )
     })
 }
@@ -263,22 +268,28 @@ async fn ask(
     query: Result<Query<AuthorizeRequest>, QueryRejection>,
 ) -> Response {
     let Ok(Query(request)) = query else {
-        return unknown_client();
+        return unknown_client(None);
     };
     let Some((client, redirect)) = request.client() else {
-        return unknown_client();
+        return unknown_client(Some(&request.redirect_uri));
     };
     let origin = connections.origin();
-    if let Err(Refusal(code, message)) = request.challenge(origin) {
-        let answer = [("error", code), ("error_description", message)];
-        return request.redirect(origin, redirect, &answer);
+    if let Err(Refusal(_, message)) = request.challenge(origin) {
+        return problem(StatusCode::BAD_REQUEST, message, Some(redirect.as_str()));
     }
     let session = match connections.session(&headers).await {
         Ok(session) => session,
-        Err(error) => return refused(&error),
+        Err(error) => return refused(&error, &redirect),
     };
     match settings(&state, session.user_id()).await {
-        Ok(settings) => consent(&request, &client, &redirect, session.username(), &settings),
+        Ok(settings) => consent(
+            &request,
+            &client,
+            &redirect,
+            session.username(),
+            session.user_id(),
+            &settings,
+        ),
         Err(response) => response,
     }
 }
@@ -287,6 +298,7 @@ async fn ask(
 struct Decision {
     #[serde(flatten)]
     request: AuthorizeRequest,
+    account: Uuid,
     decision: String,
     write: Option<String>,
 }
@@ -301,36 +313,53 @@ async fn decide(
         return problem(
             StatusCode::FORBIDDEN,
             "This form did not come from Milestones. Start again from the app.",
+            None,
         );
     }
     let Ok(Form(Decision {
         request,
+        account,
         decision,
         write,
     })) = form
     else {
-        return unknown_client();
+        return unknown_client(None);
     };
     let Some((client, redirect)) = request.client() else {
-        return unknown_client();
+        return unknown_client(Some(&request.redirect_uri));
     };
     let origin = connections.origin();
     let challenge = match request.challenge(origin) {
-        Ok(challenge) if decision == "allow" => challenge.to_owned(),
-        Ok(_) => return request.redirect(origin, redirect, &[("error", "access_denied")]),
-        Err(Refusal(code, message)) => {
-            let answer = [("error", code), ("error_description", message)];
-            return request.redirect(origin, redirect, &answer);
+        Ok(challenge) => challenge.to_owned(),
+        Err(Refusal(_, message)) => {
+            return problem(StatusCode::BAD_REQUEST, message, Some(redirect.as_str()));
         }
     };
     let session = match connections.session(&headers).await {
         Ok(session) => session,
-        Err(error) => return refused(&error),
+        Err(error) => return refused(&error, &redirect),
     };
+    if session.user_id() != account {
+        return problem(
+            StatusCode::PRECONDITION_FAILED,
+            "The signed-in account changed. Start again from the app.",
+            Some(redirect.as_str()),
+        );
+    }
+    if decision == "deny" {
+        return request.redirect(origin, redirect, &[("error", "access_denied")]);
+    }
+    if decision != "allow" {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "Choose Allow or Cancel before continuing.",
+            Some(redirect.as_str()),
+        );
+    }
     let name = format!("{} (MCP)", client.name);
     let connection = match connections.connect(&session, &name, write.is_some()).await {
         Ok(connection) => connection,
-        Err(error) => return refused(&error),
+        Err(error) => return refused(&error, &redirect),
     };
     if let Err(response) = turn_on(&state, &session).await {
         connections.disconnect(&connection).await;
@@ -345,7 +374,11 @@ async fn decide(
         Ok(code) => request.redirect(origin, redirect, &[("code", &code)]),
         Err(connection) => {
             connections.disconnect(&connection).await;
-            request.redirect(origin, redirect, &[("error", "temporarily_unavailable")])
+            problem(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Milestones could not finish this. Try again later.",
+                Some(redirect.as_str()),
+            )
         }
     }
 }
@@ -368,6 +401,7 @@ async fn turn_on(state: &AppState, session: &WebSession) -> Result<(), Response>
             problem(
                 StatusCode::CONFLICT,
                 "Your MCP settings name a project that no longer exists. Update them in Milestones, and then start again from the app.",
+                None,
             )
         })
 }

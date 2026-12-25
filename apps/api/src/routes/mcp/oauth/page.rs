@@ -11,6 +11,7 @@ use milestones_core::domains::mcp::McpSettings;
 use rsauth::base64url::encode;
 use sha2::{Digest, Sha256};
 use url::Url;
+use uuid::Uuid;
 
 use crate::routes::mcp::oauth::client::{Client, loopback};
 use crate::routes::mcp::oauth::{AuthorizeRequest, WRITE};
@@ -40,6 +41,7 @@ pub(super) fn consent(
     client: &Client,
     redirect: &Url,
     username: &str,
+    account: Uuid,
     settings: &McpSettings,
 ) -> Response {
     let hidden: String = request
@@ -51,14 +53,12 @@ pub(super) fn consent(
             format!("<input type=\"hidden\" name=\"{name}\" value=\"{value}\">")
         })
         .collect();
-    let destination = if loopback(redirect) {
-        "an app on this device".to_owned()
+    let local = if loopback(redirect) {
+        "an app on this device at "
     } else {
-        format!(
-            "<strong>{}</strong>",
-            escape(redirect.host_str().unwrap_or(""))
-        )
+        ""
     };
+    let destination = format!("{local}<strong>{}</strong>", escape(redirect.as_str()));
     let projects = match &settings.projects {
         None => "all your goals and projects".to_owned(),
         Some(projects) => format!("{} of your projects", projects.len()),
@@ -83,6 +83,7 @@ pub(super) fn consent(
          {first}<li>It stays connected for up to 30 days. You can revoke its access token \
          earlier.</li></ul>\
          <form method=\"post\" action=\"/oauth/authorize\">{hidden}\
+         <input type=\"hidden\" name=\"account\" value=\"{account}\">\
          <label><input type=\"checkbox\" name=\"write\" value=\"yes\"{checked}> Let it also \
          create and change items{deletion}</label>\
          <button name=\"decision\" value=\"allow\">Allow</button>\
@@ -93,12 +94,19 @@ pub(super) fn consent(
     page(StatusCode::OK, &body)
 }
 
-pub(super) fn problem(status: StatusCode, message: &str) -> Response {
+pub(super) fn problem(status: StatusCode, message: &str, destination: Option<&str>) -> Response {
     let message = escape(message);
+    let destination = destination.map_or_else(String::new, |value| {
+        let text: String = value.chars().take(512).collect();
+        format!(
+            "<p>Requested destination <strong>{}</strong></p>",
+            escape(&text)
+        )
+    });
     page(
         status,
         &format!(
-            "<h1>Cannot Connect</h1><p role=\"alert\">{message}</p>\
+            "<h1>Cannot Connect</h1><p role=\"alert\">{message}</p>{destination}\
              <p><a href=\"/\" target=\"_blank\" rel=\"noopener\">Open Milestones</a></p>"
         ),
     )
