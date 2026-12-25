@@ -544,9 +544,21 @@ async fn password_reauthentication_retires_only_the_replaced_browser_session() {
         read(&router, ME, Some(current_token)).await.status,
         StatusCode::OK
     );
+    let owner = replaced.body["data"]["user"]["id"].as_str().unwrap();
+    let stale = empty(
+        &router,
+        post("/web/api/auth/sessions/revoke-others")
+            .header(COOKIE, current_cookie)
+            .header(OWNER, "018d0000-0000-7000-8000-000000000001"),
+    )
+    .await;
+    assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(stale.body["code"], "ACCOUNT_CHANGED");
     let sessions = empty(
         &router,
-        request("GET", "/web/api/auth/sessions").header(COOKIE, current_cookie),
+        request("GET", "/web/api/auth/sessions")
+            .header(COOKIE, current_cookie)
+            .header(OWNER, owner),
     )
     .await;
     assert_eq!(sessions.status, StatusCode::OK, "{}", sessions.body);
@@ -563,12 +575,28 @@ async fn password_reauthentication_retires_only_the_replaced_browser_session() {
         &router,
         request("DELETE", &format!("/web/api/auth/sessions/{id}"))
             .header(COOKIE, current_cookie)
+            .header(OWNER, owner)
             .header(ORIGIN, SITE)
             .header(CSRF, "1"),
     )
     .await;
     assert_eq!(removed.status, StatusCode::NO_CONTENT, "{}", removed.body);
     unauthorized(&read(&router, ME, Some(other_token)).await);
+    assert_eq!(
+        read(&router, ME, Some(current_token)).await.status,
+        StatusCode::OK
+    );
+    let further = login(&router, PASSWORD).await;
+    let (_, further_token) = session(&further);
+    let bulk = empty(
+        &router,
+        post("/web/api/auth/sessions/revoke-others")
+            .header(COOKIE, current_cookie)
+            .header(OWNER, owner),
+    )
+    .await;
+    assert_eq!(bulk.status, StatusCode::NO_CONTENT, "{}", bulk.body);
+    unauthorized(&read(&router, ME, Some(further_token)).await);
     assert_eq!(
         read(&router, ME, Some(current_token)).await.status,
         StatusCode::OK

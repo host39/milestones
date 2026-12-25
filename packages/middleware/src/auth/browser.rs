@@ -61,7 +61,7 @@ impl BrowserAuth {
     }
 }
 
-async fn require_setup_owner(auth: &AuthService, headers: &HeaderMap) -> Result<(), HttpError> {
+async fn require_owner(auth: &AuthService, headers: &HeaderMap) -> Result<(), HttpError> {
     let token = headers
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -153,6 +153,7 @@ pub async fn browser_session(
 // token-issuing response to browser scripts by default.
 enum Endpoint {
     Forward,
+    Owner,
     Login,
     Register,
     Verify,
@@ -187,7 +188,7 @@ impl Endpoint {
             || (*method == Method::DELETE && session)
             || (*method == Method::POST && auth == "sessions/revoke-others")
         {
-            return Some(Self::Forward);
+            return Some(Self::Owner);
         }
         // Encrypted accounts. These answer with sealed or public keys, never with a session.
         if matches!(auth.split('/').next(), Some("vault" | "sharing")) {
@@ -225,7 +226,7 @@ async fn dispatch(auth: &BrowserAuth, mut request: Request, next: Next) -> Respo
     if forward_auth_path(path) && !auth.forward {
         return not_found().await;
     }
-    let setup = path == FORWARD_SETUP;
+    let check_owner = path == FORWARD_SETUP || matches!(endpoint, Endpoint::Owner);
     if request.headers().contains_key(AUTHORIZATION) {
         return HttpError::from(AuthError::Unauthorized).into_response();
     }
@@ -233,11 +234,16 @@ async fn dispatch(auth: &BrowserAuth, mut request: Request, next: Next) -> Respo
     let mut previous = None;
     let mut response = match forward_cookie(request.headers_mut()) {
         Ok(()) => {
-            if setup && let Err(error) = require_setup_owner(&auth.service, request.headers()).await
+            if check_owner && let Err(error) = require_owner(&auth.service, request.headers()).await
             {
                 return error.into_response();
             }
-            if post && !matches!(endpoint, Endpoint::Forward | Endpoint::Logout) {
+            if post
+                && !matches!(
+                    endpoint,
+                    Endpoint::Forward | Endpoint::Owner | Endpoint::Logout
+                )
+            {
                 previous = request.headers().get(AUTHORIZATION).cloned();
             }
             next.run(request).await
@@ -254,7 +260,7 @@ async fn dispatch(auth: &BrowserAuth, mut request: Request, next: Next) -> Respo
             response.headers_mut().insert(SET_COOKIE, cookie("", 0));
             response
         }
-        (Endpoint::Forward | Endpoint::Logout, _)
+        (Endpoint::Forward | Endpoint::Owner | Endpoint::Logout, _)
         | (Endpoint::Login, StatusCode::ACCEPTED)
         | (Endpoint::Confirm, StatusCode::NO_CONTENT)
         | (Endpoint::RegisterKey, StatusCode::CREATED) => response,
