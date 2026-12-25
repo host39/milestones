@@ -178,6 +178,94 @@ test("lists Android sessions and ends only the selected other devices", async ({
   await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
 });
 
+test("changes a phone password through the guarded native bridge", async ({ page }) => {
+  await ready;
+  const current = "a local fixture current password";
+  const replacement = "a local fixture replacement password";
+  const serverSetup = server.createSetup();
+  const registration = (userIdentifier: string, registrationRequest: string) =>
+    server.createRegistrationResponse({ serverSetup, userIdentifier, registrationRequest });
+  const initial = client.startRegistration({ password: current });
+  const stored = client.finishRegistration({
+    password: current,
+    clientRegistrationState: initial.clientRegistrationState,
+    ...registration("initial", initial.registrationRequest),
+  }).registrationRecord;
+  let stepUp = true;
+  let pending: string;
+  let changed = 0;
+  await bridge(page, (name, args) => {
+    switch (name) {
+      case "plugin:reader|restore":
+        return account;
+      case "plugin:reader|projects":
+        return { items: [], total: 0 };
+      case "plugin:reader|password_start": {
+        expect(args).toEqual({
+          origin,
+          owner,
+          credentialRequest: expect.any(String),
+          registrationRequest: expect.any(String),
+        });
+        if (stepUp) {
+          stepUp = false;
+          return { code: "STEP_UP_REQUIRED" };
+        }
+        const login = server.startLogin({
+          serverSetup,
+          registrationRecord: stored,
+          startLoginRequest: args.credentialRequest,
+          userIdentifier: "initial",
+        });
+        pending = login.serverLoginState;
+        return {
+          ...registration("replacement", args.registrationRequest),
+          credentialResponse: login.loginResponse,
+          change: owner,
+          expiresAt: "2030-01-01T00:00:00Z",
+        };
+      }
+      case "plugin:reader|password_finish":
+        expect(args).toEqual({
+          origin,
+          owner,
+          change: owner,
+          credentialFinalization: expect.any(String),
+          registrationRecord: expect.any(String),
+        });
+        expect(
+          server.finishLogin({
+            serverLoginState: pending,
+            finishLoginRequest: args.credentialFinalization,
+          }).sessionKey
+        ).toBeTruthy();
+        expect(args.registrationRecord).not.toBe(stored);
+        changed += 1;
+        return {};
+      default:
+        throw new Error(name);
+    }
+  });
+
+  await page.goto("/");
+  await accountMenu(page).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Change Password", exact: true }).click();
+  const form = page.getByRole("dialog", { name: "Change Password" });
+  async function submit() {
+    await form.getByLabel("Current Password").fill(current);
+    await form.getByLabel("New Password", { exact: true }).fill(replacement);
+    await form.getByLabel("Confirm New Password").fill(replacement);
+    await form.getByRole("button", { name: "Change Password", exact: true }).click();
+  }
+  await submit();
+  await expect(form.getByRole("alert")).toContainText("with your second factor");
+  expect(changed).toBe(0);
+  await submit();
+  await expect(form.getByRole("status")).toContainText("Password changed.");
+  expect(changed).toBe(1);
+});
+
 const savedTable = {
   id: "01994860-38b2-7123-8316-78234be12236",
   projectId: project.id,

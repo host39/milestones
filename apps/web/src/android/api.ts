@@ -52,7 +52,7 @@ import {
 } from "@web/assistant/api";
 import { AuthError } from "@web/auth/api";
 import { messages } from "@web/auth/messages";
-import { openWorker } from "@web/auth/password";
+import { openWorker, type PasswordTransport } from "@web/auth/password";
 import type { KeyAccess } from "@web/encryption/people";
 import { explanationOf, type TypedKind } from "@web/encryption/ways";
 import { collect } from "@web/planning/data";
@@ -66,6 +66,8 @@ type Command =
   | "oidc_sign_in"
   | "sessions"
   | "end_sessions"
+  | "password_start"
+  | "password_finish"
   | "goals"
   | "planning_progress"
   | "open_tasks"
@@ -284,6 +286,20 @@ export async function endSessions(
     owner,
     ...(id === undefined ? {} : { id }),
   });
+}
+
+export function passwordTransport({
+  origin,
+  owner,
+}: Pick<Account, "origin" | "owner">): PasswordTransport {
+  return {
+    async start(body) {
+      return { data: await invoke("plugin:reader|password_start", { origin, owner, ...body }) };
+    },
+    async finish(body) {
+      await invoke("plugin:reader|password_finish", { origin, owner, ...body });
+    },
+  };
 }
 
 export async function signInOidc(origin: string) {

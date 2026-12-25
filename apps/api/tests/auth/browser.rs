@@ -122,6 +122,15 @@ fn password_finish(start: &Reply, current: &str, password: &str) -> Value {
     })
 }
 
+const DEVICE_START: &str = "/api/v1/account/password/start";
+const DEVICE_FINISH: &str = "/api/v1/account/password/finish";
+
+fn device_password(path: &str, token: &str, owner: &str) -> Builder {
+    request("POST", path)
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .header(OWNER, owner)
+}
+
 #[tokio::test]
 async fn browser_password_requires_origin_session_and_one_matching_owner() {
     let (router, setup, _) = browser(false).await;
@@ -141,6 +150,19 @@ async fn browser_password_requires_origin_session_and_one_matching_owner() {
             assert_eq!(response.status, StatusCode::PRECONDITION_FAILED);
             assert_eq!(response.body["code"], "ACCOUNT_CHANGED");
         }
+    }
+}
+
+#[tokio::test]
+async fn device_password_requires_a_bearer_and_the_selected_owner() {
+    let (router, setup, _) = browser(false).await;
+    let signup = register(&router, &setup).await;
+    let (_, token) = session(&signup);
+    for path in [DEVICE_START, DEVICE_FINISH] {
+        unauthorized(&empty(&router, request("POST", path)).await);
+        let reply = empty(&router, device_password(path, token, "another account")).await;
+        assert_eq!(reply.status, StatusCode::PRECONDITION_FAILED);
+        assert_eq!(reply.body["code"], "ACCOUNT_CHANGED");
     }
 }
 
@@ -200,7 +222,7 @@ async fn browser_password_defers_to_rsauth_mfa(pool: DbPool) {
     migrate::prepare(&pool, true).await.expect("migrate");
     let (router, setup, _) = browser_on(pool, true).await;
     let signup = register(&router, &setup).await;
-    let (cookie, _) = session(&signup);
+    let (cookie, token) = session(&signup);
     let owner = signup.body["data"]["user"]["id"].as_str().expect("id");
     let denied = submit(
         &router,
@@ -212,11 +234,29 @@ async fn browser_password_defers_to_rsauth_mfa(pool: DbPool) {
     .await;
     assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
     assert_eq!(denied.body["code"], "MFA_ENROLLMENT_REQUIRED");
+    let native = submit(
+        &router,
+        device_password(DEVICE_START, token, owner),
+        password_start(),
+    )
+    .await;
+    assert_eq!(native.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(native.body["code"], "MFA_ENROLLMENT_REQUIRED");
 }
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn browser_password_and_vault_creation_share_the_account_lock(pool: DbPool) {
+    password_and_vault_creation_share_the_account_lock(pool, false).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn device_password_and_vault_creation_share_the_account_lock(pool: DbPool) {
+    password_and_vault_creation_share_the_account_lock(pool, true).await;
+}
+
+async fn password_and_vault_creation_share_the_account_lock(pool: DbPool, device: bool) {
     migrate::prepare(&pool, true).await.expect("migrate");
     let fakes = Fakes::new();
     let setup = RandomTokens.issue().0;
@@ -230,7 +270,18 @@ async fn browser_password_and_vault_creation_share_the_account_lock(pool: DbPool
     let signup = register(&router, setup.expose()).await;
     let (cookie, token) = session(&signup);
     let owner = signup.body["data"]["user"]["id"].as_str().expect("id");
-    let password = |path| post(path).header(COOKIE, cookie).header(OWNER, owner);
+    let password = |path| {
+        if device {
+            let path = if path == PASSWORD_START {
+                DEVICE_START
+            } else {
+                DEVICE_FINISH
+            };
+            device_password(path, token, owner)
+        } else {
+            post(path).header(COOKIE, cookie).header(OWNER, owner)
+        }
+    };
     let start = submit(&router, password(PASSWORD_START), password_start()).await;
     assert_eq!(start.status, StatusCode::OK, "{}", start.body);
     let other = login(&router, PASSWORD).await;

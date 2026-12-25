@@ -191,7 +191,35 @@ async function rotateRecord(ask: Ask, rekey: string) {
   }
 }
 
-export async function changePassword(owner: string, current: string, password: string) {
+type PasswordStart = ReturnType<typeof opaquePasswordStartRequestSchema.parse>;
+type PasswordFinish = ReturnType<typeof opaquePasswordFinishRequestSchema.parse>;
+
+export type PasswordTransport = {
+  start(body: PasswordStart): Promise<unknown>;
+  finish(body: PasswordFinish): Promise<void>;
+};
+
+function browserPassword(owner: string): PasswordTransport {
+  return {
+    async start(body) {
+      const response = await serverFetch(authRoutes.opaquePasswordStart, { owner, body });
+      if (!response.ok) throw await readError(response);
+      return response.json();
+    },
+    async finish(body) {
+      const response = await serverFetch(authRoutes.opaquePasswordFinish, { owner, body });
+      if (!response.ok) throw await readError(response);
+      if (response.status !== 204) throw new Error("Unexpected password change response");
+    },
+  };
+}
+
+export async function changePassword(
+  owner: string,
+  current: string,
+  password: string,
+  transport = browserPassword(owner)
+) {
   const old = openWorker();
   const replacement = openWorker();
   try {
@@ -199,27 +227,22 @@ export async function changePassword(owner: string, current: string, password: s
       old.ask({ kind: "login", password: current }),
       replacement.ask({ kind: "register", password }),
     ]);
-    const start = await serverFetch(authRoutes.opaquePasswordStart, {
-      owner,
-      body: opaquePasswordStartRequestSchema.parse({ credentialRequest, registrationRequest }),
-    });
-    if (!start.ok) throw await readError(start);
+    const start = await transport.start(
+      opaquePasswordStartRequestSchema.parse({ credentialRequest, registrationRequest })
+    );
     const { change, credentialResponse, registrationResponse } =
-      opaquePasswordStartBodySchema.parse(await start.json()).data;
+      opaquePasswordStartBodySchema.parse(start).data;
     const [credentialFinalization, registrationRecord] = await Promise.all([
       old.ask({ kind: "finish", response: credentialResponse }),
       replacement.ask({ kind: "finish", response: registrationResponse }),
     ]);
-    const finish = await serverFetch(authRoutes.opaquePasswordFinish, {
-      owner,
-      body: opaquePasswordFinishRequestSchema.parse({
+    await transport.finish(
+      opaquePasswordFinishRequestSchema.parse({
         change,
         credentialFinalization,
         registrationRecord,
-      }),
-    });
-    if (!finish.ok) throw await readError(finish);
-    if (finish.status !== 204) throw new Error("Unexpected password change response");
+      })
+    );
     discardExportKey();
   } finally {
     old.close();

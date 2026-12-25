@@ -97,6 +97,31 @@ public final class ReaderTest {
         status = 200;
     }
 
+    private static void passwordRequests(Server server, Session session) throws Exception {
+        String path = ORIGIN + "/api/v1/account/password";
+        Session locked = session.with(Server.LOCKED);
+        rejects(() -> server.request(Server.Route.PASSWORD_START, null, "{}", null, 0));
+        assert server.request(Server.Route.PASSWORD_START, locked, "{}", null, 0).equals("{}");
+        assert connection.getURL().toString().equals(path + "/start");
+        assert connection.getRequestMethod().equals("POST");
+        assert connection.getRequestProperty("Authorization").equals("Bearer " + TOKEN);
+        assert connection.getRequestProperty("X-Milestones-Owner").equals(OWNER);
+        status = 401;
+        body = "{\"code\":\"STEP_UP_REQUIRED\"}";
+        try {
+            server.request(Server.Route.PASSWORD_START, locked, "{}", null, 0);
+            throw new AssertionError("MFA was bypassed");
+        } catch (Server.Failure expected) {
+            assert expected.code.equals("STEP_UP_REQUIRED");
+        }
+        status = 204;
+        body = "{}";
+        assert server.request(Server.Route.PASSWORD_FINISH, locked, "{}", null, 0).isEmpty();
+        assert connection.getURL().toString().equals(path + "/finish");
+        assert connection.getRequestProperty("X-Milestones-Owner").equals(OWNER);
+        status = 200;
+    }
+
     private static void taskRequests(Server server, Session session, String project) throws Exception {
         String task = UUID.randomUUID().toString();
         String path = ORIGIN + "/api/v1/projects/" + project + "/tasks/" + task;
@@ -952,6 +977,7 @@ public final class ReaderTest {
             assert !connection.getURL().toString().contains(TOKEN);
         }
         sessionRequests(server, session);
+        passwordRequests(server, session);
         taskRequests(server, session, id);
         planning(server, session, id);
         createEntries(server, session);

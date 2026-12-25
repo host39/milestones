@@ -220,8 +220,10 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
                 browser_session,
             ))
     });
+    let device_passwords = account::device_passwords(router.clone());
     let mut app = logged(
         router
+            .merge(device_passwords)
             .fallback(not_found)
             .layer(from_fn(browser_only_forward)),
     )

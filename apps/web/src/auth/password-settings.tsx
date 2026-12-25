@@ -1,7 +1,7 @@
 import { newPasswordSchema } from "@rsauth/contracts";
 import { ApiError } from "@web/api/errors";
 import { AuthError } from "@web/auth/api";
-import { changePassword } from "@web/auth/password";
+import { changePassword, type PasswordTransport } from "@web/auth/password";
 import { Modal } from "@web/workspace/controls";
 import { type FormEvent, useState } from "react";
 
@@ -28,10 +28,14 @@ function explain(error: unknown) {
 export function PasswordSettings({
   owner,
   username,
+  transport,
+  explainFailure,
   close,
 }: {
   owner: string;
   username: string;
+  transport?: PasswordTransport;
+  explainFailure?: (error: unknown) => string | undefined;
   close: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -57,10 +61,10 @@ export function PasswordSettings({
     setError("");
     setBusy(true);
     try {
-      await changePassword(owner, current, chosen.data);
+      await changePassword(owner, current, chosen.data, transport);
       setChanged(true);
     } catch (failure) {
-      setError(explain(failure));
+      setError(explainFailure?.(failure) ?? explain(failure));
     } finally {
       setBusy(false);
     }
