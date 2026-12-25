@@ -1334,7 +1334,7 @@ async fn a_device_replaces_only_what_the_person_saw(pool: DbPool) -> Result<(), 
         "ENTITY_NOT_FOUND"
     );
 
-    // Others would lose what is shared with them.
+    // Replacement ends outgoing access and restores the contents privately.
     let them = source;
     let goal = expected["goals"][0]["id"].as_str().expect("ID").to_owned();
     let their = them.key_of(me(&admin).id).await.expect("key").expect("key");
@@ -1359,7 +1359,11 @@ async fn a_device_replaces_only_what_the_person_saw(pool: DbPool) -> Result<(), 
         invite,
     )
     .await;
-    assert_eq!(code(replace(token().await).await), "SHARING_ACTIVE");
+    replace(token().await)
+        .await
+        .expect("replaced with outgoing invitation");
+    them.sync().await.expect("invitation removed");
+    assert_eq!(read(&them, "/api/v1/invitations").await["total"], 0);
     Ok(())
 }
 

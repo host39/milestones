@@ -2,9 +2,9 @@
 
 use async_trait::async_trait;
 use milestones_core::domains::sealed::{
-    BackupTransfer, ObservedAccount, Sealed, SealedChange, SealedFile, SealedRecord,
-    SealedRepository, Space, SpaceInvitation, SpaceMember, SpaceScope, backup_conflict,
-    history_changed,
+    BackupReplacement, BackupTransfer, ObservedAccount, Sealed, SealedChange, SealedFile,
+    SealedRecord, SealedRepository, Space, SpaceInvitation, SpaceMember, SpaceScope,
+    backup_conflict, history_changed,
 };
 use milestones_core::domains::sharing::limit::MAX_PENDING;
 use milestones_core::{DomainError, DomainResult, NewMember, Role};
@@ -18,6 +18,7 @@ use crate::repositories::sharing::reserve_invitation;
 
 mod cleanup;
 mod quota;
+mod replacement;
 
 pub use cleanup::PgVaultCleanup;
 
@@ -533,6 +534,19 @@ impl PgSealedRepository {
 
 #[async_trait]
 impl SealedRepository for PgSealedRepository {
+    async fn backup_position(&self, account: Uuid) -> DomainResult<BackupReplacement> {
+        replacement::position(&self.pool, account).await
+    }
+
+    async fn replace_backup(
+        &self,
+        account: Uuid,
+        replacement: &BackupReplacement,
+        changes: &[SealedChange],
+    ) -> DomainResult<()> {
+        self.replace_snapshot(account, replacement, changes).await
+    }
+
     async fn backup_collisions(&self, account: Uuid, ids: &[Uuid]) -> DomainResult<Vec<Uuid>> {
         sqlx::query_scalar(BACKUP_COLLISIONS)
             .bind(account)
