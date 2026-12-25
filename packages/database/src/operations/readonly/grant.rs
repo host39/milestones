@@ -80,8 +80,10 @@ fn statements(
     ];
     statements.extend(table_grants);
     statements.extend([
-        format!("GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO {role};"),
-        format!("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON SEQUENCES TO {role};"),
+        format!("REVOKE SELECT ON ALL SEQUENCES IN SCHEMA public FROM {role};"),
+        format!(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE SELECT ON SEQUENCES FROM {role};"
+        ),
         format!("ALTER ROLE {role} SET default_transaction_read_only = on;"),
         format!("ALTER ROLE {role} SET statement_timeout = '{STATEMENT_TIMEOUT}';"),
         "REVOKE ALL ON FUNCTION pg_catalog.pg_sleep(double precision) FROM PUBLIC;".to_owned(),
