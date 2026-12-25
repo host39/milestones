@@ -17,6 +17,8 @@ The API exposes these routes when it was built with the `docs` feature and `ENVI
 
 Under `/api/v1`, an RSAuth bearer session scopes requests to the account. Nested routes also check the project and immediate parent. Responses use `Cache-Control: private, no-store`.
 
+Filters accept up to 2,048 characters, 32 terms and 16 alternatives per term, with at most 64 values across the entire filter. The API queues planning reads above three per account or ten overall. List and saved-view queries have a 25-second budget. Aggregates retain their five-second budget.
+
 - `/goals` and `/projects` provide CRUD. Use `/goals/{goalId}/project-counts` for the three project status counts and `/projects/{projectId}/progress` or `/projects/{projectId}/weighted-progress` for project progress. `GET /planning/progress` lists the task counts and overdue open tasks of every active project in pages.
 - `GET /goals` accepts `filter=goal:"Launch Plan"` for exact, case-sensitive titles.
 - `GET /projects` applies the saved-view filter syntax to the results selected by `goalId`, `goalIds`, `unassigned` and `archived`. Use `goal:"Launch Plan"`, `has:goal` or `no:goal` for goal links. Use `is:open` for Open and In Progress or `is:done` for Completed. The `status:todo,inprogress,done` values correspond to Open, In Progress and Completed. The `start` and `due` fields accept dates such as `start:>=2028-01-01`, relative dates such as `due:<=@today+7d` using the UTC calendar day, and presence checks such as `has:start` and `no:due`. Project `due` refers to its end date.

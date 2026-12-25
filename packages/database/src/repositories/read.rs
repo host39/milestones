@@ -4,12 +4,15 @@ use std::time::Duration;
 
 use milestones_core::{DomainError, DomainResult};
 use sqlx::postgres::PgDatabaseError;
-use sqlx::{Connection, Postgres, Transaction, pool::PoolConnection};
+use sqlx::{Connection, PgPool, Postgres, Transaction, pool::PoolConnection};
 use tokio::time::{Instant, timeout_at};
+use uuid::Uuid;
 
-use crate::repositories::views::ordering::read_error;
+fn read_error(error: sqlx::Error) -> DomainError {
+    DomainError::internal("database.planning.read.failed", error)
+}
 
-pub(super) const BUDGET: Duration = Duration::from_secs(5);
+pub(crate) const BUDGET: Duration = Duration::from_secs(5);
 
 fn timeout() -> DomainError {
     DomainError::business_rule(
@@ -18,8 +21,16 @@ fn timeout() -> DomainError {
     )
 }
 
-pub(super) async fn run<T>(
+pub(crate) async fn run<T>(
     until: Instant,
+    read: impl Future<Output = DomainResult<T>>,
+) -> DomainResult<T> {
+    bounded(until, timeout, read).await
+}
+
+async fn bounded<T>(
+    until: Instant,
+    timeout: fn() -> DomainError,
     read: impl Future<Output = DomainResult<T>>,
 ) -> DomainResult<T> {
     let result = timeout_at(until, read).await.map_err(|_| timeout())?;
@@ -44,21 +55,48 @@ pub(super) async fn run<T>(
     result
 }
 
+/// Cap the entire planning snapshot, not each query independently. Imports, exports and
+/// encryption conversion use their own transactions and do not inherit this limit.
+pub(crate) async fn snapshot<T>(
+    pool: &PgPool,
+    work: impl AsyncFnOnce(Transaction<'_, Postgres>) -> DomainResult<T>,
+) -> DomainResult<T> {
+    let until = Instant::now() + Duration::from_secs(25);
+    bounded(
+        until,
+        || DomainError::business_rule("The request took too long", "REQUEST_TIMEOUT"),
+        async {
+            let mut read = Read::new(pool, pool.acquire().await.map_err(read_error)?);
+            let tx = read.begin(until).await?;
+            let result = work(tx).await;
+            read.reset();
+            result
+        },
+    )
+    .await
+}
+
 /// Keep a canceled read's connection out of the pool while the server may still be busy.
-pub(super) struct Read {
+pub(crate) struct Read {
+    pool: PgPool,
+    marker: String,
+    pid: Option<i32>,
     connection: PoolConnection<Postgres>,
     clean: bool,
 }
 
 impl Read {
-    pub(super) fn new(connection: PoolConnection<Postgres>) -> Self {
+    pub(crate) fn new(pool: &PgPool, connection: PoolConnection<Postgres>) -> Self {
         Self {
+            pool: pool.clone(),
+            marker: format!("milestones-read-{}", Uuid::now_v7()),
+            pid: None,
             connection,
             clean: false,
         }
     }
 
-    pub(super) async fn begin(
+    pub(crate) async fn begin(
         &mut self,
         until: Instant,
     ) -> DomainResult<Transaction<'_, Postgres>> {
@@ -73,18 +111,22 @@ impl Read {
             .saturating_duration_since(Instant::now())
             .as_millis()
             .max(1);
-        sqlx::query(
-            "SELECT set_config('statement_timeout', LEAST(NULLIF(setting::int, 0), $1)::text, true)
+        self.pid = Some(
+            sqlx::query_scalar(
+                "SELECT pg_backend_pid(), set_config('application_name', $2, true),
+                    set_config('statement_timeout', LEAST(NULLIF(setting::int, 0), $1)::text, true)
                      FROM pg_catalog.pg_settings WHERE name = 'statement_timeout'",
-        )
-        .bind(ms as i32)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(read_error)?;
+            )
+            .bind(ms as i32)
+            .bind(&self.marker)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(read_error)?,
+        );
         Ok(tx)
     }
 
-    pub(super) fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         // Commit or rollback restores transaction-local settings.
         self.clean = true;
     }
@@ -92,9 +134,29 @@ impl Read {
 
 impl Drop for Read {
     fn drop(&mut self) {
-        if !self.clean {
-            self.connection.close_on_drop();
+        if self.clean {
+            return;
         }
+        self.connection.close_on_drop();
+        let (Some(pid), Ok(runtime)) = (self.pid, tokio::runtime::Handle::try_current()) else {
+            return;
+        };
+        // A dropped socket does not interrupt a sort or lock wait. A transaction-local
+        // marker prevents late cleanup from targeting another request after PID reuse.
+        let pool = self.pool.clone();
+        let marker = self.marker.clone();
+        runtime.spawn(async move {
+            let cancel = sqlx::query(
+                "SELECT pg_cancel_backend(pid) FROM pg_stat_activity
+                 WHERE pid=$1 AND application_name=$2 AND datname=current_database()
+                   AND usename=current_user AND state='active'",
+            )
+            .bind(pid)
+            .bind(marker)
+            .execute(&pool);
+            // The original statement_timeout remains the backstop during an outage.
+            let _ = tokio::time::timeout(Duration::from_secs(1), cancel).await;
+        });
     }
 }
 
@@ -119,7 +181,7 @@ mod tests {
         const LOCK: &str = "SELECT pg_advisory_xact_lock(731901)";
         let mut blocker = pool.begin().await?;
         sqlx::query(LOCK).execute(&mut *blocker).await?;
-        let mut read = Read::new(pool.acquire().await?);
+        let mut read = Read::new(&pool, pool.acquire().await?);
         let before: String = sqlx::query_scalar("SHOW statement_timeout")
             .fetch_one(&mut *read.connection)
             .await?;

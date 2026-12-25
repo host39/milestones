@@ -1,6 +1,5 @@
 //! Read only the grouping key and selected value. The stream has one row per
 //! matching task, including tasks without a value for the selected field.
-mod deadline;
 mod iterations;
 
 use std::collections::BTreeMap;
@@ -15,6 +14,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::repositories::PgViewRepository;
+use crate::repositories::read as deadline;
 use crate::repositories::views::ordering::{read_error, sql};
 use crate::repositories::views::sql::SOURCE_FIELD;
 use crate::repositories::work::{parse_priority, parse_status};
@@ -31,7 +31,8 @@ impl PgViewRepository {
     ) -> DomainResult<(i64, ViewAggregates)> {
         let until = Instant::now() + deadline::BUDGET;
         deadline::run(until, async {
-            let mut read = deadline::Read::new(self.pool.acquire().await.map_err(read_error)?);
+            let mut read =
+                deadline::Read::new(&self.pool, self.pool.acquire().await.map_err(read_error)?);
             let tx = read.begin(until).await?;
             let result =
                 Self::aggregate_snapshot(tx, owner, project, view, filter, field, group_by).await;
@@ -93,7 +94,7 @@ impl PgViewRepository {
         let mut groups = BTreeMap::<AggregateGroup, NumberSum>::new();
         let mut rows = query
             .build_query_as::<(Option<String>, Option<f64>)>()
-            .persistent(filter.clauses().is_empty())
+            .persistent(filter.is_empty())
             .fetch(&mut *tx);
         while let Some((key, value)) = rows.try_next().await.map_err(read_error)? {
             overall.add(value)?;

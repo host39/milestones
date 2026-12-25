@@ -99,6 +99,9 @@ pub fn status_code(error: &DomainError) -> StatusCode {
         DomainError::Forbidden { .. } => StatusCode::FORBIDDEN,
         DomainError::EntityNotFound { .. } => StatusCode::NOT_FOUND,
         DomainError::Validation { .. } | DomainError::Domain { .. } => StatusCode::BAD_REQUEST,
+        DomainError::BusinessRule { rule_code, .. } if rule_code == "REQUEST_TIMEOUT" => {
+            StatusCode::REQUEST_TIMEOUT
+        }
         DomainError::BusinessRule { rule_code, .. } if rule_code == "STALE_REVISION" => {
             StatusCode::PRECONDITION_FAILED
         }

@@ -6,6 +6,9 @@ use uuid::{Uuid, Variant, Version};
 use crate::{DomainError, DomainResult, FieldType, Priority, ProjectStatus, TaskStatus};
 
 const MAX_QUERY_CHARS: usize = 2048;
+const MAX_TERMS: usize = 32;
+const MAX_ALTERNATIVES: usize = 16;
+const MAX_VALUES: usize = 64;
 const MAX_RELATIVE_DAYS: u32 = 10_000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -267,7 +270,7 @@ impl TaskFilter {
     }
 }
 
-fn parse<P>(
+fn parse<P: PartialEq>(
     query: &str,
     today: Date,
     convert: impl Fn(TaskFilterPredicate) -> Option<P>,
@@ -286,24 +289,36 @@ fn parse<P>(
         chars,
         at: 0,
         today,
+        remaining_values: MAX_VALUES,
     };
     let mut clauses = Vec::new();
     parser.skip_space();
-    while parser.peek().is_some() {
+    for _ in 0..MAX_TERMS {
+        if parser.peek().is_none() {
+            return Ok(clauses);
+        }
         let start = parser.at;
         let clause = parser.clause()?;
-        let any = clause
-            .any
-            .into_iter()
-            .map(&convert)
-            .collect::<Option<_>>()
-            .ok_or_else(|| parser.error(unsupported, start))?;
-        clauses.push(FilterClause {
+        let mut any = Vec::new();
+        for predicate in clause.any {
+            let predicate = convert(predicate).ok_or_else(|| parser.error(unsupported, start))?;
+            if !any.contains(&predicate) {
+                any.push(predicate);
+            }
+        }
+        let clause = FilterClause {
             negated: clause.negated,
             any,
-        });
+        };
+        if !clauses.contains(&clause) {
+            clauses.push(clause);
+        }
     }
-    Ok(clauses)
+    if parser.peek().is_some() {
+        Err(parser.error("Use at most 32 filter terms.", parser.at))
+    } else {
+        Ok(clauses)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -369,7 +384,9 @@ impl Field {
                     | TaskFilterPredicate::Goal(TaskNameTest::Any(names)),
                 ) = predicates.last_mut()
                 {
-                    names.push(value);
+                    if !names.contains(&value) {
+                        names.push(value);
+                    }
                     return Ok(());
                 }
                 let names = TaskNameTest::Any(vec![value]);
@@ -464,6 +481,7 @@ struct Parser {
     chars: Vec<char>,
     at: usize,
     today: Date,
+    remaining_values: usize,
 }
 
 impl Parser {
@@ -512,9 +530,13 @@ impl Parser {
         self.at += 1;
 
         let mut any = Vec::new();
+        let mut alternatives = 0;
         loop {
             self.skip_space();
             let start = self.at;
+            self.remaining_values = self.remaining_values.checked_sub(1).ok_or_else(|| {
+                self.error("Use at most 64 values across the entire filter.", start)
+            })?;
             let value = self.value()?;
             field
                 .add(value, self.today, &mut any)
@@ -522,6 +544,10 @@ impl Parser {
             let end = self.at;
             self.skip_space();
             if self.consume(',') {
+                alternatives += 1;
+                if alternatives == MAX_ALTERNATIVES {
+                    return Err(self.error("Use at most 16 values in one filter term.", end));
+                }
                 continue;
             }
             if self.at == end && self.peek().is_some() {
@@ -808,6 +834,22 @@ mod tests {
         );
         assert!(TaskFilter::parse("iteration:current", today).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn limits_filter_terms_and_values_before_combining_duplicates() {
+        let today = date(2028, 2, 29);
+        let terms = |count| vec!["status:done"; count].join(" ");
+        let alternatives = |count| format!("iteration:{}", vec!["@next"; count].join(","));
+        let repeated = TaskFilter::parse(&terms(MAX_TERMS), today).unwrap();
+        assert_eq!(repeated.clauses().len(), 1);
+        let repeated = TaskFilter::parse(&alternatives(MAX_ALTERNATIVES), today).unwrap();
+        assert_eq!(repeated.clauses()[0].any.len(), 1);
+        assert!(TaskFilter::parse(&terms(MAX_TERMS + 1), today).is_err());
+        assert!(TaskFilter::parse(&alternatives(MAX_ALTERNATIVES + 1), today).is_err());
+        let groups = vec![alternatives(MAX_ALTERNATIVES); MAX_VALUES / MAX_ALTERNATIVES];
+        assert!(TaskFilter::parse(&groups.join(" "), today).is_ok());
+        assert!(TaskFilter::parse(&format!("{} status:done", groups.join(" ")), today).is_err());
     }
 
     #[test]

@@ -30,6 +30,7 @@ use crate::repositories::dependencies::DependencyCascade;
 use crate::repositories::labels::LabelCascade;
 use crate::repositories::notifications::Notice;
 use crate::repositories::owner::OwnerWrite;
+use crate::repositories::read::snapshot;
 use crate::repositories::record::{HeaderRow, stale, validate_create, validate_save};
 use crate::repositories::search::SearchWriter;
 use crate::repositories::work::row::{PlanningRow, ProjectProgress, Totals};
@@ -777,61 +778,60 @@ impl WorkRepository for PgWorkRepository {
     ) -> DomainResult<PaginatedResult<WorkHeader>> {
         let failed = |err| DomainError::internal("database.work.list.failed", err);
         // Parent visibility, field types and filtered totals must describe the same page.
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .await
-            .map_err(failed)?;
-        if !scope!(sqlx::query_scalar::<_, bool>(sql::PARENT), owner, parent)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(failed)?
-        {
-            return Err(missing(parent));
-        }
-        PgViewRepository::validate_filter_fields(&mut tx, owner, parent.project_id(), &filter)
-            .await?;
-        let cache = filter.clauses().is_empty();
-        let siblings = |select: &'static str| {
-            let mut query = QueryBuilder::<Postgres>::new(select);
-            query
-                .push(
-                    " FROM work_items w JOIN records r USING (owner_id, id, kind)
+        snapshot(&self.pool, async move |mut tx| {
+            if !scope!(sqlx::query_scalar::<_, bool>(sql::PARENT), owner, parent)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(failed)?
+            {
+                return Err(missing(parent));
+            }
+            let filter =
+                PgViewRepository::resolve_filter(&mut tx, owner, parent.project_id(), filter)
+                    .await?;
+            let cache = filter.is_empty();
+            let siblings = |select: &'static str| {
+                let mut query = QueryBuilder::<Postgres>::new(select);
+                query
+                    .push(
+                        " FROM work_items w JOIN records r USING (owner_id, id, kind)
                 WHERE r.deleted_at IS NULL AND w.owner_id = ",
-                )
-                .push_bind(owner)
-                .push(" AND w.project_id = ")
-                .push_bind(parent.project_id())
-                .push(" AND w.parent_id IS NOT DISTINCT FROM ")
-                .push_bind(parent.task_id());
-            PgViewRepository::apply_filter(&mut query, &filter);
-            query
-        };
-        let total = siblings("SELECT COUNT(*)")
-            .build_query_scalar::<i64>()
-            .persistent(cache)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(failed)?;
-        let rows = siblings(Self::PLANNING_COLUMNS)
-            .push(" ORDER BY w.sort_order, w.id LIMIT ")
-            .push_bind(i64::from(page.limit))
-            .push(" OFFSET ")
-            .push_bind(i64::from(page.offset))
-            .build_query_as::<WorkRow>()
-            .persistent(cache)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(failed)?;
-        tx.commit().await.map_err(failed)?;
-        Ok(PaginatedResult {
-            items: rows
-                .into_iter()
-                .map(WorkHeader::try_from)
-                .collect::<DomainResult<_>>()?,
-            total: u64::try_from(total)
-                .map_err(|err| DomainError::internal("database.work.count.invalid", err))?,
+                    )
+                    .push_bind(owner)
+                    .push(" AND w.project_id = ")
+                    .push_bind(parent.project_id())
+                    .push(" AND w.parent_id IS NOT DISTINCT FROM ")
+                    .push_bind(parent.task_id());
+                PgViewRepository::apply_filter(&mut query, &filter);
+                query
+            };
+            let total = siblings("SELECT COUNT(*)")
+                .build_query_scalar::<i64>()
+                .persistent(cache)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(failed)?;
+            let rows = siblings(Self::PLANNING_COLUMNS)
+                .push(" ORDER BY w.sort_order, w.id LIMIT ")
+                .push_bind(i64::from(page.limit))
+                .push(" OFFSET ")
+                .push_bind(i64::from(page.offset))
+                .build_query_as::<WorkRow>()
+                .persistent(cache)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(failed)?;
+            tx.commit().await.map_err(failed)?;
+            Ok(PaginatedResult {
+                items: rows
+                    .into_iter()
+                    .map(WorkHeader::try_from)
+                    .collect::<DomainResult<_>>()?,
+                total: u64::try_from(total)
+                    .map_err(|err| DomainError::internal("database.work.count.invalid", err))?,
+            })
         })
+        .await
     }
 
     async fn planning_tasks(
@@ -841,40 +841,38 @@ impl WorkRepository for PgWorkRepository {
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<(WorkParent, WorkHeader)>> {
         let error = |err| DomainError::internal("database.work.planning.failed", err);
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .await
-            .map_err(error)?;
-        let total: i64 = Self::planning_query("SELECT COUNT(*)", account, scope)
-            .build_query_scalar()
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(error)?;
-        let order = match scope {
-            PlanningScope::Open | PlanningScope::Assigned | PlanningScope::OwnOpen(_) => {
-                sql::OPEN_ORDER
-            }
-            PlanningScope::Selected { .. } => sql::PLANNING_ORDER,
-        };
-        let rows = Self::planning_query(Self::PLANNING_COLUMNS, account, scope)
-            .push(order)
-            .push_bind(i64::from(page.limit))
-            .push(" OFFSET ")
-            .push_bind(i64::from(page.offset))
-            .build_query_as::<PlanningRow>()
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(error)?;
-        tx.commit().await.map_err(error)?;
+        snapshot(&self.pool, async move |mut tx| {
+            let total: i64 = Self::planning_query("SELECT COUNT(*)", account, scope)
+                .build_query_scalar()
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(error)?;
+            let order = match scope {
+                PlanningScope::Open | PlanningScope::Assigned | PlanningScope::OwnOpen(_) => {
+                    sql::OPEN_ORDER
+                }
+                PlanningScope::Selected { .. } => sql::PLANNING_ORDER,
+            };
+            let rows = Self::planning_query(Self::PLANNING_COLUMNS, account, scope)
+                .push(order)
+                .push_bind(i64::from(page.limit))
+                .push(" OFFSET ")
+                .push_bind(i64::from(page.offset))
+                .build_query_as::<PlanningRow>()
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(error)?;
+            tx.commit().await.map_err(error)?;
 
-        let items = rows
-            .into_iter()
-            .map(PlanningRow::work)
-            .collect::<DomainResult<_>>()?;
-        let total = u64::try_from(total)
-            .map_err(|err| DomainError::internal("database.work.count.invalid", err))?;
-        Ok(PaginatedResult { items, total })
+            let items = rows
+                .into_iter()
+                .map(PlanningRow::work)
+                .collect::<DomainResult<_>>()?;
+            let total = u64::try_from(total)
+                .map_err(|err| DomainError::internal("database.work.count.invalid", err))?;
+            Ok(PaginatedResult { items, total })
+        })
+        .await
     }
 
     async fn progress(&self, owner: Uuid, parent: WorkParent) -> DomainResult<Progress> {

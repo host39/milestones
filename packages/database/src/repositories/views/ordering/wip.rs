@@ -5,6 +5,7 @@ use sqlx::{Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::PgViewRepository;
+use crate::repositories::read::snapshot;
 use crate::repositories::views::row::ViewRow;
 use crate::repositories::views::write_error;
 
@@ -69,60 +70,56 @@ impl PgViewRepository {
         view: Uuid,
         filter: ViewFilter,
     ) -> DomainResult<(i64, Vec<(WipLimit, u64)>)> {
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .await
-            .map_err(write_error)?;
-        let current: milestones_core::ProjectView = sqlx::query_as::<_, ViewRow>(Self::GET)
-            .bind(owner)
-            .bind(project)
-            .bind(view)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(write_error)?
-            .ok_or_else(|| DomainError::not_found("View", view.to_string()))?
-            .try_into()?;
-        current.require_board()?;
-        let filter = filter
-            .resolve(current.filter())
-            .map_err(|err| DomainError::internal("database.views.filter.invalid", err))?;
-        Self::validate_filter_fields(&mut tx, owner, project, &filter).await?;
-        let limits = Self::wip_limits(&mut tx, owner, project, view).await?;
-        let mut query = QueryBuilder::<Postgres>::new(MEMBERS);
-        query
-            .push_bind(current.board_column_field_id())
-            .push(CONFIGURED)
-            .push_bind(view)
-            .push(MATCH_LANE)
-            .push_bind(owner)
-            .push(" AND w.project_id=")
-            .push_bind(project);
-        Self::apply_filter(&mut query, &filter);
-        let rows = query
-            .push(" GROUP BY l.lane_kind,l.lane_id")
-            .build_query_as::<(String, Uuid, i64)>()
-            .persistent(filter.clauses().is_empty())
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(write_error)?;
-        tx.commit().await.map_err(write_error)?;
-        let counts: BTreeMap<_, _> = rows
-            .into_iter()
-            .map(|(kind, id, count)| ((kind, id), count))
-            .collect();
-        let columns = limits
-            .into_iter()
-            .map(|limit| {
-                let (kind, id) = limit.lane.key();
-                let count = counts
-                    .get(&(kind.to_owned(), id))
-                    .copied()
-                    .unwrap_or_default();
-                Ok((limit, u64::try_from(count).map_err(|_| invalid("count"))?))
-            })
-            .collect::<DomainResult<Vec<_>>>()?;
-        Ok((current.record().revision(), columns))
+        snapshot(&self.pool, async move |mut tx| {
+            let current: milestones_core::ProjectView = sqlx::query_as::<_, ViewRow>(Self::GET)
+                .bind(owner)
+                .bind(project)
+                .bind(view)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(write_error)?
+                .ok_or_else(|| DomainError::not_found("View", view.to_string()))?
+                .try_into()?;
+            current.require_board()?;
+            let filter = filter.resolve(current.filter())?;
+            let filter = Self::resolve_filter(&mut tx, owner, project, filter).await?;
+            let limits = Self::wip_limits(&mut tx, owner, project, view).await?;
+            let mut query = QueryBuilder::<Postgres>::new(MEMBERS);
+            query
+                .push_bind(current.board_column_field_id())
+                .push(CONFIGURED)
+                .push_bind(view)
+                .push(MATCH_LANE)
+                .push_bind(owner)
+                .push(" AND w.project_id=")
+                .push_bind(project);
+            Self::apply_filter(&mut query, &filter);
+            let rows = query
+                .push(" GROUP BY l.lane_kind,l.lane_id")
+                .build_query_as::<(String, Uuid, i64)>()
+                .persistent(filter.is_empty())
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(write_error)?;
+            tx.commit().await.map_err(write_error)?;
+            let counts: BTreeMap<_, _> = rows
+                .into_iter()
+                .map(|(kind, id, count)| ((kind, id), count))
+                .collect();
+            let columns = limits
+                .into_iter()
+                .map(|limit| {
+                    let (kind, id) = limit.lane.key();
+                    let count = counts
+                        .get(&(kind.to_owned(), id))
+                        .copied()
+                        .unwrap_or_default();
+                    Ok((limit, u64::try_from(count).map_err(|_| invalid("count"))?))
+                })
+                .collect::<DomainResult<Vec<_>>>()?;
+            Ok((current.record().revision(), columns))
+        })
+        .await
     }
 
     async fn validate_wip_lane(

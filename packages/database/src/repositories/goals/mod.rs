@@ -17,6 +17,7 @@ use crate::repositories::attachments::AttachmentCascade;
 use crate::repositories::filter::{clauses, names};
 use crate::repositories::goals::row::GoalRow;
 use crate::repositories::owner::OwnerWrite;
+use crate::repositories::read::snapshot;
 use crate::repositories::record::{color, stale, validate_create, validate_save};
 use crate::repositories::search::SearchWriter;
 use crate::repositories::sharing::end_sharing;
@@ -177,34 +178,32 @@ impl GoalRepository for PgGoalRepository {
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<Goal>> {
         let failed = |err| DomainError::internal("database.goals.list.failed", err);
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .await
-            .map_err(failed)?;
-        let total: i64 = list_query("SELECT COUNT(*)", owner, filter)
-            .build_query_scalar()
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(failed)?;
-        let rows = list_query(columns!(), owner, filter)
-            .push(" ORDER BY g.sort_order, g.id LIMIT ")
-            .push_bind(i64::from(page.limit))
-            .push(" OFFSET ")
-            .push_bind(i64::from(page.offset))
-            .build_query_as::<GoalRow>()
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(failed)?;
-        tx.commit().await.map_err(failed)?;
-        Ok(PaginatedResult {
-            items: rows
-                .into_iter()
-                .map(Goal::try_from)
-                .collect::<DomainResult<_>>()?,
-            total: u64::try_from(total)
-                .map_err(|err| DomainError::internal("database.goals.count.invalid", err))?,
+        snapshot(&self.pool, async move |mut tx| {
+            let total: i64 = list_query("SELECT COUNT(*)", owner, filter)
+                .build_query_scalar()
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(failed)?;
+            let rows = list_query(columns!(), owner, filter)
+                .push(" ORDER BY g.sort_order, g.id LIMIT ")
+                .push_bind(i64::from(page.limit))
+                .push(" OFFSET ")
+                .push_bind(i64::from(page.offset))
+                .build_query_as::<GoalRow>()
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(failed)?;
+            tx.commit().await.map_err(failed)?;
+            Ok(PaginatedResult {
+                items: rows
+                    .into_iter()
+                    .map(Goal::try_from)
+                    .collect::<DomainResult<_>>()?,
+                total: u64::try_from(total)
+                    .map_err(|err| DomainError::internal("database.goals.count.invalid", err))?,
+            })
         })
+        .await
     }
 
     async fn save(&self, edit: Edit, goal: &Goal) -> DomainResult<()> {

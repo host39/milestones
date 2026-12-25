@@ -15,13 +15,14 @@ use jiff::civil::Date;
 use milestones_core::{
     BoardSource, BoardTask, BoardTasks, ColumnLane, ColumnValue, DomainError, DomainResult, Edit,
     FieldType, FieldValue, PaginatedResult, PaginationOptions, ProjectView, Record, RoadmapEdit,
-    RoadmapTask, TaskFilter, TaskMove, TaskPositions, TaskStatus, ViewFilter, ViewLayout, ViewSort,
-    WorkHeader,
+    RoadmapTask, TaskMove, TaskPositions, TaskStatus, ViewFilter, ViewLayout, ViewSort, WorkHeader,
 };
 use sqlx::{Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
+use crate::repositories::read::snapshot;
 use crate::repositories::record::HeaderRow;
+use crate::repositories::views::ordering::filter::ResolvedFilter;
 use crate::repositories::views::row::{SortRow, ViewRow, layout};
 use crate::repositories::views::sql::SETTINGS;
 use crate::repositories::views::{check, write_error};
@@ -109,8 +110,6 @@ macro_rules! bind_lane {
 }
 
 impl PgViewRepository {
-    const SNAPSHOT: &'static str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
-
     // Pages and aggregates must use the same live view scope, saved
     // filter fallback and validation inside their read snapshot.
     async fn resolve_tasks(
@@ -119,7 +118,7 @@ impl PgViewRepository {
         project: Uuid,
         view: Uuid,
         filter: ViewFilter,
-    ) -> DomainResult<(TaskSettings, TaskFilter)> {
+    ) -> DomainResult<(TaskSettings, ResolvedFilter)> {
         let settings = sqlx::query_as::<_, TaskSettings>(SETTINGS)
             .bind(owner)
             .bind(project)
@@ -128,10 +127,8 @@ impl PgViewRepository {
             .await
             .map_err(read_error)?
             .ok_or_else(|| missing(view))?;
-        let filter = filter
-            .resolve(&settings.task_filter)
-            .map_err(|err| DomainError::internal("database.views.filter.invalid", err))?;
-        Self::validate_filter_fields(tx, owner, project, &filter).await?;
+        let filter = filter.resolve(&settings.task_filter)?;
+        let filter = Self::resolve_filter(tx, owner, project, filter).await?;
         Ok((settings, filter))
     }
 
@@ -139,7 +136,7 @@ impl PgViewRepository {
         query: &mut QueryBuilder<Postgres>,
         owner: Uuid,
         project: Uuid,
-        filter: &TaskFilter,
+        filter: &ResolvedFilter,
     ) {
         query
             .push(" WHERE w.kind = 'task' AND r.deleted_at IS NULL AND w.owner_id = ")
@@ -149,7 +146,7 @@ impl PgViewRepository {
         Self::apply_filter(query, filter);
     }
 
-    pub(crate) fn apply_filter(query: &mut QueryBuilder<Postgres>, filter: &TaskFilter) {
+    pub(crate) fn apply_filter(query: &mut QueryBuilder<Postgres>, filter: &ResolvedFilter) {
         filter::apply(query, filter);
     }
 
@@ -161,24 +158,23 @@ impl PgViewRepository {
         filter: ViewFilter,
         page: PaginationOptions,
     ) -> DomainResult<(i64, PaginatedResult<WorkHeader>)> {
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .await
-            .map_err(read_error)?;
-        let (settings, filter) = Self::resolve_tasks(&mut tx, owner, project, view, filter).await?;
-        let tasks = Self::task_page(
-            &mut tx,
-            owner,
-            project,
-            view,
-            &filter,
-            ViewSort::try_from(settings.sort)?,
-            page,
-        )
-        .await?;
-        tx.commit().await.map_err(read_error)?;
-        Ok((settings.revision, tasks))
+        snapshot(&self.pool, async move |mut tx| {
+            let (settings, filter) =
+                Self::resolve_tasks(&mut tx, owner, project, view, filter).await?;
+            let tasks = Self::task_page(
+                &mut tx,
+                owner,
+                project,
+                view,
+                &filter,
+                ViewSort::try_from(settings.sort)?,
+                page,
+            )
+            .await?;
+            tx.commit().await.map_err(read_error)?;
+            Ok((settings.revision, tasks))
+        })
+        .await
     }
 
     async fn task_page(
@@ -186,11 +182,11 @@ impl PgViewRepository {
         owner: Uuid,
         project: Uuid,
         view: Uuid,
-        filter: &TaskFilter,
+        filter: &ResolvedFilter,
         sort: ViewSort,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<WorkHeader>> {
-        let cache = filter.clauses().is_empty();
+        let cache = filter.is_empty();
         let mut count = QueryBuilder::<Postgres>::new("SELECT COUNT(*)");
         count.push(sql::ROWS);
         Self::restrict_tasks(&mut count, owner, project, filter);
@@ -234,69 +230,68 @@ impl PgViewRepository {
         filter: ViewFilter,
         page: PaginationOptions,
     ) -> DomainResult<(i64, BoardTasks)> {
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .await
-            .map_err(read_error)?;
-        let (settings, filter) = Self::resolve_tasks(&mut tx, owner, project, view, filter).await?;
-        let field_id = settings
-            .board_column_field_id
-            .filter(|_| settings.layout == layout(ViewLayout::Board))
-            .ok_or_else(custom_board_required)?;
-        let field = PgFieldRepository::load_field(&mut tx, owner, project, field_id).await?;
-        let (source, assignment_query) = match field.field_type() {
-            FieldType::SingleSelect => {
-                let (options, _) =
-                    PgFieldRepository::field_options_in(&mut tx, &field, false).await?;
-                (
-                    BoardSource::SingleSelect(options),
-                    sql::BOARD_OPTION_ASSIGNMENTS,
-                )
-            }
-            FieldType::Iteration => (BoardSource::Iteration, sql::BOARD_ITERATION_ASSIGNMENTS),
-            _ => return Err(custom_board_required()),
-        };
-        let tasks = Self::task_page(
-            &mut tx,
-            owner,
-            project,
-            view,
-            &filter,
-            ViewSort::try_from(settings.sort)?,
-            page,
-        )
-        .await?;
-        let assignments = Self::board_assignments(
-            &mut tx,
-            owner,
-            project,
-            field_id,
-            &tasks.items,
-            assignment_query,
-        )
-        .await?;
-        tx.commit().await.map_err(read_error)?;
-        let items = tasks
-            .items
-            .into_iter()
-            .map(|task| BoardTask {
-                column_id: assignments.get(&task.id()).copied(),
-                task,
-            })
-            .collect();
-        Ok((
-            settings.revision,
-            BoardTasks {
+        snapshot(&self.pool, async move |mut tx| {
+            let (settings, filter) =
+                Self::resolve_tasks(&mut tx, owner, project, view, filter).await?;
+            let field_id = settings
+                .board_column_field_id
+                .filter(|_| settings.layout == layout(ViewLayout::Board))
+                .ok_or_else(custom_board_required)?;
+            let field = PgFieldRepository::load_field(&mut tx, owner, project, field_id).await?;
+            let (source, assignment_query) = match field.field_type() {
+                FieldType::SingleSelect => {
+                    let (options, _) =
+                        PgFieldRepository::field_options_in(&mut tx, &field, false).await?;
+                    (
+                        BoardSource::SingleSelect(options),
+                        sql::BOARD_OPTION_ASSIGNMENTS,
+                    )
+                }
+                FieldType::Iteration => (BoardSource::Iteration, sql::BOARD_ITERATION_ASSIGNMENTS),
+                _ => return Err(custom_board_required()),
+            };
+            let tasks = Self::task_page(
+                &mut tx,
+                owner,
+                project,
+                view,
+                &filter,
+                ViewSort::try_from(settings.sort)?,
+                page,
+            )
+            .await?;
+            let assignments = Self::board_assignments(
+                &mut tx,
+                owner,
+                project,
                 field_id,
-                field_revision: field.record().revision(),
-                source,
-                page: PaginatedResult {
-                    items,
-                    total: tasks.total,
+                &tasks.items,
+                assignment_query,
+            )
+            .await?;
+            tx.commit().await.map_err(read_error)?;
+            let items = tasks
+                .items
+                .into_iter()
+                .map(|task| BoardTask {
+                    column_id: assignments.get(&task.id()).copied(),
+                    task,
+                })
+                .collect();
+            Ok((
+                settings.revision,
+                BoardTasks {
+                    field_id,
+                    field_revision: field.record().revision(),
+                    source,
+                    page: PaginatedResult {
+                        items,
+                        total: tasks.total,
+                    },
                 },
-            },
-        ))
+            ))
+        })
+        .await
     }
 
     async fn board_assignments(
@@ -340,58 +335,57 @@ impl PgViewRepository {
         filter: ViewFilter,
         page: PaginationOptions,
     ) -> DomainResult<(i64, PaginatedResult<RoadmapTask>)> {
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .await
-            .map_err(read_error)?;
-        let (settings, filter) = Self::resolve_tasks(&mut tx, owner, project, view, filter).await?;
-        if settings.layout != layout(ViewLayout::Roadmap) {
-            return Err(DomainError::business_rule(
-                "Choose a Roadmap to read effective dates.",
-                "ROADMAP_REQUIRED",
-            ));
-        }
-        let tasks = Self::task_page(
-            &mut tx,
-            owner,
-            project,
-            view,
-            &filter,
-            ViewSort::try_from(settings.sort)?,
-            page,
-        )
-        .await?;
-        let fields = [
-            settings.roadmap_start_field_id,
-            settings.roadmap_end_field_id,
-        ];
-        let values =
-            Self::roadmap_date_values(&mut tx, owner, project, fields, &tasks.items).await?;
-        tx.commit().await.map_err(read_error)?;
-        let items = tasks
-            .items
-            .into_iter()
-            .map(|task| {
-                let schedule = task.fields().details.schedule;
-                let date = |field, native| match field {
-                    Some(id) => values.get(&(task.id(), id)).copied(),
-                    None => native,
-                };
-                RoadmapTask {
-                    start: date(fields[0], schedule.start()),
-                    end: date(fields[1], schedule.end()),
-                    task,
-                }
-            })
-            .collect();
-        Ok((
-            settings.revision,
-            PaginatedResult {
-                items,
-                total: tasks.total,
-            },
-        ))
+        snapshot(&self.pool, async move |mut tx| {
+            let (settings, filter) =
+                Self::resolve_tasks(&mut tx, owner, project, view, filter).await?;
+            if settings.layout != layout(ViewLayout::Roadmap) {
+                return Err(DomainError::business_rule(
+                    "Choose a Roadmap to read effective dates.",
+                    "ROADMAP_REQUIRED",
+                ));
+            }
+            let tasks = Self::task_page(
+                &mut tx,
+                owner,
+                project,
+                view,
+                &filter,
+                ViewSort::try_from(settings.sort)?,
+                page,
+            )
+            .await?;
+            let fields = [
+                settings.roadmap_start_field_id,
+                settings.roadmap_end_field_id,
+            ];
+            let values =
+                Self::roadmap_date_values(&mut tx, owner, project, fields, &tasks.items).await?;
+            tx.commit().await.map_err(read_error)?;
+            let items = tasks
+                .items
+                .into_iter()
+                .map(|task| {
+                    let schedule = task.fields().details.schedule;
+                    let date = |field, native| match field {
+                        Some(id) => values.get(&(task.id(), id)).copied(),
+                        None => native,
+                    };
+                    RoadmapTask {
+                        start: date(fields[0], schedule.start()),
+                        end: date(fields[1], schedule.end()),
+                        task,
+                    }
+                })
+                .collect();
+            Ok((
+                settings.revision,
+                PaginatedResult {
+                    items,
+                    total: tasks.total,
+                },
+            ))
+        })
+        .await
     }
 
     async fn roadmap_date_values(

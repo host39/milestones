@@ -8,6 +8,7 @@ pub mod health;
 mod jobs;
 pub(crate) mod mcp;
 mod providers;
+mod reads;
 mod sealed;
 mod stream;
 mod taskies;
@@ -36,6 +37,7 @@ pub fn router(
     planning: Planning,
     encryption: Arc<Encryption>,
     shutdown: watch::Sender<bool>,
+    pool_size: u32,
 ) -> OpenApiRouter<AppState> {
     let providers = providers::router().merge(providers::chat::router(
         StreamVerifier::new(auth),
@@ -64,6 +66,10 @@ pub fn router(
         .merge(
             milestones_planning::router()
                 .with_state(planning)
+                .route_layer(from_fn_with_state(
+                    reads::Limits::new(pool_size),
+                    reads::limit,
+                ))
                 .merge(stream)
                 .merge(mcp::settings::router())
                 .merge(taskies::router())

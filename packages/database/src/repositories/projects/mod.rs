@@ -24,6 +24,7 @@ use crate::repositories::labels::LabelCascade;
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::projects::row::{Counts, ProgressRow, WeightedTotals};
 pub(crate) use crate::repositories::projects::row::{ProjectRow, parse_status, status};
+use crate::repositories::read::snapshot;
 use crate::repositories::record::{color, stale, validate_create, validate_save};
 use crate::repositories::search::SearchWriter;
 use crate::repositories::sharing::end_sharing;
@@ -260,34 +261,32 @@ impl ProjectRepository for PgProjectRepository {
         let failed = |err| DomainError::internal("database.projects.list.failed", err);
         // Keep the total and page on one snapshot, including when a
         // concurrent goal deletion detaches all of its projects.
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .await
-            .map_err(failed)?;
-        let total: i64 = Self::list_query("SELECT COUNT(*)", owner, &scope, archived, filter)
-            .build_query_scalar()
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(failed)?;
-        let rows = Self::list_query(Self::LIST_COLUMNS, owner, &scope, archived, filter)
-            .push(" ORDER BY p.id LIMIT ")
-            .push_bind(i64::from(page.limit))
-            .push(" OFFSET ")
-            .push_bind(i64::from(page.offset))
-            .build_query_as::<ProjectRow>()
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(failed)?;
-        tx.commit().await.map_err(failed)?;
-        Ok(PaginatedResult {
-            items: rows
-                .into_iter()
-                .map(ProjectHeader::try_from)
-                .collect::<DomainResult<_>>()?,
-            total: u64::try_from(total)
-                .map_err(|err| DomainError::internal("database.projects.count.invalid", err))?,
+        snapshot(&self.pool, async move |mut tx| {
+            let total: i64 = Self::list_query("SELECT COUNT(*)", owner, &scope, archived, filter)
+                .build_query_scalar()
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(failed)?;
+            let rows = Self::list_query(Self::LIST_COLUMNS, owner, &scope, archived, filter)
+                .push(" ORDER BY p.id LIMIT ")
+                .push_bind(i64::from(page.limit))
+                .push(" OFFSET ")
+                .push_bind(i64::from(page.offset))
+                .build_query_as::<ProjectRow>()
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(failed)?;
+            tx.commit().await.map_err(failed)?;
+            Ok(PaginatedResult {
+                items: rows
+                    .into_iter()
+                    .map(ProjectHeader::try_from)
+                    .collect::<DomainResult<_>>()?,
+                total: u64::try_from(total)
+                    .map_err(|err| DomainError::internal("database.projects.count.invalid", err))?,
+            })
         })
+        .await
     }
 
     async fn counts(
@@ -347,32 +346,30 @@ impl ProjectRepository for PgProjectRepository {
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<ProjectProgress>> {
         let failed = |err| DomainError::internal("database.projects.progress.failed", err);
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .await
-            .map_err(failed)?;
-        let total: i64 = sqlx::query_scalar(sql::COUNT_ACTIVE)
-            .bind(account)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(failed)?;
-        let rows = sqlx::query_as::<_, ProgressRow>(sql::LIST_PROGRESS)
-            .bind(account)
-            .bind(i64::from(page.limit))
-            .bind(i64::from(page.offset))
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(failed)?;
-        tx.commit().await.map_err(failed)?;
-        Ok(PaginatedResult {
-            items: rows
-                .into_iter()
-                .map(ProjectProgress::try_from)
-                .collect::<DomainResult<_>>()?,
-            total: u64::try_from(total)
-                .map_err(|err| DomainError::internal("database.projects.count.invalid", err))?,
+        snapshot(&self.pool, async move |mut tx| {
+            let total: i64 = sqlx::query_scalar(sql::COUNT_ACTIVE)
+                .bind(account)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(failed)?;
+            let rows = sqlx::query_as::<_, ProgressRow>(sql::LIST_PROGRESS)
+                .bind(account)
+                .bind(i64::from(page.limit))
+                .bind(i64::from(page.offset))
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(failed)?;
+            tx.commit().await.map_err(failed)?;
+            Ok(PaginatedResult {
+                items: rows
+                    .into_iter()
+                    .map(ProjectProgress::try_from)
+                    .collect::<DomainResult<_>>()?,
+                total: u64::try_from(total)
+                    .map_err(|err| DomainError::internal("database.projects.count.invalid", err))?,
+            })
         })
+        .await
     }
 
     async fn progress_history(
