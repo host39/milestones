@@ -11,6 +11,21 @@ use crate::repositories::sharing::current_role;
 type Write = Transaction<'static, Postgres>;
 
 const OWNER_LOCK: i32 = i32::from_be_bytes(*b"mown");
+const CREDENTIAL_LOCK: i32 = i32::from_be_bytes(*b"mpwd");
+
+/// A separate lock coordinates the app's calls into RSAuth. Other owner transactions
+/// cannot wait on it and hold a connection the provider needs to complete its operation.
+pub async fn lock_credentials(pool: &PgPool, owner: Uuid) -> DomainResult<Option<Write>> {
+    let mut tx = pool.begin().await.map_err(failed)?;
+    let acquired =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1, hashtext($2::uuid::text))")
+            .bind(CREDENTIAL_LOCK)
+            .bind(owner)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(failed)?;
+    Ok(acquired.then_some(tx))
+}
 
 /// The provider checks the original credential again after the body arrives.
 #[async_trait]

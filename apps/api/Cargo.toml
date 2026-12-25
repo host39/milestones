@@ -29,6 +29,7 @@ async-trait = { workspace = true }
 dotenvy = "0.15.7"
 axum = { workspace = true, features = ["form", "http1", "json", "matched-path", "original-uri", "query", "tokio", "tower-log", "tracing"] }
 futures-util = { workspace = true }
+http-body-util = { workspace = true }
 url = "2.5.9"
 zeroize = "1.9.2"
 hex = "0.4.3"
@@ -65,7 +66,6 @@ uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
 age = { version = "=0.13.0", default-features = false }
-http-body-util = { workspace = true }
 milestones-client = { workspace = true }
 rsauth = { workspace = true, features = ["testing", "vault-os"] }
 sqlx = { workspace = true, features = ["macros", "migrate", "postgres", "runtime-tokio"] }

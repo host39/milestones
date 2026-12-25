@@ -49,7 +49,7 @@ pub use crate::repositories::jobs::{JobClaim, JobStatus, PgJobRepository};
 pub use crate::repositories::labels::PgLabelRepository;
 pub use crate::repositories::mcp::PgMcpRepository;
 pub use crate::repositories::notifications::PgNotificationRepository;
-pub use crate::repositories::owner::{WriteSession, with_write_session};
+pub use crate::repositories::owner::{WriteSession, lock_credentials, with_write_session};
 pub use crate::repositories::projects::PgProjectRepository;
 pub use crate::repositories::sealed::{
     Conversion, PgConversionRepository, PgSealedRepository, SealedInput, Tables,

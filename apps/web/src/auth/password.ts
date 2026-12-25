@@ -3,8 +3,13 @@ import {
   type MfaChallengeResponse,
   mfaChallengeBodySchema,
   opaqueLoginStartBodySchema,
+  opaquePasswordFinishRequestSchema,
+  opaquePasswordStartBodySchema,
+  opaquePasswordStartRequestSchema,
   opaqueRegisterStartBodySchema,
 } from "@rsauth/contracts";
+import { serverFetch } from "@web/api/browser";
+import { readError } from "@web/api/errors";
 import { AuthError, enroll, request, sessionBody } from "@web/auth/api";
 import { messages } from "@web/auth/messages";
 import type { Command, Reply } from "@web/auth/worker";
@@ -183,5 +188,41 @@ async function rotateRecord(ask: Ask, rekey: string) {
     await register(ask, { rekey, registrationRequest });
   } catch {
     // RSAuth offers a failed rotation again at the next sign-in.
+  }
+}
+
+export async function changePassword(owner: string, current: string, password: string) {
+  const old = openWorker();
+  const replacement = openWorker();
+  try {
+    const [credentialRequest, registrationRequest] = await Promise.all([
+      old.ask({ kind: "login", password: current }),
+      replacement.ask({ kind: "register", password }),
+    ]);
+    const start = await serverFetch(authRoutes.opaquePasswordStart, {
+      owner,
+      body: opaquePasswordStartRequestSchema.parse({ credentialRequest, registrationRequest }),
+    });
+    if (!start.ok) throw await readError(start);
+    const { change, credentialResponse, registrationResponse } =
+      opaquePasswordStartBodySchema.parse(await start.json()).data;
+    const [credentialFinalization, registrationRecord] = await Promise.all([
+      old.ask({ kind: "finish", response: credentialResponse }),
+      replacement.ask({ kind: "finish", response: registrationResponse }),
+    ]);
+    const finish = await serverFetch(authRoutes.opaquePasswordFinish, {
+      owner,
+      body: opaquePasswordFinishRequestSchema.parse({
+        change,
+        credentialFinalization,
+        registrationRecord,
+      }),
+    });
+    if (!finish.ok) throw await readError(finish);
+    if (finish.status !== 204) throw new Error("Unexpected password change response");
+    discardExportKey();
+  } finally {
+    old.close();
+    replacement.close();
   }
 }

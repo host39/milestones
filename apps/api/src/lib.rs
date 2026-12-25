@@ -3,6 +3,7 @@
 //! The server gets its dependencies from [`helpers::bootstrap::ApiContext::create`].
 //! Route handlers never wire services themselves.
 
+mod account;
 mod admission;
 pub mod config;
 pub mod helpers;
@@ -201,7 +202,12 @@ pub fn create_app(dependencies: AppDependencies) -> Router {
     #[cfg(not(feature = "docs"))]
     drop(openapi);
 
-    let router = router.method_not_allowed_fallback(method_not_allowed);
+    let router = router
+        .method_not_allowed_fallback(method_not_allowed)
+        .layer(from_fn_with_state(
+            account::Changes::new(&auth, Arc::clone(&state.encryption), state.db.clone()),
+            account::guard,
+        ));
 
     // Share the provider, rate limits and guarded handlers. Only native routes use CORS.
     let web = state.config.web_origin.clone().map(|origin| {

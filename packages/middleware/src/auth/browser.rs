@@ -195,6 +195,9 @@ impl Endpoint {
             return Some(Self::Forward);
         }
         match auth {
+            "opaque/password/start" | "opaque/password/finish" if *method == Method::POST => {
+                Some(Self::Forward)
+            }
             "opaque/login/finish" => Some(Self::Login),
             // RSAuth mounts this route only for an enabled issuer. Its sole success is a
             // 200 SignInResponse. In particular the first-admin setup route stays private.
