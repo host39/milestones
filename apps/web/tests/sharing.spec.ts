@@ -77,7 +77,7 @@ test("invalid shared projects leave private work and membership controls usable"
     route.fulfill({ json: { data: { goals: [], projects, unavailable: [] } } })
   );
   await people(page, [member(robin, "Robin Diaz", "owner"), member(casey, "Casey Chen", "editor")]);
-  for (const id of [finished.id, companion.id]) {
+  for (const id of [finished.id, companion.id, task.id]) {
     await page.route(`**/web/api/v1/projects/${id}/members/${casey}`, (route) => {
       expect(route.request().method()).toBe("DELETE");
       projects = projects.filter(({ project }) => project.id !== id);
@@ -90,16 +90,19 @@ test("invalid shared projects leave private work and membership controls usable"
   await expect(own).toBeVisible();
   await expect(healthy).toBeVisible();
   await expect(page.getByText("Couldn’t display 3 items", { exact: false })).toBeVisible();
+  const warning = page.getByText("Couldn’t display", { exact: false });
   for (const [id, remaining] of [
     [finished.id, "2 items"],
     [companion.id, "1 item"],
-  ]) {
+    [task.id, null],
+  ] as const) {
     await page
       .getByText(`Shared project from Robin Diaz (${id})`)
       .getByRole("button", { name: "People" })
       .click();
     await page.getByRole("button", { name: "Leave Project" }).click();
-    await expect(page.getByText(`Couldn’t display ${remaining}`, { exact: false })).toBeVisible();
+    if (remaining) await expect(warning).toContainText(`Couldn’t display ${remaining}`);
+    else await expect(warning).toHaveCount(0);
     await expect(own).toBeVisible();
     await expect(healthy).toBeVisible();
   }
