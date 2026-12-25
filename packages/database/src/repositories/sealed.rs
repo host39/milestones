@@ -60,7 +60,7 @@ const RECORDS: &str = "WITH candidates AS MATERIALIZED (
 ), page AS (
     SELECT seq, SUM(bytes) OVER (ORDER BY seq) AS used FROM candidates
 )
-SELECT r.space_id, r.version, r.seq, r.id, r.file_id, r.kind, r.kid, r.sealed
+SELECT r.version, r.seq, r.id, r.file_id, r.kind, r.kid, r.sealed
 FROM page JOIN sealed_records r ON r.space_id = $1 AND r.seq = page.seq
 WHERE page.used <= $4 ORDER BY r.seq";
 
@@ -232,7 +232,6 @@ fn columns(scope: SpaceScope) -> (Option<Uuid>, Option<Uuid>, &'static str) {
 
 #[derive(sqlx::FromRow)]
 struct RecordRow {
-    space_id: Uuid,
     version: i64,
     seq: i64,
     id: Uuid,
