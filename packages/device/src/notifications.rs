@@ -9,7 +9,7 @@ use milestones_core::{
 };
 use uuid::Uuid;
 
-use crate::rows::{Choice, Concerned, Inbox};
+use crate::rows::{Choice, Concerned, DirectGrant, Inbox};
 use crate::store::{Data, Store, page};
 
 /// Something that somebody else did.
@@ -191,6 +191,45 @@ impl Store {
             Ok(())
         })
     }
+
+    pub fn direct_grant(&self, owner: Uuid, space: Uuid, member: Uuid) -> Option<DirectGrant> {
+        self.read(|data| {
+            data.inboxes
+                .get(owner)?
+                .grants
+                .get(&space)?
+                .get(&member)
+                .copied()
+        })
+    }
+
+    /// Record the choice and its consequences for projects in a single private row.
+    pub fn decide_grant(
+        &self,
+        owner: Uuid,
+        space: Uuid,
+        member: Uuid,
+        grant: DirectGrant,
+        projects: &[Uuid],
+    ) -> DomainResult<()> {
+        self.write(|data| {
+            let mut inbox = data.inbox(owner);
+            inbox.grants.entry(space).or_default().insert(member, grant);
+            if grant == DirectGrant::Removed {
+                for project in projects {
+                    // A separately confirmed project invitation survives leaving its goal.
+                    inbox
+                        .grants
+                        .entry(*project)
+                        .or_default()
+                        .entry(member)
+                        .or_insert(DirectGrant::Confirm);
+                }
+            }
+            data.save_inbox(owner, inbox);
+            Ok(())
+        })
+    }
 }
 
 #[async_trait]
@@ -316,5 +355,54 @@ mod tests {
         assert_eq!(next.contact_name(account, "key").as_deref(), Some("Morgan"));
         assert_eq!(next.contact_name(account, "new key"), None);
         assert_eq!(next.contact_name(Uuid::from_u128(2), "key"), None);
+    }
+
+    #[test]
+    fn removing_goal_access_preserves_a_separate_project_invitation() {
+        let [owner, member, goal, direct, inherited] = [1, 2, 3, 4, 5].map(Uuid::from_u128);
+        let first = Store::default();
+        first
+            .decide_grant(owner, direct, member, DirectGrant::Invited, &[])
+            .expect("direct");
+        first
+            .remember_contact(owner, "key".to_owned(), "Morgan".to_owned())
+            .expect("contact");
+        first
+            .decide_grant(
+                owner,
+                goal,
+                member,
+                DirectGrant::Removed,
+                &[direct, inherited],
+            )
+            .expect("remove");
+        let records = first.pending().expect("private row");
+        assert_eq!(records.len(), 1);
+        let row = &records[0];
+        assert_eq!((row.kind, row.id), ("inbox", owner));
+
+        let next = Store::default();
+        next.load([(row.kind, row.id, row.content.as_deref())])
+            .expect("second device");
+        assert_eq!(next.contact_name(owner, "key").as_deref(), Some("Morgan"));
+        assert_eq!(
+            next.direct_grant(owner, goal, member),
+            Some(DirectGrant::Removed)
+        );
+        assert_eq!(
+            next.direct_grant(owner, direct, member),
+            Some(DirectGrant::Invited)
+        );
+        assert_eq!(
+            next.direct_grant(owner, inherited, member),
+            Some(DirectGrant::Confirm)
+        );
+        assert_eq!(next.direct_grant(member, goal, owner), None);
+        next.decide_grant(owner, goal, member, DirectGrant::Invited, &[])
+            .expect("invite again");
+        assert_eq!(
+            next.direct_grant(owner, goal, member),
+            Some(DirectGrant::Invited)
+        );
     }
 }

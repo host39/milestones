@@ -12,6 +12,7 @@ fn change(kind: RecordKind, version: i64, content: Option<Sealed>) -> SealedChan
         kind,
         id: Uuid::nil(),
         version,
+        removal: content.is_none().then(sealed),
         content,
         file: None,
     }

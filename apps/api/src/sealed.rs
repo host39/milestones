@@ -102,7 +102,7 @@ impl Encryption {
                 }
             };
             for change in changes.iter().filter(|change| change.space == space.id) {
-                if let Some(content) = &change.content {
+                if let Some(content) = change.content.as_ref().or(change.removal.as_ref()) {
                     admit(status.as_ref(), Some(&content.kid)).map_err(refused)?;
                 }
             }

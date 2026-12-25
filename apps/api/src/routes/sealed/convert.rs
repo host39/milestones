@@ -225,6 +225,7 @@ async fn enable(
             id,
             version: 1,
             content: Some(content),
+            removal: None,
             file,
         });
     }

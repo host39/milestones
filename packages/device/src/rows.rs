@@ -106,6 +106,15 @@ pub struct Choice {
     pub muted: Vec<Uuid>,
 }
 
+/// The owner's decision about direct access to one group. An old project seat alone does not
+/// distinguish a direct invitation from access through its goal.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum DirectGrant {
+    Invited,
+    Removed,
+    Confirm,
+}
+
 /// The only one has the ID of the account. The notifications are not in it: a device finds them in
 /// the records it reads, so the server does not see when somebody is told something.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -114,6 +123,9 @@ pub struct Inbox {
     /// RSAuth fingerprints include both the account and its public key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub contacts: BTreeMap<String, String>,
+    /// Group, then account. Only the owner's devices can read or change these decisions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub grants: BTreeMap<Uuid, BTreeMap<Uuid, DirectGrant>>,
     /// Oldest first.
     pub choices: Vec<Choice>,
     pub read: BTreeSet<Uuid>,

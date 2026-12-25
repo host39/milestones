@@ -238,6 +238,8 @@ pub struct SealedRecord {
     pub seq: i64,
     /// `None` when the record was removed from the space.
     pub content: Option<Sealed>,
+    /// Historical removals lack an envelope.
+    pub removal: Option<Sealed>,
     /// The file of an attachment.
     pub file: Option<Uuid>,
 }
@@ -253,8 +255,9 @@ pub struct SealedChange {
     pub id: Uuid,
     /// One more than the version it replaces.
     pub version: i64,
-    /// `None` removes the record from the space.
+    /// A live record or a sealed removal, never both.
     pub content: Option<Sealed>,
+    pub removal: Option<Sealed>,
     pub file: Option<Uuid>,
 }
 
@@ -507,8 +510,14 @@ impl SealedService {
                 )
                 .with_field("changes"));
             }
-            if change.file.is_some() != (change.kind == RecordKind::Attachment)
-                && change.content.is_some()
+            if change.content.is_some() == change.removal.is_some() {
+                return Err(DomainError::validation(
+                    "Send either the sealed record or its sealed removal.",
+                )
+                .with_field("changes"));
+            }
+            if change.file.is_some()
+                != (change.kind == RecordKind::Attachment && change.content.is_some())
             {
                 return Err(
                     DomainError::validation("Name the file of each attachment.").with_field("file")

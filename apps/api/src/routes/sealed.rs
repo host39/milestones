@@ -132,6 +132,10 @@ fn record(record: SealedRecord) -> SealedRecordDto {
             kid: content.kid,
             sealed: content.data,
         }),
+        removal: record.removal.map(|content| EnvelopeDto {
+            kid: content.kid,
+            sealed: content.data,
+        }),
         file_id: record.file,
     }
 }
@@ -154,6 +158,7 @@ fn change(input: SealedChangeDto) -> DomainResult<SealedChange> {
         id: input.id,
         version: input.version,
         content: input.content.map(envelope).transpose()?,
+        removal: input.removal.map(envelope).transpose()?,
         file: input.file_id,
     })
 }

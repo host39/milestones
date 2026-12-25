@@ -171,6 +171,7 @@ impl<S: Server> Engine<S> {
         let api = self.api();
         state.refresh_keys(&api).await?;
         state.pull(&api, &self.store).await?;
+        state.finish_removals(&api, &self.store).await?;
         state.send_again(&api, &self.store).await?;
         if state.settle(&api, &self.store).await? {
             return Ok(true);
@@ -253,7 +254,7 @@ impl<S: Server> Engine<S> {
         };
         if let Err(fault) = result {
             tracing::warn!(code = fault.code(), "client.sharing.unfinished");
-            state.waiting.push(Problem::unfinished());
+            state.note_unfinished();
         }
     }
 
@@ -358,7 +359,7 @@ impl<S: Server> Engine<S> {
         // It is done. When the rest fails, the next synchronization repeats it.
         if let Err(fault) = self.update(state).await {
             tracing::warn!(code = fault.code(), "client.sharing.unfinished");
-            state.waiting.push(Problem::unfinished());
+            state.note_unfinished();
         }
         Ok(())
     }
@@ -448,7 +449,10 @@ impl<S: Server> Engine<S> {
         state
             .accept_key(&self.api(), account, code, verified)
             .await?;
-        state.admit(target, account)?;
+        if let Err(fault) = state.admit(&self.api(), &self.store, target, account).await {
+            self.undo(&mut state, &fault);
+            return Err(fault);
+        }
         self.update(&mut state).await
     }
 
