@@ -1,8 +1,8 @@
 use copilot_plugin::{read, read_secret, write, write_secret};
-use milestones_client::{Engine, Fault, Me, Memory, Seen, Unlock};
+use milestones_client::{Engine, Fault, Me, Memory, Seen, unlock_slots};
 use rsauth::base64url::{decode, encode};
 use rsauth::opaque::Login;
-use rsauth::vault::{Access, Header, Keys, VaultError};
+use rsauth::vault::{Access, Header, Keys, RecoveryKey, Secret, SlotKind, VaultError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -131,15 +131,23 @@ impl Session {
                 return Err(VaultError::Unproven.into());
             }
             let epoch = seen.as_ref().and_then(|seen| seen.memory.seen());
-            let recovery = Unlock::RecoveryKey {
-                key: typed.to_string(),
-            };
-            let keys = recovery.open(&header, epoch).or_else(|_| {
-                Unlock::Passphrase {
-                    passphrase: typed.to_string(),
-                }
-                .open(&header, epoch)
-            })?;
+            let keys = RecoveryKey::parse(&typed)
+                .and_then(|recovery| {
+                    unlock_slots(
+                        &header,
+                        SlotKind::RecoveryKey,
+                        &Secret::RecoveryKey(&recovery),
+                        epoch,
+                    )
+                })
+                .or_else(|_| {
+                    unlock_slots(
+                        &header,
+                        SlotKind::Passphrase,
+                        &Secret::Passphrase(&typed),
+                        epoch,
+                    )
+                })?;
             Engine::open_planning(host(), me, keys, seen).await?
         } else {
             let keys = profile
@@ -151,8 +159,13 @@ impl Session {
                 Err(fault) if fault.code() == "ENCRYPTION_LOCKED" && password_key.is_some() => {
                     let header = header(origin, &profile.token).await?;
                     let epoch = seen.as_ref().and_then(|seen| seen.memory.seen());
-                    let export_key = encode(password_key.as_ref().expect("checked above"));
-                    let keys = Unlock::Password { export_key }.open(&header, epoch)?;
+                    let export_key = password_key.as_ref().expect("checked above");
+                    let keys = unlock_slots(
+                        &header,
+                        SlotKind::Password,
+                        &Secret::Password(export_key),
+                        epoch,
+                    )?;
                     Engine::open_planning(host(), me, keys, seen).await?
                 }
                 result => result?,
