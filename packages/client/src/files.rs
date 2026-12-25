@@ -139,7 +139,10 @@ impl<S: Server> Engine<S> {
             .map_or(self.account(), |held| held.info.id);
         let file = self
             .api()
-            .upload(format!("{SEALED}/spaces/{space}/files"), sealed)
+            .upload(
+                state.observed_path(&format!("{SEALED}/spaces/{space}/files"))?,
+                sealed,
+            )
             .await?;
         let fields = AttachmentFields {
             file_name: name.to_owned(),

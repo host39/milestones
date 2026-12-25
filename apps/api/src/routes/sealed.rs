@@ -20,7 +20,7 @@ use milestones_contracts::{
     DetailsResponse, EncryptionDto, ErrorResponse, ListResponse, MemberRoleRequest, SharedKindDto,
 };
 use milestones_core::domains::sealed::{
-    MAX_CHANGES, RecordKind, Sealed, SealedChange, SealedRecord, SpaceScope,
+    MAX_CHANGES, ObservedAccount, RecordKind, Sealed, SealedChange, SealedRecord, SpaceScope,
 };
 use milestones_core::{DomainError, DomainResult, NewMember};
 use milestones_middleware::{Caller, HttpError, JsonBody, Person, deadline};
@@ -312,22 +312,51 @@ async fn save_space(
     encryption.require_manager(caller.user_id, id).await?;
     let history = encryption
         .service
-        .save_space(caller.user_id, input.account_history, id, scope)
+        .save_space(
+            ObservedAccount {
+                id: caller.user_id,
+                history: input.account_history,
+            },
+            id,
+            scope,
+        )
         .await?;
     tracing::info!(user_id = %caller.user_id, space_id = %id, "api.sealed.space.saved");
     Ok(details(SavedSpaceDto { history }))
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AccountHistory {
+    /// The caller's private history from GET /api/v1/sealed/spaces.
+    account_history: Uuid,
+}
+
+fn observed(
+    id: Uuid,
+    query: Result<Query<AccountHistory>, QueryRejection>,
+) -> DomainResult<ObservedAccount> {
+    let Query(page) = query.map_err(|_| {
+        DomainError::validation("Send the private space history.").with_field("accountHistory")
+    })?;
+    Ok(ObservedAccount {
+        id,
+        history: page.account_history,
+    })
 }
 
 /// Ends the sharing of a goal or project, once its records are back in the account's own space.
 #[utoipa::path(
     delete, path = "/api/v1/sealed/spaces/{spaceId}", tag = "encryption",
     operation_id = "deleteSpace", security(("bearerAuth" = [])),
-    params(("spaceId" = Uuid, Path)),
+    params(("spaceId" = Uuid, Path), AccountHistory),
     responses(
         (status = 204, description = "Deleted, and its group with it"),
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 403, description = "The caller is not the owner", body = ErrorResponse),
         (status = 404, description = "No such space", body = ErrorResponse),
+        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 422, description = "SPACE_NOT_EMPTY", body = ErrorResponse)
     )
@@ -336,11 +365,12 @@ async fn delete_space(
     State(state): State<AppState>,
     caller: Caller,
     ResourceId(id): ResourceId,
+    query: Result<Query<AccountHistory>, QueryRejection>,
 ) -> Result<StatusCode, HttpError> {
     state
         .encryption
         .service
-        .delete_space(caller.user_id, id)
+        .delete_space(observed(caller.user_id, query)?, id)
         .await?;
     state.encryption.remove_group(id).await?;
     tracing::info!(user_id = %caller.user_id, space_id = %id, "api.sealed.space.deleted");
@@ -512,7 +542,7 @@ async fn names(
 #[utoipa::path(
     post, path = "/api/v1/sealed/spaces/{spaceId}/members", tag = "encryption",
     operation_id = "inviteToSpace", security(("bearerAuth" = [])),
-    params(("spaceId" = Uuid, Path)),
+    params(("spaceId" = Uuid, Path), AccountHistory),
     request_body = InviteToSpaceRequest,
     responses(
         (status = 204, description = "Invited"),
@@ -520,6 +550,7 @@ async fn names(
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 403, description = "The caller is not the owner", body = ErrorResponse),
         (status = 404, description = "No such space", body = ErrorResponse),
+        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 422, description = "MEMBER_NOT_ENCRYPTED, ALREADY_MEMBER, TOO_MANY_MEMBERS or TOO_MANY_INVITATIONS", body = ErrorResponse),
         (status = 429, description = "INVITE_RATE_LIMITED", body = ErrorResponse)
@@ -529,6 +560,7 @@ async fn invite(
     State(state): State<AppState>,
     caller: Caller,
     ResourceId(id): ResourceId,
+    query: Result<Query<AccountHistory>, QueryRejection>,
     JsonBody(input): JsonBody<InviteToSpaceRequest>,
 ) -> Result<StatusCode, HttpError> {
     let member = NewMember {
@@ -540,7 +572,7 @@ async fn invite(
         .encryption
         .service
         .invite(
-            caller.user_id,
+            observed(caller.user_id, query)?,
             id,
             member,
             input.title.map(envelope).transpose()?,
@@ -554,7 +586,7 @@ async fn invite(
 #[utoipa::path(
     patch, path = "/api/v1/sealed/spaces/{spaceId}/members/{accountId}", tag = "encryption",
     operation_id = "setSpaceRole", security(("bearerAuth" = [])),
-    params(("spaceId" = Uuid, Path), ("accountId" = Uuid, Path)),
+    params(("spaceId" = Uuid, Path), ("accountId" = Uuid, Path), AccountHistory),
     request_body = MemberRoleRequest,
     responses(
         (status = 204, description = "Changed"),
@@ -562,6 +594,7 @@ async fn invite(
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 403, description = "The caller is not the owner", body = ErrorResponse),
         (status = 404, description = "No such space or member", body = ErrorResponse),
+        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse)
     )
 )]
@@ -569,6 +602,7 @@ async fn set_role(
     State(state): State<AppState>,
     caller: Caller,
     ResourceId(id): ResourceId,
+    query: Result<Query<AccountHistory>, QueryRejection>,
     AccountId(account): AccountId,
     JsonBody(input): JsonBody<MemberRoleRequest>,
 ) -> Result<StatusCode, HttpError> {
@@ -576,7 +610,7 @@ async fn set_role(
     state
         .encryption
         .service
-        .set_role(caller.user_id, id, account, role)
+        .set_role(observed(caller.user_id, query)?, id, account, role)
         .await?;
     tracing::info!(user_id = %caller.user_id, member_id = %account, role = %role, "api.sealed.member.role-changed");
     Ok(StatusCode::NO_CONTENT)
@@ -587,12 +621,13 @@ async fn set_role(
 #[utoipa::path(
     delete, path = "/api/v1/sealed/spaces/{spaceId}/members/{accountId}", tag = "encryption",
     operation_id = "removeSpaceMember", security(("bearerAuth" = [])),
-    params(("spaceId" = Uuid, Path), ("accountId" = Uuid, Path)),
+    params(("spaceId" = Uuid, Path), ("accountId" = Uuid, Path), AccountHistory),
     responses(
         (status = 204, description = "Removed"),
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 403, description = "A member may only remove themselves", body = ErrorResponse),
         (status = 404, description = "No such space or member", body = ErrorResponse),
+        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse)
     )
 )]
@@ -600,12 +635,13 @@ async fn remove_member(
     State(state): State<AppState>,
     caller: Caller,
     ResourceId(id): ResourceId,
+    query: Result<Query<AccountHistory>, QueryRejection>,
     AccountId(account): AccountId,
 ) -> Result<StatusCode, HttpError> {
     state
         .encryption
         .service
-        .remove_member(caller.user_id, id, account)
+        .remove_member(observed(caller.user_id, query)?, id, account)
         .await?;
     tracing::info!(user_id = %caller.user_id, member_id = %account, space_id = %id, "api.sealed.member.removed");
     Ok(StatusCode::NO_CONTENT)
@@ -615,11 +651,12 @@ async fn remove_member(
 #[utoipa::path(
     post, path = "/api/v1/sealed/spaces/{spaceId}/invitation", tag = "encryption",
     operation_id = "acceptSpace", security(("bearerAuth" = [])),
-    params(("spaceId" = Uuid, Path)),
+    params(("spaceId" = Uuid, Path), AccountHistory),
     responses(
         (status = 204, description = "Joined"),
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 404, description = "No open invitation", body = ErrorResponse),
+        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse)
     )
 )]
@@ -627,8 +664,13 @@ async fn accept(
     State(state): State<AppState>,
     caller: Caller,
     ResourceId(id): ResourceId,
+    query: Result<Query<AccountHistory>, QueryRejection>,
 ) -> Result<StatusCode, HttpError> {
-    state.encryption.service.accept(caller.user_id, id).await?;
+    state
+        .encryption
+        .service
+        .accept(observed(caller.user_id, query)?, id)
+        .await?;
     tracing::info!(user_id = %caller.user_id, space_id = %id, "api.sealed.member.joined");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -637,11 +679,12 @@ async fn accept(
 #[utoipa::path(
     delete, path = "/api/v1/sealed/spaces/{spaceId}/invitation", tag = "encryption",
     operation_id = "declineSpace", security(("bearerAuth" = [])),
-    params(("spaceId" = Uuid, Path)),
+    params(("spaceId" = Uuid, Path), AccountHistory),
     responses(
         (status = 204, description = "Declined"),
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 404, description = "No open invitation", body = ErrorResponse),
+        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse)
     )
 )]
@@ -649,7 +692,12 @@ async fn decline(
     State(state): State<AppState>,
     caller: Caller,
     ResourceId(id): ResourceId,
+    query: Result<Query<AccountHistory>, QueryRejection>,
 ) -> Result<StatusCode, HttpError> {
-    state.encryption.service.decline(caller.user_id, id).await?;
+    state
+        .encryption
+        .service
+        .decline(observed(caller.user_id, query)?, id)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }

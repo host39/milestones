@@ -268,6 +268,14 @@ impl SealedChange {
     }
 }
 
+/// The caller and the private history seen by this device. A server restore rotates
+/// all spaces, including the private space of someone answering an invitation.
+#[derive(Clone, Copy, Debug)]
+pub struct ObservedAccount {
+    pub id: Uuid,
+    pub history: Uuid,
+}
+
 /// A sealed file: whose storage it counts against, and its size.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SealedFile {
@@ -307,33 +315,51 @@ pub trait SealedRepository: Send + Sync {
     /// when the ID or the goal or project has a different space already.
     async fn save_space(
         &self,
-        owner: Uuid,
-        account_history: Uuid,
+        owner: ObservedAccount,
         id: Uuid,
         scope: SpaceScope,
     ) -> DomainResult<Option<Uuid>>;
 
     /// `false` while it still has records.
-    async fn delete_space(&self, owner: Uuid, id: Uuid) -> DomainResult<bool>;
+    async fn delete_space(&self, owner: ObservedAccount, id: Uuid) -> DomainResult<bool>;
 
     /// `false` when the account is in the space already.
     async fn invite(
         &self,
+        owner: ObservedAccount,
         space: &Space,
         member: &NewMember,
         title: Option<&Sealed>,
     ) -> DomainResult<bool>;
 
-    async fn set_role(&self, space: &Space, account: Uuid, role: Role) -> DomainResult<bool>;
+    async fn set_role(
+        &self,
+        owner: ObservedAccount,
+        space: &Space,
+        account: Uuid,
+        role: Role,
+    ) -> DomainResult<bool>;
 
-    async fn remove_member(&self, space: &Space, account: Uuid) -> DomainResult<bool>;
+    async fn remove_member(
+        &self,
+        caller: ObservedAccount,
+        space: &Space,
+        account: Uuid,
+    ) -> DomainResult<bool>;
 
-    async fn accept(&self, account: Uuid, space: Uuid) -> DomainResult<bool>;
+    async fn accept(&self, account: ObservedAccount, space: Uuid) -> DomainResult<bool>;
 
-    async fn decline(&self, account: Uuid, space: Uuid) -> DomainResult<bool>;
+    async fn decline(&self, account: ObservedAccount, space: Uuid) -> DomainResult<bool>;
 
-    /// Registers an uploaded file. It is removed again when no record names it.
-    async fn add_file(&self, id: Uuid, file: SealedFile, plain: bool) -> DomainResult<()>;
+    /// Only a private upload before first enable has no observed account.
+    async fn add_file(
+        &self,
+        caller: Option<ObservedAccount>,
+        space: Uuid,
+        id: Uuid,
+        file: SealedFile,
+        plain: bool,
+    ) -> DomainResult<()>;
 
     /// A file that a record in one of the account's spaces names.
     async fn file(&self, account: Uuid, id: Uuid) -> DomainResult<Option<SealedFile>>;
@@ -530,20 +556,19 @@ impl SealedService {
 
     pub async fn save_space(
         &self,
-        owner: Uuid,
-        account_history: Uuid,
+        owner: ObservedAccount,
         id: Uuid,
         scope: SpaceScope,
     ) -> DomainResult<Uuid> {
         self.repository
-            .save_space(owner, account_history, id, scope)
+            .save_space(owner, id, scope)
             .await?
             .ok_or_else(conflict)
     }
 
     /// The records go back to the account's own space first.
-    pub async fn delete_space(&self, owner: Uuid, id: Uuid) -> DomainResult<()> {
-        let space = self.space(owner, id, Role::Owner).await?;
+    pub async fn delete_space(&self, owner: ObservedAccount, id: Uuid) -> DomainResult<()> {
+        let space = self.space(owner.id, id, Role::Owner).await?;
         if space.scope == SpaceScope::Account {
             return Err(missing(id));
         }
@@ -566,12 +591,12 @@ impl SealedService {
     /// lookup and send use separate counters so they consume one invitation each.
     pub async fn invite(
         &self,
-        owner: Uuid,
+        owner: ObservedAccount,
         space: Uuid,
         member: NewMember,
         title: Option<Sealed>,
     ) -> DomainResult<()> {
-        self.sends.count(owner, Timestamp::now())?;
+        self.sends.count(owner.id, Timestamp::now())?;
         if title
             .as_ref()
             .is_some_and(|title| title.data.len() > MAX_INVITATION_TITLE)
@@ -580,7 +605,7 @@ impl SealedService {
                 DomainError::validation("The encrypted title is too long.").with_field("title")
             );
         }
-        let space = self.space(owner, space, Role::Owner).await?;
+        let space = self.space(owner.id, space, Role::Owner).await?;
         grantable(member.role)?;
         let length = member.invited_as.chars().count();
         if length == 0 || length > MAX_INVITED_AS {
@@ -589,7 +614,7 @@ impl SealedService {
                     .with_field("account"),
             );
         }
-        if member.account == owner {
+        if member.account == owner.id {
             return Err(DomainError::validation("This is your own account.").with_field("account"));
         }
         if space.scope == SpaceScope::Account {
@@ -610,7 +635,7 @@ impl SealedService {
         }
         if !self
             .repository
-            .invite(&space, &member, title.as_ref())
+            .invite(owner, &space, &member, title.as_ref())
             .await?
         {
             return Err(DomainError::business_rule(
@@ -623,15 +648,17 @@ impl SealedService {
 
     pub async fn set_role(
         &self,
-        owner: Uuid,
+        owner: ObservedAccount,
         space: Uuid,
         account: Uuid,
         role: Role,
     ) -> DomainResult<()> {
-        let space = self.space(owner, space, Role::Owner).await?;
+        let space = self.space(owner.id, space, Role::Owner).await?;
         grantable(role)?;
         found(
-            self.repository.set_role(&space, account, role).await?,
+            self.repository
+                .set_role(owner, &space, account, role)
+                .await?,
             account,
         )
     }
@@ -639,30 +666,41 @@ impl SealedService {
     /// The owner removes anyone; a member removes only themselves.
     pub async fn remove_member(
         &self,
-        caller: Uuid,
+        caller: ObservedAccount,
         space: Uuid,
         account: Uuid,
     ) -> DomainResult<()> {
-        let space = self.space(caller, space, Role::Viewer).await?;
-        if caller != space.owner && caller != account {
+        let space = self.space(caller.id, space, Role::Viewer).await?;
+        if caller.id != space.owner && caller.id != account {
             return Err(DomainError::forbidden("Only the owner can do this."));
         }
         found(
-            self.repository.remove_member(&space, account).await?,
+            self.repository
+                .remove_member(caller, &space, account)
+                .await?,
             account,
         )
     }
 
-    pub async fn accept(&self, account: Uuid, space: Uuid) -> DomainResult<()> {
+    pub async fn accept(&self, account: ObservedAccount, space: Uuid) -> DomainResult<()> {
         open(self.repository.accept(account, space).await?, space)
     }
 
-    pub async fn decline(&self, account: Uuid, space: Uuid) -> DomainResult<()> {
+    pub async fn decline(&self, account: ObservedAccount, space: Uuid) -> DomainResult<()> {
         open(self.repository.decline(account, space).await?, space)
     }
 
-    pub async fn add_file(&self, id: Uuid, file: SealedFile, plain: bool) -> DomainResult<()> {
-        self.repository.add_file(id, file, plain).await
+    pub async fn add_file(
+        &self,
+        caller: Option<ObservedAccount>,
+        space: Uuid,
+        id: Uuid,
+        file: SealedFile,
+        plain: bool,
+    ) -> DomainResult<()> {
+        self.repository
+            .add_file(caller, space, id, file, plain)
+            .await
     }
 
     pub async fn file(&self, account: Uuid, id: Uuid) -> DomainResult<SealedFile> {

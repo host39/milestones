@@ -1,20 +1,25 @@
 //! Files of encrypted accounts. The device seals each one with a key of its own, which is in the
 //! sealed record of the attachment, together with the name and type of the file.
 
-use axum::extract::{Request, State};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Query, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use milestones_contracts::sealed::IdDto;
 use milestones_contracts::{DetailsResponse, ErrorResponse};
-use milestones_core::domains::sealed::SealedFile;
+use milestones_core::domains::sealed::{
+    ObservedAccount, SEALED_HISTORY_CHANGED, SealedFile, history_changed,
+};
 use milestones_core::{DomainError, Role};
 use milestones_database::repositories::{ATTACHMENT_QUOTA_EXCEEDED, FilePurpose};
 use milestones_middleware::{Caller, HttpError};
 use milestones_planning::input::ResourceId;
+use serde::Deserialize;
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
+use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
@@ -22,7 +27,7 @@ use uuid::Uuid;
 use crate::config::AppState;
 use crate::routes::attachments::upload::large;
 use crate::routes::attachments::{body, storage};
-use crate::routes::sealed::details;
+use crate::routes::sealed::{AccountHistory, details, observed};
 use crate::storage::Upload;
 
 /// How a sealed file starts, which tells a plaintext upload apart from it.
@@ -73,7 +78,8 @@ async fn receive(
 
 async fn store(
     state: &AppState,
-    actor: Uuid,
+    caller: Option<ObservedAccount>,
+    space: Uuid,
     owner: Uuid,
     request: Request,
     plain: bool,
@@ -101,7 +107,7 @@ async fn store(
     };
     let (mut upload, mut file) = storage
         .start(
-            actor,
+            caller.map_or(owner, |account| account.id),
             owner,
             purpose,
             state.config.attachment_owner_max_bytes,
@@ -121,11 +127,14 @@ async fn store(
     let added = state
         .encryption
         .service
-        .add_file(upload.id, SealedFile { owner, size }, plain)
+        .add_file(caller, space, upload.id, SealedFile { owner, size }, plain)
         .await;
     if let Err(error) = added {
         // Another failure may hide that the row was saved, and the file with it.
-        if error.code() == ATTACHMENT_QUOTA_EXCEEDED {
+        if matches!(
+            error.code(),
+            ATTACHMENT_QUOTA_EXCEEDED | SEALED_HISTORY_CHANGED | "FORBIDDEN" | "UNAUTHORIZED"
+        ) {
             upload.discard().await;
         }
         return Err(error.into());
@@ -154,12 +163,20 @@ async fn open(state: &AppState, owner: Uuid, id: Uuid, size: i64) -> Result<Resp
     Ok(answer(storage.read_file(owner, id, bytes).await?, size))
 }
 
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct UploadHistory {
+    /// The caller's private history. Omit only when staging a file before first enable.
+    account_history: Option<Uuid>,
+}
+
 /// Stores a sealed file for the owner of a space. It is removed after a day unless a record names
 /// it by then. The account's own space takes files before encryption is on.
 #[utoipa::path(
     post, path = "/api/v1/sealed/spaces/{spaceId}/files", tag = "encryption",
     operation_id = "uploadSealedFile", security(("bearerAuth" = [])),
-    params(("spaceId" = Uuid, Path)),
+    params(("spaceId" = Uuid, Path), UploadHistory),
     request_body(content = [u8], content_type = "application/octet-stream"),
     responses(
         (status = 201, body = DetailsResponse<IdDto>),
@@ -167,7 +184,7 @@ async fn open(state: &AppState, owner: Uuid, id: Uuid, size: i64) -> Result<Resp
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 403, description = "The caller only views the space", body = ErrorResponse),
         (status = 404, description = "No such space", body = ErrorResponse),
-        (status = 409, description = "ENCRYPTION_OFF", body = ErrorResponse),
+        (status = 409, description = "ENCRYPTION_OFF or SEALED_HISTORY_CHANGED", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 413, description = "Too large", body = ErrorResponse),
         (status = 422, description = "Attachment storage limit exceeded", body = ErrorResponse),
@@ -179,6 +196,7 @@ async fn upload(
     State(state): State<AppState>,
     caller: Caller,
     ResourceId(space): ResourceId,
+    query: Result<Query<UploadHistory>, QueryRejection>,
     request: Request,
 ) -> Result<Response, HttpError> {
     let encryption = &state.encryption;
@@ -192,7 +210,17 @@ async fn upload(
             .await?
             .owner
     };
-    store(&state, caller.user_id, owner, request, false).await
+    let Query(input) = query.map_err(|_| {
+        DomainError::validation("Check the private history.").with_field("accountHistory")
+    })?;
+    let account = input.account_history.map(|history| ObservedAccount {
+        id: caller.user_id,
+        history,
+    });
+    if account.is_none() && space != caller.user_id {
+        return Err(history_changed().into());
+    }
+    store(&state, account, space, owner, request, false).await
 }
 
 /// A sealed file that a record in one of the caller's spaces names.
@@ -221,11 +249,12 @@ async fn download(
 #[utoipa::path(
     post, path = "/api/v1/sealed/plain-files", tag = "encryption",
     operation_id = "uploadPlainFile", security(("bearerAuth" = [])),
+    params(AccountHistory),
     request_body(content = [u8], content_type = "application/octet-stream"),
     responses(
         (status = 201, body = DetailsResponse<IdDto>),
         (status = 401, description = "Sign in required", body = ErrorResponse),
-        (status = 409, description = "ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
+        (status = 409, description = "ACCOUNT_NOT_ENCRYPTED or SEALED_HISTORY_CHANGED", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 413, description = "Too large", body = ErrorResponse),
         (status = 422, description = "Attachment storage limit exceeded", body = ErrorResponse),
@@ -236,6 +265,7 @@ async fn download(
 async fn upload_plain(
     State(state): State<AppState>,
     caller: Caller,
+    query: Result<Query<AccountHistory>, QueryRejection>,
     request: Request,
 ) -> Result<Response, HttpError> {
     state
@@ -243,7 +273,16 @@ async fn upload_plain(
         .service
         .require_encrypted(caller.user_id)
         .await?;
-    store(&state, caller.user_id, caller.user_id, request, true).await
+    let account = observed(caller.user_id, query)?;
+    store(
+        &state,
+        Some(account),
+        caller.user_id,
+        caller.user_id,
+        request,
+        true,
+    )
+    .await
 }
 
 /// A file that is not encrypted yet, for the device to seal.

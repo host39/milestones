@@ -1,6 +1,8 @@
 //! Encrypted accounts, with the real key vault. The tests do what a device does: they seal and
 //! open the records, and the server gets nothing else.
 
+#[path = "sealed/history.rs"]
+mod history;
 #[path = "sealed/quota.rs"]
 mod quota;
 
@@ -109,8 +111,11 @@ impl<'a> Device<'a> {
                 let key = Keys::generate(&mut OsRandom);
                 content["key"] = json!(key.export().as_str());
                 file = json!(
-                    self.upload(&self.account, &seal_file(&key, id, &bytes))
-                        .await
+                    self.upload(
+                        &format!("{SEALED}/spaces/{}/files", self.account),
+                        &seal_file(&key, id, &bytes)
+                    )
+                    .await
                 );
             }
             records.push(json!({
@@ -140,13 +145,12 @@ impl<'a> Device<'a> {
         done(&self.enable(body).await);
     }
 
-    async fn upload(&self, space: &str, bytes: &[u8]) -> String {
-        let reply = send_file(
-            &self.client,
-            &format!("{SEALED}/spaces/{space}/files"),
-            bytes,
-        )
-        .await;
+    pub async fn observed(&self, path: &str) -> String {
+        format!("{path}?accountHistory={}", text(&self.history().await))
+    }
+
+    async fn upload(&self, path: &str, bytes: &[u8]) -> String {
+        let reply = send_file(&self.client, path, bytes).await;
         assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
         data(&reply.body, "id").to_owned()
     }
@@ -220,7 +224,7 @@ impl<'a> Device<'a> {
                 let path = format!("{SEALED}/files/{}", text(&record["fileId"]));
                 let sealed = download(&self.client, &path).await;
                 let bytes = open_file(&key, text(&record["id"]), &sealed);
-                let path = format!("{SEALED}/plain-files");
+                let path = self.observed(&format!("{SEALED}/plain-files")).await;
                 let reply = send_file(&self.client, &path, &bytes).await;
                 assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
                 content["item"]["file_id"] = reply.body["data"]["id"].clone();
@@ -1211,8 +1215,12 @@ async fn encrypted_invitations_are_bounded_and_can_be_declined(pool: DbPool) {
         "accountId":recipient,"role":"viewer","invitedAs":"root",
         "title":{"kid":"A".repeat(22),"sealed":"C".repeat(960)}
     });
+    let history = owner.history().await;
     for (index, space) in spaces.iter().enumerate() {
-        let path = format!("{SEALED}/spaces/{space}/members");
+        let path = format!(
+            "{SEALED}/spaces/{space}/members?accountHistory={}",
+            text(&history)
+        );
         let reply = owner.client.write("POST", &path, None, offer.clone()).await;
         if index < 20 {
             done(&reply);
@@ -1248,7 +1256,9 @@ async fn encrypted_invitations_are_bounded_and_can_be_declined(pool: DbPool) {
     .fetch_one(&pool)
     .await
     .expect("space");
-    let send = format!("{SEALED}/spaces/{space}/members");
+    let send = other
+        .observed(&format!("{SEALED}/spaces/{space}/members"))
+        .await;
     let full = other.client.write("POST", &send, None, offer.clone()).await;
     failure(
         &full,
@@ -1260,7 +1270,12 @@ async fn encrypted_invitations_are_bounded_and_can_be_declined(pool: DbPool) {
         assert_eq!(list["total"], 32);
         let legacy = &list["items"][31];
         assert!(legacy["title"].is_null());
-        let decline = format!("{SEALED}/spaces/{}/invitation", text(&legacy["spaceId"]));
+        let decline = member
+            .observed(&format!(
+                "{SEALED}/spaces/{}/invitation",
+                text(&legacy["spaceId"])
+            ))
+            .await;
         done(
             &member
                 .client
@@ -1328,7 +1343,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         "ENCRYPTION_KEY_REPLACED",
     );
 
-    let members = format!("{path}/members");
+    let members = owner.observed(&format!("{path}/members")).await;
     let invitation =
         |account: &str, role: &str| json!({"accountId":account,"role":role,"invitedAs":"root"});
     let mut body = invitation(&member.account, "viewer");
@@ -1392,7 +1407,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         found.cloned().expect("space")
     };
     assert_eq!(shared(&seen)["members"][0]["joined"], false);
-    let invitation_path = format!("{path}/invitation");
+    let invitation_path = member.observed(&format!("{path}/invitation")).await;
     done(
         &member
             .client
@@ -1422,15 +1437,16 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         "FORBIDDEN",
     );
     let role = json!({"role":"editor"});
-    let place = format!("{members}/{}", member.account);
+    let place = format!("{path}/members/{}", member.account);
     failure(
         &member
             .client
-            .write("PATCH", &place, None, role.clone())
+            .write("PATCH", &member.observed(&place).await, None, role.clone())
             .await,
         StatusCode::FORBIDDEN,
         "FORBIDDEN",
     );
+    let place = owner.observed(&place).await;
     done(&owner.client.write("PATCH", &place, None, role).await);
     done(&member.save(new_work).await);
     let reserved_for: Uuid = sqlx::query_scalar(
@@ -1454,7 +1470,9 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     let attachment = Uuid::now_v7().to_string();
     let file_key = Keys::generate(&mut OsRandom);
     let sealed = seal_file(&file_key, &attachment, SECRET.as_bytes());
-    let file = member.upload(&space, &sealed).await;
+    let file = member
+        .upload(&member.observed(&format!("{path}/files")).await, &sealed)
+        .await;
     let file_path = format!("{SEALED}/files/{file}");
     failure(
         &owner.client.get(&file_path).await,
@@ -1490,7 +1508,9 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     }
 
     // Someone who left cannot read or write anymore, and the next key is not for them.
-    let foreign = format!("{members}/{}", owner.account);
+    let foreign = member
+        .observed(&format!("{path}/members/{}", owner.account))
+        .await;
     failure(
         &member
             .client
@@ -1531,7 +1551,10 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         "SHARING_ACTIVE",
     );
     failure(
-        &owner.client.write("DELETE", &path, None, Value::Null).await,
+        &owner
+            .client
+            .write("DELETE", &owner.observed(&path).await, None, Value::Null)
+            .await,
         StatusCode::UNPROCESSABLE_ENTITY,
         "SPACE_NOT_EMPTY",
     );
@@ -1547,7 +1570,12 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         })
         .collect();
     done(&owner.save(json!(removals)).await);
-    done(&owner.client.write("DELETE", &path, None, Value::Null).await);
+    done(
+        &owner
+            .client
+            .write("DELETE", &owner.observed(&path).await, None, Value::Null)
+            .await,
+    );
     let group = format!("/api/auth/sharing/groups/{space}");
     assert_eq!(owner.client.get(&group).await.status, StatusCode::NOT_FOUND);
     done(&owner.turn_off().await);
