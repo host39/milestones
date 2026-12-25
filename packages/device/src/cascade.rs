@@ -2,18 +2,11 @@
 
 use std::collections::BTreeSet;
 
-use milestones_core::{
-    AttachmentTarget, DependencyId, DomainError, DomainResult, Edit, LabelScope, stale,
-};
+use milestones_core::{AttachmentTarget, DependencyId, DomainResult, Edit, LabelScope};
 use uuid::Uuid;
 
 use crate::rows::WorkRow;
 use crate::store::{Data, follow};
-
-/// A record that is newer than the edit makes the whole deletion stale.
-fn newer(_: DomainError) -> DomainError {
-    stale()
-}
 
 fn target_id(target: AttachmentTarget) -> Uuid {
     match target {
@@ -42,13 +35,21 @@ macro_rules! delete_rows {
         for id in ids {
             if let Some(row) = $table.edit(id) {
                 let edit = follow($edit, row.record());
-                row.delete(edit).map_err(newer)?;
+                row.delete(edit)?;
             }
         }
     }};
 }
 
 impl Data {
+    /// Parents must outlive children in a backup, including previously deleted ones.
+    pub fn after_work(&self, edit: Edit, select: impl Fn(&WorkRow) -> bool) -> Edit {
+        self.work
+            .values()
+            .filter(|row| row.record().owner() == edit.owner && select(row))
+            .fold(edit, |next, row| next.following(row.record()))
+    }
+
     /// The attachments, label assignments and dependencies of deleted records.
     pub fn delete_links(&mut self, edit: Edit, items: &BTreeSet<Uuid>) -> DomainResult<()> {
         delete_rows!(self.attachments, edit, |row| items
@@ -83,7 +84,7 @@ impl Data {
                 continue;
             };
             let edit = follow(edit, row.item.record());
-            row.item.delete(edit).map_err(newer)?;
+            row.item.delete(edit)?;
             row.ranks.clear();
             let record = *row.item.record();
             self.log_deleted(&record, edit.actor);

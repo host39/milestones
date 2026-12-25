@@ -1,4 +1,5 @@
 import { errorResponseSchema, REQUEST_ID_HEADER } from "@milestones/contracts";
+import { checkClock } from "@web/api/clock";
 
 export type BrowserOptions = {
   method?: "POST" | "PATCH" | "PUT" | "DELETE";
@@ -46,7 +47,7 @@ export async function browserFetch(path: string, options: BrowserOptions = {}) {
   return response;
 }
 
-export function serverFetch(
+export async function serverFetch(
   path: string,
   { method, body, ifMatch, fieldRevision, signal, owner, timeoutMs = 20000 }: BrowserOptions = {}
 ) {
@@ -61,7 +62,8 @@ export function serverFetch(
     if (fieldRevision !== undefined) headers.set("X-Field-Revision", fieldRevision);
   }
   const timeout = AbortSignal.timeout(timeoutMs);
-  return fetch(`/web/api${path}`, {
+  const started = performance.now();
+  const response = await fetch(`/web/api${path}`, {
     method: requestMethod,
     headers,
     body: upload || typeof body === "string" ? body : JSON.stringify(body),
@@ -71,4 +73,6 @@ export function serverFetch(
     redirect: "error",
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
+  checkClock(path, response, performance.now() - started);
+  return response;
 }

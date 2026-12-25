@@ -74,6 +74,7 @@ impl GoalService {
             ..edit
         };
         let mut goal = self.get(edit.owner, edit.id).await?;
+        let edit = edit.following(goal.record());
         let fields = goal.presentation();
         let presentation = Presentation {
             description: patch
@@ -101,6 +102,7 @@ impl GoalService {
             ..edit
         };
         let mut goal = self.get(edit.owner, edit.id).await?;
+        let edit = edit.following(goal.record());
         goal.delete(edit)?;
         self.goals.save(edit, &goal).await
     }

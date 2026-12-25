@@ -15,12 +15,10 @@ impl Data {
         let due: Vec<_> = self
             .fields
             .values()
-            .filter(|row| is_live(row.record(), owner) && row.record().updated_at() <= at)
+            .filter(|row| is_live(row.record(), owner))
             .filter(|row| {
                 self.live_project(owner, row.field.project_id())
-                    .is_some_and(|project| {
-                        !project.header.fields().archived && project.record().updated_at() <= at
-                    })
+                    .is_some_and(|project| !project.header.fields().archived)
             })
             .filter_map(|row| {
                 let last = row

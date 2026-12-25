@@ -175,7 +175,19 @@ impl WorkService {
         fields: WorkFields,
         status: TaskStatus,
     ) -> DomainResult<WorkHeader> {
-        let edit = normalized(parent_edit)?;
+        let mut edit = normalized(parent_edit)?;
+        // A restored history requires a subtask to start no earlier than its task.
+        // The repository still checks the exact parent revision under its write lock.
+        if let WorkParent::Task {
+            project_id,
+            task_id,
+        } = parent
+        {
+            let task = self
+                .get(edit.owner, WorkParent::Project(project_id), task_id)
+                .await?;
+            edit = edit.following(task.record());
+        }
         let record = Record::new(edit.owner, client_id, edit.at)?;
         let item = WorkHeader::restore(record, fields, status)?;
         self.work.create(parent, edit, &item).await?;
@@ -293,6 +305,7 @@ impl WorkService {
     ) -> DomainResult<WorkHeader> {
         let edit = normalized(edit)?;
         let mut item = self.get(edit.owner, parent, edit.id).await?;
+        let edit = edit.following(item.record());
         patch.apply(edit, &mut item)?;
         if item.record().revision() != edit.expected_revision {
             self.work.save(parent, edit, &item).await?;
@@ -377,6 +390,7 @@ impl WorkService {
     pub async fn delete(&self, parent: WorkParent, edit: Edit) -> DomainResult<()> {
         let edit = normalized(edit)?;
         let mut item = self.get(edit.owner, parent, edit.id).await?;
+        let edit = edit.following(item.record());
         item.delete(edit)?;
         self.work.save(parent, edit, &item).await
     }

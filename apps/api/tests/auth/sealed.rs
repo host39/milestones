@@ -1197,3 +1197,78 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     done(&owner.turn_off().await);
     std::fs::remove_dir_all(folder).expect("clean up");
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn decryption_bounds_device_timestamps_and_leaves_existing_work_editable(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let projects = "/api/v1/projects";
+    for (seconds, session, colleague, name) in [
+        (3600, &user, &root, "root"),
+        (365 * 86400, &root, &user, "gardener"),
+    ] {
+        let device = Device::new(&router, session).await;
+        let owner = &device.client;
+        let editor = Client {
+            router: &router,
+            token: data(colleague, "token"),
+        };
+        let (_, source) = create(owner, projects, json!({"title":"Beds"})).await;
+        let (target_id, target) = create(owner, projects, json!({"title":"Garden"})).await;
+        let (id, task) = create(
+            owner,
+            &format!("{source}/tasks"),
+            json!({"title":"Dig","end":"2099-12-01"}),
+        )
+        .await;
+        let future = jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() + seconds)
+            .expect("future");
+        let mut plain = device.plain().await;
+        for row in plain["records"].as_array_mut().expect("records") {
+            match row["kind"].as_str().expect("kind") {
+                "activity" => row["content"]["at"] = json!(future),
+                "project" | "work" => {
+                    let field = if row["kind"] == "work" {
+                        "item"
+                    } else {
+                        "header"
+                    };
+                    let record = &mut row["content"][field]["record"];
+                    record["created_at"] = json!(future);
+                    record["updated_at"] = json!(future);
+                    if !record["deleted_at"].is_null() {
+                        record["deleted_at"] = json!(future);
+                    }
+                }
+                _ => {}
+            }
+        }
+        done(&device.enable(device.first(&plain).await).await);
+        done(&device.turn_off().await);
+        let now = jiff::Timestamp::now();
+        for path in [&source, &target, &task] {
+            let item = owner.get(path).await.body;
+            for field in ["createdAt", "updatedAt"] {
+                assert!(data(&item, field).parse::<jiff::Timestamp>().expect("date") <= now);
+            }
+        }
+        assert_eq!(owner.get(&task).await.body["data"]["end"], "2099-12-01");
+        crate::sharing::join(owner, &editor, &source, name, "editor").await;
+        update(&editor, "PATCH", &task, &task, json!({"title":"Plant"})).await;
+        let member = format!("{source}/members/{}", account(colleague));
+        done(&owner.write("DELETE", &member, None, Value::Null).await);
+        update(owner, "PATCH", &task, &task, json!({"title":"Harvest"})).await;
+        update(
+            owner,
+            "POST",
+            &format!("{task}/move"),
+            &task,
+            json!({"projectId":target_id}),
+        )
+        .await;
+        let moved = format!("{target}/tasks/{id}");
+        update(owner, "DELETE", &moved, &moved, Value::Null).await;
+        update(owner, "DELETE", &source, &source, Value::Null).await;
+        update(owner, "DELETE", &target, &target, Value::Null).await;
+    }
+}

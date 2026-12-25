@@ -140,6 +140,7 @@ impl Data {
         require_current(current.record(), edit, item.record())?;
         let record = item.record();
         if record.is_deleted() {
+            let edit = self.after_work(edit, |row| row.parent.task_id() == Some(edit.id));
             let items = self.delete_work(edit, |row| {
                 row.id() == edit.id || row.parent.task_id() == Some(edit.id)
             })?;
@@ -231,6 +232,7 @@ impl Data {
             .ok_or_else(|| DomainError::not_found("Task", edit.id.to_string()))?
             .item
             .clone();
+        let edit = edit.following(item.record());
         item.relocate(edit)?;
         validate_save(edit, item.record(), "work item")?;
         let moved: BTreeSet<Uuid> = self
@@ -555,6 +557,7 @@ impl WorkRepository for Store {
             }
             let mut progress = None;
             for (&edit, item) in batch.edits().iter().zip(&mut items) {
+                let edit = edit.following(item.record());
                 let previous = item.status();
                 batch.apply(edit, item)?;
                 if item.record().revision() != edit.expected_revision {
@@ -650,6 +653,7 @@ impl WorkRepository for Store {
                         .with_field("accountIds"),
                 );
             }
+            let edit = edit.following(item.record());
             item.assign(edit, assignees.to_vec())?;
             if item.record().revision() == edit.expected_revision {
                 return Ok(item);

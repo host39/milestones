@@ -645,7 +645,8 @@ mod tests {
     }
 
     #[test]
-    fn a_later_descendant_edit_prevents_partial_deletion() -> DomainResult<()> {
+    fn deletion_respects_the_latest_descendant_time_and_stale_edits_still_fail() -> DomainResult<()>
+    {
         let mut project = Project::new(Record::sample(), "Race", None)?;
         let task = project.add_task(project.record().edit(), None, "Training")?;
         let step = project.add_subtask(project.edit(task), None, "Warm up")?;
@@ -662,15 +663,17 @@ mod tests {
             },
         )?;
         let parent = *project.record();
-        let training = *project.tasks()[0].record();
-        assert!(project.delete(parent.edit()).is_err());
-        assert!(project.remove_task(training.edit()).is_err());
+        assert!(
+            project
+                .delete(Edit {
+                    expected_revision: 1,
+                    ..parent.edit()
+                })
+                .is_err()
+        );
         assert_eq!(*project.record(), parent);
-        assert_eq!(*project.tasks()[0].record(), training);
-        project.delete(Edit {
-            at: later,
-            ..parent.edit()
-        })?;
+        project.delete(parent.edit())?;
+        assert_eq!(project.record().deleted_at(), Some(later));
         assert_eq!(project.tasks()[0].record().deleted_at(), Some(later));
         assert_eq!(
             project.tasks()[0].subtasks()[0].record().deleted_at(),
