@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - deploy/compose.yml
+      - deploy/compose.authelia.yml
+      - deploy/Caddyfile
       - deploy/installation-backup.sh
       - deploy/postgres-init.sql
       - docs/deployment-container.md
@@ -20,6 +22,8 @@ on:
     branches: [main]
     paths:
       - deploy/compose.yml
+      - deploy/compose.authelia.yml
+      - deploy/Caddyfile
       - deploy/installation-backup.sh
       - deploy/postgres-init.sql
       - docs/deployment-container.md
@@ -155,3 +159,6 @@ jobs:
             --retry 30 --retry-delay 2 --retry-max-time 60 --retry-all-errors \
             "$recovered_url/health/ready" | jq -e '.status == "healthy" and .database == "up"'
           node --env-file "$config/.env" scripts/check-compose-sign-in.cjs "$recovered_url" restore "$fixture"
+
+      - name: Verify Authelia through the optional Caddy deployment
+        run: bash scripts/check-compose-authelia.sh
