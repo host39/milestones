@@ -37,6 +37,12 @@ const MEMBERS: &str = "SELECT s.id, m.account_id, m.role,
        OR (m.space_id = g.id AND m.accepted_at IS NOT NULL)
      WHERE s.id = ANY($1) ORDER BY inherited, m.created_at, m.account_id";
 
+const VISIBLE_NAMES: &str = "SELECT DISTINCT candidate.id FROM unnest($2::uuid[]) AS candidate(id)
+     WHERE candidate.id = $1 OR EXISTS (
+       SELECT FROM sealed_access mine JOIN sealed_access other USING (space_id)
+       WHERE mine.account_id = $1 AND other.account_id = candidate.id
+     )";
+
 const INVITATIONS: &str = "SELECT s.seq, s.id, s.owner_id, s.record_id, s.goal_id, s.kind, m.role
      FROM sealed_members m JOIN sealed_spaces s ON s.id = m.space_id
      WHERE m.account_id = $1 AND m.accepted_at IS NULL ORDER BY m.created_at, s.id";
@@ -395,6 +401,15 @@ impl PgSealedRepository {
 
 #[async_trait]
 impl SealedRepository for PgSealedRepository {
+    async fn visible_names(&self, caller: Uuid, accounts: &[Uuid]) -> DomainResult<Vec<Uuid>> {
+        sqlx::query_scalar(VISIBLE_NAMES)
+            .bind(caller)
+            .bind(accounts)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)
+    }
+
     async fn is_encrypted(&self, account: Uuid) -> DomainResult<bool> {
         sqlx::query_scalar(IS_ENCRYPTED)
             .bind(account)
