@@ -226,6 +226,55 @@ async fn a_shared_space_cannot_take_what_another_one_has(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_failed_key_request_does_not_replace_a_newer_shared_edit(pool: DbPool) {
+    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let observer = crate::register(&router, "observer", None).await;
+    let lines = [&user, &root, &observer].map(|session| line(&router, session, false));
+    let [(owner, keys), (member, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let (other, _) = start(&lines[2], &observer).await;
+    for (device, account) in [(&owner, &observer), (&other, &user)] {
+        let id = me(account).id;
+        let key = device.key_of(id).await.unwrap().unwrap();
+        device.accept_key(id, &key.code, true).await.unwrap();
+    }
+
+    let (project, tasks) = project(&owner, "Garden", "Before").await;
+    share(&owner, project, "root", &member).await;
+    share(&owner, project, "observer", &other).await;
+    let second_line = line(&router, &user, false);
+    let second = Engine::open(second_line.clone(), me(&user), keys, None)
+        .await
+        .unwrap();
+    assert_eq!(titles(&second, &tasks).await, ["Before"]);
+
+    let removed = format!("{PROJECTS}/{project}/members/{}", me(&observer).id);
+    ask(&owner, "DELETE", &removed, "", Value::Null).await;
+    let own_tasks = get(&owner, &tasks).await;
+    let id = own_tasks["items"][0]["id"].as_str().unwrap();
+    let path = format!("{tasks}/{id}");
+    let item = get(&owner, &path).await;
+    let revision = data(&item, "revision");
+    ask(&owner, "PATCH", &path, revision, json!({"title":"After"})).await;
+
+    let space = space_of(&pool, project).await;
+    second_line
+        .unavailable_once
+        .replace(Some(format!("/api/auth/sharing/groups/{space}")));
+    assert_eq!(
+        second.sync().await.unwrap_err().code(),
+        "TEMPORARILY_UNAVAILABLE"
+    );
+    assert!(second_line.unavailable_once.borrow().is_none());
+    second.sync().await.unwrap();
+    member.sync().await.unwrap();
+    owner.sync().await.unwrap();
+    for device in [&owner, &second, &member] {
+        assert_eq!(titles(device, &tasks).await, ["After"]);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_replaced_key_makes_no_records(pool: DbPool) {
     let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
     let line = line(&router, &user, false);
