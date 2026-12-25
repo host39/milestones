@@ -310,6 +310,86 @@ async fn retired_option_crosses_task_choices_and_board_limits(
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn projects_stay_when_their_new_goal_was_deleted(pool: DbPool) -> Result<(), BoxError> {
+    let (router, user, admin) = sessions_with_storage(pool, None).await;
+    let (first, keys) = start(&line(&router, &user, false), &user).await;
+    let projects = "/api/v1/projects";
+    let removed = create(&first, GOALS, json!({"title":"Spring"})).await;
+    let remaining = create(&first, GOALS, json!({"title":"Summer"})).await;
+    let before = create(
+        &first,
+        projects,
+        json!({"title":"Already linked","goalId":removed}),
+    )
+    .await;
+    let kept = create(&first, projects, json!({"title":"Kept","goalId":remaining})).await;
+    let moved = create(&first, projects, json!({"title":"Moved"})).await;
+    let second = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("second device");
+
+    ask(
+        &first,
+        "DELETE",
+        &format!("{GOALS}/{removed}"),
+        "1",
+        Value::Null,
+    )
+    .await;
+    ask(
+        &second,
+        "PATCH",
+        &format!("{projects}/{moved}"),
+        "1",
+        json!({"goalId":removed,"readme":"Keep these notes"}),
+    )
+    .await;
+    let added = create(
+        &second,
+        projects,
+        json!({"title":"Late project","goalId":removed}),
+    )
+    .await;
+    let task_path = format!("{projects}/{added}/tasks");
+    ask(
+        &second,
+        "POST",
+        &task_path,
+        "1",
+        json!({"title":"Plant beans"}),
+    )
+    .await;
+    first.sync().await.expect("detach the late projects");
+    second.sync().await.expect("see the detached projects");
+
+    let archive = written(&first).await;
+    let result = rows(&archive)?;
+    assert_eq!(rows(&written(&second).await)?, result);
+    let list = result["projects"].as_array().expect("projects");
+    assert_eq!(list.len(), 4);
+    let project = |id: &str| list.iter().find(|row| row["id"] == id).expect("project");
+    for id in [&before, &moved, &added] {
+        assert!(project(id)["goalId"].is_null());
+    }
+    assert_eq!(project(&kept)["goalId"], remaining);
+    assert_eq!(project(&moved)["readme"], "Keep these notes");
+    assert_eq!(result["tasks"][0]["projectId"], added);
+    assert_eq!(result["tasks"][0]["title"], "Plant beans");
+    assert_eq!(result["goals"].as_array().expect("goals").len(), 1);
+    assert_eq!(result["goals"][0]["id"], remaining);
+    let (archive, expected) = independent(&archive, |_| {})?;
+    let (destination, _) = start(&line(&router, &admin, false), &admin).await;
+    destination
+        .restore_backup(archive, None, None)
+        .await
+        .expect("archive restores");
+    assert_eq!(rows(&written(&destination).await)?, expected);
+    first.disable().await.expect("back to plain text");
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_move_crossing_labels_keeps_only_account_wide_labels(
     pool: DbPool,
 ) -> Result<(), BoxError> {
