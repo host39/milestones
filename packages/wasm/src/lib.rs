@@ -9,7 +9,9 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use js_sys::{Array, Error, Uint8Array};
-use milestones_client::{BackupChoice, Call, Engine, Fault, Me, Seen, Unlock, Way, vault_code};
+use milestones_client::{
+    BackupChoice, Call, Engine, Fault, Me, Seen, Unlock, Way, check_backup_size, vault_code,
+};
 use rsauth::vault::prf::{Setup, Target, request_options};
 use rsauth::vault::{Header, Keys, RecoveryKey, Slot, VaultError, encoding, new_prf_salt};
 use serde::de::DeserializeOwned;
@@ -52,6 +54,12 @@ fn slots(keys: &Keys, ways: &str) -> Result<Vec<Slot>, JsValue> {
     let ways: Vec<Way> = read(ways)?;
     let slots = ways.iter().map(|way| way.slot(keys, None));
     slots.collect::<Result<_, _>>().map_err(refused)
+}
+
+/// Checks the size of a backup before the worker buffers it.
+#[wasm_bindgen(js_name = checkBackupSize)]
+pub async fn check_backup_file_size(size: u64) -> Result<(), JsValue> {
+    done(check_backup_size(size)).await
 }
 
 /// A new recovery key, to show once.
