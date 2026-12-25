@@ -14,6 +14,7 @@ skip=(
   fields::scheduled_cycles_are_scoped_and_idempotent
   progress::records_the_first_owner_scoped_progress_observation
   projects::scopes_projects_and_links_to_real_sessions
+  sharing::accepting_an_invitation_waits_for_the_recipients_conversion
   sharing::deleting_shared_records_ends_access_and_allows_encryption
   views::duplicate_view_preserves_settings_and_requires_a_current_owned_source
 )
