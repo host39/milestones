@@ -1,6 +1,6 @@
 use milestones_core::{
-    AssigneeTest, DomainResult, TaskDateField, TaskDateTest, TaskFilter, TaskFilterPredicate,
-    TaskIteration,
+    AssigneeTest, DomainResult, TaskDateField, TaskDateTest, TaskFilter, TaskFilterClause,
+    TaskFilterPredicate, TaskIteration, TaskNameTest,
 };
 use sqlx::{Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
@@ -192,9 +192,40 @@ fn date(query: &mut QueryBuilder<Postgres>, field: TaskDateField, test: TaskDate
     }
 }
 
+fn excluded_labels(clause: &TaskFilterClause) -> Option<&[String]> {
+    if clause.negated
+        && let [TaskFilterPredicate::Label(TaskNameTest::Any(names))] = clause.any.as_slice()
+    {
+        return Some(names);
+    }
+    None
+}
+
 // Only typed column and operator choices become SQL.
 pub(super) fn apply(query: &mut QueryBuilder<Postgres>, filter: &ResolvedFilter) {
-    clauses(query, filter.filter.clauses(), |query, predicate| {
+    let terms = filter.filter.clauses();
+    let names: Vec<_> = terms
+        .iter()
+        .filter_map(excluded_labels)
+        .flatten()
+        .cloned()
+        .collect();
+    if !names.is_empty() {
+        // None of these names may match. One membership lookup can reject them all.
+        query.push(" AND NOT ");
+        association(
+            query,
+            |query| {
+                query.push(LABEL);
+            },
+            "l.name",
+            &TaskNameTest::Any(names),
+        );
+    }
+    let others = terms
+        .iter()
+        .filter(|clause| excluded_labels(clause).is_none());
+    clauses(query, others, |query, predicate| {
         match *predicate {
             TaskFilterPredicate::Label(ref test) => {
                 association(

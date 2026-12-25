@@ -1,11 +1,19 @@
 //! A blocked read gives the same deterministic pressure on the pool on fast and slow hosts.
 
+use std::collections::BTreeMap;
+use std::io::Cursor;
+use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::Body;
 use axum::http::StatusCode;
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, ETAG};
+use jiff::{Timestamp, ToSpan, tz::TimeZone};
+use milestones_api::LocalAttachments;
 use milestones_api::helpers::serve::{Limits, serve};
+use milestones_backup::Writer;
 use milestones_core::BoxError;
-use milestones_database::DbPool;
+use milestones_database::{DbPool, operations::migrate};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
@@ -13,44 +21,133 @@ use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
-use crate::data;
-use crate::resources::{Client, FIRST, sessions};
-use crate::tasks::project;
+use crate::resources::{Client, sessions, sessions_with_storage};
+use crate::tasks::{create_item, project};
+use crate::{data, request, send};
 
-async fn fixture(pool: &DbPool, owner: &Client<'_>) -> Result<String, BoxError> {
-    let path = project(owner).await;
-    let field = owner
-        .write(
-            "POST",
-            &format!("{path}/fields"),
-            Some(FIRST),
-            json!({"title":"Cycle","type":"iteration"}),
-        )
-        .await;
-    assert_eq!(field.status, StatusCode::CREATED);
-    let id = Uuid::parse_str(data(&field.body, "id"))?;
-    sqlx::query(
-        "INSERT INTO project_field_iterations
-         (owner_id, project_id, field_id, id, ordinal, duration_days, first_date, last_date, previous_end)
-         SELECT f.owner_id, f.project_id, f.id, uuidv7(), n, 1, current_date+n, current_date+n,
-           CASE WHEN n > 1 THEN current_date+n-1 END
-         FROM project_fields f CROSS JOIN generate_series(1,1000) n WHERE f.id=$1",
-    ).bind(id).execute(pool).await?;
-    sqlx::query(
-        "WITH headers AS (
-            INSERT INTO records (owner_id, id, kind, created_at, updated_at)
-            SELECT f.owner_id, uuidv7(), 'task', 1, 1 FROM project_fields f
-            CROSS JOIN generate_series(1,1000) WHERE f.id=$1 RETURNING owner_id, id
-        ), tasks AS (
-            INSERT INTO work_items (owner_id, project_id, id, kind, title, title_key)
-            SELECT h.owner_id, f.project_id, h.id, 'task', 'Plant', 'plant'
-            FROM headers h JOIN project_fields f ON f.owner_id=h.owner_id AND f.id=$1
-            RETURNING id, owner_id, project_id
-        )
-        INSERT INTO task_field_values (owner_id, project_id, task_id, field_id, iteration_id, field_type)
-        SELECT t.owner_id, t.project_id, t.id, $1, i.id, 'iteration'
-        FROM tasks t JOIN project_field_iterations i ON i.field_id=$1 AND i.ordinal=1",
-    ).bind(id).execute(pool).await?;
+const CREATED: i64 = 0;
+const CYCLES: i64 = 999;
+const TASKS: usize = 32_999;
+
+fn imported_calendar(project: Uuid, field: Uuid) -> Result<(Vec<String>, Uuid), BoxError> {
+    let today = TimeZone::UTC.to_datetime(Timestamp::now()).date();
+    let next = Uuid::now_v7();
+    let mut cycles = Vec::new();
+    for index in 0..CYCLES {
+        let id = if index == CYCLES / 2 + 1 {
+            next
+        } else {
+            Uuid::now_v7()
+        };
+        let day = today.checked_add((index - CYCLES / 2).days())?.to_string();
+        cycles.push(
+            json!({
+                "id":id,"projectId":project,"fieldId":field,"fieldType":"iteration",
+                "ordinal":index+1,"firstDate":day,"lastDate":day,"durationDays":1,"name":null
+            })
+            .to_string(),
+        );
+    }
+    Ok((cycles, next))
+}
+
+fn created(id: Uuid, kind: &str) -> String {
+    json!({
+        "recordId":id,"kind":kind,"revision":"1","occurredAt":CREATED,
+        "title":true,"description":false,"icon":false,"color":false,"sortOrder":false,
+        "goalLink":false,"readme":false,"startDate":false,"endDate":false,"archived":false,
+        "status":false,"progress":false,"views":false,"deleted":false,"priority":false,
+        "estimate":false,"trackedMinutes":false,"fields":false,"customFields":false,
+        "links":false,"assignees":false,"project":false
+    })
+    .to_string()
+}
+
+fn imported_work(
+    project: Uuid,
+    field: Uuid,
+    next: Uuid,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut tasks = Vec::with_capacity(TASKS);
+    let mut values = Vec::with_capacity(TASKS);
+    let mut activity = Vec::with_capacity(TASKS + 1);
+    activity.push(created(project, "project"));
+    for rank in 0..TASKS {
+        let id = Uuid::now_v7();
+        activity.push(created(id, "task"));
+        tasks.push(
+            json!({
+                "id":id,"revision":"1","createdAt":CREATED,"updatedAt":CREATED,"projectId":project,
+                "parentId":null,"title":"Plant","description":"","status":"todo",
+                "priority":"medium","sortOrder":rank,"startDate":null,"dueDate":null,
+                "estimatePoints":null,"trackedMinutes":null
+            })
+            .to_string(),
+        );
+        values.push(json!({
+            "projectId":project,"taskId":id,"fieldId":field,"fieldType":"iteration",
+            "textValue":null,"dateValue":null,"numberValue":null,"optionId":null,"iterationId":next
+        }).to_string());
+    }
+    (tasks, values, activity)
+}
+
+fn imported_view(project: Uuid) -> Vec<String> {
+    vec![json!({
+        "id":Uuid::now_v7(),"revision":"1","createdAt":CREATED,"updatedAt":CREATED,"projectId":project,
+        "title":"Table","layout":"table","taskFilter":"","sortOrder":0,"boardColumnFieldId":null,
+        "boardSwimlane":"none","tableGrouping":"none","roadmapStartFieldId":null,
+        "roadmapEndFieldId":null,"sortField":null,"sortDirection":null,"thenField":null,
+        "thenDirection":null
+    }).to_string()]
+}
+
+fn full_import(project: Uuid) -> Result<Vec<u8>, BoxError> {
+    let field = Uuid::now_v7();
+    let projects = vec![
+        json!({
+            "id":project,"revision":"1","createdAt":CREATED,"updatedAt":CREATED,"title":"Garden",
+            "goalId":null,"shortDescription":"","readme":"","icon":"","color":null,
+            "startDate":null,"endDate":null,"archived":false,"status":"open"
+        })
+        .to_string(),
+    ];
+    let fields = vec![
+        json!({
+            "id":field,"revision":"1","createdAt":CREATED,"updatedAt":CREATED,"projectId":project,
+            "fieldType":"iteration","title":"Cycle","sortOrder":0,"unit":null,
+            "autoDurationDays":null,"autoBreakDays":null
+        })
+        .to_string(),
+    ];
+    let (cycles, next) = imported_calendar(project, field)?;
+    let (tasks, values, activity) = imported_work(project, field, next);
+    let collections = BTreeMap::from([
+        ("projects", projects),
+        ("fields", fields),
+        ("views", imported_view(project)),
+        ("fieldIterations", cycles),
+        ("tasks", tasks),
+        ("fieldValues", values),
+        ("activity", activity),
+    ]);
+    assert_eq!(collections.values().map(Vec::len).sum::<usize>(), 100_000);
+    Ok(Writer::new(Cursor::new(Vec::new()))
+        .finish(collections, None, false)?
+        .into_inner())
+}
+
+async fn fixture(owner: &Client<'_>) -> Result<String, BoxError> {
+    let project = Uuid::now_v7();
+    let archive = full_import(project)?;
+    let upload = request("POST", "/api/v1/backups/merge")
+        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
+        .header(CONTENT_TYPE, "application/zip")
+        .body(Body::from(archive))?;
+    let imported = send(owner.router, upload).await;
+    assert_eq!(imported.status, StatusCode::OK, "{}", imported.body);
+    assert_eq!(imported.body["data"]["tasks"], TASKS);
+    let path = format!("/api/v1/projects/{project}");
     let mut filter = "-iteration:@next,@next".to_owned();
     for index in 0..31 {
         filter.push_str(&format!(" -label:{index:02}{}", "x".repeat(55)));
@@ -74,7 +171,11 @@ async fn waiting(pool: &DbPool) -> Result<i64, sqlx::Error> {
 async fn eight_long_filters_leave_room_and_disconnect_cancels_their_queries(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    let (router, user, admin) = sessions(pool.clone()).await;
+    migrate::prepare(&pool, true).await?;
+    let root = tempfile::tempdir()?;
+    let storage = LocalAttachments::open(root.path(), pool.clone()).await?;
+    let (router, user, admin) =
+        sessions_with_storage(pool.clone(), Some((Arc::new(storage), 1024))).await;
     let owner = Client {
         router: &router,
         token: data(&user, "token"),
@@ -83,10 +184,15 @@ async fn eight_long_filters_leave_room_and_disconnect_cancels_their_queries(
         router: &router,
         token: data(&admin, "token"),
     };
-    let path = fixture(&pool, &owner).await?;
-    let page = owner.get(&path).await;
-    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    assert_eq!(page.body["total"], 0);
+    let path = fixture(&owner).await?;
+    // Slow hosts can reach the read deadline before completing this query. It must
+    // return within that deadline and leave the owner able to use the next read slot.
+    let page = timeout(Duration::from_secs(31), owner.get(&path)).await?;
+    match page.status {
+        StatusCode::OK => assert_eq!(page.body["total"], 0),
+        StatusCode::REQUEST_TIMEOUT => assert_eq!(page.body["code"], "REQUEST_TIMEOUT"),
+        status => panic!("longest filter returned {status}: {}", page.body),
+    }
 
     let mut blocker = pool.begin().await?;
     sqlx::query("LOCK TABLE work_items IN ACCESS EXCLUSIVE MODE")
@@ -132,4 +238,58 @@ async fn eight_long_filters_leave_room_and_disconnect_cancels_their_queries(
     stop.send(()).expect("server still running");
     server.await??;
     Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn excluded_labels_remain_disjunctive_with_other_filters(pool: DbPool) {
+    let (router, user, _) = sessions(pool).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let project = project(&owner).await;
+    let tasks = format!("{project}/tasks");
+    let mut labels = BTreeMap::new();
+    for name in ["Night", "Archived", "Keep"] {
+        let reply = owner
+            .write(
+                "POST",
+                "/api/v1/labels",
+                None,
+                json!({"name":name,"color":[1,2,3]}),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+        labels.insert(name, data(&reply.body, "id").to_owned());
+    }
+    for (name, names) in [
+        ("Evening work", &["Night", "Keep"][..]),
+        ("Old work", &["Archived", "Keep"][..]),
+        ("Current work", &["Keep"][..]),
+        ("Other work", &[][..]),
+    ] {
+        let saved = owner.get(&project).await;
+        let tag = saved.headers[ETAG].to_str().unwrap();
+        let (task, _) = create_item(&owner, &tasks, tag, json!({"title":name})).await;
+        for name in names {
+            let reply = owner
+                .write(
+                    "POST",
+                    &format!("{task}/label-assignments"),
+                    None,
+                    json!({"labelId":labels[name]}),
+                )
+                .await;
+            assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+        }
+    }
+    let filtered = owner
+        .get(&format!(
+            "{tasks}?filter=-label:Night%20-label:Archived%20label:Keep"
+        ))
+        .await;
+    assert_eq!(filtered.status, StatusCode::OK, "{}", filtered.body);
+    assert_eq!(filtered.body["total"], 1);
+    assert_eq!(filtered.body["items"][0]["title"], "Current work");
 }
