@@ -240,10 +240,9 @@ pub struct SealedRecord {
     /// one.
     pub version: i64,
     pub seq: i64,
-    /// `None` when the record was removed from the space.
-    pub content: Option<Sealed>,
-    /// Historical removals lack an envelope.
-    pub removal: Option<Sealed>,
+    /// The record, or the proof that a device removed it from the space.
+    pub content: Sealed,
+    pub removed: bool,
     /// The file of an attachment.
     pub file: Option<Uuid>,
 }
@@ -259,18 +258,18 @@ pub struct SealedChange {
     pub id: Uuid,
     /// One more than the version it replaces.
     pub version: i64,
-    /// A live record or a sealed removal, never both.
-    pub content: Option<Sealed>,
-    pub removal: Option<Sealed>,
+    /// The record, or the proof that a device removed it from the space.
+    pub content: Sealed,
+    pub removed: bool,
     pub file: Option<Uuid>,
 }
 
 impl SealedChange {
     fn action(&self) -> Action {
-        match (&self.content, self.version) {
-            (None, _) => Action::Delete,
-            (Some(_), 1) => Action::Create,
-            (Some(_), _) => Action::Update,
+        match (self.removed, self.version) {
+            (true, _) => Action::Delete,
+            (false, 1) => Action::Create,
+            (false, _) => Action::Update,
         }
     }
 }
@@ -514,15 +513,7 @@ impl SealedService {
                 )
                 .with_field("changes"));
             }
-            if change.content.is_some() == change.removal.is_some() {
-                return Err(DomainError::validation(
-                    "Send either the sealed record or its sealed removal.",
-                )
-                .with_field("changes"));
-            }
-            if change.file.is_some()
-                != (change.kind == RecordKind::Attachment && change.content.is_some())
-            {
+            if change.file.is_some() != (change.kind == RecordKind::Attachment && !change.removed) {
                 return Err(
                     DomainError::validation("Name the file of each attachment.").with_field("file")
                 );
@@ -542,7 +533,7 @@ impl SealedService {
                 return Err(history_changed());
             }
             if space.scope != SpaceScope::Account
-                && change.kind.requires_position(change.content.is_none())
+                && change.kind.requires_position(change.removed)
                 && change.expected_seq != Some(space.seq)
             {
                 return Err(conflict());

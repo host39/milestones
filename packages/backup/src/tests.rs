@@ -284,7 +284,7 @@ fn scoped_fields() -> Value {
 }
 
 #[test]
-fn streams_reordered_collections_with_multibyte_legacy_text() {
+fn streams_reordered_collections_with_multibyte_text() {
     let mut rows = scoped_fields();
     let planning = merge_rows();
     rows["activity"] = planning["activity"].clone();

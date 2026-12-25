@@ -34,9 +34,9 @@ fn exceeded() -> DomainError {
 }
 
 pub(super) fn conversion(records: &[SealedChange], mut remaining: u64) -> DomainResult<()> {
-    for record in records.iter().filter_map(|change| change.content.as_ref()) {
+    for SealedChange { content, .. } in records {
         remaining = remaining
-            .checked_sub((record.kid.len() + record.data.len()) as u64)
+            .checked_sub((content.kid.len() + content.data.len()) as u64)
             .ok_or_else(exceeded)?;
     }
     Ok(())
@@ -51,7 +51,7 @@ pub(super) async fn changes(
         .kids
         .iter()
         .zip(&columns.sealed)
-        .map(|(key, data)| (key.map_or(0, str::len) + data.map_or(0, str::len)) as i64)
+        .map(|(key, data)| (key.len() + data.len()) as i64)
         .collect::<Vec<_>>();
     sqlx::query(LOCK)
         .bind(&columns.spaces)

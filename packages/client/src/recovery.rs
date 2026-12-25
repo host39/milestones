@@ -73,9 +73,9 @@ impl<S: Server> Engine<S> {
         );
         let mut required = HashSet::new();
         for row in &rows {
-            let Some(content) = &row.content else {
+            if row.removed {
                 continue;
-            };
+            }
             let kind = row.kind.parse::<RecordKind>().map_err(|_| incomplete())?;
             if matches!(
                 kind,
@@ -93,7 +93,7 @@ impl<S: Server> Engine<S> {
             ) {
                 continue;
             }
-            let keys = state.ring.key(&content.kid).map_err(|_| incomplete())?;
+            let keys = state.ring.key(&row.content.kid).map_err(|_| incomplete())?;
             let plain = open_record(keys, account, row).map_err(|_| incomplete())?;
             old.load([(kind.as_str(), row.id, Some(plain.as_bytes()))])
                 .map_err(|_| incomplete())?;

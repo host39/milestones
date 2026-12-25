@@ -980,7 +980,7 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
 
     let retained_file: Uuid = sqlx::query_scalar(
         "SELECT file_id FROM sealed_records
-         WHERE space_id=$1 AND kind='attachment' AND id=$2 AND NOT removed AND sealed IS NOT NULL",
+         WHERE space_id=$1 AND kind='attachment' AND id=$2 AND NOT removed",
     )
     .bind(owner)
     .bind(saved.id())

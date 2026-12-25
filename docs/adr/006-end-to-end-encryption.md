@@ -167,13 +167,13 @@ A security review found these cases ([OWASP severity](https://owasp.org/www-comm
 
 What stays possible:
 
-- A new device lacks a private record of which goal or project the owner chose for each group and which groups ended. The group identifies its manager. Its records alone cannot establish the owner's original choice. Older groups need an owner-confirmed recovery path before the app can require that record everywhere.
-- A new device cannot tell what history was withheld. Older installations recorded removals as empty rows with a version and position. The migration preserves those rows. When first opening an account, the device treats them as unverified absences. An older cached copy might predate a legitimate deletion or move, so the device keeps the encrypted cache and does not restore that row automatically.
+- A new device lacks a private record of which goal or project the owner chose for each group and which groups ended. The group identifies its manager. Its records alone cannot establish the owner's original choice.
+- A new device cannot tell what history was withheld. A removal always carries a sealed marker. The device reports a removal it cannot verify and keeps its earlier encrypted copy.
 - A browser that never saw the account trusts the server about it. With a sign-in through an identity provider or a reverse proxy, the server alone says which account that is. The same holds for a phone that never saw it.
 - After a restart, a device takes records under a former key of a shared space again, until it has read the space once.
 - A server that hides one shared project can offer another space of the same owner in its place, when somebody in that space made a copy of the project. To the device it looks like a project that was shared again.
 - The installation restore procedure assigns new history IDs. A device that detects diverged histories pulls the restored copy from the beginning, including records whose versions match the cached copy. Restoring PostgreSQL without resetting the histories can leave devices unaware of the restore.
-- A new device cannot tell that the server withheld a later private sharing decision. It refuses to use an empty removal in place of the private `inbox`. Older removals without markers still need review ([#292](https://github.com/host39/milestones/issues/292)).
+- A new device cannot tell that the server withheld a later private sharing decision. It refuses to use an empty removal in place of the private `inbox`.
 
 ### Measurements
 

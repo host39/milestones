@@ -55,13 +55,11 @@ async fn space_of(pool: &DbPool, project: Uuid) -> Uuid {
 
 /// Everything that is sealed for the people of a space.
 async fn sealed_in(pool: &DbPool, space: Uuid) -> Vec<Uuid> {
-    sqlx::query_scalar(
-        "SELECT id FROM sealed_records WHERE space_id=$1 AND sealed IS NOT NULL AND NOT removed",
-    )
-    .bind(space)
-    .fetch_all(pool)
-    .await
-    .expect("sealed records")
+    sqlx::query_scalar("SELECT id FROM sealed_records WHERE space_id=$1 AND NOT removed")
+        .bind(space)
+        .fetch_all(pool)
+        .await
+        .expect("sealed records")
 }
 
 async fn has_key(pool: &DbPool, space: Uuid, account: Uuid) -> bool {

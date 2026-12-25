@@ -78,21 +78,6 @@ async fn tag(client: &Client<'_>, path: &str) -> String {
     reply.headers[ETAG].to_str().expect("ETag").to_owned()
 }
 
-/// Reproduce an installation where the former deletion path kept the grant.
-pub async fn stale_member(pool: &DbPool, project: &str, member: &Value) {
-    let rows = sqlx::query(
-        "INSERT INTO members (owner_id, record_id, kind, account_id, role, invited_as, accepted_at)
-         SELECT owner_id, id, kind, $2, 'editor', 'root', now() FROM records
-         WHERE id = $1 AND deleted_at IS NOT NULL",
-    )
-    .bind(Uuid::parse_str(project.rsplit('/').next().unwrap()).unwrap())
-    .bind(Uuid::parse_str(account(member)).unwrap())
-    .execute(pool)
-    .await
-    .expect("legacy grant");
-    assert_eq!(rows.rows_affected(), 1);
-}
-
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn deleting_shared_records_ends_access_and_allows_encryption(pool: DbPool) {
@@ -129,7 +114,6 @@ async fn deleting_shared_records_ends_access_and_allows_encryption(pool: DbPool)
         }
     }
 
-    stale_member(&pool, &direct, &root).await;
     let before = reader.get("/api/v1/changes").await.body;
     crate::tasks::project(writer).await;
     assert_eq!(reader.get("/api/v1/changes").await.body, before);

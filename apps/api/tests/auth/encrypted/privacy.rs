@@ -24,7 +24,7 @@ async fn remove(owner: &Engine<Line>, task: &str) {
 fn visible(keys: &Keys, space: &str, records: &[Value]) -> String {
     let mut text = String::new();
     for row in records {
-        if !row["content"].is_null() {
+        if row["removed"] == false {
             assert_ne!(row["kind"], "work_links");
             let content = open(keys, space, row).expect("the viewer opens every live record");
             text.push_str(&content.to_string());
@@ -172,15 +172,13 @@ async fn new_viewer_receives_only_live_project_content(pool: DbPool) {
     // The viewer still learns that the live task and the last use of its label are gone.
     remove(&owner, &live).await;
     let after = viewer.records(space).await;
-    let mut marker = after
+    let marker = after
         .iter()
         .find(|row| row["kind"] == "work" && row["id"] == current["data"]["id"])
-        .expect("task removal marker")
-        .clone();
-    assert_eq!(marker["content"], Value::Null);
+        .expect("task removal marker");
+    assert_eq!(marker["removed"], true);
     assert_eq!(marker["fileId"], Value::Null);
-    marker["content"] = marker["removal"].take();
-    assert_eq!(open(group.keys(), space, &marker), Some(Value::Null));
+    assert_eq!(open(group.keys(), space, marker), Some(Value::Null));
     let text = visible(group.keys(), space, &after);
     assert!(!text.contains("Plant beans") && !text.contains("Outside"));
 }

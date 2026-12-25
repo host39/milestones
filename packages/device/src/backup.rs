@@ -849,6 +849,19 @@ impl Writer<'_> {
 }
 
 impl Store {
+    /// A task without a readable, live project would silently disappear from an export.
+    pub fn orphaned_tasks(&self, owner: Uuid) -> usize {
+        self.read(|data| {
+            data.work
+                .values()
+                .filter(|row| {
+                    is_live(row.record(), owner)
+                        && data.live_project(owner, row.parent.project_id()).is_none()
+                })
+                .count()
+        })
+    }
+
     /// What a backup of the account has, or of the `selected` ones of its projects.
     pub fn back_up(
         &self,
