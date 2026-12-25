@@ -68,6 +68,23 @@ pub(crate) fn ready(
     }
 }
 
+pub(crate) fn review_private_header(
+    keys: &Keys,
+    memory: &Memory,
+    reviewed: &Header,
+    live: Option<&Header>,
+) -> Result<Memory, Fault> {
+    if memory.access() != Some(Access::OnlyMyDevices)
+        || reviewed.access() != Access::OnlyMyDevices
+        || reviewed.epoch >= memory.epoch()
+        || live != Some(reviewed)
+    {
+        return Err(VaultError::Rollback.into());
+    }
+    // Only the explicit review operation may replace the device's remembered vault.
+    ready(keys, &Memory::new(), live, &[])
+}
+
 pub(crate) async fn connect<S: Server>(
     api: &Api<'_, S>,
     account: Uuid,

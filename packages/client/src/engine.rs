@@ -71,6 +71,21 @@ impl<S: Server> Engine<S> {
         Self::start(server, me, keys, seen, retired).await
     }
 
+    /// Reopens an explicitly reviewed older private vault. This is separate from ordinary
+    /// unlock and never requests a server-held key. Keep the existing sharing checks and caches.
+    pub async fn review_private_restore(
+        server: S,
+        me: Me,
+        keys: Keys,
+        mut seen: Seen,
+        reviewed: &Header,
+    ) -> Result<Self, Fault> {
+        let (header, retired) = vault::read(&Api(&server)).await?;
+        seen.memory = vault::review_private_header(&keys, &seen.memory, reviewed, header.as_ref())?;
+        seen.restored_at = Some(format!("{}.{}", reviewed.kid, reviewed.epoch));
+        Self::start(server, me, keys, seen, retired).await
+    }
+
     async fn start(
         server: S,
         me: Me,
@@ -79,14 +94,17 @@ impl<S: Server> Engine<S> {
         retired: Vec<RetiredKey>,
     ) -> Result<Self, Fault> {
         let api = Api(&server);
-        server.remember(&seen).await?;
         let mut ring = Ring::new(keys, &retired)?;
-        server.bind_cache(ring.origin());
+        let identity = match &seen.restored_at {
+            Some(review) => format!("{}.restored.{review}", ring.origin()),
+            None => ring.origin().to_owned(),
+        };
         let access = seen.memory.access().ok_or_else(vault::locked)?;
         let settled = seen
             .settled
             .filter(|kid| *kid == ring.current.kid().to_string());
         let circle = Circle::open(&api, &ring, me.id, seen.sharing.as_ref(), access).await?;
+        server.bind_cache(&identity);
         if settled.is_some() {
             ring.retire();
         }
@@ -99,6 +117,7 @@ impl<S: Server> Engine<S> {
         let router = router.layer(DefaultBodyLimit::max(64 * 1024));
         let mut state = State::new(me.id, ring, seen.memory, circle);
         state.settled = settled;
+        state.restored_at = seen.restored_at;
         state.name = me.name;
         state.username = me.username;
         let engine = Self {

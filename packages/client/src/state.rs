@@ -20,6 +20,7 @@ pub(crate) struct State {
     pub username: String,
     pub ring: Ring,
     pub memory: Memory,
+    pub restored_at: Option<String>,
     /// See [`Seen::settled`].
     pub settled: Option<String>,
     pub circle: Circle,
@@ -65,6 +66,7 @@ impl State {
             username: String::new(),
             ring,
             memory,
+            restored_at: None,
             settled: None,
             circle,
             keys: HashMap::new(),
@@ -92,6 +94,7 @@ impl State {
     pub fn seen(&self) -> Seen {
         Seen {
             memory: self.memory.clone(),
+            restored_at: self.restored_at.clone(),
             sharing: Some(self.circle.seen(&self.ring)),
             settled: self.settled.clone(),
         }

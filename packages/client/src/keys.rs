@@ -52,6 +52,8 @@ impl KeyCheck {
 pub struct Seen {
     pub memory: Memory,
     pub sharing: Option<SeenSharing>,
+    /// Identifies the new local cache after the person explicitly accepts a rolled-back vault.
+    pub restored_at: Option<String>,
     /// The key that all records of the account are sealed with. The ones it replaced then open
     /// nothing any more.
     pub settled: Option<String>,
@@ -161,7 +163,8 @@ impl Circle {
         access: Access,
     ) -> Result<Self, Fault> {
         let name = account.to_string();
-        let seen = seen.filter(|seen| ring.key(&seen.kid).is_ok());
+        let seen =
+            seen.filter(|seen| access == Access::OnlyMyDevices || ring.key(&seen.kid).is_ok());
         // The vault and its first sharing state are created together.
         let stored: Sharing = api.get(SHARING).await?;
         let revision = seen.map_or(0, |seen| seen.revision);
