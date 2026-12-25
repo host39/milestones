@@ -1,5 +1,3 @@
-mod common;
-
 use std::sync::Arc;
 
 use jiff::{Timestamp, civil::date};
@@ -8,26 +6,19 @@ use milestones_core::{
     ProjectFields, ProjectPatch, ProjectService, Schedule, TaskDetails, WorkFields, WorkParent,
     WorkScope, WorkService,
 };
-use milestones_database::repositories::{
-    PgDependencyRepository, PgGoalRepository, PgProjectRepository, PgWorkRepository,
-};
-use sqlx::PgPool;
+use milestones_device::Store;
 use uuid::Uuid;
 
-use crate::common::{TestResult, owners};
-
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn postgres_dependency_schedule(pool: PgPool) -> TestResult {
-    let (owner, other) = owners(&pool).await?;
+#[tokio::test]
+async fn dependency_schedule() -> DomainResult<()> {
+    let store = Store::default();
+    let (owner, other) = (Uuid::now_v7(), Uuid::now_v7());
     let projects = ProjectService::new(
-        Arc::new(PgProjectRepository::new(pool.clone())),
-        Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
-            pool.clone(),
-        )))),
+        Arc::new(store.clone()),
+        Arc::new(GoalService::new(Arc::new(store.clone()))),
     );
-    let work = WorkService::new(Arc::new(PgWorkRepository::new(pool.clone())));
-    let dependencies = DependencyService::new(Arc::new(PgDependencyRepository::new(pool)));
+    let work = WorkService::new(Arc::new(store.clone()));
+    let dependencies = DependencyService::new(Arc::new(store));
     exercise(&projects, &work, &dependencies, owner, other).await?;
     Ok(())
 }

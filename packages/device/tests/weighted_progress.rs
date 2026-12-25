@@ -1,5 +1,3 @@
-mod common;
-
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -8,11 +6,8 @@ use milestones_core::{
     ProjectService, ProjectStatus, Record, TaskDetails, TaskStatus, WeightedProgress, WorkFields,
     WorkHeader, WorkParent, WorkPatch, WorkService,
 };
-use milestones_database::repositories::{PgGoalRepository, PgProjectRepository, PgWorkRepository};
-use sqlx::PgPool;
+use milestones_device::Store;
 use uuid::Uuid;
-
-use crate::common::{TestResult, owners};
 
 fn edit(record: &Record) -> Edit {
     Edit {
@@ -171,18 +166,16 @@ async fn check_scope(
     Ok(())
 }
 
-#[sqlx::test(migrations = false)]
-#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn postgres_projects_report_weighted_progress(pool: PgPool) -> TestResult {
-    let accounts = owners(&pool).await?;
+#[tokio::test]
+async fn projects_report_weighted_progress() -> DomainResult<()> {
+    let store = Store::default();
+    let accounts = (Uuid::now_v7(), Uuid::now_v7());
     check_progress(
         ProjectService::new(
-            Arc::new(PgProjectRepository::new(pool.clone())),
-            Arc::new(GoalService::new(Arc::new(PgGoalRepository::new(
-                pool.clone(),
-            )))),
+            Arc::new(store.clone()),
+            Arc::new(GoalService::new(Arc::new(store.clone()))),
         ),
-        WorkService::new(Arc::new(PgWorkRepository::new(pool))),
+        WorkService::new(Arc::new(store)),
         accounts,
     )
     .await?;
