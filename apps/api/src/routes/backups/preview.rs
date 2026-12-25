@@ -111,7 +111,13 @@ async fn preview(
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let exporter = exporter(&state, query)?;
     let input = plain(exporter, request).await?;
-    preflight(input, caller.user_id, &state).await
+    preflight(
+        input,
+        caller.user_id,
+        exporter,
+        state.config.attachment_max_bytes,
+    )
+    .await
 }
 
 /// Add an unencrypted backup without replacing any existing record.
@@ -199,9 +205,9 @@ struct Upload {
 async fn preflight(
     input: Upload,
     owner: Uuid,
-    state: &AppState,
+    exporter: &Exporter,
+    file_limit: u64,
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
-    let file_limit = state.config.attachment_max_bytes;
     let (result, _permit) = verify(input, move |file| {
         let (counts, _) = backup::merge::plan(file, owner, |_, size| {
             if size > file_limit {
@@ -213,7 +219,11 @@ async fn preflight(
     })
     .await?;
     let token = if result.full_digest.is_some() {
-        fingerprint(&result, owner, state.planning.changes.cursor(owner).await?)
+        fingerprint(
+            &result,
+            owner,
+            exporter.repository.replacement_revision(owner).await?,
+        )
     } else {
         None
     };
@@ -270,7 +280,12 @@ async fn apply(
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
     let config = &state.config;
     let replacement = if confirmation.is_some() {
-        Some(state.planning.changes.cursor(caller.user_id).await?)
+        Some(
+            exporter
+                .repository
+                .replacement_revision(caller.user_id)
+                .await?,
+        )
     } else {
         None
     };

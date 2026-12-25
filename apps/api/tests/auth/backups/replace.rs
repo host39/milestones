@@ -215,3 +215,99 @@ async fn replace_requires_current_full_preview_and_rolls_back_files(
     tokio::fs::remove_dir_all(root).await?;
     Ok(())
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn replacement_clears_outgoing_shares_and_preserves_incoming_ones(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    migrate::prepare(&pool, true).await?;
+    let root = std::env::temp_dir().join(Uuid::now_v7().to_string());
+    let storage = Arc::new(LocalAttachments::open(&root, pool.clone()).await?);
+    let (router, user, admin) =
+        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+    let invited = crate::register(&router, "observer", None).await;
+    let client = |session| Client {
+        router: &router,
+        token: data(session, "token"),
+    };
+    let (owner, editor, observer) = (client(&user), client(&admin), client(&invited));
+    let goal_id = crate::projects::goal(&owner).await;
+    let goal = format!("/api/v1/goals/{goal_id}");
+    let project = crate::projects::create(&owner, &goal_id).await;
+    let (task, _) = crate::tasks::create_item(
+        &owner,
+        &format!("{project}/tasks"),
+        FIRST,
+        json!({"title":"Launch"}),
+    )
+    .await;
+    let archive = export(&pool, &storage, &owner, json!({})).await?;
+
+    crate::sharing::join(&owner, &editor, &goal, "root", "editor").await;
+    crate::sharing::join(&owner, &editor, &project, "root", "editor").await;
+    let updates = format!("{project}/status-updates");
+    let comments = format!("{task}/comments");
+    let status = json!({"state":"onTrack","note":"Ready","start":null,"target":null});
+    assert_eq!(
+        editor.write("POST", &updates, None, status).await.status,
+        StatusCode::CREATED
+    );
+    let assignees = json!({"accountIds":[crate::sharing::account(&admin)]});
+    let assigned = owner
+        .write("PUT", &format!("{task}/assignees"), Some(FIRST), assignees)
+        .await;
+    assert_eq!(assigned.status, StatusCode::OK);
+    let comment = owner
+        .write("POST", &comments, None, json!({"body":"Review"}))
+        .await;
+    assert_eq!(comment.status, StatusCode::CREATED);
+    let inbox = "/api/v1/notifications";
+    assert!(
+        !editor.get(inbox).await.body["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let theirs = crate::tasks::project(&editor).await;
+    crate::sharing::join(&editor, &owner, &theirs, "gardener", "viewer").await;
+    let pending = crate::tasks::project(&editor).await;
+    for (sender, target, name) in [
+        (&editor, &pending, "gardener"),
+        (&owner, &project, "observer"),
+    ] {
+        let body = json!({"account":name,"role":"editor"});
+        let reply = sender
+            .write("POST", &format!("{target}/members"), None, body)
+            .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+    }
+    let invitations = "/api/v1/invitations";
+    let incoming = owner.get(invitations).await.body;
+    assert_eq!(incoming["total"], 1);
+    assert_eq!(observer.get(invitations).await.body["total"], 1);
+    let token = preview(&owner, &archive).await;
+    // Another owner's edit changes the live feed but must not invalidate this preview.
+    let before = owner.get("/api/v1/changes").await.body;
+    let changed = editor
+        .write("PATCH", &theirs, Some(FIRST), json!({"title":"New plan"}))
+        .await;
+    assert_eq!(changed.status, StatusCode::OK);
+    assert_ne!(owner.get("/api/v1/changes").await.body, before);
+    let replaced = submit(&owner, "replace", &archive, Some(&token)).await;
+    assert_eq!(replaced.status, StatusCode::OK, "{}", replaced.body);
+    assert_eq!(owner.get(&theirs).await.body["data"]["title"], "New plan");
+    assert_eq!(owner.get(invitations).await.body, incoming);
+    assert_eq!(observer.get(invitations).await.body["total"], 0);
+    for target in [&goal, &project, &task] {
+        assert_eq!(owner.get(target).await.status, StatusCode::OK);
+        assert_eq!(editor.get(target).await.status, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(owner.get(&task).await.body["data"]["assignees"], json!([]));
+    assert_eq!(owner.get(&updates).await.body["total"], 0);
+    assert_eq!(owner.get(&comments).await.body["total"], 0);
+    assert_eq!(editor.get(inbox).await.body["total"], 0);
+    tokio::fs::remove_dir_all(root).await?;
+    Ok(())
+}

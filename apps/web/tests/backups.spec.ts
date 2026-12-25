@@ -429,7 +429,12 @@ test("only a full preview and explicit confirmation can replace an account", asy
   const choice = page.getByLabel("Replace All Planning Data");
   await expect(choice).not.toBeChecked();
   await choice.check();
-  await expect(page.getByRole("alert")).toContainText("@casey");
+  const warning = page.getByRole("alert");
+  await expect(warning).toContainText("@casey");
+  await expect(warning).toContainText(
+    "comments, status updates, assignees, notifications and progress samples"
+  );
+  await expect(warning).toContainText("Shared access and invitations end");
   await expect(button(page, "Merge Backup")).toHaveCount(0);
   const confirm = page.getByLabel("Type REPLACE to confirm");
   const replace = button(page, "Replace Planning Data");

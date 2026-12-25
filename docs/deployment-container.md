@@ -183,7 +183,7 @@ The server cannot read an [encrypted account](./encryption.md#back-up-and-restor
 
 Use **Import Backup** in the destination account and preview the archive. **Merge Backup** adds records and stops if any record ID already exists.
 
-For a full account backup that includes attachments, you can select **Replace All Planning Data**. Check the destination account, type `REPLACE`, then choose **Replace Planning Data**. This replaces planning records, history and attachments, removes project sharing grants and clears progress samples. It preserves sign-in details, provider credentials and other accounts. If the workspace changes after preview, preview the file again.
+For a full account backup that includes attachments, you can select **Replace All Planning Data**. Check the destination account, type `REPLACE`, then choose **Replace Planning Data**. This replaces planning records, history and attachments. It clears comments, status updates, assignees, notifications and progress samples for your records. Sharing and pending invitations for your goals and projects end. Invite people again if you want to share the restored data. Sign-in details, provider credentials and access to other people’s projects stay unchanged. If your planning data changes after preview, preview the file again.
 
 Both modes validate the archive and commit the import in one transaction. If the connection drops during import, check the workspace before retrying. Keep space for the staged files alongside the current attachments until cleanup runs. For installation recovery including RSAuth accounts and server configuration, use the procedure below.
 
