@@ -526,8 +526,10 @@ test("an encrypted account writes and restores its backups on the device", async
     await pending.promise;
     await route.fallback();
   });
-  await button("Replace Planning Data").click();
+  const restoring = page.waitForRequest("**/web/api/v1/sealed/restore", { timeout: 30_000 });
   try {
+    await button("Replace Planning Data").click();
+    await restoring;
     await expect(transfer).toBeVisible();
   } finally {
     pending.resolve();
