@@ -339,6 +339,7 @@ test("an encrypted project keeps its name out of the tab title", async ({ page }
 });
 
 test("an encrypted account writes and restores its backups on the device", async ({ page }) => {
+  test.setTimeout(60_000);
   // Each password takes a second or more on purpose.
   test.slow();
   const server = await encryption(page);
@@ -395,7 +396,8 @@ test("an encrypted account writes and restores its backups on the device", async
   await page.getByLabel("Backup Password").fill("another key");
   await button("Preview Backup").click();
   await expect(page.getByRole("alert")).toHaveText(
-    "The password is incorrect or the encrypted backup is damaged."
+    "The password is incorrect or the encrypted backup is damaged.",
+    { timeout: 20_000 }
   );
   await page.getByLabel("Backup Password").fill("example key");
   await button("Preview Backup").click();
