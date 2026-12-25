@@ -3,7 +3,10 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use milestones_core::domains::sealed::{ACCOUNT_ENCRYPTED, SEALED_CONFLICT, SealedChange};
+use futures_util::TryStreamExt;
+use milestones_core::domains::sealed::{
+    ACCOUNT_ENCRYPTED, RecordKind, SEALED_CONFLICT, SealedChange,
+};
 use milestones_core::{DomainError, DomainResult};
 use sqlx::types::{Json, JsonValue};
 use sqlx::{AssertSqlSafe, PgPool, Postgres, QueryBuilder, Transaction};
@@ -158,6 +161,9 @@ const SHARES_SEALED: &str = "SELECT
 const POSITION: &str =
     "SELECT seq FROM sealed_spaces WHERE id = $1 AND kind = 'account' FOR UPDATE";
 
+const LIVE_RECORDS: &str =
+    "SELECT kind, id FROM sealed_records WHERE space_id = $1 AND sealed IS NOT NULL";
+
 const CLEAR_SEALED: [&str; 7] = [
     "SELECT set_config('milestones.replace_owner', $1::uuid::text, true)",
     "DELETE FROM sealed_members WHERE account_id = $1",
@@ -303,8 +309,24 @@ impl Conversion {
             .await
             .map_err(failed)?;
         }
-        self.run("INSERT INTO sealed_accounts (owner_id) VALUES ($1)")
-            .await?;
+        // RSAuth can remove the vault during the upload. The foreign key makes this
+        // insert and a concurrent removal mutually exclusive, rolling this change back.
+        sqlx::query("INSERT INTO sealed_accounts (owner_id) VALUES ($1)")
+            .bind(self.owner)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(|error| {
+                if error.as_database_error().and_then(|db| db.constraint())
+                    == Some("sealed_accounts_vault_fk")
+                {
+                    DomainError::business_rule(
+                        "The vault was removed. Reload the account.",
+                        "ENCRYPTION_OFF",
+                    )
+                } else {
+                    failed(error)
+                }
+            })?;
         self.run("INSERT INTO sealed_spaces (id, owner_id, kind) VALUES ($1, $1, 'account')")
             .await?;
         for batch in records.chunks(BATCH) {
@@ -318,7 +340,12 @@ impl Conversion {
     }
 
     /// Puts `tables` in the place of the sealed records, which are still those at `position`.
-    pub async fn decrypt(mut self, position: i64, tables: &Tables) -> DomainResult<()> {
+    pub async fn decrypt(
+        mut self,
+        position: i64,
+        sent: HashSet<(RecordKind, Uuid)>,
+        tables: &Tables,
+    ) -> DomainResult<()> {
         let current: Option<i64> = sqlx::query_scalar(POSITION)
             .bind(self.owner)
             .fetch_optional(&mut *self.tx)
@@ -333,6 +360,7 @@ impl Conversion {
         if self.check(SHARES_SEALED).await? {
             return Err(sharing_active());
         }
+        self.require_records(sent).await?;
         self.require_files(tables).await?;
         for statement in CLEAR_SEALED {
             self.run(statement).await?;
@@ -341,6 +369,25 @@ impl Conversion {
         self.run(KEEP_FILES).await?;
         notify(&mut self.tx, self.owner).await?;
         self.tx.commit().await.map_err(failed)
+    }
+
+    /// POSITION locked the space against pushes. A tombstone has no content to restore.
+    async fn require_records(&mut self, mut sent: HashSet<(RecordKind, Uuid)>) -> DomainResult<()> {
+        let incomplete = || {
+            DomainError::validation("Send every record of the account once.").with_field("records")
+        };
+        let mut live = sqlx::query_as::<_, (String, Uuid)>(LIVE_RECORDS)
+            .bind(self.owner)
+            .fetch(&mut *self.tx);
+        while let Some((kind, id)) = live.try_next().await.map_err(failed)? {
+            if !sent.remove(&(kind.parse().map_err(|kind: String| invalid(kind))?, id)) {
+                return Err(incomplete());
+            }
+        }
+        if !sent.is_empty() {
+            return Err(incomplete());
+        }
+        Ok(())
     }
 
     async fn require_files(&mut self, tables: &Tables) -> DomainResult<()> {

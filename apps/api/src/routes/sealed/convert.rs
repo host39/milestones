@@ -285,7 +285,7 @@ async fn disable(
     let (input, permit) = receive::<DisableEncryptionRequest>(request, &state, caller).await?;
     let owner = caller.user_id;
     let records = input.records;
-    let tables = compute(&permit, move || {
+    let (tables, sent) = compute(&permit, move || {
         let records = records
             .into_iter()
             .map(|record| {
@@ -296,11 +296,21 @@ async fn disable(
                 })
             })
             .collect::<DomainResult<Vec<_>>>()?;
-        write(owner, &records)
+        let sent: HashSet<_> = records
+            .iter()
+            .map(|record| (record.kind, record.id))
+            .collect();
+        if sent.len() != records.len() {
+            return Err(
+                DomainError::validation("Send every record of the account once.")
+                    .with_field("records"),
+            );
+        }
+        Ok((write(owner, &records)?, sent))
     })
     .await?;
     let conversion = encryption.conversion.begin(owner).await?;
-    conversion.decrypt(input.seq, &tables).await?;
+    conversion.decrypt(input.seq, sent, &tables).await?;
     tracing::info!(user_id = %owner, "api.sealed.disabled");
     Ok(StatusCode::NO_CONTENT)
 }
