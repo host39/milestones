@@ -607,6 +607,7 @@ function EditTask(props: Props) {
             <CommentSection
               key={task.id}
               owner={props.owner}
+              owns={owns}
               task={task}
               online={!availability}
               canPost={!locked && props.writeAccess.canWrite()}
@@ -746,12 +747,14 @@ function TaskExtras({
 
 function CommentSection({
   owner,
+  owns,
   task,
   online,
   canPost,
   expire,
 }: {
   owner: string;
+  owns: boolean;
   task: TaskDto;
   online: boolean;
   canPost: boolean;
@@ -765,6 +768,7 @@ function CommentSection({
         (online ? (
           <TaskComments
             owner={owner}
+            owns={owns}
             project={task.projectId}
             task={task.id}
             canPost={canPost}

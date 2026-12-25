@@ -173,7 +173,10 @@ test("bad shared projects, blank comments and invalid change IDs affect only the
     },
     {
       url: `${projectUrl}/tasks/${task.id}/comments${query}`,
-      response: Response.json({ items: [{ ...comment, body: "\uFEFF" }, comment], total: 2 }),
+      response: Response.json({
+        items: [{ ...comment, id: task.id, body: "\uFEFF" }, comment],
+        total: 2,
+      }),
     }
   );
   expect(await readShared(request)).toEqual({
@@ -185,6 +188,7 @@ test("bad shared projects, blank comments and invalid change IDs affect only the
   const scope = { owner: request.owner, project: project.id, task: task.id };
   expect(await listTaskComments(scope, page.limit, page.offset, request.signal)).toEqual({
     items: [comment],
+    hidden: [{ id: task.id, authorId: project.id }],
     total: 2,
     omitted: 1,
   });

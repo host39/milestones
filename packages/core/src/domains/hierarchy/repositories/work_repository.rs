@@ -3,8 +3,8 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::{
-    Activity, AppLinks, DomainResult, Edit, LinkChange, PaginatedResult, PaginationOptions,
-    Progress, TaskBatch, TaskFilter, WorkHeader, WorkParent, WorkScope,
+    Activity, AppLinks, DomainError, DomainResult, Edit, LinkChange, PaginatedResult,
+    PaginationOptions, Progress, TaskBatch, TaskFilter, WorkHeader, WorkParent, WorkScope,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -27,6 +27,18 @@ pub struct CommentScope {
     pub owner: Uuid,
     pub project: Uuid,
     pub task: Uuid,
+}
+
+impl CommentScope {
+    /// Check the author from the stored comment, after checking the actor can still edit.
+    pub fn require_removal(self, actor: Uuid, author: Uuid) -> DomainResult<()> {
+        if actor == self.owner || actor == author {
+            return Ok(());
+        }
+        Err(DomainError::forbidden(
+            "Only the author or project owner can delete a comment.",
+        ))
+    }
 }
 
 pub struct TaskComment {
@@ -93,6 +105,7 @@ pub trait WorkRepository: Send + Sync {
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<TaskComment>>;
     async fn post_comment(&self, scope: CommentScope, comment: &TaskComment) -> DomainResult<()>;
+    async fn delete_comment(&self, scope: CommentScope, actor: Uuid, id: Uuid) -> DomainResult<()>;
     /// Replaces who works on a task or subtask. Everyone must have access to the project.
     async fn assign(
         &self,

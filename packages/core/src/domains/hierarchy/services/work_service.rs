@@ -354,6 +354,15 @@ impl WorkService {
         Ok(comment)
     }
 
+    pub async fn delete_comment(
+        &self,
+        scope: CommentScope,
+        actor: Uuid,
+        id: Uuid,
+    ) -> DomainResult<()> {
+        self.work.delete_comment(scope, actor, id).await
+    }
+
     /// Replaces who works on a task or subtask.
     pub async fn assign(
         &self,

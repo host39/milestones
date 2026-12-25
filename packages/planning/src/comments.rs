@@ -14,11 +14,12 @@ use utoipa_axum::routes;
 use crate::Planning;
 use crate::access::{CanEdit, CanView};
 use crate::check_expected_owner;
-use crate::input::{Page, TaskIds};
+use crate::input::{CommentId, Page, TaskIds};
 
 pub fn router() -> OpenApiRouter<Planning> {
     OpenApiRouter::new()
         .routes(routes!(list, post))
+        .routes(routes!(delete))
         .route_layer(from_fn(check_expected_owner))
 }
 
@@ -121,4 +122,31 @@ async fn post(
             data: dto(item, names.remove(&access.actor)),
         }),
     ))
+}
+
+#[utoipa::path(
+    delete, path = "/api/v1/projects/{projectId}/tasks/{taskId}/comments/{commentId}", tag = "tasks",
+    operation_id = "deleteTaskComment",
+    security(("bearerAuth" = [])),
+    params(("projectId" = String, Path, format = "uuid"), ("taskId" = String, Path, format = "uuid"), ("commentId" = String, Path, format = "uuid")),
+    responses(
+        (status = 204, description = "Comment deleted"),
+        (status = 400, description = "Invalid IDs", body = ErrorResponse),
+        (status = 401, description = "Sign in required", body = ErrorResponse),
+        (status = 403, description = "Project owner or author with edit access required", body = ErrorResponse),
+        (status = 404, description = "Task or comment unavailable", body = ErrorResponse),
+        (status = 412, description = "Signed-in account changed", body = ErrorResponse)
+    )
+)]
+async fn delete(
+    State(state): State<Planning>,
+    ids: TaskIds,
+    CommentId(id): CommentId,
+    CanEdit(access): CanEdit,
+) -> Result<StatusCode, HttpError> {
+    state
+        .work
+        .delete_comment(scope(access, ids), access.actor, id)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
