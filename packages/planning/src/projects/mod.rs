@@ -216,7 +216,7 @@ async fn create(
         (status = 403, description = "Account pending approval", body = ErrorResponse),
         (status = 404, description = "Project or goal not found, or not owned by the caller", body = ErrorResponse),
         (status = 415, description = "JSON required", body = ErrorResponse),
-        (status = 422, description = "More than 500 tasks and subtasks", body = ErrorResponse),
+        (status = 422, description = "Project exceeds the copy limit", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse)
     )
 )]

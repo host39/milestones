@@ -11,6 +11,8 @@ use uuid::Uuid;
 use crate::rows::{FieldRow, ViewRow, WorkRow};
 use crate::store::{Data, is_live};
 
+const MAX_COPIED_TASKS_ON_DEVICE: u64 = 1_200;
+
 #[derive(Default)]
 struct Names {
     fields: BTreeMap<Uuid, Uuid>,
@@ -170,9 +172,10 @@ impl Data {
             .work
             .values()
             .filter(|row| selected(row.record(), row.parent.project_id()))
+            .take(MAX_COPIED_TASKS_ON_DEVICE as usize + 1)
             .cloned()
             .collect();
-        plan.check_count(work.len() as u64)?;
+        CopyPlan::check_count(work.len() as u64, MAX_COPIED_TASKS_ON_DEVICE)?;
         for row in &work {
             names.work.insert(row.id(), Uuid::now_v7());
         }
