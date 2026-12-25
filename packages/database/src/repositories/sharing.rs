@@ -9,7 +9,7 @@ use milestones_core::{
 use sqlx::{Executor, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::repositories::owner::OwnerWrite;
+use crate::repositories::owner::{OwnerWrite, lock_invitation_accounts};
 use crate::repositories::sealed::IS_ENCRYPTED;
 
 // Someone in both a project and its goal has the higher of the two roles.
@@ -88,9 +88,14 @@ const INVITATIONS: &str =
      WHERE m.account_id = $1 AND m.accepted_at IS NULL AND r.deleted_at IS NULL
      ORDER BY m.created_at, m.id";
 
+const INVITATION_OWNER: &str =
+    "SELECT owner_id FROM members WHERE account_id = $1 AND id = $2 AND accepted_at IS NULL";
+
 const ACCEPT: &str = "UPDATE members m SET accepted_at = now() FROM records r
      WHERE m.account_id = $1 AND m.id = $2 AND m.accepted_at IS NULL
+       AND m.owner_id = $3
        AND r.owner_id = m.owner_id AND r.id = m.record_id AND r.deleted_at IS NULL
+       AND NOT EXISTS (SELECT FROM sealed_accounts WHERE owner_id IN ($1, $3))
      RETURNING m.owner_id";
 
 const DECLINE: &str =
@@ -233,7 +238,8 @@ impl ShareRepository for PgShareRepository {
     }
 
     async fn invite(&self, owner: Uuid, target: Shared, member: &NewMember) -> DomainResult<bool> {
-        let mut tx = self.pool.begin_write(owner).await?;
+        let mut tx = self.pool.begin_session_write().await?;
+        lock_invitation_accounts(&mut tx, member.account, owner).await?;
         let encrypted: bool = sqlx::query_scalar(IS_ENCRYPTED)
             .bind(member.account)
             .fetch_one(&mut *tx)
@@ -320,10 +326,21 @@ impl ShareRepository for PgShareRepository {
     }
 
     async fn accept(&self, account: Uuid, invitation: Uuid) -> DomainResult<bool> {
-        let mut tx = self.pool.begin_write(account).await?;
+        let mut tx = self.pool.begin_session_write().await?;
+        let owner = sqlx::query_scalar::<_, Uuid>(INVITATION_OWNER)
+            .bind(account)
+            .bind(invitation)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failed)?;
+        let Some(owner) = owner else {
+            return Ok(false);
+        };
+        lock_invitation_accounts(&mut tx, account, owner).await?;
         let owner = sqlx::query_scalar::<_, Uuid>(ACCEPT)
             .bind(account)
             .bind(invitation)
+            .bind(owner)
             .fetch_optional(&mut *tx)
             .await
             .map_err(failed)?;

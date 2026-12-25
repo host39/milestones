@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use milestones_core::DomainError;
 use rsauth::contracts::{DetailsResponse, SignInResponse};
 use rsauth::ports::RandomTokens;
-use rsauth::{AuthError, AuthService, RsAuth, base64url, bearer};
+use rsauth::{AuthError, AuthService, RsAuth, SessionService, base64url, bearer};
 use serde_json::json;
 use url::Url;
 
@@ -43,7 +43,9 @@ pub struct BrowserAuth {
     origin: WebOrigin,
     /// How long the browser keeps the cookie: the longest a session can live. RSAuth ends it earlier.
     keep: u64,
-    forward: Option<Arc<AuthService>>,
+    service: Arc<AuthService>,
+    forward: bool,
+    sessions: Option<Arc<SessionService>>,
 }
 
 impl BrowserAuth {
@@ -52,11 +54,9 @@ impl BrowserAuth {
         Self {
             origin,
             keep: max.unsigned_abs(),
-            forward: auth
-                .service()
-                .config()
-                .forward()
-                .map(|_| Arc::clone(auth.service())),
+            service: Arc::clone(auth.service()),
+            forward: auth.service().config().forward().is_some(),
+            sessions: auth.sessions().cloned(),
         }
     }
 }
@@ -180,6 +180,15 @@ impl Endpoint {
         if (*method == Method::GET && auth == "tokens") || (*method == Method::DELETE && token) {
             return Some(Self::Forward);
         }
+        let session = auth
+            .strip_prefix("sessions/")
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
+        if (*method == Method::GET && auth == "sessions")
+            || (*method == Method::DELETE && session)
+            || (*method == Method::POST && auth == "sessions/revoke-others")
+        {
+            return Some(Self::Forward);
+        }
         // Encrypted accounts. These answer with sealed or public keys, never with a session.
         if matches!(auth.split('/').next(), Some("vault" | "sharing")) {
             return Some(Self::Forward);
@@ -213,7 +222,7 @@ async fn dispatch(auth: &BrowserAuth, mut request: Request, next: Next) -> Respo
     let Some(endpoint) = Endpoint::select(path, request.method()) else {
         return not_found().await;
     };
-    if forward_auth_path(path) && auth.forward.is_none() {
+    if forward_auth_path(path) && !auth.forward {
         return not_found().await;
     }
     let setup = path == FORWARD_SETUP;
@@ -221,12 +230,15 @@ async fn dispatch(auth: &BrowserAuth, mut request: Request, next: Next) -> Respo
         return HttpError::from(AuthError::Unauthorized).into_response();
     }
     let post = request.method() == Method::POST;
+    let mut previous = None;
     let mut response = match forward_cookie(request.headers_mut()) {
         Ok(()) => {
-            if let Some(forward) = auth.forward.as_ref().filter(|_| setup)
-                && let Err(error) = require_setup_owner(forward, request.headers()).await
+            if setup && let Err(error) = require_setup_owner(&auth.service, request.headers()).await
             {
                 return error.into_response();
+            }
+            if post && !matches!(endpoint, Endpoint::Forward | Endpoint::Logout) {
+                previous = request.headers().get(AUTHORIZATION).cloned();
             }
             next.run(request).await
         }
@@ -251,7 +263,7 @@ async fn dispatch(auth: &BrowserAuth, mut request: Request, next: Next) -> Respo
         | (
             Endpoint::Login | Endpoint::Verify | Endpoint::Confirm | Endpoint::RegisterKey,
             StatusCode::OK,
-        ) => session(response, auth.keep)
+        ) => session(response, auth, previous.as_ref())
             .await
             .unwrap_or_else(invalid_response),
         _ => invalid_response(),
@@ -300,7 +312,11 @@ fn cookie(token: &str, seconds: u64) -> HeaderValue {
     header
 }
 
-async fn session(response: Response, keep: u64) -> Option<Response> {
+async fn session(
+    response: Response,
+    auth: &BrowserAuth,
+    previous: Option<&HeaderValue>,
+) -> Option<Response> {
     let (mut parts, body) = response.into_parts();
     let bytes = to_bytes(body, 64 * 1024).await.ok()?;
     let DetailsResponse { data: signed } =
@@ -313,10 +329,21 @@ async fn session(response: Response, keep: u64) -> Option<Response> {
         data["rekey"] = rekey.into();
     }
     let body = serde_json::to_vec(&DetailsResponse { data }).ok()?;
+    if let Some((sessions, token)) = auth.sessions.as_ref().zip(
+        previous
+            .and_then(|header| header.to_str().ok())
+            .and_then(bearer),
+    ) && token != signed.token
+        && let Ok(principal) = auth.service.identify(token).await
+        && principal.user_id.as_uuid() == signed.user.id
+        && sessions.logout(&principal).await.is_err()
+    {
+        tracing::warn!("middleware.auth.previous-session.revoke-failed");
+    }
     parts.headers.remove(CONTENT_LENGTH);
     parts
         .headers
-        .insert(SET_COOKIE, cookie(&signed.token, keep));
+        .insert(SET_COOKIE, cookie(&signed.token, auth.keep));
     Some(Response::from_parts(parts, Body::from(body)))
 }
 

@@ -10,6 +10,8 @@ use crate::repositories::sharing::current_role;
 
 type Write = Transaction<'static, Postgres>;
 
+const OWNER_LOCK: i32 = i32::from_be_bytes(*b"mown");
+
 /// The provider checks the original credential again after the body arrives.
 #[async_trait]
 pub trait WriteSession: Send + Sync {
@@ -96,6 +98,33 @@ pub(super) trait OwnerWrite {
     async fn begin_session_write(&self) -> DomainResult<Write>;
 }
 
+/// A pending invitation touches both accounts. Take shared owner locks in key order before
+/// updating it so either account's exclusive conversion or audience change can run first.
+pub(super) async fn lock_invitation_accounts(
+    tx: &mut Write,
+    recipient: Uuid,
+    sender: Uuid,
+) -> DomainResult<()> {
+    let keys = sqlx::query_scalar::<_, i32>(
+        "SELECT DISTINCT hashtext(account::text) AS key
+         FROM unnest(ARRAY[$1::uuid, $2::uuid]) AS accounts(account) ORDER BY key",
+    )
+    .bind(recipient)
+    .bind(sender)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(failed)?;
+    for key in keys {
+        sqlx::query("SELECT pg_advisory_xact_lock_shared($1, $2)")
+            .bind(OWNER_LOCK)
+            .bind(key)
+            .execute(&mut **tx)
+            .await
+            .map_err(failed)?;
+    }
+    Ok(())
+}
+
 impl OwnerWrite for PgPool {
     async fn begin_write(&self, owner: Uuid) -> DomainResult<Write> {
         begin(self, Some(owner), false, None).await
@@ -141,7 +170,7 @@ async fn begin(
             "SELECT pg_advisory_xact_lock_shared($1, hashtext($2::uuid::text))"
         };
         sqlx::query(lock)
-            .bind(i32::from_be_bytes(*b"mown"))
+            .bind(OWNER_LOCK)
             .bind(owner)
             .execute(&mut *tx)
             .await
