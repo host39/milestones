@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const { readFileSync, writeFileSync } = require("node:fs");
 const { client, ready } = require("@serenity-kit/opaque");
 
@@ -6,6 +7,8 @@ const baseUrl = new URL(process.argv[2]);
 assert.equal(baseUrl.hostname, "127.0.0.1", "Use a disposable local stack");
 const setupToken = process.env.AUTH_SETUP_TOKEN;
 assert.ok(setupToken, "Use the setup token generated for the disposable stack");
+const origin = process.env.WEB_ORIGIN;
+assert.ok(origin, "Set WEB_ORIGIN to the public URL of the stack");
 
 const username = "smoke_admin";
 const password = "disposable compose smoke password";
@@ -75,10 +78,13 @@ async function signIn() {
     password,
   });
   assert.ok(accepted, "The registered account can prove its password");
+  const serverProof = createHash("sha256")
+    .update(`${origin}\n${accepted.sessionKey}`)
+    .digest("base64url");
   const { data } = await submit(
     "login/finish",
     administrator,
-    { login, credentialFinalization: accepted.finishLoginRequest },
+    { login, credentialFinalization: accepted.finishLoginRequest, serverProof },
     200
   );
   assert.equal(data.user.role, "administrator");

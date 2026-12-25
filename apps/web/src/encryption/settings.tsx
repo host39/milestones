@@ -321,11 +321,12 @@ function Manage({
       <Step back={back}>
         <p>
           This replaces your account key. You’ll need to unlock your other devices again and add
-          your security keys again.
+          your security keys again. A lost device can’t read what is new, but its session stays
+          open. End it before you continue.
         </p>
         <p>
-          <strong>Your sharing code and the keys for shared work stay the same.</strong> A lost
-          device may still read new shared work. End its session before you continue.
+          <strong>Your sharing code changes.</strong> Everybody you share with has to compare it
+          with you again. Until then they don’t see what is new in shared work.
         </p>
         <NewKey
           account={account}

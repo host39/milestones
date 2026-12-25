@@ -69,6 +69,11 @@ impl Http {
         self.base.as_str().trim_end_matches('/')
     }
 
+    /// What a sign-in is bound to.
+    pub(crate) fn origin(&self) -> String {
+        self.base.origin().ascii_serialization()
+    }
+
     /// The JSON answer and its status. Fails for an error answer.
     pub(crate) async fn json(
         &self,

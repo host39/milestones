@@ -674,8 +674,7 @@ final class Server {
         if (status == 401 || status == 403)
             throw new Failure(session == null ? "CREDENTIALS" : "DENIED");
         boolean noContent = route == Route.LOGOUT || route == Route.AI_SAVE_REPLY
-                || route == Route.AI_CLEAR_HISTORY || route == Route.END_SESSION || route == Route.END_OTHER_SESSIONS
-                || route == Route.PASSWORD_FINISH;
+                || route == Route.AI_CLEAR_HISTORY || route == Route.END_SESSION || route == Route.END_OTHER_SESSIONS;
         if (noContent && status == 204) return new Reply("", null, null);
         if (route == Route.SESSIONS && status == 404) throw new Failure("SESSIONS_UNAVAILABLE");
         if (route == Route.END_SESSION && status == 404) throw new Failure("MISSING");

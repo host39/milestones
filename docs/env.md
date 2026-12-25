@@ -119,6 +119,7 @@ Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every envi
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `AUTH_METHODS` | No | `password` | Add `oidc` for [browser sign-in through an identity provider](./deployment-container.md#browser-sign-in-with-authelia). Add `forward` for [web reverse-proxy sign-in](./deployment-container.md#web-forward-auth-with-authelia). The container includes both features. Local Cargo builds require the respective `oidc` or `forward` feature |
+| `AUTH_PUBLIC_URL` | With password or `oidc` | `WEB_ORIGIN` in Compose, none otherwise | The address that clients call the API at, for example `https://app.example.com`. Every sign-in is made for this address, so nobody can sign in at another one. It must equal `WEB_ORIGIN` when that is set. Plain `http` works for loopback addresses only |
 | `AUTH_OIDC_ISSUER` | With `oidc` | none | Provider's published issuer URL |
 | `AUTH_OIDC_CLIENT_ID` | With `oidc` | none | Public client ID registered with the provider |
 | `AUTH_OIDC_NAME` | No | `OpenID Connect` | Provider name displayed on the sign-in page |
@@ -129,7 +130,7 @@ Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every envi
 | `AUTH_FORWARD_NAME_HEADER` | No | `Remote-Name` | Trusted optional header that sets a new account’s display name |
 | `AUTH_FORWARD_NEW_ACCOUNTS` | No | `pending` | First sign-in waits for administrator approval. `active` permits immediate use |
 | `AUTH_REGISTRATION` | No | `off` | Self-registration after first-run setup. `pending` requires administrator approval and `open` permits immediate sign-in |
-| `AUTH_OPAQUE_SETUP` | Yes | none | rsauth's OPAQUE server setup, beginning with `opaque-v1:`. Keep it stable across deployments |
+| `AUTH_OPAQUE_SETUP` | With `password` | none | rsauth's OPAQUE server setup, beginning with `opaque-v1:`. Keep it stable across deployments |
 | `AUTH_ENCRYPTION_KEY` | Yes | none | 32 random bytes encoded as unpadded base64url. rsauth uses this key to encrypt account display names at rest |
 | `AUTH_SETUP_TOKEN` | Yes | none | Private token for first-administrator registration. Use a random value with at least 16 characters and no whitespace |
 | `AUTH_SESSION_TTL_DAYS` | No | `30` | Idle lifetime of an RSAuth session |
@@ -137,21 +138,23 @@ Milestones uses rsauth with PostgreSQL and OPAQUE password sign-in in every envi
 | `AUTH_TRUSTED_PROXIES` | No | empty outside Compose | Comma-separated IP addresses or CIDR ranges of proxies trusted to supply `X-Forwarded-For`. Set only peers you control |
 | `AUTH_LOCKOUT_THRESHOLD` | No | `5` | Failed sign-in attempts within the failure window before the account locks |
 | `AUTH_LOCKOUT_MINUTES` | No | `15` | First account lockout in minutes |
-| `AUTH_LOCKOUT_MAX_MINUTES` | No | `1440` | Maximum lockout in minutes as repeated lockouts double in length |
+| `AUTH_LOCKOUT_MAX_MINUTES` | No | `60` | Maximum lockout in minutes as repeated lockouts double in length |
 | `AUTH_IP_FAILURE_LIMIT` | No | `30` | Failed sign-in attempts per client IP within the failure window |
 | `AUTH_RATE_LIMIT_PER_MINUTE` | No | `60` | Public auth requests per client IP per minute, including bursts up to this value |
 
+The server refuses to start when an `AUTH_*` setting has no effect, for example one of a sign-in method that is off. The error names it. Without `password`, remove `AUTH_OPAQUE_SETUP`, `AUTH_REGISTRATION` and the `AUTH_LOCKOUT_*` settings.
+
 The pinned rsauth provider uses a 15-minute failure window. Account lockouts are shared through PostgreSQL. The two per-IP limits are kept in memory by each API instance, and its native and browser routes share those limits.
 
-`make api-env` creates `apps/api/.env.local` with owner-only permissions on Unix and leaves an existing file intact. If the file predates rsauth, add the three required secrets from your secret store or securely transfer fresh values generated on a clean development checkout. Use development secrets for local work.
+`make api-env` creates `apps/api/.env.local` with owner-only permissions on Unix and leaves an existing file intact. If the file predates rsauth, add `AUTH_PUBLIC_URL` and the three secrets from your secret store or securely transfer fresh values generated on a clean development checkout. Use development secrets for local work.
 
 Inject deployment secrets from your secret store. Keep the OPAQUE setup and name key identical across API instances and include them in your secure backups. Losing them can prevent password sign-in or make stored display names unreadable. Give the setup token only to the operator who creates the first administrator.
 
-`GET /api/auth/setup` reports whether first-run setup is needed. Create the first administrator with the [rsauth OPAQUE registration flow](https://github.com/atb00ker/rsauth/blob/348a13664d37b16da2a2e379dc3f78c0151cf07a/docs/integration.md#16-opaque-password-authentication), supplying `AUTH_SETUP_TOKEN` at registration finish. Use a bearer session with `GET /api/auth/me` to read the current account or `POST /api/auth/logout` to revoke the session. Health and documentation routes remain public at `/`, `/health`, `/health/ready`, `/doc`, and `/ui`.
+`GET /api/auth/setup` reports whether first-run setup is needed. Create the first administrator with the [rsauth OPAQUE registration flow](https://github.com/atb00ker/rsauth/blob/464cad149e5474587b33d5fb9c17f8f2bb41eddb/docs/integration.md#16-opaque-password-authentication), supplying `AUTH_SETUP_TOKEN` at registration finish. Use a bearer session with `GET /api/auth/me` to read the current account or `POST /api/auth/logout` to revoke the session. Health and documentation routes remain public at `/`, `/health`, `/health/ready`, `/doc`, and `/ui`.
 
 Set `WEB_ORIGIN` to the web app's public HTTPS origin. Forward that origin to the container's HTTP port. Preserve the route prefix and the `Origin` header. Browser sign-in sets a Secure, HttpOnly, SameSite=Lax session cookie. It stays after the browser or desktop app closes, for at most `AUTH_SESSION_MAX_DAYS`. Signing out or an expired RSAuth session ends it sooner. Browser writes require the configured origin and the `X-Milestones-CSRF: 1` header. Leave `WEB_ORIGIN` unset to disable the browser API.
 
-To enable Habits links, set `HABITS_API_ORIGIN` to the Habits API origin and add the Milestones
+To enable Habits links, set `HABITS_API_ORIGIN` to the `AUTH_PUBLIC_URL` of the Habits server and add the Milestones
 `WEB_ORIGIN` to the Habits server's `CORS_ALLOWED_ORIGINS`. Set `HABITS_WEB_ORIGIN` if Habits
 serves its web app from another origin. Milestones signs in directly to Habits with RSAuth
 password sign-in and keeps the separate session in memory. The integration currently supports

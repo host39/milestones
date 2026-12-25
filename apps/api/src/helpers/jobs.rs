@@ -175,6 +175,7 @@ mod tests {
             .ports(Fakes::new().ports())
             .config(
                 AuthConfig::builder()
+                    .public_url("https://app.example.com")
                     .opaque_setup(Fakes::SETUP)
                     .setup_token("test-only-setup-token")
                     .build()?,

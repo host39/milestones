@@ -18,7 +18,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::fault::Fault;
-use crate::keys::{Circle, KeyCheck, Seen, VAULT, unlock};
+use crate::keys::{Circle, KeyCheck, Seen, VAULT, read_header, unlock};
 use crate::problem::Problem;
 use crate::server::{Api, Call, Payload, Reply, Server};
 use crate::share::Action;
@@ -57,12 +57,12 @@ impl<S: Server> Engine<S> {
         let api = Api(&server);
         let seen = seen.unwrap_or_default();
         let (mut ring, header) = unlock(&api, keys, Some(seen.epoch)).await?;
+        server.bind_cache(ring.origin());
         let settled = seen.settled.filter(|kid| *kid == header.kid);
         if settled.is_some() {
             ring.retire();
         }
         let circle = Circle::open(&api, &ring, me.id, seen.sharing.as_ref()).await?;
-        server.bind_cache(&circle.fingerprint()?);
         let store = Store::default();
         let services = planning(&store, People::new(Arc::new(store.clone())));
         let (router, _) = milestones_planning::router()
@@ -106,7 +106,7 @@ impl<S: Server> Engine<S> {
     }
 
     /// Keep this after every synchronization and pass it to the next [`Engine::open`].
-    pub async fn seen(&self) -> Result<Seen, Fault> {
+    pub async fn seen(&self) -> Seen {
         self.lock().await.seen()
     }
 
@@ -142,6 +142,7 @@ impl<S: Server> Engine<S> {
     pub async fn sync(&self) -> Result<(), Fault> {
         let mut state = self.lock().await;
         state.strangers.clear();
+        state.left.clear();
         self.update(&mut state).await
     }
 
@@ -240,7 +241,7 @@ impl<S: Server> Engine<S> {
     }
 
     /// The change itself is saved. What sharing needs after it is repeated later if it fails now.
-    async fn follow_up(&self, state: &mut State) {
+    pub(crate) async fn follow_up(&self, state: &mut State) {
         let result = match state.settle(&self.api(), &self.store).await {
             Ok(false) => return,
             Ok(true) => self.update(state).await,
@@ -414,6 +415,7 @@ impl<S: Server> Engine<S> {
             .chain(state.closed.iter().cloned())
             .chain(state.invitation_problems.iter().cloned())
             .chain(state.waiting.iter().cloned())
+            .chain(state.changed_owners())
             .collect()
     }
 
@@ -464,7 +466,7 @@ impl<S: Server> Engine<S> {
     }
 
     pub(crate) async fn read_vault(&self, state: &mut State) -> Result<Header, Fault> {
-        let header: Header = self.api().get(VAULT).await?;
+        let header = read_header(&self.api()).await?;
         state.ring.current.verify(&header, Some(state.epoch))?;
         state.epoch = header.epoch;
         Ok(header)

@@ -6,7 +6,7 @@ use milestones_database::{DbPool, operations::migrate};
 use rsauth::opaque::generate_setup;
 use rsauth::ports::{RandomTokens, TokenIssuer};
 use rsauth::testing::{FAKE_ISSUER, FakeVerifier, Fakes};
-use rsauth::{AuthConfig, AuthMethod, EncryptionConfig, OidcConfig, RsAuth};
+use rsauth::{AuthConfig, AuthMethod, EncryptionConfig, OidcConfig, RsAuth, bind_to_server};
 use serde_json::json;
 
 use crate::browser::{
@@ -29,6 +29,7 @@ fn issuer() -> OidcConfig {
 async fn app() -> (Router, String, Fakes) {
     let setup = RandomTokens.issue().0;
     let config = AuthConfig::builder()
+        .public_url(SITE)
         .setup_token(setup.expose())
         .opaque_setup(Fakes::SETUP)
         .methods(vec![AuthMethod::Password, AuthMethod::Oidc])
@@ -39,7 +40,12 @@ async fn app() -> (Router, String, Fakes) {
     // Sharing the administrator's username must not grant access to that account.
     fakes.oidc.accept(
         TOKEN,
-        FakeVerifier::openid("different-subject", Some("root"), None, NONCE),
+        FakeVerifier::openid(
+            "different-subject",
+            Some("root"),
+            None,
+            &bind_to_server(SITE, NONCE),
+        ),
     );
     let router = browser_with(unreachable(), config, &fakes).await;
     (router, setup.expose().to_owned(), fakes)
@@ -159,6 +165,7 @@ async fn postgres_shares_subject_and_single_use_exchange_across_replicas(pool: D
     let setup = RandomTokens.issue().0;
     let key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
+        .public_url(SITE)
         .setup_token(setup.expose())
         .opaque_setup(generate_setup())
         .encryption(EncryptionConfig::new(key.expose()).expect("encryption key"))
@@ -173,7 +180,12 @@ async fn postgres_shares_subject_and_single_use_exchange_across_replicas(pool: D
     ] {
         fakes.oidc.accept(
             token,
-            FakeVerifier::openid("same-subject", Some(name), None, nonce),
+            FakeVerifier::openid(
+                "same-subject",
+                Some(name),
+                None,
+                &bind_to_server(SITE, nonce),
+            ),
         );
     }
     let first = replica(&pool, &config, &fakes).await;

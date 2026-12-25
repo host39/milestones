@@ -16,11 +16,12 @@ use milestones_core::domains::sealed::{MAX_INVITATION_TITLE, SEALED_HISTORY_CHAN
 use milestones_core::{DomainError, Role, Shared, SharingService};
 use milestones_device::Store;
 use milestones_device::rows::DirectGrant;
+use rsauth::AuthError;
 use rsauth::vault::{Familiarity, Group, Seat, VaultError};
 use uuid::Uuid;
 
 use crate::fault::Fault;
-use crate::keys::{ContactName, GROUPS, KeyCheck, seal};
+use crate::keys::{ContactName, GROUPS, KeyCheck, Membership, seal};
 use crate::problem::Problem;
 use crate::random;
 use crate::server::{Api, Call, Payload, Server};
@@ -375,10 +376,13 @@ impl State {
         let id = Uuid::now_v7();
         let me = self.own_seat();
         let mut trust = self.circle.trust.clone();
-        let (group, change) =
-            self.circle
-                .identity
-                .create_group(&mut random, &mut trust, &id.to_string(), &[me])?;
+        let (group, change) = self.circle.identity.create_group(
+            &mut random,
+            &self.ring.current,
+            &mut trust,
+            &id.to_string(),
+            &[me],
+        )?;
         api.send("POST", GROUPS, &change).await?;
         let target = target_dto(target, goal);
         let request = SaveSpaceRequest {
@@ -476,6 +480,11 @@ impl State {
             self.note_unfinished();
         }
         for (account, (person, is_let_in)) in people {
+            if self.left.contains(&(id, account)) {
+                self.waiting
+                    .push(Problem::person("MEMBER_LEFT", target, &person));
+                continue;
+            }
             if !is_let_in {
                 self.waiting.push(Problem {
                     title: title(store, target)?,
@@ -555,21 +564,15 @@ impl State {
             if !differs(group, &next)? {
                 break;
             }
-            let mut trust = self.circle.trust.clone();
-            let (changed, change) =
-                group.change(&mut random, &self.circle.identity, &mut trust, &next, false)?;
-            if let Err(fault) = api.send("PUT", format!("{GROUPS}/{id}"), &change).await {
-                // A failed response can follow a committed change. Keep the last confirmed
-                // trust and refresh the group's seats before preparing another request.
-                self.stale = true;
-                self.note_unfinished();
-                return Err(fault);
+            let whole = next.len() == seats.len();
+            match self.change_group(api, id, &next).await {
+                Err(fault) if has_left(&fault) => {
+                    self.add_each(api, id, next).await?;
+                    break;
+                }
+                result => result?,
             }
-            self.circle.trust = trust;
-            if let Some(held) = self.spaces.get_mut(&id) {
-                held.group = Some(changed);
-            }
-            if next.len() == seats.len() {
+            if whole {
                 break;
             }
             seats.sort_by(|a, b| a.account.cmp(&b.account));
@@ -578,6 +581,134 @@ impl State {
             held.removal_pending = false;
         }
         Ok(())
+    }
+
+    async fn change_group<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        id: Uuid,
+        seats: &[Seat],
+    ) -> Result<(), Fault> {
+        let Some(group) = self.spaces.get(&id).and_then(|held| held.group.as_ref()) else {
+            return Ok(());
+        };
+        let mut trust = self.circle.trust.clone();
+        let (changed, change) = group.change(
+            &mut random,
+            &self.circle.identity,
+            &self.ring.current,
+            &mut trust,
+            seats,
+            false,
+        )?;
+        if let Err(fault) = api.send("PUT", format!("{GROUPS}/{id}"), &change).await {
+            // A failed response can follow a committed change. Keep the last confirmed
+            // trust and refresh the group's seats before preparing another request.
+            self.stale = true;
+            if !has_left(&fault) {
+                self.note_unfinished();
+            }
+            return Err(fault);
+        }
+        self.circle.trust = trust;
+        if let Some(held) = self.spaces.get_mut(&id) {
+            held.group = Some(changed);
+        }
+        Ok(())
+    }
+
+    /// Somebody who left has to ask for their seat before they can have it again, and the server
+    /// does not say who. Everybody else gets theirs.
+    async fn add_each<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        id: Uuid,
+        seats: Vec<Seat>,
+    ) -> Result<(), Fault> {
+        let Some(group) = self.spaces.get(&id).and_then(|held| held.group.as_ref()) else {
+            return Ok(());
+        };
+        let (mut seats, added): (Vec<Seat>, Vec<Seat>) = seats
+            .into_iter()
+            .partition(|seat| group.header().member(&seat.account).is_some());
+        if differs(group, &seats)? {
+            self.change_group(api, id, &seats).await?;
+        }
+        for seat in added {
+            let account = seat.account.clone();
+            seats.push(seat);
+            match self.change_group(api, id, &seats).await {
+                Err(fault) if has_left(&fault) => {
+                    seats.pop();
+                    self.note_left(id, &account);
+                }
+                result => result?,
+            }
+        }
+        Ok(())
+    }
+
+    fn note_left(&mut self, id: Uuid, account: &str) {
+        let Some(info) = self.spaces.get(&id).map(|held| &held.info) else {
+            return;
+        };
+        let member = info
+            .members
+            .iter()
+            .find(|member| member.person.id.to_string() == account);
+        if let Some((target, member)) = info.target.zip(member) {
+            self.waiting
+                .push(Problem::person("MEMBER_LEFT", target, &member.person));
+            self.left.insert((id, member.person.id));
+        }
+    }
+
+    /// Takes the seats in the groups of `spaces`, which the person joined in Milestones. Without
+    /// one, the person left the group before, or its owner has yet to add them.
+    pub(crate) async fn take_seats<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        spaces: &[SpaceDto],
+    ) -> Result<(), Fault> {
+        let joined: Vec<Uuid> = spaces
+            .iter()
+            .filter(|space| {
+                let held = self.spaces.get(&space.id);
+                space.owner.id != self.account
+                    && (self.stale || held.is_none_or(|held| held.group.is_none()))
+            })
+            .map(|space| space.id)
+            .collect();
+        if joined.is_empty() {
+            return Ok(());
+        }
+        let groups: Vec<Membership> = api.list(GROUPS.to_owned()).await?;
+        for id in joined {
+            let answer = match groups.iter().find(|group| group.id == id) {
+                Some(group) if group.accepted => continue,
+                Some(_) => "accept",
+                None => "rejoin",
+            };
+            match api.act("POST", format!("{GROUPS}/{id}/{answer}")).await {
+                Err(fault) if !fault.is_missing() => return Err(fault),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The owners whose sharing key is not the one that the person accepted. They replaced it, or
+    /// somebody took their place.
+    pub(crate) fn changed_owners(&self) -> impl Iterator<Item = Problem> {
+        self.spaces.values().filter_map(|held| {
+            let owner = &held.info.owner;
+            let changed = self.circle.trust.changed(held.group.as_ref()?.header());
+            let is_changed =
+                owner.id != self.account && changed.contains(&owner.id.to_string().as_str());
+            is_changed
+                .then_some(held.info.target?)
+                .map(|target| Problem::person("KEY_CHANGED", target, owner))
+        })
     }
 
     /// A previously accepted key alone cannot say who the person meant this time.
@@ -917,6 +1048,15 @@ fn excluded(store: &Store, owner: Uuid, space: Uuid, person: Uuid) -> bool {
         store.direct_grant(owner, space, person),
         Some(DirectGrant::Removed | DirectGrant::Confirm)
     )
+}
+
+fn has_left(fault: &Fault) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Refusal {
+        error: String,
+    }
+    matches!(fault, Fault::Refused(reply) if serde_json::from_slice::<Refusal>(&reply.body)
+        .is_ok_and(|refusal| refusal.error == AuthError::LEFT_GROUP))
 }
 
 /// What the owner calls a goal or project of their own.

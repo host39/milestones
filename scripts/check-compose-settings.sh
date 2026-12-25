@@ -9,9 +9,10 @@ trap 'rm -f -- "$fixture"' EXIT
 cat > "$fixture" <<'ENV'
 DB_PASSWORD=fixture-password
 POSTGRES_ADMIN_PASSWORD=fixture-admin-password
-AUTH_ENCRYPTION_KEY=fixture-key
-AUTH_OPAQUE_SETUP=fixture-setup
-AUTH_SETUP_TOKEN=fixture-token
+AUTH_ENCRYPTION_KEY=<encryption-key>
+AUTH_OPAQUE_SETUP=<opaque-setup>
+AUTH_SETUP_TOKEN=<setup-token>
+WEB_ORIGIN=https://milestones.example.invalid
 ENV
 
 compose() {
@@ -50,6 +51,9 @@ jq -e '
     and .AUTH_SESSION_MAX_DAYS == null
     and .AUDIT_RETENTION_DAYS == null
     and .AI_PROVIDER_CONFIG_FILE == null
+    and .AUTH_PUBLIC_URL == .WEB_ORIGIN
+    and ([.AUTH_OIDC_NAME, .AUTH_OIDC_NEW_ACCOUNTS, .AUTH_FORWARD_USER_HEADER,
+      .AUTH_FORWARD_NAME_HEADER, .AUTH_FORWARD_NEW_ACCOUNTS] | all(. == ""))
 ' <<< "$default" > /dev/null
 
 cat >> "$fixture" <<'ENV'

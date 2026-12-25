@@ -112,7 +112,7 @@ impl WebOrigin {
         &self.0
     }
 
-    pub(crate) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         self.0.to_str().expect("parsed from text")
     }
 
@@ -336,6 +336,9 @@ async fn session(
     let mut data = json!({ "user": signed.user, "expiresAt": signed.expires_at });
     if let Some(rekey) = signed.rekey {
         data["rekey"] = rekey.into();
+    }
+    if let Some(device) = signed.device {
+        data["device"] = device.into();
     }
     let body = serde_json::to_vec(&DetailsResponse { data }).ok()?;
     if let Some((sessions, token)) = auth.sessions.as_ref().zip(

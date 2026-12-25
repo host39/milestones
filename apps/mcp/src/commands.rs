@@ -184,7 +184,14 @@ impl<T: Terminal> Commands<T> {
             None => self.terminal.ask("Username")?,
         };
         let password = self.terminal.secret("Password")?;
-        let signed = signin::sign_in(&http, &username, &password).await?;
+        let username = username.trim().to_owned();
+        let device = self.location.device(&http.origin(), &username);
+        let signed = signin::sign_in(&http, &username, &password, device.as_deref()).await?;
+        if let Some(device) = &signed.device
+            && let Err(error) = self.location.keep_device(&http.origin(), &username, device)
+        {
+            tracing::warn!(%error, "mcp.login.device_save.failed");
+        }
         let http = http.with_token(&signed.token);
 
         // Another account in this place would make this computer forget what it knows.

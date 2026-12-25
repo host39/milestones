@@ -2,6 +2,7 @@ import type { AppLinkDto } from "@milestones/contracts";
 import { expect } from "@playwright/test";
 import { client, ready, server } from "@serenity-kit/opaque";
 import { projectUrl, setup, task, viewsPath } from "./fixtures/order";
+import { bound } from "./fixtures/server";
 import { test } from "./fixtures/test";
 import { viewIds } from "./fixtures/views";
 
@@ -114,7 +115,7 @@ test("links, reads and unlinks a habit using only the configured Habits server",
   page.on("request", (request) => {
     if (request.url().startsWith(foreign)) foreignRequests.push(request.url());
   });
-  await page.route(`${apiOrigin}/**`, (route) => {
+  await page.route(`${apiOrigin}/**`, async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const headers = {
@@ -143,12 +144,11 @@ test("links, reads and unlinks a habit using only the configured Habits server",
     }
     if (path === "/api/auth/opaque/login/finish") {
       const body = request.postDataJSON();
-      expect(
-        server.finishLogin({
-          serverLoginState,
-          finishLoginRequest: body.credentialFinalization,
-        }).sessionKey
-      ).toBeTruthy();
+      const { sessionKey } = server.finishLogin({
+        serverLoginState,
+        finishLoginRequest: body.credentialFinalization,
+      });
+      expect(body.serverProof).toBe(bound(apiOrigin, sessionKey));
       remoteFinished = true;
       return route.fulfill({
         headers,

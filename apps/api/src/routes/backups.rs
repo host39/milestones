@@ -33,11 +33,14 @@ use milestones_planning::input::{BackupId, record_id};
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(enqueue))
-        .merge(preview::router())
         .routes(routes!(current))
         .routes(routes!(status))
         .routes(routes!(download, encrypted))
         .route_layer(from_fn(check_owner))
+}
+
+pub fn uploads() -> OpenApiRouter<AppState> {
+    preview::router().route_layer(from_fn(check_owner))
 }
 
 // A different tab can switch the session cookie after Settings opens.

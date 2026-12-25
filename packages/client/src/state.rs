@@ -3,11 +3,11 @@ use std::collections::{HashMap, HashSet};
 use milestones_contracts::sealed::PersonDto;
 use milestones_core::Invitation;
 use milestones_middleware::Person;
-use rsauth::vault::{Header, PublicKey};
+use rsauth::vault::PublicKey;
 use uuid::Uuid;
 
 use crate::fault::Fault;
-use crate::keys::{Circle, Ring, Seen, VAULT};
+use crate::keys::{Circle, Ring, Seen, read_header};
 use crate::problem::Problem;
 use crate::server::{Api, Server};
 use crate::sync::{Held, Opened, Resent};
@@ -33,6 +33,9 @@ pub(crate) struct State {
     pub invited: HashSet<(Uuid, Uuid)>,
     /// Who is in which space without having been let in, as far as this device knows.
     pub strangers: HashSet<(Uuid, Uuid)>,
+    /// Who left which space and has to ask for a new seat, as the server said since the last
+    /// synchronization.
+    pub left: HashSet<(Uuid, Uuid)>,
     pub invitations: Vec<Invitation>,
     pub invitation_problems: Vec<Problem>,
     /// Authors who left what they wrote in, and `None` for those who are gone.
@@ -71,6 +74,7 @@ impl State {
             ending: HashSet::new(),
             invited: HashSet::new(),
             strangers: HashSet::new(),
+            left: HashSet::new(),
             invitations: Vec::new(),
             invitation_problems: Vec::new(),
             authors: HashMap::new(),
@@ -87,12 +91,12 @@ impl State {
         }
     }
 
-    pub fn seen(&self) -> Result<Seen, Fault> {
-        Ok(Seen {
+    pub fn seen(&self) -> Seen {
+        Seen {
             epoch: self.epoch,
-            sharing: Some(self.circle.seen()?),
+            sharing: Some(self.circle.seen(&self.ring)),
             settled: self.settled.clone(),
-        })
+        }
     }
 
     /// Remembers that the server may have more or other records than this device thinks.
@@ -105,7 +109,7 @@ impl State {
 
     /// Fails when another device replaced the key: this one has to be unlocked again.
     pub async fn require_current_key<S: Server>(&mut self, api: &Api<'_, S>) -> Result<(), Fault> {
-        let header: Header = api.get(VAULT).await?;
+        let header = read_header(api).await?;
         if header.kid != self.ring.current.kid().to_string() {
             return Err(Fault::rule(
                 "Your key was replaced on another device. Unlock your data again.",
@@ -121,9 +125,10 @@ impl State {
     pub async fn refresh_keys<S: Server>(&mut self, api: &Api<'_, S>) -> Result<(), Fault> {
         if self.stale {
             self.require_current_key(api).await?;
-            let seen = self.circle.seen()?;
+            let seen = self.circle.seen(&self.ring);
             self.circle = Circle::open(api, &self.ring, self.account, Some(&seen)).await?;
             self.unknown.clear();
+            self.keys.clear();
         }
         Ok(())
     }

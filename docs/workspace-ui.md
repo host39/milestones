@@ -45,7 +45,7 @@ The suite exercises creation, view switching, inline edits, undo, keyboard searc
 
 All use the same sidebar, goal picker, Home sections, cards, board and dialogs from `apps/web/src/workspace/`. The web policy and Tauri CSP keep the interface, icons and fonts local.
 
-To see the signed-in screens during development, start the API with `WEB_ORIGIN=https://localhost:4000` and run `make dev-web-https`.
+To see the signed-in screens during development, start the API with `WEB_ORIGIN` and `AUTH_PUBLIC_URL` set to `https://localhost:4000` and run `make dev-web-https`.
 
 ## Signed-In Screens
 

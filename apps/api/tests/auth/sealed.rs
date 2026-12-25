@@ -39,7 +39,7 @@ const SECRET: &str = "Rhubarb";
 pub struct Device<'a> {
     pub client: Client<'a>,
     account: String,
-    keys: Keys,
+    pub keys: Keys,
     pub identity: Identity,
     pub trust: Trust,
 }
@@ -149,7 +149,7 @@ impl<'a> Device<'a> {
         format!("{path}?accountHistory={}", text(&self.history().await))
     }
 
-    async fn upload(&self, path: &str, bytes: &[u8]) -> String {
+    pub async fn upload(&self, path: &str, bytes: &[u8]) -> String {
         let reply = send_file(&self.client, path, bytes).await;
         assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
         data(&reply.body, "id").to_owned()
@@ -200,7 +200,7 @@ impl<'a> Device<'a> {
         reply.body["data"].clone()
     }
 
-    async fn history(&self) -> Value {
+    pub async fn history(&self) -> Value {
         self.spaces().await["spaces"]
             .as_array()
             .expect("spaces")
@@ -266,8 +266,15 @@ impl<'a> Device<'a> {
         let (group, change) = match group {
             None => self
                 .identity
-                .create_group(random, &mut self.trust, id, &seats),
-            Some(group) => group.change(random, &self.identity, &mut self.trust, &seats, false),
+                .create_group(random, &self.keys, &mut self.trust, id, &seats),
+            Some(group) => group.change(
+                random,
+                &self.identity,
+                &self.keys,
+                &mut self.trust,
+                &seats,
+                false,
+            ),
         }
         .expect("group");
         let created = format!("/api/auth/sharing/groups/{id}");
@@ -282,6 +289,12 @@ impl<'a> Device<'a> {
         };
         assert!(reply.status.is_success(), "{}", reply.body);
         group
+    }
+
+    /// Takes the seat in the group of a space that this account joined.
+    pub async fn take_seat(&self, id: &str) {
+        let path = format!("/api/auth/sharing/groups/{id}/accept");
+        done(&self.client.write("POST", &path, None, Value::Null).await);
     }
 
     async fn group(&mut self, id: &str, manager: &Device<'_>) -> Group {
@@ -1429,6 +1442,7 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
             .write("POST", &invitation_path, None, Value::Null)
             .await,
     );
+    member.take_seat(&space).await;
     let space_of_member = shared(&member.spaces().await["spaces"]);
     assert_eq!(space_of_member["role"], "viewer");
     assert_eq!(space_of_member["members"][0]["person"]["username"], "root");

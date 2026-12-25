@@ -99,6 +99,7 @@ async function startServer(program) {
     WEB_ORIGIN: origin,
     WEB_ROOT: path.join(root, "apps/web/dist"),
     AUTH_METHODS: "password",
+    AUTH_PUBLIC_URL: origin,
   };
   const server = spawn(program, { env, stdio: "inherit" });
   await until("starting the server", async () => {

@@ -38,6 +38,7 @@ async fn forward_sign_in_is_browser_only_and_binds_setup_to_the_cookie_account()
     let router = browser_with(
         unreachable(),
         AuthConfig::builder()
+            .public_url(crate::SERVER)
             .methods(vec![AuthMethod::Forward])
             .forward(config)
             .setup_token(TOKEN)

@@ -6,18 +6,19 @@ export type Command =
   | { kind: "rekey" };
 
 export type Reply =
-  { kind: "message"; value: string; exportKey?: string } | { kind: "invalid" | "failed" };
+  | { kind: "message"; value: string; exportKey?: string; sessionKey?: string }
+  | { kind: "invalid" | "failed" };
 
-// Each operation has a dedicated worker. Protocol messages leave it, and the export key of a
-// sign-in, which can unlock an encrypted account.
+// Each operation has a dedicated worker. Protocol messages leave it, and two keys of a sign-in: the
+// export key, which can unlock an encrypted account, and the session key, which proves the server.
 let password: string;
-let exportKey: string | undefined;
+let keys: { exportKey?: string; sessionKey?: string } = {};
 let finish: ((response: string) => string | undefined) | undefined;
 
 async function handle(command: Command) {
   await ready;
   if (command.kind === "finish") {
-    exportKey = undefined;
+    keys = {};
     const value = finish?.(command.response);
     finish = undefined;
     return value;
@@ -27,7 +28,7 @@ async function handle(command: Command) {
     const { clientLoginState, startLoginRequest } = client.startLogin({ password });
     finish = (loginResponse) => {
       const result = client.finishLogin({ password, clientLoginState, loginResponse });
-      exportKey = result?.exportKey;
+      keys = { exportKey: result?.exportKey, sessionKey: result?.sessionKey };
       return result?.finishLoginRequest;
     };
     return startLoginRequest;
@@ -43,7 +44,7 @@ globalThis.addEventListener("message", async (event: MessageEvent<Command>) => {
   try {
     const value = await handle(event.data);
     globalThis.postMessage(
-      (value ? { kind: "message", value, exportKey } : { kind: "invalid" }) satisfies Reply
+      (value ? { kind: "message", value, ...keys } : { kind: "invalid" }) satisfies Reply
     );
   } catch {
     globalThis.postMessage({ kind: "failed" } satisfies Reply);

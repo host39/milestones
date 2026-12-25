@@ -217,6 +217,7 @@ pub(crate) async fn call(
 pub(crate) async fn tokens(pool: &DbPool, setup: &str, enabled: bool) -> RsAuth {
     let encryption_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
+        .public_url(crate::SERVER)
         .setup_token(setup)
         .opaque_setup(generate_setup())
         .encryption(EncryptionConfig::new(encryption_key.expose()).unwrap())

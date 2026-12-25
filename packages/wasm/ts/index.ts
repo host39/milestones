@@ -100,6 +100,7 @@ export type Problem = {
     | "KEY_CHANGED"
     | "KEY_MISSING"
     | "MEMBER_NEW"
+    | "MEMBER_LEFT"
     | "UNFINISHED"
     | "TASKS_RECOVERED"
     | "TASKS_ORPHANED"
