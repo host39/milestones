@@ -17,13 +17,14 @@ const CREDENTIAL_LOCK: i32 = i32::from_be_bytes(*b"mpwd");
 /// cannot wait on it and hold a connection the provider needs to complete its operation.
 pub async fn lock_credentials(pool: &PgPool, owner: Uuid) -> DomainResult<Option<Write>> {
     let mut tx = pool.begin().await.map_err(failed)?;
-    let acquired =
-        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1, hashtext($2::uuid::text))")
-            .bind(CREDENTIAL_LOCK)
-            .bind(owner)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(failed)?;
+    let acquired = sqlx::query_scalar::<_, bool>(
+        "SELECT pg_try_advisory_xact_lock($1, hashtext($2::uuid::text))",
+    )
+    .bind(CREDENTIAL_LOCK)
+    .bind(owner)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(failed)?;
     Ok(acquired.then_some(tx))
 }
 
