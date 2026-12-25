@@ -415,6 +415,50 @@ async fn a_goal_shares_all_its_projects_with_the_higher_role(pool: DbPool) {
     missing(&member.get(&goal).await);
 }
 
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn an_inherited_editor_changes_tasks_without_revising_the_goal(pool: DbPool) {
+    let (router, user, root) = sessions(pool).await;
+    let client = |session| Client {
+        router: &router,
+        token: data(session, "token"),
+    };
+    let (owner, editor) = (client(&user), client(&root));
+    let (goal_id, goal) = create(&owner, GOALS, None, json!({"title":"Garden"})).await;
+    let (_, project) = create(
+        &owner,
+        COLLECTION,
+        None,
+        json!({"title":"Beds","goalId":goal_id}),
+    )
+    .await;
+    join(&owner, &editor, &goal, "root", "editor").await;
+    let people = editor.get(&format!("{project}/members")).await.body;
+    assert_eq!(people["items"][1]["inherited"], true);
+    let original = owner.get(&goal).await;
+
+    let tasks = format!("{project}/tasks");
+    let (_, task) = create(&editor, &tasks, Some(FIRST), json!({"title":"Dig"})).await;
+    let changes = json!({"title":"Plant","status":"done"});
+    let edited = editor.write("PATCH", &task, Some(FIRST), changes).await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    assert_eq!(data(&owner.get(&task).await.body, "title"), "Plant");
+    let current = tag(&editor, &task).await;
+    done(
+        &editor
+            .write("DELETE", &task, Some(&current), Value::Null)
+            .await,
+    );
+    missing(&owner.get(&task).await);
+    assert_eq!(owner.get(&goal).await.body, original.body);
+
+    let renamed = owner
+        .write("PATCH", &goal, Some(FIRST), json!({"title":"Orchard"}))
+        .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.body);
+    assert_eq!(data(&editor.get(&goal).await.body, "title"), "Orchard");
+}
+
 /// Routes a shared goal or project keeps to its owner, by the end of the path.
 fn owner_only(path: &str) -> bool {
     path.starts_with("/api/v1/ai/")
