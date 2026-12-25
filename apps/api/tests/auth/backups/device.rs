@@ -636,7 +636,10 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
     let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
         .await
         .expect("fresh owner device");
-    let available = fresh.retained_goal_attachments().await?;
+    let available = fresh
+        .retained_goal_attachments()
+        .await
+        .expect("list the retained files");
     assert_eq!(available.len(), 1);
     assert_eq!(available[0].id, saved.id());
     assert_eq!(available[0].file_name, "late.txt");
@@ -652,11 +655,21 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
         .await
         .expect_err("an ordinary attachment is only on its live goal");
     assert_eq!(active.code(), "ENTITY_NOT_FOUND");
-    let copy = fresh.download_retained_goal_attachment(saved.id()).await?;
+    let copy = fresh
+        .download_retained_goal_attachment(saved.id())
+        .await
+        .expect("recover the retained file");
     assert_eq!(copy.file_name, "late.txt");
     assert_eq!(copy.media_type, "text/plain");
     assert!(copy.bytes == b"late file");
-    assert_eq!(fresh.retained_goal_attachments().await?.len(), 1);
+    assert_eq!(
+        fresh
+            .retained_goal_attachments()
+            .await
+            .expect("list after download")
+            .len(),
+        1
+    );
 
     let retained_file: Uuid = sqlx::query_scalar(
         "SELECT file_id FROM sealed_records
