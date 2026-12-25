@@ -19,7 +19,7 @@ use rsauth::testing::Fakes;
 use rsauth::{AuthConfig, EncryptionConfig, RsAuth};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
 use tokio::task::JoinHandle;
-use tokio::time::{advance, timeout};
+use tokio::time::{Instant, advance, timeout};
 
 use crate::helpers::serve::addresses::Addresses;
 use crate::helpers::serve::{Limits, connection};
@@ -162,53 +162,63 @@ fn download() -> Router {
     )
 }
 
-async fn request_backup(socket: &mut DuplexStream) {
+async fn request_backup(mut socket: DuplexStream) -> BufReader<DuplexStream> {
     socket
         .write_all(b"GET /backup HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
         .await
         .unwrap();
-}
-
-#[tokio::test(start_paused = true)]
-async fn unread_body_releases_the_connection() {
-    let addresses = Addresses::new(Arc::default(), 1);
-    let graceful = GracefulShutdown::new();
-    let (mut socket, task) = open(&addresses, &graceful, &download(), FIRST).unwrap();
-    request_backup(&mut socket).await;
-    timeout(Duration::from_secs(31), task)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        addresses
-            .accept(FIRST.parse::<SocketAddr>().unwrap().ip())
-            .is_some()
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_steady_500_mib_download_can_outlast_the_idle_limit() {
-    let addresses = Addresses::new(Arc::default(), 1);
-    let graceful = GracefulShutdown::new();
-    let (mut socket, task) = open(&addresses, &graceful, &download(), FIRST).unwrap();
-    request_backup(&mut socket).await;
     let mut response = BufReader::new(socket);
     let mut line = String::new();
+    response.read_line(&mut line).await.unwrap();
+    assert!(line.starts_with("HTTP/1.1 200"), "{line}");
     loop {
         line.clear();
         assert!(response.read_line(&mut line).await.unwrap() > 0);
         if line == "\r\n" {
-            break;
+            return response;
         }
     }
-    let mut block = vec![0; MIB];
-    for _ in 0..500 {
-        response.read_exact(&mut block).await.unwrap();
-        assert_eq!((block[0], block[MIB - 1]), (5, 5));
-        advance(Duration::from_secs(10)).await;
-    }
-    assert_eq!(response.read(&mut block).await.unwrap(), 0);
-    task.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_steady_500_mib_download_finishes_while_an_unread_download_closes() {
+    let limits = Limits::default();
+    let addresses = Addresses::new(Arc::default(), 1);
+    let graceful = GracefulShutdown::new();
+    let app = download();
+    let (silent_socket, silent_task) = open(&addresses, &graceful, &app, FIRST).unwrap();
+    let silent = request_backup(silent_socket).await;
+    let began = Instant::now();
+
+    let (steady_socket, steady_task) = open(&addresses, &graceful, &app, OTHER).unwrap();
+    let mut response = timeout(Duration::from_secs(2), request_backup(steady_socket))
+        .await
+        .unwrap();
+    let released = async {
+        timeout(limits.idle + Duration::from_secs(1), silent_task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(began.elapsed() >= limits.idle);
+        assert!(!steady_task.is_finished());
+        assert!(
+            addresses
+                .accept(FIRST.parse::<SocketAddr>().unwrap().ip())
+                .is_some()
+        );
+    };
+    let steady = async {
+        let mut block = vec![0; MIB];
+        for _ in 0..500 {
+            response.read_exact(&mut block).await.unwrap();
+            assert_eq!((block[0], block[MIB - 1]), (5, 5));
+            advance(Duration::from_secs(10)).await;
+        }
+        assert_eq!(response.read(&mut block).await.unwrap(), 0);
+    };
+    tokio::join!(released, steady);
+    drop(silent);
+    steady_task.await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
