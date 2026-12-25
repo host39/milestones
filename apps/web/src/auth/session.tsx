@@ -258,6 +258,7 @@ export function Session() {
           key={id}
           account={{ id, name: displayName, username }}
           signOut={() => void signOut()}
+          recheck={recheck}
           logoutFailed={error}
         >
           {(encrypted) => (

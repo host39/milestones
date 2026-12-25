@@ -1,6 +1,7 @@
 import { onEncrypted } from "@web/api/browser";
 import { messages } from "@web/auth/messages";
 import { takeExportKey } from "@web/auth/password";
+import { SessionSettings } from "@web/auth/sessions";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
 import {
@@ -42,6 +43,7 @@ type State =
 type Props = {
   account: Account;
   signOut: () => void;
+  recheck: () => void;
   logoutFailed: boolean;
   children: (encrypted: boolean) => ReactNode;
 };
@@ -92,10 +94,11 @@ async function ask(account: Account): Promise<State> {
 }
 
 /** Shows an encrypted account only while it is unlocked. */
-export function Gate({ account, signOut, logoutFailed, children }: Props) {
+export function Gate({ account, signOut, recheck, logoutFailed, children }: Props) {
   const { id, name, username } = account;
   const [state, setState] = useState(() => start(account));
   const [round, setRound] = useState(0);
+  const [sessions, showSessions] = useState(false);
   const again = useCallback(() => {
     setState({ kind: "asking" });
     setRound((round) => round + 1);
@@ -183,6 +186,16 @@ export function Gate({ account, signOut, logoutFailed, children }: Props) {
             <button type="button" className="control" onClick={again}>
               {messages.retry}
             </button>
+          </>
+        )}
+        {state.kind === "locked" && (
+          <>
+            <button type="button" className="control" onClick={() => showSessions(true)}>
+              Active Sessions
+            </button>
+            {sessions && (
+              <SessionSettings owner={id} expire={recheck} close={() => showSessions(false)} />
+            )}
           </>
         )}
         <button type="button" className="text-button" onClick={signOut}>

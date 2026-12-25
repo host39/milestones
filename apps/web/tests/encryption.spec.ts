@@ -288,6 +288,15 @@ test("an encrypted account shows nothing until it is unlocked", async ({ page })
   const { violations } = await new AxeBuilder({ page }).analyze();
   expect(violations).toEqual([]);
 
+  await page.route("**/web/api/auth/sessions", (route) => {
+    expect(route.request().headers()["x-milestones-owner"]).toBe(account);
+    return route.fulfill({ json: { items: [], total: 0 } });
+  });
+  await page.getByRole("button", { name: "Active Sessions" }).click();
+  const sessions = page.getByRole("dialog", { name: "Active Sessions" });
+  await expect(sessions.getByText("No active sessions.")).toBeVisible();
+  await sessions.getByRole("button", { name: "Close Active Sessions" }).click();
+  await expect(page.getByRole("heading", { name: "Unlock Your Data" })).toBeVisible();
   await page.getByRole("button", { name: "Use Your Recovery Key" }).click();
   const typo = (recovery.startsWith("2") ? "3" : "2") + recovery.slice(1);
   await page.getByLabel("Recovery Key", { exact: true }).fill(typo);
