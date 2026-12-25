@@ -125,3 +125,48 @@ async fn leaving_a_goal_is_not_undone_by_an_invented_project_invitation(pool: Db
     friend.sync().await.expect("sync");
     assert_eq!(titles(&friend, &tasks).await, ["Dig", "After the removal"]);
 }
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_server_cannot_remove_a_private_record(pool: DbPool) {
+    let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
+    let line = line(&router, &user, false);
+    let (owner, keys) = start(&line, &user).await;
+    let (_, tasks) = project(&owner, "Diary", "Secret").await;
+    owner.sync().await.expect("sync");
+    let seen = owner.seen().await;
+    let task = get(&owner, &tasks).await["items"][0]["id"].clone();
+    let task = task.as_str().expect("task");
+    let space = account(&user);
+    let removal = format!(
+        "UPDATE sealed_spaces SET seq = seq + 1 WHERE id = '{space}';
+         UPDATE sealed_records SET removed = true, version = version + 1,
+           seq = (SELECT seq FROM sealed_spaces WHERE id = '{space}')
+         WHERE space_id = '{space}' AND id = '{task}'"
+    );
+    run(&pool, &removal).await;
+
+    // The device was closed meanwhile, and reads the removal when it opens again.
+    let opened = Engine::open(line.clone(), me(&user), keys.clone(), Some(seen)).await;
+    let opened = opened.expect("opens");
+    assert_eq!(codes(&opened).await, ["WENT_BACK"]);
+    for engine in [&opened, &owner] {
+        assert_eq!(titles(engine, &tasks).await, ["Secret"]);
+        engine.sync().await.expect("sync");
+    }
+    let restored: bool =
+        sqlx::query_scalar("SELECT NOT removed FROM sealed_records WHERE kind = 'work'")
+            .fetch_one(&pool)
+            .await
+            .expect("the task");
+    assert!(restored);
+
+    // The running device tells the person too.
+    run(&pool, &removal).await;
+    owner.sync().await.expect("sync");
+    assert_eq!(codes(&owner).await, ["WENT_BACK"]);
+    owner.sync().await.expect("sync");
+    let fresh = Engine::open(self::line(&router, &user, false), me(&user), keys, None).await;
+    let fresh = fresh.expect("another device");
+    assert_eq!(titles(&fresh, &tasks).await, ["Secret"]);
+}
