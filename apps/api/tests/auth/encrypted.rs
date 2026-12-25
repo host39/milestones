@@ -5,6 +5,8 @@
 mod atomic;
 #[path = "encrypted/bridge.rs"]
 mod bridge;
+#[path = "encrypted/broken.rs"]
+mod broken;
 #[path = "encrypted/editor.rs"]
 mod editor;
 #[path = "encrypted/lies.rs"]

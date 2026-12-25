@@ -97,7 +97,7 @@ impl State {
         if !pending.is_empty() {
             self.note_unfinished();
             for id in pending {
-                self.seat(api, store, id, true).await?;
+                self.seat_apart(api, store, id, true).await?;
             }
             self.circle.save(api, &self.ring).await?;
         }
@@ -111,6 +111,44 @@ impl State {
             .any(|problem| problem.code == "UNFINISHED")
         {
             self.waiting.push(Problem::unfinished());
+        }
+    }
+
+    /// Sends upkeep that nobody asked for. When something in it cannot be written, such as a record
+    /// that an editor made too large, nothing of it is kept and the person can repair the cause.
+    /// Answers whether it was sent.
+    pub(crate) async fn push_apart<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+        upload: Upload,
+    ) -> Result<bool, Fault> {
+        match self.push(api, store, upload).await {
+            Err(fault) if fault.is_refusal() => {
+                tracing::warn!(code = fault.code(), "client.upkeep.refused");
+                store.revert();
+                self.note_unfinished();
+                Ok(false)
+            }
+            result => result.map(|()| true),
+        }
+    }
+
+    /// One group that cannot change must not stop the others.
+    async fn seat_apart<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+        id: Uuid,
+        removals_only: bool,
+    ) -> Result<(), Fault> {
+        match self.seat(api, store, id, removals_only).await {
+            Err(fault) if fault.is_refusal() || matches!(fault, Fault::Vault(_)) => {
+                tracing::warn!(space_id = %id, code = fault.code(), "client.space.unfinished");
+                self.note_unfinished();
+                Ok(())
+            }
+            result => result,
         }
     }
 
@@ -154,14 +192,25 @@ impl State {
             self.show_spaces(store);
         }
         // Nobody else gets a key before everything is where it belongs.
-        self.push(api, store, Upload::Action).await?;
-        changed |= self.end_spaces(api, store, ended).await?;
-        if changed {
+        let placed = self.push_apart(api, store, Upload::Action).await?;
+        if placed {
+            changed |= self.end_spaces(api, store, ended).await?;
+        } else {
+            // Everything stays where it is, so that the person can change it there.
+            for id in ended {
+                self.ending.remove(&id);
+            }
+            self.show_spaces(store);
+        }
+        if changed && placed {
             self.circle.save(api, &self.ring).await?;
             return Ok(true);
         }
 
         self.waiting.clear();
+        if !placed {
+            self.note_unfinished();
+        }
         let owned: Vec<Uuid> = self.owned().map(|held| held.info.id).collect();
         if self.meets_strangers(store) {
             // Another device of the owner may have let them in.
@@ -169,7 +218,7 @@ impl State {
             return Ok(true);
         }
         for id in owned {
-            self.seat(api, store, id, false).await?;
+            self.seat_apart(api, store, id, !placed).await?;
         }
         self.circle.save(api, &self.ring).await?;
         for (project, count) in store.unassign_departed(self.account, Timestamp::now())? {
@@ -177,7 +226,7 @@ impl State {
             self.waiting
                 .push(Problem::assignments(target, title(store, target)?, count));
         }
-        self.push(api, store, Upload::Action).await?;
+        self.push_apart(api, store, Upload::Action).await?;
         Ok(false)
     }
 

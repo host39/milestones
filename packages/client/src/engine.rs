@@ -115,7 +115,7 @@ impl<S: Server> Engine<S> {
         let mut state = self.lock().await;
         self.update(&mut state).await?;
         state.reseal(&self.api(), &self.store).await?;
-        self.commit_in(&mut state, Upload::Action, async |state| {
+        let upkeep = self.commit_in(&mut state, Upload::Action, async |state| {
             // Daily upkeep writes project records. Recheck paused projects on every retry.
             let paused = state
                 .spaces
@@ -128,9 +128,14 @@ impl<S: Server> Engine<S> {
             Ok(self
                 .store
                 .catch_up(self.account, Timestamp::now(), &paused)?)
-        })
-        .await?;
-        Ok(())
+        });
+        match upkeep.await {
+            Err(fault) if fault.is_refusal() => {
+                tracing::warn!(code = fault.code(), "client.upkeep.refused");
+                self.update(&mut state).await
+            }
+            result => result.map(drop),
+        }
     }
 
     /// Reads what other devices and people changed.
@@ -178,7 +183,7 @@ impl<S: Server> Engine<S> {
             && state.unreadable().next().is_none()
             && self.store.reconcile_crossed_edits(self.account, observed)?
         {
-            state.push(&api, &self.store, Upload::Whole).await?;
+            state.push_apart(&api, &self.store, Upload::Whole).await?;
         }
         Ok(false)
     }
