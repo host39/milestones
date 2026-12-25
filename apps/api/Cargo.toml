@@ -39,7 +39,9 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_
 webpki-roots = "1.0.12"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 jiff = { workspace = true }
+jiff-rsauth = { package = "jiff", version = "0.2", default-features = false }
 milestones-backup = { workspace = true }
+milestones-client = { workspace = true }
 milestones-contracts = { workspace = true }
 milestones-core = { workspace = true }
 milestones-database = { workspace = true }
@@ -47,10 +49,10 @@ milestones-device = { workspace = true }
 milestones-logger = { workspace = true }
 milestones-middleware = { workspace = true, features = ["server"] }
 milestones-planning = { workspace = true }
-milestones-tools = { workspace = true }
+milestones-tools = { workspace = true, features = ["planning"] }
 multer = "3.1.0"
 percent-encoding = "2.3.2"
-rsauth = { workspace = true, features = ["axum", "password", "postgres"] }
+rsauth = { workspace = true, features = ["axum", "password", "postgres", "vault"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.11.3"
@@ -66,7 +68,6 @@ uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
 age = { version = "=0.13.0", default-features = false }
-milestones-client = { workspace = true }
 rsauth = { workspace = true, features = ["testing", "vault-os"] }
 sqlx = { workspace = true, features = ["macros", "migrate", "postgres", "runtime-tokio"] }
 tokio = { workspace = true, features = ["test-util"] }

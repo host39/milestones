@@ -15,16 +15,15 @@ mod write;
 
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use jiff::Timestamp;
 use milestones_core::SharingService;
 use milestones_core::domains::mcp::{McpGrant, McpOutcome};
 use milestones_core::domains::sharing::PersonNames;
 use milestones_core::domains::taskies::TaskiesDetails;
 use milestones_core::{
-    AttachmentService, DEFAULT_PAGE_SIZE, DependencyId, DependencyService, DomainError,
-    DomainResult, Edit, FieldService, GoalService, LabelScope, LabelService, PaginationOptions,
-    ProjectService, SearchService, ViewService, WorkHeader, WorkScope, WorkService,
+    AttachmentService, DEFAULT_PAGE_SIZE, DependencyId, DependencyService, DomainError, Edit,
+    FieldService, GoalService, LabelScope, LabelService, PaginationOptions, ProjectService,
+    SearchService, ViewService, WorkHeader, WorkScope, WorkService,
 };
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
@@ -197,6 +196,34 @@ pub struct Services {
     pub attachments: Option<Arc<AttachmentService>>,
     pub files: Option<Arc<dyn Files>>,
     pub taskies: Arc<dyn TaskiesDetails>,
+}
+
+#[cfg(feature = "planning")]
+impl Services {
+    /// Both local and hosted connectors use the planning services of the opened account.
+    pub fn from_planning(
+        planning: &milestones_planning::Planning,
+        files: Option<Arc<dyn Files>>,
+    ) -> Self {
+        Self {
+            sharing: Arc::clone(&planning.sharing),
+            people: Arc::new(planning.people.clone()),
+            projects: Arc::clone(&planning.projects),
+            goals: Arc::clone(&planning.goals),
+            work: Arc::clone(&planning.work),
+            dependencies: Arc::clone(&planning.dependencies),
+            fields: Arc::clone(&planning.fields),
+            views: Arc::clone(&planning.views),
+            labels: Arc::clone(&planning.labels),
+            search: Arc::clone(&planning.search),
+            attachments: planning
+                .attachments
+                .as_ref()
+                .map(|files| Arc::clone(&files.service)),
+            taskies: Arc::clone(&planning.taskies),
+            files,
+        }
+    }
 }
 
 /// The tools of one authenticated request.

@@ -42,6 +42,33 @@ struct Request {
 
 tokio::task_local! {
     static REQUEST: Arc<Request>;
+    static MCP_WRITE: (Uuid, Uuid);
+}
+
+/// A hosted tool is authorized by its exact connection and write-scoped token.
+pub async fn with_mcp_write<T>(owner: Uuid, token: Uuid, run: impl Future<Output = T>) -> T {
+    MCP_WRITE.scope((owner, token), run).await
+}
+
+async fn lock_mcp_write(tx: &mut Write, owner: Uuid, token: Uuid) -> DomainResult<()> {
+    sqlx::query(
+        "SELECT c.token_id FROM mcp_connections c
+         JOIN mcp_settings s USING (owner_id)
+         JOIN auth.access_tokens t ON t.id=c.token_id AND t.user_id=c.owner_id
+         JOIN auth.users u ON u.id=c.owner_id
+         WHERE c.owner_id=$1 AND c.token_id=$2 AND NOT c.disconnected AND s.enabled
+           AND c.expires_at > now() AND t.expires_at > now() AND 'write' = ANY(t.scopes)
+           AND u.pending_since IS NULL AND u.disabled_at IS NULL
+           AND (u.access_ended_at IS NULL OR t.created_at > u.access_ended_at)
+         FOR SHARE OF c,s,t,u",
+    )
+    .bind(owner)
+    .bind(token)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(failed)?
+    .ok_or_else(signed_out)?;
+    Ok(())
 }
 
 /// Scope the HTTP actor to the handler's future. Background jobs and repository tests have
@@ -176,6 +203,14 @@ async fn begin(
         .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
         .await
         .map_err(failed)?;
+    if let Ok((actor, token)) = MCP_WRITE.try_with(|pair| *pair) {
+        if owner.is_some_and(|owner| owner != actor) {
+            return Err(DomainError::forbidden(
+                "This connection can change only its own records.",
+            ));
+        }
+        lock_mcp_write(&mut tx, actor, token).await?;
+    }
     if let Some(owner) = owner {
         let shared = request
             .as_ref()

@@ -39,7 +39,13 @@ function useWork() {
 
 export function EncryptionSettings({ account, expire, close }: Props) {
   const [vault, setVault] = useState<Vault | "failed">();
-  const load = useCallback(() => call("vault").then(setVault, () => setVault("failed")), []);
+  const load = useCallback(async () => {
+    try {
+      setVault(await call("vault"));
+    } catch {
+      setVault("failed");
+    }
+  }, []);
   useEffect(() => void load(), [load]);
 
   return (

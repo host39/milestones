@@ -45,6 +45,11 @@ use crate::keys::Seen;
 /// Futures stay on one thread, because a browser has only one for them.
 #[async_trait(?Send)]
 pub trait Server {
+    /// Hosted jobs only work on their account's records and never manage its sharing keys.
+    fn hosted(&self) -> bool {
+        false
+    }
+
     /// `None` when there was no answer.
     async fn send(&self, call: Call) -> Option<Reply>;
 
