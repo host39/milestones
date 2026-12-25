@@ -54,6 +54,7 @@ fn an_editor_changes_work_but_not_the_project_around_it() {
         RecordKind::Label,
         RecordKind::Chat,
         RecordKind::Inbox,
+        RecordKind::WorkLinks,
     ] {
         assert!(!may(kind, 2, Some(sealed())));
     }

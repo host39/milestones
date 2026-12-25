@@ -789,7 +789,29 @@ impl State {
         store: &Store,
         upload: Upload,
     ) -> Result<(), Fault> {
-        let outgoing = self.outgoing(store)?;
+        let mut shared = self
+            .spaces
+            .values()
+            .filter(|held| held.is_shared() && held.info.role == RoleDto::Owner)
+            .peekable();
+        if shared.peek().is_some() {
+            let removed = shared
+                .flat_map(|held| &held.records)
+                .filter_map(|(key, kept)| {
+                    (key.0 == RecordKind::Work.as_str() && kept.kid.is_none()).then_some(key.1)
+                });
+            store.separate_links(self.account, removed)?;
+        }
+        let mut outgoing = self.outgoing(store)?;
+        // A record that moves is added first, so that it is never missing on the server. A project
+        // leaves its old space before its tasks do: without it, nobody shows the rest.
+        outgoing.sort_by_key(|change| {
+            (
+                !change.keep,
+                change.key.0 != RecordKind::WorkLinks.as_str(),
+                change.key.0 != RecordKind::Project.as_str(),
+            )
+        });
         self.send_all(api, store, &outgoing, upload).await?;
         store.confirm();
         Ok(())
@@ -857,6 +879,8 @@ impl State {
                 let kept = held.and_then(|held| held.records.get(&lost.key));
                 kept.is_some_and(|kept| kept.usable && kept.version == lost.version)
                     && store.has(lost.key.0, lost.key.1)
+                    && (!self.is_shared(lost.space)
+                        || store.may_reshare(lost.key.0, lost.key.1, lost.space))
             })
             .map(|lost| Outgoing {
                 space: lost.space,

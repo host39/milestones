@@ -89,7 +89,21 @@ impl Data {
             let record = *row.item.record();
             self.log_deleted(&record, edit.actor);
         }
-        Ok(selected.into_iter().map(|(id, _)| id).collect())
+        let items: BTreeSet<_> = selected.into_iter().map(|(id, _)| id).collect();
+        if edit.actor != edit.owner {
+            // An editor has no access to the owner's private space. Send removals for the
+            // comments as well, before their parent disappears on the owner's device.
+            let comments: Vec<_> = self
+                .comments
+                .iter()
+                .filter(|(_, comment)| items.contains(&comment.task))
+                .map(|(id, _)| id)
+                .collect();
+            for id in comments {
+                self.comments.remove(id);
+            }
+        }
+        Ok(items)
     }
 
     /// Everything inside a project.

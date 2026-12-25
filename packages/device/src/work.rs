@@ -61,6 +61,10 @@ fn changes(old: &WorkHeader, new: &WorkHeader) -> Vec<&'static str> {
 }
 
 impl Data {
+    pub fn links_of<'a>(&'a self, row: &'a WorkRow) -> &'a AppLinks {
+        self.work_links.get(row.id()).unwrap_or(&row.links)
+    }
+
     /// The parent of new or changed work, or that it is missing.
     fn parent(&self, owner: Uuid, parent: WorkParent) -> DomainResult<&Record> {
         let project = self
@@ -468,7 +472,7 @@ impl WorkRepository for Store {
     async fn links(&self, owner: Uuid, scope: WorkScope) -> DomainResult<(i64, AppLinks)> {
         self.read(|data| {
             data.live_work(owner, scope)
-                .map(|row| (row.record().revision(), row.links.clone()))
+                .map(|row| (row.record().revision(), data.links_of(row).clone()))
                 .ok_or_else(|| not_found(scope.item_id))
         })
     }
@@ -485,14 +489,15 @@ impl WorkRepository for Store {
                 .work_in(edit.owner, parent, edit.id)
                 .ok_or_else(|| not_found(edit.id))?;
             let current = *row.record();
-            let (record, links) = row.links.clone().apply(current, edit, change)?;
+            let (record, links) = data.links_of(row).clone().apply(current, edit, change)?;
             if record.revision() == current.revision() {
                 return Ok(record.revision());
             }
             if let Some(row) = data.work.edit(edit.id) {
                 row.item = with_record(&row.item, record)?;
-                row.links = links;
+                row.links = AppLinks::default();
             }
+            data.work_links.set(edit.id, links);
             data.log(&record, edit.actor, &["links"]);
             Ok(record.revision())
         })

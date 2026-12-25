@@ -237,7 +237,7 @@ impl<'a> Reader<'a> {
             });
             self.push_record("tasks", work.record(), row);
             ids.push(id);
-            for (position, link) in work.links.as_slice().iter().enumerate() {
+            for (position, link) in self.data.links_of(work).as_slice().iter().enumerate() {
                 let row = json!({
                     "projectId": project,
                     "workId": id,
@@ -614,6 +614,9 @@ impl Writer<'_> {
         clear_about!(comments, |row| row.task);
         clear_about!(updates, |row| row.target.id());
         clear_about!(events, |row| row.record);
+        for id in before.keys() {
+            self.data.work_links.remove(*id);
+        }
         self.before = before;
     }
 

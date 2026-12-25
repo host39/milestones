@@ -157,6 +157,128 @@ impl Device {
 }
 
 #[tokio::test]
+async fn every_record_destined_for_a_new_viewer_excludes_private_content() {
+    let device = Device::new();
+    let project = device.project().await;
+    let project_id = project
+        .rsplit('/')
+        .next()
+        .expect("project")
+        .parse()
+        .expect("UUID");
+    let tasks = format!("{project}/tasks");
+    let live = device
+        .add(Some(&project), &tasks, json!({"title":"Plant beans"}))
+        .await;
+    let task: Uuid = live.id().parse().expect("task");
+    let live = format!("{tasks}/{}", live.id());
+    let gone = device
+        .add(
+            Some(&project),
+            &tasks,
+            json!({"title":"Private crop","description":"Private details"}),
+        )
+        .await;
+    let gone = format!("{tasks}/{}", gone.id());
+    device
+        .add(
+            None,
+            &format!("{gone}/comments"),
+            json!({"body":"Private note"}),
+        )
+        .await;
+    for (name, task) in [
+        ("Outside", Some(&live)),
+        ("Private label", Some(&gone)),
+        ("Private unused", None),
+    ] {
+        let label = device
+            .add(None, "/api/v1/labels", json!({"name":name,"color":[5,5,5]}))
+            .await;
+        if let Some(task) = task {
+            device
+                .add(
+                    None,
+                    &format!("{task}/label-assignments"),
+                    json!({"labelId":label.id()}),
+                )
+                .await;
+        }
+    }
+    let link = json!({"app":"taskies","server":"https://private.example","id":"Private reference"});
+    device
+        .add(Some(&live), &format!("{live}/links"), link)
+        .await;
+    device.change("DELETE", &gone, Value::Null).await;
+    let field = device
+        .add(
+            Some(&project),
+            &format!("{project}/fields"),
+            json!({"title":"Private field","type":"text"}),
+        )
+        .await;
+    device
+        .change(
+            "DELETE",
+            &format!("{project}/fields/{}", field.id()),
+            json!({"taskCount":0}),
+        )
+        .await;
+    let shared = Uuid::now_v7();
+    let own = Space {
+        id: OWNER,
+        owner: OWNER,
+        account: OWNER,
+        role: Role::Owner,
+        target: None,
+        members: Vec::new(),
+    };
+    let space = Space {
+        id: shared,
+        target: Some(Shared::Project(project_id)),
+        ..own.clone()
+    };
+    device.store.set_spaces(vec![own, space], Vec::new());
+    device
+        .store
+        .separate_links(OWNER, std::iter::empty())
+        .expect("private links");
+    let snapshot = |space| {
+        let mut text = String::new();
+        for row in device.store.placed() {
+            if row.spaces.is_some_and(|homes| homes.contains(&space)) {
+                let content = device
+                    .store
+                    .content(row.kind, row.id)
+                    .expect("serializes")
+                    .expect("present");
+                text.push_str(std::str::from_utf8(&content.bytes).expect("JSON"));
+            }
+        }
+        text
+    };
+    let visible = snapshot(shared);
+    assert!(visible.contains("Plant beans") && visible.contains("Outside"));
+    assert!(!visible.contains("Private") && !visible.contains("private.example"));
+    let private = snapshot(OWNER);
+    for text in [
+        "Private crop",
+        "Private details",
+        "Private note",
+        "Private label",
+        "Private unused",
+        "Private field",
+        "Private reference",
+    ] {
+        assert!(private.contains(text), "{text}");
+    }
+    device.change("DELETE", &live, Value::Null).await;
+    let after = snapshot(shared);
+    assert!(!after.contains("Plant beans") && !after.contains("Outside"));
+    assert!(!device.store.may_reshare("work", task, shared));
+}
+
+#[tokio::test]
 async fn a_foreign_dependency_cannot_prevent_task_or_project_deletion() {
     let device = Device::new();
     let project = device.project().await;

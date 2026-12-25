@@ -80,6 +80,7 @@ kinds! {
     Goal = "goal",
     Project = "project",
     Work = "work",
+    WorkLinks = "work_links",
     Field = "field",
     View = "view",
     Label = "label",
@@ -114,7 +115,9 @@ impl RecordKind {
             Self::Goal | Self::Project => change == Action::Update,
             // Deleting a task deletes its dependencies.
             Self::Dependency => change == Action::Delete,
-            Self::Field | Self::View | Self::Label | Self::Chat | Self::Inbox => false,
+            Self::Field | Self::View | Self::Label | Self::Chat | Self::Inbox | Self::WorkLinks => {
+                false
+            }
         }
     }
 }
@@ -425,6 +428,11 @@ impl SealedService {
             let space = known
                 .get(&change.space)
                 .ok_or_else(|| missing(change.space))?;
+            if change.kind == RecordKind::WorkLinks && space.id != account {
+                return Err(DomainError::forbidden(
+                    "App links belong in your own space.",
+                ));
+            }
             if !seen.insert((change.space, change.kind, change.id)) || change.version < 1 {
                 return Err(DomainError::validation(
                     "Send each record once, with its next version.",
