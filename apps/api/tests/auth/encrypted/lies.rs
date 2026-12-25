@@ -834,6 +834,16 @@ async fn an_interrupted_removal_keeps_the_members_other_project_in_sync(pool: Db
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn restarting_after_two_refused_group_changes_completes_a_removal(pool: DbPool) {
+    restart_removal(pool, false).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn restarting_after_a_lost_group_answer_completes_a_removal(pool: DbPool) {
+    restart_removal(pool, true).await;
+}
+
+async fn restart_removal(pool: DbPool, lost_answer: bool) {
     let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
     let observer = crate::register(&router, "observer", None).await;
     let lines = [&user, &root, &observer].map(|session| line(&router, session, false));
@@ -853,14 +863,8 @@ async fn restarting_after_two_refused_group_changes_completes_a_removal(pool: Db
     let space = space_of(&pool, project).await.to_string();
     let before = sealed_under(&pool, &space).await;
 
-    // The membership change succeeds. The group update and its first retry both fail.
     let path = format!("{PROJECTS}/{project}/members/{}", me(&root).id);
-    lines[0].sharing_write_error.set(Some(503));
-    ask(&owner, "DELETE", &path, "", Value::Null).await;
-    assert_eq!(lines[0].sharing_write_error.get(), None);
-    lines[0].sharing_write_error.set(Some(429));
-    assert!(owner.sync().await.is_err());
-    assert_eq!(lines[0].sharing_write_error.get(), None);
+    interrupt_group_removal(&owner, &lines[0], &path, lost_answer).await;
     assert!(
         owner
             .problems()
@@ -874,30 +878,66 @@ async fn restarting_after_two_refused_group_changes_completes_a_removal(pool: Db
     let reopened = Engine::open(lines[0].clone(), me(&user), keys, Some(seen))
         .await
         .expect("resume the removal on restart");
-    assert!(reopened.problems().await.is_empty());
-    assert_eq!(titles(&reopened, &tasks).await, ["Before"]);
-    let header = get(&reopened, &format!("{PROJECTS}/{project}")).await;
-    ask(
-        &reopened,
-        "POST",
+    verify_removal(
+        &pool,
+        &space,
+        project,
         &tasks,
+        &before,
+        &reopened,
+        [&member, &other],
+    )
+    .await;
+}
+
+async fn verify_removal(
+    pool: &DbPool,
+    space: &str,
+    project: Uuid,
+    tasks: &str,
+    before: &[String],
+    reopened: &Engine<Line>,
+    [member, other]: [&Engine<Line>; 2],
+) {
+    assert!(reopened.problems().await.is_empty());
+    assert_eq!(titles(reopened, tasks).await, ["Before"]);
+    let header = get(reopened, &format!("{PROJECTS}/{project}")).await;
+    ask(
+        reopened,
+        "POST",
+        tasks,
         data(&header, "revision"),
         json!({"title":"Later"}),
     )
     .await;
-    let after = sealed_under(&pool, &space).await;
+    let after = sealed_under(pool, space).await;
     assert!(after.iter().any(|kid| !before.contains(kid)));
     other.sync().await.expect("remaining member");
-    assert_eq!(titles(&other, &tasks).await, ["Before", "Later"]);
+    assert_eq!(titles(other, tasks).await, ["Before", "Later"]);
     member.sync().await.expect("removed member");
     assert_eq!(
-        try_ask(&member, "GET", &tasks, "", Value::Null)
-            .await
-            .status,
+        try_ask(member, "GET", tasks, "", Value::Null).await.status,
         404
     );
-    share(&reopened, project, "root", &member).await;
-    assert_eq!(titles(&member, &tasks).await, ["Before", "Later"]);
+    share(reopened, project, "root", member).await;
+    assert_eq!(titles(member, tasks).await, ["Before", "Later"]);
+}
+
+async fn interrupt_group_removal(owner: &Engine<Line>, wire: &Line, path: &str, lost_answer: bool) {
+    if lost_answer {
+        // The server accepted the group update. Close before the first retry.
+        wire.lose_group_answer.set(true);
+        ask(owner, "DELETE", path, "", Value::Null).await;
+        assert!(!wire.lose_group_answer.get());
+    } else {
+        // The membership change succeeds. The group update and its first retry both fail.
+        wire.sharing_write_error.set(Some(503));
+        ask(owner, "DELETE", path, "", Value::Null).await;
+        assert_eq!(wire.sharing_write_error.get(), None);
+        wire.sharing_write_error.set(Some(429));
+        assert!(owner.sync().await.is_err());
+        assert_eq!(wire.sharing_write_error.get(), None);
+    }
 }
 
 #[sqlx::test(migrations = false)]

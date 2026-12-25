@@ -59,6 +59,7 @@ pub struct Line {
     impostor: Rc<RefCell<Option<Impostor>>>,
     unavailable_once: Rc<RefCell<Option<(String, u16)>>>,
     sharing_write_error: Rc<Cell<Option<u16>>>,
+    lose_group_answer: Rc<Cell<bool>>,
     /// What the device keeps for its next start.
     copies: Rc<RefCell<Copies>>,
 }
@@ -70,10 +71,14 @@ impl Server for Line {
         if answer.is_some() {
             return answer;
         }
-        if call.method == "PUT"
-            && call.path.starts_with("/api/auth/sharing/groups/")
-            && let Some(status) = self.sharing_write_error.take()
-        {
+        let group_write =
+            call.method == "PUT" && call.path.starts_with("/api/auth/sharing/groups/");
+        if group_write && self.lose_group_answer.take() {
+            let reply = self.session.send(call).await.expect("group response");
+            assert!(reply.is_success(), "group update returned {}", reply.status);
+            return None;
+        }
+        if group_write && let Some(status) = self.sharing_write_error.take() {
             return Some(Reply {
                 status,
                 headers: Vec::new(),
@@ -157,6 +162,7 @@ pub fn line(router: &axum::Router, session: &Value, is_answer_lost: bool) -> Lin
         impostor: Rc::default(),
         unavailable_once: Rc::default(),
         sharing_write_error: Rc::default(),
+        lose_group_answer: Rc::default(),
         copies: Rc::default(),
     }
 }
