@@ -105,6 +105,16 @@ impl fmt::Display for RecordKind {
 }
 
 impl RecordKind {
+    /// A separate record can arrive after its task has left, or the task can
+    /// leave before the owner has read a new comment, file or label.
+    pub fn requires_position(self, removing: bool) -> bool {
+        match self {
+            Self::Comment | Self::Attachment | Self::LabelAssignment => !removing,
+            Self::Work => removing,
+            _ => false,
+        }
+    }
+
     /// Whether an editor may make this change. The server cannot see what is in a record, so an
     /// editor's device is what keeps the title of a project as it is.
     fn editable(self, change: Action) -> bool {
@@ -235,6 +245,8 @@ pub struct SealedRecord {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SealedChange {
     pub space: Uuid,
+    /// Last position read before a shared task or one of its related records changed.
+    pub expected_seq: Option<i64>,
     /// Absent only while creating an account's first encrypted space from plaintext.
     pub history: Option<Uuid>,
     pub kind: RecordKind,
@@ -489,6 +501,12 @@ impl SealedService {
             }
             if change.history != Some(space.history) {
                 return Err(history_changed());
+            }
+            if space.scope != SpaceScope::Account
+                && change.kind.requires_position(change.content.is_none())
+                && change.expected_seq != Some(space.seq)
+            {
+                return Err(conflict());
             }
         }
         let touched: HashSet<Uuid> = changes.iter().map(|change| change.space).collect();

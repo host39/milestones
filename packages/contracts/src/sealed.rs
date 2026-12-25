@@ -132,6 +132,9 @@ pub struct SealedRecordDto {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SealedChangeDto {
     pub space_id: Uuid,
+    /// Last observed position of a shared space when writing records that depend on a task or moving work out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_seq: Option<i64>,
     /// The history on which this device made the edit.
     pub history: Uuid,
     pub kind: String,

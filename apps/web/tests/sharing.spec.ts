@@ -688,6 +688,53 @@ test("authors can remove an unreadable comment without losing other comments or 
   await expect(field).toHaveValue("Work in progress");
 });
 
+test("editors can copy only their draft when a task leaves the project", async ({ page }) => {
+  await sharedWithCasey(page, "editor");
+  let posts = 0;
+  const prior: TaskCommentDto = {
+    id: companion.id,
+    authorId: robin,
+    authorName: "Robin Diaz",
+    body: "Prior conversation",
+    createdAt: "2026-12-22T09:00:00Z",
+  };
+  await page.route(`${projectPath}/tasks/${task.id}/comments*`, (route) => {
+    if (route.request().method() === "GET") return route.fulfill(list([prior]));
+    posts += 1;
+    return route.fulfill(missing);
+  });
+  await page.goto(table);
+  await page.getByRole("button", { name: task.title, exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Task Details" });
+  const header = editor.getByText("Comments", { exact: true });
+  await header.click();
+  await expect(editor.getByText(prior.body)).toBeVisible();
+  const draft = "My update for @robin\nKeep this line too.";
+  await editor.getByLabel("Comment", { exact: true }).fill(draft);
+  await editor.getByRole("button", { name: "Post Comment" }).click();
+  await expect(editor.getByText("This task is no longer available to edit.")).toBeVisible();
+  await expect(editor.getByText(prior.body)).toHaveCount(0);
+  await expect(editor.getByRole("button", { name: "Post Comment" })).toHaveCount(0);
+  await expect(editor.getByRole("button", { name: "Save Changes" })).toBeDisabled();
+  const recovery = editor.getByLabel("Unsaved comment");
+  await expect(recovery).toHaveValue(draft);
+  await expect(recovery).not.toBeEditable();
+  await header.click();
+  await header.click();
+  await editor.getByRole("button", { name: "Select Comment Text" }).click();
+  await expect(recovery).toBeFocused();
+  expect(
+    await recovery.evaluate((area: HTMLTextAreaElement) =>
+      area.value.slice(area.selectionStart, area.selectionEnd)
+    )
+  ).toBe(draft);
+  await editor.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: task.title, exact: true }).click();
+  await header.click();
+  await expect(editor.getByLabel("Comment", { exact: true })).toHaveValue("");
+  expect(posts).toBe(1);
+});
+
 test("typing @ suggests people, and a mention links to their work", async ({ page }) => {
   await sharedWithCasey(page, "editor");
   let comments: TaskCommentDto[] = [

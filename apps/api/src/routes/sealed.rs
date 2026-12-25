@@ -148,6 +148,7 @@ fn envelope(content: EnvelopeDto) -> DomainResult<Sealed> {
 fn change(input: SealedChangeDto) -> DomainResult<SealedChange> {
     Ok(SealedChange {
         space: input.space_id,
+        expected_seq: input.expected_seq,
         history: Some(input.history),
         kind: kind(&input.kind)?,
         id: input.id,
@@ -409,7 +410,7 @@ async fn records(
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 403, description = "The role does not allow one of the changes", body = ErrorResponse),
         (status = 404, description = "No such space", body = ErrorResponse),
-        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore, SEALED_CONFLICT when a version is not the next one, ENCRYPTION_KEY_REPLACED for another key than the current one, ENCRYPTION_OFF", body = ErrorResponse),
+        (status = 409, description = "SEALED_HISTORY_CHANGED after a restore, SEALED_CONFLICT for a stale version or shared space position, ENCRYPTION_KEY_REPLACED for another key than the current one, ENCRYPTION_OFF", body = ErrorResponse),
         (status = 412, description = "Signed-in account changed", body = ErrorResponse),
         (status = 413, description = "Too large", body = ErrorResponse),
         (status = 422, description = "FILE_MISSING, RECORD_ID_RESERVED or SEALED_QUOTA_EXCEEDED", body = ErrorResponse),
