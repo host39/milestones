@@ -865,7 +865,7 @@ async fn a_valid_backup_from_a_fast_device_can_be_restored_and_edited() {
     let device = Device::new();
     device
         .store
-        .restore(&plan, &Default::default(), false)
+        .restore(&plan, &Default::default(), false, false)
         .expect("restored");
     let path = format!("/api/v1/goals/{}", record.id());
     let changed = device

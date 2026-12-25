@@ -11,6 +11,8 @@ mod bridge;
 mod broken;
 #[path = "encrypted/editor.rs"]
 mod editor;
+#[path = "encrypted/full_restore.rs"]
+mod full_restore;
 #[path = "encrypted/lies.rs"]
 mod lies;
 #[path = "encrypted/planted.rs"]
