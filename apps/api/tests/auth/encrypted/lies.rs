@@ -626,6 +626,82 @@ async fn an_interrupted_removal_reaches_the_device_that_invited_the_person(pool:
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn an_interrupted_removal_keeps_the_members_other_project_in_sync(pool: DbPool) {
+    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let lines = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, owner_keys), (member, member_keys)] =
+        friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let (first, shared) = project(&owner, "Garden", "Before").await;
+    let (second, healthy) = project(&owner, "Travel", "Pack").await;
+    let (_, private) = project(&member, "Diary", "Personal").await;
+    share(&owner, first, "root", &member).await;
+    share(&owner, second, "root", &member).await;
+    assert_eq!(titles(&member, &shared).await, ["Before"]);
+    let space = space_of(&pool, first).await;
+    assert!(!lines[1].kept(space).await.is_empty());
+    let before = sealed_under(&pool, &space.to_string()).await;
+
+    // The second device saves the decision but loses the reply before it can
+    // remove the membership. The original owner device finishes the group change.
+    let network = line(&router, &user, true);
+    let phone = Engine::open(network.clone(), me(&user), owner_keys, None)
+        .await
+        .expect("second owner device");
+    let path = format!("{PROJECTS}/{first}/members/{}", me(&root).id);
+    network.left.set(Some(0));
+    let reply = try_ask(&phone, "DELETE", &path, "", Value::Null).await;
+    assert_eq!(reply.code(), Some("OFFLINE"));
+    drop(phone);
+    owner.sync().await.expect("finish the group change");
+    assert!(
+        owner
+            .problems()
+            .await
+            .iter()
+            .any(|problem| problem.code == "UNFINISHED")
+    );
+    for (id, tasks, name) in [(first, &shared, "Later"), (second, &healthy, "Travel")] {
+        let header = get(&owner, &format!("{PROJECTS}/{id}")).await;
+        ask(
+            &owner,
+            "POST",
+            tasks,
+            data(&header, "revision"),
+            json!({"title":name}),
+        )
+        .await;
+    }
+    let after = sealed_under(&pool, &space.to_string()).await;
+    assert!(after.iter().any(|kid| !before.contains(kid)));
+
+    // During this gap the membership still appears in the list. A device
+    // already holding the previous group must agree with a newly opened one.
+    member.sync().await.expect("open member device");
+    let fresh = Engine::open(line(&router, &root, false), me(&root), member_keys, None)
+        .await
+        .expect("new member device");
+    for device in [&member, &fresh] {
+        assert_eq!(
+            try_ask(device, "GET", &shared, "", Value::Null)
+                .await
+                .status,
+            404
+        );
+        assert_eq!(titles(device, &healthy).await, ["Pack", "Travel"]);
+        assert_eq!(titles(device, &private).await, ["Personal"]);
+    }
+    assert!(lines[1].kept(space).await.is_empty());
+
+    ask(&owner, "DELETE", &path, "", Value::Null).await;
+    assert!(owner.problems().await.is_empty());
+    member.sync().await.expect("membership removed");
+    share(&owner, first, "root", &member).await;
+    assert_eq!(titles(&member, &shared).await, ["Before", "Later"]);
+    assert_eq!(titles(&member, &healthy).await, ["Pack", "Travel"]);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn refused_sharing_writes_do_not_advance_the_devices_group_state(pool: DbPool) {
     let (router, user, root) = sessions_with_storage(pool, None).await;
     let lines = [&user, &root].map(|session| line(&router, session, false));

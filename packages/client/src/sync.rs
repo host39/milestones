@@ -336,7 +336,20 @@ impl State {
             }
         }
         for info in spaces {
-            self.read_space(api, info, private).await?;
+            let id = info.id;
+            let owned = info.owner.id == self.account;
+            if let Err(fault) = self.read_space(api, info, private).await {
+                if owned || !fault.is_missing() {
+                    return Err(fault);
+                }
+                // A membership can disappear after listing, or the owner can
+                // finish removing the group seat before the membership itself.
+                // Discard just this guest copy, including any partially read page.
+                if let Some(held) = self.spaces.remove(&id) {
+                    self.forget(held);
+                }
+                api.0.drop_kept(id).await;
+            }
         }
         self.check_targets();
         self.show_spaces(store);
@@ -705,8 +718,8 @@ impl State {
                     self.closed
                         .push(Problem::closed(held.info.target, &held.info.owner, &error));
                 }
-                // The owner's device has yet to give this account the key.
-                Err(fault) if fault.is_missing() => {}
+                // An owner can still be finishing creation on another device.
+                Err(fault) if fault.is_missing() && held.info.owner.id == self.account => {}
                 Err(fault) => {
                     self.spaces.insert(id, held);
                     return Err(fault);
