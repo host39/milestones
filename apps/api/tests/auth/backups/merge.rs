@@ -360,7 +360,11 @@ pub(super) async fn export(
 }
 
 pub(super) async fn merge(owner: &Client<'_>, bytes: &[u8]) -> Reply {
-    let req = request("POST", "/api/v1/backups/merge")
+    post_merge(owner, bytes, "/api/v1/backups/merge").await
+}
+
+async fn post_merge(owner: &Client<'_>, bytes: &[u8], path: &str) -> Reply {
+    let req = request("POST", path)
         .header("X-Forwarded-For", "203.0.113.99")
         .header(AUTHORIZATION, format!("Bearer {}", owner.token))
         .header(CONTENT_TYPE, "application/zip")
@@ -368,6 +372,8 @@ pub(super) async fn merge(owner: &Client<'_>, bytes: &[u8]) -> Reply {
         .unwrap();
     send(owner.router, req).await
 }
+
+const TRANSFER: &str = "/api/v1/backups/merge?reassign=foreign";
 
 pub(super) fn assert_restore_events(events: &Value, expected: &[(&Value, &str)]) {
     assert_eq!(events["total"], expected.len());
@@ -772,13 +778,32 @@ async fn encrypted_planning_ids_survive_import_attempts_by_other_accounts(
     assert_eq!(revoke.status, StatusCode::NO_CONTENT);
     let archive = export(&pool, &storage, &owner.client, json!({})).await?;
     owner.turn_on().await;
-    for other in [&viewer, &second] {
+    for (other, encrypted_zip) in [(&viewer, false), (&second, true)] {
         let before = other.get("/api/v1/changes").await.body;
         let refused = merge(other, &archive).await;
         assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
         assert_eq!(refused.body["code"], "BACKUP_CONFLICT");
         assert_eq!(other.get("/api/v1/changes").await.body, before);
         assert_eq!(other.get(&task).await.status, StatusCode::NOT_FOUND);
+        let accepted = if encrypted_zip {
+            let _encryption = ENCRYPTION_FIXTURE.lock().await;
+            crate::backups::encrypted::transfer_zip(other, &archive).await?
+        } else {
+            post_merge(other, &archive, TRANSFER).await
+        };
+        assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.body);
+        assert_eq!(accepted.body["data"]["tasks"], 1);
+        assert!(!accepted.body.to_string().contains(project_id(&project)));
+        assert_eq!(other.get(&task).await.status, StatusCode::NOT_FOUND);
+        let own = other.get("/api/v1/projects").await;
+        let id = own.body["items"][0]["id"]
+            .as_str()
+            .expect("imported project");
+        assert_ne!(id, project_id(&project));
+        let work = other.get(&format!("/api/v1/projects/{id}/tasks")).await;
+        assert_eq!(work.body["items"][0]["title"], "Preserved");
+        let copied = work.body["items"][0]["id"].as_str().expect("new ID");
+        assert!(!task.ends_with(copied));
     }
     let disabled = owner.turn_off().await;
     assert_eq!(disabled.status, StatusCode::NO_CONTENT, "{}", disabled.body);
@@ -788,6 +813,67 @@ async fn encrypted_planning_ids_survive_import_attempts_by_other_accounts(
     );
     join(&owner.client, &viewer, &project, "root", "viewer").await;
     assert_eq!(viewer.get(&task).await.status, StatusCode::OK);
+    tokio::fs::remove_dir_all(folder).await?;
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn transfer_keeps_the_private_graph_and_its_staged_attachment(
+    pool: DbPool,
+) -> Result<(), BoxError> {
+    let (folder, storage) = crate::sealed::storage(&pool).await;
+    let (router, user, admin) =
+        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
+    let source = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let destination = Client {
+        router: &router,
+        token: data(&admin, "token"),
+    };
+    let source_path = fixture(&pool, &source).await;
+    let archive = export(&pool, &storage, &source, json!({})).await?;
+    let own = post_merge(&source, &archive, TRANSFER).await;
+    assert_eq!(own.body["code"], "BACKUP_CONFLICT");
+    let invalid = post_merge(&destination, &archive, "/api/v1/backups/merge?reassign=all").await;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    let accepted = post_merge(&destination, &archive, TRANSFER).await;
+    assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.body);
+    let copy = export(&pool, &storage, &destination, json!({})).await?;
+    let mut zip = ZipArchive::new(Cursor::new(copy))?;
+    let rows: Value = serde_json::from_reader(zip.by_name("data.json")?)?;
+    let path = restored_url(&rows);
+    assert_ne!(path, source_path);
+    downloaded(&destination, &path, IMAGE, FIRST, "photo%2Epng").await;
+    downloaded(&source, &source_path, IMAGE, FIRST, "photo%2Epng").await;
+    assert_eq!(source.get(&path).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        destination.get(&source_path).await.status,
+        StatusCode::NOT_FOUND
+    );
+    visible_graph(&destination, &rows).await;
+    visible_fields(&destination, &rows).await;
+    let actor: Uuid = account(&admin).parse()?;
+    deleted_history(&destination, &source, actor, &rows).await;
+    let private: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT FROM projects p WHERE p.owner_id=$1
+            AND NOT EXISTS (SELECT FROM assistant_project_preferences a
+              WHERE a.owner_id=p.owner_id AND a.project_id=p.id AND a.excluded))
+            AND NOT EXISTS (SELECT FROM members WHERE owner_id=$1)",
+    )
+    .bind(actor)
+    .fetch_one(&pool)
+    .await?;
+    assert!(private);
+    assert!(
+        rows["workLinks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|link| link["remoteId"] == "remote-task")
+    );
     tokio::fs::remove_dir_all(folder).await?;
     Ok(())
 }

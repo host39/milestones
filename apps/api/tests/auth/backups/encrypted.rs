@@ -210,3 +210,8 @@ pub(super) async fn restore(
 pub(super) async fn merge_zip(owner: &Client<'_>, zip: &[u8]) -> Result<Reply, BoxError> {
     Ok(upload(owner, MERGE, form(&fixture(zip)?, PASSPHRASE)).await)
 }
+
+pub(super) async fn transfer_zip(owner: &Client<'_>, zip: &[u8]) -> Result<Reply, BoxError> {
+    let path = format!("{MERGE}?reassign=foreign");
+    Ok(upload(owner, &path, form(&fixture(zip)?, PASSPHRASE)).await)
+}

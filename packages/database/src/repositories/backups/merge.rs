@@ -30,12 +30,20 @@ const BATCH: usize = 256;
 
 type Document = (Uuid, &'static str, i32, String);
 
+// Never remap an ID that also belongs to this account, even on installations
+// with ambiguous legacy claims. The transaction checks the list again.
+const FOREIGN_IDS: &str = "SELECT id FROM (
+    SELECT id, owner_id FROM record_reservations WHERE id = ANY($1)
+    ORDER BY id FOR SHARE
+) claims GROUP BY id HAVING bool_and(owner_id <> $2) ORDER BY id";
+
 /// Prepare CPU-intensive search terms on the validation worker, before
 /// acquiring any database connection or holding transactional locks.
 pub struct PreparedMerge {
     plan: MergePlan,
     documents: Vec<Document>,
     replacement: Option<i64>,
+    transfer: Option<Vec<Uuid>>,
     files: BTreeMap<Uuid, Uuid>,
 }
 
@@ -43,6 +51,7 @@ impl From<MergePlan> for PreparedMerge {
     fn from(plan: MergePlan) -> Self {
         Self {
             replacement: None,
+            transfer: None,
             files: BTreeMap::new(),
             documents: documents(plan.data()),
             plan,
@@ -51,6 +60,31 @@ impl From<MergePlan> for PreparedMerge {
 }
 
 impl PreparedMerge {
+    /// Run only after an explicit cross-account merge confirmation. The archive
+    /// files are already staged under temporary names, keyed by their old IDs.
+    pub fn transfer(mut self, foreign: Vec<Uuid>) -> Option<Self> {
+        if self.replacement.is_some() || self.transfer.is_some() {
+            return None;
+        }
+        let names = foreign
+            .iter()
+            .map(|id| (*id, Uuid::now_v7()))
+            .collect::<BTreeMap<_, _>>();
+        for (_, attachment) in &self.plan.data().attachments {
+            if let Some(new) = names.get(&attachment.id()) {
+                self.files.insert(attachment.id(), *new);
+            }
+        }
+        for (id, _, _, _) in &mut self.documents {
+            if let Some(new) = names.get(id) {
+                *id = *new;
+            }
+        }
+        self.plan = self.plan.reassign(&names)?;
+        self.transfer = Some(foreign);
+        Some(self)
+    }
+
     pub fn replacement(plan: MergePlan, cursor: i64) -> Self {
         let mut prepared = Self::from(plan);
         prepared.replacement = Some(cursor);
@@ -81,6 +115,21 @@ impl ReservedMerge {
 }
 
 impl PgBackupRepository {
+    /// Internal input to the validation worker, never returned to a client.
+    pub async fn transfer_ids(&self, prepared: &PreparedMerge) -> DomainResult<Vec<Uuid>> {
+        let ids = prepared
+            .plan
+            .records()
+            .map(|(_, record)| record.id())
+            .collect::<Vec<_>>();
+        sqlx::query_scalar(FOREIGN_IDS)
+            .bind(ids)
+            .bind(prepared.plan.owner())
+            .fetch_all(&self.0)
+            .await
+            .map_err(failed)
+    }
+
     /// False means the graph overlaps an existing identity. Do not expose
     /// which ID, kind, deletion state or account caused the conflict.
     pub async fn merge(
@@ -127,6 +176,19 @@ impl PgBackupRepository {
         } else {
             self.0.begin_write(owner).await?
         };
+        if let Some(ids) = &prepared.transfer {
+            let current: Vec<Uuid> = sqlx::query_scalar(FOREIGN_IDS)
+                .bind(ids)
+                .bind(owner)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(failed)?;
+            if &current != ids {
+                tx.rollback().await.map_err(failed)?;
+                self.audit_restore_failure(owner, peer).await;
+                return Ok(None);
+            }
+        }
         let files = &prepared.plan.data().attachments;
         if let Some(limit) = owner_max_bytes
             && !files.is_empty()
@@ -223,6 +285,23 @@ impl PgBackupRepository {
             }
         }
         planning(&mut tx, owner, data).await?;
+        if prepared.transfer.is_some() {
+            // Backup archives carry no assistant preferences. Default every
+            // transferred project to private until its new owner opts in.
+            let projects = data
+                .projects
+                .iter()
+                .map(|project| project.id())
+                .collect::<Vec<_>>();
+            sqlx::query(
+                "INSERT INTO assistant_project_preferences (owner_id, project_id, excluded)
+                SELECT $1, id, true FROM unnest($2::uuid[]) AS incoming(id)",
+            )
+            .bind(owner)
+            .bind(projects)
+            .execute(&mut *tx)
+            .await?;
+        }
         work_items(&mut tx, owner, data).await?;
         work_links(&mut tx, owner, data).await?;
         fields::insert(&mut tx, owner, data).await?;

@@ -196,11 +196,12 @@ export function Backup({
     signal: AbortSignal,
     action: "preview" | "merge" | "replace",
     archive: Archive,
-    counts?: BackupPreviewDto
+    counts?: BackupPreviewDto,
+    reassign = false
   ) {
     return onDevice
       ? readBackup(action, archive, counts)
-      : uploadBackup({ owner, signal }, action, archive, counts);
+      : uploadBackup({ owner, signal }, action, archive, counts, reassign);
   }
 
   function content() {
@@ -268,9 +269,10 @@ export function Backup({
           <Preview
             counts={step.counts}
             destination={`@${username}`}
-            restore={(action) =>
+            allowTransfer={!onDevice}
+            restore={(action, reassign) =>
               run(action, async (signal) => {
-                await transfer(signal, action, step.archive, step.counts);
+                await transfer(signal, action, step.archive, step.counts, reassign);
                 return {
                   kind: "done",
                   message: action === "replace" ? "Planning data replaced." : "Backup merged.",

@@ -1,5 +1,7 @@
 //! Planning filters parsed independently of storage and the system clock.
 
+use std::collections::BTreeMap;
+
 use jiff::{Span, Timestamp, civil::Date, tz::Offset};
 use uuid::{Uuid, Variant, Version};
 
@@ -219,6 +221,33 @@ impl ViewFilter {
 }
 
 impl TaskFilter {
+    /// Only parsed custom field references are identities. A quoted label or
+    /// assignee can contain exactly the same text and must remain unchanged.
+    pub(crate) fn remap_fields(
+        query: &str,
+        at: Timestamp,
+        fields: &BTreeMap<Uuid, Uuid>,
+    ) -> Option<String> {
+        let mut chars: Vec<_> = query.chars().collect();
+        let mut reference = |end: usize, old| {
+            if let Some(new) = fields.get(&old) {
+                let start = end - uuid::fmt::Hyphenated::LENGTH;
+                for (out, value) in chars[start..end].iter_mut().zip(new.to_string().chars()) {
+                    *out = value;
+                }
+            }
+        };
+        parse_with_references(
+            query,
+            Offset::UTC.to_datetime(at).date(),
+            Some,
+            "Invalid field",
+            &mut reference,
+        )
+        .ok()?;
+        Some(chars.into_iter().collect())
+    }
+
     /// Whitespace joins clauses with AND. A comma adds another value to the same
     /// field with OR. A leading minus negates that clause. Double quotes preserve
     /// spaces and commas in a value. Blank input matches all tasks.
@@ -276,6 +305,16 @@ fn parse<P: PartialEq>(
     convert: impl Fn(TaskFilterPredicate) -> Option<P>,
     unsupported: &'static str,
 ) -> Result<Vec<FilterClause<P>>, TaskFilterError> {
+    parse_with_references(query, today, convert, unsupported, &mut |_, _| {})
+}
+
+fn parse_with_references<P: PartialEq>(
+    query: &str,
+    today: Date,
+    convert: impl Fn(TaskFilterPredicate) -> Option<P>,
+    unsupported: &'static str,
+    reference: &mut impl FnMut(usize, Uuid),
+) -> Result<Vec<FilterClause<P>>, TaskFilterError> {
     let chars: Vec<_> = query.chars().take(MAX_QUERY_CHARS + 1).collect();
     if chars.len() > MAX_QUERY_CHARS {
         return Err(TaskFilterError {
@@ -298,7 +337,7 @@ fn parse<P: PartialEq>(
             return Ok(clauses);
         }
         let start = parser.at;
-        let clause = parser.clause()?;
+        let clause = parser.clause(reference)?;
         let mut any = Vec::new();
         for predicate in clause.any {
             let predicate = convert(predicate).ok_or_else(|| parser.error(unsupported, start))?;
@@ -518,7 +557,10 @@ impl Parser {
         }
     }
 
-    fn clause(&mut self) -> Result<TaskFilterClause, TaskFilterError> {
+    fn clause(
+        &mut self,
+        reference: &mut impl FnMut(usize, Uuid),
+    ) -> Result<TaskFilterClause, TaskFilterError> {
         let negated = self.consume('-');
         let start = self.at;
         let name = self.take(|c| !c.is_whitespace() && !matches!(c, ':' | ',' | '"'));
@@ -527,6 +569,9 @@ impl Parser {
         }
         let field = Field::parse(&name)
             .ok_or_else(|| self.error("This task filter field is unsupported.", start))?;
+        if let Field::Date(TaskDateField::Custom(id)) | Field::Number(id) = field {
+            reference(self.at, id);
+        }
         self.at += 1;
 
         let mut any = Vec::new();
@@ -542,6 +587,14 @@ impl Parser {
                 .add(value, self.today, &mut any)
                 .map_err(|message| self.error(message, start))?;
             let end = self.at;
+            if matches!(field, Field::Presence(_))
+                && let Some(TaskFilterPredicate::Date {
+                    field: TaskDateField::Custom(id),
+                    ..
+                }) = any.last()
+            {
+                reference(end - usize::from(self.chars[start] == '"'), *id);
+            }
             self.skip_space();
             if self.consume(',') {
                 alternatives += 1;

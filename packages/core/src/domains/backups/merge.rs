@@ -1,5 +1,7 @@
 //! Additive restore accepts a complete, detached graph only. Even a live
 //! database record owned by the caller cannot satisfy a missing reference.
+mod remap;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use jiff::Timestamp;

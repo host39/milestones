@@ -212,6 +212,7 @@ async fn encrypted(
 #[utoipa::path(
     post, path = "/api/v1/backups/merge/encrypted", tag = "backups", operation_id = "mergeEncryptedBackup",
     security(("bearerAuth" = [])),
+    params(("reassign" = Option<String>, Query, description = "Only after confirmation, use foreign to assign new IDs to records reserved by another account. Imported projects are excluded from assistants.")),
     request_body(content = EncryptedBackupUpload, content_type = "multipart/form-data"),
     responses(
         (status = 200, description = "Committed archive counts", body = DetailsResponse<BackupPreviewDto>),
@@ -235,9 +236,9 @@ async fn merge(
     RawQuery(query): RawQuery,
     request: Request,
 ) -> Result<Json<DetailsResponse<BackupPreviewDto>>, HttpError> {
-    let exporter = exporter(&state, query)?;
+    let (exporter, mode) = preview::merge_options(&state, query)?;
     let input = authenticated(exporter, caller.user_id, request).await?;
-    preview::apply(exporter, &state, caller, peer, input, None).await
+    preview::apply(exporter, &state, caller, peer, input, mode).await
 }
 
 /// Replace the caller's planning workspace with a full account backup including files.
@@ -274,7 +275,15 @@ async fn replace(
     let exporter = exporter(&state, query)?;
     let confirmation = preview::confirmation(&request)?;
     let input = authenticated(exporter, caller.user_id, request).await?;
-    preview::apply(exporter, &state, caller, peer, input, Some(confirmation)).await
+    preview::apply(
+        exporter,
+        &state,
+        caller,
+        peer,
+        input,
+        preview::Mode::Replace(confirmation),
+    )
+    .await
 }
 
 async fn authenticated(
