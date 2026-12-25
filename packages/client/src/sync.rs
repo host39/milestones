@@ -610,7 +610,7 @@ impl State {
     ) -> Option<String> {
         let group = self
             .circle
-            .open_group(api, invitation.space_id, invitation.owner.id)
+            .preview_group(api, invitation.space_id, invitation.owner.id)
             .await;
         let group = match group {
             Ok(group) => group,

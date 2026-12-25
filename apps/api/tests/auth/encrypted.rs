@@ -781,8 +781,10 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
         .accept_key(us, &theirs.code, false)
         .await
         .expect("accepted");
+    let before_join = member.seen().await.expect("accepted contact").sharing;
     let open = get(&member, "/api/v1/invitations").await;
     assert_eq!(open["items"][0]["title"], "Garden");
+    assert_eq!(member.seen().await.expect("preview").sharing, before_join);
     let id = open["items"][0]["id"].as_str().expect("invitation");
     assert_eq!(
         try_ask(&member, "GET", &tasks, "", Value::Null)
@@ -800,6 +802,7 @@ async fn people_share_and_stop_sharing_under_group_keys(pool: DbPool) {
     .await;
 
     // The member reads, downloads and writes, and sees nothing else.
+    assert_ne!(member.seen().await.expect("joined").sharing, before_join);
     let people = get(&member, &members).await;
     assert_eq!(people["items"][0]["savedName"], "gardener");
     assert_eq!(people["items"][0]["username"], "gardener");
