@@ -443,7 +443,14 @@ export async function forget(account: string) {
 }
 
 export async function saveFile(path: string) {
-  const [name, type, bytes] = await call("download", apiPrefix + path);
+  saveCopy(await call("download", apiPrefix + path));
+}
+
+export async function saveRetainedGoalAttachment(id: string) {
+  saveCopy(await call("downloadRetainedGoalAttachment", id));
+}
+
+function saveCopy([name, type, bytes]: Result<"download">) {
   const url = URL.createObjectURL(new Blob([bytes], { type }));
   const link = document.createElement("a");
   link.href = url;
@@ -452,4 +459,12 @@ export async function saveFile(path: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-export type { Account, KeyCheck, Problem, Slot, Vault, Way } from "@milestones/wasm";
+export type {
+  Account,
+  KeyCheck,
+  Problem,
+  RetainedGoalAttachment,
+  Slot,
+  Vault,
+  Way,
+} from "@milestones/wasm";

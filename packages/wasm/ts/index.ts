@@ -16,6 +16,8 @@ import init, {
 export { checkBackupSize, newRecoveryKey };
 
 export type Account = { id: string; name: string; username: string };
+export type RetainedGoalAttachment = { id: string; fileName: string };
+type Download = [string, string, Uint8Array<ArrayBuffer>];
 
 /** `[status, headers, body]`. */
 export type Answer = [number, string, Uint8Array<ArrayBuffer>];
@@ -203,7 +205,15 @@ export class Device {
   /** `[name, type, bytes]`. */
   download(path: string) {
     const file = this.#engine.download(path);
-    return file as Promise<unknown> as Promise<[string, string, Uint8Array<ArrayBuffer>]>;
+    return file as Promise<unknown> as Promise<Download>;
+  }
+
+  async retainedGoalAttachments(): Promise<RetainedGoalAttachment[]> {
+    return JSON.parse(await this.#engine.retainedGoalAttachments());
+  }
+
+  downloadRetainedGoalAttachment(id: string) {
+    return this.#engine.downloadRetainedGoalAttachment(id) as Promise<unknown> as Promise<Download>;
   }
 
   /** An archive, encrypted if there is a password. */

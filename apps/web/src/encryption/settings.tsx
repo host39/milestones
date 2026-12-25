@@ -5,10 +5,12 @@ import {
   call,
   continueTurningOn,
   isUnlocked,
+  type RetainedGoalAttachment,
   readStatus,
   readVault,
   replaceKey,
   type Slot,
+  saveRetainedGoalAttachment,
   turnOff,
   turnOn,
   type Vault,
@@ -300,7 +302,8 @@ function Manage({
   reload: () => Promise<void>;
   expire: () => void;
 }) {
-  const [step, setStep] = useState<"replace" | "sessions" | "off" | Adding>();
+  const [step, setStep] = useState<"replace" | "sessions" | "off" | "retained" | Adding>();
+  const [files, setFiles] = useState<RetainedGoalAttachment[]>([]);
   const { busy, error, run } = useWork();
   const back = () => setStep(undefined);
   const alert = error && <p role="alert">{error}</p>;
@@ -355,6 +358,35 @@ function Manage({
         >
           Turn Off Encryption
         </button>
+      </Step>
+    );
+  if (step === "retained")
+    return (
+      <Step back={back}>
+        {files.length ? (
+          <>
+            <p>Downloaded copies are readable without encryption.</p>
+            <ul className="people-list" aria-label="Files From Deleted Goals">
+              {files.map((file) => (
+                <li key={file.id}>
+                  <span dir="auto">{file.fileName}</span>
+                  <button
+                    type="button"
+                    className="control"
+                    aria-label={`Download a Copy of ${file.fileName}`}
+                    disabled={busy}
+                    onClick={() => run(() => saveRetainedGoalAttachment(file.id))}
+                  >
+                    Download a Copy
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : (
+          <p>No files from deleted goals are available.</p>
+        )}
+        {alert}
       </Step>
     );
   if (step)
@@ -428,7 +460,25 @@ function Manage({
         Stay Unlocked in This Browser
       </label>
       <div className="key-actions">
-        <button type="button" className="control" onClick={() => setStep("replace")}>
+        <button
+          type="button"
+          className="control"
+          disabled={busy}
+          onClick={() =>
+            run(async () => {
+              setFiles(await call("retainedGoalAttachments"));
+              setStep("retained");
+            })
+          }
+        >
+          Files From Deleted Goals
+        </button>
+        <button
+          type="button"
+          className="control"
+          disabled={busy}
+          onClick={() => setStep("replace")}
+        >
           Replace Key
         </button>
         <button type="button" className="control" onClick={() => setStep("off")}>

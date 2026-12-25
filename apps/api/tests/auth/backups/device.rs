@@ -551,7 +551,7 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
         .expect("full backup before deletion")
         .replacement_token
         .expect("full");
-    let second = Engine::open(line(&router, &user, false), me(&user), keys, None)
+    let second = Engine::open(line(&router, &user, false), me(&user), keys.clone(), None)
         .await
         .expect("second device");
 
@@ -633,6 +633,31 @@ async fn goal_deletion_crossing_a_file_upload_yields_a_merge_only_backup(
     .fetch_one(&pool)
     .await?;
     assert!(!staged_plaintext);
+    let fresh = Engine::open(line(&router, &user, false), me(&user), keys, None)
+        .await
+        .expect("fresh owner device");
+    let available = fresh.retained_goal_attachments().await?;
+    assert_eq!(available.len(), 1);
+    assert_eq!(available[0].id, saved.id());
+    assert_eq!(available[0].file_name, "late.txt");
+    assert!(
+        fresh
+            .download(&format!("{GOALS}/{deleted}/attachments/{late_id}"))
+            .await
+            .is_err(),
+        "the deleted goal's ordinary download route stays closed"
+    );
+    let active = fresh
+        .download_retained_goal_attachment(original.parse()?)
+        .await
+        .expect_err("an ordinary attachment is only on its live goal");
+    assert_eq!(active.code(), "ENTITY_NOT_FOUND");
+    let copy = fresh.download_retained_goal_attachment(saved.id()).await?;
+    assert_eq!(copy.file_name, "late.txt");
+    assert_eq!(copy.media_type, "text/plain");
+    assert!(copy.bytes == b"late file");
+    assert_eq!(fresh.retained_goal_attachments().await?.len(), 1);
+
     let retained_file: Uuid = sqlx::query_scalar(
         "SELECT file_id FROM sealed_records
          WHERE space_id=$1 AND kind='attachment' AND id=$2 AND NOT removed AND sealed IS NOT NULL",
