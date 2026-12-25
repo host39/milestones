@@ -64,7 +64,54 @@ async fn new_viewer_receives_only_live_project_content(pool: DbPool) {
             ask(&owner, "POST", &path, "", json!({"labelId":label})).await;
         }
     }
+    let current = get(&owner, &project).await;
+    let fields = format!("{project}/fields");
+    let field = ask(
+        &owner,
+        "POST",
+        &fields,
+        data(&current, "revision"),
+        json!({"title":"Bed notes","type":"text"}),
+    )
+    .await;
+    let task = get(&owner, &gone).await;
+    let recorded = owner
+        .request(Call {
+            method: "PUT".to_owned(),
+            path: format!("{gone}/fields/{}", data(&field, "id")),
+            headers: vec![
+                (
+                    "if-match".to_owned(),
+                    format!("\"{}\"", data(&task, "revision")),
+                ),
+                (
+                    "x-field-revision".to_owned(),
+                    data(&field, "revision").to_owned(),
+                ),
+            ],
+            payload: Payload::Json(
+                json!({"type":"text","value":"Private field value"}).to_string(),
+            ),
+        })
+        .await;
+    assert!(
+        recorded.is_success(),
+        "{}",
+        String::from_utf8_lossy(&recorded.body)
+    );
     remove(&owner, &gone).await;
+
+    let current = get(&owner, &project).await;
+    let views = format!("{project}/views");
+    let view = ask(
+        &owner,
+        "POST",
+        &views,
+        data(&current, "revision"),
+        json!({"title":"Private retired view","layout":"table"}),
+    )
+    .await;
+    remove(&owner, &format!("{views}/{}", data(&view, "id"))).await;
     let links = format!("{live}/links");
     let link = json!({"app":"taskies","server":"https://private.example","id":"Private reference"});
     let current = get(&owner, &live).await;
@@ -125,9 +172,15 @@ async fn new_viewer_receives_only_live_project_content(pool: DbPool) {
     // The viewer still learns that the live task and the last use of its label are gone.
     remove(&owner, &live).await;
     let after = viewer.records(space).await;
-    assert!(after.iter().any(|row| row["kind"] == "work"
-        && row["id"] == current["data"]["id"]
-        && row["content"].is_null()));
+    let mut marker = after
+        .iter()
+        .find(|row| row["kind"] == "work" && row["id"] == current["data"]["id"])
+        .expect("task removal marker")
+        .clone();
+    assert_eq!(marker["content"], Value::Null);
+    assert_eq!(marker["fileId"], Value::Null);
+    marker["content"] = marker["removal"].take();
+    assert_eq!(open(group.keys(), space, &marker), Some(Value::Null));
     let text = visible(group.keys(), space, &after);
     assert!(!text.contains("Plant beans") && !text.contains("Outside"));
 }

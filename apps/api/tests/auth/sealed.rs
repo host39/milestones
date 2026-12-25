@@ -1038,12 +1038,27 @@ async fn devices_exchange_changes_and_notice_conflicts(pool: DbPool) {
     }
     assert_eq!(open(&device.keys, &other, &records[0]), None);
 
-    let removal =
+    let mut removal =
         json!([{"spaceId":space,"kind":"goal","id":id,"version":2,"content":null,"fileId":null}]);
+    failure(
+        &device.save(removal.clone()).await,
+        StatusCode::BAD_REQUEST,
+        "VALIDATION_ERROR",
+    );
+    let marker = seal(&device.keys, &space, "goal", &id, 2, &Value::Null);
+    removal[0]["removal"] = marker.clone();
+    let mut both = change(&device.keys, 2);
+    both[0]["removal"] = marker.clone();
+    failure(
+        &device.save(both).await,
+        StatusCode::BAD_REQUEST,
+        "VALIDATION_ERROR",
+    );
     done(&device.save(removal).await);
     let records = device.records(&space).await;
     assert_eq!(records.len(), 1);
     assert_eq!(records[0]["content"], Value::Null);
+    assert_eq!(records[0]["removal"], marker);
     assert_eq!(records[0]["seq"], json!(2));
 
     // A record created while encrypted stays reserved after deletion. A
@@ -1584,8 +1599,16 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
         .iter()
         .map(|record| {
             let version = record["version"].as_i64().expect("version") + 1;
+            let marker = seal(
+                next.keys(),
+                &space,
+                text(&record["kind"]),
+                text(&record["id"]),
+                version,
+                &Value::Null,
+            );
             json!({"spaceId":space,"kind":record["kind"],"id":record["id"],"version":version,"expectedSeq":position,
-                "content":null,"fileId":null})
+                "content":null,"removal":marker,"fileId":null})
         })
         .collect();
     done(&owner.save(json!(removals)).await);

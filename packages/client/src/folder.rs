@@ -100,6 +100,7 @@ mod tests {
             version: seq,
             seq,
             content: None,
+            removal: None,
             file_id: None,
         }
     }

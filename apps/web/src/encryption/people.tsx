@@ -163,7 +163,7 @@ export function KeyPrompt({
   );
 }
 
-function describe({ code, count, name, target, title }: Problem) {
+function describe({ account, code, count, name, target, title }: Problem) {
   const place = target ? `a shared ${target.kind}` : "your data";
   const named = title ? `“${title}”` : place;
   switch (code) {
@@ -178,7 +178,7 @@ function describe({ code, count, name, target, title }: Problem) {
     case "KEY_CHANGED":
       return `The key of ${name} changed. Check it to go on sharing with them`;
     case "MEMBER_NEW":
-      return `The server says that ${name} may open ${named}, but no device of yours let them in. If you didn’t either, remove them there`;
+      return `Check whether ${name} should have direct access to ${named}. If they shouldn’t, remove them there`;
     case "TASKS_RECOVERED":
       return `An interrupted deletion left ${count === 1 ? "one task" : `${count} tasks`}. Find them in the private archived project “Recovered tasks”`;
     case "TASKS_ORPHANED":
@@ -186,13 +186,15 @@ function describe({ code, count, name, target, title }: Problem) {
     case "ASSIGNMENTS_PENDING":
       return `Couldn’t remove former members from ${count === 1 ? "1 task" : `${count} tasks`} in ${named}. Assignments do not grant access`;
     case "WENT_BACK":
-      return "The server’s history changed, as after a backup restore. Check your tasks, files and sharing before clearing this device’s saved records. Some changes may need manual recovery";
+      return account
+        ? "The server’s history changed, as after a backup restore. Check your tasks, files and sharing before clearing this device’s saved records. Some changes may need manual recovery"
+        : "The server returned older data or a removal this device couldn’t verify. Check for missing work before making further changes";
     case "FILE_MISSING":
       return `“${title}” is missing from the restored records. This device kept the attachment details. If you still need the file, attach the original again. Remove the missing attachment if it’s still listed`;
     case "UNFINISHED":
       if (name && target)
         return `The sharing key for ${named} hasn’t been updated. ${name} has an invalid key. Check People to remove them or refresh to try again`;
-      return "A change to who can read something isn’t finished yet. Refresh to try again";
+      return "A sharing change isn’t finished. Refresh, then check who still has access";
   }
 }
 

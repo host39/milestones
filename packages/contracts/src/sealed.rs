@@ -124,6 +124,9 @@ pub struct SealedRecordDto {
     pub seq: i64,
     /// Null when the record was removed from the space.
     pub content: Option<EnvelopeDto>,
+    /// The sealed removal. Historical removals have neither envelope.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removal: Option<EnvelopeDto>,
     /// The file of an attachment.
     pub file_id: Option<Uuid>,
 }
@@ -141,8 +144,11 @@ pub struct SealedChangeDto {
     pub id: Uuid,
     /// One more than the version it replaces.
     pub version: i64,
-    /// Null removes the record from the space.
+    /// Supply exactly one of content or removal.
     pub content: Option<EnvelopeDto>,
+    /// Sealed JSON null under the record's next version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removal: Option<EnvelopeDto>,
     pub file_id: Option<Uuid>,
 }
 

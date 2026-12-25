@@ -60,7 +60,7 @@ const RECORDS: &str = "WITH candidates AS MATERIALIZED (
 ), page AS (
     SELECT seq, SUM(bytes) OVER (ORDER BY seq) AS used FROM candidates
 )
-SELECT r.version, r.seq, r.id, r.file_id, r.kind, r.kid, r.sealed
+SELECT r.version, r.seq, r.id, r.file_id, r.kind, r.kid, r.sealed, r.removed
 FROM page JOIN sealed_records r ON r.space_id = $1 AND r.seq = page.seq
 WHERE page.used <= $4 ORDER BY r.seq";
 
@@ -69,8 +69,8 @@ const LOCK_SPACES: &str = "SELECT id FROM sealed_spaces WHERE id = ANY($1) ORDER
 macro_rules! changes {
     () => {
         "unnest($1::uuid[], $2::text[], $3::uuid[], $4::bigint[], $5::text[], $6::text[],
-           $7::uuid[]) WITH ORDINALITY
-         AS c(space_id, kind, id, version, kid, sealed, file_id, position)"
+           $7::uuid[], $8::boolean[]) WITH ORDINALITY
+         AS c(space_id, kind, id, version, kid, sealed, file_id, removed, position)"
     };
 }
 
@@ -91,14 +91,15 @@ const UNKNOWN_FILE: &str = concat!(
 
 // Each record gets its own position, so a page can end anywhere.
 const WRITE: &str = concat!(
-    "INSERT INTO sealed_records (version, seq, space_id, id, file_id, kind, kid, sealed)
+    "INSERT INTO sealed_records (version, seq, space_id, id, file_id, kind, kid, sealed, removed)
      SELECT c.version, s.seq + row_number() OVER (PARTITION BY c.space_id ORDER BY c.position),
-       c.space_id, c.id, c.file_id, c.kind, c.kid, c.sealed
+       c.space_id, c.id, c.file_id, c.kind, c.kid, c.sealed, c.removed
      FROM ",
     changes!(),
     " JOIN sealed_spaces s ON s.id = c.space_id
      ON CONFLICT (space_id, kind, id) DO UPDATE SET version = excluded.version, seq = excluded.seq,
-       file_id = excluded.file_id, kid = excluded.kid, sealed = excluded.sealed"
+       file_id = excluded.file_id, kid = excluded.kid, sealed = excluded.sealed,
+       removed = excluded.removed"
 );
 
 const ADVANCE: &str = "UPDATE sealed_spaces s SET seq = c.seq
@@ -132,7 +133,7 @@ const MOVE_SPACE: &str = "UPDATE sealed_spaces SET goal_id = $4
 
 const DELETE_SPACE: &str = "DELETE FROM sealed_spaces s WHERE s.id = $1 AND s.owner_id = $2
      AND s.kind <> 'account' AND NOT EXISTS (
-       SELECT FROM sealed_records r WHERE r.space_id = s.id AND r.sealed IS NOT NULL)";
+       SELECT FROM sealed_records r WHERE r.space_id = s.id AND r.sealed IS NOT NULL AND NOT r.removed)";
 
 const INVITE: &str =
     "INSERT INTO sealed_members (space_id, account_id, role, invited_as, title_kid, sealed_title)
@@ -254,21 +255,29 @@ struct RecordRow {
     kind: String,
     kid: Option<String>,
     sealed: Option<String>,
+    removed: bool,
 }
 
 impl TryFrom<RecordRow> for SealedRecord {
     type Error = DomainError;
 
     fn try_from(row: RecordRow) -> DomainResult<Self> {
+        let envelope = row
+            .kid
+            .zip(row.sealed)
+            .map(|(kid, data)| Sealed { kid, data });
+        let (content, removal) = if row.removed {
+            (None, envelope)
+        } else {
+            (envelope, None)
+        };
         Ok(Self {
             kind: row.kind.parse().map_err(|kind: String| invalid(kind))?,
             id: row.id,
             version: row.version,
             seq: row.seq,
-            content: row
-                .kid
-                .zip(row.sealed)
-                .map(|(kid, data)| Sealed { kid, data }),
+            content,
+            removal,
             file: row.file_id,
         })
     }
@@ -284,13 +293,15 @@ struct Columns<'a> {
     kids: Vec<Option<&'a str>>,
     sealed: Vec<Option<&'a str>>,
     files: Vec<Option<Uuid>>,
+    removed: Vec<bool>,
 }
 
 impl<'a> FromIterator<&'a SealedChange> for Columns<'a> {
     fn from_iter<T: IntoIterator<Item = &'a SealedChange>>(changes: T) -> Self {
         let mut columns = Self::default();
         for change in changes {
-            let content = change.content.as_ref();
+            let content = change.content.as_ref().or(change.removal.as_ref());
+            columns.removed.push(change.removal.is_some());
             columns.spaces.push(change.space);
             columns.kinds.push(change.kind.as_str());
             columns.ids.push(change.id);
@@ -301,7 +312,7 @@ impl<'a> FromIterator<&'a SealedChange> for Columns<'a> {
                 .push(content.map(|sealed| sealed.data.as_str()));
             columns
                 .files
-                .push(change.file.filter(|_| content.is_some()));
+                .push(change.file.filter(|_| change.content.is_some()));
         }
         columns
     }
@@ -317,6 +328,7 @@ macro_rules! bind {
             .bind(&$columns.kids)
             .bind(&$columns.sealed)
             .bind(&$columns.files)
+            .bind(&$columns.removed)
     };
 }
 

@@ -43,9 +43,13 @@ Conversion failure logs retain stable error codes. PostgreSQL validation failure
 
 ## Share Encrypted Projects and Goals
 
-Before you invite someone or join a project or goal, check the account and key code, even if you have shared work before. The first name you confirmed for that key stays in your encrypted account. **People**, invitations and inbox notifications show the saved name alongside the current name and username when the device can match the key. An open invitation hides the recipient’s username until they join. A saved name identifies the key you confirmed. It cannot prove who wrote a particular comment.
+Both people need encryption. Before inviting someone or joining their project or goal, check the account and compare the key code over a call or in person, including when you have shared work before. Each shared project has a key of its own.
 
-Both people need encryption. The app shows a code for the other person’s key. Compare it over a call or in person: a matching code proves that the server did not swap the key. The project then has a key of its own, which only its members have. Removing someone revokes their app access. The owner’s device then updates the group key. Check **People** for an unfinished key update. Members may have kept records they already read.
+The first name you confirm for a key stays in your encrypted account. **People**, invitations and inbox notifications show the saved name alongside the current name and username when the device can match the key. An open invitation hides the recipient’s username until they join.
+
+Removing someone from a goal ends their access through that goal. A separate project invitation can still give them access. For older projects you may need to confirm who has direct access. When someone loses their last way into a project, your device changes its key. They can still have copies of what they read earlier.
+
+If a sharing change is unfinished, refresh and check **People** for a pending key update. If the person you removed is still listed, remove them again. To give them access again later, send a new invitation.
 
 - The encrypted copy contains the project’s labels and any account labels assigned to live tasks or subtasks. The viewer’s label picker shows labels in use.
 - A task’s links to other apps stay private. Deleting a task removes its text and comments from the shared copy. People who already had access may have saved them.
@@ -57,6 +61,8 @@ Encrypted comments retain the author’s account ID after the person leaves. The
 If a task moves while you’re writing a comment and the thread becomes unavailable, use **Select Comment Text** and copy your draft before closing the task. The draft stays in the open task on this device. The app won’t post it to the task’s new location.
 
 ## Back Up and Restore
+
+When a device reports older data or an unverified removal, check the affected projects before editing. Older versions of the app left no proof of a removal. After an upgrade, a new device cannot distinguish those older deletions from missing data. Compare your recent work with another device or a backup.
 
 **Download Backup** and **Import Backup** in **Settings** work on your device. The server gets nothing of the file, and only sealed records of what you import. The archive is the same as that of [any other account](./deployment-container.md#account-exports), so it also restores into an account without encryption, and the other way round.
 

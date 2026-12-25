@@ -55,11 +55,13 @@ async fn space_of(pool: &DbPool, project: Uuid) -> Uuid {
 
 /// Everything that is sealed for the people of a space.
 async fn sealed_in(pool: &DbPool, space: Uuid) -> Vec<Uuid> {
-    sqlx::query_scalar("SELECT id FROM sealed_records WHERE space_id=$1 AND sealed IS NOT NULL")
-        .bind(space)
-        .fetch_all(pool)
-        .await
-        .expect("sealed records")
+    sqlx::query_scalar(
+        "SELECT id FROM sealed_records WHERE space_id=$1 AND sealed IS NOT NULL AND NOT removed",
+    )
+    .bind(space)
+    .fetch_all(pool)
+    .await
+    .expect("sealed records")
 }
 
 async fn has_key(pool: &DbPool, space: Uuid, account: Uuid) -> bool {
@@ -514,6 +516,112 @@ async fn another_owner_device_can_complete_a_pending_invitation(pool: DbPool) {
     )
     .await;
     assert_eq!(titles(&member, &tasks).await, ["Dig"]);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn an_interrupted_removal_reaches_the_device_that_invited_the_person(pool: DbPool) {
+    let (router, user, root) = sessions_with_storage(pool.clone(), None).await;
+    let observer = crate::register(&router, "observer", None).await;
+    let lines = [&user, &root, &observer].map(|session| line(&router, session, false));
+    let [(owner, keys), (member, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let (other, _) = start(&lines[2], &observer).await;
+    for (device, account) in [(&owner, &observer), (&other, &user)] {
+        let id = me(account).id;
+        let key = device.key_of(id).await.expect("key").expect("contact");
+        device
+            .accept_key(id, &key.code, true)
+            .await
+            .expect("accepted");
+    }
+
+    let (project, tasks) = project(&owner, "Garden", "Before").await;
+    share(&owner, project, "root", &member).await;
+    share(&owner, project, "observer", &other).await;
+    let space = space_of(&pool, project).await.to_string();
+    let before = sealed_under(&pool, &space).await;
+
+    // The second device loses the reply to its private write before it can delete the grant.
+    let network = line(&router, &user, true);
+    let next = Engine::open(network.clone(), me(&user), keys.clone(), None)
+        .await
+        .expect("opens");
+    let person = me(&root).id;
+    let path = format!("{PROJECTS}/{project}/members/{person}");
+    network.left.set(Some(0));
+    let reply = try_ask(&next, "DELETE", &path, "", Value::Null).await;
+    assert_eq!(reply.code(), Some("OFFLINE"));
+    drop(next);
+
+    // A malformed key for the remaining member pauses new work only in this group.
+    let fresh = line(&router, &user, false);
+    let contact = format!("/api/auth/sharing/people/{}", me(&observer).id);
+    fresh.lie.replace(Some(Rc::new(move |url, body| {
+        if url == contact {
+            body["data"]["encryption"] = json!("invalid");
+        }
+    })));
+    let paused = Engine::open(fresh, me(&user), keys, None)
+        .await
+        .expect("opens");
+    let header = get(&paused, &format!("{PROJECTS}/{project}")).await;
+    let reply = try_ask(
+        &paused,
+        "POST",
+        &tasks,
+        data(&header, "revision"),
+        json!({"title":"Wait"}),
+    )
+    .await;
+    assert_eq!(reply.code(), Some("SHARING_UNAVAILABLE"));
+    assert_eq!(titles(&paused, &tasks).await, ["Before"]);
+    create(&paused, PROJECTS, json!({"title":"Private"})).await;
+    drop(paused);
+
+    // The original device remembers the invitation. The later private decision wins.
+    owner.sync().await.expect("sync");
+    assert!(
+        owner
+            .problems()
+            .await
+            .iter()
+            .any(|problem| problem.code == "UNFINISHED")
+    );
+    let header = get(&owner, &format!("{PROJECTS}/{project}")).await;
+    ask(
+        &owner,
+        "POST",
+        &tasks,
+        data(&header, "revision"),
+        json!({"title":"After"}),
+    )
+    .await;
+    let after = sealed_under(&pool, &space).await;
+    assert!(after.iter().any(|kid| !before.contains(kid)));
+    other.sync().await.expect("remaining member");
+    assert!(
+        titles(&other, &tasks)
+            .await
+            .iter()
+            .any(|title| title == "After")
+    );
+
+    ask(&owner, "DELETE", &path, "", Value::Null).await;
+    assert!(owner.problems().await.is_empty());
+    member.sync().await.expect("removed");
+    assert_eq!(
+        try_ask(&member, "GET", &tasks, "", Value::Null)
+            .await
+            .status,
+        404
+    );
+    share(&owner, project, "root", &member).await;
+    assert!(
+        titles(&member, &tasks)
+            .await
+            .iter()
+            .any(|title| title == "After")
+    );
 }
 
 #[sqlx::test(migrations = false)]

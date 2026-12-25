@@ -41,6 +41,8 @@ A record is in a **space**, which is everything that one key opens. The server k
 - The change stream tells other devices to read. It carries no content.
 - A new or updated comment, attachment or label assignment in a shared space includes the last space position the device saw. Moving work out of that space has the same precondition. The server checks the position again under the write lock. After a conflict the device repeats the edit against the original task path. If access ended or the task moved, the edit fails. No parent ID is exposed to the server.
 - Every sealed record must have the current key of its space (`ENCRYPTION_KEY_REPLACED`).
+- A removal carries an RSAuth envelope containing JSON null. It uses the same space, kind and ID as the live record and its next version. The device checks the envelope and its value before removing the local row. A move writes the destination before sealing the removal in the source space. A space can end once only removals remain.
+- The database counts removal envelopes toward the owner's quota. A removal drops the file reference. When replacing a private key, the device seals the removal again even if that ID now has live content in a different space.
 - The routes that work with plaintext answer `409 ACCOUNT_ENCRYPTED`, except the change stream and a chat without project data. A database trigger refuses a plaintext record that passed this check just before encryption was turned on.
 - Each file has a random key of its own, which is in the sealed record of its attachment with the name and type. Sharing a project or replacing a key leaves files as they are. The record names its file outside the sealed content, so the server can check access, count the storage, and remove files that no record names.
 
@@ -48,7 +50,9 @@ A record is in a **space**, which is everything that one key opens. The server k
 
 A shared goal or project gets a space and an RSAuth group ([ADR-024 of RSAuth](https://github.com/atb00ker/rsauth/blob/main/docs/adr/024-sharing-between-encrypted-accounts.md)). Each project of a shared goal has a space of its own, which names the goal.
 
-- Access needs a membership in Milestones with a role and a seat in the RSAuth group with its key. Removing the membership revokes the app's read and write access. The owner's device still has to replace the group key. A failed key update can leave that step pending.
+- Access needs a membership in Milestones, which has the role and the open invitation, and a seat in the group, which has the key. Deleting the membership revokes the app's read and write access. The owner's device seals a removal in the private `inbox` before requesting the membership deletion. Owner devices check these decisions before assigning seats. An old invitation or group seat cannot override a removal they have read.
+- Goal access and direct project access are separate. When removing a goal member, the owner preserves independently confirmed project invitations. An older project seat alone does not establish a direct invitation. If the server still lists one, the owner must review it. An explicit new invitation replaces a removal.
+- RSAuth changes the group key when the owner removes a seat. The private write, membership deletion and group change are separate requests. After an interruption the next sync retries the group change. The owner sees an unfinished change if the membership remains and can retry the removal.
 - The owner has the group's only managing seat. The app asks the owner to check the invitee's key code and uses the identity and trust available on that device. A fresh device may have to verify the person's identity again.
 - Account-wide labels assigned to live work in a shared project are copied into its space. Project labels stay in their project. Links to other apps and deleted task text stay outside the shared projection. A dependency can appear in the shared spaces it touches. Access to an endpoint still depends on access to its project.
 - The server enforces roles by kind of record: a viewer reads, an editor changes tasks, comments, files, status updates and label assignments, and only the owner adds or removes goals, projects, fields, views and labels. Work changes the revision of its project, so an editor may update the sealed project record. The server cannot see if that update also renames the project, and a member's device cannot tell who sealed a record. The app refuses such an edit, but an editor with a changed app could make it.
@@ -79,7 +83,7 @@ Questions sent to the assistant are read by the AI provider the owner configured
 
 The device that assigns, mentions or comments writes into the sealed record whom that concerns. Later the records no longer tell, because a text has changed or someone has left. Every device of the people it concerns finds the notifications of the last 90 days there, so all of them show the same ones.
 
-Being told something uploads nothing. Otherwise the server would see who was mentioned by who answers a change with one of their own. A sealed `inbox` record in the account's own space has what was read and which notifications the account wants from when on. It changes only when the person reads or chooses something.
+Being told something uploads nothing. Otherwise the server would see who was mentioned by who answers a change with one of their own. The account's private `inbox` also contains read receipts and notification preferences. Turning encryption off discards the private sharing decisions after sharing has ended.
 
 A member with a changed app can name people whom a change does not concern, just as they can write in the name of another member.
 
@@ -140,6 +144,7 @@ The server decides what a device gets to read, so a device checks each answer th
 | The account's own space belongs to somebody else | stops |
 | A record under a replaced key, after everything was sealed again | refuses it |
 | Fewer or older records than before | compares the space’s history ID and position with the saved copy. When an installation is restored, each space records the previous history ID and the position in the backup, then gets a fresh ID. A device on that previous history may resend missing private work before other edits arrive. When the histories diverge it reads the restored space from the beginning and preserves the older encrypted copy for recovery. The notice asks the person to check the result |
+| A removal without a valid envelope | warns the user. An active device can resend a known private record. It does not automatically republish shared content |
 
 A security review found these cases ([OWASP severity](https://owasp.org/www-community/OWASP_Risk_Rating_Methodology) assumes that somebody controls the server):
 
@@ -157,10 +162,12 @@ A security review found these cases ([OWASP severity](https://owasp.org/www-comm
 What stays possible:
 
 - A new device lacks a private record of which goal or project the owner chose for each group and which groups ended. The group identifies its manager. Its records alone cannot establish the owner's original choice. Older groups need an owner-confirmed recovery path before the app can require that record everywhere.
+- A new device cannot tell what history was withheld. Older installations recorded removals as empty rows with a version and position. The migration preserves those rows. When first opening an account, the device treats them as unverified absences. An older cached copy might predate a legitimate deletion or move, so the device keeps the encrypted cache and does not restore that row automatically.
 - A browser that never saw the account trusts the server about it. With a sign-in through an identity provider or a reverse proxy, the server alone says which account that is. The same holds for a phone that never saw it.
 - After a restart, a device takes records under a former key of a shared space again, until it has read the space once.
 - A server that hides one shared project can offer another space of the same owner in its place, when somebody in that space made a copy of the project. To the device it looks like a project that was shared again.
 - A record that another device wrote after a restore, with the version number that this device knows, is not noticed.
+- A new device cannot tell that the server withheld a later private sharing decision. It refuses to use an empty removal in place of the private `inbox`. Older removals without markers still need review ([#292](https://github.com/host39/milestones/issues/292)).
 
 ### Measurements
 

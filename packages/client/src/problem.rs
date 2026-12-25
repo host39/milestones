@@ -12,7 +12,7 @@ pub struct Problem {
     /// says that an account is in something, and no device of the owner let it in. `UNFINISHED`: a
     /// change of who can read something, which the next synchronization repeats.
     /// `ASSIGNMENTS_PENDING`: departed people still listed on tasks. `WENT_BACK`: the
-    /// server served older records than before.
+    /// server served older records than before or an unverified removal.
     pub code: &'static str,
     pub target: Option<SpaceTargetDto>,
     pub account: Option<Uuid>,
