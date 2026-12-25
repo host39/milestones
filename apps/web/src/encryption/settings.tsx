@@ -458,14 +458,15 @@ function RetainedFiles({ back }: { back: () => void }) {
 
   useEffect(() => {
     let current = true;
-    void call("retainedGoalAttachments").then(
-      (files) => {
+    async function load() {
+      try {
+        const files = await call("retainedGoalAttachments");
         if (current) setResult(files);
-      },
-      (failure: unknown) => {
+      } catch (failure) {
         if (current) setResult({ error: explain(failure) });
       }
-    );
+    }
+    void load();
     return () => {
       current = false;
     };
