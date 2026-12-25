@@ -2336,6 +2336,7 @@ dependencies = [
  "jiff 1.1.1",
  "milestones-core",
  "milestones-database",
+ "milestones-planning",
  "rsauth",
  "schemars",
  "serde",

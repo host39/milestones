@@ -86,7 +86,6 @@ macro_rules! arguments {
 }
 
 arguments! {
-    Empty {}
 
     Paged {
         #[schemars(range(min = 1, max = 50))]

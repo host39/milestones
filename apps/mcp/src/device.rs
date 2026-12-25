@@ -140,25 +140,7 @@ impl<S: Server> Device<S> {
         };
         let keys = engine.keys().await;
         let (sender, jobs) = mpsc::unbounded_channel();
-        let planning = engine.services();
-        let services = Services {
-            sharing: Arc::clone(&planning.sharing),
-            people: Arc::new(planning.people.clone()),
-            projects: Arc::clone(&planning.projects),
-            goals: Arc::clone(&planning.goals),
-            work: Arc::clone(&planning.work),
-            dependencies: Arc::clone(&planning.dependencies),
-            fields: Arc::clone(&planning.fields),
-            views: Arc::clone(&planning.views),
-            labels: Arc::clone(&planning.labels),
-            search: Arc::clone(&planning.search),
-            attachments: planning
-                .attachments
-                .as_ref()
-                .map(|attachments| Arc::clone(&attachments.service)),
-            files: Some(Arc::new(Remote(sender))),
-            taskies: Arc::clone(&planning.taskies),
-        };
+        let services = Services::from_planning(engine.services(), Some(Arc::new(Remote(sender))));
         Ok(Self {
             engine,
             services,

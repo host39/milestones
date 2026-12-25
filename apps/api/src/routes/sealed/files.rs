@@ -25,8 +25,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::config::AppState;
-use crate::routes::attachments::upload::large;
-use crate::routes::attachments::{body, storage};
+use crate::routes::attachments::{body, large, storage};
 use crate::routes::sealed::details;
 use crate::storage::Upload;
 
@@ -81,7 +80,7 @@ async fn store(
     owner: Uuid,
     request: Request,
 ) -> Result<Response, HttpError> {
-    let (storage, _) = storage(state)?;
+    let storage = storage(state)?;
     // Every 64 KiB grows by 16 bytes, plus a short header.
     let maximum = state.config.attachment_max_bytes;
     let limit = maximum + maximum / 4096 + 64;
@@ -145,7 +144,7 @@ fn answer(file: File, size: i64) -> Response {
 }
 
 async fn open(state: &AppState, owner: Uuid, id: Uuid, size: i64) -> Result<Response, HttpError> {
-    let (storage, _) = storage(state)?;
+    let storage = storage(state)?;
     let bytes = u64::try_from(size)
         .map_err(|error| DomainError::internal("api.sealed.file.size.invalid", error))?;
     Ok(answer(storage.read_file(owner, id, bytes).await?, size))

@@ -6,18 +6,18 @@ mod files;
 
 use std::collections::BTreeMap;
 
-use axum::Json;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::StatusCode;
 use axum::middleware::from_fn;
+use axum::{Extension, Json};
 use milestones_contracts::sealed::{
     EnvelopeDto, FindPersonRequest, IdDto, InviteToSpaceRequest, NamesRequest, PersonDto,
     SaveSealedRequest, SaveSpaceRequest, SavedSpaceDto, SealedChangeDto, SealedRecordDto, SpaceDto,
     SpaceInvitationDto, SpaceMemberDto, SpaceTargetDto, SpacesDto,
 };
 use milestones_contracts::{
-    DetailsResponse, EncryptionDto, ErrorResponse, ListResponse, MemberRoleRequest, SharedKindDto,
+    DetailsResponse, ErrorResponse, ListResponse, MemberRoleRequest, SharedKindDto,
 };
 use milestones_core::domains::sealed::{
     MAX_CHANGES, ObservedAccount, RecordKind, Sealed, SealedChange, SealedRecord, SpaceScope,
@@ -45,7 +45,6 @@ const UNKNOWN: &str = "Unknown";
 /// Requests of an ordinary size.
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
-        .routes(routes!(encryption))
         .routes(routes!(spaces))
         .routes(routes!(invitations))
         .routes(routes!(save_space, delete_space))
@@ -68,30 +67,6 @@ pub fn uploads() -> OpenApiRouter<AppState> {
         .merge(backup::router())
         .merge(files::router())
         .route_layer(from_fn(check_expected_owner))
-}
-
-/// Whether the account is encrypted, and whether it could be.
-#[utoipa::path(
-    get, path = "/api/v1/sealed", tag = "encryption", operation_id = "getEncryption",
-    security(("bearerAuth" = [])),
-    responses(
-        (status = 200, body = DetailsResponse<EncryptionDto>),
-        (status = 401, description = "Sign in required", body = ErrorResponse),
-        (status = 412, description = "Signed-in account changed", body = ErrorResponse)
-    )
-)]
-async fn encryption(
-    State(state): State<AppState>,
-    caller: Caller,
-) -> Result<Json<DetailsResponse<EncryptionDto>>, HttpError> {
-    Ok(details(EncryptionDto {
-        available: true,
-        encrypted: state
-            .encryption
-            .service
-            .is_encrypted(caller.user_id)
-            .await?,
-    }))
 }
 
 fn details<T>(data: T) -> Json<DetailsResponse<T>> {
@@ -178,13 +153,16 @@ fn change(input: SealedChangeDto) -> DomainResult<SealedChange> {
 async fn spaces(
     State(state): State<AppState>,
     caller: Caller,
+    hosted: Option<Extension<crate::hosted::HostedRead>>,
 ) -> Result<Json<DetailsResponse<SpacesDto>>, HttpError> {
     state.encryption.initialize_account(caller.user_id).await?;
     let service = &state.encryption.service;
-    let spaces = service.spaces(caller.user_id).await?;
+    let mut spaces = service.spaces(caller.user_id).await?;
+    if hosted.is_some() {
+        spaces.retain(|space| space.owner == caller.user_id);
+    }
     let members = service.members(&spaces).await?;
     let people = state
-        .planning
         .people
         .known(
             spaces
@@ -254,7 +232,6 @@ async fn invitations(
     service.require_encrypted(caller.user_id).await?;
     let invitations = service.invitations(caller.user_id).await?;
     let people = state
-        .planning
         .people
         .known(invitations.iter().map(|invitation| invitation.space.owner))
         .await?;
@@ -503,7 +480,6 @@ async fn find_person(
     service.require_encrypted(caller.user_id).await?;
     service.count_lookup(caller.user_id)?;
     let id = state
-        .planning
         .people
         .find(input.account.trim())
         .await?
@@ -543,7 +519,7 @@ async fn names(
         .service
         .visible_names(caller.user_id, &input.accounts)
         .await?;
-    let people = state.planning.people.known(visible).await?;
+    let people = state.people.known(visible).await?;
     let items: Vec<PersonDto> = people.keys().map(|id| person(&people, *id)).collect();
     Ok(Json(ListResponse {
         total: items.len() as u64,
