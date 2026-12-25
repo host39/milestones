@@ -275,6 +275,52 @@ async fn a_failed_key_request_does_not_replace_a_newer_shared_edit(pool: DbPool)
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn refused_sharing_writes_do_not_advance_the_devices_group_state(pool: DbPool) {
+    let (router, user, root) = sessions_with_storage(pool, None).await;
+    let lines = [&user, &root].map(|session| line(&router, session, false));
+    let [(owner, keys), (member, _)] = friends([&lines[0], &lines[1]], [&user, &root]).await;
+    let (project, tasks) = project(&owner, "Garden", "Before").await;
+    let members = format!("{PROJECTS}/{project}/members");
+
+    lines[0].sharing_write_error.set(Some(503));
+    ask(
+        &owner,
+        "POST",
+        &members,
+        "",
+        json!({"account":"root","role":"editor"}),
+    )
+    .await;
+    assert_eq!(lines[0].sharing_write_error.get(), None);
+    lines[0].sharing_write_error.set(Some(429));
+    assert!(owner.sync().await.is_err());
+    assert_eq!(lines[0].sharing_write_error.get(), None);
+
+    owner
+        .sync()
+        .await
+        .expect("reloads the last accepted group and retries the seats");
+    let seen = owner.seen().await.unwrap();
+    let reopened = Engine::open(lines[0].clone(), me(&user), keys, Some(seen))
+        .await
+        .unwrap();
+    assert_eq!(titles(&reopened, &tasks).await, ["Before"]);
+    member.sync().await.unwrap();
+    let pending = get(&member, "/api/v1/invitations").await;
+    let invite = pending["items"][0]["id"].as_str().unwrap();
+    ask(
+        &member,
+        "POST",
+        &format!("/api/v1/invitations/{invite}/accept"),
+        "",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(titles(&member, &tasks).await, ["Before"]);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn a_replaced_key_makes_no_records(pool: DbPool) {
     let (router, user, _) = sessions_with_storage(pool.clone(), None).await;
     let line = line(&router, &user, false);

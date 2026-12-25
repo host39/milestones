@@ -49,6 +49,7 @@ pub struct Line {
     is_answer_lost: bool,
     lie: Rc<RefCell<Option<Lie>>>,
     unavailable_once: Rc<RefCell<Option<String>>>,
+    sharing_write_error: Rc<Cell<Option<u16>>>,
     /// What the device keeps for its next start.
     copies: Rc<RefCell<Copies>>,
 }
@@ -56,6 +57,16 @@ pub struct Line {
 #[async_trait(?Send)]
 impl Server for Line {
     async fn send(&self, call: Call) -> Option<Reply> {
+        if call.method == "PUT"
+            && call.path.starts_with("/api/auth/sharing/groups/")
+            && let Some(status) = self.sharing_write_error.take()
+        {
+            return Some(Reply {
+                status,
+                headers: Vec::new(),
+                body: b"{\"code\":\"TEMPORARILY_UNAVAILABLE\"}".to_vec(),
+            });
+        }
         if let Some(left) = self.left.get() {
             if left == 0 {
                 if self.is_answer_lost {
@@ -121,6 +132,7 @@ pub fn line(router: &axum::Router, session: &Value, is_answer_lost: bool) -> Lin
         is_answer_lost,
         lie: Rc::default(),
         unavailable_once: Rc::default(),
+        sharing_write_error: Rc::default(),
         copies: Rc::default(),
     }
 }
