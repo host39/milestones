@@ -21,7 +21,7 @@
     "@rsauth/contracts": "github:atb00ker/rsauth#464cad149e5474587b33d5fb9c17f8f2bb41eddb&path:packages/contracts",
     "@serenity-kit/opaque": "1.1.0",
     "@tailwindcss/postcss": "^4.3.5",
-    "lucide-react": "^1.93.0",
+    "lucide-react": "^1.96.0",
     "oauth4webapi": "3.8.9",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
