@@ -111,6 +111,7 @@ async fn clients_connect_with_oauth(pool: DbPool) {
     let app = app_with_storage(pool, &auth, None, configuration);
     let root = register(&app, "root", Some(setup.expose())).await;
     let session = data(&root, "token");
+    let account = root["data"]["user"]["id"].as_str().unwrap();
     let cookie = format!("__Host-milestones={session}");
 
     // A client finds everything from the refusal of its first request.
@@ -156,8 +157,10 @@ async fn clients_connect_with_oauth(pool: DbPool) {
         assert!(consent.text.contains(text), "{text}");
     }
     assert!(!consent.text.contains("<b>"));
+    let account_input = format!("name=\"account\" value=\"{account}\"");
+    assert!(consent.text.contains(&account_input));
 
-    // Only a known redirect may receive an answer, errors included.
+    // Unsupported or malformed requests always stay on Milestones.
     for (name, value) in [
         ("client_id", "mmc1.unknown"),
         ("redirect_uri", "https://other.example/callback"),
@@ -166,22 +169,43 @@ async fn clients_connect_with_oauth(pool: DbPool) {
         assert_eq!(stopped.status, StatusCode::BAD_REQUEST);
         assert!(!stopped.headers.contains_key(LOCATION));
     }
-    for (name, value, error) in [
-        ("response_type", "token", "unsupported_response_type"),
-        ("code_challenge_method", "plain", "invalid_request"),
-        ("resource", "https://other.example/mcp", "invalid_target"),
+    let form = with(&asked, "account", account);
+    let allowed = with(&with(&form, "decision", "allow"), "write", "yes");
+    for (name, value) in [
+        ("response_type", "token"),
+        ("code_challenge_method", "plain"),
+        (
+            "code_challenge",
+            "___________________________________________",
+        ),
+        ("resource", "https://other.example/mcp"),
     ] {
-        let stopped = ask(&app, &cookie, &with(&asked, name, value)).await;
-        assert_eq!(stopped.answer("error").as_deref(), Some(error));
+        let render = ask(&app, "other=1", &with(&asked, name, value)).await;
+        let submit = decide(&app, &cookie, SITE, &with(&allowed, name, value)).await;
+        for stopped in [render, submit] {
+            assert_eq!(stopped.status, StatusCode::BAD_REQUEST);
+            assert!(!stopped.headers.contains_key(LOCATION));
+            assert!(stopped.text.contains(CALLBACK));
+            assert!(!stopped.text.contains(&format!("href=\"{CALLBACK}\"")));
+        }
     }
 
-    let allowed = with(&with(&asked, "decision", "allow"), "write", "yes");
     let forged = decide(&app, &cookie, "https://client.example", &allowed).await;
     assert_eq!(forged.status, StatusCode::FORBIDDEN);
     let denied = decide(&app, &cookie, SITE, &with(&allowed, "decision", "deny")).await;
     assert_eq!(denied.answer("error").as_deref(), Some("access_denied"));
     let signed_out = decide(&app, "other=1", SITE, &allowed).await;
     assert_eq!(signed_out.status, StatusCode::UNAUTHORIZED);
+    let other = register(&app, "another", None).await;
+    let other_session = data(&other, "token");
+    let other_cookie = format!("__Host-milestones={other_session}");
+    let switched = decide(&app, &other_cookie, SITE, &allowed).await;
+    assert_eq!(switched.status, StatusCode::PRECONDITION_FAILED);
+    assert!(!switched.headers.contains_key(LOCATION));
+    assert!(switched.text.contains("The signed-in account changed"));
+    assert_eq!(token_count(&app, other_session).await, 0);
+    let other_settings = read(&app, "/api/v1/mcp/settings", Some(other_session)).await;
+    assert_eq!(other_settings.body["data"]["enabled"], false);
     assert_eq!(token_count(&app, session).await, 0);
     let settings = read(&app, "/api/v1/mcp/settings", Some(session)).await;
     assert_eq!(settings.body["data"]["enabled"], false);
@@ -206,7 +230,7 @@ async fn clients_connect_with_oauth(pool: DbPool) {
     assert_eq!(token_count(&app, session).await, 0);
 
     // The person decides on write access, whatever the client asked for.
-    let read_only = with(&asked, "decision", "allow");
+    let read_only = with(&form, "decision", "allow");
     for (form, scope, writes) in [(&allowed, "read write", true), (&read_only, "read", false)] {
         let approved = decide(&app, &cookie, SITE, form).await;
         assert_eq!(approved.answer("state").as_deref(), Some("a&b"));
