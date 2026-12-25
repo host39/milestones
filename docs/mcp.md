@@ -20,6 +20,9 @@ Use this for clients that support OAuth, such as hosted connectors. Milestones m
 claude mcp add --transport http milestones https://<milestones-host>/mcp
 ```
 
+- In Claude, choose **Add custom connector**, enter the full URL, and choose **OAuth** with **Automatic registration (DCR)**. [Claude connector guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp).
+- In ChatGPT on the web, use **Add custom MCP server** in **Plugins**, enter the full URL, and choose **OAuth** with dynamic client registration. Your workspace needs permission to add custom MCP servers. [ChatGPT custom MCP server guide](https://developers.openai.com/api/docs/guides/custom-mcp-server).
+
 The connection is a personal access token named after the client with `(MCP)` at the end. It lasts 30 days, or less if the server limits tokens to a shorter time, and then the client asks you to sign in again.
 
 ### Use a Personal Access Token
@@ -37,6 +40,8 @@ Use this for clients that accept a custom header.
 ```sh
 claude mcp add --transport http milestones https://<milestones-host>/mcp --header "Authorization: Bearer <personal-access-token>"
 ```
+
+For a self-hosted Open WebUI instance, open the admin **Settings**, select **Integrations**, then add an MCP connector under **Tools**. Enter the full URL, select **Bearer**, and enter only the token in the key field. Anyone allowed to use that connector makes requests with its stored token and Milestones grant. [Open WebUI MCP guide](https://docs.openwebui.com/features/tools/mcp).
 
 ## AI Clients on Your Computer
 
