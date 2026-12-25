@@ -4,7 +4,7 @@
 mod restore;
 
 use std::fs::File;
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -88,7 +88,10 @@ impl Exporter {
     }
 
     async fn build(&self, attempt: &BackupAttempt) -> Result<i64, BoxError> {
-        let snapshot = self.repository.snapshot(attempt).await?;
+        // The scratch file has already been unlinked. Either a completed read
+        // or a cancelled export closes its last handle.
+        let (output, input) = self.scratch().await?;
+        let snapshot = self.repository.snapshot(attempt, output).await?;
         let projects = attempt
             .project_ids
             .as_ref()
@@ -98,7 +101,7 @@ impl Exporter {
         let mut remaining = MAX_BYTES;
         // File content is immutable. An open handle survives unlink. A deletion
         // between the snapshot and open fails this attempt and retries afresh.
-        for row in &snapshot.data["attachments"] {
+        for row in &snapshot.attachments {
             let item: Value = serde_json::from_str(row)?;
             let size = item["size"].as_u64().ok_or("invalid size")?;
             remaining = remaining.checked_sub(size).ok_or(BackupFailure::Archive)?;
@@ -121,6 +124,7 @@ impl Exporter {
             let size = archive(
                 file,
                 snapshot,
+                input,
                 projects,
                 include_attachments,
                 files,
@@ -133,6 +137,7 @@ impl Exporter {
             merge::plan(input, owner, |_, _| Ok(None)).map_err(|error| -> BoxError {
                 match error {
                     PreviewError::Storage => io::Error::other("backup.restore-read.failed").into(),
+                    PreviewError::Limit => BackupFailure::Metadata.into(),
                     _ => BackupFailure::Restore.into(),
                 }
             })?;
@@ -211,24 +216,26 @@ impl Write for ArchiveFile<'_> {
 fn archive(
     file: File,
     mut snapshot: Snapshot,
+    input: File,
     projects: Option<Vec<String>>,
     include_attachments: bool,
     files: Vec<File>,
     cancel: &oneshot::Sender<()>,
 ) -> Result<i64, BoxError> {
-    let rows = snapshot
-        .data
-        .remove("attachments")
-        .ok_or("missing attachments")?;
+    let rows = std::mem::take(&mut snapshot.attachments);
     if rows.len() != files.len() {
         return Err("inconsistent backup attachments".into());
     }
     let mut writer = Writer::new(BufWriter::new(ArchiveFile { file, cancel }));
-    for (row, file) in rows.iter().zip(files) {
-        writer.attach(row, file)?;
+    for (row, file) in rows.into_iter().zip(files) {
+        writer.attach(&row, file)?;
     }
     let file = writer
-        .finish(snapshot.data, projects, include_attachments)?
+        .finish_rows(
+            snapshot.rows(BufReader::new(input)),
+            projects,
+            include_attachments,
+        )?
         .into_inner()
         .map_err(|err| err.into_error())?
         .file;

@@ -1,14 +1,11 @@
 use std::io::{Read, Seek, SeekFrom};
 
-use milestones_core::MAX_BACKUP_ATTACHMENTS;
+use milestones_core::{MAX_BACKUP_ATTACHMENTS, MAX_BACKUP_DATA_BYTES};
 use sha2::{Digest, Sha256};
 use zip::{CompressionMethod, ZipArchive};
 
 use crate::{MAX_BYTES, PreviewError as Error};
 
-// The writer caps compact rows at 16 MiB. Allow indentation, timestamps
-// converted from micros and attachment paths and digests in the pretty file.
-const DATA_LIMIT: u64 = 64 * 1024 * 1024;
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
 
 pub(super) struct Archive<R>(ZipArchive<R>);
@@ -111,7 +108,7 @@ impl<R: Read + Seek> Archive<R> {
     }
 
     pub(super) fn data(&mut self, size: u64, digest: &str) -> Result<Vec<u8>, Error> {
-        if size > DATA_LIMIT {
+        if size > MAX_BACKUP_DATA_BYTES as u64 {
             return Err(Error::Limit);
         }
         let mut bytes = Vec::new();

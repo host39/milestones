@@ -1,10 +1,9 @@
 use std::collections::BTreeMap;
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, BufWriter, Read, Seek, Write};
 
 use jiff::Timestamp;
 use milestones_core::BoxError;
 use milestones_core::domains::sealed::RecordKind;
-use serde::ser::{Error, Serialize, SerializeSeq, Serializer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -18,28 +17,60 @@ use crate::{Omission, attachment_path};
 /// left out.
 pub type Collections = BTreeMap<&'static str, Vec<String>>;
 
-// Materialize only one record at a time when pretty-printing the compact rows.
-struct Rows<'a>(&'a [String]);
-
-impl Serialize for Rows<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
-        for row in self.0 {
-            let mut item: Value = serde_json::from_str(row).map_err(S::Error::custom)?;
-            for key in ["createdAt", "updatedAt", "deletedAt", "occurredAt"] {
-                if let Some(time) = item.get_mut(key) {
-                    let micros = time
-                        .as_i64()
-                        .ok_or_else(|| S::Error::custom("invalid timestamp"))?;
-                    let timestamp =
-                        Timestamp::from_microsecond(micros).map_err(S::Error::custom)?;
-                    *time = Value::String(timestamp.to_string());
-                }
-            }
-            seq.serialize_element(&item)?;
+fn item(row: &str) -> Result<Value, BoxError> {
+    let mut item: Value = serde_json::from_str(row)?;
+    for key in ["createdAt", "updatedAt", "deletedAt", "occurredAt"] {
+        if let Some(time) = item.get_mut(key) {
+            let micros = time.as_i64().ok_or("invalid timestamp")?;
+            *time = Value::String(Timestamp::from_microsecond(micros)?.to_string());
         }
-        seq.end()
     }
+    Ok(item)
+}
+
+// Keep one record per line. Indenting every property in a long activity history
+// can by itself take the file over the import limit.
+fn write_data(
+    mut out: impl Write,
+    rows: impl Iterator<Item = Result<(&'static str, String), BoxError>>,
+) -> Result<BTreeMap<&'static str, usize>, BoxError> {
+    let mut counts: BTreeMap<_, _> = COLLECTIONS.iter().map(|&(name, _)| (name, 0)).collect();
+    let mut previous = None;
+    out.write_all(b"{")?;
+    for row in rows {
+        let (name, row) = row?;
+        let count = counts.get_mut(name).ok_or("unknown collection")?;
+        if previous != Some(name) {
+            if *count != 0 {
+                return Err("repeated collection".into());
+            }
+            if previous.is_some() {
+                out.write_all(b"\n  ],")?;
+            }
+            write!(out, "\n  \"{name}\": [\n    ")?;
+            previous = Some(name);
+        } else {
+            out.write_all(b",\n    ")?;
+        }
+        serde_json::to_writer(&mut out, &item(&row)?)?;
+        *count += 1;
+    }
+    if previous.is_some() {
+        out.write_all(b"\n  ]")?;
+    }
+    let mut started = previous.is_some();
+    for (name, count) in &counts {
+        if *count == 0 {
+            if started {
+                out.write_all(b",")?;
+            }
+            write!(out, "\n  \"{name}\": []")?;
+            started = true;
+        }
+    }
+    out.write_all(b"\n}")?;
+    out.flush()?;
+    Ok(counts)
 }
 
 struct DigestWriter<W> {
@@ -128,27 +159,40 @@ impl<W: Write + Seek> Writer<W> {
     /// Adds the rows of the other collections and returns the output. `projects` is the selection,
     /// or `None` for the whole account.
     pub fn finish(
-        mut self,
+        self,
         mut data: Collections,
+        projects: Option<Vec<String>>,
+        include_attachments: bool,
+    ) -> Result<W, BoxError> {
+        data.remove("attachments");
+        let rows = data
+            .into_iter()
+            .flat_map(|(name, rows)| rows.into_iter().map(move |row| Ok((name, row))));
+        self.finish_rows(rows, projects, include_attachments)
+    }
+
+    /// Like `finish` for a staged snapshot. Rows of a collection must be consecutive.
+    /// Attachment metadata always comes from `attach`.
+    pub fn finish_rows(
+        mut self,
+        rows: impl Iterator<Item = Result<(&'static str, String), BoxError>>,
         projects: Option<Vec<String>>,
         include_attachments: bool,
     ) -> Result<W, BoxError> {
         if !include_attachments && !self.rows.is_empty() {
             return Err("inconsistent backup attachments".into());
         }
-        for (name, _) in COLLECTIONS {
-            data.entry(name).or_default();
-        }
-        data.insert("attachments", self.rows);
-        let counts: BTreeMap<_, _> = data.iter().map(|(name, rows)| (name, rows.len())).collect();
-        let rows: BTreeMap<_, _> = data.iter().map(|(name, rows)| (name, Rows(rows))).collect();
+        let attachments = self.rows.into_iter().map(|row| Ok(("attachments", row)));
         self.zip.start_file("data.json", stored())?;
         let mut writer = DigestWriter {
             inner: &mut self.zip,
             size: 0,
             hash: Sha256::new(),
         };
-        serde_json::to_writer_pretty(&mut writer, &rows)?;
+        let counts = write_data(
+            BufWriter::with_capacity(64 * 1024, &mut writer),
+            rows.chain(attachments),
+        )?;
         let mut manifest = json!({
             "format":"milestones-backup", "version":1, "app":env!("CARGO_PKG_VERSION"),
             "createdAt":Timestamp::now().to_string(), "projects":projects, "counts":counts,
@@ -184,6 +228,43 @@ mod tests {
             Some(vec![format!("2 missing (project), first ID {first}")])
         );
         Ok(())
+    }
+
+    #[test]
+    fn staged_rows_keep_a_line_per_record_and_escape_user_text() -> Result<(), BoxError> {
+        let title = "Garden \"notes\"\n菜園";
+        let row = json!({"title":title,"createdAt":0}).to_string();
+        let rows = [Ok(("goals", row.clone())), Ok(("goals", row))];
+        let mut bytes = Vec::new();
+        let counts = write_data(&mut bytes, rows.into_iter())?;
+        assert_eq!(counts["goals"], 2);
+        assert_eq!(counts["attachments"], 0);
+        let text = String::from_utf8(bytes)?;
+        assert!(text.starts_with("{\n  \"goals\": [\n"));
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.starts_with("    {"))
+                .count(),
+            2
+        );
+        let data: Value = serde_json::from_str(&text)?;
+        assert_eq!(data["goals"][0]["title"], title);
+        assert_eq!(data["goals"][1]["createdAt"], "1970-01-01T00:00:00Z");
+        Ok(())
+    }
+
+    #[test]
+    fn incomplete_or_out_of_order_staging_fails_the_export() {
+        let row = |name| Ok((name, "{}".to_owned()));
+        for rows in [
+            vec![row("goals"), Err("scratch read failed".into())],
+            vec![row("goals"), row("tasks"), row("goals")],
+            vec![row("unknown")],
+        ] {
+            let result =
+                Writer::new(Cursor::new(Vec::new())).finish_rows(rows.into_iter(), None, true);
+            assert!(result.is_err());
+        }
     }
 
     #[test]

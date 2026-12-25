@@ -185,7 +185,9 @@ The server refuses to start when Taskies writes are enabled without links, or wh
 
 Use **Download Backup** from Settings to export the signed-in account or selected projects. You can include attachments and protect the download with a password. A password-protected export uses the `.zip.age` extension. Keep its password so it can be opened during import.
 
-An account export can contain up to 100,000 planning and history rows and 256 attachments. The server limits stored planning metadata to 16 MiB per export and caps the archive at 1 GiB. The import reader accepts up to 64 MiB of uncompressed planning rows to allow for formatting and timestamp serialization. An encrypted account’s device caps its archive at 512 MiB. If an export exceeds the file limit, omit attachments or select fewer projects. Keep installation backups for accounts that exceed the limits of an account export.
+An account export can contain up to 100,000 planning and history rows and 256 attachments. The archive can contain up to 64 MiB of uncompressed `data.json` and 1 MiB of `manifest.json`. The server caps the ZIP at 1 GiB. An encrypted account’s device caps its archive at 512 MiB. If an export exceeds the file limit, omit attachments or select fewer projects. Keep installation backups for accounts that exceed the limits of an account export.
+
+The server stages up to 64 MiB of planning rows per active export in a private temporary file on the attachment volume. Allow this much free space in addition to the ZIP. A single stored row plus the attachment list must fit in 16 MiB. Formatting and timestamp conversion count toward the final `data.json` limit.
 
 Planning edits allow up to 64 KiB of UTF-8 per description, README, icon or label name. The planning API also limits the whole JSON request to 64 KiB. Backup restores preserve longer existing values within the archive limits. You can shorten these values or edit other fields without losing them.
 
