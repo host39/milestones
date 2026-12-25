@@ -194,11 +194,19 @@ test("bad shared projects, blank comments and invalid change IDs affect only the
     total: 2,
     omitted: 1,
   });
-  const actions = Response.json({ items: [{ ...change, recordId: "invalid" }, change], total: 2 });
+  const items = [
+    { ...change, id: "invalid" },
+    { ...change, outcome: "unknown" },
+    { ...change, occurredAt: null },
+    { ...change, canUndo: "yes" },
+    { ...change, undoneAt: "invalid" },
+    change,
+  ];
+  const actions = Response.json({ items, total: items.length });
   expect(await readPage(actions, mcpActionSchema)).toEqual({
     items: [change],
-    total: 2,
-    omitted: 1,
+    total: items.length,
+    omitted: 5,
   });
   complete();
 });

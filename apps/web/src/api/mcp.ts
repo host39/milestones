@@ -13,6 +13,10 @@ const path = "/v1/mcp/settings";
 const connections = "/v1/mcp/connections";
 const settingsDetails = detailsResponseSchema(mcpSettingsSchema);
 const undone = detailsResponseSchema(mcpUndoSchema);
+// A failed call can leave an unusable target. Undo uses the action's own ID.
+const historyAction = mcpActionSchema.extend({
+  recordId: mcpActionSchema.shape.recordId.catch(null),
+});
 
 export async function readMcpSettings(owner: string, signal: AbortSignal) {
   return (await decode(await planningResponse(path, { owner, signal }), settingsDetails)).data;
@@ -35,7 +39,7 @@ export async function listMcpActions(
 ) {
   const query = new URLSearchParams({ limit: String(page.limit), offset: String(page.offset) });
   const response = await planningResponse(`/v1/mcp/actions?${query}`, { owner, signal });
-  return readPage(response, mcpActionSchema);
+  return readPage(response, historyAction);
 }
 
 /** Takes back what an AI app changed. The server refuses it when the record changed since. */
