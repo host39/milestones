@@ -256,9 +256,14 @@ function valuePath(task: TaskDto, field: FieldDto) {
 export async function getFieldValue(task: TaskDto, field: FieldDto, signal: AbortSignal) {
   const response = await planningResponse(valuePath(task, field), { signal });
   const { data } = await decode(response, valueDetails);
-  if (response.headers.get("ETag") !== taskETag(task) || (data && data.type !== field.type))
+  const earlierText =
+    field.type === "singleSelect" && data?.type === "text" ? data.value : undefined;
+  if (
+    response.headers.get("ETag") !== taskETag(task) ||
+    (data && data.type !== field.type && earlierText === undefined)
+  )
     throw new PlanningDataError();
-  return data;
+  return { current: data, earlierText };
 }
 
 export async function setFieldValue(
