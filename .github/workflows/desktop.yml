@@ -8,7 +8,7 @@ name: Desktop apps
 on:
   pull_request:
     paths: &paths
-      - "apps/dap/**"
+      - "apps/dca/**"
       - "apps/dmg/**"
       - "apps/exe/**"
       - "packages/native/**"
@@ -129,7 +129,7 @@ jobs:
         run: make native-check
 
       - name: Build the .deb and the AppImage
-        run: pnpm --filter @milestones/dap tauri build
+        run: pnpm --filter @milestones/dca tauri build
 
       - name: Install and launch both packages
         run: |
@@ -177,16 +177,16 @@ jobs:
       - &clippy
         name: Run Clippy and the tests
         run: |
-          cargo clippy --locked --manifest-path packages/native/Cargo.toml -p milestones-native -p milestones-dap --all-targets -- -D warnings
-          cargo test --locked --manifest-path packages/native/Cargo.toml -p milestones-native -p milestones-dap
+          cargo clippy --locked --manifest-path packages/native/Cargo.toml -p milestones-native -p milestones-dca --all-targets -- -D warnings
+          cargo test --locked --manifest-path packages/native/Cargo.toml -p milestones-native -p milestones-dca
 
       - name: Build the installer, and an older one to upgrade from
         run: |
           bundle=packages/native/target/release/bundle/nsis
-          pnpm --filter @milestones/dap tauri build --config ../exe/tauri.conf.json --config '{"version":"0.0.1"}'
+          pnpm --filter @milestones/dca tauri build --config ../exe/tauri.conf.json --config '{"version":"0.0.1"}'
           mkdir -p target/older
           mv "$bundle"/*.exe target/older/
-          pnpm --filter @milestones/dap tauri build --config ../exe/tauri.conf.json
+          pnpm --filter @milestones/dca tauri build --config ../exe/tauri.conf.json
 
       - &server
         name: Build the server
@@ -265,7 +265,7 @@ jobs:
       - name: Build the disk image, and an older one to upgrade from
         run: |
           bundle=packages/native/target/release/bundle/dmg
-          build() { pnpm --filter @milestones/dap tauri build --config ../dmg/tauri.conf.json "$@"; }
+          build() { pnpm --filter @milestones/dca tauri build --config ../dmg/tauri.conf.json "$@"; }
           build --config '{"version":"0.0.1"}'
           mkdir -p target/older
           mv "$bundle"/*.dmg target/older/

@@ -2640,7 +2640,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "milestones-dap"
+name = "milestones-dca"
 version = "0.0.0"
 dependencies = [
  "milestones-native",

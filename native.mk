@@ -1,4 +1,4 @@
-# The Tauri apps (`apps/dap`, `apps/apk`) and `packages/native` are their own
+# The Tauri apps (`apps/dca`, `apps/apk`) and `packages/native` are their own
 # Cargo workspace (`packages/native/README.md`): the root targets never build them, since they need
 # WebKitGTK or the Android NDK. `scripts/create-project.mjs --no-native` removes this file.
 
@@ -6,21 +6,21 @@
 
 JAVAC ?= javac
 NATIVE := packages/native
-NATIVE_CHECK_PACKAGES := -p milestones-native -p milestones-dap -p milestones-apk
+NATIVE_CHECK_PACKAGES := -p milestones-native -p milestones-dca -p milestones-apk
 
 desktop: wasm
 	pnpm --filter @milestones/web build
-	pnpm --filter @milestones/dap tauri build
+	pnpm --filter @milestones/dca tauri build
 
 # On a Mac, for the processor it has.
 dmg: wasm
 	pnpm --filter @milestones/web build
-	pnpm --filter @milestones/dap tauri build --config ../dmg/tauri.conf.json
+	pnpm --filter @milestones/dca tauri build --config ../dmg/tauri.conf.json
 
 # On Windows, in Git Bash.
 exe: wasm
 	pnpm --filter @milestones/web build
-	pnpm --filter @milestones/dap tauri build --config ../exe/tauri.conf.json
+	pnpm --filter @milestones/dca tauri build --config ../exe/tauri.conf.json
 
 # `tauri android init` writes the Android Studio project to `apps/apk/gen/android` the first time;
 # apps/apk/stage.mjs adds the reader to its Java source set before each Tauri build.
@@ -47,4 +47,4 @@ dev-desktop: wasm
 	$(MAKE) --no-print-directory -j 2 dev-web desktop-window
 
 desktop-window:
-	pnpm --filter @milestones/dap tauri dev
+	pnpm --filter @milestones/dca tauri dev

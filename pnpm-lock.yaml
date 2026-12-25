@@ -57,7 +57,7 @@ importers:
         specifier: ^2.13.1
         version: 2.13.1
 
-  apps/dap:
+  apps/dca:
     devDependencies:
       '@tauri-apps/cli':
         specifier: ^2.13.1
