@@ -258,6 +258,9 @@ pub trait SealedRepository: Send + Sync {
     /// Everyone with a membership of these spaces, oldest first.
     async fn members(&self, spaces: &[Uuid]) -> DomainResult<Vec<SpaceMember>>;
 
+    /// Accounts with access to at least one of the caller's spaces.
+    async fn visible_names(&self, caller: Uuid, accounts: &[Uuid]) -> DomainResult<Vec<Uuid>>;
+
     async fn invitations(&self, account: Uuid) -> DomainResult<Vec<SpaceInvitation>>;
 
     /// In order of `seq`, after `after`.
@@ -320,6 +323,11 @@ impl SealedService {
             repository,
             lookups: InviteLimit::default(),
         }
+    }
+
+    pub async fn visible_names(&self, caller: Uuid, accounts: &[Uuid]) -> DomainResult<Vec<Uuid>> {
+        self.require_encrypted(caller).await?;
+        self.repository.visible_names(caller, accounts).await
     }
 
     pub async fn is_encrypted(&self, account: Uuid) -> DomainResult<bool> {

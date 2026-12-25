@@ -436,14 +436,13 @@ async fn find_person(
     Ok(details(IdDto { id }))
 }
 
-/// The names of accounts whose IDs the caller found in records it decrypted. The server cannot
-/// check that, but whoever has such an ID shared something with that account.
+/// Names for the caller and people who have access to one of the same spaces.
 #[utoipa::path(
     post, path = "/api/v1/sealed/names", tag = "encryption", operation_id = "listNames",
     security(("bearerAuth" = [])),
     request_body = NamesRequest,
     responses(
-        (status = 200, description = "Without the accounts that are gone", body = ListResponse<PersonDto>),
+        (status = 200, description = "Visible account names", body = ListResponse<PersonDto>),
         (status = 400, description = "Too many accounts", body = ErrorResponse),
         (status = 401, description = "Sign in required", body = ErrorResponse),
         (status = 409, description = "ACCOUNT_NOT_ENCRYPTED", body = ErrorResponse),
@@ -455,13 +454,16 @@ async fn names(
     caller: Caller,
     JsonBody(input): JsonBody<NamesRequest>,
 ) -> Result<Json<ListResponse<PersonDto>>, HttpError> {
-    let service = &state.encryption.service;
-    service.require_encrypted(caller.user_id).await?;
     if input.accounts.len() > MAX_CHANGES {
         let error = DomainError::validation(format!("Send at most {MAX_CHANGES} accounts."));
         return Err(error.with_field("accounts").into());
     }
-    let people = state.planning.people.known(input.accounts).await?;
+    let visible = state
+        .encryption
+        .service
+        .visible_names(caller.user_id, &input.accounts)
+        .await?;
+    let people = state.planning.people.known(visible).await?;
     let items: Vec<PersonDto> = people.keys().map(|id| person(&people, *id)).collect();
     Ok(Json(ListResponse {
         total: items.len() as u64,

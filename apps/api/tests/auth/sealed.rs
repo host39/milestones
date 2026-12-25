@@ -1018,6 +1018,21 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     done(&owner.client.write("POST", &members, None, body).await);
     let group = owner.seat(Some(&group), &space, &[&member]).await;
 
+    let names = format!("{SEALED}/names");
+    let accounts = json!({"accounts":[owner.account, member.account, outsider.account]});
+    let pending_names = member
+        .client
+        .write("POST", &names, None, accounts.clone())
+        .await;
+    assert_eq!(
+        pending_names.status,
+        StatusCode::OK,
+        "{}",
+        pending_names.body
+    );
+    assert_eq!(pending_names.body["total"], 1);
+    assert_eq!(pending_names.body["items"][0]["id"], member.account);
+
     // Until the invitation is accepted, only the title is there.
     let open_invitation = member.spaces().await["invitations"][0].clone();
     assert_eq!(open_invitation["owner"]["name"], "gardener");
@@ -1050,6 +1065,16 @@ async fn people_share_a_project_under_a_key_of_its_own(pool: DbPool) {
     let space_of_member = shared(&member.spaces().await["spaces"]);
     assert_eq!(space_of_member["role"], "viewer");
     assert_eq!(space_of_member["members"][0]["person"]["username"], "root");
+    let joined_names = member.client.write("POST", &names, None, accounts).await;
+    assert_eq!(joined_names.status, StatusCode::OK, "{}", joined_names.body);
+    assert_eq!(joined_names.body["total"], 2);
+    assert!(
+        joined_names.body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|person| person["id"] == owner.account)
+    );
 
     // A viewer reads, an editor also changes work, and only the owner the rest.
     let work = Uuid::now_v7().to_string();
