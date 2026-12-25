@@ -1,6 +1,8 @@
 use jiff::Timestamp;
-use milestones_core::{FieldType, Goal, Presentation, Record};
-use milestones_device::rows::{Concerned, Event, name};
+use milestones_core::{
+    Attachment, AttachmentFields, AttachmentTarget, Edit, FieldType, Goal, Presentation, Record,
+};
+use milestones_device::rows::{AttachmentRow, Concerned, Event, name};
 use serde_json::json;
 
 use super::*;
@@ -72,4 +74,43 @@ fn records_follow_the_rules_of_the_domain() {
         let error = write(id(OWNER), &[record]).expect_err("refused");
         assert_eq!(error.code(), "VALIDATION_ERROR");
     }
+}
+
+#[test]
+fn conversion_requires_a_live_goal_for_a_retained_attachment() {
+    let record = Record::new(id(OTHER), None, Timestamp::UNIX_EPOCH).expect("file record");
+    let item = Attachment::restore_stored(
+        record,
+        AttachmentTarget::Goal(id(RECORD)),
+        AttachmentFields {
+            file_name: "Notes.txt".into(),
+            media_type: "text/plain".into(),
+            byte_size: 5,
+        },
+        Uuid::now_v7(),
+    )
+    .expect("attachment");
+    let attachment = PlainRecord {
+        kind: RecordKind::Attachment,
+        id: record.id(),
+        content: json!(AttachmentRow { item, key: None }),
+    };
+    let live = goal("Grow");
+    let mut deleted: Goal = serde_json::from_value(live.content.clone()).expect("goal");
+    deleted
+        .delete(Edit {
+            owner: id(OTHER),
+            actor: id(OTHER),
+            id: id(RECORD),
+            expected_revision: 1,
+            at: Timestamp::from_second(1).expect("deletion time"),
+        })
+        .expect("delete goal");
+    let mut records = [attachment, live];
+    let tables = write(id(OWNER), &records).expect("convert a file with a live goal");
+    assert_eq!(tables["attachments"].len(), 1);
+
+    records[1].content = json!(deleted);
+    let error = write(id(OWNER), &records).expect_err("preserve the retained file");
+    assert_eq!(error.code(), "ATTACHMENTS_ORPHANED");
 }

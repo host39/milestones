@@ -1,7 +1,7 @@
 //! From records to the rows of the planning tables. A device sent these records, so everything
 //! passes the constructors of the domain again and belongs to `owner`, whatever it says.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -32,6 +32,8 @@ struct Target<'a> {
     parents: &'a HashMap<Uuid, WorkParent>,
     /// The project of each field, view and label.
     kinds: &'a HashMap<Uuid, &'static str>,
+    live_goals: HashSet<Uuid>,
+    attachment_goals: HashSet<Uuid>,
 }
 
 fn unusable(error: impl std::fmt::Display) -> DomainError {
@@ -71,6 +73,8 @@ pub(crate) fn write(owner: Uuid, records: &[PlainRecord]) -> DomainResult<Tables
         tables: Tables::new(),
         parents: &parents,
         kinds: &kinds,
+        live_goals: HashSet::new(),
+        attachment_goals: HashSet::new(),
     };
     // The database looks these up even when there are none.
     for table in [
@@ -112,6 +116,12 @@ pub(crate) fn write(owner: Uuid, records: &[PlainRecord]) -> DomainResult<Tables
     }
     if !links.is_empty() {
         return Err(unusable("An app link has no task."));
+    }
+    if !target.attachment_goals.is_subset(&target.live_goals) {
+        return Err(DomainError::business_rule(
+            "Some files belong to missing or deleted goals. Keep encryption on until you recover those files.",
+            "ATTACHMENTS_ORPHANED",
+        ));
     }
     Ok(target.tables)
 }
@@ -167,6 +177,9 @@ impl Target<'_> {
 
     fn goal(&mut self, goal: &Goal) -> DomainResult<()> {
         let record = self.record(goal.record(), "goal")?;
+        if !record.is_deleted() {
+            self.live_goals.insert(record.id());
+        }
         let goal = Goal::restore(
             record,
             goal.title(),
@@ -565,7 +578,10 @@ impl Target<'_> {
             item.file_id(),
         )?;
         let (goal, work) = match item.target() {
-            AttachmentTarget::Goal(id) => (Some(id), None),
+            AttachmentTarget::Goal(id) => {
+                self.attachment_goals.insert(id);
+                (Some(id), None)
+            }
             AttachmentTarget::Task(id) | AttachmentTarget::Subtask(id) => (None, Some(id)),
         };
         let project = work
