@@ -23,8 +23,8 @@ pub(super) struct FieldIndex {
     subtasks: HashMap<Uuid, (Uuid, Uuid)>,
     links: Option<(Uuid, AppLinks)>,
     values: HashSet<(Uuid, Uuid)>,
-    options: HashMap<Uuid, Uuid>,
-    iterations: HashMap<Uuid, Uuid>,
+    options: HashSet<(Uuid, Uuid)>,
+    iterations: HashSet<(Uuid, Uuid)>,
     display_views: HashMap<Uuid, Uuid>,
     visible: HashMap<Uuid, HashSet<Uuid>>,
     boards: HashMap<Uuid, (Uuid, Option<Uuid>)>,
@@ -242,14 +242,13 @@ impl FieldIndex {
         if id(row["projectId"].as_str()?)? != project || !lane.supports(selected.is_some()) {
             return None;
         }
-        let field = match lane {
-            WipLane::SingleSelect(option) => Some(*self.options.get(&option)?),
-            WipLane::Iteration(cycle) => Some(*self.iterations.get(&cycle)?),
-            _ => selected,
+        let valid_lane = match lane {
+            WipLane::SingleSelect(option) => self.options.contains(&(selected?, option)),
+            WipLane::Iteration(cycle) => self.iterations.contains(&(selected?, cycle)),
+            _ => true,
         };
         let limits = self.limits.entry(view).or_default();
-        (field == selected && limits.len() < MAX_WIP_COLUMNS && limits.insert(lane.key()))
-            .then_some(())
+        (valid_lane && limits.len() < MAX_WIP_COLUMNS && limits.insert(lane.key())).then_some(())
     }
 
     fn task(&mut self, row: &Row) -> Option<()> {
@@ -321,8 +320,9 @@ impl FieldIndex {
         {
             return None;
         }
-        self.options.insert(id(row["id"].as_str()?)?, field);
-        Some(())
+        self.options
+            .insert((field, id(row["id"].as_str()?)?))
+            .then_some(())
     }
 
     fn iteration(&mut self, row: &Row, project: Uuid, field: Uuid) -> Option<()> {
@@ -333,11 +333,10 @@ impl FieldIndex {
             Some(previous) if group == previous.group => Some(&previous.item),
             _ => None,
         };
-        if !item.follows(previous) {
+        if !item.follows(previous) || !self.iterations.insert((field, item.id)) {
             return None;
         }
         self.missing_calendar.remove(&field);
-        self.iterations.insert(item.id, field);
         self.calendar = Some(Calendar { group, item });
         Some(())
     }
@@ -348,8 +347,8 @@ impl FieldIndex {
             return None;
         }
         match parse_value(row, expected)? {
-            FieldValue::SingleSelect(id) => (self.options.get(&id) == Some(&field)).then_some(()),
-            FieldValue::Iteration(id) => (self.iterations.get(&id) == Some(&field)).then_some(()),
+            FieldValue::SingleSelect(id) => self.options.contains(&(field, id)).then_some(()),
+            FieldValue::Iteration(id) => self.iterations.contains(&(field, id)).then_some(()),
             _ => Some(()),
         }
     }

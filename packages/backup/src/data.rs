@@ -343,7 +343,12 @@ struct State<'a> {
 }
 
 impl State<'_> {
-    fn validate_values(&mut self, name: &str, row: &BTreeMap<String, Value>) -> Option<()> {
+    fn validate_values(
+        &mut self,
+        name: &str,
+        row: &BTreeMap<String, Value>,
+        record: bool,
+    ) -> Option<()> {
         let goal_file = name == "attachments" && !row["goalId"].is_null();
         for (key, value) in row {
             if goal_file && matches!(key.as_str(), "projectId" | "workId" | "workKind") {
@@ -368,7 +373,9 @@ impl State<'_> {
                     continue;
                 }
                 let uuid = id(value.as_str()?)?;
-                if key == "id" && !self.ids.insert(uuid) {
+                // Options and iterations belong to one field. FieldIndex checks their
+                // composite keys separately from account-wide record identities.
+                if record && key == "id" && !self.ids.insert(uuid) {
                     return None;
                 }
             } else if key.ends_with("At") {
@@ -410,7 +417,7 @@ impl State<'_> {
         {
             return None;
         }
-        self.validate_values(name, row)?;
+        self.validate_values(name, row, record)?;
         if name == "activity" && row["links"] == true {
             let task = matches!(row["kind"].as_str()?, "task" | "subtask");
             let created_from_taskies = row.get("source").is_some_and(|source| source == "taskies")
