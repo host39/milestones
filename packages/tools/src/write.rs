@@ -177,6 +177,7 @@ impl Toolbox<'_> {
             self.every_project()?;
         }
         let patch = ProjectPatch {
+            confirm_sharing: input.confirm_sharing.unwrap_or_default(),
             goal_id: input.goal_id,
             title: input.title,
             description: input.description,
@@ -283,7 +284,14 @@ impl Toolbox<'_> {
         };
         let edit = self.edit(input.task_id, input.revision);
         let work = &self.services.work;
-        let task = work.relocate(source, input.project_id, edit).await?;
+        let task = work
+            .relocate(
+                source,
+                input.project_id,
+                edit,
+                input.confirm_sharing.unwrap_or_default(),
+            )
+            .await?;
         let undo = json!({
             "taskId": task.id(), "revision": task.record().revision(), "projectId": source,
         });
@@ -297,10 +305,15 @@ impl Toolbox<'_> {
     pub(crate) async fn add_comment(&self, input: args::AddComment) -> CallResult {
         let scope = self.comments(input.task_id).await?;
         let work = &self.services.work;
+        let names = self.services.people.names(&[self.owner]).await?;
         let comment = work
             .post_comment(scope, self.owner, input.body, self.now)
             .await?;
-        Ok(record::comment(&comment))
+        Ok(record::comment(
+            &comment,
+            names.get(&self.owner).map(String::as_str),
+            self.owner,
+        ))
     }
 
     pub(crate) async fn set_field_value(&self, input: args::SetFieldValue) -> ChangeResult {

@@ -323,7 +323,7 @@ async fn delete(
 
 /// Move a task to another project of the caller, with its subtasks, comments, files, links,
 /// dependencies and shared labels. Labels and custom values of the first project stay behind, and
-/// so do people who cannot open the new one.
+/// so do people who cannot open the new one. Giving more people access requires confirmation.
 #[utoipa::path(
     post, path = "/api/v1/projects/{projectId}/tasks/{taskId}/move", tag = "tasks",
     operation_id = "moveTaskToProject",
@@ -342,7 +342,7 @@ async fn delete(
         (status = 404, description = "Task not found, or a project that the caller does not own", body = ErrorResponse),
         (status = 412, description = "Stale revision", body = ErrorResponse),
         (status = 415, description = "JSON required", body = ErrorResponse),
-        (status = 422, description = "One of the projects is archived", body = ErrorResponse),
+        (status = 422, description = "One of the projects is archived or the move needs sharing confirmation", body = ErrorResponse),
         (status = 428, description = "If-Match required", body = ErrorResponse),
         (status = 500, description = "Server error", body = ErrorResponse)
     )
@@ -358,7 +358,15 @@ async fn relocate(
         DomainError::validation("Enter a valid project ID.").with_field("projectId")
     })?;
     let edit = condition.edit(caller.user_id, ids.task_id);
-    let task = state.work.relocate(ids.project_id, target, edit).await?;
+    let task = state
+        .work
+        .relocate(
+            ids.project_id,
+            target,
+            edit,
+            input.confirm_sharing.unwrap_or_default(),
+        )
+        .await?;
     Ok(details(WorkParent::Project(target), &task))
 }
 

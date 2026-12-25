@@ -245,6 +245,8 @@ arguments! {
 
     UpdateProject {
         project_id: Uuid,
+        /// Set to true only after the account owner confirms giving new people access.
+        confirm_sharing: Option<bool>,
         /// The revision last read. The call fails when the project has changed since.
         revision: i64,
         title: Option<String>,
@@ -287,6 +289,8 @@ arguments! {
 
     MoveTask {
         task_id: Uuid,
+        /// Set to true only after the account owner confirms giving new people access.
+        confirm_sharing: Option<bool>,
         /// The revision last read. The call fails when the task has changed since.
         revision: i64,
         /// The project to move the task to.

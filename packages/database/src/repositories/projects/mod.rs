@@ -27,7 +27,7 @@ pub(crate) use crate::repositories::projects::row::{ProjectRow, parse_status, st
 use crate::repositories::read::snapshot;
 use crate::repositories::record::{color, stale, validate_create, validate_save};
 use crate::repositories::search::SearchWriter;
-use crate::repositories::sharing::end_sharing;
+use crate::repositories::sharing::{confirm_audience, end_sharing};
 use crate::repositories::views::ViewWriter;
 
 fn write_error(error: sqlx::Error) -> DomainError {
@@ -136,7 +136,11 @@ impl PgProjectRepository {
         old: Option<Uuid>,
         new: Option<Uuid>,
     ) -> DomainResult<Transaction<'static, Postgres>> {
-        let mut tx = self.pool.begin_write(owner).await?;
+        let mut tx = if old != new {
+            self.pool.begin_exclusive_write(owner).await?
+        } else {
+            self.pool.begin_write(owner).await?
+        };
         if old.is_some() || new.is_some() {
             let live = sqlx::query_scalar::<_, Uuid>(Self::PARENTS)
                 .bind(owner)
@@ -404,6 +408,7 @@ impl ProjectRepository for PgProjectRepository {
         edit: Edit,
         previous_goal_id: Option<Uuid>,
         project: &ProjectHeader,
+        confirm_sharing: bool,
     ) -> DomainResult<()> {
         let record = project.record();
         validate_save(edit, record, "project")?;
@@ -422,6 +427,19 @@ impl ProjectRepository for PgProjectRepository {
             .map_err(write_error)?;
         if updated.rows_affected() != 1 {
             return Err(stale());
+        }
+        if !confirm_sharing
+            && let Some(goal) = project
+                .goal_id()
+                .filter(|goal| Some(*goal) != previous_goal_id)
+        {
+            confirm_audience(
+                &mut tx,
+                edit.owner,
+                edit.id,
+                milestones_core::Shared::Goal(goal),
+            )
+            .await?;
         }
         let entry = bind_project!(sqlx::query(Self::CHANGED), project)
             .bind(previous_goal_id)

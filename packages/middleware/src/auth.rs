@@ -13,6 +13,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
+use milestones_core::domains::sharing::PersonNames;
+use milestones_core::{DomainError, DomainResult};
 use uuid::Uuid;
 
 #[cfg(feature = "server")]
@@ -98,5 +100,20 @@ impl People {
             return Ok(BTreeMap::new());
         }
         self.0.known(&ids).await
+    }
+}
+
+#[async_trait]
+impl PersonNames for People {
+    async fn names(&self, accounts: &[Uuid]) -> DomainResult<BTreeMap<Uuid, String>> {
+        self.names(accounts.iter().copied())
+            .await
+            .map_err(|error| match error {
+                HttpError::Domain(error) => error,
+                _ => DomainError::internal(
+                    "middleware.people.names.failed",
+                    "Account directory unavailable",
+                ),
+            })
     }
 }

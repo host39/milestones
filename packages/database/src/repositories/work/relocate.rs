@@ -1,3 +1,4 @@
+use milestones_core::Shared;
 use milestones_core::{DomainError, DomainResult, Edit, WorkHeader, WorkParent, require_active};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -5,6 +6,7 @@ use uuid::Uuid;
 use crate::repositories::activity::activity_error;
 use crate::repositories::owner::OwnerWrite;
 use crate::repositories::record::{HeaderRow, stale, validate_save};
+use crate::repositories::sharing::confirm_audience;
 use crate::repositories::work::{PgWorkRepository, WorkRow, sql, write_error};
 
 /// Labels of the first project cannot be on a task of another one.
@@ -102,6 +104,7 @@ impl PgWorkRepository {
         source: Uuid,
         target: Uuid,
         edit: Edit,
+        confirm_sharing: bool,
     ) -> DomainResult<WorkHeader> {
         let owner = edit.owner;
         // Alone, because this locks two projects and rewrites keys that other writers read.
@@ -120,6 +123,9 @@ impl PgWorkRepository {
         let mut item = WorkHeader::try_from(row)?;
         item.relocate(edit)?;
         validate_save(edit, item.record(), "work item")?;
+        if !confirm_sharing {
+            confirm_audience(&mut tx, owner, source, Shared::Project(target)).await?;
+        }
         let saved = sqlx::query(sql::SAVE_RECORD)
             .bind(edit.at.as_microsecond())
             .bind(None::<i64>)

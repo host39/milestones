@@ -955,8 +955,15 @@ impl WorkRepository for PgWorkRepository {
         tx.commit().await.map_err(write_error)
     }
 
-    async fn relocate(&self, source: Uuid, target: Uuid, edit: Edit) -> DomainResult<WorkHeader> {
-        self.move_to_project(source, target, edit).await
+    async fn relocate(
+        &self,
+        source: Uuid,
+        target: Uuid,
+        edit: Edit,
+        confirm_sharing: bool,
+    ) -> DomainResult<WorkHeader> {
+        self.move_to_project(source, target, edit, confirm_sharing)
+            .await
     }
 
     async fn list_comments(

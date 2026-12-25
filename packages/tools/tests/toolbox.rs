@@ -1,12 +1,14 @@
 #[path = "../../database/tests/common/mod.rs"]
 mod common;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use jiff::Timestamp;
+use milestones_core::SharingService;
 use milestones_core::domains::mcp::{McpGrant, McpOutcome};
+use milestones_core::domains::sharing::PersonNames;
 use milestones_core::{
     Attachment, AttachmentFields, AttachmentService, BackupProjects, DependencyService,
     DomainResult, Edit, FieldService, FieldType, GoalService, LabelService, NewField,
@@ -14,8 +16,8 @@ use milestones_core::{
 };
 use milestones_database::repositories::{
     PgAttachmentRepository, PgDependencyRepository, PgFieldRepository, PgGoalRepository,
-    PgLabelRepository, PgProjectRepository, PgSearchRepository, PgTaskiesPull, PgViewRepository,
-    PgWorkRepository,
+    PgLabelRepository, PgProjectRepository, PgSearchRepository, PgShareRepository, PgTaskiesPull,
+    PgViewRepository, PgWorkRepository,
 };
 use milestones_tools::{
     Access, BackupState, Backups, CallError, ChangeLog, Claimed, FileContent, Files, NewFile,
@@ -125,6 +127,18 @@ impl Files for MemoryFiles {
     }
 }
 
+struct DisplayNames;
+
+#[async_trait]
+impl PersonNames for DisplayNames {
+    async fn names(&self, accounts: &[Uuid]) -> DomainResult<BTreeMap<Uuid, String>> {
+        Ok(accounts
+            .iter()
+            .map(|&id| (id, format!("Account {id}")))
+            .collect())
+    }
+}
+
 struct Fixture {
     log: Log,
     owner: Uuid,
@@ -158,6 +172,10 @@ impl Fixture {
             pool.clone(),
         ))));
         let services = Services {
+            sharing: Arc::new(SharingService::new(Arc::new(PgShareRepository::new(
+                pool.clone(),
+            )))),
+            people: Arc::new(DisplayNames),
             projects,
             goals,
             work,

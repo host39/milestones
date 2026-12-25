@@ -17,7 +17,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use jiff::Timestamp;
+use milestones_core::SharingService;
 use milestones_core::domains::mcp::{McpGrant, McpOutcome};
+use milestones_core::domains::sharing::PersonNames;
 use milestones_core::domains::taskies::TaskiesDetails;
 use milestones_core::{
     AttachmentService, BackupProjects, DEFAULT_PAGE_SIZE, DependencyId, DependencyService,
@@ -105,9 +107,9 @@ macro_rules! tools {
 
 tools! {
     Read list_projects(args::ListProjects): "List projects with their status, dates and goal. Archived projects are listed separately.";
-    Read get_project(args::ProjectRef): "Read one project with its description, README, revision and task progress.";
+    Read get_project(args::ProjectRef): "Read one project with its description, README, revision, task progress and who can open it.";
     Read list_goals(args::Filtered): "List goals. Needs access to every project.";
-    Read get_goal(args::GoalRef): "Read one goal with its description, revision and project counts. Needs access to every project.";
+    Read get_goal(args::GoalRef): "Read one goal with its description, revision, project counts and who can open it. Needs access to every project.";
     Read list_tasks(args::ListTasks): "List the tasks of a project, or the subtasks of one task, optionally filtered.";
     Read get_task(args::TaskRef): "Read one task or subtask with its description, revision and assigned labels.";
     Read list_open_tasks(args::Paged): "List unfinished tasks across the projects this connection can use.";
@@ -129,10 +131,10 @@ tools! {
     Write update_goal(args::UpdateGoal): "Change a goal. Needs access to every project.";
     Write create_project(args::CreateProject): "Create a project. Needs access to every project.";
     Write copy_project(args::CopyProject): "Create a project like an existing one, with its description, README, fields, views and labels, and optionally its tasks as new work. Needs access to every project.";
-    Write update_project(args::UpdateProject): "Change a project's details, status or goal, or archive and restore it.";
+    Write update_project(args::UpdateProject): "Change a project's details, status or goal, or archive and restore it. If the move gives new people access, ask the owner before setting confirmSharing.";
     Write create_task(args::CreateTask): "Create a task, or a subtask when parentTaskId is given.";
     Write update_task(args::UpdateTask): "Change a task or subtask, including its status, priority and dates.";
-    Write move_task(args::MoveTask): "Move a task with its subtasks to another project. Labels and custom field values of the first project are removed.";
+    Write move_task(args::MoveTask): "Move a task with its subtasks to another project. Labels and custom field values of the first project are removed. If the move gives new people access, ask the owner before setting confirmSharing.";
     Write add_comment(args::AddComment): "Comment on a task as the account owner.";
     Write set_field_value(args::SetFieldValue): "Set or clear a task's value for one custom field.";
     Write create_label(args::CreateLabel): "Create a label for one project, or a shared one when projectId is omitted.";
@@ -208,6 +210,8 @@ pub trait Backups: Send + Sync {
 }
 
 pub struct Services {
+    pub sharing: Arc<SharingService>,
+    pub people: Arc<dyn PersonNames>,
     pub projects: Arc<ProjectService>,
     pub goals: Arc<GoalService>,
     pub work: Arc<WorkService>,

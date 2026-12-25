@@ -325,6 +325,7 @@ impl ProjectRepository for Store {
         edit: Edit,
         previous_goal_id: Option<Uuid>,
         project: &ProjectHeader,
+        confirm_sharing: bool,
     ) -> DomainResult<()> {
         let record = project.record();
         validate_save(edit, record, "project")?;
@@ -332,6 +333,13 @@ impl ProjectRepository for Store {
             data.require_goal(edit.owner, previous_goal_id)
                 .map_err(|_| stale())?;
             data.require_goal(edit.owner, project.goal_id())?;
+            if !confirm_sharing
+                && let Some(goal) = project
+                    .goal_id()
+                    .filter(|goal| Some(*goal) != previous_goal_id)
+            {
+                data.confirm_audience(edit.id, Shared::Goal(goal))?;
+            }
             let deletion = record
                 .is_deleted()
                 .then(|| data.after_work(edit, |row| row.parent.project_id() == edit.id));

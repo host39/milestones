@@ -4,4 +4,4 @@ export type RelocateTaskRequest = {
 /**
  * The project to move the task to.
  */
-projectId: string, };
+projectId: string, confirmSharing?: boolean, };

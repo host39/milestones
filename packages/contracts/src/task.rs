@@ -247,4 +247,9 @@ pub struct RelocateTaskRequest {
     /// The project to move the task to.
     #[schema(format = "uuid")]
     pub project_id: String,
+    /// Acknowledge that moving content may give new people access.
+    #[schema(nullable = false)]
+    #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional, as = "_"))]
+    pub confirm_sharing: Option<bool>,
 }

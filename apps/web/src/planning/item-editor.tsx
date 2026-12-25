@@ -7,6 +7,7 @@ import {
 } from "@milestones/contracts";
 import { ApiError } from "@web/api/errors";
 import { deleteGoal, deleteProject, patchGoal, patchProject } from "@web/api/planning";
+import { listMembers } from "@web/api/sharing";
 import { ConnectionStatus, type PlanningWriteAccess } from "@web/planning/connection";
 import { unauthorized } from "@web/planning/data";
 import { colorValue } from "@web/planning/directory";
@@ -20,6 +21,7 @@ type Color = GoalDto["color"];
 
 type Props = EditedItem & {
   goals: GoalDto[];
+  owner: string;
   writeAccess: PlanningWriteAccess;
   close: () => void;
   /** The path to leave for after deleting the item on screen. */
@@ -53,16 +55,42 @@ function failure(error: unknown) {
 }
 
 export function ItemEditor(props: Props) {
-  const { kind, item, goals, writeAccess, close, saved, expire } = props;
+  const { kind, item, goals, owner, writeAccess, close, saved, expire } = props;
+  const [sharedGoals, setSharedGoals] = useState<Set<string>>(new Set());
+  const [sharing, setSharing] = useState<PatchProjectRequest>();
   const [color, setColor] = useState(item.color);
   const [state, setState] = useState<"ready" | "saving" | "confirming" | "stale">("ready");
   const [error, setError] = useState("");
   const pending = useRef<AbortController>(null);
   useEffect(() => () => pending.current?.abort(), []);
+  useEffect(() => {
+    if (kind !== "Project") return;
+    const request = new AbortController();
+    void Promise.all(
+      goals.map(async ({ id }) => {
+        try {
+          const members = await listMembers(
+            { kind: "goal", id },
+            { owner, signal: request.signal }
+          );
+          return members.some((member) => member.role !== "owner") ? [id] : [];
+        } catch {
+          return [];
+        }
+      })
+    ).then((matches) => {
+      if (!request.signal.aborted) setSharedGoals(new Set(matches.flat()));
+    });
+    return () => request.abort();
+  }, [goals, kind, owner]);
   const archived = props.kind === "Project" && props.item.archived;
-  const disabled = state !== "ready" || Boolean(writeAccess.availability);
+  const disabled = state !== "ready" || Boolean(sharing || writeAccess.availability);
 
-  async function run(operation: (signal: AbortSignal) => Promise<unknown>, path?: string) {
+  async function run(
+    operation: (signal: AbortSignal) => Promise<unknown>,
+    path?: string,
+    confirmSharing?: () => void
+  ) {
     if (pending.current || !writeAccess.canWrite()) return;
     const request = new AbortController();
     pending.current = request;
@@ -73,13 +101,26 @@ export function ItemEditor(props: Props) {
       if (!request.signal.aborted) saved(path);
     } catch (reason) {
       if (request.signal.aborted) return;
-      if (unauthorized(reason)) return expire();
-      const { stale, message } = failure(reason);
-      setState(stale ? "stale" : "ready");
-      setError(message);
+      reportFailure(reason, confirmSharing);
     } finally {
       pending.current = null;
     }
+  }
+
+  function reportFailure(reason: unknown, confirmSharing?: () => void) {
+    if (unauthorized(reason)) return expire();
+    if (
+      reason instanceof ApiError &&
+      reason.code === "SHARING_CONFIRMATION_REQUIRED" &&
+      confirmSharing
+    ) {
+      setState("ready");
+      confirmSharing();
+      return;
+    }
+    const { stale, message } = failure(reason);
+    setState(stale ? "stale" : "ready");
+    setError(message);
   }
 
   function save(draft: PatchGoalRequest & PatchProjectRequest) {
@@ -88,11 +129,26 @@ export function ItemEditor(props: Props) {
       return patch ? run((signal) => patchGoal(props.item, patch, signal)) : close();
     }
     const patch = changes<ProjectDto>(props.item, draft);
-    return patch ? run((signal) => patchProject(props.item, patch, signal)) : close();
+    return patch
+      ? run(
+          (signal) => patchProject(props.item, patch, signal),
+          undefined,
+          () => setSharing(patch)
+        )
+      : close();
+  }
+
+  function confirmMove() {
+    if (props.kind !== "Project" || !sharing) return;
+    const project = props.item;
+    const patch = { ...sharing, confirmSharing: true };
+    setSharing(undefined);
+    void run((signal) => patchProject(project, patch, signal));
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (disabled) return;
     const form = new FormData(event.currentTarget);
     const text = (name: string) => String(form.get(name) ?? "").trim();
     const title = text("title");
@@ -159,10 +215,35 @@ export function ItemEditor(props: Props) {
           />
         </label>
         {props.kind === "Project" && (
-          <ProjectFields project={props.item} goals={goals} disabled={disabled} />
+          <ProjectFields
+            project={props.item}
+            goals={goals}
+            sharedGoals={sharedGoals}
+            disabled={disabled}
+          />
         )}
         <ColorField color={color} original={item.color} change={setColor} disabled={disabled} />
         {error && <p role="alert">{error}</p>}
+        {sharing && (
+          <div>
+            <p role="alert">
+              Moving this project gives more people access to its tasks, comments and files.
+            </p>
+            <div className="form-actions">
+              <button type="button" className="control" onClick={() => setSharing(undefined)}>
+                Cancel Move
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={Boolean(writeAccess.availability)}
+                onClick={confirmMove}
+              >
+                Confirm Move
+              </button>
+            </div>
+          </div>
+        )}
         <div className="form-actions item-actions">
           <button
             type="button"
@@ -205,10 +286,12 @@ export function ItemEditor(props: Props) {
 function ProjectFields({
   project,
   goals,
+  sharedGoals,
   disabled,
 }: {
   project: ProjectDto;
   goals: GoalDto[];
+  sharedGoals: Set<string>;
   disabled: boolean;
 }) {
   return (
@@ -220,6 +303,7 @@ function ProjectFields({
           {goals.map(({ id, title }) => (
             <option key={id} value={id}>
               {title}
+              {sharedGoals.has(id) ? " (Shared)" : ""}
             </option>
           ))}
         </select>

@@ -101,6 +101,40 @@ const ACCEPT: &str = "UPDATE members m SET accepted_at = now() FROM records r
 const DECLINE: &str =
     "DELETE FROM members WHERE account_id = $1 AND id = $2 AND accepted_at IS NULL";
 
+/// Compare access under the exclusive owner lock. Pending invitations count because accepting
+/// one grants the same audience access without another decision by the owner.
+pub(super) async fn confirm_audience(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: Uuid,
+    source: Uuid,
+    destination: Shared,
+) -> DomainResult<()> {
+    let extends: bool = sqlx::query_scalar(
+        "WITH targets AS (
+            SELECT id, goal_id FROM projects WHERE owner_id = $1 AND id IN ($2, $3)
+         ), destination AS (
+            SELECT account_id FROM members WHERE owner_id = $1 AND (
+              record_id = $3 OR record_id = (SELECT goal_id FROM targets WHERE id = $3)
+            )
+         ), source AS (
+            SELECT account_id FROM members WHERE owner_id = $1 AND (
+              record_id = $2 OR record_id = (SELECT goal_id FROM targets WHERE id = $2)
+            )
+         )
+         SELECT EXISTS (SELECT account_id FROM destination EXCEPT SELECT account_id FROM source)",
+    )
+    .bind(owner)
+    .bind(source)
+    .bind(destination.id())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(failed)?;
+    if extends {
+        return Err(milestones_core::domains::sharing::sharing_confirmation_required());
+    }
+    Ok(())
+}
+
 fn failed(error: sqlx::Error) -> DomainError {
     DomainError::internal("database.sharing.failed", error)
 }

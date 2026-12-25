@@ -98,7 +98,13 @@ pub trait WorkRepository: Send + Sync {
     /// Moves a task with its subtasks, comments, files, links, dependencies and shared labels to
     /// another project of the owner. What belongs to the first project stays behind: labels and
     /// field values of the project, places in its views, and people who cannot open the new one.
-    async fn relocate(&self, source: Uuid, target: Uuid, edit: Edit) -> DomainResult<WorkHeader>;
+    async fn relocate(
+        &self,
+        source: Uuid,
+        target: Uuid,
+        edit: Edit,
+        confirm_sharing: bool,
+    ) -> DomainResult<WorkHeader>;
     async fn list_comments(
         &self,
         scope: CommentScope,
