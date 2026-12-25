@@ -86,32 +86,47 @@ impl Names {
     }
 }
 
+/// A new record of the copy, made when the project was.
+fn fresh(plan: &CopyPlan) -> DomainResult<Record> {
+    let project = plan.project.record();
+    Record::new(project.owner(), None, project.created_at())
+}
+
+fn is_copied(plan: &CopyPlan, record: &Record, project: Uuid) -> bool {
+    project == plan.source && is_live(record, plan.project.record().owner())
+}
+
 impl Data {
     pub(super) fn copy_project(&mut self, plan: &CopyPlan) -> DomainResult<()> {
-        let owner = plan.project.record().owner();
-        let source = self.require_project(owner, plan.source)?;
+        let source = self.require_project(plan.project.record().owner(), plan.source)?;
         if source.record().revision() != plan.revision {
             return Err(stale());
         }
         let excluded = source.assistant_excluded;
-        let target = plan.project.id();
-        let at = plan.project.record().created_at();
-        let fresh = || Record::new(owner, None, at);
-        let selected = |record: &Record, id: Uuid| id == plan.source && is_live(record, owner);
         self.insert_project(&plan.project, excluded)?;
         let mut names = Names::default();
+        self.copy_fields(plan, &mut names)?;
+        self.copy_labels(plan, &mut names)?;
+        self.copy_views(plan, &mut names)?;
+        if plan.tasks {
+            self.copy_work(plan, &mut names)?;
+            self.copy_assignments(plan, &names)?;
+        }
+        Ok(())
+    }
 
+    fn copy_fields(&mut self, plan: &CopyPlan, names: &mut Names) -> DomainResult<()> {
         let fields: Vec<_> = self
             .fields
             .values()
-            .filter(|row| selected(row.record(), row.field.project_id()))
+            .filter(|row| is_copied(plan, row.record(), row.field.project_id()))
             .cloned()
             .collect();
         for row in fields {
             let old = row.field;
             let field = ProjectField::restore(
-                fresh()?,
-                target,
+                fresh(plan)?,
+                plan.project.id(),
                 old.title(),
                 old.field_type(),
                 old.unit(),
@@ -135,11 +150,16 @@ impl Data {
                 },
             );
         }
+        Ok(())
+    }
+
+    fn copy_labels(&mut self, plan: &CopyPlan, names: &mut Names) -> DomainResult<()> {
         let labels: Vec<_> = self
             .labels
             .values()
             .filter(|label| {
-                label.scope() == LabelScope::Project(plan.source) && is_live(label.record(), owner)
+                label.scope() == LabelScope::Project(plan.source)
+                    && is_live(label.record(), plan.project.record().owner())
             })
             .cloned()
             .collect();
@@ -149,29 +169,35 @@ impl Data {
                 color: label.color(),
                 description: label.description().to_owned(),
             };
-            let copy = Label::restore(fresh()?, LabelScope::Project(target), fields)?;
+            let copy =
+                Label::restore(fresh(plan)?, LabelScope::Project(plan.project.id()), fields)?;
             names.fields.insert(label.id(), copy.id());
             self.labels.set(copy.id(), copy);
         }
+        Ok(())
+    }
+
+    fn copy_views(&mut self, plan: &CopyPlan, names: &mut Names) -> DomainResult<()> {
         let views: Vec<_> = self
             .views
             .values()
-            .filter(|row| selected(row.record(), row.view.project_id()))
+            .filter(|row| is_copied(plan, row.record(), row.view.project_id()))
             .cloned()
             .collect();
         for row in views {
-            let copy = names.view(&row, fresh()?, target)?;
+            let copy = names.view(&row, fresh(plan)?, plan.project.id())?;
             names.views.insert(row.view.id(), copy.view.id());
             self.views.set(copy.view.id(), copy);
         }
-        if !plan.tasks {
-            return Ok(());
-        }
+        Ok(())
+    }
+
+    fn copy_work(&mut self, plan: &CopyPlan, names: &mut Names) -> DomainResult<()> {
         // Name every task first. A subtask's ID may sort before its parent's.
         let work: Vec<_> = self
             .work
             .values()
-            .filter(|row| selected(row.record(), row.parent.project_id()))
+            .filter(|row| is_copied(plan, row.record(), row.parent.project_id()))
             .take(MAX_COPIED_TASKS_ON_DEVICE as usize + 1)
             .cloned()
             .collect();
@@ -180,8 +206,12 @@ impl Data {
             names.work.insert(row.id(), Uuid::now_v7());
         }
         for row in work {
-            let parent = names.parent(row.parent, target)?;
-            let record = Record::new(owner, Some(names.work[&row.id()]), at)?;
+            let parent = names.parent(row.parent, plan.project.id())?;
+            let record = Record::new(
+                plan.project.record().owner(),
+                Some(names.work[&row.id()]),
+                plan.project.record().created_at(),
+            )?;
             let mut fields = row.item.fields().clone();
             fields.details.schedule = Schedule::default();
             fields.details.tracked_minutes = None;
@@ -193,7 +223,7 @@ impl Data {
             }
             self.log(
                 &record,
-                owner,
+                plan.project.record().owner(),
                 &[
                     "title",
                     "description",
@@ -208,16 +238,20 @@ impl Data {
             );
             self.work.set(copy.id(), copy);
         }
+        Ok(())
+    }
+
+    fn copy_assignments(&mut self, plan: &CopyPlan, names: &Names) -> DomainResult<()> {
         let assignments: Vec<_> = self
             .assignments
             .values()
-            .filter(|row| selected(row.record(), row.scope().parent.project_id()))
+            .filter(|row| is_copied(plan, row.record(), row.scope().parent.project_id()))
             .cloned()
             .collect();
         for link in assignments {
             let old = link.scope();
             let scope = WorkScope {
-                parent: names.parent(old.parent, target)?,
+                parent: names.parent(old.parent, plan.project.id())?,
                 item_id: *names.work.get(&old.item_id).ok_or_else(stale)?,
             };
             let label = names
@@ -225,7 +259,7 @@ impl Data {
                 .get(&link.label_id())
                 .copied()
                 .unwrap_or(link.label_id());
-            let copy = LabelAssignment::new(fresh()?, scope, label);
+            let copy = LabelAssignment::new(fresh(plan)?, scope, label);
             self.assignments.set(copy.id(), copy);
         }
         Ok(())
