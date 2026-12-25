@@ -43,7 +43,7 @@ Conversion failure logs retain stable error codes. PostgreSQL validation failure
 
 ## Share Encrypted Projects and Goals
 
-Both people need encryption. The app shows a code for the other person’s key. Compare it over a call or in person: a matching code proves that the server did not swap the key. The project then has a key of its own, which only its members have. Removing someone replaces that key, but they may have kept what they already read.
+Both people need encryption. The app shows a code for the other person’s key. Compare it over a call or in person: a matching code proves that the server did not swap the key. The project then has a key of its own, which only its members have. Removing someone revokes their app access. The owner’s device then updates the group key. Check **People** for an unfinished key update. Members may have kept records they already read.
 
 - The encrypted copy contains the project’s labels and any account labels assigned to live tasks or subtasks. The viewer’s label picker shows labels in use.
 - A task’s links to other apps stay private. Deleting a task removes its text and comments from the shared copy. People who already had access may have saved them.
