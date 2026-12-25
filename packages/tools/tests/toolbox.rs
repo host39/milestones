@@ -29,18 +29,20 @@ use crate::common::{TestResult, owners};
 
 /// Records the selection of each requested backup.
 #[derive(Default)]
-struct RequestedBackups(Mutex<Vec<Option<Vec<Uuid>>>>);
+struct RequestedBackups(Mutex<Vec<Vec<Uuid>>>);
 
 #[async_trait]
 impl Backups for RequestedBackups {
     async fn create(
         &self,
         _: Uuid,
-        projects: Option<&BackupProjects>,
+        projects: &BackupProjects,
         include_attachments: bool,
     ) -> DomainResult<BackupState> {
-        let ids = projects.map(|projects| projects.ids().to_vec());
-        self.0.lock().expect("backups").push(ids);
+        self.0
+            .lock()
+            .expect("backups")
+            .push(projects.ids().to_vec());
         Ok(BackupState {
             id: Uuid::now_v7(),
             status: "queued".into(),
@@ -51,7 +53,7 @@ impl Backups for RequestedBackups {
         })
     }
 
-    async fn current(&self, _: Uuid) -> DomainResult<Option<BackupState>> {
+    async fn current(&self, _: Uuid, _: &[Uuid]) -> DomainResult<Option<BackupState>> {
         Ok(None)
     }
 }
@@ -405,16 +407,17 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies(pool: PgPool)
         )
         .await?;
     assert_eq!(shared["projectId"], Value::Null);
-    let labels = fixture
-        .call("list_labels", json!({"projectId": project}))
-        .await?;
-    assert_eq!(labels["items"].as_array().map(Vec::len), Some(2));
     let assigned = fixture
         .call(
             "assign_label",
             json!({"taskId": first["id"], "labelId": label["id"]}),
         )
         .await?;
+    let labels = fixture
+        .call("list_labels", json!({"projectId": project}))
+        .await?;
+    assert_eq!(labels["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(labels["items"][0]["id"], label["id"]);
     let read = fixture
         .call("get_task", json!({"taskId": first["id"]}))
         .await?;
@@ -577,11 +580,11 @@ async fn organizes_tasks_with_labels_fields_views_and_dependencies(pool: PgPool)
 async fn a_connection_stays_inside_its_grant(pool: PgPool) -> TestResult {
     let mut fixture = Fixture::new(pool).await?;
     let inside = fixture.project("Launch inside").await?;
-    let outside = fixture.project("Launch outside").await?;
+    let outside = fixture.project("Launch orchard outside").await?;
     let hidden = fixture
         .call(
             "create_task",
-            json!({"projectId": outside, "title": "Launch hidden"}),
+            json!({"projectId": outside, "title": "Launch orchard hidden"}),
         )
         .await?;
     let shown = fixture
@@ -718,11 +721,23 @@ async fn a_connection_stays_inside_its_grant(pool: PgPool) -> TestResult {
         titles.sort_unstable();
         assert_eq!(titles, expected, "{name}");
     }
+    let hidden = fixture
+        .call("search", json!({"text": "orchard", "limit": 1}))
+        .await?;
+    let absent = fixture
+        .call("search", json!({"text": "unmatched", "limit": 1}))
+        .await?;
+    assert_eq!(hidden, absent);
+    assert_eq!(hidden, json!({"items": [], "nextOffset": null}));
+
+    for name in ["list_projects", "list_open_tasks"] {
+        let page = fixture.call(name, json!({"limit": 1})).await?;
+        assert_eq!(page["items"].as_array().map(Vec::len), Some(1), "{name}");
+        assert_eq!(page["nextOffset"], Value::Null, "{name}");
+    }
+
     fixture.call("create_backup", json!({})).await?;
-    assert_eq!(
-        *fixture.backups.0.lock().expect("backups"),
-        [Some(vec![inside])]
-    );
+    assert_eq!(*fixture.backups.0.lock().expect("backups"), [vec![inside]]);
 
     // Another account's grant gives nothing of this account.
     let foreign = Toolbox {

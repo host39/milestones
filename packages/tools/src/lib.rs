@@ -201,10 +201,10 @@ pub trait Backups: Send + Sync {
     async fn create(
         &self,
         owner: Uuid,
-        projects: Option<&BackupProjects>,
+        projects: &BackupProjects,
         include_attachments: bool,
     ) -> DomainResult<BackupState>;
-    async fn current(&self, owner: Uuid) -> DomainResult<Option<BackupState>>;
+    async fn current(&self, owner: Uuid, projects: &[Uuid]) -> DomainResult<Option<BackupState>>;
 }
 
 pub struct Services {

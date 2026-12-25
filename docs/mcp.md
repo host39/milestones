@@ -102,6 +102,8 @@ Projects that are kept out of the Assistant stay out of MCP too. Goals, new proj
 
 Turn off **Let AI Apps Connect** and save to pause access while keeping the connections. Select **Disconnect** to revoke one or **Disconnect All** to revoke every AI connection. The API offers `DELETE /api/v1/mcp/connections/{id}` and `DELETE /api/v1/mcp/connections`. Revoked tokens stay unusable when access resumes or a new connection starts.
 
+`list_labels` shows labels assigned to live work in the requested project. Backup tools work with selections of 1 to 100 approved projects. A new backup replaces the previous export for that same selection when it is ready. Full account backups are created in Settings and remain available at their existing download URLs.
+
 `tools/list` returns only the tools the connection may use, with a schema for each one. Changes need the `revision` that the client last read, so a client cannot overwrite an edit it has not seen.
 
 ## Tools

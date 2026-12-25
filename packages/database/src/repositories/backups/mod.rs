@@ -151,14 +151,33 @@ impl PgBackupRepository {
     }
 
     pub async fn current(&self, owner: Uuid) -> DomainResult<Option<Backup>> {
+        self.current_with_scope(owner, None).await
+    }
+
+    /// Only disclose archives whose entire selection is available to the connection.
+    pub async fn current_for_projects(
+        &self,
+        owner: Uuid,
+        projects: &[Uuid],
+    ) -> DomainResult<Option<Backup>> {
+        self.current_with_scope(owner, Some(projects)).await
+    }
+
+    async fn current_with_scope(
+        &self,
+        owner: Uuid,
+        projects: Option<&[Uuid]>,
+    ) -> DomainResult<Option<Backup>> {
         sqlx::query_as(
             "SELECT id, state, artifact, size_bytes, to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
                       to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS requested_at,
                       cardinality(project_ids) AS selected_projects, include_attachments, failure_reason
              FROM backup_exports WHERE owner_id = $1 AND state IN ('queued', 'running', 'ready')
+               AND ($2::uuid[] IS NULL OR project_ids <@ $2)
              ORDER BY requested_at DESC, id DESC LIMIT 1",
         )
         .bind(owner)
+        .bind(projects)
         .fetch_optional(&self.0)
         .await
         .map_err(|err| DomainError::internal("database.backups.current.failed", err))
@@ -207,10 +226,14 @@ impl PgBackupRepository {
 
     pub async fn publish(&self, attempt: &BackupAttempt, size: i64) -> sqlx::Result<bool> {
         let mut tx = self.0.begin().await?;
-        sqlx::query("DELETE FROM backup_exports WHERE owner_id = $1 AND state = 'ready'")
-            .bind(attempt.owner_id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "DELETE FROM backup_exports
+             WHERE owner_id = $1 AND state = 'ready' AND project_ids IS NOT DISTINCT FROM $2",
+        )
+        .bind(attempt.owner_id)
+        .bind(&attempt.project_ids)
+        .execute(&mut *tx)
+        .await?;
         let result = sqlx::query(
             "WITH finished AS (UPDATE backup_exports SET state = 'ready', size_bytes = $4
              WHERE owner_id = $1 AND id = $2 AND artifact = $3 AND state = 'running'

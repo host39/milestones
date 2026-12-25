@@ -1,7 +1,7 @@
 use jiff::tz::Offset;
 use milestones_core::{
     CommentScope, DomainError, FieldType, GoalFilter, PaginationOptions, ProjectFilter,
-    ProjectScope, Role, SearchTarget, TaskFilter, ViewFilter, WorkParent,
+    ProjectScope, Role, TaskFilter, ViewFilter, WorkParent,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -24,17 +24,13 @@ impl Toolbox<'_> {
             .projects
             .list(
                 self.owner,
-                ProjectScope::All,
+                ProjectScope::Projects(self.grant.projects.clone()),
                 input.archived.unwrap_or(false),
                 &filter,
                 page,
             )
             .await?;
-        let items = found.items.iter();
-        let items = items
-            .filter(|project| self.reaches(project.id()))
-            .map(record::project)
-            .collect();
+        let items = found.items.iter().map(record::project).collect();
         Ok(listing(items, page, found.total))
     }
 
@@ -108,10 +104,14 @@ impl Toolbox<'_> {
 
     pub(crate) async fn list_open_tasks(&self, input: args::Paged) -> CallResult {
         let page = page(input.limit, input.offset)?;
-        let found = self.services.work.own_open_tasks(self.owner, page).await?;
-        let items = found.items.iter();
-        let items = items
-            .filter(|(parent, _)| self.reaches(parent.project_id()))
+        let found = self
+            .services
+            .work
+            .own_open_tasks(self.owner, &self.grant.projects, page)
+            .await?;
+        let items = found
+            .items
+            .iter()
             .map(|(parent, task)| record::task(*parent, task))
             .collect();
         Ok(listing(items, page, found.total))
@@ -120,16 +120,16 @@ impl Toolbox<'_> {
     pub(crate) async fn search(&self, input: args::Search) -> CallResult {
         let page = page(input.limit, input.offset)?;
         let search = &self.services.search;
-        let found = search.search(self.owner, &input.text, page).await?;
-        let items = found.items.iter();
-        let items = items
-            .filter(|hit| match hit.target {
-                SearchTarget::Goal => self.grant.every_project,
-                SearchTarget::Project => self.reaches(hit.id),
-                SearchTarget::Task { project_id } => self.reaches(project_id),
-            })
-            .map(record::hit)
-            .collect();
+        let found = search
+            .search_scoped(
+                self.owner,
+                &input.text,
+                &self.grant.projects,
+                self.grant.every_project,
+                page,
+            )
+            .await?;
+        let items = found.items.iter().map(record::hit).collect();
         Ok(listing(items, page, found.total))
     }
 
@@ -148,20 +148,20 @@ impl Toolbox<'_> {
     pub(crate) async fn list_schedule_warnings(&self, input: args::Paged) -> CallResult {
         let page = page(input.limit, input.offset)?;
         let dependencies = &self.services.dependencies;
-        let found = dependencies.schedule_warnings(self.owner, page).await?;
-        let mut items = Vec::new();
-        for warning in &found.items {
-            let dependency = &warning.dependency;
-            if self.reaches_item(dependency.blocker()).await?
-                && self.reaches_item(dependency.blocked()).await?
-            {
-                items.push(json!({
-                    "dependency": record::dependency(dependency),
+        let found = dependencies
+            .project_schedule_warnings(self.owner, &self.grant.projects, page)
+            .await?;
+        let items = found
+            .items
+            .iter()
+            .map(|warning| {
+                json!({
+                    "dependency": record::dependency(&warning.dependency),
                     "blockerEnd": warning.blocker_finish,
                     "blockedStart": warning.blocked_start,
-                }));
-            }
-        }
+                })
+            })
+            .collect();
         Ok(listing(items, page, found.total))
     }
 
@@ -245,7 +245,7 @@ impl Toolbox<'_> {
         let page = page(input.limit, input.offset)?;
         let labels = &self.services.labels;
         let found = labels
-            .available(self.owner, input.project_id, Role::Owner, page)
+            .available(self.owner, input.project_id, Role::Viewer, page)
             .await?;
         let items = found.items.iter().map(record::label).collect();
         Ok(listing(items, page, found.total))
@@ -283,7 +283,8 @@ impl Toolbox<'_> {
         let Some(backups) = &self.services.backups else {
             return Err(unavailable("Backup storage").into());
         };
-        Ok(json!({"backup": backups.current(self.owner).await?}))
+        let backup = backups.current(self.owner, &self.grant.projects).await?;
+        Ok(json!({"backup": backup}))
     }
 
     pub(crate) async fn comments(&self, task: Uuid) -> Result<CommentScope, CallError> {

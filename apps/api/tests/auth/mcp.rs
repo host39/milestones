@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 use axum::http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, WWW_AUTHENTICATE};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
+use milestones_core::BoxError;
 use milestones_core::domains::mcp::{McpOutcome, McpService};
 use milestones_database::repositories::PgMcpRepository;
 use milestones_database::{DbPool, operations::migrate};
@@ -12,8 +13,10 @@ use rsauth::ports::{RandomTokens, TokenIssuer};
 use rsauth::{AuthConfig, EncryptionConfig, RsAuth, Signups};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use tower::ServiceExt;
 use uuid::Uuid;
 
+use crate::backups::run_export;
 use crate::resources::Client;
 use crate::sealed::storage;
 use crate::{Reply, app_with_storage, config, data, read, register, request, send, unauthorized};
@@ -727,4 +730,62 @@ async fn a_change_is_undone_once_by_its_client_or_by_the_account(pool: DbPool) {
         .await
         .unwrap();
     assert_eq!(access.claim_undo(owner, id, None).await.unwrap(), None);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn a_selected_mcp_backup_preserves_the_full_export(pool: DbPool) -> Result<(), BoxError> {
+    let (folder, files) = storage(&pool).await;
+    let setup = RandomTokens.issue().0;
+    let auth = tokens(&pool, setup.expose(), true).await;
+    let app = app_with_storage(pool.clone(), &auth, Some((files.clone(), 1024)), config());
+    let account = register(&app, "root", Some(setup.expose())).await;
+    let owner = Client {
+        router: &app,
+        token: data(&account, "token"),
+    };
+    let selected = project(&owner, "Selected").await;
+    project(&owner, "Private").await;
+    let full = owner
+        .write("POST", "/api/v1/backups", None, json!({}))
+        .await;
+    assert_eq!(full.status, StatusCode::ACCEPTED);
+    assert!(full.body["data"]["selectedProjects"].is_null());
+    let full_path = full.headers[axum::http::header::LOCATION].to_str()?;
+    run_export(pool.clone(), files.clone(), &owner, full_path).await?;
+
+    let settings = settings(
+        &owner,
+        json!({
+            "enabled": true, "allowDestructive": false, "projectIds": [selected]
+        }),
+    )
+    .await;
+    assert_eq!(settings.status, StatusCode::OK);
+    let (token, _) = connection(&owner, "Backup tool", true, false, Some(vec![selected])).await;
+    assert_eq!(
+        call(&app, &token, "get_backup", json!({})).await.unwrap(),
+        json!({"backup": null})
+    );
+    let queued = call(&app, &token, "create_backup", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(queued["selectedProjects"], 1);
+    let selected_path = format!("/api/v1/backups/{}", queued["id"].as_str().unwrap());
+    run_export(pool, files, &owner, &selected_path).await?;
+    let ready = call(&app, &token, "get_backup", json!({})).await.unwrap();
+    assert_eq!(ready["backup"]["id"], queued["id"]);
+    assert_eq!(ready["backup"]["status"], "ready");
+
+    let req = request("GET", &format!("{full_path}/download"))
+        .header(AUTHORIZATION, format!("Bearer {}", owner.token))
+        .body(Body::empty())?;
+    let response = app.clone().oneshot(req).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[CONTENT_TYPE], "application/zip");
+    let bytes = response.into_body().collect().await?.to_bytes();
+    let preview = milestones_backup::preview(std::io::Cursor::new(bytes))?;
+    assert_eq!(preview.projects, 2);
+    tokio::fs::remove_dir_all(folder).await?;
+    Ok(())
 }

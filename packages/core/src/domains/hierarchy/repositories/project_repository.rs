@@ -12,6 +12,7 @@ pub enum ProjectScope {
     Unassigned,
     Goal(Uuid),
     Goals(Vec<Uuid>),
+    Projects(Vec<Uuid>),
 }
 
 /// Counts live top-level tasks. Overdue tasks are open and due before today in UTC.

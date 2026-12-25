@@ -9,6 +9,8 @@ pub trait SearchRepository: Send + Sync {
         &self,
         owner: Uuid,
         query: SearchQuery,
+        projects: Option<&[Uuid]>,
+        include_goals: bool,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<SearchHit>>;
 }

@@ -63,7 +63,18 @@ impl DependencyService {
         owner: Uuid,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<DependencyScheduleWarning>> {
-        self.dependencies.schedule_warnings(owner, page).await
+        self.dependencies.schedule_warnings(owner, None, page).await
+    }
+
+    pub async fn project_schedule_warnings(
+        &self,
+        owner: Uuid,
+        projects: &[Uuid],
+        page: PaginationOptions,
+    ) -> DomainResult<PaginatedResult<DependencyScheduleWarning>> {
+        self.dependencies
+            .schedule_warnings(owner, Some(projects), page)
+            .await
     }
 
     pub async fn update(

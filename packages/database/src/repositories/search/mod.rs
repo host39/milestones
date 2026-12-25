@@ -65,6 +65,8 @@ impl SearchRepository for PgSearchRepository {
         &self,
         owner: Uuid,
         query: SearchQuery,
+        projects: Option<&[Uuid]>,
+        include_goals: bool,
         page: PaginationOptions,
     ) -> DomainResult<PaginatedResult<SearchHit>> {
         let mut sql = QueryBuilder::<Postgres>::new("WITH matched AS MATERIALIZED (");
@@ -85,7 +87,15 @@ impl SearchRepository for PgSearchRepository {
         }
         sql.push(sql::SCORES)
             .push(query.prefixes().len())
-            .push(sql::RESULTS)
+            .push(sql::RESULTS);
+        if let Some(projects) = projects {
+            sql.push(" WHERE (kind_order = 1 AND ")
+                .push_bind(include_goals)
+                .push(") OR (kind_order <> 1 AND COALESCE(project_id, id) = ANY(")
+                .push_bind(projects)
+                .push("))");
+        }
+        sql.push(sql::PAGE_START)
             .push_bind(i64::from(page.limit))
             .push(" OFFSET ")
             .push_bind(i64::from(page.offset))
