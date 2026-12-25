@@ -1,5 +1,5 @@
 use jiff::Timestamp;
-use milestones_contracts::sealed::{EnvelopeDto, PersonDto, SpaceMemberDto};
+use milestones_contracts::sealed::{EnvelopeDto, PersonDto};
 use milestones_core::domains::sealed::{MAX_CHANGES, MAX_SEALED_BODY};
 use milestones_core::{Goal, Record};
 use rsauth::vault::Keys;
@@ -223,15 +223,16 @@ fn a_shared_project_needs_its_own_row_once_uploads_begin() {
     let ring = Ring::new(Keys::generate(&mut crate::random), &[]).expect("keys");
     let circle = Circle::new(&account.to_string()).expect("sharing identity");
     let mut state = State::new(account, ring, 1, circle);
+    let store = Store::default();
     let mut held = project();
     held.info.role = RoleDto::Viewer;
     let id = held.info.id;
     state.spaces.insert(id, held);
-    state.check_targets();
+    state.check_targets(&store);
     let held = state.spaces.get_mut(&id).expect("empty space");
     held.records
         .insert(("work", Uuid::from_u128(4)), live_record());
-    state.check_targets();
+    state.check_targets(&store);
     assert!(!state.spaces.contains_key(&id));
     assert_eq!(state.closed[0].code, "CLOSED");
 
@@ -245,10 +246,10 @@ fn a_shared_project_needs_its_own_row_once_uploads_begin() {
     held.records
         .insert(("work", Uuid::from_u128(4)), live_record());
     state.spaces.insert(id, held);
-    state.check_targets();
+    state.check_targets(&store);
     let held = state.spaces.get_mut(&id).expect("shared project");
     held.records.get_mut(&key).expect("moved").removed = true;
-    state.check_targets();
+    state.check_targets(&store);
     assert!(state.spaces.contains_key(&id));
     assert!(state.closed.is_empty());
 }
@@ -267,29 +268,6 @@ fn an_open_group_keeps_its_owner_kind_and_target_when_its_project_moves() {
     let mut next = held.info.clone();
     next.target.as_mut().expect("project").id = Uuid::from_u128(6);
     assert!(!held.continues_as(&next));
-}
-
-#[test]
-fn a_direct_invitation_waits_for_the_target_in_its_own_space() {
-    let mut held = project();
-    let key = ("project", Uuid::from_u128(3));
-    assert!(held.ready_to_invite(&key, true));
-    held.info.members.push(SpaceMemberDto {
-        person: PersonDto {
-            id: Uuid::from_u128(4),
-            name: "Reader".to_owned(),
-            username: None,
-        },
-        role: RoleDto::Viewer,
-        joined: false,
-        inherited: false,
-    });
-    assert!(!held.ready_to_invite(&key, false));
-    held.records.insert(key, live_record());
-    assert!(!held.ready_to_invite(&key, true));
-    assert!(held.ready_to_invite(&key, false));
-    held.records.get_mut(&key).expect("target").usable = false;
-    assert!(!held.ready_to_invite(&key, false));
 }
 
 #[test]

@@ -91,7 +91,7 @@ impl Action {
     }
 }
 
-fn target_dto(target: Shared, goal: Option<Uuid>) -> SpaceTargetDto {
+pub(crate) fn target_dto(target: Shared, goal: Option<Uuid>) -> SpaceTargetDto {
     match target {
         Shared::Goal(id) => SpaceTargetDto {
             kind: SharedKindDto::Goal,
@@ -320,7 +320,7 @@ impl State {
                     .find(|(owned, _)| *owned == target)
                     .and_then(|(_, goal)| goal)
                     .filter(|goal| self.space_of(self.account, Shared::Goal(*goal)).is_some());
-                let id = self.create_space(api, target, goal).await?;
+                let id = self.create_space(api, store, target, goal).await?;
                 self.show_spaces(store);
                 self.push(api, store, Upload::Action).await?;
                 self.circle.save(api, &self.ring).await?;

@@ -13,6 +13,8 @@ mod lies;
 mod privacy;
 #[path = "encrypted/recovery.rs"]
 mod recovery;
+#[path = "encrypted/targets.rs"]
+mod targets;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

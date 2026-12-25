@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use milestones_contracts::RoleDto;
 use milestones_contracts::sealed::{EnvelopeDto, SaveSealedRequest, SealedChangeDto};
+use milestones_core::DomainResult;
 use milestones_core::domains::sealed::{MAX_CHANGES, MAX_SEALED_BODY, RecordKind};
 use milestones_device::Store;
 use milestones_device::rows::DirectGrant;
@@ -92,16 +93,31 @@ impl State {
         grant: DirectGrant,
         projects: &[Uuid],
     ) -> Result<(), Fault> {
-        self.require_grants()?;
-        if !store.changed().is_empty()
-            || self
-                .spaces
-                .get(&space)
-                .is_none_or(|held| !held.is_shared() || held.info.owner.id != self.account)
+        if self
+            .spaces
+            .get(&space)
+            .is_none_or(|held| !held.is_shared() || held.info.owner.id != self.account)
         {
             return Err(Self::unavailable_grants());
         }
-        store.decide_grant(self.account, space, member, grant, projects)?;
+        self.save_decision(api, store, |store, owner| {
+            store.decide_grant(owner, space, member, grant, projects)
+        })
+        .await
+    }
+
+    /// Saves only the private record with the owner's decisions about sharing.
+    pub(crate) async fn save_decision<S: Server>(
+        &mut self,
+        api: &Api<'_, S>,
+        store: &Store,
+        decide: impl FnOnce(&Store, Uuid) -> DomainResult<()>,
+    ) -> Result<(), Fault> {
+        self.require_grants()?;
+        if !store.changed().is_empty() {
+            return Err(Self::unavailable_grants());
+        }
+        decide(store, self.account)?;
         let change = Outgoing {
             space: self.account,
             key: (RecordKind::Inbox.as_str(), self.account),

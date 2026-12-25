@@ -10,6 +10,7 @@ use milestones_contracts::{DetailsResponse, RoleDto};
 use milestones_core::Shared;
 use milestones_device::Store;
 use milestones_device::rows::DirectGrant;
+use rsauth::vault::VaultError;
 use uuid::Uuid;
 
 use crate::fault::Fault;
@@ -146,7 +147,7 @@ impl State {
                 .await?;
         }
         for (target, goal) in missing {
-            self.create_space(api, target, goal).await?;
+            self.create_space(api, store, target, goal).await?;
         }
         self.ending.extend(ended.iter().copied());
         if changed || !ended.is_empty() {
@@ -154,7 +155,7 @@ impl State {
         }
         // Nobody else gets a key before everything is where it belongs.
         self.push(api, store, Upload::Action).await?;
-        changed |= self.end_spaces(api, ended).await?;
+        changed |= self.end_spaces(api, store, ended).await?;
         if changed {
             self.circle.save(api, &self.ring).await?;
             return Ok(true);
@@ -238,6 +239,7 @@ impl State {
     async fn end_spaces<S: Server>(
         &mut self,
         api: &Api<'_, S>,
+        store: &Store,
         ended: Vec<Uuid>,
     ) -> Result<bool, Fault> {
         let mut changed = false;
@@ -247,11 +249,27 @@ impl State {
             if self.spaces.get(&id).is_some_and(Held::has_live_records) {
                 continue;
             }
-            api.act(
-                "DELETE",
-                self.observed_path(&format!("{SEALED}/spaces/{id}"))?,
-            )
-            .await?;
+            // First, so that a server that keeps the space cannot use it again.
+            if store
+                .shares(self.account)
+                .get(&id)
+                .is_some_and(|share| !share.ended)
+            {
+                self.save_decision(api, store, |store, owner| store.end_share(owner, id))
+                    .await?;
+            }
+            let path = self.observed_path(&format!("{SEALED}/spaces/{id}"))?;
+            match api.act("DELETE", path).await {
+                // It is gone, and the server still names it.
+                Err(fault) if fault.is_missing() => {
+                    if let Some(info) = self.spaces.get(&id).map(|held| &held.info) {
+                        let problem = Problem::closed(info.target, &info.owner, &VaultError::Seal);
+                        self.closed.push(problem);
+                    }
+                    continue;
+                }
+                result => result?,
+            };
             changed = true;
             let held = self.spaces.remove(&id);
             self.ending.remove(&id);
@@ -269,10 +287,16 @@ impl State {
     pub(super) async fn create_space<S: Server>(
         &mut self,
         api: &Api<'_, S>,
+        store: &Store,
         target: Shared,
         goal: Option<Uuid>,
     ) -> Result<Uuid, Fault> {
         let id = Uuid::now_v7();
+        // Every device of the owner knows what the group is for before the server does.
+        self.save_decision(api, store, |store, owner| {
+            store.begin_share(owner, id, target)
+        })
+        .await?;
         let me = self.own_seat();
         let mut trust = self.circle.trust.clone();
         let (group, change) = self.circle.identity.create_group(
