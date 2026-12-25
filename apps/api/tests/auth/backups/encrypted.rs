@@ -1,95 +1,162 @@
 use std::io::Write;
-use std::sync::Arc;
 
 use age::scrypt::Recipient;
 use age::secrecy::SecretString;
 use axum::body::Body;
 use axum::http::StatusCode;
-use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, LOCATION};
-use http_body_util::BodyExt;
-use milestones_api::LocalAttachments;
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
 use milestones_core::BoxError;
 use milestones_database::DbPool;
-use milestones_database::operations::migrate;
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
 use crate::attachments::downloaded;
 use crate::backups::{AUDIT, IMAGE, PASSPHRASE, merge};
+use crate::encrypted::{ask, code, create, line, start, titles};
 use crate::resources::{Client, FIRST, sessions_with_storage};
-use crate::{Reply, data, request, send};
+use crate::{Reply, request, send};
 
 const MERGE: &str = "/api/v1/backups/merge/encrypted";
 const PATH: &str = "/api/v1/backups/preview/encrypted";
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
-async fn published_protected_download_restores_into_an_empty_account(
+async fn protected_device_backup_transfers_attachments_and_keeps_external_taskies_ids(
     pool: DbPool,
 ) -> Result<(), BoxError> {
-    migrate::prepare(&pool, true).await?;
-    let root = tempfile::tempdir()?;
-    let storage = Arc::new(LocalAttachments::open(&root.path().join("files"), pool.clone()).await?);
-    let (router, user, admin) =
-        sessions_with_storage(pool.clone(), Some((storage.clone(), 1024))).await;
-    let source = Client {
-        router: &router,
-        token: data(&user, "token"),
-    };
-    let destination = Client {
-        router: &router,
-        token: data(&admin, "token"),
-    };
-    super::fixture(&source).await;
-    assert_eq!(
-        destination.get("/api/v1/projects").await.body,
-        json!({"items":[],"total":0})
-    );
-    let queued = source.write("POST", super::PATH, None, json!({})).await;
-    assert_eq!(queued.status, StatusCode::ACCEPTED);
-    let path = queued.headers[LOCATION].to_str()?;
-    super::run_export(pool, storage, &source, path).await?;
-    let download = format!("{path}/download");
-    let ready_zip = || async {
-        let req = request("GET", &download)
-            .header(AUTHORIZATION, format!("Bearer {}", source.token))
-            .body(Body::empty())?;
-        let response = router.clone().oneshot(req).await?;
-        assert_eq!(response.status(), StatusCode::OK);
-        Ok::<_, BoxError>(response.into_body().collect().await?.to_bytes())
-    };
-    let original = ready_zip().await?;
-    let _encryption = super::ENCRYPTION_FIXTURE.lock().await;
-    let req = request("POST", &download)
-        .header(AUTHORIZATION, format!("Bearer {}", source.token))
-        .header(CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({"password": PASSPHRASE}).to_string()))?;
-    let response = router.clone().oneshot(req).await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    let protected = response.into_body().collect().await?.to_bytes();
-    let transfer = format!("{MERGE}?reassign=foreign");
-    let rejected = upload(&source, &transfer, form(&protected, PASSPHRASE)).await;
-    assert_eq!(rejected.status, StatusCode::CONFLICT, "{}", rejected.body);
-    assert_eq!(rejected.body["code"], "BACKUP_CONFLICT");
-    assert_eq!(ready_zip().await?, original);
+    use milestones_client::BackupChoice;
 
-    let restored = upload(&destination, &transfer, form(&protected, PASSPHRASE)).await;
-    assert_eq!(restored.status, StatusCode::OK, "{}", restored.body);
-    for field in ["projects", "tasks", "attachments"] {
-        assert_eq!(restored.body["data"][field], 1);
-    }
-    let projects = destination.get("/api/v1/projects").await;
-    let project = projects.body["items"][0]["id"].as_str().expect("project");
-    let tasks = destination
-        .get(&format!("/api/v1/projects/{project}/tasks"))
+    let (_folder, storage) = crate::sealed::storage(&pool).await;
+    let (router, user, admin) = sessions_with_storage(pool.clone(), Some((storage, 1024))).await;
+    let (source, _) = start(&line(&router, &user, false), &user).await;
+    let (destination, _) = start(&line(&router, &admin, false), &admin).await;
+    let project = create(&source, "/api/v1/projects", json!({"title":"Seedlings"})).await;
+    let tasks = format!("/api/v1/projects/{project}/tasks");
+    ask(&source, "POST", &tasks, "1", json!({"title":"Plant"})).await;
+    let source_task = ask(&source, "GET", &tasks, "", Value::Null).await;
+    let source_id = source_task["items"][0]["id"].as_str().expect("task");
+    let path = format!("{tasks}/{source_id}");
+    let link = json!({"app":"taskies","server":"https://taskies.example","id":"external-task-id"});
+    ask(&source, "POST", &format!("{path}/links"), "1", link.clone()).await;
+    let upload = source
+        .upload(
+            &format!("{path}/attachments"),
+            "photo.png",
+            "image/png",
+            IMAGE,
+        )
         .await;
-    assert_eq!(tasks.body["items"][0]["title"], "Seedlings");
-    let task = tasks.body["items"][0]["id"].as_str().expect("task");
-    let collection = format!("/api/v1/projects/{project}/tasks/{task}/attachments");
-    let attachments = destination.get(&collection).await;
-    let attachment = attachments.body["items"][0]["id"].as_str().expect("file");
-    let path = format!("{collection}/{attachment}");
-    downloaded(&destination, &path, IMAGE, FIRST, "photo%2Epng").await;
+    assert_eq!(upload.status, StatusCode::CREATED.as_u16());
+    let scope = BackupChoice {
+        projects: None,
+        include_attachments: true,
+    };
+    let original = source.back_up(&scope, None).await.expect("archive");
+    let password = Some(PASSPHRASE.to_owned());
+    let _encryption = super::ENCRYPTION_FIXTURE.lock().await;
+    let protected = source
+        .back_up(&scope, password.clone())
+        .await
+        .expect("protected archive");
+    assert!(!crate::sealed::has(&protected, "Seedlings"));
+    let same = source
+        .preview_backup(protected.clone(), password.clone())
+        .await
+        .expect("preview");
+    assert!(same.transfer_token.is_none());
+    assert_eq!(
+        code(
+            source
+                .restore_backup(protected.clone(), password.clone(), None)
+                .await
+        ),
+        "BACKUP_CONFLICT"
+    );
+
+    // Exercise the file validation boundary with a standard age envelope, unseen by the server.
+    let low_cost = fixture(&original)?;
+    for (bytes, password, expected) in [
+        (
+            low_cost.clone(),
+            Some("wrong-private-value".to_owned()),
+            "BACKUP_DECRYPTION_FAILED",
+        ),
+        (low_cost.clone(), None, "INVALID_ARCHIVE"),
+        (
+            fixture(b"Private invalid ZIP data")?,
+            password.clone(),
+            "INVALID_ARCHIVE",
+        ),
+    ] {
+        let refused = destination
+            .restore_backup(bytes, password, None)
+            .await
+            .expect_err("rejected");
+        assert_eq!(refused.code(), expected);
+        let message = refused.message().await;
+        for private in [
+            "wrong-private-value",
+            PASSPHRASE,
+            "Private invalid ZIP data",
+        ] {
+            assert!(!message.contains(private));
+        }
+    }
+    assert_eq!(
+        titles(&destination, "/api/v1/projects").await,
+        Vec::<String>::new()
+    );
+    let preview = destination
+        .preview_backup(protected.clone(), password.clone())
+        .await
+        .expect("preview");
+    let token = preview.transfer_token.expect("transfer confirmed");
+    let restored = destination
+        .transfer_backup(protected, password, token)
+        .await
+        .expect("transferred");
+    assert_eq!(
+        (restored.projects, restored.tasks, restored.attachments),
+        (1, 1, 1)
+    );
+
+    let projects = ask(&destination, "GET", "/api/v1/projects", "", Value::Null).await;
+    let added = projects["items"][0]["id"].as_str().expect("project");
+    assert_ne!(added, project);
+    let tasks = format!("/api/v1/projects/{added}/tasks");
+    let records = ask(&destination, "GET", &tasks, "", Value::Null).await;
+    let task = &records["items"][0];
+    assert_eq!(task["title"], "Plant");
+    assert_ne!(task["id"], source_id);
+    let path = format!("{tasks}/{}", task["id"].as_str().expect("task"));
+    let links = ask(
+        &destination,
+        "GET",
+        &format!("{path}/links"),
+        "",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(links["items"], json!([link]));
+    let collection = format!("{path}/attachments");
+    let files = ask(&destination, "GET", &collection, "", Value::Null).await;
+    let attachment = files["items"][0]["id"].as_str().expect("attachment");
+    let restored = destination
+        .download(&format!("{collection}/{attachment}"))
+        .await
+        .expect("file");
+    assert_eq!(
+        (restored.file_name.as_str(), restored.bytes.as_slice()),
+        ("photo.png", IMAGE)
+    );
+    assert!(destination.assistant_projects().is_empty());
+    let untouched = source
+        .back_up(&scope, None)
+        .await
+        .expect("original unchanged");
+    assert_eq!(
+        super::replace::rows(&untouched)?,
+        super::replace::rows(&original)?
+    );
     Ok(())
 }
 
