@@ -114,9 +114,14 @@ const NOTIFY: &str = "INSERT INTO owner_changes (owner_id, revision)
 const NOTIFY_OWNER: &str = "INSERT INTO owner_changes (owner_id, revision) VALUES ($1, 1)
      ON CONFLICT (owner_id) DO UPDATE SET revision = owner_changes.revision + 1";
 
-// Take the same ordered locks as a push moving records between these spaces.
-const SHARING_HISTORIES: &str = "SELECT id, history FROM sealed_spaces
-    WHERE owner_id = $1 AND ((id = $1 AND kind = 'account') OR id = $2) ORDER BY id FOR UPDATE";
+// Take the same ordered locks as a push. A member must share the space lock with
+// its owner so a role check remains valid through file registration.
+const SHARING_HISTORIES: &str = "SELECT s.id, s.history FROM sealed_spaces s
+    WHERE (s.id = $1 AND s.owner_id = $1 AND s.kind = 'account')
+       OR (s.id = $2 AND (s.owner_id = $1 OR EXISTS (
+           SELECT FROM sealed_members m WHERE m.space_id = s.id AND m.account_id = $1
+       )))
+    ORDER BY s.id FOR UPDATE OF s";
 
 const SAVE_SPACE: &str = "INSERT INTO sealed_spaces (id, owner_id, record_id, goal_id, kind)
      VALUES ($1, $2, $3, $4, $5)
