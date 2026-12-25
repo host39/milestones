@@ -36,7 +36,6 @@ final class Server {
         END_OTHER_SESSIONS("/auth/sessions/revoke-others", true, true),
         PASSWORD_START("/v1/account/password/start", true, true),
         PASSWORD_FINISH("/v1/account/password/finish", true, true),
-        SEALED("/v1/sealed", false, true),
         VAULT("/auth/vault", false, true),
         CHANGES("/v1/changes/stream", false, true),
         AI_PROVIDER("/v1/ai/provider", false, true),
@@ -84,7 +83,7 @@ final class Server {
 
         /** Whether it is about the account's records, which only its device reads when encrypted. */
         boolean planning() {
-            return authenticated && this != ME && this != LOGOUT && this != SEALED && this != VAULT
+            return authenticated && this != ME && this != LOGOUT && this != VAULT
                     && this != CHANGES && this != AI_PROVIDER && this != SESSIONS
                     && this != END_SESSION && this != END_OTHER_SESSIONS && !password();
         }
@@ -548,6 +547,21 @@ final class Server {
         if (!path.matches("/api/(auth/(vault|sharing)|v1/sealed)([/?][A-Za-z0-9_/?&=,-]*)?"))
             throw new Failure("INVALID");
         return (HttpsURLConnection) URI.create(origin + path).toURL().openConnection();
+    }
+
+    void startOver(Session session, String kid) throws IOException {
+        if (!kid.matches("[A-Za-z0-9_-]{22}")) throw new Failure("INVALID");
+        HttpsURLConnection http = sealedConnection("/api/auth/vault/start-over");
+        try {
+            String result = sealed(http, session, "POST", "{\"kid\":\"" + kid + "\"}");
+            if (http.getResponseCode() == 204) return;
+            for (String code : new String[]{"REAUTH_REQUIRED", "STEP_UP_REQUIRED", "VAULT_CONFLICT", "VAULT_MISSING"}) {
+                if (result.contains("\"" + code + "\"")) throw new Failure(code);
+            }
+            throw new Failure("RESPONSE");
+        } finally {
+            http.disconnect();
+        }
     }
 
     /** Answers the body, also of an error. */
