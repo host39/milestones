@@ -88,6 +88,8 @@ pub(crate) struct Held {
     /// Reads all of it again, because the server went back. Has what was found so far.
     again: Option<HashSet<RecordKey>>,
     copy: Copy,
+    /// Names only, from a private fork. Never load these rows into the active store.
+    earlier_files: Option<Vec<(Uuid, String)>>,
 }
 
 /// The sealed records that are kept for the next start.
@@ -154,6 +156,7 @@ impl Held {
             settled: None,
             again: None,
             copy: Copy::Whole,
+            earlier_files: None,
         }
     }
 
@@ -558,6 +561,7 @@ impl State {
         private: bool,
     ) -> Result<(), Fault> {
         let id = held.info.id;
+        let mut earlier = None;
         if held.seq == 0 && held.copy == Copy::Whole {
             let kept = api.0.kept(id).await;
             let is_ahead = kept.last().is_some_and(|last| last.seq > held.info.seq);
@@ -570,6 +574,7 @@ impl State {
             if fork {
                 self.went_back = true;
                 held.copy = Copy::Preserved;
+                earlier = Some(kept);
             } else if is_ahead && held.info.owner.id != self.account {
                 self.went_back = true;
                 api.0.drop_kept(id).await;
@@ -594,6 +599,27 @@ impl State {
                 api.0.keep(id, &page).await;
             }
             self.open_page(api, held, page).await?;
+        }
+        // Successful replays of other rows advance the restored server. On a
+        // restart this looks like a fork, so do not resend anything automatically.
+        // Still name attachments missing from the restored records.
+        if id == self.account && held.has_preserved_copy() && held.earlier_files.is_none() {
+            let rows = match earlier {
+                Some(rows) => rows,
+                None => api.0.kept(id).await,
+            };
+            let kind = RecordKind::Attachment.as_str();
+            let files = rows
+                .iter()
+                .filter(|row| {
+                    row.kind == kind
+                        && row.file_id.is_some()
+                        && !held.records.contains_key(&(kind, row.id))
+                })
+                .take(FILES_PER_SYNC)
+                .filter_map(|row| self.earlier_file(row))
+                .collect();
+            held.earlier_files = Some(files);
         }
         if let Some(found) = held.again.take() {
             self.went_back = true;
@@ -1031,11 +1057,39 @@ impl State {
         }
     }
 
+    fn earlier_file(&self, row: &SealedRecordDto) -> Option<(Uuid, String)> {
+        let keys = self.ring.key(&row.content.as_ref()?.kid).ok()?;
+        let plain = open_record(keys, self.account, row).ok()?;
+        let previous = Store::default();
+        previous
+            .load([(row.kind.as_str(), row.id, Some(plain.as_bytes()))])
+            .ok()?;
+        if !previous.belongs(&row.kind, row.id, self.account, self.account) {
+            return None;
+        }
+        Some((row.id, previous.attachment_name(row.id)?))
+    }
+
     pub fn missing_files(&self, store: &Store) -> Vec<Problem> {
+        let kind = RecordKind::Attachment.as_str();
+        let private = self
+            .spaces
+            .get(&self.account)
+            .filter(|held| held.has_preserved_copy());
+        let earlier = private
+            .and_then(|held| held.earlier_files.as_ref())
+            .into_iter()
+            .flatten()
+            .filter(|(id, _)| {
+                !store.has(kind, *id)
+                    && !private.is_some_and(|held| held.records.contains_key(&(kind, *id)))
+            })
+            .map(|(_, name)| name.clone());
         self.resent
             .iter()
             .filter(|lost| lost.missing)
             .filter_map(|lost| store.attachment_name(lost.key.1))
+            .chain(earlier)
             .map(Problem::missing_file)
             .collect()
     }
