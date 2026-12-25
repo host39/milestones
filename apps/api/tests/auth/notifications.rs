@@ -79,7 +79,11 @@ async fn people_hear_of_assignments_mentions_and_comments(pool: DbPool) {
     assert_eq!(item["read"], false);
     assert_eq!(item["actor"], user["data"]["user"]["displayName"]);
     assert_eq!(item["actorUsername"], user["data"]["user"]["username"]);
-    assert!(item.get("savedName").is_none());
+    if crate::device::is_selected() {
+        assert_eq!(item["savedName"], user["data"]["user"]["username"]);
+    } else {
+        assert!(item.get("savedName").is_none());
+    }
     assert_eq!(item["id"].as_str().expect("ID").as_bytes()[14], b'7');
     assert!(kinds(&owner).await.is_empty());
 
