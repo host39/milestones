@@ -172,6 +172,8 @@ async fn accepting_an_invitation_waits_for_the_recipients_conversion(pool: DbPoo
     let (_, project) = create(&owner, COLLECTION, None, json!({"title":"Launch"})).await;
     done(&invite(&owner, &project, "root", "viewer").await);
     let pending = invitation(&member).await;
+    // Prepare the vault for conversion while the invitation is still pending.
+    Device::new(&router, &root).await;
     let account = Uuid::parse_str(account(&root)).unwrap();
     let mut conversion = pool.begin().await.unwrap();
     let lock = i32::from_be_bytes(*b"mown");
