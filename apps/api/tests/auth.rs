@@ -211,6 +211,10 @@ fn unauthorized(response: &Reply) {
 async fn mounts_public_and_guarded_provider_routes() {
     let setup = RandomTokens.issue().0;
     let config = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url(SERVER)
         .setup_token(setup.expose())
         .opaque_setup(Fakes::SETUP)
@@ -377,6 +381,10 @@ async fn signs_in_and_revokes_postgres_sessions(pool: DbPool) {
     let setup = RandomTokens.issue().0;
     let encryption_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url(SERVER)
         .setup_token(setup.expose())
         .opaque_setup(generate_setup())

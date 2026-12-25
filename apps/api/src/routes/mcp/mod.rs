@@ -16,13 +16,12 @@ use axum::middleware::{Next, from_fn, map_response};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::post};
 use milestones_core::domains::mcp::{McpGrant, McpOutcome, McpService};
-use milestones_core::{BackupProjects, DomainError, DomainResult};
-use milestones_database::repositories::Backup;
+use milestones_core::{DomainError, DomainResult};
 use milestones_middleware::{HttpError, TokenCaller};
 use milestones_tools::rpc::{
     Connection, MAX_REQUEST_BYTES, Message, RpcError, VERSIONS, explain, respond,
 };
-use milestones_tools::{BackupState, Backups, ChangeLog, Claimed, Limiter, Services, Step};
+use milestones_tools::{ChangeLog, Claimed, Limiter, Services, Step};
 use rsauth::{AccessTokenService, AuthError, RsAuth, Scope};
 use serde_json::Value;
 use uuid::Uuid;
@@ -31,7 +30,6 @@ use crate::config::AppState;
 pub(crate) use crate::routes::mcp::files::AttachedFiles;
 use crate::routes::private;
 use crate::sealed::Encryption;
-use crate::storage::backups::Exporter;
 
 const PROTOCOL_VERSION: &str = "mcp-protocol-version";
 
@@ -60,46 +58,6 @@ impl Mcp {
             token_days: u32::try_from(auth.config().access_token_max().as_hours() / 24)
                 .unwrap_or(1),
         }
-    }
-}
-
-fn backup(row: Backup) -> BackupState {
-    BackupState {
-        id: row.id,
-        status: row.state,
-        requested_at: row.requested_at,
-        size_bytes: row.size_bytes,
-        selected_projects: row.selected_projects,
-        include_attachments: row.include_attachments,
-    }
-}
-
-#[async_trait]
-impl Backups for Exporter {
-    async fn create(
-        &self,
-        owner: Uuid,
-        projects: &BackupProjects,
-        include_attachments: bool,
-    ) -> DomainResult<BackupState> {
-        self.repository
-            .enqueue(owner, None, Some(projects), include_attachments)
-            .await?
-            .map(backup)
-            .ok_or_else(|| {
-                DomainError::business_rule(
-                    "A backup with different options is already in progress.",
-                    "BACKUP_IN_PROGRESS",
-                )
-            })
-    }
-
-    async fn current(&self, owner: Uuid, projects: &[Uuid]) -> DomainResult<Option<BackupState>> {
-        Ok(self
-            .repository
-            .current_for_projects(owner, projects)
-            .await?
-            .map(backup))
     }
 }
 

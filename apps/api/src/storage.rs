@@ -1,7 +1,6 @@
 //! The directory is also a durable retry queue. Only pending names may be
 //! reclaimed by absence. Published files require a positive tombstone.
 
-pub(crate) mod backups;
 mod uploads;
 
 #[cfg(unix)]

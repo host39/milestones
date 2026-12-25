@@ -867,24 +867,24 @@ CREATE INDEX assistant_replies_recent ON assistant_replies (owner_id, created_at
 -- Account settings, outside planning snapshots and the change feed. Without a row MCP is off.
 -- NULL project_ids selects every project. A listed project may be deleted later.
 CREATE TABLE mcp_settings (
-  owner_id          uuid    PRIMARY KEY REFERENCES auth.users (id) ON DELETE CASCADE,
+  owner_id          uuid    PRIMARY KEY REFERENCES auth.vaults (user_id) ON DELETE CASCADE,
   enabled           boolean NOT NULL,
   allow_destructive boolean NOT NULL,
   project_ids       uuid[]  CHECK (cardinality(project_ids) BETWEEN 1 AND 100)
 );
 
--- The token and record may be gone when the owner reads this. undo has earlier content of records, so
--- an encrypted account has none.
+-- The token and record may be gone when the owner reads this. RSAuth seals the earlier record
+-- content in undo to this account and action.
 CREATE TABLE mcp_actions (
   occurred_at timestamptz NOT NULL,
   undone_at   timestamptz,
   id          uuid        PRIMARY KEY,
-  owner_id    uuid        NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  owner_id    uuid        NOT NULL REFERENCES auth.vaults (user_id) ON DELETE CASCADE,
   token_id    uuid        NOT NULL,
   record_id   uuid,
   tool        text        NOT NULL CHECK (octet_length(tool) BETWEEN 1 AND 64),
   outcome     text        NOT NULL CHECK (outcome IN ('started', 'succeeded', 'failed')),
-  undo        jsonb       CHECK (undo IS NULL OR outcome = 'succeeded')
+  undo        bytea       CHECK (undo IS NULL OR outcome = 'succeeded')
 );
 
 CREATE INDEX mcp_actions_page ON mcp_actions (owner_id, id DESC);
@@ -893,7 +893,7 @@ CREATE INDEX mcp_actions_expiry ON mcp_actions (occurred_at);
 CREATE TABLE mcp_connections (
   expires_at        timestamptz NOT NULL,
   token_id          uuid        PRIMARY KEY,
-  owner_id          uuid        NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  owner_id          uuid        NOT NULL REFERENCES auth.vaults (user_id) ON DELETE CASCADE,
   disconnected      boolean     NOT NULL DEFAULT false,
   allow_destructive boolean     NOT NULL,
   project_ids       uuid[]      CHECK (cardinality(project_ids) BETWEEN 1 AND 100)
@@ -929,11 +929,30 @@ CREATE TABLE sealed_spaces (
 
 CREATE INDEX sealed_spaces_owner_idx ON sealed_spaces (owner_id);
 
+-- Vault deletion cascades through application spaces. Queue owned RSAuth groups for removal by
+-- the application. The IDs are enough, even after the owning account has started over.
+CREATE TABLE retired_groups (id uuid PRIMARY KEY);
+
+CREATE FUNCTION retire_group() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO retired_groups (id) VALUES (OLD.id) ON CONFLICT DO NOTHING;
+  RETURN OLD;
+END;
+$$;
+
+CREATE TRIGGER retire_group AFTER DELETE ON sealed_spaces
+FOR EACH ROW WHEN (OLD.kind <> 'account') EXECUTE FUNCTION retire_group();
+
+CREATE TABLE vault_cleanup (
+  id boolean PRIMARY KEY CHECK (id),
+  observed_at bigint NOT NULL
+);
+
 CREATE TABLE sealed_members (
   created_at  timestamptz NOT NULL DEFAULT now(),
   accepted_at timestamptz,
   space_id    uuid NOT NULL REFERENCES sealed_spaces (id) ON DELETE CASCADE,
-  account_id  uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  account_id  uuid NOT NULL REFERENCES auth.vaults (user_id) ON DELETE CASCADE,
   role        text NOT NULL CHECK (role IN ('editor', 'viewer')),
   invited_as  text NOT NULL CHECK (char_length(invited_as) BETWEEN 1 AND 254),
   title_kid    text CHECK (octet_length(title_kid) = 22),
@@ -955,17 +974,26 @@ SELECT s.id, s.owner_id, m.account_id, m.role FROM sealed_spaces s
   JOIN sealed_members m ON m.space_id = t.id
   WHERE m.accepted_at IS NOT NULL;
 
--- Files are encrypted on the device. A file that no record names is removed after a day. Plain
--- files are only here while the owner turns encryption off.
+-- Files are encrypted on the device. Unreferenced files are removed after a day, or at start over.
 CREATE TABLE sealed_files (
   created_at timestamptz NOT NULL DEFAULT now(),
   byte_size  bigint  NOT NULL CHECK (byte_size >= 0),
   id         uuid    PRIMARY KEY,
-  owner_id   uuid    NOT NULL REFERENCES auth.users (id) ON DELETE NO ACTION,
-  plain      boolean NOT NULL
+  owner_id   uuid    NOT NULL REFERENCES auth.vaults (user_id) ON DELETE CASCADE
 );
 
 CREATE INDEX sealed_files_owner_idx ON sealed_files (owner_id);
+
+CREATE FUNCTION retire_sealed_file() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO retired_attachments (file_id, owner_id) VALUES (OLD.id, OLD.owner_id)
+    ON CONFLICT DO NOTHING;
+  RETURN OLD;
+END;
+$$;
+
+CREATE TRIGGER retire_sealed_file AFTER DELETE ON sealed_files
+FOR EACH ROW EXECUTE FUNCTION retire_sealed_file();
 
 -- Ciphertext. A record that was removed from the space keeps a sealed proof of the removal.
 CREATE TABLE sealed_records (

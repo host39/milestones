@@ -2,7 +2,6 @@
 
 mod attachments;
 mod audit;
-mod backups;
 pub mod docs;
 pub mod health;
 mod jobs;
@@ -45,8 +44,7 @@ pub fn router(
     ));
     let stream = stream::router(StreamVerifier::new(auth), shutdown);
 
-    // Backups and model replies bound their own time and may outlast the deadline.
-    let slow = backups::router().merge(providers);
+    // Model replies bound their own time and may outlast the ordinary deadline.
     let small = milestones_planning::router()
         .with_state(planning)
         .route_layer(from_fn_with_state(
@@ -57,11 +55,10 @@ pub fn router(
         .merge(mcp::settings::router())
         .merge(taskies::router())
         .route_layer(from_fn(deadline))
-        .merge(slow)
+        .merge(providers)
         .route_layer(from_fn_with_state(Arc::clone(&encryption), plaintext_only))
         .merge(sealed::router());
     let uploads = attachments::router()
-        .merge(backups::uploads())
         .route_layer(from_fn_with_state(encryption, plaintext_only))
         .merge(sealed::uploads());
     let writes = || from_fn_with_state(StreamVerifier::new(auth), write::authorize);

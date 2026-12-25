@@ -51,6 +51,10 @@ pub fn config() -> AppConfig {
 
 pub async fn app_with(config: AppConfig) -> Router {
     let auth_config = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .opaque_setup(Fakes::SETUP)
         .public_url("http://localhost:3000")
         .setup_token("test-only-setup-token")

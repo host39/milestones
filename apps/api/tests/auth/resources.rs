@@ -172,6 +172,10 @@ pub async fn sessions_with_config(
     let setup = RandomTokens.issue().0;
     let encryption_key = RandomTokens.issue().0;
     let config = AuthConfig::builder()
+        .encryption(
+            rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                .expect("test encryption key"),
+        )
         .public_url(crate::SERVER)
         .setup_token(setup.expose())
         .opaque_setup(generate_setup())

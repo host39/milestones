@@ -77,6 +77,10 @@ impl World {
             .expect("port");
         let url = format!("http://{}", listener.local_addr().expect("address"));
         let config = AuthConfig::builder()
+            .encryption(
+                rsauth::EncryptionConfig::new(rsauth::testing::Fakes::ENCRYPTION_KEY)
+                    .expect("test encryption key"),
+            )
             .setup_token(setup.expose())
             .opaque_setup(opaque::generate_setup())
             .public_url(&url)
