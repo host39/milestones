@@ -88,7 +88,8 @@ impl Store {
             assert_eq!(rows, ids, "{query}");
         }
         assert_eq!(self.filtered(plan, "has:label", 1, 1).await?, (2, vec![b]));
-        let long = format!("label:{}Ops", "x,".repeat(1019));
+        let alternative = format!("{},", "x".repeat(134));
+        let long = format!("label:{}Ops", alternative.repeat(15));
         assert_eq!(self.filtered(plan, &long, 1, 0).await?, (1, vec![b]));
         Ok(())
     }

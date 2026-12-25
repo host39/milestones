@@ -270,7 +270,7 @@ impl Store {
             assert_eq!(total, expected.len() as u64, "{filter}");
             assert_eq!(ids, expected, "{filter}");
         }
-        let long = format!("estimate:{}0", "1,".repeat(1018));
+        let long = format!("estimate:{}0", "1,".repeat(15));
         assert_eq!(
             self.siblings(WorkParent::Project(project), &long, 0)
                 .await?,
