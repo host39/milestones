@@ -562,6 +562,7 @@ impl State {
                 // A failed response can follow a committed change. Keep the last confirmed
                 // trust and refresh the group's seats before preparing another request.
                 self.stale = true;
+                self.note_unfinished();
                 return Err(fault);
             }
             self.circle.trust = trust;
