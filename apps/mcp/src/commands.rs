@@ -514,27 +514,17 @@ impl<T: Terminal> Commands<T> {
         let [change] = arguments else {
             return Err(Error::refused("undo needs the ID of a change."));
         };
-        if !self.profile()?.encrypted {
-            return Err(Error::refused(
-                "The server keeps the changes of this account. See `docs/mcp.md`.",
+        let change =
+            Uuid::try_parse(change).map_err(|_| Error::refused("Use a valid change ID."))?;
+        let bridge = Bridge::new(self.location, self.changes);
+        let skipped = bridge.undo(change).await?;
+        if skipped == 0 {
+            self.terminal.say("Undone.");
+        } else {
+            self.terminal.say(&format!(
+                "Undone. Skipped {skipped} steps that could not be reversed."
             ));
         }
-        let call = json!({
-            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": "undo_change", "arguments": {"changeId": change}},
-        });
-        let mut bridge = Bridge::new(self.location, self.changes);
-        let answer = bridge.message(&call.to_string()).await;
-        let answer = answer.ok_or(Error::Answer)?;
-        if let Some(message) = answer["error"]["message"].as_str() {
-            return Err(Error::refused(message));
-        }
-        let text = answer["result"]["content"][0]["text"].as_str();
-        let text = text.ok_or(Error::Answer)?;
-        if answer["result"]["isError"] == true {
-            return Err(Error::refused(text));
-        }
-        self.terminal.say("Undone.");
         Ok(())
     }
 

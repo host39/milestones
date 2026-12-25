@@ -101,6 +101,14 @@ impl GoalService {
     }
 
     pub async fn delete(&self, edit: Edit) -> DomainResult<()> {
+        self.delete_checked(edit, None).await
+    }
+
+    pub async fn delete_checked(
+        &self,
+        edit: Edit,
+        unchanged_since: Option<Timestamp>,
+    ) -> DomainResult<()> {
         let edit = Edit {
             at: instant(edit.at)?,
             ..edit
@@ -108,6 +116,6 @@ impl GoalService {
         let mut goal = self.get(edit.owner, edit.id).await?;
         let edit = edit.following(goal.record());
         goal.delete(edit)?;
-        self.goals.save(edit, &goal).await
+        self.goals.save_checked(edit, &goal, unchanged_since).await
     }
 }

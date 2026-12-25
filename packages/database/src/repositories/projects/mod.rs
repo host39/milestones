@@ -7,6 +7,7 @@ mod row;
 mod sql;
 
 use async_trait::async_trait;
+use jiff::Timestamp;
 use milestones_core::{
     Activity, CopyPlan, DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions,
     ProjectCounts, ProjectFilter, ProjectHeader, ProjectPredicate, ProjectProgress,
@@ -28,6 +29,7 @@ use crate::repositories::read::snapshot;
 use crate::repositories::record::{color, stale, validate_create, validate_save};
 use crate::repositories::search::SearchWriter;
 use crate::repositories::sharing::{confirm_audience, end_sharing};
+use crate::repositories::undo::check_creation;
 use crate::repositories::views::ViewWriter;
 
 fn write_error(error: sqlx::Error) -> DomainError {
@@ -135,8 +137,9 @@ impl PgProjectRepository {
         owner: Uuid,
         old: Option<Uuid>,
         new: Option<Uuid>,
+        exclusive: bool,
     ) -> DomainResult<Transaction<'static, Postgres>> {
-        let mut tx = if old != new {
+        let mut tx = if exclusive || old != new {
             self.pool.begin_exclusive_write(owner).await?
         } else {
             self.pool.begin_write(owner).await?
@@ -209,7 +212,7 @@ impl ProjectRepository for PgProjectRepository {
         if project.status() != ProjectStatus::Open {
             return Err(DomainError::validation("A new project must be open."));
         }
-        let mut tx = self.begin(owner, None, project.goal_id()).await?;
+        let mut tx = self.begin(owner, None, project.goal_id(), false).await?;
         sqlx::query(sql::INSERT_RECORD)
             .bind(project.id())
             .bind(owner)
@@ -403,18 +406,27 @@ impl ProjectRepository for PgProjectRepository {
         })
     }
 
-    async fn save(
+    async fn save_checked(
         &self,
         edit: Edit,
         previous_goal_id: Option<Uuid>,
         project: &ProjectHeader,
         confirm_sharing: bool,
+        unchanged_since: Option<Timestamp>,
     ) -> DomainResult<()> {
         let record = project.record();
         validate_save(edit, record, "project")?;
         let mut tx = self
-            .begin(edit.owner, previous_goal_id, project.goal_id())
+            .begin(
+                edit.owner,
+                previous_goal_id,
+                project.goal_id(),
+                unchanged_since.is_some(),
+            )
             .await?;
+        if let Some(since) = unchanged_since {
+            check_creation(&mut tx, edit, "project", since).await?;
+        }
         let updated = sqlx::query(sql::UPDATE_RECORD)
             .bind(edit.at.as_microsecond())
             .bind(record.deleted_at().map(|at| at.as_microsecond()))

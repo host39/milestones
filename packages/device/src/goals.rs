@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use jiff::Timestamp;
 use milestones_core::{
     Activity, DomainResult, Edit, Goal, GoalFilter, GoalRepository, PaginatedResult,
     PaginationOptions, ProjectHeader, stale, validate_create, validate_save,
@@ -96,12 +97,20 @@ impl GoalRepository for Store {
         }))
     }
 
-    async fn save(&self, edit: Edit, goal: &Goal) -> DomainResult<()> {
+    async fn save_checked(
+        &self,
+        edit: Edit,
+        goal: &Goal,
+        unchanged_since: Option<Timestamp>,
+    ) -> DomainResult<()> {
         let record = goal.record();
         validate_save(edit, record, "goal")?;
         self.write(|data| {
             let current = data.goals.get(edit.id).ok_or_else(stale)?.clone();
             require_current(current.record(), edit, record)?;
+            if let Some(since) = unchanged_since {
+                data.check_creation(edit, "goal", since)?;
+            }
             data.goals.set(edit.id, goal.clone());
             if record.is_deleted() {
                 data.log_deleted(record, edit.actor);

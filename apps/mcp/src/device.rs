@@ -6,9 +6,9 @@ use milestones_client::{Engine, Fault, Me, Seen, Server};
 use milestones_core::domains::mcp::McpGrant;
 use milestones_core::{Attachment, DomainError, DomainResult, WorkScope};
 use milestones_tools::rpc::{Connection, Request, RpcError, respond};
-use milestones_tools::{Access as Kind, ChangeLog, Files, NewFile, Services};
+use milestones_tools::{Access as Kind, ChangeLog, Files, NewFile, Services, Toolbox};
 use rsauth::vault::Keys;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use uuid::Uuid;
 
@@ -226,6 +226,46 @@ impl<S: Server> Device<S> {
             // It stays `started` in the log, because a part of it may have arrived.
             Err(fault) => Err(refused(fault).await),
         }
+    }
+
+    /// Only the explicit owner command uses this path. AI requests go through answer.
+    pub async fn undo(&self, change: Uuid) -> Result<u64> {
+        if let Err(fault) = self.engine.sync().await {
+            return Err(refused(fault).await);
+        }
+        let log = Session::new(self.changes.clone(), self.keys.clone());
+        let run = async || {
+            let grant = McpGrant {
+                projects: self.engine.owned_projects(),
+                every_project: true,
+                allow_destructive: true,
+            };
+            let toolbox = Toolbox {
+                services: &self.services,
+                owner: self.owner,
+                grant: &grant,
+                writable: true,
+                now: Timestamp::now(),
+                log: &log,
+            };
+            let result = async {
+                let tool = toolbox.find("undo_change")?;
+                toolbox.call(tool, json!({"changeId":change})).await
+            }
+            .await;
+            let saved = result.is_ok();
+            (result, saved)
+        };
+        let answer = match self.engine.change(run).await {
+            Ok(answer) => answer,
+            Err(fault) => return Err(refused(fault).await),
+        };
+        if let Err(error) = log.save() {
+            tracing::error!(%error, "mcp.changes.save.failed");
+        }
+        let answer =
+            answer.map_err(|error| Error::refused(milestones_tools::rpc::explain(&error)))?;
+        answer.record["skipped"].as_u64().ok_or(Error::Answer)
     }
 
     fn client<'a>(&'a self, log: &'a Session) -> Client<'a> {

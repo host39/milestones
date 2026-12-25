@@ -25,6 +25,7 @@ pub mod spaces;
 mod status_updates;
 mod store;
 mod table;
+mod undo;
 mod upkeep;
 mod views;
 mod work;

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use jiff::ToSpan;
+use jiff::{Timestamp, ToSpan};
 use milestones_core::Shared;
 use milestones_core::{
     Activity, CopyPlan, DomainError, DomainResult, Edit, PaginatedResult, PaginationOptions,
@@ -136,9 +136,19 @@ impl Data {
 
 impl Store {
     pub fn assistant_projects(&self, owner: Uuid) -> Vec<Uuid> {
+        self.project_ids(owner, true)
+    }
+
+    pub fn owned_projects(&self, owner: Uuid) -> Vec<Uuid> {
+        self.project_ids(owner, false)
+    }
+
+    fn project_ids(&self, owner: Uuid, assistant: bool) -> Vec<Uuid> {
         self.read(|data| {
             let rows = data.projects.values();
-            let rows = rows.filter(|row| is_live(row.record(), owner) && !row.assistant_excluded);
+            let rows = rows.filter(|row| {
+                is_live(row.record(), owner) && (!assistant || !row.assistant_excluded)
+            });
             let mut ids: Vec<Uuid> = rows.map(|row| row.record().id()).collect();
             ids.sort_unstable();
             ids
@@ -320,12 +330,13 @@ impl ProjectRepository for Store {
         })
     }
 
-    async fn save(
+    async fn save_checked(
         &self,
         edit: Edit,
         previous_goal_id: Option<Uuid>,
         project: &ProjectHeader,
         confirm_sharing: bool,
+        unchanged_since: Option<Timestamp>,
     ) -> DomainResult<()> {
         let record = project.record();
         validate_save(edit, record, "project")?;
@@ -339,6 +350,9 @@ impl ProjectRepository for Store {
                     .filter(|goal| Some(*goal) != previous_goal_id)
             {
                 data.confirm_audience(edit.id, Shared::Goal(goal))?;
+            }
+            if let Some(since) = unchanged_since {
+                data.check_creation(edit, "project", since)?;
             }
             let deletion = record
                 .is_deleted()

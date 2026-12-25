@@ -82,11 +82,11 @@ impl Answer {
     }
 
     /// A new record, which `tool` deletes again. `key` names its ID among the arguments.
-    pub(crate) fn created(record: Value, tool: &str, key: &str) -> Self {
+    pub(crate) fn created(record: Value, tool: &str, key: &str, since: Timestamp) -> Self {
         let mut arguments = json!({"revision": record["revision"]});
         arguments[key] = record["id"].clone();
         let mut step = Step::new(tool, arguments);
-        step.untouched_since = Some(Timestamp::now());
+        step.untouched_since = Some(since);
         Self::undone_by(record, [step])
     }
 }

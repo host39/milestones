@@ -234,6 +234,11 @@ impl<S: Server> Engine<S> {
         self.store.assistant_projects(self.account)
     }
 
+    /// All live projects of this account, including those excluded from assistants.
+    pub fn owned_projects(&self) -> Vec<Uuid> {
+        self.store.owned_projects(self.account)
+    }
+
     /// Makes one change with the services and sends it as a whole. `run` also says whether to keep
     /// what it did, and runs again when another device was faster.
     pub async fn change<T>(&self, run: impl AsyncFn() -> (T, bool)) -> Result<T, Fault> {

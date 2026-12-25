@@ -5,6 +5,7 @@
 mod row;
 
 use async_trait::async_trait;
+use jiff::Timestamp;
 use milestones_core::{
     Activity, DomainError, DomainResult, Edit, Goal, GoalFilter, GoalRepository, PaginatedResult,
     PaginationOptions,
@@ -21,6 +22,7 @@ use crate::repositories::read::snapshot;
 use crate::repositories::record::{color, stale, validate_create, validate_save};
 use crate::repositories::search::SearchWriter;
 use crate::repositories::sharing::end_sharing;
+use crate::repositories::undo::check_creation;
 
 const INSERT_RECORD: &str = "INSERT INTO records (id, owner_id, kind, created_at, updated_at)
     VALUES ($1, $2, 'goal', $3, $3)";
@@ -206,10 +208,22 @@ impl GoalRepository for PgGoalRepository {
         .await
     }
 
-    async fn save(&self, edit: Edit, goal: &Goal) -> DomainResult<()> {
+    async fn save_checked(
+        &self,
+        edit: Edit,
+        goal: &Goal,
+        unchanged_since: Option<Timestamp>,
+    ) -> DomainResult<()> {
         let record = goal.record();
         validate_save(edit, record, "goal")?;
-        let mut transaction = self.pool.begin_write(edit.owner).await?;
+        let mut transaction = if unchanged_since.is_some() {
+            self.pool.begin_exclusive_write(edit.owner).await?
+        } else {
+            self.pool.begin_write(edit.owner).await?
+        };
+        if let Some(since) = unchanged_since {
+            check_creation(&mut transaction, edit, "goal", since).await?;
+        }
         let updated = sqlx::query(UPDATE_RECORD)
             .bind(edit.at.as_microsecond())
             .bind(record.deleted_at().map(|at| at.as_microsecond()))
