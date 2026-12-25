@@ -1,0 +1,24 @@
+---
+name: milestones-security-review
+description: Review Milestones changes to access, sharing, encryption, sync, backups, deployment, and MCP scope against the implementation and its tests.
+---
+
+# Milestones Security Review
+
+Use this review when changing data access, account or device state, persistence, resource admission, backup and restore, configuration, or an automation connection. Read the local [threat model](../../../docs/security/threat-model.md), [encryption architecture](../../../docs/adr/006-end-to-end-encryption.md), and the applicable DotMCP guidance before making claims about a security boundary.
+
+## Review the data path
+
+- Find the check that protects the committed change. Include grants that can change after the initial check. Identify which connection, lock, storage quota, and other limited resources a caller holds while a request body arrives.
+- Trace deletion, replacement, restore, copy, and sharing removal through related tables, stored files, and cached copies. Check who can still access each copy and when cleanup runs.
+- Check whether a broken record, invitation, or shared space can prevent unrelated work from opening. Verify that recovery preserves usable local work.
+- List who may write each field of a sealed record. Review how another device decides which owner, target, version, or membership to accept. Review the saved decisions available on a new device separately from those cached on an existing device. Use the existing RSAuth APIs.
+- Verify that an exported archive can pass import validation and restore. Test the preview and the committed state, including attachments and incomplete recovery.
+- Compare results from a limited MCP connection before and after a change outside its approved projects. Check filtered rows, counts, search results, labels, archives, and undo.
+- Run [the Compose settings check](../../../scripts/check-compose-settings.sh) when changing documented environment variables. Verify what arrives for both omitted and explicitly configured values.
+
+## Verify the boundaries
+
+Use signed-in fixtures with distinct owners, editors, and viewers. Run only against disposable PostgreSQL databases and separately scoped browser storage. Include a second device for paired edits and a backup, a restored database for recovery, and a damaged sharing fixture for isolation where relevant. Check successful operations and inspect any records, grants, or files whose lifetime is part of the change.
+
+Match guide and ADR statements to the implementation and the test evidence. Record any cases that still require a configured identity provider, an additional device, or an upstream API.
