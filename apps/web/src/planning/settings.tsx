@@ -1,5 +1,6 @@
 import type { UserResponse } from "@rsauth/contracts";
 import { isEncrypted } from "@web/api/browser";
+import { SessionSettings } from "@web/auth/sessions";
 import { EncryptionSettings } from "@web/encryption/settings";
 import { saveAppearance } from "@web/planning/appearance";
 import { Backup, type BackupAccess } from "@web/planning/backup";
@@ -51,9 +52,11 @@ export function Settings({
   backup: BackupAccess;
   close: () => void;
 }) {
-  const [screen, setScreen] = useState<"export" | "import" | "apps" | "encryption">();
+  const [screen, setScreen] = useState<"export" | "import" | "apps" | "encryption" | "sessions">();
   const verified = backup.connection.phase === "verified";
   const back = () => setScreen(undefined);
+  if (screen === "sessions")
+    return <SessionSettings owner={account.id} expire={backup.expire} close={back} />;
   if (screen === "encryption")
     return (
       <EncryptionSettings
@@ -97,6 +100,9 @@ export function Settings({
         )}
         {verified && (
           <>
+            <button type="button" className="control" onClick={() => setScreen("sessions")}>
+              Active Sessions
+            </button>
             <button type="button" className="control" onClick={() => setScreen("export")}>
               Download Backup
             </button>
