@@ -759,7 +759,15 @@ final class Server {
         if (condition != null && (status == 409 || status == 412)) throw new Failure("CONFLICT");
         if (route == Route.FINISH && status == 202) throw new Failure("MFA");
         if (route == Route.SEARCH && status == 400) throw new Failure("QUERY");
-        if (status == 429) throw new Failure("RATE");
+        if (status == 429) {
+            if (route == Route.START || route == Route.FINISH) {
+                try (InputStream input = answer.body()) {
+                    if (input != null && read(input, 32768).contains("\"ACCOUNT_LOCKED\""))
+                        throw new Failure("ACCOUNT_LOCKED");
+                }
+            }
+            throw new Failure("RATE");
+        }
         if (status != (created ? 201 : 200) || noContent) throw new Failure("RESPONSE");
         if (route == Route.PROJECTS || route == Route.GOALS || route == Route.OPEN_TASKS)
             session.check(origin, answer.header("X-Milestones-Owner"));
