@@ -46,6 +46,7 @@ async fn task_comments_follow_the_role_in_the_project(pool: DbPool) {
     );
     for bad in [
         json!({"body":" \r\n\t "}),
+        json!({"body":" \u{feff} "}),
         json!({"body":"wrong\u{7}control"}),
         json!({"body":"x".repeat(2001)}),
         json!({"body":"Impersonation", "authorId":account(&root)}),

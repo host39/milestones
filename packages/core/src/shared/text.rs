@@ -7,7 +7,7 @@ const MAX_MENTIONS: usize = 50;
 /// Trimmed text with plain line breaks, or `None` when it is too long or has control characters.
 pub fn message(input: &str) -> Option<String> {
     let text = input.replace("\r\n", "\n");
-    let text = text.trim();
+    let text = text.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
     let valid = text.chars().count() <= MAX_MESSAGE
         && !text
             .chars()
@@ -55,6 +55,8 @@ mod tests {
     fn messages_are_trimmed_and_bounded() {
         assert_eq!(message(" a\r\nb ").as_deref(), Some("a\nb"));
         assert_eq!(message("a\u{7}"), None);
+        assert_eq!(message("\u{feff}\n ").as_deref(), Some(""));
+        assert_eq!(message("\u{feff} Hello \u{feff}").as_deref(), Some("Hello"));
         assert_eq!(
             message(&"é".repeat(2000)).map(|text| text.len()),
             Some(4000)
