@@ -111,8 +111,12 @@ type Command =
   | "ai_view_chat"
   | "ai_cancel"
   | "unlock"
-  | "encryption_off"
-  | "encryption_restored"
+  | "acknowledge_start_over"
+  | "start_over"
+  | "recovery_key"
+  | "vault_access"
+  | "repair_server_key"
+  | "password_slot"
   | "stay"
   | "sync"
   | "problems"
@@ -144,14 +148,22 @@ const account = z.strictObject({
   username: userResponseSchema.shape.username,
   expires: z.int().positive(),
   encryption: z.discriminatedUnion("state", [
-    z.strictObject({ state: z.literal("none") }),
-    z.strictObject({ state: z.literal("unlocked"), stay: z.boolean() }),
+    z.strictObject({
+      state: z.literal("unlocked"),
+      stay: z.boolean(),
+      access: z.enum(["server", "only_my_devices"]),
+      renewing: z.boolean(),
+    }),
     z.strictObject({
       state: z.literal("locked"),
       ways: z.array(z.enum(["password", "passphrase", "recovery_key", "security_key"])),
+      rollback: z.boolean(),
+      keyLost: z.boolean(),
+      kid: z.string(),
+      epoch: z.int(),
     }),
-    /** This phone saw the account encrypted, and the server says that it is not. */
-    z.strictObject({ state: z.literal("off") }),
+    z.strictObject({ state: z.literal("started_over") }),
+    z.strictObject({ state: z.literal("unproven") }),
   ]),
 });
 export type Account = z.infer<typeof account>;
@@ -296,6 +308,9 @@ export function passwordTransport({
     async finish(body) {
       await invoke("plugin:reader|password_finish", { origin, owner, ...body });
     },
+    async updateSlot(exportKey) {
+      await invoke("plugin:reader|password_slot", { origin, owner, exportKey });
+    },
   };
 }
 
@@ -332,8 +347,17 @@ async function authenticate(origin: string, username: string, password: string, 
   }
 }
 
-async function unlockWith({ origin, owner }: Account, secret: Secret, stay: boolean) {
-  return account.parse(await invoke("plugin:reader|unlock", { origin, owner, secret, stay }));
+type Review = { reviewedKey: string; reviewedEpoch: number };
+
+async function unlockWith(
+  { origin, owner }: Account,
+  secret: Secret,
+  stay: boolean,
+  review?: Review
+) {
+  return account.parse(
+    await invoke("plugin:reader|unlock", { origin, owner, secret, stay, ...review })
+  );
 }
 
 export async function signIn(origin: string, username: string, password: string) {
@@ -349,21 +373,48 @@ export async function signIn(origin: string, username: string, password: string)
   }
 }
 
-export async function unlock(account: Account, kind: TypedKind, text: string, stay: boolean) {
-  if (kind === "passphrase") return unlockWith(account, { kind, passphrase: text }, stay);
-  if (kind === "recovery_key") return unlockWith(account, { kind, key: text }, stay);
+export async function unlock(
+  account: Account,
+  kind: TypedKind,
+  text: string,
+  stay: boolean,
+  review?: Review
+) {
+  if (kind === "passphrase") return unlockWith(account, { kind, passphrase: text }, stay, review);
+  if (kind === "recovery_key") return unlockWith(account, { kind, key: text }, stay, review);
   const { origin, owner, username } = account;
   const { signedIn, exportKey } = await authenticate(origin, username, text, owner);
   if (!exportKey) throw new Error();
-  return unlockWith(signedIn, { kind, exportKey }, stay);
+  return unlockWith(signedIn, { kind, exportKey }, stay, review);
 }
 
-export async function confirmEncryptionOff({ origin, owner }: Account) {
-  return account.parse(await invoke("plugin:reader|encryption_off", { origin, owner }));
+export async function acknowledgeStartOver({ origin, owner }: Account) {
+  return account.parse(await invoke("plugin:reader|acknowledge_start_over", { origin, owner }));
 }
 
-export async function confirmRestored({ origin, owner }: Account) {
-  return account.parse(await invoke("plugin:reader|encryption_restored", { origin, owner }));
+export async function startOver({ origin, owner, encryption }: Account) {
+  if (encryption.state !== "locked") throw new Error("The vault changed.");
+  return account.parse(
+    await invoke("plugin:reader|start_over", { origin, owner, kid: encryption.kid })
+  );
+}
+
+export async function recoveryKey({ origin, owner }: Account) {
+  return z
+    .object({ key: z.string() })
+    .parse(await invoke("plugin:reader|recovery_key", { origin, owner })).key;
+}
+
+export async function changeAccess(
+  { origin, owner }: Account,
+  access: "server" | "only_my_devices",
+  key?: string
+) {
+  return account.parse(await invoke("plugin:reader|vault_access", { origin, owner, access, key }));
+}
+
+export async function repairServerKey({ origin, owner }: Account) {
+  await invoke("plugin:reader|repair_server_key", { origin, owner });
 }
 
 export async function stayUnlocked({ origin, owner }: Account, stay: boolean) {
@@ -372,7 +423,7 @@ export async function stayUnlocked({ origin, owner }: Account, stay: boolean) {
 
 /** Reads what other devices changed in an encrypted account. */
 export async function synchronize({ origin, owner, encryption }: Account) {
-  if (encryption.state !== "none") await invoke("plugin:reader|sync", { origin, owner });
+  if (encryption.state === "unlocked") await invoke("plugin:reader|sync", { origin, owner });
 }
 
 const person = z.object({ account: z.uuid(), code: z.string(), own: z.string() });
@@ -405,7 +456,7 @@ export function androidKeys({ origin, owner, encryption }: Account): KeyAccess {
   const session = { origin, owner };
   return {
     async problems() {
-      if (encryption.state === "none") return [];
+      if (encryption.state !== "unlocked") return [];
       const found = await invoke("plugin:reader|problems", session);
       return z.object({ items: z.array(problem) }).parse(found).items;
     },

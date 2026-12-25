@@ -16,6 +16,7 @@ final class Encryption {
     private final Memory memory;
     private final Sealed keys;
     private final File records;
+    private String observedStartOver;
 
     Encryption(File directory) {
         memory = new Memory(new File(directory, "vault-memory"));
@@ -86,6 +87,7 @@ final class Encryption {
         } catch (Server.Failure failure) {
             if ("ENCRYPTION_STARTED_OVER".equals(failure.code)) {
                 keys.clear();
+                observedStartOver = context(session);
                 return state("started_over");
             }
             if (!failure.code.matches("ENCRYPTION_LOCKED|ENCRYPTION_ROLLBACK|ONLY_MY_DEVICES|"
@@ -102,7 +104,7 @@ final class Encryption {
             return state("locked").put("ways", new JSONArray(ways))
                     .put("rollback", "ENCRYPTION_ROLLBACK".equals(failure.code))
                     .put("keyLost", "SERVER_KEY_LOST".equals(failure.code))
-                    .put("kid", vault.getString("kid"));
+                    .put("kid", vault.getString("kid")).put("epoch", vault.getLong("epoch"));
         }
         if (old != null && !old.equals(engine.keys())) stay(session, true);
         return unlocked();
@@ -126,9 +128,10 @@ final class Encryption {
     }
 
     void unlock(Server server, Session session, JSONObject user, JSONObject secret, boolean stay,
-                String reviewedKey) throws Exception {
+                String reviewedKey, long reviewedEpoch) throws Exception {
         JSONObject vault = vault(server, session);
-        if (reviewedKey != null && !vault.getString("kid").equals(reviewedKey))
+        if (reviewedKey != null && (!vault.getString("kid").equals(reviewedKey)
+                || vault.getLong("epoch") != reviewedEpoch))
             throw new Server.Failure("ENCRYPTION_ROLLBACK");
         open(server, session, user, vault, secret, reviewedKey != null);
         stay(session, stay);
@@ -136,6 +139,7 @@ final class Encryption {
 
     /** Only after the person confirms that the account already started over. */
     void acknowledgeStartOver(Session session) throws Exception {
+        if (!context(session).equals(observedStartOver)) throw new Server.Failure("STALE");
         lock();
         keys.clear();
         memory.forget(engine.memoryPlace(session));
@@ -143,6 +147,7 @@ final class Encryption {
 
     void startOver(Server server, Session session, String kid) throws Exception {
         server.startOver(session, kid);
+        observedStartOver = context(session);
         acknowledgeStartOver(session);
     }
 
@@ -157,9 +162,8 @@ final class Encryption {
     }
 
     void onlyMyDevices(Session session, String key) throws Exception {
-        boolean stay = keys.exists();
         unlocked(session).onlyMyDevices(key);
-        if (stay) stay(session, true);
+        stay(session, true);
     }
 
     void openToServer(Session session) throws Exception {
@@ -209,6 +213,7 @@ final class Encryption {
     }
 
     void lock() {
+        observedStartOver = null;
         engine.close();
     }
 }
