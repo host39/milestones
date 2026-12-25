@@ -56,7 +56,7 @@ One sealed `inbox` record holds what was read, so its version changes when a per
 
 ## Leftovers and Copies
 
-Turning encryption on replaces everything in one transaction. It removes the planning rows, the activity, the search index, earlier answers of the assistant, stored exports, undo data of AI apps and the readable files.
+Turning encryption on replaces the account’s planning rows in one PostgreSQL transaction. That transaction clears activity, search documents, earlier assistant answers, and AI app undo data. It retires plaintext attachment and stored export entries so their download URLs stop working. The underlying files can remain on disk until attachment reconciliation and the backup worker remove them. Attachment reconciliation runs every five minutes during normal operation. Cleanup failures are retried.
 
 - Tool names and record ids in `mcp_actions` stay until they expire. The undo data, which has content, is removed.
 - What a person wrote in a project of somebody else belongs to that project and stays there.
