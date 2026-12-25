@@ -520,6 +520,61 @@ async fn preserves_mfa_challenges_without_a_cookie() {
     assert!(!begin.headers.contains_key(SET_COOKIE));
 }
 
+#[tokio::test]
+async fn password_reauthentication_retires_only_the_replaced_browser_session() {
+    let (router, setup, _) = browser(false).await;
+    let first = register(&router, &setup).await;
+    let (cookie, token) = session(&first);
+    let other = login(&router, PASSWORD).await;
+    let (_, other_token) = session(&other);
+    let replaced = opaque(
+        &router,
+        PASSWORD,
+        post(LOGIN).header(COOKIE, cookie),
+        post(LOGIN_FINISH).header(COOKIE, cookie),
+    )
+    .await;
+    let (current_cookie, current_token) = session(&replaced);
+    unauthorized(&read(&router, ME, Some(token)).await);
+    assert_eq!(
+        read(&router, ME, Some(other_token)).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        read(&router, ME, Some(current_token)).await.status,
+        StatusCode::OK
+    );
+    let sessions = empty(
+        &router,
+        request("GET", "/web/api/auth/sessions").header(COOKIE, current_cookie),
+    )
+    .await;
+    assert_eq!(sessions.status, StatusCode::OK, "{}", sessions.body);
+    assert_eq!(sessions.body["total"], 2);
+    let id = sessions.body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|listed| listed["current"] == false)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let removed = empty(
+        &router,
+        request("DELETE", &format!("/web/api/auth/sessions/{id}"))
+            .header(COOKIE, current_cookie)
+            .header(ORIGIN, SITE)
+            .header(CSRF, "1"),
+    )
+    .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{}", removed.body);
+    unauthorized(&read(&router, ME, Some(other_token)).await);
+    assert_eq!(
+        read(&router, ME, Some(current_token)).await.status,
+        StatusCode::OK
+    );
+}
+
 async fn key_options(router: &Router, builder: Builder, body: Value) -> Vec<u8> {
     let reply = submit(router, builder, body).await;
     assert_eq!(reply.status, StatusCode::OK);

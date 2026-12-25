@@ -159,6 +159,77 @@ async fn an_owner_cannot_try_out_many_accounts(pool: DbPool) {
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
+async fn accepting_an_invitation_waits_for_the_recipients_conversion(pool: DbPool) {
+    let (router, user, root) = sessions(pool.clone()).await;
+    let owner = Client {
+        router: &router,
+        token: data(&user, "token"),
+    };
+    let member = Client {
+        router: &router,
+        token: data(&root, "token"),
+    };
+    let (_, project) = create(&owner, COLLECTION, None, json!({"title":"Launch"})).await;
+    done(&invite(&owner, &project, "root", "viewer").await);
+    let pending = invitation(&member).await;
+    let account = Uuid::parse_str(account(&root)).unwrap();
+    let mut conversion = pool.begin().await.unwrap();
+    let lock = i32::from_be_bytes(*b"mown");
+    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))")
+        .bind(lock)
+        .bind(account)
+        .execute(&mut *conversion)
+        .await
+        .unwrap();
+    let acceptance = async {
+        missing(&accept(&member, &pending).await);
+    };
+    let commit = async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_locks WHERE locktype = 'advisory'
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                 AND classid::integer = $1 AND objid::integer = hashtext($2::uuid::text)
+                 AND NOT granted)",
+            )
+            .bind(lock)
+            .bind(account)
+            .fetch_one(&mut *conversion)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        // Reproduce the final part of conversion while the recipient lock is held.
+        sqlx::query("DELETE FROM members WHERE account_id = $1 AND accepted_at IS NULL")
+            .bind(account)
+            .execute(&mut *conversion)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO sealed_accounts (owner_id) VALUES ($1)")
+            .bind(account)
+            .execute(&mut *conversion)
+            .await
+            .unwrap();
+        conversion.commit().await.unwrap();
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        tokio::join!(acceptance, commit);
+    })
+    .await
+    .expect("acceptance waits for the recipient lock");
+    let memberships: i64 = sqlx::query_scalar("SELECT count(*) FROM members WHERE account_id=$1")
+        .bind(account)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(memberships, 0);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires a disposable PostgreSQL service with database creation privileges"]
 async fn an_invitation_gives_access_once_accepted_and_until_removed(pool: DbPool) {
     let (router, user, root) = sessions(pool).await;
     let other = register(&router, "observer", None).await;
