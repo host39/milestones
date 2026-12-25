@@ -8,34 +8,9 @@ use uuid::Uuid;
 use crate::repositories::attachments::quota::{exceeded, lock_owner};
 use crate::repositories::attachments::{PgAttachmentRepository, invalid, write_error};
 
-/// Conversions need both the source and destination files until commit.
-/// Keep the existing separate limits on those two representations.
-#[derive(Clone, Copy)]
-pub enum FilePurpose {
-    Attachment,
-    Sealed,
-    Plain,
-}
-
-impl FilePurpose {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Attachment => "attachment",
-            Self::Sealed => "sealed",
-            Self::Plain => "plain",
-        }
-    }
-}
-
 const USED: &str = "SELECT (
-    COALESCE((SELECT SUM(byte_size) FROM attachment_uploads
-        WHERE owner_id=$1 AND purpose=$2 AND file_id<>$3), 0)
-    + CASE WHEN $2='attachment' THEN
-        COALESCE((SELECT SUM(a.byte_size) FROM attachments a
-            JOIN records r USING(owner_id, id, kind)
-            WHERE a.owner_id=$1 AND r.deleted_at IS NULL), 0)
-      ELSE COALESCE((SELECT SUM(byte_size) FROM sealed_files WHERE owner_id=$1), 0)
-      END
+    COALESCE((SELECT SUM(byte_size) FROM attachment_uploads WHERE owner_id=$1 AND file_id<>$2), 0)
+    + COALESCE((SELECT SUM(byte_size) FROM sealed_files WHERE owner_id=$1), 0)
 )::bigint";
 
 pub(crate) async fn release(
@@ -60,7 +35,6 @@ impl PgAttachmentRepository {
         &self,
         owner: Uuid,
         file: Uuid,
-        purpose: FilePurpose,
         limit: Option<u64>,
         minimum: u64,
         preferred: u64,
@@ -71,7 +45,6 @@ impl PgAttachmentRepository {
         if let Some(limit) = limit {
             let used: i64 = sqlx::query_scalar(USED)
                 .bind(owner)
-                .bind(purpose.name())
                 .bind(file)
                 .fetch_one(&mut *tx)
                 .await
@@ -82,20 +55,19 @@ impl PgAttachmentRepository {
             }
         }
         let result = sqlx::query(
-            "INSERT INTO attachment_uploads (owner_id, file_id, purpose, byte_size)
-            VALUES ($1, $2, $3, $4)
+            "INSERT INTO attachment_uploads (owner_id, file_id, byte_size)
+            VALUES ($1, $2, $3)
             ON CONFLICT (file_id) DO UPDATE SET byte_size=EXCLUDED.byte_size
-            WHERE attachment_uploads.owner_id=$1 AND attachment_uploads.purpose=$3",
+            WHERE attachment_uploads.owner_id=$1",
         )
         .bind(owner)
         .bind(file)
-        .bind(purpose.name())
         .bind(i64::try_from(bytes).map_err(invalid)?)
         .execute(&mut *tx)
         .await
         .map_err(write_error)?;
         if result.rows_affected() != 1 {
-            return Err(invalid("Pending upload owner or purpose changed"));
+            return Err(invalid("Pending upload owner changed"));
         }
         tx.commit().await.map_err(write_error)?;
         Ok(bytes)
