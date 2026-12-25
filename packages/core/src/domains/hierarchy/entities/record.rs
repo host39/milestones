@@ -41,7 +41,7 @@ impl Record {
     pub fn new(owner: Uuid, client_id: Option<Uuid>, at: Timestamp) -> DomainResult<Self> {
         Self::restore(
             owner,
-            client_id.unwrap_or_else(Uuid::now_v7),
+            client_id.unwrap_or_else(crate::clock::identifier),
             at,
             at,
             1,

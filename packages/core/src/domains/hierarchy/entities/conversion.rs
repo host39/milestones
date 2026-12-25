@@ -103,7 +103,7 @@ impl CapturedTasks {
             })?;
             let option = distinct
                 .entry((task.is_deleted(), text))
-                .or_insert_with(Uuid::now_v7);
+                .or_insert_with(crate::clock::identifier);
             assignments.push((task.id(), *option));
         }
         let options = choices(distinct)?;
