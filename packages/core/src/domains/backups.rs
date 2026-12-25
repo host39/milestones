@@ -2,6 +2,10 @@ use uuid::{Uuid, Variant, Version};
 
 use crate::{DomainError, DomainResult};
 
+/// Account archives count every exported row, including history and attachment metadata.
+pub const MAX_BACKUP_ROWS: usize = 100_000;
+pub const MAX_BACKUP_ATTACHMENTS: usize = 256;
+
 /// An explicit project set never means "all", even if no project remains live.
 pub struct BackupProjects(Vec<Uuid>);
 
