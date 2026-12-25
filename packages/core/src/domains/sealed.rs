@@ -298,6 +298,44 @@ pub struct BackupTransfer {
     pub destinations: Vec<Uuid>,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub struct BackupReplacement {
+    pub key_id: String,
+    pub owned_revision: i64,
+    pub spaces: Vec<(Uuid, Uuid, i64)>,
+}
+
+impl BackupReplacement {
+    pub fn check(&self, account: Uuid) -> DomainResult<()> {
+        if self.key_id.len() != KID
+            || self.owned_revision < 0
+            || self.spaces.len() > MAX_BACKUP_ROWS
+            || self.spaces.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+            || self
+                .spaces
+                .iter()
+                .any(|(id, history, seq)| id.is_nil() || history.is_nil() || *seq < 0)
+            || self
+                .spaces
+                .binary_search_by_key(&account, |position| position.0)
+                .is_err()
+        {
+            return Err(DomainError::validation(
+                "Use the positions of a reviewed backup replacement.",
+            )
+            .with_field("replacement"));
+        }
+        Ok(())
+    }
+}
+
+pub fn replacement_conflict() -> DomainError {
+    DomainError::business_rule(
+        "Your planning data or sharing changed. Preview the backup again.",
+        "BACKUP_REPLACE_CONFLICT",
+    )
+}
+
 impl BackupTransfer {
     pub fn checked(sources: Vec<Uuid>, destinations: Vec<Uuid>) -> DomainResult<Self> {
         let valid = |ids: &[Uuid]| ids.windows(2).all(|pair| pair[0] < pair[1]);
@@ -344,6 +382,15 @@ pub trait SealedRepository: Send + Sync {
 
     /// Only requested record IDs reserved outside the caller's account.
     async fn backup_collisions(&self, account: Uuid, ids: &[Uuid]) -> DomainResult<Vec<Uuid>>;
+
+    async fn backup_position(&self, account: Uuid) -> DomainResult<BackupReplacement>;
+
+    async fn replace_backup(
+        &self,
+        account: Uuid,
+        replacement: &BackupReplacement,
+        changes: &[SealedChange],
+    ) -> DomainResult<()>;
 
     async fn invitations(&self, account: Uuid) -> DomainResult<Vec<SpaceInvitation>>;
 
@@ -479,6 +526,38 @@ impl SealedService {
         self.require_encrypted(account).await?;
         self.count_backup_lookup(account)?;
         self.repository.backup_collisions(account, ids).await
+    }
+
+    pub async fn backup_position(&self, account: Uuid) -> DomainResult<BackupReplacement> {
+        self.require_encrypted(account).await?;
+        self.repository.backup_position(account).await
+    }
+
+    pub async fn replace_backup(
+        &self,
+        account: Uuid,
+        replacement: &BackupReplacement,
+        changes: &[SealedChange],
+    ) -> DomainResult<()> {
+        replacement.check(account)?;
+        let (_, history, _) = replacement
+            .spaces
+            .iter()
+            .find(|space| space.0 == account)
+            .ok_or_else(replacement_conflict)?;
+        if changes.iter().any(|change| {
+            change.space != account
+                || change.history != Some(*history)
+                || change.content.kid != replacement.key_id
+        }) {
+            return Err(DomainError::validation(
+                "Seal a new private snapshot under the current key.",
+            )
+            .with_field("changes"));
+        }
+        self.repository
+            .replace_backup(account, replacement, changes)
+            .await
     }
 
     pub async fn is_encrypted(&self, account: Uuid) -> DomainResult<bool> {

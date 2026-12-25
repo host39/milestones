@@ -7,8 +7,10 @@ use std::io::{Cursor, Write};
 
 use milestones_backup::protected::{SecretString, decrypt, encryptor, password as accept};
 use milestones_backup::{Files, Preview, PreviewError, Writer, merge};
-use milestones_contracts::sealed::{BackupCollisionRequest, BackupTransferDto};
-use milestones_contracts::{BackupPreviewDto, RoleDto};
+use milestones_contracts::BackupPreviewDto;
+use milestones_contracts::sealed::{
+    BackupCollisionRequest, BackupPositionDto, BackupReplacementDto, BackupTransferDto,
+};
 use milestones_core::{DomainError, MAX_BACKUP_ATTACHMENTS, MAX_BACKUP_ROWS, MergePlan};
 use milestones_device::NewFile;
 use sha2::{Digest, Sha256};
@@ -137,12 +139,16 @@ fn protect(archive: &[u8], password: String) -> Result<Vec<u8>, Fault> {
 
 /// Says that the account and the backup are those that the person saw. `None` unless the backup
 /// has everything of an account.
-fn fingerprint(state: &State, preview: &Preview) -> Option<String> {
+fn fingerprint(
+    state: &State,
+    preview: &Preview,
+    position: &BackupReplacementDto,
+) -> Option<String> {
     let digest = preview.full_digest.as_ref()?;
     let hash = Sha256::new()
+        .chain_update(b"milestones-backup-replacement")
         .chain_update(state.account.as_bytes())
-        .chain_update(state.account_history().ok()?.as_bytes())
-        .chain_update(state.position().to_be_bytes())
+        .chain_update(serde_json::to_vec(position).ok()?)
         .chain_update(digest.as_bytes())
         .chain_update(preview.created_at.as_bytes())
         .finalize();
@@ -273,7 +279,12 @@ impl<S: Server> Engine<S> {
         }))
         .then(|| transfer_fingerprint(&state, &archive, &sources))
         .flatten();
-        let replacement = fingerprint(&state, &preview);
+        let replacement = if preview.full_digest.is_some() {
+            let position = self.replacement_position(&state).await?;
+            fingerprint(&state, &preview, &position)
+        } else {
+            None
+        };
         Ok(summary(preview, replacement, transfer))
     }
 
@@ -310,6 +321,32 @@ impl<S: Server> Engine<S> {
             merge::plan(Cursor::new(&archive[..]), self.account(), |_, _| Ok(None))?;
         let mut state = self.lock().await;
         self.update(&mut state).await?;
+        if let Some(token) = replacement {
+            if preview.full_digest.is_none() {
+                return Err(Fault::rule(
+                    "Replacement requires a full account backup with attachments.",
+                    "FULL_BACKUP_REQUIRED",
+                ));
+            }
+            let position = self.replacement_position(&state).await?;
+            if Some(token) != fingerprint(&state, &preview, &position) {
+                return Err(changed());
+            }
+            let files = self
+                .upload_files(&state, &archive, &plan, &HashMap::new())
+                .await?;
+            self.store.restore(&plan, &files, true, false)?;
+            if let Err(fault) = state
+                .replace_snapshot(&self.api(), &self.store, position)
+                .await
+            {
+                self.store.revert();
+                state.distrust(&fault);
+                return Err(fault);
+            }
+            self.update(&mut state).await?;
+            return Ok(summary(preview, None, None));
+        }
         let (plan, originals, transfer) = if let Some(token) = transfer {
             let sources = self.foreign_ids(&plan).await?;
             if Some(token) != transfer_fingerprint(&state, &archive, &sources) {
@@ -329,23 +366,7 @@ impl<S: Server> Engine<S> {
         } else {
             (plan, HashMap::new(), None)
         };
-        if replacement.is_some() {
-            if state.owns_shared() {
-                return Err(Fault::rule(
-                    "Stop sharing your goals and projects first.",
-                    "SHARING_ACTIVE",
-                ));
-            }
-            let Some(current) = fingerprint(&state, &preview) else {
-                return Err(Fault::rule(
-                    "Replacement requires a full account backup with attachments.",
-                    "FULL_BACKUP_REQUIRED",
-                ));
-            };
-            if replacement != Some(current) {
-                return Err(changed());
-            }
-        } else if plan
+        if plan
             .records()
             .any(|(_, record)| self.store.is_taken(record.id()))
         {
@@ -362,20 +383,35 @@ impl<S: Server> Engine<S> {
         let upload = transfer.as_ref().map_or(Upload::Whole, Upload::Transfer);
         self.commit_in(&mut state, upload, async |_| {
             // Another device was faster, and the person has not seen what it did.
-            if !is_first.replace(false) {
-                if transfer.is_some() {
-                    return Err(transfer_changed());
-                }
-                if replacement.is_some() {
-                    return Err(changed());
-                }
+            if !is_first.replace(false) && transfer.is_some() {
+                return Err(transfer_changed());
             }
             Ok(self
                 .store
-                .restore(&plan, &files, replacement.is_some(), transfer.is_some())?)
+                .restore(&plan, &files, false, transfer.is_some())?)
         })
         .await?;
         Ok(summary(preview, None, None))
+    }
+
+    async fn replacement_position(&self, state: &State) -> Result<BackupReplacementDto, Fault> {
+        let remote: BackupReplacementDto =
+            self.api().get(format!("{SEALED}/backup-position")).await?;
+        let mut own: Vec<_> = state
+            .spaces
+            .values()
+            .filter(|space| space.info.owner.id == state.account)
+            .map(|space| BackupPositionDto {
+                id: space.info.id,
+                history: space.info.history,
+                seq: space.info.seq,
+            })
+            .collect();
+        own.sort_by_key(|position| position.id);
+        if remote.key_id != state.ring.current.kid().to_string() || remote.spaces != own {
+            return Err(changed());
+        }
+        Ok(remote)
     }
 
     async fn foreign_ids(&self, plan: &MergePlan) -> Result<BTreeSet<Uuid>, Fault> {
@@ -427,15 +463,6 @@ impl<S: Server> Engine<S> {
             files.insert(item.id(), NewFile { id, key });
         }
         Ok(files)
-    }
-}
-
-impl State {
-    /// Whether other people are, or could be, in something of the account.
-    fn owns_shared(&self) -> bool {
-        self.spaces
-            .values()
-            .any(|held| held.is_shared() && held.info.role == RoleDto::Owner)
     }
 }
 

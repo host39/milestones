@@ -184,6 +184,7 @@ impl State {
         }
         let mut batch = SaveSealedRequest {
             changes: Vec::new(),
+            replacement: None,
             transfer: match upload {
                 Upload::Transfer(ids) => Some(ids.clone()),
                 _ => None,
@@ -208,6 +209,7 @@ impl State {
                 batch = SaveSealedRequest {
                     changes: Vec::new(),
                     transfer: None,
+                    replacement: None,
                 };
                 size = empty;
             }

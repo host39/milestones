@@ -158,6 +158,26 @@ pub struct SaveSealedRequest {
     /// Only accepted by the whole-account restore endpoint.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transfer: Option<BackupTransferDto>,
+    /// State observed during confirmation of a complete replacement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<BackupReplacementDto>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BackupPositionDto {
+    pub id: Uuid,
+    pub history: Uuid,
+    pub seq: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BackupReplacementDto {
+    pub key_id: String,
+    /// Includes sharing changes that do not alter the record position.
+    pub owned_revision: i64,
+    pub spaces: Vec<BackupPositionDto>,
 }
 
 /// IDs from one validated archive, used for a cross-account merge preview.

@@ -3,6 +3,8 @@
 
 #[path = "encrypted/atomic.rs"]
 mod atomic;
+#[path = "encrypted/backup_replacement.rs"]
+mod backup_replacement;
 #[path = "encrypted/backup_transfer.rs"]
 mod backup_transfer;
 #[path = "encrypted/bridge.rs"]

@@ -606,6 +606,10 @@ impl Writer<'_> {
     /// Removes everything the account owns, and what others wrote about it.
     fn clear(&mut self) {
         let owner = self.owner;
+        if let Some(inbox) = self.data.inboxes.edit(owner) {
+            inbox.shares.clear();
+            inbox.grants.clear();
+        }
         let projects = self.data.projects.values();
         let excluded =
             projects.filter(|row| row.record().owner() == owner && row.assistant_excluded);

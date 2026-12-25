@@ -22,6 +22,7 @@ use crate::state::State;
 mod apply;
 mod names;
 mod read;
+mod replacement;
 mod restore;
 mod send;
 

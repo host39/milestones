@@ -294,6 +294,30 @@ impl Store {
         })
     }
 
+    /// Rows of the replacement snapshot. Incoming spaces are outside the archive.
+    pub fn replacement_rows(&self, owner: Uuid) -> Vec<(&'static str, Uuid)> {
+        self.read(|data| {
+            let own: BTreeSet<_> = data
+                .spaces
+                .iter()
+                .filter(|space| space.owner == owner)
+                .map(|space| space.id)
+                .chain(std::iter::once(owner))
+                .collect();
+            data.ids()
+                .into_iter()
+                .filter(|&(kind, id)| {
+                    let own_home = data
+                        .homes(kind, id)
+                        .is_some_and(|homes| homes.iter().any(|home| own.contains(home)));
+                    own_home
+                        || (!matches!(kind, "comment" | "status_update")
+                            && data.is_of(kind, id, owner) == Some(true))
+                })
+                .collect()
+        })
+    }
+
     pub fn has(&self, kind: &str, id: Uuid) -> bool {
         self.read(|data| data.has(kind, id))
     }
